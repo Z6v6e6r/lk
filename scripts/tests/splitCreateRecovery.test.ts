@@ -73,7 +73,8 @@ function emitApiFunctions(...names: string[]) {
   });
   return ts.transpileModule(functions.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 }
-const emitted = emitApiFunctions('requestPadelSplitCreateWithPendingPoll');
+const emitted = emitApiFunctions('hashPadelSplitAmbiguityKey', 'buildPadelSplitAmbiguityScope',
+  'requestPadelSplitCreateWithPendingPoll');
 function harness(splitCreateAttempts = new SplitCreateAttempts()) {
   const calls: { method: string; path?: string; ref?: string }[] = [];
   let session = 'synthetic-session', reads = 0;
@@ -119,8 +120,7 @@ function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, str
       return options.method === 'POST' ? reply : pending();
     },
   });
-  vm.runInContext(emitApiFunctions('hashPadelSplitAmbiguityKey', 'buildPadelSplitAmbiguityScope',
-    'buildPadelSplitAmbiguityIntent', 'requestPadelSplitPayment'), h.context);
+  vm.runInContext(emitApiFunctions('buildPadelSplitAmbiguityIntent', 'requestPadelSplitPayment'), h.context);
   return { ...h, tryCard: () => h.context.requestPadelSplitPayment({ path: '/lk/games/split/create', options: {} },
     '', { ...h.params, paymentMode: 'one_time', clientSubscriptionId: null } as typeof h.params) };
 }
@@ -264,4 +264,22 @@ test('attempt references remain bounded and are cleared only after LK persistenc
   store.complete('op'); assert.equal(store.begin('op', 'second').recoveryOnly, false);
   for (let i = 0; i < 63; i++) store.begin(`extra-${i}`, 'ref');
   assert.throws(() => store.begin('overflow', 'ref'), /LIMIT/);
+});
+
+
+test('a pending subscription CREATE blocks full-price checkout even without the candidate row or network response', async () => {
+  const saved = new Map<string, string>();
+  const capture = transportHarness(refusal(null, { code: 'REQUEST_TIMEOUT' }), saved);
+  const scope = (capture.context as unknown as {
+    buildPadelSplitAmbiguityScope: (request: { path: string }, params: unknown) => string;
+  }).buildPadelSplitAmbiguityScope({ path: '/lk/games/split/create' }, capture.params);
+  // Simulates leaving the page between the local journal write and any provider reply.
+  capture.context.splitCreateAttempts.begin(binding.operationId, binding.paymentRef, scope);
+  const reload = transportHarness(refusal(null, { code: 'REQUEST_TIMEOUT' }), saved);
+  assert.equal((await reload.run({}, { ...reload.params, paymentMode: 'one_time', clientSubscriptionId: '' })).status, 409);
+  assert.deepEqual(reload.calls, []);
+  assert.equal((await reload.run()).status, 202);
+  assert.ok(reload.calls.every(call => call.method === 'GET'));
+  reload.context.splitCreateAttempts.complete(binding.operationId);
+  assert.equal(reload.context.splitCreateAttempts.pendingOperation(scope), undefined);
 });

@@ -1,3 +1,4 @@
+import { confirmedResidencyGameOptions, includeResidencyGameCandidates, type GameSubscription } from "./residencyGameOptions";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
@@ -4946,11 +4947,11 @@ export default function GamesPage({
   const [promoError, setPromoError] = useState<string | null>(null);
   const [splitSubscriptionsLoading, setSplitSubscriptionsLoading] = useState(false);
   const [splitSubscriptionsError, setSplitSubscriptionsError] = useState<string | null>(null);
-  const [splitSubscriptions, setSplitSubscriptions] = useState<Subscription[]>([]);
+  const [splitSubscriptions, setSplitSubscriptions] = useState<GameSubscription[]>([]);
   const [splitSubscriptionNamesById, setSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [detailsSplitSubscriptionsLoading, setDetailsSplitSubscriptionsLoading] = useState(false);
   const [detailsSplitSubscriptionsError, setDetailsSplitSubscriptionsError] = useState<string | null>(null);
-  const [detailsSplitSubscriptions, setDetailsSplitSubscriptions] = useState<Subscription[]>([]);
+  const [detailsSplitSubscriptions, setDetailsSplitSubscriptions] = useState<GameSubscription[]>([]);
   const [detailsSplitSubscriptionNamesById, setDetailsSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [ratingGame, setRatingGame] = useState(!CLUB_ON_SITE_BOOKING);
@@ -7050,8 +7051,7 @@ export default function GamesPage({
     () => buildComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
     [],
   );
-  const splitHasEligibleSubscriptions = splitSubscriptions.length > 0;
-  const splitSubscriptionPaymentOptions = useMemo(
+  const splitSubscriptionQuoteOptions = useMemo(
     () => {
       return splitSubscriptions.map((subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
@@ -7061,14 +7061,14 @@ export default function GamesPage({
         return {
           subscriptionId,
           name,
-          balanceLabel,
+          balanceLabel: subscription.residencyCandidate ? "Без списания визитов" : balanceLabel,
+          residencyCandidate: subscription.residencyCandidate,
         };
       })
-        .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item));
+        .filter(item => item !== null);
     },
     [splitSubscriptions, splitSubscriptionNamesById],
   );
-  const splitHasSubscriptionPaymentOptions = splitSubscriptionPaymentOptions.length > 0;
   const normalizedGameTitle = gameTitleDraft.trim();
   const normalizedGameParticipantComment = gameParticipantCommentDraft.trim();
   const normalizedGameJoinPrice = gameJoinPriceDraft.replace(/[^\d]/g, "").replace(/^0+(?=\d)/, "");
@@ -7097,7 +7097,7 @@ export default function GamesPage({
     ? (
       loadingPay
         ? "Оплатить участие · подготовка..."
-        : splitHasEligibleSubscriptions
+        : splitSubscriptionQuoteOptions.some(option => !option.residencyCandidate)
           ? `Оплатить ${splitSharePartLabel} стоимости · ${formatPrice(splitShareAmount)} ₽`
           : `Оплатить участие · ${formatPrice(splitShareAmount)} ₽`
     )
@@ -7172,17 +7172,22 @@ export default function GamesPage({
   // so it needs the same server quote the public wizard shows on its subscription cards.
   const shouldPreviewSplitSubscriptionPrices = usePublicCreateWizard
     ? step === "time" || step === "create"
-    : splitPaymentSelected && splitHasSubscriptionPaymentOptions && !subscriptionUsageShadowEnabled;
+    : splitPaymentSelected && splitSubscriptionQuoteOptions.length > 0 && !subscriptionUsageShadowEnabled;
   const publicSplitPricePreview = useSubscriptionPricePreview({
     target: createSubscriptionPriceTarget({ slotId: selectedSlotId, stationId: studioId, roomId: courtId,
       masterServiceId: studioMasterServiceId, subServiceIds: resolvedSelectedSubServiceIds,
       date: selectedDate ? formatDateLocalIso(selectedDate) : null, fromTime: time,
       durationMinutes: duration, shareCount: splitShareCount }),
-    subscriptionIds: splitSubscriptionPaymentOptions.map(option => option.subscriptionId),
+    subscriptionIds: splitSubscriptionQuoteOptions.map(option => option.subscriptionId),
     actorId: profileId,
     enabled: shouldPreviewSplitSubscriptionPrices && canProceedToPayment && !splitPaymentAvailabilityLabelIsError,
     availabilityLoading: splitSubscriptionsLoading,
   });
+  const splitSubscriptionPaymentOptions = useMemo(() => confirmedResidencyGameOptions(
+    splitSubscriptionQuoteOptions, publicSplitPricePreview.bySubscriptionId,
+  ), [splitSubscriptionQuoteOptions, publicSplitPricePreview.bySubscriptionId]);
+  const splitHasSubscriptionPaymentOptions = splitSubscriptionPaymentOptions.length > 0;
+  const splitHasEligibleSubscriptions = splitHasSubscriptionPaymentOptions;
   const shouldShowPublicSplitSubscriptionInfoBadge = !splitHasSubscriptionPaymentOptions
     && !splitSubscriptionsLoading
     && !splitPaymentAvailabilityLabelIsError;
@@ -7318,7 +7323,7 @@ export default function GamesPage({
     ? "Выберите абонемент для списания"
     : splitPaymentSelected
     ? (
-      splitCheckoutMode === "subscription" && splitHasSubscriptionPaymentOptions
+      splitCheckoutMode === "subscription"
         ? publicCreateSubscriptionSubmitTitle
         : `Создать игру и оплатить ${formatPrice(splitShareAmount)} ₽`
     )
@@ -7345,7 +7350,7 @@ export default function GamesPage({
       }
 
       const subscriptions = Array.isArray(result.data?.content) ? result.data.content : [];
-      const eligible = filterSplitEligibleSubscriptions(
+      const eligible = includeResidencyGameCandidates(filterSplitEligibleSubscriptions(
         subscriptions,
         splitRequiredTypeIds,
         splitRequiredDirectionIds,
@@ -7355,7 +7360,7 @@ export default function GamesPage({
         1,
         duration,
         selectedDate ? formatDateLocalIso(selectedDate) : null,
-      );
+      ), subscriptions);
       const eligibleNameKeys = new Set(
         eligible
           .map((item) => normalizeComparableId(item.subscriptionId))
@@ -7461,18 +7466,12 @@ export default function GamesPage({
       setSplitCheckoutMode("one_time");
       return;
     }
-    setSplitCheckoutMode(splitHasSubscriptionPaymentOptions ? "subscription" : "one_time");
+    if (splitHasSubscriptionPaymentOptions) setSplitCheckoutMode("subscription");
   }, [splitPaymentSelected, splitHasSubscriptionPaymentOptions]);
   useEffect(() => {
-    if (!splitHasSubscriptionPaymentOptions) {
-      setSelectedSplitSubscriptionId(null);
-      return;
-    }
-    setSelectedSplitSubscriptionId((current) => resolveSplitSubscriptionSelectionId(
-      splitSubscriptionPaymentOptions,
-      current,
-    ));
-  }, [splitHasSubscriptionPaymentOptions, splitSubscriptionPaymentOptions]);
+    setSelectedSplitSubscriptionId(current =>
+      current ?? resolveSplitSubscriptionSelectionId(splitSubscriptionPaymentOptions, null));
+  }, [splitSubscriptionPaymentOptions]);
   useEffect(() => {
     if (paymentMode === "split" && !splitPaymentAvailable) {
       setPaymentMode("self");
@@ -8613,7 +8612,7 @@ export default function GamesPage({
     && !updatingGameRoster
     && !updatingGameMeta
     && !joiningSplitPayment;
-  const detailsSplitSubscriptionOptions = useMemo(() => (
+  const detailsSplitQuoteOptions = useMemo(() => (
     detailsSplitSubscriptions
       .map((subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
@@ -8623,9 +8622,11 @@ export default function GamesPage({
           detailsSplitSubscriptionNamesById,
         );
         const balanceLabel = formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
-        return { subscriptionId, name, balanceLabel };
+        return { subscriptionId, name,
+          balanceLabel: subscription.residencyCandidate ? "Без списания визитов" : balanceLabel,
+          residencyCandidate: subscription.residencyCandidate };
       })
-      .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item))
+      .filter(item => item !== null)
   ), [detailsSplitSubscriptions, detailsSplitSubscriptionNamesById]);
   // Roster/status refreshes replace the record object without changing subscription
   // eligibility. Keep the load context stable until actual game conditions change.
@@ -8690,7 +8691,7 @@ export default function GamesPage({
       const subscriptions = Array.isArray(subscriptionsResult.data?.content)
         ? subscriptionsResult.data.content
         : [];
-      const eligible = filterSplitCategoryCompatibleSubscriptions(
+      const eligible = includeResidencyGameCandidates(filterSplitCategoryCompatibleSubscriptions(
         subscriptions,
         buildComparableIdSet([
           exerciseTypeId != null ? Math.round(exerciseTypeId) : SPLIT_OPEN_GAME_EXERCISE_TYPE_ID,
@@ -8699,7 +8700,7 @@ export default function GamesPage({
           directionId != null ? Math.round(directionId) : SPLIT_OPEN_GAME_DIRECTION_ID,
         ]),
         studioId,
-      );
+      ), subscriptions);
       setDetailsSplitSubscriptions(eligible);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
@@ -8759,10 +8760,13 @@ export default function GamesPage({
     target: createJoinSubscriptionPriceTarget({ gameId: gameRecordId,
       date: activeGameRecord?.booking?.date || null, fromTime: activeGameRecord?.booking?.timeFrom || null,
       durationMinutes: detailsDurationMinutes }),
-    subscriptionIds: detailsSplitSubscriptionOptions.map(option => option.subscriptionId), actorId: profileId,
+    subscriptionIds: detailsSplitQuoteOptions.map(option => option.subscriptionId), actorId: profileId,
     enabled: step === "details" && canCurrentUserCheckSplitSubscriptionsInDetails && !subscriptionUsageShadowEnabled && !detailsSplitSubscriptionsError,
     availabilityLoading: detailsSplitSubscriptionsLoading,
   });
+  const detailsSplitSubscriptionOptions = confirmedResidencyGameOptions(
+    detailsSplitQuoteOptions, detailsJoinPricePreview.bySubscriptionId,
+  );
   const shouldShowCurrentUserLeaveActionInDetails = !isCurrentUserOrganizerOfActiveGame
     && !isCurrentUserOrganizerByDetails;
   const canCurrentUserLeaveGameInDetails = Boolean(
@@ -10948,10 +10952,19 @@ export default function GamesPage({
       splitPayment: "organizer",
     });
 
-    const profile = await prepareGamePayment((actor) => preferredPaymentMode === "subscription"
-      && hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
-        clientId: actor.clientId, clientPhone: actor.clientPhone,
-        clientSubscriptionId: preferredClientSubscriptionId, spot: 1 }));
+    let pendingSubscriptionId: string | undefined;
+    const profile = await prepareGamePayment(actor => {
+      const ids = new Set([preferredClientSubscriptionId, ...splitSubscriptionQuoteOptions
+        .filter(option => option.residencyCandidate).map(option => option.subscriptionId)]);
+      for (const id of ids) {
+        if (id && hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
+          clientId: actor.clientId, clientPhone: actor.clientPhone, clientSubscriptionId: id, spot: 1 })) {
+          pendingSubscriptionId = id;
+          return true;
+        }
+      }
+      return false;
+    });
     if (!profile) {
       setLoadingPay(false);
       return;
@@ -10959,6 +10972,14 @@ export default function GamesPage({
     const clientId = profile.clientId;
     const clientPhone = profile.clientPhone;
 
+    const preferred = splitSubscriptionQuoteOptions.find(option => option.subscriptionId === preferredClientSubscriptionId);
+    if (!pendingSubscriptionId && preferredPaymentMode === "subscription"
+      && (!preferred || (preferred.residencyCandidate
+        && !splitSubscriptionPaymentOptions.some(option => option.subscriptionId === preferred.subscriptionId)))) {
+      setPayError("Условия выбранной подписки изменились. Обновите стоимость и выберите способ оплаты.");
+      setLoadingPay(false);
+      return;
+    }
     const shareAmount = activeSplitPaymentPromoConfig.enabled
       ? resolveSplitShareAmount(splitShareCount, activeSplitPaymentPromoConfig, duration)
       : paymentAmount != null && paymentAmount > 0
@@ -10967,10 +10988,11 @@ export default function GamesPage({
     const baseShareAmount = resolveSplitBaseShareAmount(activeSplitPaymentPromoConfig, duration);
     const discountAmount = Math.max(baseShareAmount - shareAmount, 0);
     const canUseSplitSubscription = splitHasEligibleSubscriptions;
-    const resolvedPaymentMode = preferredPaymentMode ?? (canUseSplitSubscription ? "subscription" : "one_time");
+    const resolvedPaymentMode = pendingSubscriptionId ? "subscription"
+      : preferredPaymentMode ?? (canUseSplitSubscription ? "subscription" : "one_time");
     const resolvedClientSubscriptionId =
       resolvedPaymentMode === "subscription"
-        ? (String(preferredClientSubscriptionId || "").trim() || null)
+        ? pendingSubscriptionId ?? (String(preferredClientSubscriptionId || "").trim() || null)
         : null;
     if (resolvedPaymentMode === "subscription" && !resolvedClientSubscriptionId) {
       setPayError("Не удалось определить выбранный абонемент. Выберите его повторно.");
@@ -11357,6 +11379,8 @@ export default function GamesPage({
     activeSplitPaymentPromoConfig,
     splitShareCount,
     splitHasEligibleSubscriptions,
+    splitSubscriptionQuoteOptions,
+    splitSubscriptionPaymentOptions,
     resolvedGameFormat,
     publicCreatePreciseRatingMetadata,
     buildCommunityAutopublishMetadata,
@@ -11833,8 +11857,8 @@ export default function GamesPage({
       return;
     }
     if (splitPaymentSelected) {
-      if (splitCheckoutMode === "subscription" && splitHasSubscriptionPaymentOptions) {
-        if (splitHasSubscriptionPaymentOptions && !selectedSplitSubscriptionId) {
+      if (splitCheckoutMode === "subscription") {
+        if (!selectedSplitSubscriptionId) {
           setPayError("Выберите абонемент для списания");
           return;
         }
@@ -11848,7 +11872,6 @@ export default function GamesPage({
   }, [
     splitPaymentSelected,
     splitCheckoutMode,
-    splitHasSubscriptionPaymentOptions,
     selectedSplitSubscriptionId,
     submitSplitGamePayment,
     handleMasterServicePay,
@@ -15652,7 +15675,7 @@ export default function GamesPage({
                     ordinaryPrice={`${formatPrice(splitShareAmount)} ₽`}
                     ordinaryPriceMinor={Math.round(splitShareAmount * 100)}
                     preview={publicSplitPricePreview}
-                    showPreview={splitHasSubscriptionPaymentOptions || splitSubscriptionsLoading}
+                    showPreview={splitSubscriptionQuoteOptions.length > 0 || splitSubscriptionsLoading}
                     showInfoBadge={shouldShowPublicSplitSubscriptionInfoBadge}
                   />
                 </button>
@@ -17509,6 +17532,7 @@ export default function GamesPage({
                     )}
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
+                      && detailsJoinPricePreview.state !== "checking"
                       && detailsSplitSubscriptionOptions.length === 0 && (
                       <div className="game-empty">Подходящий абонемент не найден</div>
                     )}

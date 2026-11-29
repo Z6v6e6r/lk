@@ -9324,13 +9324,26 @@ async function requestPadelSplitCreateWithPendingPoll(
   params: PadelSplitPaymentParams,
   options: PadelSplitPendingPollOptions | null = null,
 ): Promise<ApiResult<unknown>> {
+  const splitCreateAttempts = getSplitCreateAttempts();
+  const scope = buildPadelSplitAmbiguityScope(splitRequest, params);
+  const otherAttempt = () => ({ data: null, status: 409, error: { status: 409,
+    message: "По этому корту и времени уже есть незавершённое создание игры. Проверьте исходную попытку или откройте бронирования в ЛК.",
+    raw: { code: "SPLIT_CREATE_OTHER_ATTEMPT_PENDING" } } });
+  const pendingOperation = splitCreateAttempts.pendingOperation(scope);
+  if (pendingOperation && (params.paymentMode !== "subscription" || pendingOperation !== splitRequest.operationId)) {
+    return otherAttempt();
+  }
   if (params.paymentMode !== "subscription") return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
   const session = readAuthToken();
   const stopped = () => ({ data: null, status: 409, error: { status: 409,
     message: "Проверка остановлена. Откройте бронирования в личном кабинете.", raw: { code: "SPLIT_CREATE_RESULT_CANCELLED" } } });
   if (!session || options?.signal?.aborted) return stopped();
-  const splitCreateAttempts = getSplitCreateAttempts();
-  const attempt = splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
+  let attempt: ReturnType<SplitCreateAttempts["begin"]>;
+  try { attempt = splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "", scope); }
+  catch (error) {
+    if (error instanceof Error && error.message === "SPLIT_CREATE_OTHER_ATTEMPT_PENDING") return otherAttempt();
+    throw error;
+  }
   params = { ...params, paymentRef: attempt.paymentRef };
   let response: ApiResult<unknown>;
   try {
@@ -11796,4 +11809,21 @@ export async function apiFetchPadelSplitPaymentPromoConfig() {
     error: supportResponse.error,
     status: supportResponse.status,
   } satisfies ApiResult<PadelSplitPaymentPromoConfig>;
+}
+
+/** Read the current paid window for an owned Residency instance. No checkout operation is started. */
+export async function apiFetchActiveResidency(subscriptionId: string, signal: AbortSignal): Promise<unknown> {
+  const token = readAuthToken();
+  if (!token || !isSubscriptionNameLookupId(subscriptionId)) return null;
+  const candidates = resolveLkApiBaseUrlCandidates(SERV2, SERV2_FALLBACK);
+  for (const baseUrl of candidates.length ? candidates : [getServ2Origin()]) {
+    if (signal.aborted || readAuthToken() !== token) return null;
+    const result = await rawRequest<unknown>("/lk/subscriptions/residency-status", {
+      method: "POST", auth: true, baseUrl, signal, headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ clientSubscriptionId: subscriptionId }),
+    });
+    if (signal.aborted || readAuthToken() !== token) return null;
+    if (result.status !== null) return result.error ? null : result.data;
+  }
+  return null;
 }

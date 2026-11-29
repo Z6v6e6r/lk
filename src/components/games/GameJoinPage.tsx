@@ -1,3 +1,4 @@
+import { confirmedResidencyGameOptions, includeResidencyGameCandidates } from "./residencyGameOptions";
 import { createJoinSubscriptionPriceTarget } from "./subscriptionPricePreview";
 import { useSubscriptionPricePreview } from "./useSubscriptionPricePreview";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
@@ -90,6 +91,7 @@ type SplitJoinSubscriptionOption = {
   subscriptionId: string;
   name: string;
   balanceLabel: string;
+  residencyCandidate?: true;
 };
 
 function formatSplitJoinSubscriptionBalance(subscription: Subscription): string {
@@ -1055,17 +1057,17 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       const subscriptions = Array.isArray(subscriptionsResult.data?.content)
         ? subscriptionsResult.data.content
         : [];
-      const eligible = filterSplitCategoryCompatibleSubscriptions(
+      const eligible = includeResidencyGameCandidates(filterSplitCategoryCompatibleSubscriptions(
         subscriptions,
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_EXERCISE_TYPE_ID]),
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
         studioId,
-      );
+      ), subscriptions);
       const options = await Promise.all(eligible.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
         let resolvedName = String(subscription.name || "").trim();
-        if (profile.phone) {
+        if (profile.phone && !subscription.residencyCandidate) {
           try {
             const response = await apiFetchSubscriptioName(subscriptionId, profile.phone);
             resolvedName = String(response.data?.sertName || "").trim() || resolvedName;
@@ -1076,7 +1078,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return {
           subscriptionId,
           name: resolvedName || "Абонемент",
-          balanceLabel: formatSplitJoinSubscriptionBalance(subscription),
+          balanceLabel: subscription.residencyCandidate ? "Без списания визитов" : formatSplitJoinSubscriptionBalance(subscription),
+          ...(subscription.residencyCandidate ? { residencyCandidate: subscription.residencyCandidate } : {}),
         };
       }));
       if (subscriptionOptionsRequestRef.current !== requestId) return;
@@ -1104,6 +1107,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     enabled: Boolean(game && isSplitPaymentGame(game) && myDecision !== "JOINED" && !submitting
       && !subscriptionUsageShadowEnabled && !splitSubscriptionsError), availabilityLoading: splitSubscriptionsLoading,
   });
+
+  const confirmedSplitSubscriptionOptions = confirmedResidencyGameOptions(
+    splitSubscriptionOptions, joinPricePreview.bySubscriptionId,
+  );
 
   const confirmSplitJoinPayment = useCallback(
     async (paymentRef: string) => {
@@ -2107,13 +2114,14 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             )}
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
-              && splitSubscriptionOptions.length === 0 && (
+              && joinPricePreview.state !== "checking"
+              && confirmedSplitSubscriptionOptions.length === 0 && (
               <div className="game-empty">Подходящий абонемент не найден</div>
             )}
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
-              && splitSubscriptionOptions.length > 0 && (
-              <JoinSubscriptionOptions options={splitSubscriptionOptions} preview={joinPricePreview}
+              && confirmedSplitSubscriptionOptions.length > 0 && (
+              <JoinSubscriptionOptions options={confirmedSplitSubscriptionOptions} preview={joinPricePreview}
                 disabled={!canPrimaryAction} shareLabel={`1/${splitShareCount}`}
                 onJoin={id => { void submitDecision("join", "subscription", id); }} />
             )}

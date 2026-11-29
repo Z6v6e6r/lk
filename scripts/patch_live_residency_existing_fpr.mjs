@@ -1,6 +1,7 @@
 // Offline preparation. Pin the exact installed graph and preserve every edge and unrelated function.
 import { createHash } from 'node:crypto';
 import { addResidencyFprGatewayPricing, residencyContextSource } from './lib/residencyBookingSources.mjs';
+import { addCommercialResidencyGateway, addCommercialResidencyPreview, commercialResidencyStatusNodes } from './lib/residencyCommercialSources.mjs';
 import { buildExactGraphContract, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
 const sourceSha256 = 'f8a6e1d4732dabab8f4997dd281470b014e63636ad5234aeaa852d0ac153cd47';
@@ -16,7 +17,7 @@ const targets = [
 ];
 const hash = value => createHash('sha256').update(value).digest('hex');
 
-function patchNode(source, gateway) {
+function patchNode(source, target) {
   const start = source.indexOf('const RESIDENCY_PRODUCT_ID =');
   const validator = source.indexOf('\nfunction validateResidencyBookingContext(', start);
   const endMarker = '} catch { fail(); }\n}';
@@ -27,7 +28,9 @@ function patchNode(source, gateway) {
   const useQuoteContext = code => code.replaceAll('validateResidencyBookingContext(', 'validateResidencyQuoteContext(');
   const next = useQuoteContext(source.slice(0,start)) + residencyContextSource()
     + useQuoteContext(source.slice(end+endMarker.length));
-  return gateway ? addResidencyFprGatewayPricing(next) : next;
+  if (target.gateway) return addCommercialResidencyGateway(addResidencyFprGatewayPricing(next));
+  if (target.id === 'lk_subscription_price_preview_20260908_router') return addCommercialResidencyPreview(next);
+  return next;
 }
 
 export function composeExistingResidencyFprFlow(liveBytes) {
@@ -40,13 +43,16 @@ export function composeExistingResidencyFprFlow(liveBytes) {
       || node.wires?.length!==target.outputs || hash(node.func)!==target.sha256) {
       throw new Error('Existing-resident FPR function preimage drift: '+target.id);
     }
-    node.func=patchNode(node.func,target.gateway);
+    node.func=patchNode(node.func,target);
     new Function('msg','node','global','env','flow',node.func);
   }
+  const preview = flow.find(node => node.id === 'lk_subscription_price_preview_20260908_router');
+  const additions = commercialResidencyStatusNodes(preview.z);
+  flow.push(...additions);
   const candidateBytes=Buffer.from(JSON.stringify(flow,null,2)+'\n');
   const contract=buildExactGraphContract({
     liveBytes,candidateBytes,deploymentId:'lk1-residency-existing-fpr',
-    allowedChanges:targets.map(({id})=>({id,fields:['func']})),allowedAdditionIds:[],
+    allowedChanges:targets.map(({id})=>({id,fields:['func']})),allowedAdditionIds:additions.map(({id})=>id),
   });
   validateReviewedFlowContract({liveBytes,candidateBytes,contract});
   return {candidateBytes,contract};
