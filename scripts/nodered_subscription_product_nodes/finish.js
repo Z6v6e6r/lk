@@ -1,5 +1,5 @@
 const identity = msg._subscriptionProduct;
-const ok = msg.statusCode === 200 && msg.payload?.productId === identity?.productId;
+const ok = identity?.caller !== 'names' && msg.statusCode === 200 && msg.payload?.productId === identity?.productId;
 delete msg._subscriptionProduct;
 delete msg.headers; delete msg.error; delete msg.url; delete msg.method;
 if (identity?.caller === 'booking') {

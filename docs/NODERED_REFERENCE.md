@@ -137,6 +137,22 @@ is changed by this increment.
   The existing `apiFetchSubscriptioName` signature remains compatible but ignores
   phone and returns `{sertName}`. It verifies end-user profile and current owned
   subscriptions even on a hit. Wrong owner is rejected; phone is never authority.
+- The LK1 cabinet can read up to 12 distinct names with
+  `GET /lk/subscriptions/product?subIds=<instance>,<instance>`. The same authenticated
+  route reads the current Viva profile and complete owned list once per batch.
+  It verifies instance, owner and product aliases for each requested ID. HTTP 200
+  returns `{content:[{subscriptionId,sertName}]}` with the names it verified. An
+  unavailable individual item is omitted. Failed account proof fails the request.
+  Each metadata miss can still require its own Admin detail and existing Mongo lease.
+  The batch has a 25-second resolver budget and never authorizes bookings.
+- The cabinet waits up to 500 ms for renewal history to join the visible cards'
+  name request. Cards render while both loads run. Later history can send a second
+  batch for IDs that have not been attempted. The old singular route contract is
+  available for existing clients and product identity consumers.
+- Prepare the change with `scripts/prepare_subscription_name_batch_release.mjs`
+  against a fresh private 147 workspace. The reviewed candidate replaces only the
+  three product Function node bodies. Publish the verified backend before the
+  frontend begins sending `subIds`. The Nginx path and configuration are shared.
 - Collection `lk_subscription_product_identity` uses deterministic unique `_id`
   keys: `[instance, tenant, verified-client, instance]`, `[product, tenant, product]`,
   and `[lock, tenant, verified-client, instance]`. The existing MongoDB client is

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { composeSubscriptionProductIdentityArtifacts, GATEWAY_ID, PRODUCT_PATH, id } from '../patch_live_subscription_product_identity.mjs';
+import { composeSubscriptionNameBatchArtifacts } from '../prepare_subscription_name_batch_release.mjs';
 const dir = new URL('../nodered_subscription_product_nodes/', import.meta.url);
 const source = name => fs.readFileSync(new URL(name + '.js', dir), 'utf8');
 const execute = (name, msg, globals = {}) => new Function('msg', 'global', source(name))(msg, { get: key => globals[key] });
@@ -21,6 +22,9 @@ const request = (overrides = {}) => ({ _msgid: randomUUID(), _subscriptionProduc
   caller: 'name', step: 'start', tenantKey: tenant, subscriptionId: sub, authHeader: auth,
   requestId: randomUUID(), startedAt: Date.now(), ...overrides,
 } });
+const batchRequest = (query = { subIds: [sub, sub2].join(',') }, authorization = auth) => execute('entry', {
+  _msgid: randomUUID(), req: { headers: { authorization }, query },
+});
 function matches(row, query) {
   return Object.entries(query).every(([k, v]) => k === '$or' ? v.some(q => matches(row, q))
     : v && typeof v === 'object' ? ('$lte' in v ? row?.[k] <= v.$lte : '$exists' in v ? (row?.[k] !== undefined) === v.$exists : false)
@@ -56,7 +60,7 @@ function harness(options = {}) {
         const url = new URL(msg.url); assert.equal(url.origin, 'https://api.vivacrm.ru');
         calls.push(url.pathname); msg.statusCode = 200;
         if (url.pathname.endsWith('/profile')) msg.payload = { id: settings.actor };
-        else if (url.pathname.includes('/end-user/')) msg.payload = { content: settings.owned.map(subscriptionId => ({ subscriptionId, purchaseDate: '2026-09-05T06:40:00', status: 'ACTIVE', visitsLeft: 300, ...settings.ownedFields })), totalElements: settings.owned.length, ...settings.pagination };
+        else if (url.pathname.includes('/end-user/')) msg.payload = { content: settings.owned.map(subscriptionId => ({ subscriptionId, purchaseDate: '2026-09-05T06:40:00', status: 'ACTIVE', visitsLeft: 300, ...settings.ownedFields, ...settings.ownedFieldsById?.[subscriptionId] })), totalElements: settings.owned.length, ...settings.pagination };
         else {
           await new Promise(resolve => setTimeout(resolve, settings.adminDelay || 0));
           msg.payload = settings.detail || { subscriptionId: msg._subscriptionProduct.subscriptionId, product: { id: product, name: settings.name }, status: 'ACTIVE', visitsLeft: 300 };
@@ -71,6 +75,82 @@ function harness(options = {}) {
   }
   return { run, db, calls, writes, settings, adminCalls: () => calls.filter(p => !p.includes('/end-user/')).length };
 }
+test('a two-name batch verifies one profile and one owned list and returns only display metadata', async () => {
+  const seed = harness();
+  await seed.run(request()); await seed.run(request({ subscriptionId: sub2 }));
+  const h = harness({ db: seed.db });
+  const result = await h.run(batchRequest());
+  const reply = execute('finish', result)[1];
+  assert.equal(reply.statusCode, 200);
+  assert.equal(reply.headers['Cache-Control'], 'no-store');
+  assert.deepEqual(reply.payload, { content: [sub, sub2].map(subscriptionId => ({ subscriptionId, sertName: 'Fixture annual' })) });
+  assert.equal(reply._subscriptionProduct, undefined);
+  assert.deepEqual(h.calls, [
+    '/end-user/api/v1/iSkq6G/profile', '/end-user/api/v1/iSkq6G/subscriptions',
+  ]);
+  assert.equal(h.writes.length, 0);
+});
+
+test('batch checks per-item ownership and product aliases even on a cache hit', async () => {
+  const seed = harness();
+  await seed.run(request()); await seed.run(request({ subscriptionId: sub2 }));
+  for (const options of [
+    { owned: [sub] }, { owned: [sub, sub2, sub2] },
+    { ownedFieldsById: { [sub2]: { clientId: randomUUID() } } },
+    { ownedFieldsById: { [sub2]: { clientSubscriptionId: sub } } },
+    { ownedFieldsById: { [sub2]: { template: { id: randomUUID() } } } },
+  ]) {
+    const h = harness({ db: seed.db, ...options });
+    const reply = execute('finish', await h.run(batchRequest()))[1];
+    assert.deepEqual(reply.payload, { content: [{ subscriptionId: sub, sertName: 'Fixture annual' }] });
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test('batch rejects malformed input and incomplete account proof before any metadata work', async () => {
+  for (const query of [
+    { subIds: '' }, { subIds: [sub, sub2] }, { subIds: `${sub},${sub}` },
+    { subIds: sub, subId: sub }, { subIds: Array.from({ length: 13 }, randomUUID).join(',') },
+  ]) {
+    const h = harness();
+    assert.equal((await h.run(batchRequest(query))).statusCode, 400);
+    assert.equal(h.calls.length, 0);
+  }
+  const unauthorized = harness();
+  assert.equal((await unauthorized.run(batchRequest(undefined, ''))).statusCode, 401);
+  assert.equal(unauthorized.calls.length, 0);
+  for (const input of [{ actor: 'fixture-invalid' }, { pagination: { last: false } }, { pagination: { totalElements: 50 } }]) {
+    const h = harness(input);
+    const reply = await h.run(batchRequest());
+    assert.ok(reply.statusCode >= 400);
+    assert.equal(h.adminCalls(), 0);
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test('a failed cold name does not suppress a second authorized name or repeat ownership', async () => {
+  const seed = harness(); await seed.run(request({ subscriptionId: sub2 }));
+  const h = harness({ db: seed.db, adminStatus: 502 });
+  const result = await h.run(batchRequest());
+  assert.deepEqual(result.payload, { content: [{ subscriptionId: sub2, sertName: 'Fixture annual' }] });
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.adminCalls(), 1);
+  assert.equal(h.db.get(key('lock', actor, sub)).owner, null);
+});
+
+test('an expired batch releases an acknowledged in-flight claim and does not return a late name', () => {
+  const msg = batchRequest();
+  Object.assign(msg._subscriptionProduct, { step: 'claim', startedAt: Date.now() - 26_000,
+    subscriptionId: sub, lockKey: key('lock', actor, sub), batch: { pending: [], content: [] } });
+  msg.payload = { acknowledged: true, modifiedCount: 1 };
+  const release = execute('router', msg)[2];
+  assert.equal(release._subscriptionProduct.step, 'released');
+  assert.deepEqual(release.payload[1], { $set: { leaseUntil: 0, owner: null } });
+  release.payload = { acknowledged: true, matchedCount: 1 };
+  assert.deepEqual(execute('router', release)[3].payload, { content: [] });
+});
+
 test('miss saves minimal metadata; next login and restarted resolver make zero ADMIN reads', async () => {
   const h = harness(); let r = await h.run(request()); assert.equal(r.statusCode, 200); assert.equal(h.adminCalls(), 1);
   assert.equal(r.payload.sertName, 'Fixture annual'); assert.equal(r.headers, undefined);
@@ -207,6 +287,20 @@ test('policy projection uses verified product and fresh dates; conflicts fail cl
   assert.deepEqual(project({ ...ctx, actorClientId: randomUUID() }, [row]), []);
 });
 const fixture = process.env.SUBSCRIPTION_PRODUCT_FLOW_FIXTURE;
+const installed = process.env.SUBSCRIPTION_NAME_BATCH_FLOW_FIXTURE;
+test('batch overlay preserves installed DTO and rejects same-arity wire drift', { skip: !installed }, () => {
+  const source = fs.readFileSync(installed);
+  const before = JSON.parse(source);
+  const built = composeSubscriptionNameBatchArtifacts(source, sha256(source));
+  const finishSource = before.find(node => node.id === id('finish')).func;
+  const installedFinish = JSON.parse(built.candidateBytes).find(node => node.id === id('finish')).func;
+  assert.equal(installedFinish.replace("identity?.caller !== 'names' && ", ''), finishSource);
+  assert.deepEqual(built.contract.allowedChanges.map(change => change.id).sort(), ['entry', 'finish', 'router'].map(id).sort());
+  before.find(node => node.id === id('router')).wires[3] = [id('debug')];
+  const drift = Buffer.from(JSON.stringify(before));
+  assert.throws(() => composeSubscriptionNameBatchArtifacts(drift, sha256(drift)), /node preimage drift: router/);
+});
+
 test('retained exact flow composes atomically; source/wire/route drift rejected; manual refresh has no timer', { skip: !fixture }, () => {
   const bytes = fs.readFileSync(fixture), before = JSON.parse(bytes); const packet = composeSubscriptionProductIdentityArtifacts(bytes, 'fixture-product-identity');
   assert.equal(packet.contract.allowedChanges.length, 1); const gateway = packet.candidate.find(n => n.id === GATEWAY_ID);
