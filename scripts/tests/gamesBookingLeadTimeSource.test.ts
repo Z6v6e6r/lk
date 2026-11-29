@@ -43,7 +43,10 @@ test("split payment prepares the slot before CREATE and permits only an existing
   assert.ok(handlerStart >= 0 && handlerEnd > handlerStart, "split-payment handler must exist");
   assert.ok(revalidateIndex >= 0, "split payment must revalidate the selected slot");
   assert.ok(payIndex > revalidateIndex, "split revalidation must run before payment creation");
-  assert.match(handlerSource.slice(revalidateIndex, payIndex), /preferredPaymentMode === "subscription"\s*&& hasPendingPadelSplitCreate\(/);
+  const preparation = handlerSource.slice(revalidateIndex, payIndex);
+  assert.match(preparation, /hasPendingPadelSplitCreate\([\s\S]*?clientSubscriptionId: id[\s\S]*?pendingSubscriptionId = id;\s*return true;/);
+  assert.match(preparation, /resolvedPaymentMode = pendingSubscriptionId \? "subscription"/);
+  assert.match(preparation, /pendingSubscriptionId \?\? \(String\(preferredClientSubscriptionId/);
 });
 
 test("slot revalidation fails closed when Viva cannot confirm availability", () => {

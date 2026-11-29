@@ -58,6 +58,8 @@ function harness(stage) {
     buildBaseRedirectUrl: () => 'synthetic-url', PAYMENT_REF_QUERY_KEY: 'ref', activeSplitPaymentPromoConfig: { enabled: false },
     paymentAmount: 8000, splitShareCount: 4, DEFAULT_PADEL_SPLIT_PAYMENT_PROMO_CONFIG: { baseShareAmount: 2000 },
     resolveSplitBaseShareAmount: () => 2000, splitHasEligibleSubscriptions: true,
+    splitSubscriptionQuoteOptions: [{ subscriptionId: 'subscription' }],
+    splitSubscriptionPaymentOptions: [{ subscriptionId: 'subscription' }],
     SPLIT_OPEN_GAME_DIRECTION_ID: 4588, SPLIT_OPEN_GAME_EXERCISE_TYPE_ID: 1613,
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
@@ -348,4 +350,32 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   owner.abort();
   read.resolve({ data: [] });
   await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('a withdrawn Residency quote blocks a new CREATE without switching to one-time payment', async () => {
+  const h = harness('slot');
+  h.context.splitSubscriptionQuoteOptions = [{ subscriptionId: 'subscription', residencyCandidate: true }];
+  h.context.splitSubscriptionPaymentOptions = [];
+  const submit = h.submit();
+  await flush();
+  h.read.resolve({ data: [] });
+  await submit;
+  assert.equal(h.state.writes, 0);
+  assert.match(h.state.error, /Условия выбранной подписки изменились/);
+  assert.equal(h.visual().busy, false);
+});
+
+test('a pending Residency CREATE uses its original instance even after the quote is withdrawn', async () => {
+  const h = harness('slot');
+  h.context.splitSubscriptionQuoteOptions = [{ subscriptionId: 'subscription', residencyCandidate: true }];
+  h.context.splitSubscriptionPaymentOptions = [];
+  h.context.hasPendingPadelSplitCreate = params => params.clientSubscriptionId === 'subscription';
+  let checked = null;
+  h.context.apiCreatePadelSplitGamePayment = async params => {
+    checked = { paymentMode: params.paymentMode, clientSubscriptionId: params.clientSubscriptionId };
+    return { data: null, status: 202, error: { status: 202, raw: { state: 'PENDING_CONFIRMATION' } } };
+  };
+  await h.submit();
+  assert.equal(h.state.slotReads, 0);
+  assert.deepEqual(checked, { paymentMode: 'subscription', clientSubscriptionId: 'subscription' });
 });

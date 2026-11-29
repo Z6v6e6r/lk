@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { includeResidencyGameCandidates } from '../../src/components/games/residencyGameOptions.ts';
 
 // Execute the production hooks, including the actual request/error handling.
 const source = readFileSync('src/components/games/GamesPage.tsx', 'utf8');
@@ -43,7 +44,7 @@ function harness() {
     subscriptionPrefetchReadyRef: { current: false },
     splitSubscriptionsLoading: false, splitSubscriptions: [], splitSubscriptionNamesById: {},
     formatDateLocalIso: value => value, matchesCourtNameByGameFormat: () => true,
-    filterSplitEligibleSubscriptions: values => values, normalizeComparableId: value => value,
+    filterSplitEligibleSubscriptions: values => values, includeResidencyGameCandidates, normalizeComparableId: value => value,
     apiFetchMasterServiceTimeslots: () => timetable.promise,
     apiFetchSubscriptions: () => { calls++; return subscriptions.promise; },
     apiFetchProfile: async () => ({ data: { phone: '' } }),
