@@ -10,6 +10,44 @@ export function storefrontPlanKeysForSearch(search: string): readonly Storefront
     : storefrontPlanKeys.filter(key => key !== 'academy');
 }
 
+export function isSubHabCatalogue(pathname: string, search: string): boolean {
+  return (pathname === '/sub_hab' || pathname === '/sub_hab/')
+    && new URLSearchParams(search).get('plans') !== 'ra,academy';
+}
+
+export function subHabAdditionalPlans(residencyPriceMinor: number | null): SubscriptionPlanView[] {
+  return [
+    {
+      id: 'residency',
+      label: 'Резидент',
+      labelKind: 'plain',
+      benefitGroups: [],
+      billingOptions: [{
+        id: 'monthly',
+        label: '30 дней',
+        priceSuffix: '/ 30 дней',
+        priceMinor: residencyPriceMinor,
+        ctaDisabled: residencyPriceMinor === null,
+        ctaLabel: residencyPriceMinor === null ? 'Сейчас недоступно' : 'Стать резидентом',
+      }],
+    },
+    {
+      id: 'ra-boost',
+      label: 'РАбуста',
+      labelKind: 'plain',
+      benefitGroups: [],
+      billingOptions: [{
+        id: 'weekly',
+        label: '7 дней',
+        priceSuffix: '/ 7 дней',
+        priceMinor: null,
+        ctaDisabled: true,
+        ctaLabel: 'Пока недоступно',
+      }],
+    },
+  ];
+}
+
 export interface StorefrontStatus {
   counterKey: string | null;
   priceMinor: number | null;

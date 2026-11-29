@@ -1,4 +1,3 @@
-import { storefrontPlanKeysForSearch } from '../../src/components/subscription-storefront/catalog.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -10,10 +9,35 @@ import {
   ATLANTY_MONTHLY_PRODUCT_ID, ATLANTY_ANNUAL_PRODUCT_ID, TOPOCRATY_PLAN_ID, TOPOCRATY_PRODUCT_ID,
   PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID,
   FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS, FRIENDSHIP_TWO_HOURS_TYPE_IDS,
-  parseFriendshipTwoHoursProduct,
+  isSubHabCatalogue, parseFriendshipTwoHoursProduct, storefrontPlanKeysForSearch, subHabAdditionalPlans,
 } from '../../src/components/subscription-storefront/catalog.ts';
+import { fastOfferKey, isFastOffer } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
 
 const available = { counterKey: 'ra', priceMinor: 2380000, canPurchase: true, bindingReady: true, unlimited: false, remainingCount: 12, totalLimit: 100 };
+
+test('additional offers belong to the standard sub_hab catalogue', () => {
+  assert.equal(isSubHabCatalogue('/sub_hab', ''), true);
+  assert.equal(isSubHabCatalogue('/sub_hab/', '?channel=dev'), true);
+  assert.equal(isSubHabCatalogue('/sub_hab', '?plans=ra,academy'), false);
+  assert.equal(isSubHabCatalogue('/subsription', ''), false);
+});
+
+test('only a confirmed Residency quote enables a new purchase from the additional cards', () => {
+  const [residency, boost] = subHabAdditionalPlans(79_000);
+  assert.equal(residency.label, 'Резидент');
+  assert.equal(residency.billingOptions[0].priceMinor, 79_000);
+  assert.equal(residency.billingOptions[0].ctaDisabled, false);
+  assert.equal(fastOfferKey(residency.id, residency.billingOptions[0].id), 'residency');
+  const [unavailable] = subHabAdditionalPlans(null);
+  assert.equal(unavailable.billingOptions[0].priceMinor, null);
+  assert.equal(unavailable.billingOptions[0].ctaDisabled, true);
+
+  assert.equal(boost.label, 'РАбуста');
+  assert.equal(boost.billingOptions[0].priceMinor, null);
+  assert.equal(boost.billingOptions[0].ctaDisabled, true);
+  assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), null);
+  assert.equal(isFastOffer(boost.id), false);
+});
 
 /**
  * The Viva product record the plan promises: the two free hours of open game
