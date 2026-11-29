@@ -10610,14 +10610,74 @@ export async function apiFetchSubscriptioName(
   });
 }
 
+export const SUBSCRIPTION_NAME_BATCH_LIMIT = 12;
+const SUBSCRIPTION_NAME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isSubscriptionNameLookupId(value: unknown): value is string {
+  return typeof value === "string" && SUBSCRIPTION_NAME_ID.test(value);
+}
+
+interface SubscriptionNameBatch {
+  content: { subscriptionId: string; sertName: string }[];
+}
+
+function normalizeSubscriptionNames(value: unknown, requested: Set<string>): SubscriptionNameBatch | null {
+  if (!isRecord(value) || !Array.isArray(value.content) || value.content.length > requested.size) return null;
+  const seen = new Set<string>();
+  const content: SubscriptionNameBatch["content"] = [];
+  for (const item of value.content) {
+    if (!isRecord(item) || typeof item.subscriptionId !== "string" || !requested.has(item.subscriptionId)
+      || seen.has(item.subscriptionId) || typeof item.sertName !== "string" || item.sertName.length > 500
+      || !item.sertName.trim()) return null;
+    seen.add(item.subscriptionId);
+    content.push({ subscriptionId: item.subscriptionId, sertName: item.sertName.trim() });
+  }
+  return { content };
+}
+
+export async function apiFetchSubscriptionNames(ids: string[]): Promise<ApiResult<SubscriptionNameBatch>> {
+  const unique = [...new Set(ids)].sort();
+  if (!unique.length || unique.length > SUBSCRIPTION_NAME_BATCH_LIMIT || !unique.every(isSubscriptionNameLookupId)
+    || new Set(unique.map(id => id.toLowerCase())).size !== unique.length) {
+    return { data: null, error: { status: 400, message: "Некорректный список абонементов" }, status: 400 };
+  }
+  const token = readAuthToken();
+  if (!token) return { data: null, error: { status: 401, message: "Не авторизован" }, status: 401 };
+  const requested = new Set(unique);
+  const result = await readSubscriptionSnapshot<SubscriptionNameBatch>({
+    key: JSON.stringify(["names", unique, API_BASE, TENANT_KEY, SERV2, SERV2_FALLBACK, IS_DEV_RELEASE_CHANNEL]),
+    token,
+    currentToken: readAuthToken,
+    sanitize: value => {
+      const normalized = normalizeSubscriptionNames(value, requested);
+      return normalized?.content.length === requested.size ? normalized : null;
+    },
+    load: async () => {
+      const response = await fetchSubscriptionProduct<SubscriptionNameBatch>(`/lk/subscriptions/product?subIds=${encodeURIComponent(unique.join(","))}`, token);
+      if (response.error) return response;
+      const data = normalizeSubscriptionNames(response.data, requested);
+      return data
+        ? { data, error: null, status: response.status }
+        : { data: null, error: { status: null, message: "Некорректный ответ со списком названий" }, status: null };
+    },
+  });
+  return readAuthToken() === token ? result : {
+    data: null, error: { status: 409, message: "Сессия изменилась. Обновите список абонементов." }, status: 409,
+  };
+}
+
 async function fetchSubscriptionName(subId: string): Promise<ApiResult<SubscriptionName>> {
+  return fetchSubscriptionProduct(`/lk/subscriptions/product?subId=${encodeURIComponent(subId)}`);
+}
+
+async function fetchSubscriptionProduct<T>(path: string, token?: string): Promise<ApiResult<T>> {
   const candidates = resolveLkApiBaseUrlCandidates(SERV2, SERV2_FALLBACK);
   try {
     return await runWithAbortTimeout(35_000, async (signal) => {
-      let result: ApiResult<SubscriptionName> = { data: null, error: { status: null, message: "Ошибка сети" }, status: null };
+      let result: ApiResult<T> = { data: null, error: { status: null, message: "Ошибка сети" }, status: null };
       for (const baseUrl of candidates.length ? candidates : [getServ2Origin()]) {
-        result = await rawRequest<SubscriptionName>(`/lk/subscriptions/product?subId=${encodeURIComponent(subId)}`, {
-          method: "GET", auth: true, baseUrl, signal,
+        result = await rawRequest<T>(path, {
+          method: "GET", auth: true, baseUrl, signal, headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
         if (signal.aborted || (result.status !== null && result.status < 500)) break;
       }
