@@ -16,18 +16,20 @@ export const committedProof = (ctx,d) => {
 // Photo requests bind the normalized JPEG bytes and caption semantics. Existing text receipts keep v1.
 export const STATION_PHOTO_MAX_BYTES = 512 * 1024;
 const stationPhotoFields = ['sha256','size','hasCaption'];
+export const stationPhotoUsesVersions = photo =>
+  photo?.storageMode === 'versioned' || photo?.storageMode === 'sealed-versioned';
 export const stationPhotoVersionIdValid = versionId =>
   typeof versionId === 'string' && /^[!-~]{1,1024}$/.test(versionId) && versionId !== 'null';
 export const stationPhotoLocatorValid = locator => smKeys(locator, ['uploadId','versionId']) &&
   smUuid(locator.uploadId) && locator.uploadId.length === 36 && stationPhotoVersionIdValid(locator.versionId);
 export const stationPhotoValid = photo => (smKeys(photo, stationPhotoFields) ||
-  (photo?.storageMode === 'versioned' && smKeys(photo, [...stationPhotoFields,'storageMode']))) &&
+  (stationPhotoUsesVersions(photo) && smKeys(photo, [...stationPhotoFields,'storageMode']))) &&
   typeof photo.sha256 === 'string' && /^[a-f0-9]{64}$/.test(photo.sha256) &&
   Number.isInteger(photo.size) && photo.size > 0 && photo.size <= STATION_PHOTO_MAX_BYTES &&
   typeof photo.hasCaption === 'boolean';
 
 export function stationPhotoReceiptValid(photo) {
-  if (photo?.storageMode !== 'versioned') return stationPhotoValid(photo);
+  if (!stationPhotoUsesVersions(photo)) return stationPhotoValid(photo);
   if (!smKeys(photo, [...stationPhotoFields,'storageMode','object'])) return false;
   const { object, ...input } = photo;
   return stationPhotoValid(input) && stationPhotoLocatorValid(object);

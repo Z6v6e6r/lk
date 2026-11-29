@@ -128,14 +128,14 @@ function versionedStorage() {
     const input = command.input;
     calls.push({ command: command.constructor.name, input });
     if (command instanceof PutObjectCommand) {
-      const row = { bytes: input.Body, versionId: 'fixture-version.' };
+      const row = { bytes: input.Body, contentType: input.ContentType, versionId: 'fixture-version.' };
       keys.set(input.Key, { latest: row, versions: new Map([[row.versionId,row]]) });
       if (state.loseAck) throw Error('lost ACK');
       return state.omitVersionOnPut ? {} : { VersionId: row.versionId };
     }
     const bucket = keys.get(input.Key);
     const row = input.VersionId ? bucket.versions.get(input.VersionId) : bucket.latest;
-    return { ContentType: 'image/jpeg', ContentLength: row.bytes.length,
+    return { ContentType: row.contentType, ContentLength: row.bytes.length,
       VersionId: state.returnedVersionId ?? row.versionId, Body: Readable.from([row.bytes]) };
   }};
   return { storage:{ sdk:{GetObjectCommand,PutObjectCommand}, client, bucket:'fixture' }, calls, keys, state };
@@ -173,15 +173,57 @@ test('a lost versioned PUT acknowledgment is checked at the same key and then at
   await assert.rejects(putStationPhotoObject(storage,uid(4),versionedPhoto,bytes), /VERSION_REQUIRED/);
 });
 
-test('a competing photo locator cannot replace the selected version, including during worker recovery', async () => {
+const sealedPhoto = { ...photo, storageMode:'sealed-versioned' };
+
+test('a public object contains authenticated ciphertext under a random key and pins the exact version', async () => {
+  const { storage, calls, keys, state } = versionedStorage();
+  const id = uid(4);
+  storage.encryptionKey = crypto.randomBytes(32);
+  state.loseAck = true;
+  const object = await putStationPhotoObject(storage, id, sealedPhoto, bytes);
+  const upload = calls[0].input;
+  assert.equal(upload.Key,'lk-station-chat/sealed-v1/' + object.uploadId);
+  assert.ok(!upload.Key.includes(id) && !upload.Key.includes(photo.sha256));
+  assert.equal(upload.ContentType,'application/octet-stream');
+  assert.equal(upload.ContentLength,bytes.length+28);
+  assert.equal(upload.Metadata,undefined);
+  assert.equal(upload.ContentMD5,crypto.createHash('md5').update(upload.Body).digest('base64'));
+  const envelope = keys.get(upload.Key).versions.get(object.versionId);
+  assert.notDeepEqual(envelope.bytes.subarray(28),bytes);
+  assert.equal(calls[1].input.VersionId,undefined);
+  assert.equal(calls[2].input.VersionId,object.versionId);
+  const read = () => readStationPhotoObject(storage,id,{...sealedPhoto,object});
+  assert.deepEqual(await read(),bytes);
+  const second = await putStationPhotoObject(storage,id,sealedPhoto,bytes);
+  const secondUpload = calls.at(-3).input;
+  assert.notEqual(second.uploadId,object.uploadId);
+  assert.notDeepEqual(secondUpload.Body.subarray(0,12),envelope.bytes.subarray(0,12));
+  keys.get(upload.Key).versions.set(object.versionId,{...envelope,bytes:secondUpload.Body});
+  await assert.rejects(read(), /INTEGRITY/);
+  const tampered = Buffer.from(envelope.bytes);
+  tampered[tampered.length-1] ^= 1;
+  keys.get(upload.Key).versions.set(object.versionId,{...envelope,bytes:tampered});
+  await assert.rejects(read(), /INTEGRITY/);
+});
+
+test('a missing or conflicting encryption configuration stops before contacting S3', async () => {
+  const { storage, calls } = versionedStorage();
+  const id = uid(4);
+  await assert.rejects(putStationPhotoObject(storage,id,sealedPhoto,bytes), /STORAGE_UNAVAILABLE/);
+  storage.encryptionKey=crypto.randomBytes(32);
+  await assert.rejects(putStationPhotoObject(storage,id,versionedPhoto,bytes), /STORAGE_UNAVAILABLE/);
+  assert.deepEqual(calls,[]);
+});
+
+for (const storedPhoto of [versionedPhoto,sealedPhoto]) test(`a competing ${storedPhoto.storageMode} locator cannot replace the selected version during worker recovery`, async () => {
   const db = messageDb();
   const winner = { uploadId: uid(9), versionId: 'stored-first' };
   const other = { uploadId: uid(6), versionId: 'stored-second' };
-  const request = operation(db,{photo:versionedPhoto});
+  const request = operation(db,{photo:storedPhoto});
   const failed = await runStationMessage(db,request,{
     storePhoto: async () => other,
     before(op) {
-      if (op.ctx.step==='photo_locator_write') db.tables.get(messages)[0].photo={...versionedPhoto,object:winner};
+      if (op.ctx.step==='photo_locator_write') db.tables.get(messages)[0].photo={...storedPhoto,object:winner};
       if (op.ctx.step==='event_write') return { skip:true, error:true };
     },
   });
@@ -190,8 +232,8 @@ test('a competing photo locator cannot replace the selected version, including d
   const row=db.tables.get(messages)[0];
   assert.deepEqual(row.photo.object,winner);
   assert.equal(stationPhotoMessageAllowed({communityId:row.communityId,messageId:row.id},row),true);
-  assert.equal(stationPhotoMessageAllowed({communityId:row.communityId,messageId:row.id},{...row,photo:versionedPhoto}),false);
-  const replay=await runStationMessage(db,operation(db,{photo:versionedPhoto}),{storePhoto:()=>assert.fail('replay must not upload')});
+  assert.equal(stationPhotoMessageAllowed({communityId:row.communityId,messageId:row.id},{...row,photo:storedPhoto}),false);
+  const replay=await runStationMessage(db,operation(db,{photo:storedPhoto}),{storePhoto:()=>assert.fail('replay must not upload')});
   assert.equal(replay.response.status,200);
   assert.deepEqual(replay.response.body.message.photo,{hasCaption:false});
   assert.equal(JSON.stringify(replay.response).includes(winner.versionId),false);

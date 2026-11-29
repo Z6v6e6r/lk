@@ -25,14 +25,17 @@ function photoStorage() {
   const bucket = env.get('LK_STATION_CHAT_PHOTO_BUCKET'), region = env.get('LK_STATION_CHAT_PHOTO_REGION');
   const accessKeyId = env.get('LK_STATION_CHAT_PHOTO_ACCESS_KEY'), secretAccessKey = env.get('LK_STATION_CHAT_PHOTO_SECRET_KEY');
   const endpoint = env.get('LK_STATION_CHAT_PHOTO_ENDPOINT');
+  const storageMode = env.get('LK_STATION_CHAT_PHOTO_STORAGE_MODE') || 'conditional';
+  const key = env.get('LK_STATION_CHAT_PHOTO_ENCRYPTION_KEY');
   if (!bucket || !region || !accessKeyId || !secretAccessKey ||
-      (endpoint && !/^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?\/?$/i.test(endpoint))) throw Error('STATION_PHOTO_STORAGE_UNAVAILABLE');
+      (endpoint && !/^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?\/?$/i.test(endpoint)) ||
+      (storageMode === 'sealed-versioned' ? (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) : key !== undefined)) throw Error('STATION_PHOTO_STORAGE_UNAVAILABLE');
   const client = new s3.S3Client({
     region, credentials: {accessKeyId, secretAccessKey},
     ...(endpoint ? {endpoint, forcePathStyle: true} : {}), maxAttempts: 1,
     requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED',
   });
-  return { sdk: s3, client, bucket };
+  return { sdk: s3, client, bucket, encryptionKey: key === undefined ? undefined : Buffer.from(key, 'hex') };
 }
 async function withPhotoStorage(work) {
   const inFlight = context.get('photoIO') || 0;
@@ -40,7 +43,7 @@ async function withPhotoStorage(work) {
   context.set('photoIO', inFlight + 1);
   let storage;
   try { storage = photoStorage(); return await work(storage); }
-  finally { storage?.client.destroy(); context.set('photoIO', context.get('photoIO') - 1); }
+  finally { storage?.encryptionKey?.fill(0); storage?.client.destroy(); context.set('photoIO', context.get('photoIO') - 1); }
 }
 `;
 
@@ -48,7 +51,7 @@ const prepareSource = String.raw`
 const deny = (status, error) => [null, photoError(status, error)];
 if (env.get('LK_STATION_CHAT_PHOTO_SEND_ENABLED') !== 'true') return deny(503, 'STATION_PHOTO_SEND_DISABLED');
 const storageMode = env.get('LK_STATION_CHAT_PHOTO_STORAGE_MODE') || 'conditional';
-if (storageMode !== 'conditional' && storageMode !== 'versioned') return deny(503, 'STATION_PHOTO_STORAGE_UNAVAILABLE');
+if (storageMode !== 'conditional' && !stationPhotoUsesVersions({storageMode})) return deny(503, 'STATION_PHOTO_STORAGE_UNAVAILABLE');
 if (!msg._verifiedCommunityActor?.id || msg._communityPolicyAuthFailure) {
   return deny(msg._communityPolicyAuthFailure === 'UNAVAILABLE' ? 503 : 403, 'COMMUNITY_AUTH_REQUIRED');
 }
@@ -59,7 +62,7 @@ if (inFlight >= 4) return deny(429, 'STATION_PHOTO_BUSY');
 context.set('photoPrepare', inFlight + 1);
 return (async () => {
   try {
-    const {bytes, ...input} = await prepareStationPhoto(msg.payload, sharp, storageMode === 'versioned' ? storageMode : undefined);
+    const {bytes, ...input} = await prepareStationPhoto(msg.payload, sharp, storageMode === 'conditional' ? undefined : storageMode);
     const operation = beginStationMessage({...input, communityId, actor: msg._verifiedCommunityActor});
     return [{req:msg.req,res:msg.res,_msgid:msg._msgid,_stationMessageOperation:operation,_stationPhotoBytes:bytes}, null];
   } catch { return deny(400, 'STATION_PHOTO_REQUEST_INVALID'); }

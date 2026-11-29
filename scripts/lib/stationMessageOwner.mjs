@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { uuid, requestKey, stationMessageReceiptProof, stationMessageRequestHash, stationPhotoValid, stationPhotoLocatorValid, stationPhotoReceiptValid } from './stationMessageProof.mjs';
+import { uuid, requestKey, stationMessageReceiptProof, stationMessageRequestHash, stationPhotoValid, stationPhotoLocatorValid, stationPhotoReceiptValid, stationPhotoUsesVersions } from './stationMessageProof.mjs';
 import { smEqual, smId, smUuid, smMongoIdentity, smLifetime, smPlayer, smFence, smIdentity, smStream, smSequence } from './stationMembershipLifetime.mjs';
 
 import { recoverStationReadIntent, runStationRead } from './stationMessageRead.mjs';
@@ -73,7 +73,7 @@ function project(ctx) {
   const d=ctx.candidate,i=ctx.intent;
   if(!i || i.id!==ctx.key || i.requestHash!==ctx.requestHash || !smEqual(i.communityIdentity,d.communityIdentity) || i.message?.id!==d.publicId ||
     (i.message?.photo!==undefined&&!stationPhotoReceiptValid(i.message.photo)) ||
-    (i.message?.photo?.storageMode==='versioned'&&!smEqual(i.message.photo,d.photo)) ||
+    (stationPhotoUsesVersions(i.message?.photo)&&!smEqual(i.message.photo,d.photo)) ||
     stationMessageRequestHash({communityId:d.communityId,actorId:d.actorId,text:i.message?.text,photo:i.message?.photo})!==d.requestHash || i.message.authorId!==d.actorId || i.event?.payload?.messageId!==d.publicId)throw Error('MESSAGE_INTENT_INVALID');
   if(d.streamId && (i.kind!=='MESSAGE'||i.streamId!==d.streamId||i.message.streamId!==d.streamId||i.message.sequence!==i.sequence||i.event.streamId!==d.streamId||i.event.sequence!==i.sequence))throw Error('MESSAGE_INTENT_INVALID');
   return op(ctx,'message_write',messages,'updateOne',{_id:d._id,state:'RESERVED',requestHash:d.requestHash},{$set:{...i.message,state:'COMMITTED',stationMessageEvent:i.event}},{upsert:false,maxTimeMS:3000});
@@ -82,7 +82,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
   try {
     if(ctx.statusOnly)return advanceStationMessageStatus(ctx,payload,error);
     if(ctx.step==='photo_store'){
-      const versioned=ctx.photo.storageMode==='versioned';
+      const versioned=stationPhotoUsesVersions(ctx.photo);
       if(error || (versioned ? !stationPhotoLocatorValid(payload) : payload!==true))return errorResult(ctx,503,'STATION_PHOTO_STORAGE_UNAVAILABLE');
       if(versioned){
         return op(ctx,'photo_locator_write',messages,'updateOne',
@@ -142,7 +142,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
       if(ctx.step==='message_readback')return errorResult(ctx,503,'MESSAGE_COMMIT_UNPROVEN');
       if(ctx.step==='accept_candidate_readback')return errorResult(ctx,503,'MESSAGE_ACCEPTANCE_UNPROVEN');
       if(ctx.recovery)return project(ctx);
-      if(ctx.photo?.storageMode==='versioned'){
+      if(stationPhotoUsesVersions(ctx.photo)){
         if(stationPhotoReceiptValid(d.photo) &&
            stationMessageRequestHash({communityId:ctx.communityId,actorId:ctx.actorId,text:ctx.text,photo:d.photo})===ctx.requestHash){
           ctx.photoStored=d.photo;
@@ -165,7 +165,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
         if(!ctx.canReply)return errorResult(ctx,403,'COMMUNITY_MESSAGE_ACCESS_DENIED');
         const p=smPlayer(c,ctx.actorId);
         const stream=smStream(c);
-        const candidate={...(stream?{recordType:'MESSAGE',streamId:stream.streamId}:{}),_id:ctx.key,stationMessageOwner:1,state:'RESERVED',archived:true,requestId:ctx.requestId,requestHash:ctx.requestHash,...(ctx.photo?.storageMode==='versioned'?{photo:ctx.photo}:{}),communityId:ctx.communityId,communityIdentity:smMongoIdentity(c),actorId:ctx.actorId,epoch:p.epoch,policyRevision:c.typeSettingsRevision,publicId:uuid(ctx.key),reservedAt:ctx.nowIso};
+        const candidate={...(stream?{recordType:'MESSAGE',streamId:stream.streamId}:{}),_id:ctx.key,stationMessageOwner:1,state:'RESERVED',archived:true,requestId:ctx.requestId,requestHash:ctx.requestHash,...(stationPhotoUsesVersions(ctx.photo)?{photo:ctx.photo}:{}),communityId:ctx.communityId,communityIdentity:smMongoIdentity(c),actorId:ctx.actorId,epoch:p.epoch,policyRevision:c.typeSettingsRevision,publicId:uuid(ctx.key),reservedAt:ctx.nowIso};
         return op(ctx,'candidate_write',messages,'updateOne',{_id:ctx.key},{$setOnInsert:candidate},{upsert:true,maxTimeMS:3000});
       }
       if(!identityMatches(c,ctx.candidate))return errorResult(ctx,409,'MESSAGE_COMMUNITY_CHANGED');

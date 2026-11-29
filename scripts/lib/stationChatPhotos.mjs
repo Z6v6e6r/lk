@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import util from 'node:util';
 import { historyActorAllowed } from './stationMessageHistory.mjs';
 import { smEqual, smId, smKeys, smMongoIdentity, smStream, smUuid } from './stationMembershipLifetime.mjs';
-import { requestKey, stationMessageReceiptProof, stationPhotoValid, stationPhotoReceiptValid, stationPhotoVersionIdValid, STATION_PHOTO_MAX_BYTES } from './stationMessageProof.mjs';
+import { requestKey, stationMessageReceiptProof, stationPhotoValid, stationPhotoReceiptValid, stationPhotoUsesVersions, stationPhotoVersionIdValid, STATION_PHOTO_MAX_BYTES } from './stationMessageProof.mjs';
 
 export const STATION_PHOTO_ROUTE = '/lk/communities/:communityId/message-photos';
 
 const photoDigest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const photoNonceLength = 12;
+const photoTagLength = 16;
 
 export async function prepareStationPhoto(body, sharp, storageMode) {
   if (!smKeys(body, ['requestId', 'caption', 'jpeg']) || !smUuid(body.requestId) || body.requestId.length !== 36 ||
@@ -32,6 +34,7 @@ export async function prepareStationPhoto(body, sharp, storageMode) {
 
 function stationPhotoObjectKey(id, photo, uploadId) {
   if (!smUuid(id) || id.length !== 36 || (uploadId !== undefined && !smUuid(uploadId))) throw Error('STATION_PHOTO_INVALID');
+  if (photo.storageMode === 'sealed-versioned') return 'lk-station-chat/sealed-v1/' + uploadId;
   return 'lk-station-chat/v1/' + id + '/' + photo.sha256 + (uploadId ? '-' + uploadId : '') + '.jpg';
 }
 
@@ -41,13 +44,44 @@ function checkStationPhotoBytes(photo, bytes) {
   }
 }
 
+function stationPhotoSealed(storage, photo) {
+  const sealed = photo.storageMode === 'sealed-versioned';
+  if (sealed ? (!Buffer.isBuffer(storage.encryptionKey) || storage.encryptionKey.length !== 32) : storage.encryptionKey !== undefined) {
+    throw Error('STATION_PHOTO_STORAGE_UNAVAILABLE');
+  }
+  return sealed;
+}
+
+const stationPhotoAad = (input, photo) => Buffer.from(JSON.stringify([input.Bucket, input.Key, photo.sha256]));
+
+function sealStationPhoto(storage, input, photo, bytes) {
+  const nonce = crypto.randomBytes(photoNonceLength);
+  const cipher = crypto.createCipheriv('aes-256-gcm', storage.encryptionKey, nonce, { authTagLength: photoTagLength });
+  cipher.setAAD(stationPhotoAad(input, photo));
+  const ciphertext = Buffer.concat([cipher.update(bytes), cipher.final()]);
+  return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]);
+}
+
+function openSealedStationPhoto(storage, input, photo, envelope) {
+  const headerLength = photoNonceLength + photoTagLength;
+  const nonce = envelope.subarray(0, photoNonceLength);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', storage.encryptionKey, nonce, { authTagLength: photoTagLength });
+  decipher.setAAD(stationPhotoAad(input, photo));
+  decipher.setAuthTag(envelope.subarray(photoNonceLength, headerLength));
+  try { return Buffer.concat([decipher.update(envelope.subarray(headerLength)), decipher.final()]); }
+  catch { throw Error('STATION_PHOTO_INTEGRITY'); }
+}
+
 async function getStationPhotoObject(storage, input, photo) {
+  const sealed = stationPhotoSealed(storage, photo);
+  const contentType = sealed ? 'application/octet-stream' : 'image/jpeg';
+  const contentLength = photo.size + (sealed ? photoNonceLength + photoTagLength : 0);
   const signal = util.transferableAbortController().signal.constructor.timeout(5000);
   const response = await storage.client.send(new storage.sdk.GetObjectCommand(input), { abortSignal: signal });
   const { Body: body } = response;
   try {
     if (input.VersionId && response.VersionId !== input.VersionId) throw Error('STATION_PHOTO_INTEGRITY');
-    if (response.ContentType !== 'image/jpeg' || response.ContentLength !== photo.size) throw Error('STATION_PHOTO_INTEGRITY');
+    if (response.ContentType !== contentType || response.ContentLength !== contentLength) throw Error('STATION_PHOTO_INTEGRITY');
     const chunks = [];
     let received = 0;
     const abort = () => body.destroy();
@@ -56,14 +90,16 @@ async function getStationPhotoObject(storage, input, photo) {
       signal.throwIfAborted();
       for await (const chunk of body) {
         received += chunk.length;
-        if (received > photo.size) throw Error('STATION_PHOTO_INTEGRITY');
+        if (received > contentLength) throw Error('STATION_PHOTO_INTEGRITY');
         chunks.push(chunk);
       }
       signal.throwIfAborted();
     } finally {
       signal.removeEventListener('abort', abort);
     }
-    const bytes = Buffer.concat(chunks, received);
+    if (received !== contentLength) throw Error('STATION_PHOTO_INTEGRITY');
+    const stored = Buffer.concat(chunks, received);
+    const bytes = sealed ? openSealedStationPhoto(storage, input, photo, stored) : stored;
     checkStationPhotoBytes(photo, bytes);
     return { bytes, versionId: response.VersionId };
   } finally {
@@ -81,20 +117,22 @@ export async function readStationPhotoObject(storage, id, photo) {
 export async function putStationPhotoObject(storage, id, photo, bytes) {
   if (!stationPhotoValid(photo)) throw Error('STATION_PHOTO_INVALID');
   checkStationPhotoBytes(photo, bytes);
-  const versioned = photo.storageMode === 'versioned';
+  const versioned = stationPhotoUsesVersions(photo);
+  const sealed = stationPhotoSealed(storage, photo);
   // A new key per attempt avoids overwrites even if an S3-compatible provider
   // silently ignores If-None-Match. The community CAS picks the stored locator.
   const uploadId = versioned ? crypto.randomUUID() : undefined;
   const input = { Bucket: storage.bucket, Key: stationPhotoObjectKey(id, photo, uploadId) };
+  const body = sealed ? sealStationPhoto(storage, input, photo, bytes) : bytes;
   let versionId;
   try {
     const response = await storage.client.send(new storage.sdk.PutObjectCommand({
       ...input,
-      Body: bytes,
-      ContentLength: photo.size,
-      ContentType: 'image/jpeg',
+      Body: body,
+      ContentLength: body.length,
+      ContentType: sealed ? 'application/octet-stream' : 'image/jpeg',
       ...(versioned
-        ? { ContentMD5: crypto.createHash('md5').update(bytes).digest('base64') }
+        ? { ContentMD5: crypto.createHash('md5').update(body).digest('base64') }
         : { ChecksumSHA256: Buffer.from(photo.sha256, 'hex').toString('base64'), IfNoneMatch: '*' }),
     }), { abortSignal: util.transferableAbortController().signal.constructor.timeout(5000) });
     versionId = response?.VersionId;
