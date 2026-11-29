@@ -6,7 +6,8 @@ import { residencyPilotQuote } from "./residency-v3-quote.mjs";
 const now = Date.parse("2026-11-29T17:00:00Z");
 const startsAt = "2026-12-01T15:30:00.000Z";
 const fixture = residencyFixture({ now, startsAt, tournaments: true });
-const { status: _status, ...projection } = fixture.context.policy;
+const { status, ...projection } = fixture.context.policy;
+assert.equal(status, "PUBLISHED");
 const training = projection.benefitRules.find(rule => rule.category === "GROUP_TRAINING");
 training.externalEventTypeIds.push("viva:direction:5507:type:605");
 const draft = { state: "DRAFT", version: 3, revision: 1, providerProductId: fixture.providerProductId,
