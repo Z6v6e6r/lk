@@ -15,34 +15,104 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
     && new URLSearchParams(search).get('plans') !== 'ra,academy';
 }
 
-export function subHabAdditionalPlans(residencyPriceMinor: number | null): SubscriptionPlanView[] {
+export const RA_BOOST_PRODUCT_ID = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
+
+/** A catalogue price is informational until the checkout validates the product terms. */
+export function readSubHabProductPrice(payload: unknown, productId: string, validityDays: number): number | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const product = payload as Record<string, unknown>;
+  const price = product.discountPrice ?? product.cost;
+  return product.id === productId && product.validityDays === validityDays
+    && typeof product.cost === 'number' && Number.isSafeInteger(product.cost)
+    && typeof price === 'number' && Number.isSafeInteger(price) && price > 0 && price <= product.cost
+    ? price : null;
+}
+
+export interface SubHabPrices {
+  residency: number | null;
+  residencyCheckout: number | null;
+  raBoost: number | null;
+}
+
+export function subHabAdditionalPlans(prices: SubHabPrices): SubscriptionPlanView[] {
+  const canBuyResidency = prices.residency !== null && prices.residency === prices.residencyCheckout;
   return [
     {
       id: 'residency',
       label: 'Резидент',
       labelKind: 'plain',
-      benefitGroups: [],
+      benefitGroups: [
+        {
+          id: 'discounts',
+          title: 'Скидки',
+          items: [
+            { id: 'game', badge: '30%', label: 'На создание открытой игры и участие в ней' },
+            { id: 'group', badge: '50%', label: 'На групповые тренировки в программе' },
+          ],
+        },
+        {
+          id: 'equipment',
+          title: 'На время игры на участвующих станциях',
+          items: [
+            { id: 'racket', label: 'Ракетка' },
+            { id: 'towel', label: 'Полотенце' },
+          ],
+        },
+      ],
       billingOptions: [{
         id: 'monthly',
         label: '30 дней',
         priceSuffix: '/ 30 дней',
-        priceMinor: residencyPriceMinor,
-        ctaDisabled: residencyPriceMinor === null,
-        ctaLabel: residencyPriceMinor === null ? 'Сейчас недоступно' : 'Стать резидентом',
+        priceMinor: canBuyResidency ? prices.residencyCheckout : null,
+        informationalPriceMinor: prices.residency ?? undefined,
+        ctaDisabled: !canBuyResidency,
+        ctaLabel: canBuyResidency ? 'Стать резидентом' : 'Сейчас недоступно',
       }],
     },
     {
       id: 'ra-boost',
       label: 'РАбуста',
       labelKind: 'plain',
-      benefitGroups: [],
+      benefitGroups: [
+        {
+          id: 'residency',
+          title: 'С действующим Резидентством',
+          items: [
+            { id: 'daily', label: 'Бесплатно в день на выбор: до часа игры, групповая тренировка или турнир' },
+          ],
+        },
+        {
+          id: 'friendship-ra',
+          title: 'С подпиской «Дружба» или «РА»',
+          items: [
+            { id: 'daily', label: 'Бесплатно в день: до 2 часов игры, два занятия (групповые тренировки или турниры) либо час игры и одно занятие' },
+          ],
+        },
+        {
+          id: 'friendship-two-hours',
+          title: 'С подпиской «Дружба 2.0»',
+          items: [
+            { id: 'daily', label: 'Бесплатно в день: до 2 часов игры и одна групповая тренировка или турнир' },
+          ],
+        },
+        {
+          id: 'limits',
+          title: 'Условия участия',
+          items: [
+            { id: 'share', label: 'Бесплатное время игры покрывает вашу ¼ стоимости корта' },
+            { id: 'pro', label: 'До одной тренировки ПРО в пределах дневного лимита с «РА» или «Дружбой 2.0»' },
+          ],
+        },
+      ],
       billingOptions: [{
         id: 'weekly',
         label: '7 дней',
         priceSuffix: '/ 7 дней',
         priceMinor: null,
+        informationalPriceMinor: prices.raBoost ?? undefined,
         ctaDisabled: true,
         ctaLabel: 'Пока недоступно',
+        statusMessage: 'Предварительные условия',
       }],
     },
   ];

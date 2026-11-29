@@ -11555,10 +11555,10 @@ export async function apiGetSubscriptionsForSale() {
  * anonymous reads, so a public page can verify the exact product identity, price,
  * period and the direction/type scope it promises before it offers the plan.
  */
-export async function apiGetSubscriptionProduct(productId: string, options: { signal?: AbortSignal } = {}) {
+export async function apiGetSubscriptionProduct(productId: string, options: { signal?: AbortSignal; fresh?: boolean } = {}) {
   return request<unknown>(
     `${API_BASE}/end-user/api/v1/${TENANT_KEY}/products/subscriptions/${encodeURIComponent(productId)}`,
-    { method: "GET", retries: 1, signal: options.signal },
+    { method: "GET", retries: options.fresh ? 0 : 1, signal: options.signal, ...(options.fresh ? { cache: "no-store" } : {}) },
   );
 }
 

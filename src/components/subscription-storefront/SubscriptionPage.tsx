@@ -1,4 +1,4 @@
-import { hasZeroAttempt, loadZeroOfferPrice, resolveZeroOffer } from './zeroCheckoutPayment';
+import { hasZeroAttempt, parseZeroLiveProductQuote, resolveZeroOffer } from './zeroCheckoutPayment';
 import { startCheckout } from './zeroCheckoutMount';
 import { fastOfferKey } from './zeroCheckoutOffers';
 import { usePendingCheckoutReconciliation } from './usePendingCheckoutReconciliation';
@@ -6,13 +6,15 @@ import { SubscriptionPromoCodeDialog } from './SubscriptionPromoCodeDialog';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetchTournamentSubscriptionStatus, apiGetSubscriptionProduct } from '../../utils/apiClient';
 import { CABINET_URL } from '../../consts/api_config';
+import { RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase';
 import { SubscriptionStorefront } from './SubscriptionStorefront';
 import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentation } from './presentation';
 import {
   billingFromStatus, canContinue, energy5BillingOptions, storefrontPlanKeysForSearch,
-  friendshipBillingOptions, isSubHabCatalogue, scopedStorefrontStatuses, subHabAdditionalPlans,
+  friendshipBillingOptions, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, readSubHabProductPrice,
+  scopedStorefrontStatuses, subHabAdditionalPlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
-  parseFriendshipTwoHoursProduct, type StorefrontStatus,
+  parseFriendshipTwoHoursProduct, type StorefrontStatus, type SubHabPrices,
 } from './catalog';
 import type { SubscriptionPlanSelection, SubscriptionStorefrontView } from './model';
 import { loadTournamentSubscriptionStatuses } from '../../utils/tournamentSubscriptionStatusLoader';
@@ -31,6 +33,11 @@ import markUrl from './assets/brand/подписка.svg';
 const PAYMENT_CONFIRM_ATTEMPTS = 3;
 const PAYMENT_CONFIRM_RETRY_MS = 4000;
 
+function readResidencyCheckoutPrice(product: unknown): number | null {
+  try { return parseZeroLiveProductQuote(product, 'residency').priceMinor; }
+  catch { return null; }
+}
+
 export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   onBack?: () => void;
   cabinetUrl?: string | null;
@@ -48,7 +55,9 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   const [statuses, setStatuses] = useState<readonly StorefrontStatus[] | null>(null);
   /** Provider price of the two-hour product, verified together with its direction scope. */
   const [twoHourProductPriceMinor, setTwoHourProductPriceMinor] = useState<number | null>(null);
-  const [residencyPriceMinor, setResidencyPriceMinor] = useState<number | null>(null);
+  const [subHabPrices, setSubHabPrices] = useState<SubHabPrices>({
+    residency: null, residencyCheckout: null, raBoost: null,
+  });
   const [error, setError] = useState(false);
   const [promoSelection, setPromoSelection] = useState<{ productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
   const [notice, setNotice] = useState<string | null>(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('subscriptionPromoReturn') === '1'
@@ -67,8 +76,8 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       const deadline = setTimeout(() => controller?.abort(), 12_000);
       try {
         const signal = controller.signal;
-        // The independent Viva quote can succeed even if the shared inventory fails.
-        const [inventory, twoHourProduct, twoHourStatus, residencyPrice] = await Promise.all([loadTournamentSubscriptionStatuses(
+        // The independent Viva product reads can succeed even if the shared inventory fails.
+        const [inventory, twoHourProduct, twoHourStatus, residencyResult, raBoostResult] = await Promise.all([loadTournamentSubscriptionStatuses(
           [{ counterKey: 'network_friendship' }],
           async params => {
             const response = await apiFetchTournamentSubscriptionStatus(params ?? {}, { signal });
@@ -76,9 +85,15 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
           },
         ).catch(() => null), apiGetSubscriptionProduct(FRIENDSHIP_TWO_HOURS_PRODUCT_ID, { signal }).catch(() => null),
         apiFetchTournamentSubscriptionStatus({ counterKey: 'friendship_two_hours' }, { signal }).catch(() => null),
-        showSubHabOffers ? loadZeroOfferPrice('residency', signal).catch(() => null) : null]);
+        showSubHabOffers ? apiGetSubscriptionProduct(RESIDENCY_PRODUCT_ID, { signal, fresh: true }).catch(() => null) : null,
+        showSubHabOffers ? apiGetSubscriptionProduct(RA_BOOST_PRODUCT_ID, { signal, fresh: true }).catch(() => null) : null]);
         if (cancelled) return;
-        setResidencyPriceMinor(residencyPrice);
+        const residencyProduct = !residencyResult?.error ? residencyResult?.data : null;
+        setSubHabPrices({
+          residency: readSubHabProductPrice(residencyProduct, RESIDENCY_PRODUCT_ID, 30),
+          residencyCheckout: readResidencyCheckoutPrice(residencyProduct),
+          raBoost: readSubHabProductPrice(!raBoostResult?.error ? raBoostResult?.data : null, RA_BOOST_PRODUCT_ID, 7),
+        });
         setTwoHourProductPriceMinor(twoHourProduct && !twoHourProduct.error
           ? parseFriendshipTwoHoursProduct(twoHourProduct.data) : null);
         if (!inventory || inventory.aggregateResult.error || !inventory.aggregateResult.data) throw new Error('Status unavailable');
@@ -195,7 +210,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       }];
     });
   const basePlans = showSubHabOffers
-    ? [...counterPlans, ...subHabAdditionalPlans(residencyPriceMinor)]
+    ? [...counterPlans, ...subHabAdditionalPlans(subHabPrices)]
     : counterPlans;
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {
