@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { TIME_FOR_FRIENDS_LEAGUE_TITLE } from "../../../services/community-rating/timeForFriendsLeague";
 import { getCommunityRatingMonthLabel } from "./useCommunityRatingMonth";
 import type { CommunityRatingPeriod, CommunityRecord } from "../../../utils/communityApi";
 import { CommunityBottomNav } from "./CommunityBottomNav";
@@ -20,6 +21,7 @@ import type { CommunityRankingRowModel, CommunityRankingTypeId } from "./communi
 
 interface CommunityRankingScreenProps {
   divisions?: Array<{ id: string; name: string }>;
+  officialLeague?: boolean;
   activeDivision?: string | null;
   onChangeDivision?: (id: string) => void;
   community: Pick<CommunityRecord, "name" | "logo" | "memberCount">;
@@ -197,6 +199,7 @@ export function CommunityRankingScreen({
   monthStartTs,
   gamesCount,
   divisions = [],
+  officialLeague = false,
   activeDivision,
   onChangeDivision,
   chatBadgeCount,
@@ -213,6 +216,7 @@ export function CommunityRankingScreen({
   onSelectBottomNav,
   navActionSlot,
 }: CommunityRankingScreenProps) {
+  const showOfficialLeague = officialLeague && activeType === "tournaments";
   const ratingPeriodOptions = getRatingPeriodOptions(monthStartTs);
   const screenRef = useRef<HTMLDivElement | null>(null);
   const [searchValue, setSearchValue] = useState("");
@@ -364,9 +368,10 @@ export function CommunityRankingScreen({
                 key={option.id}
                 type="button"
                 className={`community-ranking-filter-chip community-ranking-filter-chip--${RATING_TYPE_LAYOUT_CLASS[option.id]}${activeType === option.id ? " is-active" : ""}`}
+                aria-pressed={activeType === option.id}
                 onClick={() => onChangeType(option.id)}
               >
-                {option.label}
+                {officialLeague && option.id === "tournaments" ? TIME_FOR_FRIENDS_LEAGUE_TITLE : option.label}
               </button>
             ))}
           </div>
@@ -393,9 +398,11 @@ export function CommunityRankingScreen({
                 <h3 className="community-feed-section-title">Рейтинг игроков</h3>
               </div>
 
-              <div className={`community-ranking-highlight${gamesCount > 0 ? "" : " is-muted"}`}>
-                {gamesCount > 0 ? getGamesCountLabel(gamesCount) : "Нет матчей"}
-              </div>
+              {!showOfficialLeague && (
+                <div className={`community-ranking-highlight${gamesCount > 0 ? "" : " is-muted"}`}>
+                  {gamesCount > 0 ? getGamesCountLabel(gamesCount) : "Нет матчей"}
+                </div>
+              )}
             </div>
 
             {error && <div className="community-form-error">{error}</div>}
@@ -405,10 +412,14 @@ export function CommunityRankingScreen({
             )}
 
             {isLoading && rows.length === 0 ? (
-              <div className="community-loading-note">Считаем рейтинг игроков по матчам сообщества...</div>
+              <div className="community-loading-note">
+                {showOfficialLeague ? "Загружаем итоги турниров Лиги…" : "Считаем рейтинг игроков по матчам сообщества..."}
+              </div>
             ) : rows.length === 0 ? (
               <div className="community-empty-note">
-                Для выбранного типа рейтинга данных пока нет.
+                {showOfficialLeague
+                  ? "За выбранный период пока нет подтверждённых результатов турниров «Время на друзей»."
+                  : "Для выбранного типа рейтинга данных пока нет."}
               </div>
             ) : filteredRows.length === 0 ? (
               <div className="community-empty-note">
