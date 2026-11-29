@@ -10,7 +10,8 @@ base subscription and only through the single server-owned checkout.
 | Item | Value |
 | --- | --- |
 | Integrated branch | `codex/ra-boost-final-integration` |
-| Integrated code HEAD | `f59ba85a` (the PR head adds this evidence update) |
+| Integrated code HEAD | `dc35d2bd` (the PR head adds this evidence update) |
+| Draft PR | #544 |
 | #540 reviewed source | `834aae92c7b61902f408b82322246f2b8e0608df` |
 | Main merged into it | `060cfcd3` (merge of #539), 2026-11-30 |
 | #541 candidate head | `ba1350f5cd72f75c2978f7c4ec86e7d53e09eff9` |
@@ -124,6 +125,26 @@ Parity evidence: the local parity contract tests pass. The full 147 preimage tes
 blocked because the reviewed 5 825-node preimage `f8a6e1d4…` is not present; see
 blocker 2. No booking was created.
 
+### Booking scenario coverage
+
+| Scenario | Evidence on this head | Limit |
+| --- | --- | --- |
+| CREATE open game | #539 plan rule + router mapping, pure parity test | full 147 preimage test blocked |
+| JOIN open game | same router mapping and price rule | same |
+| Group training | 50% rule and free-first-event scopes | same |
+| Tournament | 50% rule and free-first-tournament scopes | same |
+| Free visit | RA rule: 60 min/day, 8 active bookings | synthetic rule only |
+| Money surcharge | 30% additional game time, same both writers | synthetic rule only |
+| Exhausted limit | purchase never writes the daily ledger; route tests | booking-time rejection not replayed |
+| ПРО | 50% money discount, no free visit | synthetic rule only |
+| Residency + RA | confirmed base-product map; policy builder accepts | real account not used |
+| Expired / frozen / refunded | checkout status closes or blocks rights; tests pass | no real booking cancellation |
+
+No real booking or benefit consumption was performed; the table records what is
+proven locally and what still needs the exact graph on an isolated stand.
+
+
+
 ## 5. P0.4 — interfaces
 
 The sequence is purchase → payment → activation → fresh price → booking:
@@ -191,17 +212,18 @@ the currently stopped cancellation service.
 | `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 6 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
-| `test:subscription-critical-matrix` | 136/136 on this head (includes all new checkout/terms/contract/ingress tests) |
+| `test:subscription-critical-matrix` | 137/137 on this head (includes all new checkout/terms/contract/ingress tests) |
 | parity pure tests | 2 pass, 1 skipped (missing reviewed 5 825-node f8a6 preimage) |
 | `npm run build:prod` (sale flag off) | production bundles built successfully |
 | Storefront builds | disabled and enabled (`VITE_SUB_HAB_RA_BOOST_SALE`) both build successfully |
-| CI on exact HEAD | recorded on the Draft PR |
+| CI on exact HEAD `dc35d2bd` | [LK1 gate](https://github.com/Z6v6e6r/lk/actions/runs/46312454283) pass 6m0s; monthly-mongodb pass |
 | Provider payment / booking / deployment | not performed |
 
 The new tests are mandatory in `test:subscription-critical-matrix` **and** are listed
 explicitly in the LK1 exact-head workflow with
-`RA_BOOST_MONGO_URI=mongodb://127.0.0.1:27017/ra_boost_checkout_test`, so CI runs the
-real-Mongo concurrency case instead of skipping it. The two stale shadow source
+`RA_BOOST_MONGO_URI=mongodb://127.0.0.1:27019/ra_boost_checkout_test` (a second host
+mapping to the disposable Mongo 8 service), so CI runs the real-Mongo concurrency
+case instead of skipping it. The two stale shadow source
 assertions that were red on merged `main` were updated to the current ternary and
 read-only guard; no runtime behavior changed.
 

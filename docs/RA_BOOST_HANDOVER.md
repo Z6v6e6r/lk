@@ -38,6 +38,7 @@ blocker list is in the release packet.
 ## Evidence on this head
 
 LOCAL: 28/28 checkout tests on an isolated MongoDB 7.0.24, 5/5 terms+builder,
-5/5 commercial contract+ingress, `tsc -b` and ESLint clean; the critical matrix
-includes the new tests. CI on the exact PR head is recorded on the PR. No provider
-payment, booking, deployment or ЦУП publication was performed.
+6/6 commercial contract+single-writer+ingress, 137/137 critical matrix, `tsc -b`
+and ESLint clean. CI on `dc35d2bd` passed the LK1 exact-head gate (6m0s) with the
+real-Mongo checkout case and monthly-mongodb. No provider payment, booking,
+deployment or ЦУП publication was performed.
