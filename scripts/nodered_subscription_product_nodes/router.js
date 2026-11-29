@@ -1,17 +1,37 @@
 // Shared server-only resolver. MongoDB owns mappings, names and cross-host leases.
 // Outputs: HTTP GET, Mongo find, Mongo updateOne, finish, bounded wait.
-const ctx = msg._subscriptionProduct;
+let ctx = msg._subscriptionProduct;
+const MAX_BATCH_IDS = 12;
+const BATCH_TIMEOUT_MS = 25_000;
 const uuid = v => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const emit = i => { const out = [null, null, null, null, null]; out[i] = msg; return out; };
 const key = (kind, ...parts) => JSON.stringify([kind, ctx.tenantKey, ...parts]);
-const finish = (code, status = 503, result = null) => {
-  if (!code && ctx.caller !== 'refresh' && !freshProductMatches(ctx.subscription, ctx.productId)) { code = 'SUBSCRIPTION_PRODUCT_CURRENT_IDENTITY_CONFLICT'; status = 503; }
+const respond = (status, payload) => {
   // Neither provider payloads nor headers are permitted in responses/debug.
   delete msg.headers; delete msg.error; delete msg.url; delete msg.method;
-  msg.statusCode = code ? status : 200;
-  msg.payload = code ? { error: 'Не удалось подтвердить продукт абонемента', code } : result;
+  msg.statusCode = status;
+  msg.payload = payload;
   return emit(3);
+};
+const batchExpired = () => ctx.caller === 'names' && Date.now() >= ctx.startedAt + BATCH_TIMEOUT_MS;
+const nextName = () => {
+  const batch = ctx.batch;
+  if (batchExpired() || batch.pending.length === 0) return respond(200, { content: batch.content });
+  const subscription = batch.pending.shift();
+  // Each item gets fresh resolver state. Only verified ownership and the batch budget carry forward.
+  ctx = msg._subscriptionProduct = { caller: 'names', tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,
+    startedAt: ctx.startedAt, requestId: ctx.requestId, subscriptionId: subscription.subscriptionId,
+    subscription, batch };
+  return lookup();
+};
+const finish = (code, status = 503, result = null) => {
+  if (!code && ctx.caller !== 'refresh' && !freshProductMatches(ctx.subscription, ctx.productId)) { code = 'SUBSCRIPTION_PRODUCT_CURRENT_IDENTITY_CONFLICT'; status = 503; }
+  if (ctx?.caller === 'names' && ctx.batch) {
+    if (!code) ctx.batch.content.push({ subscriptionId: ctx.subscriptionId, sertName: ctx.catalog.name });
+    return nextName();
+  }
+  return respond(code ? status : 200, code ? { error: 'Не удалось подтвердить продукт абонемента', code } : result);
 };
 const find = (step, id) => {
   ctx.step = step; delete msg.error; delete msg.headers;
@@ -28,7 +48,10 @@ const http = (step, path, admin = false) => {
   ctx.step = step; delete msg.error;
   msg.method = 'GET'; msg.url = 'https://api.vivacrm.ru' + path;
   msg.headers = { Authorization: admin ? `Bearer ${token}` : ctx.authHeader, Accept: 'application/json', 'X-Correlation-ID': ctx.requestId };
-  msg.payload = undefined; msg.requestTimeout = 10000;
+  msg.payload = undefined;
+  msg.requestTimeout = ctx.caller === 'names'
+    ? Math.max(1, Math.min(10000, ctx.startedAt + BATCH_TIMEOUT_MS - Date.now()))
+    : 10000;
   msg.followRedirects = false; msg.maxRedirects = 0;
   return emit(0);
 };
@@ -70,16 +93,41 @@ const detail = () => {
   ctx.observedAt = Date.now();
   return http('detail', `/api/v1/clients/${ctx.actorClientId}/subscriptions/${ctx.subscriptionId}`, true);
 };
+const selectOwned = (rows, id) => {
+  const selected = rows.filter(row => object(row) && row.subscriptionId === id);
+  if (selected.length !== 1) return { error: 'SUBSCRIPTION_PRODUCT_NOT_OWNED' };
+  const row = selected[0];
+  const instanceAliases = [row.subscriptionId, row.clientSubscriptionId, row.id].filter(v => v !== undefined);
+  const ownerAliases = [row.clientId, row.client?.id].filter(v => v !== undefined);
+  if (instanceAliases.some(v => v !== id) || ownerAliases.some(v => v !== ctx.actorClientId)) {
+    return { error: 'SUBSCRIPTION_PRODUCT_OWNERSHIP_CONFLICT' };
+  }
+  return { row };
+};
 if (!object(ctx) || ctx.tenantKey !== 'iSkq6G'
-  || !['name', 'booking', 'refresh'].includes(ctx.caller)
+  || !['name', 'names', 'booking', 'refresh'].includes(ctx.caller)
   || typeof ctx.requestId !== 'string' || !ctx.requestId
-  || !Number.isFinite(ctx.startedAt) || Date.now() - ctx.startedAt > 60000) {
+  || !Number.isFinite(ctx.startedAt) || (ctx.caller !== 'names' && Date.now() - ctx.startedAt > 60000)) {
   return finish('SUBSCRIPTION_PRODUCT_CONTEXT_INVALID');
+}
+if (batchExpired() && !['claim', 'released'].includes(ctx.step)) {
+  return ctx.lockHeld ? failClaimed('SUBSCRIPTION_PRODUCT_BATCH_TIMEOUT') : finish('SUBSCRIPTION_PRODUCT_BATCH_TIMEOUT');
 }
 if (ctx.step === 'start') {
   if (ctx.caller === 'refresh') {
     if (!uuid(ctx.productId)) return finish('SUBSCRIPTION_PRODUCT_ID_INVALID', 400);
     return find('refresh_catalog', key('product', ctx.productId));
+  }
+  if (ctx.caller === 'names') {
+    const csv = ctx.subscriptionIds;
+    const ids = typeof csv === 'string' && csv.length <= MAX_BATCH_IDS * 37 - 1 ? csv.split(',') : [];
+    if (ids.length === 0 || ids.length > MAX_BATCH_IDS || !ids.every(uuid)
+      || new Set(ids.map(value => value.toLowerCase())).size !== ids.length) {
+      return finish('SUBSCRIPTION_PRODUCT_BATCH_INVALID', 400);
+    }
+    if (!/^Bearer \S+$/i.test(ctx.authHeader || '')) return finish('SUBSCRIPTION_PRODUCT_AUTH_REQUIRED', 401);
+    ctx.subscriptionIds = ids;
+    return http('profile', `/end-user/api/v1/${ctx.tenantKey}/profile`);
   }
   if (!uuid(ctx.subscriptionId) || !/^Bearer \S+$/i.test(ctx.authHeader || '')) return finish('SUBSCRIPTION_PRODUCT_AUTH_REQUIRED', 401);
   // Even cache hits need current ownership. Booking actor comes from its verified profile.
@@ -98,14 +146,14 @@ if (ctx.step === 'owned') {
     && (!Object.hasOwn(body, 'totalPages') || [0, 1].includes(body.totalPages))
     && body.last !== false && body.hasNext !== true;
   if (msg.error || msg.statusCode !== 200 || !complete) return finish('SUBSCRIPTION_PRODUCT_OWNERSHIP_UNAVAILABLE');
-  const selected = rows.filter(row => object(row) && row.subscriptionId === ctx.subscriptionId);
-  if (selected.length !== 1) return finish('SUBSCRIPTION_PRODUCT_NOT_OWNED', 403);
-  const selectedRow = selected[0];
-  const instanceAliases = [selectedRow.subscriptionId, selectedRow.clientSubscriptionId, selectedRow.id].filter(v => v !== undefined);
-  const ownerAliases = [selectedRow.clientId, selectedRow.client?.id].filter(v => v !== undefined);
-  if (instanceAliases.some(v => v !== ctx.subscriptionId) || ownerAliases.some(v => v !== ctx.actorClientId)) return finish('SUBSCRIPTION_PRODUCT_OWNERSHIP_CONFLICT');
-  ctx.subscription = selectedRow;
-  ctx.purchaseDate = selectedRow.purchaseDate;
+  if (ctx.caller === 'names') {
+    ctx.batch = { content: [], pending: ctx.subscriptionIds.map(id => selectOwned(rows, id).row).filter(Boolean) };
+    return nextName();
+  }
+  const { row, error } = selectOwned(rows, ctx.subscriptionId);
+  if (error) return finish(error, error === 'SUBSCRIPTION_PRODUCT_NOT_OWNED' ? 403 : 503);
+  ctx.subscription = row;
+  ctx.purchaseDate = row.purchaseDate;
   return lookup();
 }
 if (ctx.step === 'refresh_catalog') {
@@ -135,6 +183,9 @@ if (ctx.step === 'catalog') {
   ctx.catalog = row; return finish(null, 200, result());
 }
 if (ctx.step === 'claim') {
+  if (batchExpired()) {
+    return changed() ? failClaimed('SUBSCRIPTION_PRODUCT_BATCH_TIMEOUT') : finish('SUBSCRIPTION_PRODUCT_BATCH_TIMEOUT');
+  }
   if (!changed()) {
     // Duplicate-key means another host holds the same deterministic lease.
     if (msg.error && Number(msg.error.code) !== 11000) return finish('SUBSCRIPTION_PRODUCT_STORE_UNAVAILABLE');

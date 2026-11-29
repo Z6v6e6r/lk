@@ -12,7 +12,7 @@ import {
   apiFetchProfile,
   apiFetchBookings,
   apiFetchExerciseById,
-  apiFetchSubscriptioName,
+  apiFetchSubscriptionNames,
   apiFetchSubscriptions,
   apiFetchPadelChatsByPhone,
   apiFetchPadelGamesByPhone,
@@ -22,8 +22,10 @@ import {
   apiFetchTournamentHistory,
   apiVerifyBookingCancellation,
   apiUpdatePadelGameRecord,
+  isSubscriptionNameLookupId,
   isTournamentExerciseCategory,
   resolveExerciseCancellationState,
+  SUBSCRIPTION_NAME_BATCH_LIMIT,
 } from "../../utils/apiClient";
 import type {
   Booking,
@@ -119,6 +121,7 @@ const REFERRAL_SUBSCRIPTIONS_FETCH_OPTIONS = {
   includeFinished: true,
   size: 100,
 };
+const SUBSCRIPTION_NAME_HISTORY_WAIT_MS = 500;
 
 type QuickAction = {
   icon: string;
@@ -1635,7 +1638,7 @@ export function Cabinet({
   const [userSubscriptions, setUserSubscriptions] = useState<SubscriptionResponse | null>(null);
   const [subscriptionListState, setSubscriptionListState] = useState<"loading" | "ready" | "error">("loading");
   const [referralUserSubscriptions, setReferralUserSubscriptions] = useState<SubscriptionResponse | null>();
-  const [referralSubscriptionNamesById, setReferralSubscriptionNamesById] = useState<Record<string, string>>({});
+  const [subscriptionNamesById, setSubscriptionNamesById] = useState<Record<string, string>>({});
   const [referralInviteUrlByKey, setReferralInviteUrlByKey] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1698,7 +1701,7 @@ export function Cabinet({
   const historyPrefetchAttemptedRef = useRef(false);
   const historyBookingsRequestRef = useRef<Promise<BookingsResponse | null> | null>(null);
   const exerciseCancellationCheckRef = useRef<Map<string, Promise<ExerciseCancellationCheckState>>>(new Map());
-  const referralSubscriptionNamesRequestRef = useRef(0);
+  const subscriptionNameRequestsRef = useRef({ generation: 0, attempted: new Set<string>() });
   const referralInviteRequestRef = useRef(0);
   const subscriptionRequestsRef = useRef({ list: 0, referral: 0 });
   const { logout } = useAuth();
@@ -1742,6 +1745,7 @@ export function Cabinet({
   useEffect(() => {
     let isMounted = true;
     const subscriptionRequests = subscriptionRequestsRef.current;
+    const nameRequests = subscriptionNameRequestsRef.current;
     const loadData = async () => {
       setLoading(true);
       setLoadError(null);
@@ -1752,6 +1756,8 @@ export function Cabinet({
       setActiveGameRecordsTotal(0);
       setCustomTournaments([]);
       setUserSubscriptions(null);
+      setSubscriptionNamesById({});
+      nameRequests.attempted.clear();
       historyBookingsRequestRef.current = null;
       try {
         const subscriptions = loadUserSubscriptions();
@@ -1825,6 +1831,7 @@ export function Cabinet({
       isMounted = false;
       subscriptionRequests.list++;
       subscriptionRequests.referral++;
+      nameRequests.generation++;
     };
   }, [loadReferralSubscriptions, loadUserSubscriptions, logout, reloadKey]);
 
@@ -1838,69 +1845,59 @@ export function Cabinet({
     return Array.isArray(userSubscriptions?.content) ? userSubscriptions.content : [];
   }, [referralSubscriptionsReady, referralUserSubscriptions?.content, userSubscriptions?.content]);
 
-  useEffect(() => {
-    if (!referralSubscriptionsReady) return;
-    const phone = pickStringFromUnknown(profile?.phone);
-    const subscriptions = referralSubscriptionSource;
+  const subscriptionDisplayNames = useMemo(() => {
+    const names = { ...subscriptionNamesById };
+    for (const subscription of [...referralSubscriptionSource, ...(userSubscriptions?.content ?? [])]) {
+      const id = subscription.subscriptionId;
+      const name = pickStringFromUnknown(subscription.name);
+      if (isSubscriptionNameLookupId(id) && name) names[id] = name;
+    }
+    return names;
+  }, [referralSubscriptionSource, subscriptionNamesById, userSubscriptions?.content]);
 
-    if (!phone || subscriptions.length === 0) {
-      setReferralSubscriptionNamesById((current) => (Object.keys(current).length > 0 ? {} : current));
+  useEffect(() => {
+    if (loading || loadError || !profile?.id || subscriptionListState === "loading") return;
+
+    const now = Date.now();
+    const renewalIds = referralSubscriptionSource.flatMap(subscription => {
+      const window = resolveReferralSubscriptionWindow(subscription.expirationDate);
+      return window && now < Date.parse(window.renewalWindowEndsAt) ? [subscription.subscriptionId] : [];
+    });
+    const cardIds = CLUB_ON_SITE_BOOKING ? [] : userSubscriptions?.content.map(subscription => subscription.subscriptionId) ?? [];
+    const requests = subscriptionNameRequestsRef.current;
+    const pending = [...new Set([...cardIds, ...renewalIds])].filter(id => (
+      isSubscriptionNameLookupId(id) && !subscriptionDisplayNames[id] && !requests.attempted.has(id)
+    ));
+    if (pending.length === 0) return;
+    const generation = requests.generation;
+
+    const loadNames = async () => {
+      if (generation !== requests.generation) return;
+      const toLoad = pending.filter(id => !requests.attempted.has(id));
+      toLoad.forEach(id => requests.attempted.add(id));
+      for (let start = 0; start < toLoad.length; start += SUBSCRIPTION_NAME_BATCH_LIMIT) {
+        if (generation !== requests.generation) return;
+        const ids = toLoad.slice(start, start + SUBSCRIPTION_NAME_BATCH_LIMIT);
+        const result = await apiFetchSubscriptionNames(ids).catch(() => null);
+        if (generation !== requests.generation || result?.status === 401 || result?.status === 409) return;
+        if (result?.data?.content.length) {
+          const names = Object.fromEntries(result.data.content.map(({ subscriptionId, sertName }) => [subscriptionId, sertName]));
+          setSubscriptionNamesById(current => ({ ...current, ...names }));
+        }
+      }
+    };
+
+    // History is usually already available. When it is slow, let visible card names proceed.
+    if (referralSubscriptionsReady) {
+      void loadNames();
       return;
     }
-
-    const nowMs = Date.now();
-    const pending = subscriptions
-      .map((subscription) => {
-        const subscriptionId = pickStringFromUnknown(subscription.subscriptionId);
-        if (!subscriptionId || pickStringFromUnknown(subscription.name)) return null;
-        const window = resolveReferralSubscriptionWindow(subscription.expirationDate);
-        const renewalWindowEndsAt = window ? Date.parse(window.renewalWindowEndsAt) : NaN;
-        if (!Number.isFinite(renewalWindowEndsAt) || nowMs >= renewalWindowEndsAt) return null;
-        if (pickStringFromUnknown(referralSubscriptionNamesById[subscriptionId])) return null;
-        return subscriptionId;
-      })
-      .filter((subscriptionId): subscriptionId is string => Boolean(subscriptionId));
-
-    if (pending.length === 0) return;
-
-    let cancelled = false;
-    const requestId = referralSubscriptionNamesRequestRef.current + 1;
-    referralSubscriptionNamesRequestRef.current = requestId;
-
-    void (async () => {
-      try {
-        const names = await Promise.all(
-          pending.map(async (subscriptionId) => {
-            const response = await apiFetchSubscriptioName(subscriptionId, phone);
-            const resolvedName = pickStringFromUnknown(response.data?.sertName);
-            if (!resolvedName) return null;
-            return { subscriptionId, resolvedName };
-          }),
-        );
-
-        if (cancelled || referralSubscriptionNamesRequestRef.current !== requestId) return;
-
-        setReferralSubscriptionNamesById((current) => {
-          let changed = false;
-          const next = { ...current };
-
-          names.forEach((entry) => {
-            if (!entry || next[entry.subscriptionId] === entry.resolvedName) return;
-            next[entry.subscriptionId] = entry.resolvedName;
-            changed = true;
-          });
-
-          return changed ? next : current;
-        });
-      } catch {
-        // Ignore missing-name lookup errors; referral CTA stays hidden until a name is available.
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [profile?.phone, referralSubscriptionNamesById, referralSubscriptionSource, referralSubscriptionsReady]);
+    const timer = window.setTimeout(() => { void loadNames(); }, SUBSCRIPTION_NAME_HISTORY_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [
+    loading, loadError, profile?.id, referralSubscriptionSource, referralSubscriptionsReady,
+    subscriptionDisplayNames, subscriptionListState, userSubscriptions?.content,
+  ]);
 
   const loadHistoryBookings = useCallback(async (force = false) => {
     if (!force && historyBookings) {
@@ -2845,8 +2842,8 @@ export function Cabinet({
   }, [activeBookings?.content, bookingById, resolveGameForBooking]);
 
   const referralSubscriptions = useMemo(
-    () => hydrateReferralSubscriptionsWithNames(referralSubscriptionSource, referralSubscriptionNamesById),
-    [referralSubscriptionNamesById, referralSubscriptionSource],
+    () => hydrateReferralSubscriptionsWithNames(referralSubscriptionSource, subscriptionDisplayNames),
+    [referralSubscriptionSource, subscriptionDisplayNames],
   );
   const shouldShowReferralHeaderCtas = useMemo(() => {
     if (typeof window === "undefined") return IS_DEV_RELEASE_CHANNEL;
@@ -2983,6 +2980,9 @@ export function Cabinet({
   const loadBookings = async () => {
     setPendingBookingRefreshes((count) => count + 1);
     setLoadedGamesIdentity(null);
+    const nameRequests = subscriptionNameRequestsRef.current;
+    nameRequests.generation++;
+    nameRequests.attempted.clear();
     try {
       const shouldRefreshHistory = isBookingHistoryOpen || historyBookings !== null;
       const phone = profile?.phone?.trim() || null;
@@ -4080,7 +4080,7 @@ export function Cabinet({
           UserSubscriptions={userSubscriptions}
           listState={subscriptionListState}
           onRetry={() => { void loadUserSubscriptions(); }}
-          phone={profile.phone}
+          namesById={subscriptionDisplayNames}
           openSubInfo={openSubInfo}
         />
       )}
