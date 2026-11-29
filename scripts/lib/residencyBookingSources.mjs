@@ -119,7 +119,30 @@ if (residencyInput?.lk1ProductBinding?.policyProductId===RESIDENCY_PRODUCT_ID) {
   const result=residencyContextSource()+'\n'+guard+'\n'+source;
   new Function('msg',result);return result;
 }
-export function composeResidencyPreview(source) {
+// Apply to a Residency preview router without altering the shared usage path for mixed batches.
+export function optimizeResidencyPreviewUsageReads(source) {
+  if (!source.includes('const residencyPreviewTarget')) throw new Error('Residency preview must be installed');
+  if (source.includes('const readPreviewBasePrice =')) throw new Error('Residency usage shortcut already installed');
+  const priceReads = [
+    "  if (eventRoute) return http('groupTariff', `/end-user/api/v2/${ctx.tenantKey}/products/one-times?exerciseId=${ctx.exerciseId}`);",
+    "  return http('room', `/api/v1/studios/${encodeURIComponent(ctx.target.stationId)}/rooms/${encodeURIComponent(ctx.target.roomId)}`, true);",
+  ].join('\n');
+  const catalogStep = "if (ctx.step === 'catalog') {";
+  const usageRead = "  return http('activeBookings', `/end-user/api/v2/${ctx.tenantKey}/bookings?size=1000`);";
+  source = residencyReplace(source, priceReads, '  return readPreviewBasePrice();');
+  source = residencyReplace(source, catalogStep, `const readPreviewBasePrice = () => {
+${priceReads}
+};
+${catalogStep}`);
+  return residencyReplace(source, usageRead, [
+    '  // A missing or different instance must keep the shared usage checks.',
+    '  if (ctx.requestedIds.length > 0 && ctx.requestedIds.every(id =>',
+    '    ctx.metadata[id]?.productId.toLowerCase() === RESIDENCY_PRODUCT_ID)) return readPreviewBasePrice();',
+    usageRead,
+  ].join('\n'));
+}
+
+export function composeResidencyPreview(source, { skipUnusedUsage = true } = {}) {
   if (source.includes('const residencyPreviewTarget')) throw new Error('Residency already installed');
   const [helpers,branch]=readQuoteAware('preview').split('// RESIDENCY_PREVIEW_BRANCH');
   source=residencyContextSource()+'\n'+source;
@@ -128,5 +151,6 @@ export function composeResidencyPreview(source) {
     helpers+"\nif (msg.error) return stop('PRICE_PREVIEW_READ_FAILED');");
   const anchor="  if (!eventRoute && ['availableStudios', 'availableTypes', 'availableDirections'].some(field => live[field] != null && !Array.isArray(live[field])))";
   source=residencyReplace(source,anchor,branch+'\n'+anchor);
+  if (skipUnusedUsage) source = optimizeResidencyPreviewUsageReads(source);
   new Function('msg','node','global','env',source);return source;
 }

@@ -105,6 +105,7 @@ const TOURNAMENT_RULES_INFOGRAPHICS: TournamentRulesInfographic[] = [
 ];
 
 const ALL_FILTER_VALUE = "__all__";
+const IS_READ_ONLY_PILOT = import.meta.env.VITE_LK_READ_ONLY_PILOT === "true";
 const DAYS_BEFORE_TODAY = 0;
 const DAYS_AFTER_TODAY = 14;
 const DEEP_LINK_LOOKUP_DAYS_BEFORE_TODAY = 30;
@@ -1004,6 +1005,7 @@ export default function TournamentSignupPage({
   const [dateIndex, setDateIndex] = useState(initialDateIndex >= 0 ? initialDateIndex : DAYS_BEFORE_TODAY);
   const [items, setItems] = useState<TournamentSignupSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(targetTournamentId);
+  const shouldLoadTournamentList = !IS_READ_ONLY_PILOT || !selectedId;
   const [detail, setDetail] = useState<TournamentSignupDetail | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationSessionIdentity, setRegistrationSessionIdentity] = useState<string | null>(null);
@@ -1270,7 +1272,7 @@ export default function TournamentSignupPage({
 
   const refreshTournamentList = useCallback(async () => {
     await loadList({
-      requestRefresh: !subscriptionUsageShadowEnabled && import.meta.env.VITE_LK_READ_ONLY_PILOT !== "true",
+      requestRefresh: !subscriptionUsageShadowEnabled && !IS_READ_ONLY_PILOT,
     });
   }, [loadList, subscriptionUsageShadowEnabled]);
 
@@ -1371,15 +1373,16 @@ export default function TournamentSignupPage({
 
   useEffect(() => {
     listMountedRef.current = true;
-    void refreshTournamentList();
+    if (shouldLoadTournamentList) void refreshTournamentList();
     return () => {
       listMountedRef.current = false;
       listRequestIdRef.current += 1;
     };
-  }, [refreshTournamentList]);
+  }, [refreshTournamentList, shouldLoadTournamentList]);
 
   useEffect(() => {
-    if (!targetDeepLinkKey || selectedId) return;
+    // Pilot ID links already open their detail directly. Back should stay on the list.
+    if (!targetDeepLinkKey || selectedId || (IS_READ_ONLY_PILOT && targetTournamentId)) return;
 
     const targetTournament = findTournamentByDeepLink(items, {
       tournamentId: targetTournamentId,
