@@ -42,6 +42,13 @@ function profile(overrides = {}) {
   return { id: CLIENT, phone: "+15550000000", ...overrides };
 }
 
+const COMPACT_PHONE = "7" + "0".repeat(10);
+const PREVIEW_SCOPE = {
+  hasDirectionLimitation: true,
+  availableDirections: [{ id: 7291 }],
+  availableTypes: [{ id: 839 }, { id: 2572 }],
+};
+
 function txn(overrides = {}) {
   return {
     id: TXN, status: "PAID", toPay: 79000, paymentDate: "2026-11-18T09:05:00.000Z",
@@ -77,7 +84,7 @@ function build(overrides = {}) {
     return response({ code: "UNEXPECTED" }, 404);
   };
   const ports = createVivaCupResidencyPorts({
-    fetch: fetchImpl, config: CONFIG, clock: { now: () => NOW.getTime() }, actorToken: ACTOR,
+    fetch: fetchImpl, config: { ...CONFIG, ...overrides.config }, clock: { now: () => NOW.getTime() }, actorToken: ACTOR,
     getAdminToken: overrides.getAdminToken || (() => ADMIN), now: () => NOW,
   });
   return { ports, calls };
@@ -102,6 +109,86 @@ test("catalog fails closed on any changed product term", async () => {
     const { ports } = build({ routes: { "/products/subscriptions/": () => response(product(change)) } });
     await assert.rejects(ports.catalog.read({ productId: RESIDENCY_PRODUCT_ID }), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
   }
+});
+
+test("the live carrier scope is accepted only in the read-only preview for the canonical product", async () => {
+  const routes = { "/products/subscriptions/": () => response(product(PREVIEW_SCOPE)) };
+  const preview = build({ routes, config: { readOnlyPreview: true } });
+  const catalog = await preview.ports.catalog.read();
+  assert.equal(catalog.priceMinor, 79000);
+  assert.equal(catalog.termDays, 30);
+  assert.equal((await build({ config: { readOnlyPreview: true } }).ports.catalog.read()).priceMinor, 79000);
+  const reverseOrder = build({ config: { readOnlyPreview: true }, routes: {
+    "/products/subscriptions/": () => response(product({ ...PREVIEW_SCOPE, availableTypes: [{ id: 2572 }, { id: 839 }] })),
+  } });
+  assert.equal((await reverseOrder.ports.catalog.read()).priceMinor, 79000);
+  await assert.rejects(build({ routes }).ports.catalog.read(), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
+  await assert.rejects(build({ routes, config: { readOnlyPreview: "true" } }).ports.catalog.read(), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
+  const differentProduct = build({ config: { readOnlyPreview: true, productId: SUB }, routes: {
+    "/products/subscriptions/": () => response(product({ ...PREVIEW_SCOPE, id: SUB })),
+  } });
+  await assert.rejects(differentProduct.ports.catalog.read(), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
+});
+
+test("preview scope keeps all other product terms and refuses an ambiguous or different carrier", async () => {
+  const changes = [
+    { availableDirections: [] }, { availableDirections: [{ id: 7292 }] }, { availableDirections: [{ id: "7291" }] },
+    { availableDirections: [{ id: 7291 }, { id: 7291 }] }, { hasDirectionLimitation: false }, { hasTypeLimitation: false },
+    { availableTypes: [{ id: 839 }] }, { availableTypes: [{ id: 839 }, { id: 839 }] },
+    { availableTypes: [{ id: "839" }, { id: 2572 }] }, { availableTypes: [...PREVIEW_SCOPE.availableTypes, { id: 1 }] },
+    { hasStudioLimitation: true }, { hasDayLimitation: true }, { hasTimeRangeLimitation: true }, { hasDayTimeLimitation: true },
+    { validityDays: 31 }, { visits: 29 }, { activationDays: 1 }, { type: "SINGLE" },
+  ];
+  for (const change of changes) {
+    const routes = { "/products/subscriptions/": () => response(product({ ...PREVIEW_SCOPE, ...change })) };
+    await assert.rejects(build({ routes, config: { readOnlyPreview: true } }).ports.catalog.read(),
+      /RESIDENCY_PRODUCT_TERMS_MISMATCH/, JSON.stringify(change));
+  }
+});
+
+test("the preview reads catalog, active status and previous purchases with the compact Viva phone", async () => {
+  const { ports, calls } = build({ config: { readOnlyPreview: true }, routes: {
+    "/profile": () => response(profile({ phone: COMPACT_PHONE })),
+    "/products/subscriptions/": () => response(product(PREVIEW_SCOPE)),
+    "/api/v1/transactions?": () => response(transactionPage([externalRow()])),
+  } });
+  const catalog = await ports.catalog.read();
+  assert.equal(catalog.priceMinor, 79000);
+  assert.equal(catalog.termDays, 30);
+  assert.equal((await ports.status.read()).state, "ACTIVE");
+  const result = await ports.external.list({ sinceIso: "2026-10-19T09:00:00.000Z", untilIso: NOW.toISOString() });
+  assert.equal(result.transactions[0].state, "OPEN");
+  const list = calls.find((call) => call.url.includes("/api/v1/transactions?"));
+  assert.equal(new URL(list.url).searchParams.get("clientIds"), CLIENT);
+  assert.equal(list.options.headers.Authorization, "Bearer " + ADMIN);
+  const context = calls.find((call) => call.url.includes("/residency-booking-context"));
+  assert.deepEqual(JSON.parse(context.options.body), { clientSubscriptionId: SUB });
+  const callsBeforePayment = calls.length;
+  await assert.rejects(ports.payments.create({ amountMinor: 79000 }), (error) =>
+    error.code === "RESIDENCY_ORDERS_DISABLED" && error.outcome === "REJECTED");
+  assert.equal(calls.length, callsBeforePayment);
+  assert.deepEqual(calls.filter(({ options }) => options.method !== "GET"), [context]);
+});
+
+test("preview only normalizes the observed format without relaxing ownership or checkout profile checks", async () => {
+  const compact = { "/profile": () => response(profile({ phone: COMPACT_PHONE })) };
+  const outsidePreview = build({ routes: compact });
+  await assert.rejects(outsidePreview.ports.payments.create({ amountMinor: 79000 }), /RESIDENCY_PROFILE_UNAVAILABLE/);
+  assert.equal(outsidePreview.calls.some(({ options }) => options.method === "POST"), false);
+  for (const change of [{ phone: null }, { phone: Number(COMPACT_PHONE) }, { phone: "8" + COMPACT_PHONE.slice(1) },
+    { phone: COMPACT_PHONE.slice(1) }, { phone: " " + COMPACT_PHONE }, { phone: COMPACT_PHONE.slice(0, -1) + "x" },
+    { id: "", phone: COMPACT_PHONE }]) {
+    const invalid = build({ config: { readOnlyPreview: true }, routes: { "/profile": () => response(profile(change)) } });
+    assert.equal((await invalid.ports.status.read()).reason, "RESIDENCY_PROFILE_UNAVAILABLE");
+    assert.equal(invalid.calls.length, 1);
+  }
+  const foreign = build({ config: { readOnlyPreview: true }, routes: {
+    ...compact, "/subscriptions?": () => response([subscription({ clientId: "other-owned-client" })]),
+  } });
+  assert.deepEqual(await foreign.ports.status.read(), {
+    state: "UNAVAILABLE", source: "VIVA_CUP", reason: "RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT",
+  });
+  assert.equal(foreign.calls.some(({ options }) => options.method === "POST"), false);
 });
 
 test("create sends one exact subscription line and returns a payable link", async () => {

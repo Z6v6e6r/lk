@@ -34,6 +34,7 @@ function assertConfig(config) {
   const failUrl = url(config.failUrl, "FAIL_URL");
   const paymentTtlMs = Number.isSafeInteger(config.paymentTtlMs) && config.paymentTtlMs > 0 ? config.paymentTtlMs : DEFAULT_TTL_MS;
   return { vivaBaseUrl, cupBaseUrl, tenantKey, productId, cupIntegrationToken, successUrl, failUrl, paymentTtlMs,
+    readOnlyPreview: config.readOnlyPreview === true,
     timeoutMs: Number.isSafeInteger(config.timeoutMs) && config.timeoutMs >= 500 && config.timeoutMs <= 15000 ? config.timeoutMs : 8000 };
 }
 
@@ -129,29 +130,37 @@ async function requestJson(fetchImpl, url, options, config) {
   }
 }
 
-function validateProduct(body, productId) {
+function validateProduct(body, productId, readOnlyPreview) {
   const product = unwrap(body);
   if (!product || product.id !== productId) throw providerError("RESIDENCY_PRODUCT_MISMATCH");
   const price = product.discountPrice ?? product.cost;
+  const typeIds = Array.isArray(product.availableTypes) ? product.availableTypes.map((type) => type?.id) : [];
+  const baselineScope = product.hasDirectionLimitation === false && typeIds.length === 1 && typeIds[0] === 2572;
+  const previewScope = readOnlyPreview && productId === RESIDENCY_PRODUCT_ID && product.hasDirectionLimitation === true
+    && Array.isArray(product.availableDirections) && product.availableDirections.length === 1
+    && product.availableDirections[0]?.id === 7291
+    && typeIds.length === 2 && typeIds.includes(2572) && typeIds.includes(839);
   if (!Number.isSafeInteger(product.cost) || product.cost <= 0 || !Number.isSafeInteger(price) || price <= 0 || price > product.cost
     || product.validityDays !== 30 || product.visits !== 30 || product.activationDays !== 0
     || product.type !== "GROUP" || product.variant !== "BY_VISITS" || product.appliesTo !== "BOOKING"
-    || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== false
+    || product.hasStudioLimitation !== false
     || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false
-    || product.hasTypeLimitation !== true || !Array.isArray(product.availableTypes) || product.availableTypes.length !== 1
-    || product.availableTypes[0]?.id !== 2572) {
+    || product.hasTypeLimitation !== true || (!baselineScope && !previewScope)) {
     throw providerError("RESIDENCY_PRODUCT_TERMS_MISMATCH");
   }
   return { productId, title: text(product.title, 160) ? product.title : "Резидентство ПадлхАБ", priceMinor: price,
     termDays: product.validityDays, currency: "RUB" };
 }
 
-function validateProfile(body) {
+function validateProfile(body, readOnlyPreview) {
   const profile = unwrap(body);
-  if (!profile || !text(profile.id, 128) || !text(profile.phone, 32) || !/^\+[1-9][0-9]{7,14}$/.test(profile.phone)) {
+  const rawPhone = profile?.phone;
+  const phone = readOnlyPreview && typeof rawPhone === "string" && /^7[0-9]{10}$/.test(rawPhone)
+    ? "+" + rawPhone : rawPhone;
+  if (!text(profile?.id, 128) || !text(phone, 32) || !/^\+[1-9][0-9]{7,14}$/.test(phone)) {
     throw providerError("RESIDENCY_PROFILE_UNAVAILABLE", 403);
   }
-  return { clientId: profile.id, phone: profile.phone };
+  return { clientId: profile.id, phone };
 }
 
 const MOSCOW_TIME_ZONE = "Europe/Moscow";
@@ -291,16 +300,18 @@ export function createVivaCupResidencyPorts({
   const profile = () => (profilePromise ||= requestJson(fetchImpl,
     c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/profile",
     { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c)
-    .then(validateProfile));
+    .then((body) => validateProfile(body, c.readOnlyPreview)));
 
   async function catalogRead() {
-    const product = validateProduct(await requestJson(fetchImpl,
+    const body = await requestJson(fetchImpl,
       c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/products/subscriptions/" + encodeURIComponent(c.productId),
-      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c), c.productId);
+      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c);
+    const product = validateProduct(body, c.productId, c.readOnlyPreview);
     return { ...product, benefits: [], renewalEligible: false, checkedAt: now().toISOString() };
   }
 
   async function createPayment({ amountMinor, successUrl, failUrl }) {
+    if (c.readOnlyPreview) throw withOutcome(providerError("RESIDENCY_ORDERS_DISABLED"), "REJECTED");
     const returnSuccess = httpsUrl(successUrl || c.successUrl);
     const returnFail = httpsUrl(failUrl || c.failUrl);
     if (!returnSuccess || !returnFail) throw providerError("RESIDENCY_RETURN_TARGET_INVALID", 400);
