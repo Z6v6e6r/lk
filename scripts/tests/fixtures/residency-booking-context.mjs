@@ -17,3 +17,14 @@ export function residencyFixture({now=Date.now(),clientSubscriptionId='instance:
   return {schemaVersion:1,purchasedAt:from,contextKind:'RESIDENCY_BOOKING_CONTEXT',providerProductId:RESIDENCY_PRODUCT_ID,runtimeCompatibility:{...(tournaments?RESIDENCY_TOURNAMENT_COMPATIBILITY:RESIDENCY_BOOKING_COMPATIBILITY)},context,
     observedAt:new Date(now).toISOString(),validUntil:new Date(now+30000).toISOString(),startsAt};
 }
+
+export function existingFprFixture(evidence, now) {
+  const {context}=evidence;
+  return {schemaVersion:1,subscriptionInstanceId:context.subscriptionInstanceId,
+    sourcePublicationId:context.evidence.publicationId,sourcePolicyDigest:context.policyDigest,
+    publicationId:'publication:residency-v3',policyVersion:3,policyDigest:'sha256:'+'b'.repeat(64),
+    mappingId:context.evidence.mappingId,dictionaryRevision:'dictionary:fpr-v3',
+    effectiveAt:new Date(now-1000).toISOString(),ruleId:'rule:tournament',
+    externalEventTypeIds:['viva:direction:5278:type:839','viva:direction:5280:type:1013'],
+    durationMinutes:[60,90,120],percentage:50};
+}

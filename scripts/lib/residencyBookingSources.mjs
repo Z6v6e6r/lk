@@ -1,13 +1,53 @@
 import fs from 'node:fs';
 const read = name => fs.readFileSync(new URL('../nodered_residency_booking_nodes/'+name+'.js',import.meta.url),'utf8');
+const readQuoteAware = name => read(name).replaceAll('validateResidencyBookingContext(', 'validateResidencyQuoteContext(');
 export const residencyContextSource = () => fs.readFileSync(new URL('./residencyBookingContext.mjs',import.meta.url),'utf8').replace(/^export /gm,'');
 export function residencyReplace(source,before,after) {
   if (source.split(before).length!==2) throw new Error('Residency source anchor drift: '+before.slice(0,90));
   return source.replace(before,()=>after);
 }
+export function addResidencyFprGatewayPricing(source) {
+  source=residencyReplace(source,`const lk1Config = (owned, stationId) => {
+  if (lk1ResolveProductIdentity(null,owned).productId===RESIDENCY_PRODUCT_ID) {
+    try {return {matched:true,rule:validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now()).rule};}
+    catch {return {matched:true,code:'RESIDENCY_BOOKING_CONTEXT_REQUIRED'};}
+  }`,`const lk1Config = (owned, stationId, residencyPaymentTarget = null) => {
+  if (lk1ResolveProductIdentity(null,owned).productId===RESIDENCY_PRODUCT_ID) {
+    try {return {matched:true,rule:validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),
+      residencyPaymentTarget,residencyPaymentTarget ? ctx.managedAction : null).rule};}
+    catch {return {matched:true,code:'RESIDENCY_BOOKING_CONTEXT_REQUIRED'};}
+  }`);
+  source=residencyReplace(source,`const lk1Quote = (ctx, exercise, owned) => {
+  if (residencyIdentity(ctx)) {
+    try {validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),residencyTarget(ctx,exercise),managedActionForTarget({...ctx,category:resolveCategory(exercise)}));}
+    catch {return {code:'RESIDENCY_BOOKING_CONTEXT_REQUIRED'};}
+  }`,`const lk1Quote = (ctx, exercise, owned) => {
+  let residencyProof;
+  if (residencyIdentity(ctx)) {
+    try {residencyProof=validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),residencyTarget(ctx,exercise),managedActionForTarget({...ctx,category:resolveCategory(exercise)}));}
+    catch {return {code:'RESIDENCY_BOOKING_CONTEXT_REQUIRED'};}
+  }`);
+  source=residencyReplace(source,`rule: configured.rule, purchaseDate: dates.dates[0], target,
+    ...(configured.rule.productId===RESIDENCY_PRODUCT_ID ? {residencyBinding:validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now()).binding} : {}),`,`rule: residencyProof?.rule ?? configured.rule,
+    purchaseDate: dates.dates[0], target,
+    ...(residencyProof ? {residencyBinding:residencyProof.binding} : {}),`);
+  source=residencyReplace(source,'  if (configured.legacy) return { legacy: true };',`  if (configured.legacy) return { legacy: true };
+  if (configured.rule?.productId===RESIDENCY_PRODUCT_ID && !residencyProof)
+    return {code:'RESIDENCY_BOOKING_CONTEXT_REQUIRED'};`);
+  source=residencyReplace(source,'    ctx.lk1.target?.stationId || ctx.studioId || null);',`    ctx.lk1.target?.stationId || ctx.studioId || null,
+    ctx.lk1.residencyBinding?.existingFpr ? ctx.lk1.target : null);
+  if (ctx.lk1.residencyBinding?.existingFpr) {
+    try {
+      const proof=validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),ctx.lk1.target,ctx.managedAction);
+      if (JSON.stringify(proof.binding)!==JSON.stringify(residencyStoredBinding(ctx.lk1,ctx.clientSubscriptionId))
+        || lk1Fingerprint(ctx,ctx.lk1)!==ctx.lk1.fingerprint) throw Error();
+    } catch {return lk1Stop(ctx,'RESIDENCY_CHANGED_BEFORE_WRITE');}
+  }`);
+  return source;
+}
 export function composeResidencyGateway(source) {
   if (source.includes('const residencyIdentity =')) throw new Error('Residency already installed');
-  const [helpers,steps]=read('gateway').split('// RESIDENCY_STEPS');
+  const [helpers,steps]=readQuoteAware('gateway').split('// RESIDENCY_STEPS');
   source=residencyReplace(source,'const ctx = isObj(msg._subscriptionBooking)',residencyContextSource()+'\n'+helpers+'\nconst ctx = isObj(msg._subscriptionBooking)');
   source=residencyReplace(source,'if (ctx.step === "profile") {',steps+'\nif (ctx.step === "profile") {');
   for (const phase of ['exercise','exercise_recheck']) {
@@ -16,24 +56,24 @@ export function composeResidencyGateway(source) {
   }
   source=residencyReplace(source,'const lk1Config = (owned, stationId) => {',`const lk1Config = (owned, stationId) => {
   if (lk1ResolveProductIdentity(null,owned).productId===RESIDENCY_PRODUCT_ID) {
-    try {return {matched:true,rule:validateResidencyBookingContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now()).rule};}
+    try {return {matched:true,rule:validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now()).rule};}
     catch {return {matched:true,code:'RESIDENCY_BOOKING_CONTEXT_REQUIRED'};}
   }`);
   source=residencyReplace(source,'const lk1Quote = (ctx, exercise, owned) => {',`const lk1Quote = (ctx, exercise, owned) => {
   if (residencyIdentity(ctx)) {
-    try {validateResidencyBookingContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),residencyTarget(ctx,exercise),managedActionForTarget({...ctx,category:resolveCategory(exercise)}));}
+    try {validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),residencyTarget(ctx,exercise),managedActionForTarget({...ctx,category:resolveCategory(exercise)}));}
     catch {return {code:'RESIDENCY_BOOKING_CONTEXT_REQUIRED'};}
   }`);
   source=residencyReplace(source,'action: ctx.managedAction, rule: quote.rule, purchaseDate: quote.purchaseDate,',`action: ctx.managedAction, rule: quote.rule, purchaseDate: quote.purchaseDate,
   residencyBinding: quote.rule?.productId===RESIDENCY_PRODUCT_ID ? residencyStoredBinding(quote,ctx.clientSubscriptionId) : undefined,`);
   source=residencyReplace(source,'rule: configured.rule, purchaseDate: dates.dates[0], target,',`rule: configured.rule, purchaseDate: dates.dates[0], target,
-    ...(configured.rule.productId===RESIDENCY_PRODUCT_ID ? {residencyBinding:validateResidencyBookingContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now()).binding} : {}),`);
+    ...(configured.rule.productId===RESIDENCY_PRODUCT_ID ? {residencyBinding:validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now()).binding} : {}),`);
   source=residencyReplace(source,'const lk1ReplayIdentityMatches = (ctx, operation, operationId = ctx.operationId) => {',`const lk1ReplayIdentityMatches = (ctx, operation, operationId = ctx.operationId) => {
   if (operation?.lk1?.rule?.productId===RESIDENCY_PRODUCT_ID && !residencyStoredBinding(operation.lk1,ctx.clientSubscriptionId)) return false;`);
   source=residencyReplace(source,'const prepareBookingCreate = (ctx) => {',`const prepareBookingCreate = (ctx) => {
   if (ctx.lk1?.rule?.productId===RESIDENCY_PRODUCT_ID) {
     try {
-      const proof=validateResidencyBookingContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),ctx.lk1.target,ctx.managedAction);
+      const proof=validateResidencyQuoteContext(ctx.residencyContext,ctx.clientSubscriptionId,Date.now(),ctx.lk1.target,ctx.managedAction);
       if (ctx.lk1.decision?.subscriptionVisitCount!==0 || !residencyConfig(ctx)) throw Error();
       const current=JSON.parse(lk1Fingerprint(ctx,ctx.lk1));
       if (JSON.stringify(current.residencyBinding)!==JSON.stringify(proof.binding) || lk1Fingerprint(ctx,ctx.lk1)!==ctx.lk1.fingerprint) throw Error();
@@ -58,6 +98,7 @@ export function composeResidencyGateway(source) {
     'if ((ctx.caller !== "http" && !residencyIdentity(ctx)) || !(["group_training", "tournament"]');
   source=residencyReplace(source, "if (ctx.caller === 'http' && ctx.step === 'lk1_money_owned_subscriptions'",
     "if ((ctx.caller === 'http' || residencyIdentity(ctx)) && ctx.step === 'lk1_money_owned_subscriptions'");
+  source=addResidencyFprGatewayPricing(source);
   new Function('msg','node','global','env',source);
   return source;
 }
@@ -66,7 +107,7 @@ export function composeResidencyEvaluator(source) {
 const residencyInput=msg._managedSubscriptionPolicyInput;
 if (residencyInput?.lk1ProductBinding?.policyProductId===RESIDENCY_PRODUCT_ID) {
   try {
-    const proof=validateResidencyBookingContext(residencyInput.residencyContext,residencyInput.lk1ProductBinding.clientSubscriptionId,Date.now(),residencyInput.target,residencyInput.action);
+    const proof=validateResidencyQuoteContext(residencyInput.residencyContext,residencyInput.lk1ProductBinding.clientSubscriptionId,Date.now(),residencyInput.target,residencyInput.action);
     if (Object.keys(residencyInput.lk1Policy).some(k=>residencyInput.lk1Policy[k]!==proof.rule[k])
       || residencyInput.usage?.freeFirstEvent?.covered===true) throw Error();
   } catch {
@@ -80,7 +121,7 @@ if (residencyInput?.lk1ProductBinding?.policyProductId===RESIDENCY_PRODUCT_ID) {
 }
 export function composeResidencyPreview(source) {
   if (source.includes('const residencyPreviewTarget')) throw new Error('Residency already installed');
-  const [helpers,branch]=read('preview').split('// RESIDENCY_PREVIEW_BRANCH');
+  const [helpers,branch]=readQuoteAware('preview').split('// RESIDENCY_PREVIEW_BRANCH');
   source=residencyContextSource()+'\n'+source;
   // Handle this instance's failed read before the generic transport-error guard.
   source=residencyReplace(source,"if (msg.error) return stop('PRICE_PREVIEW_READ_FAILED');",

@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import {RESIDENCY_PRODUCT_ID,validateResidencyBookingContext,residencyTransportConfig,residencySetting} from '../lib/residencyBookingContext.mjs';
+import {RESIDENCY_PRODUCT_ID,validateResidencyBookingContext,validateResidencyQuoteContext,residencyStoredBinding,residencyTransportConfig,residencySetting} from '../lib/residencyBookingContext.mjs';
 import {composeResidencyEvaluator,composeResidencyGateway,composeResidencyPreview} from '../lib/residencyBookingSources.mjs';
 import {extractSubscriptionPricePreviewSource} from '../lib/subscriptionPricePreviewSources.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {composeResidencyFlow,RESIDENCY_TARGETS,assertResidencyOutputPath} from '../patch_nodered_residency_booking.mjs';
-import {residencyFixture} from './fixtures/residency-booking-context.mjs';
+import {existingFprFixture,residencyFixture} from './fixtures/residency-booking-context.mjs';
 import {composeResidencyRefreshFlow,refreshResidencyFunction} from '../patch_nodered_residency_refresh.mjs';
 import {composeFriendshipSpecialArtifacts} from '../patch_live_friendship_special_residency_preview.mjs';
+import {composeExistingResidencyFprFlow} from '../patch_live_residency_existing_fpr.mjs';
 const evaluator=composeResidencyEvaluator(fs.readFileSync(new URL('../nodered_lk1_hub_nodes/evaluator.js',import.meta.url),'utf8'));
 function input(category='GAME',durationMinutes=60,basePriceMinor=100000) {
   const now=Date.now(),evidence=residencyFixture({now,tournaments:category==='TOURNAMENT'});
@@ -32,6 +33,70 @@ test('residency prices all supported durations without a visit, including rounde
     assert.equal(r.benefit.finalPriceMinor,price-Math.floor(price*(category==='GAME'?30:50)/100));
     if(category==='GAME') assert.equal(r.gameMinutes.freeMinutes,0);
   }
+});
+test('earlier residency purchases retain their original binding and receive only the newer FPR benefit',()=>{
+  const now=Date.now();
+  const i=input('TOURNAMENT',90,550000);
+  i.residencyContext=residencyFixture({now});
+  i.target.startsAt=i.residencyContext.startsAt;
+  const old=validateResidencyBookingContext(i.residencyContext,'instance:fixture',now);
+  assert.throws(()=>validateResidencyQuoteContext(i.residencyContext,'instance:fixture',now,i.target,i.action));
+  i.residencyContext.existingFprBenefit=existingFprFixture(i.residencyContext,now);
+  const proof=validateResidencyQuoteContext(i.residencyContext,'instance:fixture',now,i.target,i.action);
+  assert.deepEqual(Object.fromEntries(Object.entries(proof.binding).filter(([key])=>key!=='existingFpr')),old.binding);
+  assert.equal(proof.binding.existingFpr.policyVersion,3);
+  assert.equal(proof.binding.existingFpr.externalEventTypeId,i.target.externalEventTypeId);
+  assert.equal(decide(i).benefit.finalPriceMinor,275000);
+  assert.equal(decide(i).subscriptionVisitCount,0);
+  const quote={target:i.target,rule:proof.rule,residencyBinding:proof.binding};
+  assert.deepEqual(residencyStoredBinding(quote,'instance:fixture'),proof.binding);
+  assert.equal(residencyStoredBinding({...quote,target:{...quote.target,externalEventTypeId:'viva:direction:5278:type:839'}},'instance:fixture'),null);
+  assert.equal(residencyStoredBinding(quote,'instance:foreign'),null);
+
+  for(const category of ['GAME','GROUP_TRAINING']) {
+    const other=input(category);
+    const otherNow=Date.now();
+    const base=validateResidencyQuoteContext(other.residencyContext,'instance:fixture',otherNow,other.target,other.action);
+    other.residencyContext.existingFprBenefit=existingFprFixture(other.residencyContext,otherNow);
+    const withFpr=validateResidencyQuoteContext(other.residencyContext,'instance:fixture',otherNow,other.target,other.action);
+    assert.deepEqual(withFpr,base);
+  }
+});
+test('existing FPR benefit cannot change event scope, ownership, activation dates or evidence freshness',()=>{
+  const now=Date.now();
+  const evidence=residencyFixture({now});
+  evidence.existingFprBenefit=existingFprFixture(evidence,now);
+  const target={resolutionSource:'SERVER',category:'TOURNAMENT',stationId:'station:fixture',
+    externalEventTypeId:'viva:direction:5280:type:1013',durationMinutes:90,startsAt:evidence.startsAt};
+  for (const mutate of [
+    v=>{v.existingFprBenefit.policyVersion=4;},
+    v=>{v.existingFprBenefit.sourcePublicationId='publication:wrong';},
+    v=>{v.existingFprBenefit.sourcePolicyDigest='sha256:'+'e'.repeat(64);},
+    v=>{v.existingFprBenefit.subscriptionInstanceId='instance:foreign';},
+    v=>{v.existingFprBenefit.mappingId='mapping:wrong';},
+    v=>{v.existingFprBenefit.externalEventTypeIds.push('viva:direction:5281:type:1013');},
+    v=>{v.existingFprBenefit.durationMinutes=[60,90,180];},
+    v=>{v.existingFprBenefit.percentage=75;},
+    v=>{v.existingFprBenefit.effectiveAt=new Date(now+1).toISOString();},
+    v=>{v.existingFprBenefit.effectiveAt=v.purchasedAt;},
+    v=>{v.validUntil=new Date(now).toISOString();},
+    v=>{v.context.instance.state='FROZEN';},
+    v=>{v.context.instance.state='REFUNDED';},
+  ]) {
+    const bad=structuredClone(evidence);
+    mutate(bad);
+    assert.throws(()=>validateResidencyQuoteContext(bad,'instance:fixture',now,target,'BOOK_TOURNAMENT'),/RESIDENCY_BOOKING_CONTEXT_INVALID/);
+  }
+  for(const diff of [
+    {externalEventTypeId:'viva:direction:5281:type:1013'},
+    {resolutionSource:'CLIENT'},
+    {startsAt:new Date(now).toISOString()},
+    {startsAt:new Date(Date.parse(evidence.context.instance.activeTo)-60*60000).toISOString()},
+  ]) {
+    assert.throws(()=>validateResidencyQuoteContext(evidence,'instance:fixture',now,{...target,...diff},'BOOK_TOURNAMENT'));
+  }
+  const atBoundary={...target,startsAt:new Date(Date.parse(evidence.context.instance.activeTo)-90*60000).toISOString()};
+  assert.equal(validateResidencyQuoteContext(evidence,'instance:fixture',now,atBoundary,'BOOK_TOURNAMENT').rule.tournamentDiscountPercent,50);
 });
 test('residency cannot be granted by the local plan table or by a forged free-first snapshot',()=>{
   const i=input();delete i.residencyContext;assert.equal(decide(i).eligible,false);
@@ -99,6 +164,23 @@ test('candidate rejects unreviewed function preimages before composing anything'
 const live=process.env.RESIDENCY_LIVE_FIXTURE;
 const refreshLive=process.env.RESIDENCY_REFRESH_LIVE_FIXTURE;
 const friendshipLive=process.env.FRIENDSHIP_SPECIAL_LIVE_FLOW;
+const existingFprLive=process.env.RESIDENCY_EXISTING_FPR_LIVE_FLOW;
+const existingFprPacket=existingFprLive ? composeExistingResidencyFprFlow(fs.readFileSync(existingFprLive)) : null;
+test('existing FPR preparation refuses unreviewed live bytes',()=>{
+  assert.throws(()=>composeExistingResidencyFprFlow(Buffer.from('[]')),/preimage drift/);
+});
+test('existing FPR preparation changes only four serving function bodies',{skip:!existingFprPacket},()=>{
+  const original=JSON.parse(fs.readFileSync(existingFprLive));
+  const candidate=JSON.parse(existingFprPacket.candidateBytes);
+  const changed=[];
+  for(let index=0;index<original.length;index++){
+    if(JSON.stringify(original[index])===JSON.stringify(candidate[index])) continue;
+    assert.deepEqual({...candidate[index],func:original[index].func},original[index]);
+    changed.push(original[index].id);
+  }
+  assert.deepEqual(changed.sort(),RESIDENCY_TARGETS.map(t=>t.id).sort());
+  assert.equal(candidate.length,original.length);
+});
 test('refresh rejects unknown generations before constructing a candidate',()=>{
   assert.throws(()=>composeResidencyRefreshFlow([]),/PREIMAGE_DRIFT/);
   assert.throws(()=>refreshResidencyFunction('unrelated body','gateway',2),/SOURCE_DRIFT/);
@@ -114,10 +196,11 @@ test('private live snapshot composes only four function bodies, preserving graph
   for(const compose of [composeResidencyGateway,composeResidencyPreview]) assert.throws(()=>compose('unrelated body'),/anchor drift/);
 });
 
-for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false,true]:[false]) test('actual composed gateway uses owned discount-only residency: '+(tournament?'tournament / ':'game / ')+(envOnly?'private environment':'globals'),
-  {skip:!friendshipLive&&((!live&&!refreshLive)||(envOnly&&!refreshLive))},()=>{
-  const flow=JSON.parse(fs.readFileSync(friendshipLive||refreshLive||live));
-  const preparedFlow=friendshipLive?JSON.parse(composeFriendshipSpecialArtifacts(fs.readFileSync(friendshipLive)).candidateBytes):refreshLive?composeResidencyRefreshFlow(flow).candidate:null;
+for(const envOnly of [false,true]) for(const tournament of friendshipLive||existingFprLive?[false,true]:[false]) test('actual composed gateway uses owned discount-only residency: '+(tournament?'tournament / ':'game / ')+(envOnly?'private environment':'globals'),
+  {skip:!existingFprPacket&&!friendshipLive&&((!live&&!refreshLive)||(envOnly&&!refreshLive))},()=>{
+  const flow=JSON.parse(fs.readFileSync(existingFprLive||friendshipLive||refreshLive||live));
+  const preparedFlow=existingFprPacket ? JSON.parse(existingFprPacket.candidateBytes)
+    : friendshipLive?JSON.parse(composeFriendshipSpecialArtifacts(fs.readFileSync(friendshipLive)).candidateBytes):refreshLive?composeResidencyRefreshFlow(flow).candidate:null;
   const body=preparedFlow?preparedFlow.find(n=>n.id===RESIDENCY_TARGETS[0].id).func:composeResidencyGateway(flow.find(n=>n.id===RESIDENCY_TARGETS[0].id).func);
   const run=new Function('msg','node','env','global',body);
   const evaluatorBody=preparedFlow?preparedFlow.find(n=>n.id===RESIDENCY_TARGETS[2].id).func:composeResidencyEvaluator(flow.find(n=>n.id===RESIDENCY_TARGETS[2].id).func);
@@ -129,18 +212,21 @@ for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false
   }
   const runtimeEnv={get:k=>environment[k]},host={get:k=>globals[k]};
   const now=Date.now(),station='00000000-0000-4000-8000-000000000002',room='00000000-0000-4000-8000-000000000003';
-  const evidence=residencyFixture({now,tournaments:tournament});
+  const evidence=residencyFixture({now,tournaments:tournament&&!existingFprPacket});
+  if(tournament&&existingFprPacket) evidence.existingFprBenefit=existingFprFixture(evidence,now);
   const action=tournament?'BOOK_TOURNAMENT':'JOIN_GAME';
   if(envOnly) evidence.context.instance.homeStationId=null;
   const exercise={id:'exercise:fixture',studio:{id:station},room:{id:room},direction:{id:tournament?5280:4588},type:{id:tournament?1013:1613},
     timeFrom:evidence.startsAt,timeTo:new Date(Date.parse(evidence.startsAt)+3600000).toISOString(),availableClientSubscriptions:[]};
   const owned={subscriptionId:'instance:fixture',clientId:'client:fixture',productId:RESIDENCY_PRODUCT_ID,product:{id:RESIDENCY_PRODUCT_ID},
     status:'ACTIVE',purchaseDate:evidence.purchasedAt,activationDate:evidence.context.instance.activeFrom,expirationDate:evidence.context.instance.activeTo,visitsLeft:0};
+  const paymentProductId='00000000-0000-4000-8000-000000000004';
   delete evidence.startsAt;
   const ctx={step:'exercise',caller:'split',action:'book',managedAction:action,tenantKey:'iSkq6G',actorClientId:'client:fixture',clientSubscriptionId:'instance:fixture',
     operationId:'operation:residency-fixture',exerciseId:exercise.id,authHeader:'Bearer fixture-token',
     lk1ProductIdentity:{tenantKey:'iSkq6G',actorClientId:'client:fixture',subscriptionId:'instance:fixture',productId:RESIDENCY_PRODUCT_ID,name:'Резидентство',purchaseDate:owned.purchaseDate,subscription:owned},
-    lk1TariffProof:{source:'VIVA_EXISTING_TARIFF',amountMinor:100000,stationId:station,roomId:room,durationMinutes:60,startsAt:exercise.timeFrom,observedAt:now}};
+    lk1TariffProof:{source:'VIVA_EXISTING_TARIFF',amountMinor:100000,stationId:station,roomId:room,durationMinutes:60,
+      startsAt:exercise.timeFrom,observedAt:now,...(tournament&&existingFprPacket?{kind:'EVENT_ONE_TIME',productId:paymentProductId}:{})}};
   let msg={_subscriptionBooking:ctx,payload:exercise,statusCode:200};
   let reads=0;const trace=[];
   for(let hop=0;hop<35;hop++) {
@@ -158,31 +244,75 @@ for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false
       const prepared=run(msg,{warn(){},error(){}},runtimeEnv,host).find(Boolean);
       assert.equal(prepared._subscriptionBooking.lk1.decision.subscriptionVisitCount,0);
       const saved=structuredClone(prepared._subscriptionBooking);
-      const extracted=extractSubscriptionPricePreviewSource({source:body,label:'residency replay',roots:['lk1Fingerprint','lk1ReplayIdentityMatches']});
-      const replay=new Function(extracted.source+';return {lk1Fingerprint,lk1ReplayIdentityMatches};')();
+      if(tournament&&existingFprPacket) {
+        assert.equal(saved.lk1.residencyBinding.policyVersion,1);
+        assert.equal(saved.lk1.residencyBinding.existingFpr.policyVersion,3);
+        assert.equal(saved.lk1.residencyBinding.existingFpr.externalEventTypeId,'viva:direction:5280:type:1013');
+      }
       const retry={tenantKey:ctx.tenantKey,actorClientId:ctx.actorClientId,clientSubscriptionId:ctx.clientSubscriptionId,
         operationId:ctx.operationId,managedAction:action,caller:'split',exerciseId:ctx.exerciseId};
       const operation={_id:ctx.operationKey,tenantKey:ctx.tenantKey,actorClientId:ctx.actorClientId,
         operationId:ctx.operationId,clientSubscriptionId:ctx.clientSubscriptionId,exerciseId:ctx.exerciseId,category:tournament?'tournament':'open_game',lk1:saved.lk1};
-      for(const state of ['CONFIRMED','PENDING_CONFIRMATION']) {
-        operation.state=state;
+      if (existingFprPacket) {
+        const ingressReplay = row => {
+          const input={...retry,caller:'http',action:'book',step:'lk1_ingress_operation_find',
+            lk1IngressReplay:true,tournamentCompletion:true};
+          return run({_subscriptionBooking:input,payload:[row]}, {warn(){},error(){}},runtimeEnv,host);
+        };
         globals.subscriptions_residency_booking_enabled=false;
-        assert.equal(replay.lk1ReplayIdentityMatches(retry,operation),true);
+        const pending=ingressReplay({...operation,state:'PENDING_CONFIRMATION'});
+        assert.equal(pending.findIndex(Boolean),4);
+        assert.equal(pending[4].payload.details?.code,'LK1_BOOKING_OUTCOME_UNRESOLVED',JSON.stringify(pending[4].payload));
+        if(tournament) {
+          const row={...operation,state:'CONFIRMED',bookingId:'booking:original',lk1:{...operation.lk1,
+            transactionId:'transaction:original',transactionAttemptedAt:new Date().toISOString(),
+            transactionIntent:{productId:paymentProductId,productType:'SERVICE',baseMinor:100000,discountMinor:50000,
+              bookingId:'booking:original',actorClientId:ctx.actorClientId,studioId:station,chargeMinor:50000},
+            checkout:{paymentUrl:'https://example.test/pay/original',transactionId:'transaction:original',toPayMinor:50000}}};
+          const paid=ingressReplay(row);
+          assert.equal(paid.findIndex(Boolean),4);
+          assert.equal(paid[4].payload.transactionId,'transaction:original',JSON.stringify(paid[4].payload));
+          assert.equal(paid[4].payload.toPayMinor,50000);
+          const uncertain=ingressReplay({...row,lk1:{...row.lk1,checkout:null}});
+          assert.equal(uncertain.findIndex(Boolean),4);
+          assert.equal(uncertain[4].payload.details?.code,'LK1_PAYMENT_RECONCILIATION_REQUIRED');
+        }
         globals.subscriptions_residency_booking_enabled=true;
-        const expired=structuredClone(evidence);expired.validUntil=new Date(Date.now()-60000).toISOString();
-        assert.equal(replay.lk1ReplayIdentityMatches({...retry,residencyContext:expired},operation),true);
+      } else {
+        const extracted=extractSubscriptionPricePreviewSource({source:body,label:'residency replay',roots:['lk1Fingerprint','lk1ReplayIdentityMatches']});
+        const replay=new Function(extracted.source+';return {lk1Fingerprint,lk1ReplayIdentityMatches};')();
+        for(const state of ['CONFIRMED','PENDING_CONFIRMATION']) {
+          operation.state=state;
+          globals.subscriptions_residency_booking_enabled=false;
+          assert.equal(replay.lk1ReplayIdentityMatches(retry,operation),true);
+          globals.subscriptions_residency_booking_enabled=true;
+          const expired=structuredClone(evidence);expired.validUntil=new Date(Date.now()-60000).toISOString();
+          assert.equal(replay.lk1ReplayIdentityMatches({...retry,residencyContext:expired},operation),true);
+        }
+        assert.equal(replay.lk1ReplayIdentityMatches(retry,{...operation,lk1:{...operation.lk1,residencyBinding:undefined}}),false);
       }
-      assert.equal(replay.lk1ReplayIdentityMatches(retry,{...operation,lk1:{...operation.lk1,residencyBinding:undefined}}),false);
 
       function recheck(change) {
         const state=structuredClone(saved);state.step='exercise_recheck';
+        if(tournament&&existingFprPacket) {
+          state.tournamentAdmission={schemaVersion:1,state:'ADMITTED',operationId:'owner:fixture',
+            requestOperationId:state.operationId,exerciseId:state.exerciseId,
+            actorClientId:state.actorClientId,clientSubscriptionId:state.clientSubscriptionId};
+        }
         let current={_subscriptionBooking:state,payload:exercise,statusCode:200};
         const proof=structuredClone(evidence);if(change) change(proof,state);
+        const tariffPrice=state.lk1TariffProof.amountMinor;
         for(let n=0;n<20;n++) {
           const out=run(current,{warn(){},error(){}},runtimeEnv,host);const port=out.findIndex(Boolean);current=out[port];
           if(port===4 || (state.step==='booking_create' && current.method==='POST')) return {port,message:current};
           if(state.step==='residency_context') current={...current,payload:proof,statusCode:200,responseUrl:current.url};
           else if(['lk1_money_owned_subscriptions','product_owned_recheck'].includes(state.step)) current={...current,payload:{content:[owned],totalElements:1},statusCode:200,responseUrl:current.url};
+          else if(state.step==='lk1_event_tariff') current={...current,payload:[{id:paymentProductId,productType:'SERVICE',cost:tariffPrice}],
+            statusCode:200,responseUrl:current.url};
+          else if(state.step==='tournament_dispatch_saved') {
+            assert.equal(current.payload[0].tournamentProviderPhase,'PRE_DISPATCH');
+            current={...current,payload:{acknowledged:true,matchedCount:1,modifiedCount:1,upsertedCount:0,upsertedId:null}};
+          }
           else assert.fail('Unexpected prewrite step: '+state.step+'/'+JSON.stringify(current.payload));
         }
         assert.fail('Prewrite did not terminate');
@@ -202,6 +332,10 @@ for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false
         proof=>{proof.validUntil=new Date(Date.now()-1).toISOString();},
         (_proof,state)=>{state.lk1TariffProof.amountMinor=100001;}
       ]) assert.equal(recheck(change).port,4);
+      if(tournament&&existingFprPacket) {
+        assert.equal(recheck(proof=>{delete proof.existingFprBenefit;}).port,4);
+        assert.equal(recheck(proof=>{proof.existingFprBenefit.policyDigest='sha256:'+'f'.repeat(64);}).port,4);
+      }
       return;
     }
     if(ctx.step==='residency_context') {reads++;msg={...msg,payload:structuredClone(evidence),statusCode:200,responseUrl:msg.url};}
