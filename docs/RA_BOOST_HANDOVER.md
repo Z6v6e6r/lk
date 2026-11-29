@@ -10,11 +10,11 @@ approved inputs listed at the end. New orders are disabled by default:
 
 - Repository: `Z6v6e6r/lk`
 - Branch: `codex/ra-boost-commerce-20261129`
-- HEAD: `28e353441da74519bf2eae3e283953c26d65d8d7`
-- Stack base: `codex/lk1-sequential-checkout` (PR #522), base commit `de13c4ef`
+- Exact HEAD: recorded in the handover comment on PR #540 after each push.
+- Stack base: `codex/lk1-sequential-checkout` (PR #522), base commit `de13c4ef`.
 - PR: https://github.com/Z6v6e6r/lk/pull/540 (Draft)
-- Delta over #522: three commits, 9 files, +1735 lines
-  (`git diff --stat de13c4ef..28e35344`)
+- Delta over #522: four commits, 11 files, +1930 lines
+  (`git diff --stat de13c4ef..HEAD`).
 
 ## Changed files and checksums (sha256)
 
@@ -25,8 +25,11 @@ c20f65a02af1ed75b1097811b714691245f48ee98207a5ecc132d5122f5c3f77  scripts/nodere
 d8f6c86327ba4f027717a111c07a326018e4fd13c33e365cafbe762bb195b415  scripts/nodered_ra_boost_checkout_nodes/router.js
 0a34c588937edb6dbf03f4f16263b53096f198d6f8a8e1d42e01917d0e3170a5  scripts/patch_nodered_ra_boost_checkout.mjs
 d347db8a605fbf6ad6c1b37760150daa44a752157418d9961543b4a8c7ed273d  scripts/tests/raBoostCheckout.test.mjs
-75060138ce570b62e326ab5e582e1fe83bdf6b63074b4a2b80a439763a96c58e  docs/RA_BOOST_CHECKOUT.md
-f4f0b3630c8dd54c3475efbeecd44263a318e47ce8307d1634551bc53f273864  package.json
+b4c05a5857b480735ef276482a7b3c053532af8cfbf08a91564919fd35cb5eb5  scripts/validate_ra_boost_terms.mjs
+2701e00045a6260dd68fa9fe912eb622a4f258358077b3292aa496ea83246f1a  scripts/tests/raBoostTerms.test.mjs
+1d0ee102ab0f7728fbcef173076516ada7272e4f8057ac38931cff1afd7733b4  package.json
+997b3eecfd6bcb460d2d0c1616a7e98919a0fd5730ff39c9289a35b159350e2d  docs/RA_BOOST_CHECKOUT.md
+1b9fd55546ce721a4a4ea3fdec3d7ec69539b9cb37a89a65a6125a24655714eb  docs/RA_BOOST_POLICY.md
 ```
 
 The composed Node-RED candidate is **not included**: it must be built from a fresh
@@ -51,6 +54,12 @@ the exact-graph contract and the preimage SHA-256 in the release packet.
 | `LK1_RA_BOOST_CHECKOUT_RETURN_URL` | `https://padlhub.ru/lk-test` or `https://padlhub.ru/lk` |
 | `vivacrm_access_token` / `vivacrm_token_expires_at` | existing service credential; readback only |
 
+Validate the terms before installation:
+
+```sh
+node scripts/validate_ra_boost_terms.mjs APPROVED_TERMS.json
+```
+
 MongoDB: one collection `lk_ra_boost_checkout_ops`, one document per
 tenant+client+product. No index migration is required. Do not grant the route write
 access to `lk_subscription_daily_booking_ops`.
@@ -73,12 +82,14 @@ while a provider transaction may be payable.
 
 ## Evidence
 
-- LOCAL: 26/26 tests with a real isolated MongoDB 7.0.24 on loopback, including
+- LOCAL: 28/28 tests with a real isolated MongoDB 7.0.24 on loopback, including
   equal/different-key concurrency, restart, PAID-delay, sale-disable,
   stale-`ACTIVE` re-read, frozen/refund/cancel, reconciliation pagination,
-  historical-order rejection, late create response and full Viva response matching.
-- CI: the previous HEAD `e506e9bd` passed the LK1 exact-head gate; run the gate again
-  on `28e35344`.
+  historical-order rejection, late create response, full Viva response matching and
+  the terms validator.
+- CI: `test:ra-boost-checkout` and `test:ra-boost-terms` are part of
+  `test:subscription-critical-matrix`, which the LK1 exact-head gate runs. The
+  real-Mongo part needs a loopback Mongo URI and is skipped when absent.
 - No provider payment, deployment, publication or booking was performed.
 
 ## Missing inputs (blockers)

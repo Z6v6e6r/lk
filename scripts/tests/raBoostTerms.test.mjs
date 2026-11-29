@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
+
+const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
+const providerFacts = { activationDays: 0, type: 'GROUP', variant: 'DAYS', appliesTo: 'CLIENT',
+  hasStudioLimitation: false, hasDirectionLimitation: false, hasTypeLimitation: false,
+  hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false,
+  availableStudios: [], availableTypes: [], availableDirections: [] };
+const terms = {
+  tenantKey: 'iSkq6G', state: 'PUBLISHED', currency: 'RUB', saleEnabled: true,
+  publicationDigest: 'sha256:' + 'a'.repeat(64), validUntilMs: Date.now() + 60000,
+  productId, productAmountMinor: 880000, durationDays: 7,
+  baseProducts: { '33333333-3333-4333-8333-333333333333': 'ra' },
+  scopes: [{ targetKind: 'NEW_GAME', stationId: '44444444-4444-4444-8444-444444444444',
+    scopeId: '55555555-5555-4555-8555-555555555555' }],
+  providerFacts,
+};
+
+test('exact weekly RA Boost terms are accepted with a stable digest', () => {
+  const first = validateRaBoostTerms(JSON.stringify(terms));
+  assert.equal(first.ok, true);
+  assert.match(first.termsSha256, /^[a-f0-9]{64}$/);
+  assert.equal(first.termsSha256, validateRaBoostTerms(JSON.stringify(terms)).termsSha256);
+});
+
+test('wrong product, amount, term, tenant or disabled sale are rejected', () => {
+  for (const [change, code] of [
+    [{ productId: '00000000-0000-4000-8000-000000000000' }, 'PRODUCT_MISMATCH'],
+    [{ productAmountMinor: 880001 }, 'AMOUNT_MISMATCH'],
+    [{ durationDays: 30 }, 'DURATION_MISMATCH'],
+    [{ tenantKey: 'other' }, 'TENANT_MISMATCH'],
+    [{ saleEnabled: false }, 'SALE_DISABLED'],
+  ]) {
+    const result = validateRaBoostTerms({ ...terms, ...change });
+    assert.equal(result.ok, false, JSON.stringify(change));
+    assert.ok(result.errors.includes(code), code + ' in ' + result.errors.join(','));
+  }
+  assert.equal(validateRaBoostTerms({ ...terms, scopes: [] }).ok, false);
+  assert.equal(validateRaBoostTerms({ ...terms, validUntilMs: Date.now() - 1000 }).ok, false);
+});

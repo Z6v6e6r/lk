@@ -79,6 +79,17 @@ or a failed rehearsal, disable `NEW_ORDERS_ENABLED`, restore the previous terms 
 flow, and preserve `lk_ra_boost_checkout_ops` for reconciliation. Publication must
 not be rolled back by deleting provider evidence.
 
+## Machine check
+
+```sh
+node scripts/validate_ra_boost_terms.mjs APPROVED_TERMS.json
+```
+
+The validator reuses the approved `readPilotRaBoostPolicy` reader and additionally
+requires the exact product, 880 000 minor units, seven days, tenant `iSkq6G`,
+`saleEnabled=true` and a current validity window. It returns a stable
+`termsSha256` to pin in `LK1_RA_BOOST_CHECKOUT_TERMS`.
+
 ## Still required
 
 - approved benefit/limit matrix for the eight screens;

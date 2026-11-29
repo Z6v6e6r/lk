@@ -131,5 +131,9 @@ deployment.
 test:ra-boost-checkout` runs the pure admission/router/response matrix plus real
 MongoDB concurrency, restart, PAID-delay, sale-disable, stale-`ACTIVE`, frozen,
 refund/cancel, reconciliation pagination/window/`PAID` and late-response cases.
-Without `RA_BOOST_MONGO_URI` the real-database case is skipped. Results are LOCAL;
-provider, staging and production evidence remain separate.
+Without `RA_BOOST_MONGO_URI` the real-database case is skipped. The pure checkout
+tests and `test:ra-boost-terms` are part of `test:subscription-critical-matrix`,
+which the LK1 exact-head gate executes. `scripts/validate_ra_boost_terms.mjs`
+validates a published snapshot against the exact product, amount, term, tenant,
+scopes and digest. Results are LOCAL; provider, staging and production evidence
+remain separate.
