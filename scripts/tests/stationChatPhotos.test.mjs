@@ -116,3 +116,84 @@ test('departure during storage prevents acceptance', async () => {
   assert.equal(result.response.status, 403);
   assert.equal(db.tables.get(messages)[0].state, 'RESERVED');
 });
+
+const versionedPhoto = { ...photo, storageMode: 'versioned' };
+
+function versionedStorage() {
+  class GetObjectCommand { constructor(input) { this.input = input; } }
+  class PutObjectCommand { constructor(input) { this.input = input; } }
+  const calls = [], keys = new Map();
+  const state = { loseAck: false, returnedVersionId: undefined, omitVersionOnPut: false };
+  const client = { async send(command) {
+    const input = command.input;
+    calls.push({ command: command.constructor.name, input });
+    if (command instanceof PutObjectCommand) {
+      const row = { bytes: input.Body, versionId: 'fixture-version.' };
+      keys.set(input.Key, { latest: row, versions: new Map([[row.versionId,row]]) });
+      if (state.loseAck) throw Error('lost ACK');
+      return state.omitVersionOnPut ? {} : { VersionId: row.versionId };
+    }
+    const bucket = keys.get(input.Key);
+    const row = input.VersionId ? bucket.versions.get(input.VersionId) : bucket.latest;
+    return { ContentType: 'image/jpeg', ContentLength: row.bytes.length,
+      VersionId: state.returnedVersionId ?? row.versionId, Body: Readable.from([row.bytes]) };
+  }};
+  return { storage:{ sdk:{GetObjectCommand,PutObjectCommand}, client, bucket:'fixture' }, calls, keys, state };
+}
+
+test('versioned storage pins verified bytes and never reads the latest replacement for display', async () => {
+  const { storage, calls, keys, state } = versionedStorage();
+  const object = await putStationPhotoObject(storage, uid(4), versionedPhoto, bytes);
+  const firstKey = calls[0].input.Key;
+  assert.equal(object.versionId,'fixture-version.');
+  assert.ok(firstKey.endsWith('-'+object.uploadId+'.jpg'));
+  assert.equal(calls[0].input.ContentMD5, crypto.createHash('md5').update(bytes).digest('base64'));
+  assert.equal(calls[0].input.IfNoneMatch, undefined);
+  assert.equal(calls[1].input.VersionId,object.versionId);
+  const second = await putStationPhotoObject(storage, uid(4), versionedPhoto, bytes);
+  assert.notEqual(second.uploadId,object.uploadId);
+  keys.get(firstKey).latest = { bytes:Buffer.alloc(bytes.length), versionId:'newer-version' };
+  assert.deepEqual(await readStationPhotoObject(storage,uid(4),{...versionedPhoto,object}),bytes);
+  assert.equal(calls.at(-1).input.VersionId,object.versionId);
+  await assert.rejects(readStationPhotoObject(storage,uid(4),versionedPhoto), /INVALID/);
+  state.returnedVersionId='different-version';
+  await assert.rejects(readStationPhotoObject(storage,uid(4),{...versionedPhoto,object}), /INTEGRITY/);
+});
+
+test('a lost versioned PUT acknowledgment is checked at the same key and then at its exact version', async () => {
+  const { storage, calls, state } = versionedStorage();
+  state.loseAck=true;
+  const object=await putStationPhotoObject(storage,uid(4),versionedPhoto,bytes);
+  assert.deepEqual(calls.map(call=>call.command), ['PutObjectCommand','GetObjectCommand','GetObjectCommand']);
+  assert.equal(new Set(calls.map(call=>call.input.Key)).size,1);
+  assert.equal(calls[1].input.VersionId,undefined);
+  assert.equal(calls[2].input.VersionId,object.versionId);
+  state.loseAck=false;
+  state.omitVersionOnPut=true;
+  await assert.rejects(putStationPhotoObject(storage,uid(4),versionedPhoto,bytes), /VERSION_REQUIRED/);
+});
+
+test('a competing photo locator cannot replace the selected version, including during worker recovery', async () => {
+  const db = messageDb();
+  const winner = { uploadId: uid(9), versionId: 'stored-first' };
+  const other = { uploadId: uid(6), versionId: 'stored-second' };
+  const request = operation(db,{photo:versionedPhoto});
+  const failed = await runStationMessage(db,request,{
+    storePhoto: async () => other,
+    before(op) {
+      if (op.ctx.step==='photo_locator_write') db.tables.get(messages)[0].photo={...versionedPhoto,object:winner};
+      if (op.ctx.step==='event_write') return { skip:true, error:true };
+    },
+  });
+  assert.equal(failed.response.status,503);
+  assert.equal((await recoverStationMessageOutbox(db,{dryRun:false})).recovered,1);
+  const row=db.tables.get(messages)[0];
+  assert.deepEqual(row.photo.object,winner);
+  assert.equal(stationPhotoMessageAllowed({communityId:row.communityId,messageId:row.id},row),true);
+  assert.equal(stationPhotoMessageAllowed({communityId:row.communityId,messageId:row.id},{...row,photo:versionedPhoto}),false);
+  const replay=await runStationMessage(db,operation(db,{photo:versionedPhoto}),{storePhoto:()=>assert.fail('replay must not upload')});
+  assert.equal(replay.response.status,200);
+  assert.deepEqual(replay.response.body.message.photo,{hasCaption:false});
+  assert.equal(JSON.stringify(replay.response).includes(winner.versionId),false);
+  assert.equal((await runStationMessage(db,operation(db))).response.status,409);
+});

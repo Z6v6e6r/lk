@@ -2,13 +2,13 @@ import crypto from 'node:crypto';
 import util from 'node:util';
 import { historyActorAllowed } from './stationMessageHistory.mjs';
 import { smEqual, smId, smKeys, smMongoIdentity, smStream, smUuid } from './stationMembershipLifetime.mjs';
-import { requestKey, stationMessageReceiptProof, stationPhotoValid, STATION_PHOTO_MAX_BYTES } from './stationMessageProof.mjs';
+import { requestKey, stationMessageReceiptProof, stationPhotoValid, stationPhotoReceiptValid, stationPhotoVersionIdValid, STATION_PHOTO_MAX_BYTES } from './stationMessageProof.mjs';
 
 export const STATION_PHOTO_ROUTE = '/lk/communities/:communityId/message-photos';
 
 const photoDigest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
-export async function prepareStationPhoto(body, sharp) {
+export async function prepareStationPhoto(body, sharp, storageMode) {
   if (!smKeys(body, ['requestId', 'caption', 'jpeg']) || !smUuid(body.requestId) || body.requestId.length !== 36 ||
       typeof body.caption !== 'string' || body.caption.length > 8000 || typeof body.jpeg !== 'string' ||
       body.jpeg.length > 4 * Math.ceil(STATION_PHOTO_MAX_BYTES / 3) || !/^[A-Za-z0-9+/]+={0,2}$/.test(body.jpeg)) {
@@ -24,14 +24,15 @@ export async function prepareStationPhoto(body, sharp) {
       metadata.width > 1600 || metadata.height > 1600) throw Error('STATION_PHOTO_INVALID');
   const bytes = await image.rotate().jpeg({ quality: 72 }).toBuffer();
   const caption = body.caption.trim();
-  const photo = { sha256: photoDigest(bytes), size: bytes.length, hasCaption: Boolean(caption) };
+  const photo = { sha256: photoDigest(bytes), size: bytes.length, hasCaption: Boolean(caption),
+    ...(storageMode === undefined ? {} : { storageMode }) };
   if (!stationPhotoValid(photo)) throw Error('STATION_PHOTO_INVALID');
   return { requestId: body.requestId, text: caption || 'Фото', photo, bytes };
 }
 
-function stationPhotoObjectKey(id, photo) {
-  if (!smUuid(id) || id.length !== 36 || !stationPhotoValid(photo)) throw Error('STATION_PHOTO_INVALID');
-  return 'lk-station-chat/v1/' + id + '/' + photo.sha256 + '.jpg';
+function stationPhotoObjectKey(id, photo, uploadId) {
+  if (!smUuid(id) || id.length !== 36 || (uploadId !== undefined && !smUuid(uploadId))) throw Error('STATION_PHOTO_INVALID');
+  return 'lk-station-chat/v1/' + id + '/' + photo.sha256 + (uploadId ? '-' + uploadId : '') + '.jpg';
 }
 
 function checkStationPhotoBytes(photo, bytes) {
@@ -45,6 +46,7 @@ async function getStationPhotoObject(storage, input, photo) {
   const response = await storage.client.send(new storage.sdk.GetObjectCommand(input), { abortSignal: signal });
   const { Body: body } = response;
   try {
+    if (input.VersionId && response.VersionId !== input.VersionId) throw Error('STATION_PHOTO_INTEGRITY');
     if (response.ContentType !== 'image/jpeg' || response.ContentLength !== photo.size) throw Error('STATION_PHOTO_INTEGRITY');
     const chunks = [];
     let received = 0;
@@ -63,34 +65,47 @@ async function getStationPhotoObject(storage, input, photo) {
     }
     const bytes = Buffer.concat(chunks, received);
     checkStationPhotoBytes(photo, bytes);
-    return bytes;
+    return { bytes, versionId: response.VersionId };
   } finally {
     body?.destroy();
   }
 }
 
-export function readStationPhotoObject(storage, id, photo) {
-  return getStationPhotoObject(storage, { Bucket: storage.bucket, Key: stationPhotoObjectKey(id, photo) }, photo);
+export async function readStationPhotoObject(storage, id, photo) {
+  if (!stationPhotoReceiptValid(photo)) throw Error('STATION_PHOTO_INVALID');
+  const input = { Bucket: storage.bucket, Key: stationPhotoObjectKey(id, photo, photo.object?.uploadId),
+    ...(photo.object === undefined ? {} : { VersionId: photo.object.versionId }) };
+  return (await getStationPhotoObject(storage, input, photo)).bytes;
 }
 
 export async function putStationPhotoObject(storage, id, photo, bytes) {
+  if (!stationPhotoValid(photo)) throw Error('STATION_PHOTO_INVALID');
   checkStationPhotoBytes(photo, bytes);
-  const input = { Bucket: storage.bucket, Key: stationPhotoObjectKey(id, photo) };
+  const versioned = photo.storageMode === 'versioned';
+  // A new key per attempt avoids overwrites even if an S3-compatible provider
+  // silently ignores If-None-Match. The community CAS picks the stored locator.
+  const uploadId = versioned ? crypto.randomUUID() : undefined;
+  const input = { Bucket: storage.bucket, Key: stationPhotoObjectKey(id, photo, uploadId) };
+  let versionId;
   try {
-    await storage.client.send(new storage.sdk.PutObjectCommand({
+    const response = await storage.client.send(new storage.sdk.PutObjectCommand({
       ...input,
       Body: bytes,
       ContentLength: photo.size,
       ContentType: 'image/jpeg',
-      ChecksumSHA256: Buffer.from(photo.sha256, 'hex').toString('base64'),
-      IfNoneMatch: '*',
+      ...(versioned
+        ? { ContentMD5: crypto.createHash('md5').update(bytes).digest('base64') }
+        : { ChecksumSHA256: Buffer.from(photo.sha256, 'hex').toString('base64'), IfNoneMatch: '*' }),
     }), { abortSignal: util.transferableAbortController().signal.constructor.timeout(5000) });
+    versionId = response?.VersionId;
   } catch {
-    // On a precondition failure or a lost ACK the same digest must already exist.
-    // This never authorizes a second write or an overwrite.
-    await getStationPhotoObject(storage, input, photo);
+    // A lost ACK may be reconciled only at the same key.
+    ({ versionId } = await getStationPhotoObject(storage, input, photo));
   }
-  return true;
+  if (!versioned) return true;
+  if (!stationPhotoVersionIdValid(versionId)) throw Error('STATION_PHOTO_VERSION_REQUIRED');
+  await getStationPhotoObject(storage, { ...input, VersionId: versionId }, photo);
+  return { uploadId, versionId };
 }
 
 export function stationPhotoReadRequest(params, query, actor) {
@@ -102,7 +117,7 @@ export function stationPhotoReadRequest(params, query, actor) {
 
 export function stationPhotoMessageAllowed(request, row) {
   if (!row || row.communityId !== request.communityId || row.id !== request.messageId ||
-      !smId(row.actorId) || !smUuid(row.requestId) || !stationPhotoValid(row.photo)) return false;
+      !smId(row.actorId) || !smUuid(row.requestId) || !stationPhotoReceiptValid(row.photo)) return false;
   return stationMessageReceiptProof({
     key: requestKey(row.actorId, row.requestId), requestId: row.requestId, actorId: row.actorId, communityId: request.communityId,
   }, row);

@@ -15,21 +15,37 @@ export const committedProof = (ctx,d) => {
 
 // Photo requests bind the normalized JPEG bytes and caption semantics. Existing text receipts keep v1.
 export const STATION_PHOTO_MAX_BYTES = 512 * 1024;
-export const stationPhotoValid = photo => smKeys(photo, ['sha256','size','hasCaption']) &&
+const stationPhotoFields = ['sha256','size','hasCaption'];
+export const stationPhotoVersionIdValid = versionId =>
+  typeof versionId === 'string' && /^[!-~]{1,1024}$/.test(versionId) && versionId !== 'null';
+export const stationPhotoLocatorValid = locator => smKeys(locator, ['uploadId','versionId']) &&
+  smUuid(locator.uploadId) && locator.uploadId.length === 36 && stationPhotoVersionIdValid(locator.versionId);
+export const stationPhotoValid = photo => (smKeys(photo, stationPhotoFields) ||
+  (photo?.storageMode === 'versioned' && smKeys(photo, [...stationPhotoFields,'storageMode']))) &&
   typeof photo.sha256 === 'string' && /^[a-f0-9]{64}$/.test(photo.sha256) &&
   Number.isInteger(photo.size) && photo.size > 0 && photo.size <= STATION_PHOTO_MAX_BYTES &&
   typeof photo.hasCaption === 'boolean';
 
+export function stationPhotoReceiptValid(photo) {
+  if (photo?.storageMode !== 'versioned') return stationPhotoValid(photo);
+  if (!smKeys(photo, [...stationPhotoFields,'storageMode','object'])) return false;
+  const { object, ...input } = photo;
+  return stationPhotoValid(input) && stationPhotoLocatorValid(object);
+}
+
 export function stationMessageRequestHash({ communityId, actorId, text, photo }) {
   if (photo === undefined) return smHash('station-message-request:v1', { communityId, actorId, text });
-  if (!stationPhotoValid(photo) || (!photo.hasCaption && text !== 'Фото')) throw Error('STATION_PHOTO_INVALID');
-  return smHash('station-message-request:photo:v1', { communityId, actorId, text, photo });
+  const { object, ...input } = photo;
+  if (!stationPhotoValid(input) || (object !== undefined && !stationPhotoReceiptValid(photo)) ||
+      (!input.hasCaption && text !== 'Фото')) throw Error('STATION_PHOTO_INVALID');
+  return smHash('station-message-request:photo:v1', { communityId, actorId, text, photo: input });
 }
 
 export function stationMessageReceiptProof(ctx, row) {
   if (row?.photo === undefined) return committedProof(ctx, row);
   try {
-    if (row.requestHash !== stationMessageRequestHash({ ...row, communityId: ctx.communityId, actorId: ctx.actorId }) ||
+    if (!stationPhotoReceiptValid(row.photo) ||
+        row.requestHash !== stationMessageRequestHash({ ...row, communityId: ctx.communityId, actorId: ctx.actorId }) ||
         (ctx.requestHash && ctx.requestHash !== row.requestHash)) return false;
     // v1 verifies the rest of the immutable row, including its exact event.
     const plainHash = stationMessageRequestHash({ communityId: ctx.communityId, actorId: ctx.actorId, text: row.text });

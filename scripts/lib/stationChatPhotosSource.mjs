@@ -47,6 +47,8 @@ async function withPhotoStorage(work) {
 const prepareSource = String.raw`
 const deny = (status, error) => [null, photoError(status, error)];
 if (env.get('LK_STATION_CHAT_PHOTO_SEND_ENABLED') !== 'true') return deny(503, 'STATION_PHOTO_SEND_DISABLED');
+const storageMode = env.get('LK_STATION_CHAT_PHOTO_STORAGE_MODE') || 'conditional';
+if (storageMode !== 'conditional' && storageMode !== 'versioned') return deny(503, 'STATION_PHOTO_STORAGE_UNAVAILABLE');
 if (!msg._verifiedCommunityActor?.id || msg._communityPolicyAuthFailure) {
   return deny(msg._communityPolicyAuthFailure === 'UNAVAILABLE' ? 503 : 403, 'COMMUNITY_AUTH_REQUIRED');
 }
@@ -57,7 +59,7 @@ if (inFlight >= 4) return deny(429, 'STATION_PHOTO_BUSY');
 context.set('photoPrepare', inFlight + 1);
 return (async () => {
   try {
-    const {bytes, ...input} = await prepareStationPhoto(msg.payload, sharp);
+    const {bytes, ...input} = await prepareStationPhoto(msg.payload, sharp, storageMode === 'versioned' ? storageMode : undefined);
     const operation = beginStationMessage({...input, communityId, actor: msg._verifiedCommunityActor});
     return [{req:msg.req,res:msg.res,_msgid:msg._msgid,_stationMessageOperation:operation,_stationPhotoBytes:bytes}, null];
   } catch { return deny(400, 'STATION_PHOTO_REQUEST_INVALID'); }

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { uuid, requestKey, stationMessageReceiptProof, stationMessageRequestHash } from './stationMessageProof.mjs';
+import { uuid, requestKey, stationMessageReceiptProof, stationMessageRequestHash, stationPhotoValid, stationPhotoLocatorValid, stationPhotoReceiptValid } from './stationMessageProof.mjs';
 import { smEqual, smId, smUuid, smMongoIdentity, smLifetime, smPlayer, smFence, smIdentity, smStream, smSequence } from './stationMembershipLifetime.mjs';
 
 import { recoverStationReadIntent, runStationRead } from './stationMessageRead.mjs';
@@ -37,7 +37,7 @@ export function beginStationMessage({communityId,actor,requestId,text,photo,requ
   if(requiredContract&&text.length>8000)throw Error('MESSAGE_TEXT_INVALID');
   if(requiredContract&&!smUuid(requestId))throw Error('MESSAGE_REQUEST_ID_REQUIRED');
   if(requestId!==undefined && requestId!==null && !smUuid(requestId))throw Error('MESSAGE_REQUEST_ID_INVALID');
-  if(photo!==undefined&&(requiredContract||!smUuid(requestId)))throw Error('STATION_PHOTO_REQUEST_INVALID');
+  if(photo!==undefined&&(requiredContract||!smUuid(requestId)||!stationPhotoValid(photo)))throw Error('STATION_PHOTO_REQUEST_INVALID');
   const id=requestId??crypto.randomUUID(),actorId=actor.id,body=text.trim();
   const key=requestKey(actorId,id);
   const ctx={key,requiredContract:requiredContract===true,requestId:id,communityId,actorId,text:body,photo,nowIso,retries:0,requestHash:stationMessageRequestHash({communityId,actorId,text:body,photo})};
@@ -72,6 +72,8 @@ function advanceStationMessageStatus(ctx,payload,error) {
 function project(ctx) {
   const d=ctx.candidate,i=ctx.intent;
   if(!i || i.id!==ctx.key || i.requestHash!==ctx.requestHash || !smEqual(i.communityIdentity,d.communityIdentity) || i.message?.id!==d.publicId ||
+    (i.message?.photo!==undefined&&!stationPhotoReceiptValid(i.message.photo)) ||
+    (i.message?.photo?.storageMode==='versioned'&&!smEqual(i.message.photo,d.photo)) ||
     stationMessageRequestHash({communityId:d.communityId,actorId:d.actorId,text:i.message?.text,photo:i.message?.photo})!==d.requestHash || i.message.authorId!==d.actorId || i.event?.payload?.messageId!==d.publicId)throw Error('MESSAGE_INTENT_INVALID');
   if(d.streamId && (i.kind!=='MESSAGE'||i.streamId!==d.streamId||i.message.streamId!==d.streamId||i.message.sequence!==i.sequence||i.event.streamId!==d.streamId||i.event.sequence!==i.sequence))throw Error('MESSAGE_INTENT_INVALID');
   return op(ctx,'message_write',messages,'updateOne',{_id:d._id,state:'RESERVED',requestHash:d.requestHash},{$set:{...i.message,state:'COMMITTED',stationMessageEvent:i.event}},{upsert:false,maxTimeMS:3000});
@@ -80,10 +82,17 @@ export function advanceStationMessage(ctx,payload,error=false) {
   try {
     if(ctx.statusOnly)return advanceStationMessageStatus(ctx,payload,error);
     if(ctx.step==='photo_store'){
-      if(error||payload!==true)return errorResult(ctx,503,'STATION_PHOTO_STORAGE_UNAVAILABLE');
-      ctx.photoStored=true;
+      const versioned=ctx.photo.storageMode==='versioned';
+      if(error || (versioned ? !stationPhotoLocatorValid(payload) : payload!==true))return errorResult(ctx,503,'STATION_PHOTO_STORAGE_UNAVAILABLE');
+      if(versioned){
+        return op(ctx,'photo_locator_write',messages,'updateOne',
+          {_id:ctx.key,state:'RESERVED',requestHash:ctx.requestHash,photo:ctx.photo},
+          {$set:{photo:{...ctx.photo,object:payload}}},{upsert:false,maxTimeMS:3000});
+      }
+      ctx.photoStored=ctx.photo;
       return readCommunity(ctx);
     }
+    if(ctx.step==='photo_locator_write')return readCandidate(ctx,'photo_locator_readback');
     if(ctx.step==='candidate_write')return readCandidate(ctx,'candidate_readback');
     if(ctx.step==='accept_write'){ctx.acceptAmbiguous=Boolean(error)||payload?.acknowledged!==true;return readCommunity(ctx,'accept_readback');}
     if(ctx.step==='message_write')return readCandidate(ctx,'message_readback');
@@ -115,7 +124,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
       const next=stationStreamPublished(d,intent);
       return op(ctx,'publish_write',communities,'updateOne',{_id:d._id,communityMessageOutbox:stream},{$set:{communityMessageOutbox:next}},{upsert:false,maxTimeMS:3000});
     }
-    if(['candidate','candidate_readback','message_readback','accept_candidate_readback','recovery_candidate'].includes(ctx.step)) {
+    if(['candidate','candidate_readback','photo_locator_readback','message_readback','accept_candidate_readback','recovery_candidate'].includes(ctx.step)) {
       if(!rows.length){
         if(ctx.step==='candidate')return readCommunity(ctx,'reserve_select');
         return errorResult(ctx,503,'MESSAGE_CUSTODY_UNPROVEN');
@@ -126,13 +135,21 @@ export function advanceStationMessage(ctx,payload,error=false) {
         if((ctx.requiredContract||d.streamId||d.photo)&&!stationMessageReceiptProof(ctx,d))return errorResult(ctx,503,'MESSAGE_RECEIPT_UNPROVEN');
         if(d.id!==d.publicId||typeof d.text!=='string'||!d.stationMessageEvent)return errorResult(ctx,503,'MESSAGE_COMMIT_INVALID');
         ctx.committed=d;
-        if(ctx.step==='candidate'||ctx.step==='candidate_readback')return readCommunity(ctx,'reply_access');
+        if(ctx.step==='candidate'||ctx.step==='candidate_readback'||ctx.step==='photo_locator_readback')return readCommunity(ctx,'reply_access');
         return op(ctx,'event_write',events,'updateOne',{_id:d.stationMessageEvent._id},{$setOnInsert:d.stationMessageEvent},{upsert:true,maxTimeMS:3000});
       }
       if(d.state!=='RESERVED')return errorResult(ctx,409,'MESSAGE_REQUEST_TERMINAL');
       if(ctx.step==='message_readback')return errorResult(ctx,503,'MESSAGE_COMMIT_UNPROVEN');
       if(ctx.step==='accept_candidate_readback')return errorResult(ctx,503,'MESSAGE_ACCEPTANCE_UNPROVEN');
       if(ctx.recovery)return project(ctx);
+      if(ctx.photo?.storageMode==='versioned'){
+        if(stationPhotoReceiptValid(d.photo) &&
+           stationMessageRequestHash({communityId:ctx.communityId,actorId:ctx.actorId,text:ctx.text,photo:d.photo})===ctx.requestHash){
+          ctx.photoStored=d.photo;
+        }else if(ctx.step==='photo_locator_readback'||!smEqual(d.photo,ctx.photo)){
+          return errorResult(ctx,503,'STATION_PHOTO_LOCATOR_UNPROVEN');
+        }
+      }
       return readCommunity(ctx);
     }
     if(['reserve_select','community','accept_readback','reply_access'].includes(ctx.step)) {
@@ -148,7 +165,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
         if(!ctx.canReply)return errorResult(ctx,403,'COMMUNITY_MESSAGE_ACCESS_DENIED');
         const p=smPlayer(c,ctx.actorId);
         const stream=smStream(c);
-        const candidate={...(stream?{recordType:'MESSAGE',streamId:stream.streamId}:{}),_id:ctx.key,stationMessageOwner:1,state:'RESERVED',archived:true,requestId:ctx.requestId,requestHash:ctx.requestHash,communityId:ctx.communityId,communityIdentity:smMongoIdentity(c),actorId:ctx.actorId,epoch:p.epoch,policyRevision:c.typeSettingsRevision,publicId:uuid(ctx.key),reservedAt:ctx.nowIso};
+        const candidate={...(stream?{recordType:'MESSAGE',streamId:stream.streamId}:{}),_id:ctx.key,stationMessageOwner:1,state:'RESERVED',archived:true,requestId:ctx.requestId,requestHash:ctx.requestHash,...(ctx.photo?.storageMode==='versioned'?{photo:ctx.photo}:{}),communityId:ctx.communityId,communityIdentity:smMongoIdentity(c),actorId:ctx.actorId,epoch:p.epoch,policyRevision:c.typeSettingsRevision,publicId:uuid(ctx.key),reservedAt:ctx.nowIso};
         return op(ctx,'candidate_write',messages,'updateOne',{_id:ctx.key},{$setOnInsert:candidate},{upsert:true,maxTimeMS:3000});
       }
       if(!identityMatches(c,ctx.candidate))return errorResult(ctx,409,'MESSAGE_COMMUNITY_CHANGED');
@@ -165,7 +182,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
       const member=c.members.find(m=>smIdentity(m)===ctx.actorId),createdAt=ctx.candidate.reservedAt;
       const sequence=stream?stream.acceptedSequence+1:null;
       if(stream&&!smSequence(sequence))return errorResult(ctx,503,'MESSAGE_OUTBOX_FULL');
-      const message={...(stream?{recordType:'MESSAGE',streamId:stream.streamId,sequence}:{}),id:ctx.candidate.publicId,communityId:ctx.communityId,text:ctx.text,...(ctx.photo?{photo:ctx.photo}:{}),createdAt,createdTs:Date.parse(createdAt),authorId:ctx.actorId,authorName:String(member.name||'Игрок').slice(0,120),authorAvatar:typeof member.avatar==='string'&&member.avatar.length<=2048?member.avatar:null,archived:false};
+      const message={...(stream?{recordType:'MESSAGE',streamId:stream.streamId,sequence}:{}),id:ctx.candidate.publicId,communityId:ctx.communityId,text:ctx.text,...(ctx.photoStored?{photo:ctx.photoStored}:{}),createdAt,createdTs:Date.parse(createdAt),authorId:ctx.actorId,authorName:String(member.name||'Игрок').slice(0,120),authorAvatar:typeof member.avatar==='string'&&member.avatar.length<=2048?member.avatar:null,archived:false};
       const event={...(stream?{streamId:stream.streamId,sequence}:{}),_id:'station-message-event:'+message.id,id:uuid('event:'+message.id),communityId:ctx.communityId,type:'CHAT_MESSAGE_CREATED',createdAt,createdTs:message.createdTs,actor:{id:ctx.actorId,name:message.authorName},payload:{messageId:message.id,textPreview:ctx.text.slice(0,120)}};
       ctx.intent={...(stream?{kind:'MESSAGE',streamId:stream.streamId,epoch:ctx.candidate.epoch,sequence,published:false}:{}),id:ctx.key,requestId:ctx.requestId,requestHash:ctx.requestHash,actorId:ctx.actorId,communityId:ctx.communityId,communityIdentity:ctx.communityIdentity,message,event};
       const filter={_id:c._id,id:c.id,communityType:'STATION',archived:{$ne:true},typeSettingsRevision:ctx.candidate.policyRevision,...smFence(c)};

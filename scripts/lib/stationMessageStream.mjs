@@ -1,4 +1,4 @@
-import { stationMessageRequestHash } from './stationMessageProof.mjs';
+import { stationMessageRequestHash, stationPhotoReceiptValid } from './stationMessageProof.mjs';
 import { smStream, smLifetime, smMongoIdentity, smUuid, smId, smEqual, smHash, smIdentity, smSequence, smKeys } from './stationMembershipLifetime.mjs';
 
 // Concrete STATION stream storage. No automatic adoption, collection or index creation.
@@ -42,7 +42,7 @@ export function stationStreamEnvelope(community) {
     keys.add(intent.id);
     if (intent.kind === 'MESSAGE') {
       if (!smSequence(intent.sequence) || intent.sequence < 1 || intent.sequence <= stream.publishedSequence || intent.sequence > stream.acceptedSequence || sequences.has(intent.sequence) || typeof intent.published !== 'boolean') throw Error('STATION_STREAM_SEQUENCE_INVALID');
-      if(intent.message?.recordType!=='MESSAGE'||intent.message.streamId!==stream.streamId||intent.message.sequence!==intent.sequence||!smUuid(intent.message.id)||intent.message.communityId!==community.id||intent.message.authorId!==intent.actorId||typeof intent.message.text!=='string'||intent.event?.type!=='CHAT_MESSAGE_CREATED'||intent.event.streamId!==stream.streamId||intent.event.sequence!==intent.sequence||intent.event.payload?.messageId!==intent.message.id||intent.requestHash!==stationMessageRequestHash({communityId:community.id,actorId:intent.actorId,text:intent.message.text,photo:intent.message.photo}))throw Error('STATION_STREAM_INTENT_INVALID');
+      if(intent.message?.recordType!=='MESSAGE'||intent.message.streamId!==stream.streamId||intent.message.sequence!==intent.sequence||!smUuid(intent.message.id)||intent.message.communityId!==community.id||intent.message.authorId!==intent.actorId||typeof intent.message.text!=='string'||intent.event?.type!=='CHAT_MESSAGE_CREATED'||intent.event.streamId!==stream.streamId||intent.event.sequence!==intent.sequence||intent.event.payload?.messageId!==intent.message.id||(intent.message.photo!==undefined&&!stationPhotoReceiptValid(intent.message.photo))||intent.requestHash!==stationMessageRequestHash({communityId:community.id,actorId:intent.actorId,text:intent.message.text,photo:intent.message.photo}))throw Error('STATION_STREAM_INTENT_INVALID');
       sequences.add(intent.sequence);
     } else if ('sequence' in intent || 'message' in intent || 'event' in intent || 'published' in intent) throw Error('STATION_READ_INTENT_INVALID');
   }
