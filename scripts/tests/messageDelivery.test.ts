@@ -114,3 +114,40 @@ test("ambiguity wording retains status and diagnostic object without mutating in
   assert.equal(original.message, "synthetic refusal");
   assert.equal(messageSendError(original, 401), original);
 });
+
+test("support uploads use one authenticated photo POST and text uses the existing transport", async () => {
+  const caption = "synthetic caption";
+  const attachment = { id: "photo-id", type: "IMAGE", url: "data:image/jpeg;base64,ZmFrZQ==" };
+  const requestResult = failure(503);
+  const photoTransport = transport(requestResult);
+  const textTransport = transport({ data: { ok: true }, error: null, status: 201 });
+  const api = functions("src/utils/apiClient.ts", ["apiCreateSupportDialogEvent", "trimTrailingSlashes"], {
+    ...shared,
+    request: photoTransport.request,
+    requestSupportWithFallback: textTransport.request,
+    normalizePhoneForChat: (value: string) => value,
+    normalizeSupportPhotos: (value: unknown) => Array.isArray(value) ? value : [],
+    extractSupportDialogEventResponse: (value: unknown) => value,
+    SUPPORT_API_BASE: "https://primary.invalid/lk/",
+    SUPPORT_WEB_CONNECTOR: "WEB_LK",
+  }).apiCreateSupportDialogEvent;
+  const payload = { phone: "fixture-phone", text: caption, userId: "fixture-user",
+    stationId: "fixture-station", stationName: "Тестовая станция" };
+  assert.equal((await api({ ...payload, attachments: [attachment] })).error.message, MESSAGE_DELIVERY_UNCONFIRMED);
+  assert.equal(photoTransport.acceptedWrites, 1);
+  assert.equal(textTransport.acceptedWrites, 0);
+  const photoCall = photoTransport.calls[0];
+  assert.equal(photoCall.path, "https://primary.invalid/lk/support/dialogs/photo-events");
+  assert.equal(photoCall.options.auth, true);
+  assert.equal(photoCall.options.redirect, "error");
+  assert.deepEqual(JSON.parse(photoCall.options.body), {
+    stationId: payload.stationId, expectedClientId: payload.userId, text: caption, attachments: [attachment],
+  });
+
+  assert.equal((await api(payload)).status, 201);
+  assert.equal(textTransport.acceptedWrites, 1);
+  assert.equal(textTransport.calls[0].path, "/support/dialogs/events");
+  assert.equal(textTransport.calls[0].options.auth, undefined);
+  assert.deepEqual(JSON.parse(textTransport.calls[0].options.body).attachments, []);
+  assert.equal(JSON.parse(textTransport.calls[0].options.body).kind, "TEXT");
+});
