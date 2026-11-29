@@ -1,4 +1,5 @@
 import { readAuthToken } from "../../utils/authTokenStorage";
+import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isTournamentCapacityError } from "../../utils/tournamentCapacityError";
 import { isSubscriptionBookingReleased } from "../../utils/subscriptionRejoin";
 import { canPayTournamentPending, tournamentPaymentSessionIdentity, clearTournamentPendingPayments as clearStoredPendingPayment, mergeTournamentPendingPayment, storeTournamentPendingPayment } from "../../utils/tournamentPendingPayment";
@@ -1021,6 +1022,7 @@ export default function TournamentSignupPage({
   const [discountLoading, setDiscountLoading] = useState(false);
   const [discountError, setDiscountError] = useState<string | null>(null);
   const checkoutRequestIdRef = useRef(0);
+  const discountPrefetchRef = useRef<AbortController | null>(null);
   const detailRequestIdRef = useRef(0);
   const [activeDetailTab, setActiveDetailTab] = useState<TournamentDetailTab>("roster");
   const [typeFilter, setTypeFilter] = useState(ALL_FILTER_VALUE);
@@ -1075,7 +1077,10 @@ export default function TournamentSignupPage({
     setCheckout(null);
     setCheckoutResolvedFor(null);
     setActionLoading(false);
-    return () => { checkoutRequestIdRef.current += 1; };
+    return () => {
+      checkoutRequestIdRef.current += 1;
+      discountPrefetchRef.current?.abort();
+    };
   }, [checkoutContextKey]);
 
   useEffect(() => {
@@ -1089,8 +1094,11 @@ export default function TournamentSignupPage({
     const actorId = checkout.profile.id;
     const resolvedFor = discountContextKey;
     setDiscountLoading(true);
-    void apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
+    const request = checkout.discountPreview?.kind === "TOURNAMENT"
+      ? checkout.discountPreview.read(controller.signal)
+      : apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal);
+    void request.then(result => {
+      if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
         setDiscountError("Не удалось проверить скидку по подписке. Обновите варианты записи.");
@@ -1650,6 +1658,9 @@ export default function TournamentSignupPage({
     setError(null);
     setCheckout(null);
     const requestId = ++checkoutRequestIdRef.current;
+    discountPrefetchRef.current?.abort();
+    const prefetch = mode === "auth" && getLkPilotAssetBase() ? new AbortController() : null;
+    discountPrefetchRef.current = prefetch;
     const tournamentPayload = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
     const fetchCheckout = mode === "auth"
       ? apiFetchTournamentVivaCheckout
@@ -1657,6 +1668,7 @@ export default function TournamentSignupPage({
     const result = await fetchCheckout(selectedExerciseId, {
       tournament: tournamentPayload,
       skinPriceLabel: findTournamentSkinPriceLabel(tournamentPayload),
+      ...(prefetch ? { pilotDiscountPreview: { kind: "TOURNAMENT", signal: prefetch.signal } } : {}),
     });
     if (checkoutRequestIdRef.current !== requestId) return;
     setActionLoading(false);

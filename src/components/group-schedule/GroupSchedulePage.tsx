@@ -19,6 +19,7 @@ import {
   type GroupTrainingSummary,
 } from "../../utils/groupScheduleApi";
 import { buildGroupScheduleReturnUrl, normalizeGroupScheduleDate } from "../../utils/groupScheduleEntry";
+import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isGamePlusTrainerSummary } from "../../utils/groupScheduleModel";
 import { isTrialGroupTraining } from "../../utils/trialGroupTraining";
 import { resolveTrialGroupEligibilityCheck, type TrialGroupEligibilityDecision } from "../../utils/trialGroupEligibilityCheck";
@@ -389,6 +390,7 @@ export default function GroupSchedulePage({
   const [discountLoading, setDiscountLoading] = useState(false);
   const [discountError, setDiscountError] = useState<string | null>(null);
   const registrationRequestIdRef = useRef(0);
+  const discountPrefetchRef = useRef<AbortController | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationLoading, setRegistrationLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
@@ -550,6 +552,12 @@ export default function GroupSchedulePage({
   const loadRegistrationState = useCallback(async (training: GroupTrainingSummary) => {
     if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled) return;
     const requestId = ++registrationRequestIdRef.current;
+    discountPrefetchRef.current?.abort();
+    const prefetch = getLkPilotAssetBase() && training.status === "AVAILABLE"
+      && !training.inBooking && !training.inWaitlist && !isSpanishTrainingExercise(training)
+      && !isKidsAcademyTraining(training) && !isTopokratyExercise(training)
+      ? new AbortController() : null;
+    discountPrefetchRef.current = prefetch;
     setCheckout(null);
     setCheckoutLoadError(null);
     setRegistrationLoading(true);
@@ -560,7 +568,13 @@ export default function GroupSchedulePage({
         error: { status: null, message: error instanceof Error ? error.message : "Не удалось проверить запись" },
         status: null,
       })),
-      apiFetchTournamentVivaCheckout(training.id, { tournament: training.raw }).catch((error) => ({
+      apiFetchTournamentVivaCheckout(training.id, {
+        tournament: training.raw,
+        ...(prefetch ? { pilotDiscountPreview: {
+          kind: isGroupScheduleTournament(training) ? "TOURNAMENT" : "GROUP_TRAINING",
+          signal: prefetch.signal,
+        } } : {}),
+      }).catch((error) => ({
         data: null,
         error: { status: null, message: error instanceof Error ? error.message : "Не удалось получить способы записи" },
         status: null,
@@ -581,7 +595,10 @@ export default function GroupSchedulePage({
   useEffect(() => {
     registrationRequestIdRef.current += 1;
     setCheckoutLoadError(null);
-    return () => { registrationRequestIdRef.current += 1; };
+    return () => {
+      registrationRequestIdRef.current += 1;
+      discountPrefetchRef.current?.abort();
+    };
   }, [selectedId, selectedDetail, isAuthenticated, isRestoringSession, phone]);
 
   useEffect(() => {
@@ -631,8 +648,11 @@ export default function GroupSchedulePage({
     setDiscountLoading(true);
     const fetchDiscounts = patriotsTournamentSelected
       ? apiFetchTournamentSubscriptionDiscounts : apiFetchGroupSubscriptionDiscounts;
-    void fetchDiscounts(selectedId, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
+    const expectedKind = patriotsTournamentSelected ? "TOURNAMENT" : "GROUP_TRAINING";
+    const request = checkout.discountPreview?.kind === expectedKind
+      ? checkout.discountPreview.read(controller.signal) : fetchDiscounts(selectedId, controller.signal);
+    void request.then(result => {
+      if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
         setDiscountError("Не удалось проверить скидку по подписке.");
