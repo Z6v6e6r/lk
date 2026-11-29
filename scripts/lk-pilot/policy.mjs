@@ -70,8 +70,11 @@ export function isPilotPostBodyAllowed(target, body) {
   if (!body || Array.isArray(body) || typeof body !== "object") return false;
   if (target.origin !== lk) return true;
 
-  if (target.searchParams.has("pilotOffer") ? Object.keys(body).length !== 1 || !Object.hasOwn(body, "target")
-    : !Object.keys(body).every((key) => key === "target" || key === "subscriptionIds")) return false;
+  if (target.searchParams.has("pilotOffer")) {
+    if (!Object.hasOwn(body, "target") || Object.keys(body).some(key => key !== "target" && key !== "orderId")
+      || (Object.hasOwn(body, "orderId") && (body.target?.targetKind !== "NEW_GAME"
+        || typeof body.orderId !== "string" || !vivaExerciseId.test(body.orderId)))) return false;
+  } else if (Object.keys(body).some(key => key !== "target" && key !== "subscriptionIds")) return false;
   const selection = body.target;
   if (!selection || Array.isArray(selection) || typeof selection !== "object") return false;
   const shapes = {

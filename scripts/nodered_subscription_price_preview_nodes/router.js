@@ -180,8 +180,39 @@ if (ctx.step === 'profile') {
   const profile = canonical.unwrapRecord(msg.payload);
   if (!ok() || !profile || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(profile.id || profile.clientId || '')) return stop('PRICE_PREVIEW_AUTH_REQUIRED', 401);
   ctx.actorClientId = profile.id || profile.clientId;
+  if (ctx.pilotOrderId) {
+    if (msg.responseUrl !== `https://api.vivacrm.ru/end-user/api/v1/${ctx.tenantKey}/profile`
+      || [profile.id, profile.clientId].some(id => id != null && id !== ctx.actorClientId)) {
+      return stop('LK_PILOT_RA_BOOST_ORDER_UNVERIFIED');
+    }
+    return http('pilotTransaction', '/api/v1/transactions/' + encodeURIComponent(ctx.pilotOrderId), true);
+  }
   if (eventRoute) return http('groupExercise', `/end-user/api/v1/${ctx.tenantKey}/exercises/${ctx.exerciseId}`);
   if (ctx.existingGame) return find('game', { id: ctx.target.gameId }, 5);
+  return http('subscriptions', `/end-user/api/v1/${ctx.tenantKey}/subscriptions?includeFinished=true&size=1000`);
+}
+if (ctx.step === 'pilotTransaction') {
+  const expected = 'https://api.vivacrm.ru/api/v1/transactions/' + encodeURIComponent(ctx.pilotOrderId);
+  const proof = ok() && msg.responseUrl === expected && pilotRaBoostPayment(canonical.unwrapRecord(msg.payload), ctx, Date.now());
+  if (!proof) return stop('LK_PILOT_RA_BOOST_ORDER_UNVERIFIED');
+  ctx.pilotCheckoutStatus = { orderId: ctx.pilotOrderId, productId: ctx.pilotRaBoostPolicy.productId,
+    state: proof.state, paidAmountMinor: proof.state === 'paid' ? ctx.pilotRaBoostPolicy.productAmountMinor : null };
+  if (proof.state !== 'paid') { ctx.done = true; return out(4); }
+  ctx.pilotPaidAt = proof.paidAt;
+  ctx.pilotInstancePages = { page: 0, ids: [], linked: [] };
+  return http('pilotInstances', pilotRaBoostInstancePath(ctx), true);
+}
+if (ctx.step === 'pilotInstances') {
+  const page = ctx.pilotInstancePages;
+  if (!ok() || msg.responseUrl !== 'https://api.vivacrm.ru' + pilotRaBoostInstancePath(ctx)
+    || !pilotRaBoostCollectInstancePage(msg.payload, ctx)) return stop('LK_PILOT_RA_BOOST_INSTANCE_UNVERIFIED');
+  if (++page.page < page.totalPages) return http('pilotInstances', pilotRaBoostInstancePath(ctx), true);
+  if (page.linked.length > 1 || page.ids.length !== page.total) return stop('LK_PILOT_RA_BOOST_INSTANCE_UNVERIFIED');
+  if (!page.linked.length) { ctx.done = true; return out(4); }
+  const proof = pilotRaBoostLinkedInstance(page.linked[0], ctx, canonical, Date.now());
+  if (!proof) return stop('LK_PILOT_RA_BOOST_INSTANCE_UNVERIFIED');
+  if (!proof.activatedAt) { ctx.done = true; return out(4); }
+  ctx.pilotOrderInstance = proof;
   return http('subscriptions', `/end-user/api/v1/${ctx.tenantKey}/subscriptions?includeFinished=true&size=1000`);
 }
 if (ctx.step === 'groupExercise') {
@@ -426,7 +457,18 @@ if (ctx.step === 'subscriptions') {
     return stop('PRICE_PREVIEW_SUBSCRIPTIONS_INCOMPLETE');
   }
   if ((eventRoute || ctx.pilotRaBoost) && ctx.requestedIds === undefined) {
-    const active = list.filter(row => row.status === 'ACTIVE');
+    let active = list.filter(row => row.status === 'ACTIVE');
+    if (ctx.pilotOrderInstance) {
+      if (msg.responseUrl !== `https://api.vivacrm.ru/end-user/api/v1/${ctx.tenantKey}/subscriptions?includeFinished=true&size=1000`) {
+        return stop('LK_PILOT_RA_BOOST_INSTANCE_UNVERIFIED');
+      }
+      const verified = pilotRaBoostMatchOwnedOrderInstance(list, ctx, canonical, Date.now());
+      if (!verified) { ctx.done = true; return out(4); }
+      ctx.pilotCheckoutStatus = { ...ctx.pilotCheckoutStatus, state: 'active', activatedAt: verified.activatedAt };
+      // The linked add-on is proven by Viva. Only the remaining base products
+      // go through the existing metadata and subscription eligibility pipeline.
+      active = active.filter(row => row !== verified.row);
+    }
     if (ctx.pilotRaBoost) {
       const boostId = ctx.pilotRaBoostPolicy.productId;
       ctx.pilotRaBoostSubscriptions = list.filter(row => {

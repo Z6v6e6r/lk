@@ -156,5 +156,14 @@ test("RA Boost pilot request forwards only the advisory action and a normal targ
   assert.equal(readPilotTarget(viva + "/transactions?pilotOffer=ra-boost", "POST"), null);
   assert.ok(isPilotPostBodyAllowed(new URL(url), { target }));
   assert.equal(isPilotPostBodyAllowed(new URL(url), { target, subscriptionIds: [] }), false);
+  const orderId = "00000000-0000-4000-8000-000000000005";
+  const gameTarget = { targetKind: "NEW_GAME", slotId: "fixture", stationId: orderId, roomId: orderId,
+    masterServiceId: orderId, subServiceIds: [orderId], startsAt: "2026-11-30T12:00:00+03:00",
+    durationMinutes: 60, shareCount: 4 };
+  assert.ok(isPilotPostBodyAllowed(new URL(url), { target: gameTarget, orderId }));
+  assert.equal(isPilotPostBodyAllowed(new URL(url), { target, orderId }), false);
+  assert.equal(isPilotPostBodyAllowed(new URL(quotes), { target: gameTarget, orderId }), false);
+  assert.equal(isPilotPostBodyAllowed(new URL(url), { target: gameTarget, orderId: "wrong" }), false);
+  assert.equal(isPilotPostBodyAllowed(new URL(url), { target: gameTarget, orderId, activate: true }), false);
   assert.equal(isPilotPostBodyAllowed(new URL(url), { target: { ...target, offerAmount: 0 } }), false);
 });

@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { money } from "./bookingOptionPresentation";
+import { isRaBoostOrderId } from "./raBoostOrderHandoff";
+import type { CheckoutReviewProgress } from "./raBoostCheckoutProgress";
 import {
   nextCheckoutStep,
-  type CheckoutEventQuote,
   type CheckoutProduct,
-  type ProductPurchase,
-  type ProductPurchaseStatus,
 } from "./checkoutSequence";
 
 export type CheckoutReviewSelection = {
@@ -18,13 +17,6 @@ export type CheckoutReviewSelection = {
   purchase?: { product: CheckoutProduct; scope: string; targetKey: string };
 };
 
-export type CheckoutReviewProgress = {
-  purchase: ProductPurchase;
-  status: ProductPurchaseStatus | null;
-  quote: CheckoutEventQuote | null;
-  now: number;
-};
-
 const purchaseMessages = {
   unverified: "Статус покупки ещё не подтверждён. Сначала проверьте этот заказ.",
   payment: "Ожидаем подтверждение оплаты продукта.",
@@ -34,14 +26,20 @@ const purchaseMessages = {
   unavailable: "Событие больше недоступно. Купленный продукт остаётся в вашем личном кабинете.",
 } as const;
 
-export function CheckoutReview({ selection, close, progress }: {
+export function CheckoutReview({ selection, close, progress, onProductReview, onCheckOrder, onForgetOrder }: {
   selection: CheckoutReviewSelection;
   close: () => void;
   progress?: CheckoutReviewProgress;
+  onProductReview?: () => void;
+  onCheckOrder?: (id: string) => boolean;
+  onForgetOrder?: () => void;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const [showPayment, setShowPayment] = useState(false);
+  const [orderId, setOrderId] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [orderUnattached, setOrderUnattached] = useState(false);
   const product = selection.purchase?.product;
   const matchingProgress = product && progress && progress.purchase.product.id === product.id
     && progress.purchase.product.amountMinor === product.amountMinor ? progress : null;
@@ -102,13 +100,31 @@ export function CheckoutReview({ selection, close, progress }: {
         </div>
         <footer className="matrix-purchase-footer">
           {productReview ? (
-            <button type="button" className="matrix-confirm" onClick={() => setShowPayment(true)}>К оплате продукта</button>
+            <button type="button" className="matrix-confirm" onClick={() => { onProductReview?.(); setShowPayment(true); }}>К оплате продукта</button>
           ) : eventReview ? (
             <button type="button" className="matrix-confirm" disabled>
               {selection.visits || eventAmount === 0 ? "Подтвердить запись" : `Записаться за ${money(eventAmount)}`}
             </button>
           ) : !next && product && (
-            <button type="button" className="matrix-confirm" disabled>Оплатить {money(product.amountMinor)}</button>
+            <>
+              <button type="button" className="matrix-confirm" disabled>Оплатить {money(product.amountMinor)}</button>
+              {showPayment && onCheckOrder && <form className="matrix-order-status-form" onSubmit={event => {
+                event.preventDefault();
+                const attached = onCheckOrder(orderId.trim());
+                setChecking(attached);
+                setOrderUnattached(!attached);
+              }}>
+                <label>Номер существующего заказа Viva
+                  <input value={orderId} onChange={event => setOrderId(event.target.value)} maxLength={36} />
+                </label>
+                <button type="submit" disabled={checking || !isRaBoostOrderId(orderId.trim())}>Проверить статус заказа</button>
+                {checking && <p role="status">Проверяем заказ в Viva…</p>}
+                {orderUnattached && <p role="status">Не удалось привязать этот заказ к записи.</p>}
+              </form>}
+            </>
+          )}
+          {(next === "unverified" || next === "closed") && onForgetOrder && (
+            <button type="button" className="matrix-back" onClick={onForgetOrder}>Проверить другой заказ</button>
           )}
           <button type="button" className="matrix-back" onClick={
             showPayment && !next ? () => setShowPayment(false) : close

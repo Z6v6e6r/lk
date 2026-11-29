@@ -19,10 +19,20 @@ if (ctx.done && ctx.error) {
     } : {}) });
 }
 msg.headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'X-Correlation-ID': msg._msgid, 'Access-Control-Expose-Headers': 'X-Correlation-ID' };
+const serverTimeMs = Date.now();
+const pilotCheckout = ctx.pilotCheckoutStatus && {
+  ...ctx.pilotCheckoutStatus, targetKey: ctx.selectionKey,
+  ...(ctx.pilotCheckoutStatus.state === 'active' && ctx.pilotOffer?.mode === 'included'
+    && ctx.pilotOffer.expiresAt > serverTimeMs ? { quote: {
+      quoteId: msg._msgid, issuedAt: serverTimeMs, expiresAt: ctx.pilotOffer.expiresAt,
+      amountMinor: ctx.pilotOffer.participationAmountMinor,
+    } } : {}),
+};
 msg.payload = ctx.done && ctx.error
   ? { error: { code: ctx.error, ...(ctx.errorDetails ? { details: ctx.errorDetails } : {}) } }
-  : { quotes: ctx.pilotRaBoost ? [] : ctx.quotes || [], serverTimeMs: Date.now(),
-    ...(ctx.pilotRaBoost && ctx.pilotOffer && ctx.pilotOffer.expiresAt > Date.now() ? { pilotOffer: ctx.pilotOffer } : {}) };
+  : { quotes: ctx.pilotRaBoost ? [] : ctx.quotes || [], serverTimeMs,
+    ...(pilotCheckout ? { pilotCheckout } : {}),
+    ...(ctx.pilotRaBoost && !ctx.pilotOrderId && ctx.pilotOffer?.expiresAt > serverTimeMs ? { pilotOffer: ctx.pilotOffer } : {}) };
 delete msg._subscriptionPricePreview;
 delete msg.url; delete msg.method; delete msg.error;
 delete msg._managedSubscriptionPolicyInput; delete msg._managedSubscriptionPolicyDecision;

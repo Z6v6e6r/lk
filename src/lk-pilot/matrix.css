@@ -211,3 +211,8 @@ html[data-preview-skin] .details-date-capitalize::first-letter { text-transform:
 @media (min-width: 620px) {
   .matrix-checkout-dialog { inset: 0; border-radius: 20px; }
 }
+
+.matrix-order-status-form { display: grid; gap: 8px; margin: 12px 0; }
+.matrix-order-status-form label { display: grid; gap: 5px; }
+.matrix-order-status-form input { min-width: 0; width: 100%; padding: 8px; border: 1px solid #d6cce6; border-radius: 8px; font: inherit; }
+.matrix-order-status-form p { margin: 0; }

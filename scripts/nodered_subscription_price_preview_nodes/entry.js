@@ -7,7 +7,15 @@ const lkDiagnostic = (fields = {}) => {
   } catch { /* Observability cannot alter business execution. */ }
 };
 lkDiagnostic({ code: "STAGE_ENTER" });
-const body = msg.payload;
+const rawBody = msg.payload;
+const pilotRaBoost = msg.req?.query?.pilotOffer !== undefined;
+const pilotOrder = pilotRaBoost && rawBody && typeof rawBody === 'object'
+  && !Array.isArray(rawBody) && Object.hasOwn(rawBody, 'orderId');
+const pilotOrderId = pilotOrder ? rawBody.orderId : undefined;
+// Keep the ordinary body and diagnostic grammar intact. Order data is only
+// part of the explicitly opted-in game preview.
+const body = pilotOrder ? { ...rawBody } : rawBody;
+if (pilotOrder) delete body.orderId;
 const auth = msg.req?.headers?.authorization || msg.req?.headers?.Authorization;
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 // Capture only the first evaluated failing guard; never retain its input value.
@@ -28,9 +36,9 @@ const bad = code => {
 };
 if (invalid(Object.keys(body || {}).some(key => !['target', 'subscriptionIds'].includes(key)), 'BODY_EXTRA_KEYS', body)) return bad('PRICE_PREVIEW_REQUEST_INVALID');
 if (!auth || !/^Bearer\s+\S+$/i.test(auth) || !body || typeof body !== 'object' || Array.isArray(body)) return bad('PRICE_PREVIEW_AUTH_REQUIRED');
-const pilotRaBoost = msg.req?.query?.pilotOffer !== undefined;
 if (pilotRaBoost && invalid(Object.keys(msg.req.query).length !== 1
-  || msg.req.query.pilotOffer !== 'ra-boost' || Object.hasOwn(body, 'subscriptionIds'),
+  || msg.req.query.pilotOffer !== 'ra-boost' || Object.hasOwn(body, 'subscriptionIds')
+  || (pilotOrder && (!uuid(pilotOrderId) || body.target?.targetKind !== 'NEW_GAME')),
   'PILOT_OFFER_SHAPE', body)) return bad('PRICE_PREVIEW_REQUEST_INVALID');
 const target = body.target;
 const ids = body.subscriptionIds;
@@ -76,6 +84,7 @@ msg._subscriptionPricePreview = {
   done: false, step: 'start', auth, tenantKey: 'iSkq6G', requestedIds: ids, ...(pilotRaBoost ? { pilotRaBoost } : {}),
   target: existing ? { ...target } : { ...target, subServiceIds: [...target.subServiceIds].sort() }, startedAt: Date.now(),
   existingGame: existing,
+  ...(pilotOrder ? { pilotOrderId } : {}),
   selectionKey: existing ? JSON.stringify([target.targetKind, target.gameId, target.startsAt, target.durationMinutes])
     : JSON.stringify([target.slotId, target.stationId, target.roomId, target.masterServiceId,
       [...target.subServiceIds].sort(), target.startsAt, target.durationMinutes, target.shareCount]),

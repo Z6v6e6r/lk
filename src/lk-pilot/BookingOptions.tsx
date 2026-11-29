@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { usePilotComparisonScope } from "./PilotSession";
 import { CheckoutReview, type CheckoutReviewSelection } from "./CheckoutReview";
+import { useRaBoostCheckout } from "./raBoostCheckout";
+import { attachRaBoostVivaOrder, forgetRaBoostVivaOrder, resumeRaBoostOrder } from "./raBoostOrderHandoff";
 import { money, type BookingOption } from "./bookingOptionPresentation";
 import { useRaBoostPreview, useUnexpiredRaBoost } from "./useRaBoostPreview";
 import { pilotOfferSelectionKey, quoteFreshnessTime, quoteTime, type PilotOfferTarget, type RaBoostPreview } from "./raBoostPreview";
@@ -69,6 +71,11 @@ export function BookingOptions({
   const [selection, setSelection] = useState<string | null>(null);
   const [openedReview, setOpenedReview] = useState<string | null>(null);
   const [quoteClock, setQuoteClock] = useState(quoteFreshnessTime);
+  const [checkout, setCheckout] = useState<{
+    selection: CheckoutReviewSelection;
+    target: PilotOfferTarget;
+    key: string;
+  } | null>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const freshBoost = useRaBoostPreview(canReview ? offerTarget : null, scope);
   const regular: BookingOption = { id: "regular", name: regularLabel, amountMinor, benefit: regularDetail };
@@ -110,9 +117,31 @@ export function BookingOptions({
       visits: selected.visitsLeft !== undefined, terms, purchase }
     : null;
   const reviewKey = review ? JSON.stringify([scope, targetKey, selected?.id, selected?.expiresAt, review]) : null;
-  const activeReview = review && openedReview === reviewKey;
+  const activeCheckout = checkout?.selection.purchase?.scope === scope
+    && checkout?.selection.purchase?.targetKey === targetKey ? checkout : null;
+  const activeReview = activeCheckout?.selection || (review && openedReview === reviewKey ? review : null);
+  const activeProduct = activeCheckout?.selection.purchase;
+  const progress = useRaBoostCheckout(activeProduct ?? null, activeCheckout?.target ?? null);
+  const activeProgress = !canReview && progress?.status?.state === "active" && activeProduct
+    ? { ...progress, quote: { scope: activeProduct.scope, targetKey: activeProduct.targetKey,
+      sourceOrderId: progress.purchase.orderId, status: "unavailable" as const } }
+    : progress;
+  const currentTarget = useRef(offerTarget);
+  const reviewDetails = useRef({ title, eventDetails, terms });
+  useEffect(() => { currentTarget.current = offerTarget; }, [offerTarget]);
+  useEffect(() => { reviewDetails.current = { title, eventDetails, terms }; }, [title, eventDetails, terms]);
+  useEffect(() => {
+    const target = currentTarget.current;
+    if (!scope || !targetKey || target?.targetKind !== "NEW_GAME") return;
+    const restored = resumeRaBoostOrder(scope, targetKey);
+    if (!restored) return;
+    const details = reviewDetails.current;
+    setCheckout({ target, key: targetKey, selection: { event: details.title, details: details.eventDetails,
+      method: "Участие с РАбуста", amountMinor: 0, visits: false, terms: details.terms, purchase: restored } });
+  }, [scope, targetKey]);
   const nextExpiry = choices.reduce((earliest, option) => Math.min(earliest, option.expiresAt ?? Infinity), Infinity);
   const closeReview = () => {
+    setCheckout(null);
     setOpenedReview(null);
     window.requestAnimationFrame(() => reviewButton.current?.focus());
   };
@@ -128,12 +157,13 @@ export function BookingOptions({
   }, [category, scope, loading, snapshot, hasValidOptions]);
 
   useEffect(() => {
-    if (openedReview && openedReview !== reviewKey) {
+    if ((checkout && !activeCheckout) || (openedReview && openedReview !== reviewKey && !activeCheckout)) {
+      setCheckout(null);
       setOpenedReview(null);
       const frame = window.requestAnimationFrame(() => reviewButton.current?.focus());
       return () => window.cancelAnimationFrame(frame);
     }
-  }, [openedReview, reviewKey]);
+  }, [activeCheckout, checkout, openedReview, reviewKey]);
 
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
@@ -217,7 +247,13 @@ export function BookingOptions({
         <details className="matrix-booking-terms"><summary>Условия записи <span aria-hidden="true">⌄</span></summary><p>{terms}</p></details>
         <p className="matrix-payment-footnote">Предпросмотр. Запись и оплата отключены.</p>
       </footer>
-      {activeReview && <CheckoutReview key={reviewKey} selection={review} close={closeReview} />}
+      {activeReview && <CheckoutReview key={activeCheckout?.key ?? reviewKey} selection={activeReview}
+        close={closeReview} progress={activeProgress} onProductReview={() => {
+          if (activeReview.purchase && offerTarget?.targetKind === "NEW_GAME" && reviewKey && !activeCheckout) {
+            setCheckout({ selection: activeReview, target: offerTarget, key: reviewKey });
+          }
+        }} onCheckOrder={activeProduct ? id => attachRaBoostVivaOrder(activeProduct, id) : undefined}
+        onForgetOrder={activeProduct ? () => { forgetRaBoostVivaOrder(activeProduct); closeReview(); } : undefined} />}
     </section>
   );
 }
