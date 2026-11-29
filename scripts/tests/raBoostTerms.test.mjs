@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
+import { raBoostTermsDigest, validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
 
 const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
 const providerFacts = { activationDays: 0, type: 'GROUP', variant: 'DAYS', appliesTo: 'CLIENT',
@@ -16,6 +16,7 @@ const terms = {
     scopeId: '55555555-5555-4555-8555-555555555555' }],
   providerFacts,
 };
+terms.publicationDigest = raBoostTermsDigest(terms);
 
 test('exact weekly RA Boost terms are accepted with a stable digest', () => {
   const first = validateRaBoostTerms(JSON.stringify(terms));
@@ -32,10 +33,19 @@ test('wrong product, amount, term, tenant or disabled sale are rejected', () => 
     [{ tenantKey: 'other' }, 'TENANT_MISMATCH'],
     [{ saleEnabled: false }, 'SALE_DISABLED'],
   ]) {
-    const result = validateRaBoostTerms({ ...terms, ...change });
+    const changed = { ...terms, ...change };
+    changed.publicationDigest = raBoostTermsDigest(changed);
+    const result = validateRaBoostTerms(changed);
     assert.equal(result.ok, false, JSON.stringify(change));
     assert.ok(result.errors.includes(code), code + ' in ' + result.errors.join(','));
   }
   assert.equal(validateRaBoostTerms({ ...terms, scopes: [] }).ok, false);
   assert.equal(validateRaBoostTerms({ ...terms, validUntilMs: Date.now() - 1000 }).ok, false);
+});
+
+test('a changed policy field without a matching publication digest is rejected', () => {
+  const changed = { ...terms, scopes: [{ targetKind: 'NEW_GAME', stationId: terms.scopes[0].stationId, scopeId: terms.scopes[0].scopeId }, { targetKind: 'EXISTING_GAME', stationId: terms.scopes[0].stationId, scopeId: terms.scopes[0].scopeId }] };
+  const result = validateRaBoostTerms(changed);
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.includes('DIGEST_MISMATCH'), result.errors.join(','));
 });

@@ -17,6 +17,12 @@ const canonical = (value) => {
 };
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
+/** The publication digest binds every policy field except the digest itself. */
+export function raBoostTermsDigest(policy) {
+  const rest = Object.fromEntries(Object.entries(policy || {}).filter(([key]) => key !== 'publicationDigest'));
+  return 'sha256:' + sha256(JSON.stringify(canonical(rest)));
+}
+
 export function validateRaBoostTerms(raw, now = Date.now()) {
   const errors = [];
   let policy;
@@ -31,6 +37,7 @@ export function validateRaBoostTerms(raw, now = Date.now()) {
   if (policy?.productAmountMinor !== amountMinor) errors.push('AMOUNT_MISMATCH');
   if (policy?.durationDays !== durationDays) errors.push('DURATION_MISMATCH');
   if (policy?.saleEnabled !== true) errors.push('SALE_DISABLED');
+  if (policy && policy.publicationDigest !== raBoostTermsDigest(policy)) errors.push('DIGEST_MISMATCH');
   return {
     ok: errors.length === 0,
     errors,

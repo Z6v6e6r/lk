@@ -29,6 +29,16 @@ const raBoostGlobal = (name) => {
   try { return global.get(name); } catch { return null; }
 };
 const raBoostSha256 = (value) => nodeCrypto.createHash('sha256').update(value).digest('hex');
+const raBoostCanonical = (value) => {
+  if (Array.isArray(value)) return value.map(raBoostCanonical);
+  if (raBoostObj(value)) return Object.fromEntries(Object.keys(value).sort().map((key) => [key, raBoostCanonical(value[key])]));
+  return value;
+};
+/** The terms digest binds every policy field except the digest itself. */
+const raBoostPolicyDigest = (terms) => {
+  const rest = Object.fromEntries(Object.entries(terms).filter(([key]) => key !== 'publicationDigest'));
+  return 'sha256:' + raBoostSha256(JSON.stringify(raBoostCanonical(rest)));
+};
 const raBoostInstant = (value) => typeof value === 'string'
   && /T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
 const raBoostExact = (values) => {
@@ -73,7 +83,7 @@ const raBoostConfig = () => {
   let terms;
   try { terms = readPilotRaBoostPolicy(raw, raBoostTenant, Date.now()); } catch { return null; }
   if (!terms || terms.productId !== raBoostProductId || terms.productAmountMinor !== raBoostAmountMinor
-    || terms.durationDays !== raBoostDurationDays) return null;
+    || terms.durationDays !== raBoostDurationDays || terms.publicationDigest !== raBoostPolicyDigest(terms)) return null;
   const returnUrl = raBoostReturnUrl(raBoostEnv('LK1_RA_BOOST_CHECKOUT_RETURN_URL'));
   return returnUrl ? { terms, returnUrl } : null;
 };

@@ -159,7 +159,7 @@ test("group training DEV-shadow checks the exact event before every Viva mutatio
     "const openCancelDialog = useCallback",
   );
   assertGuardBefore(registration, "apiCreateTournamentVivaTransaction");
-  assert.match(groupScheduleSource, /action: "BOOK_GROUP_TRAINING"/);
+  assert.match(groupScheduleSource, /action: isGroupScheduleTournament\(training\) \? "BOOK_TOURNAMENT" : "BOOK_GROUP_TRAINING"/);
   assert.match(groupScheduleSource, /targetKind: "EVENT_AGGREGATE"/);
   assert.match(groupScheduleSource, /Проверить скидку по подписке без записи и оплаты/);
   assert.match(groupScheduleSource, /if \(subscriptionUsageShadowEnabled\)[\s\S]*DEV-shadow не изменяет существующие записи/);
@@ -181,7 +181,7 @@ test("tournament DEV-shadow replaces checkout actions and stops automatic paymen
   );
   assert.match(
     tournamentSignupSource,
-    /loadList\(\{ requestRefresh: !subscriptionUsageShadowEnabled \}\)/,
+    /loadList\(\{\s*requestRefresh: !subscriptionUsageShadowEnabled && !IS_READ_ONLY_PILOT,?\s*\}\)/,
   );
   assert.match(
     tournamentSignupSource,

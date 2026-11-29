@@ -25,6 +25,11 @@ const actorToken = 'Bearer test-token';
 const now = Date.now();
 const iso = (offset) => new Date(now + offset).toISOString();
 const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
+const canonical = (value) => {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  return value;
+};
 const lockId = 'ra-boost:v1:' + sha([tenant, actorId, productId].join('\0'));
 
 const providerFacts = {
@@ -41,6 +46,10 @@ const terms = {
   scopes: [{ targetKind: 'NEW_GAME', stationId, scopeId }],
   providerFacts,
 };
+{
+  const body = Object.fromEntries(Object.entries(terms).filter(([key]) => key !== 'publicationDigest'));
+  terms.publicationDigest = 'sha256:' + sha(JSON.stringify(canonical(body)));
+}
 const baseEnv = {
   LK1_RA_BOOST_CHECKOUT_ENABLED: 'true',
   LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED: 'true',

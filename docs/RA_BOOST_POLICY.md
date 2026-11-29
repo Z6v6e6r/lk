@@ -4,6 +4,12 @@ This document assembles the inputs that are known and approved today, and marks 
 inputs that are still required before a working ЦУП publication. It does not invent
 benefit or limit rules.
 
+Since #539 merged, the benefit and limit rules are confirmed for the ordinary РА
+contour: 8 active bookings, 60 game minutes per day, 30% on additional game time,
+50% on group training and tournament, and 50% money discount on ПРО without a free
+visit. The exact station/service scope list and a working ЦУП adapter are still
+missing; the builder below refuses an empty scope list.
+
 ## Exact product mapping
 
 | Field | Value |
@@ -82,8 +88,15 @@ not be rolled back by deleting provider evidence.
 ## Machine check
 
 ```sh
-node scripts/validate_ra_boost_terms.mjs APPROVED_TERMS.json
+node scripts/ra_boost/build_terms.mjs build PRODUCT.json SCOPES.json VALID_UNTIL_ISO terms.json
+node scripts/validate_ra_boost_terms.mjs terms.json
 ```
+
+`build_terms.mjs` derives provider facts only from the exact Viva card, uses the
+confirmed base products (РА, Резидентство, Дружба) and requires an explicit
+station/service scope file. It computes `publicationDigest` over the canonical policy
+without the digest field. The validator and the Node-RED checkout both reject a
+policy whose digest no longer matches.
 
 The validator reuses the approved `readPilotRaBoostPolicy` reader and additionally
 requires the exact product, 880 000 minor units, seven days, tenant `iSkq6G`,

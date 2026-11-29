@@ -1,0 +1,280 @@
+# RA Boost final release packet
+
+Status: **source integrated, new orders disabled, handover ready with recorded blockers.**
+РАбуста is Viva product `aa5f492e-17d1-4f02-be28-16dad1660f84`: 8 800 ₽, 7 days,
+30 visits, 1 activation day, no freeze. The product may be sold only with an active
+base subscription and only through the single server-owned checkout.
+
+## 1. Exact source
+
+| Item | Value |
+| --- | --- |
+| Integrated branch | `codex/ra-boost-final-integration` |
+| Integrated HEAD | filled by the final commit; see the PR head |
+| #540 reviewed source | `834aae92c7b61902f408b82322246f2b8e0608df` |
+| Main merged into it | `060cfcd3` (merge of #539), 2026-11-30 |
+| #541 candidate head | `ba1350f5cd72f75c2978f7c4ec86e7d53e09eff9` |
+| #542 candidate head | `a3871fc08026eb7a48f29cbd0e70479dbe167607` |
+| Product | `aa5f492e-17d1-4f02-be28-16dad1660f84` |
+| Amount | `880000` minor units (8 800 ₽) |
+| Term | 7 days from activation; `validityMonths` absent |
+
+The integration merges current `main` (which already contains #539 and the
+`/sub_hab` sale) with the #540 checkout route. No production deployment, provider
+payment, booking or ЦУП publication was performed. The existing profile-resolution
+mechanism, Residency v2/v3 and CUP #162 changes are untouched; #533 is not merged
+into this source.
+
+## 2. P0.1 — one checkout owner
+
+**Decision: the #540 Node-RED route is the only LK-owned writer for РАбуста.**
+
+| Entry | Before | After |
+| --- | --- | --- |
+| `/sub_hab` card / Zero checkout | Browser `POST /end-user/api/v1/iSkq6G/transactions` via `apiBuySubscroption` | `POST /lk/subscriptions/ra-boost/purchase` on the private route |
+| Status / return / refresh | Local marker + direct provider read | `POST /lk/subscriptions/ra-boost/status` |
+| Event card / LK pilot | No new order; requires a pre-existing order id | Unchanged; preview only |
+| Direct provider request | Outside LK control | Not an LK entry; see blocker 6 |
+
+`src/components/subscription-storefront/zeroCheckoutPayment.ts` branches to
+`createRaBoostPayment` before the ordinary direct-product path. The route owns:
+
+- one Mongo document per tenant + client + product in `lk_ra_boost_checkout_ops`,
+  `_id` independent of `Idempotency-Key`;
+- `DISPATCHING`, `UNRESOLVED`, `HELD`, `PAID`, `ACTIVE` states that block a new order;
+- stable `Idempotency-Key` (`zero-<uuid>`) and resume of the same held link;
+- `PAID` fencing until the exact Viva instance is active;
+- `202 UNKNOWN` reconciliation by owner/product/amount/attempt window;
+- fresh payment, owner, amount and SKU read-back before a link;
+- sale-disable servicing of existing attempts and status.
+
+The former browser Web-Lock/localStorage custody remains only as a UX guard; it is
+not the purchase authority. The new client never calls `apiBuySubscroption` for
+РАбуста. Ingress is two exact POST locations before the static `^~ /lk/` prefix
+(`scripts/nginx/lk-subscription-ra-boost-location.conf`), with separate purchase and
+status quotas.
+
+Competition evidence: 28 checkout tests on a real isolated MongoDB 7.0.24 include
+equal/different-key concurrency, restart, PAID-delay, disable, stale `ACTIVE`,
+frozen/refund/cancel, foreign/historical order and late response. Every LK entry now
+serializes through the same document. A provider-level direct request remains
+outside this lock (blocker 6); sales therefore stay closed until the residual risk is
+accepted.
+
+## 3. P0.2 — policy and publication
+
+Confirmed rules from merged #539 and #339/#521:
+
+| Rule | Value |
+| --- | --- |
+| Base subscription | active РА, Резидентство or Дружба instance |
+| Limits | exactly the ordinary РА rules; purchase never writes the daily ledger |
+| Free/open-game | ordinary РА: 8 active bookings, 60 game minutes/day |
+| Group/tournament | ordinary РА: first event of the day under РА rules |
+| Money discount | 30% on additional game time; 50% on group training and tournament |
+| ПРО | 50% money discount, no free visit |
+| Repeat purchase | only after the current Boost instance ends |
+| Stations/events | only the approved eight-screen scope list (not in Git) |
+
+The policy reader is `scripts/nodered_subscription_price_preview_nodes/raBoost.js`.
+#157 remains advisory-only; no preview-only adapter was copied into runtime.
+
+Publication snapshot is built from the exact Viva card and an approved scope file:
+
+```sh
+node scripts/ra_boost/build_terms.mjs build PRODUCT.json SCOPES.json 2026-12-31T00:00:00Z terms.json
+node scripts/validate_ra_boost_terms.mjs terms.json
+```
+
+The builder rejects name, price, term, activation, sale flag, studio/day/time limits,
+direction/type drift, empty scopes and a past validity. The snapshot carries
+`publicationDigest = sha256:<canonical policy without the digest>`; both the validator
+and the Node-RED contract reject a mismatched digest. `baseProducts` contains the
+confirmed IDs for РА, Резидентство and Дружба.
+
+Isolated stand rehearsal: a synthetic exact card plus synthetic station/service
+scopes builds a valid snapshot, and the checkout harness runs purchase, HELD, PAID,
+ACTIVE, refund, freeze and status against a synthetic Viva. This proves the
+procedure, not a ЦУП publication.
+
+**Blockers:** there is no approved station/service scope file in the repository; the
+available ЦУП adapter is preview/advisory-only and no isolated ЦУП credentials exist.
+No publication was attempted. `LK1_RA_BOOST_CHECKOUT_TERMS` stays empty and
+`NEW_ORDERS_ENABLED=false` until the owner supplies the scope file and a working
+adapter.
+
+## 4. P0.3 — booking entitlement
+
+The entitlement is the merged #539 147 transition, not a preview copy:
+
+- the global plan-rules set gains an exact РА rule for the Boost UUID;
+- both booking writers resolve the Boost UUID to `ra`;
+- the ordinary РА free-first-group/tournament scopes include the Boost UUID;
+- the price/preview router resolves the Boost UUID to the ordinary РА plan;
+- both writers and the price calculation use the same free-visit and money-discount
+  conditions.
+
+Booking consumes the base plan's normal daily operation. The purchase route writes
+only `lk_ra_boost_checkout_ops`; it never resets or extends
+`lk_subscription_daily_booking_ops`. `ACTIVE` is never trusted from the journal:
+status re-reads the transaction and the linked instance, and a frozen/refunded/
+expired instance cannot grant rights.
+
+Parity evidence: the local parity contract tests pass. The full 147 preimage test is
+blocked because the reviewed 5 825-node preimage `f8a6e1d4…` is not present; see
+blocker 2. No booking was created.
+
+## 5. P0.4 — interfaces
+
+The sequence is purchase → payment → activation → fresh price → booking:
+
+1. `/sub_hab` shows the 8 800 ₽ / 7-day offer only when the build flag is on and the
+   page is the sub_hab catalogue.
+2. The dialog reads the Viva card, then calls the route with a durable attempt.
+3. The bank link is shown only after the route's exact read-back.
+4. On return/refresh/re-entry the local attempt is reconciled by server status; a
+   new order is not started while the route lock is open.
+5. The booking screen uses the ordinary booking route with the now-active base
+   subscription and the server-priced participation; the fresh quote is obtained
+   immediately before booking.
+
+Handled: lost response, reload, repeated login (marker is account-bound), price
+change (client re-quote plus server exact card), closed sale, exhausted/unavailable
+offer. Venue disappearance is handled by the existing booking step; it cannot create
+a purchase because purchase and booking are separate.
+
+## 6. P0.5 — Node-RED integration delta and parameters
+
+The final graph is **not** installed and no full independent graph is proposed. The
+minimal semantic delta is:
+
+| Source | Change |
+| --- | --- |
+| #539 | +1 plan rule for the exact UUID; 3 router funcs; 2 plan-rule initializers; price/preview mapping |
+| #540 | +15 nodes in one private tab: 2 POST http-in, preflight/options, admission, router, HTTP, Mongo find/insert/update on `lk_ra_boost_checkout_ops`, catch and 2 responses |
+| #541 | cancellation worker flow/gateway SHA constants only |
+| #542 | launcher profile `schema 14` + `stationPhotoRaBoostSha256` |
+
+Known graph parameters:
+
+```text
+#539 preimage (5 825 nodes)   f8a6e1d4732dabab8f4997dd281470b014e63636ad5234aeaa852d0ac153cd47
+#539 candidate                 ab2af12dee6cb832142b831e0a8b27215e009d9aac255d74c257f93377d9c01a
+#541 rollback gateway          7e26409aad07c8470d5607fa61f91ff872222824fd07a08ee761dc07eaca85f1
+#541 post-#539 gateway         c8b5496ac20359720dddd1fa8710d2f58e17d338b895b6722ea343a8a277034f
+#542 selector preimage         456695d4998b56f814d69ddc0bb22a2868e97448388cd8038c9b9ba59ec28dbc
+#542 profiles preimage         16916e36baed88eb71fa0ef583dfbce67552fb67c145ea7bd560a5c293df02b9
+```
+
+A rehearsal on the available 5 678-node snapshot `a490eaa8…` produced 5 693 nodes and
+candidate `f71ac56d8d11abf12efb5dda0ef70c3adf93e3762b896cf643fca284f373674c`.
+It is **not** the final graph: it predates the #539 generation.
+
+After the owner composes the final graph from the exact current preimage, run:
+
+```sh
+node scripts/ra_boost/finalize_graph.mjs FINAL.flow.json PREVIOUS.flow.json GATEWAY.js PREVIOUS_GATEWAY.js
+```
+
+It checks exactly one purchase/status route, the product mapping, the checkout store,
+the booking anchor and distinct preimage, then emits the launcher `schema 14`
+value, `LK1_UNPAID_FLOW_SHA256`, `LK1_UNPAID_GATEWAY_SHA256` and the rollback pair.
+Do not publish an unverified graph SHA; do not disable hash checks and do not start
+the currently stopped cancellation service.
+
+## 7. P0.6 — tests and evidence
+
+| Evidence | Result |
+| --- | --- |
+| `test:ra-boost-checkout` + real MongoDB 7.0.24 on 127.0.0.1:27018 | 28/28 |
+| `test:ra-boost-terms` (validator + builder) | 5 tests, pass |
+| `test:ra-boost-commercial` (contract + ingress) | 5 tests, pass |
+| `tsc -b` | clean |
+| ESLint on changed files | clean |
+| `test:subscription-critical-matrix` | 136/136 on this head (includes all new checkout/terms/contract/ingress tests) |
+| parity pure tests | 2 pass; full preimage test blocked (missing f8a6) |
+| `npm run build:prod` (sale flag off) | production bundles built; see the PR evidence |
+| CI on exact HEAD | recorded on the Draft PR |
+| Provider payment / booking / deployment | not performed |
+
+The new tests are mandatory in `test:subscription-critical-matrix`, which the LK1
+exact-head gate executes. The real-Mongo case skips only when
+`RA_BOOST_MONGO_URI` is absent.
+
+## 8. Configuration
+
+Disabled (current safe state):
+
+```text
+VITE_SUB_HAB_RA_BOOST_SALE=false
+LK1_RA_BOOST_CHECKOUT_ENABLED=false
+LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED=false
+LK1_RA_BOOST_CHECKOUT_TERMS=
+```
+
+Enabled after policy, graph and entitlement approval:
+
+```text
+VITE_SUB_HAB_RA_BOOST_SALE=true
+LK1_RA_BOOST_CHECKOUT_ENABLED=true
+LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED=false   # install/verify first
+LK1_RA_BOOST_CHECKOUT_TERMS=<validated snapshot JSON>
+LK1_RA_BOOST_CHECKOUT_RETURN_URL=https://padlhub.ru/lk-test   # or /lk
+vivacrm_access_token / vivacrm_token_expires_at = existing service credential
+```
+
+Only after a synthetic status/purchase and the approved booking scenario pass may
+`NEW_ORDERS_ENABLED` become `true`. The storefront build flag and the route flag are
+independent: a build can show the card while the route keeps new orders closed.
+
+## 9. Install and rollback
+
+Install (owner-approved target only):
+
+1. Compose the exact final graph from the current preimage; record preimage/candidate
+   SHA and the exact-graph contract.
+2. Validate terms with `validate_ra_boost_terms.mjs`.
+3. Install `ENABLED=true`, `NEW_ORDERS_ENABLED=false`; install the two nginx
+   locations before the static `^~ /lk/` block and the two limit zones.
+4. Verify status/HELD on a pre-seeded synthetic attempt and confirm one provider POST.
+5. Add the launcher/worker SHA parameters from `finalize_graph.mjs`; deploy the
+   storefront with `VITE_SUB_HAB_RA_BOOST_SALE=true` only when new orders are allowed.
+6. Enable new orders last; smoke one purchase, one payment, one activation and one
+   booking in the authorized test contour.
+
+Rollback:
+
+1. Set `NEW_ORDERS_ENABLED=false`; existing HELD/PAID/ACTIVE attempts remain
+   serviceable.
+2. Restore the previous graph bytes and the previous launcher/worker SHA pair.
+3. Keep `lk_ra_boost_checkout_ops` for reconciliation; never delete an open order
+   while a provider transaction may be payable.
+4. Rebuild the storefront with the sale flag off; opened tabs may keep the old bundle.
+
+## 10. Blockers to close before enabling sales
+
+1. Approved station/service scope file for the eight screens; without it the policy
+   builder rejects publication.
+2. Exact current 5 825-node preimage and target graph; #539 is pinned to
+   `f8a6e1d4…`, which is absent locally.
+3. Working ЦУП publication adapter/instance; #157 is advisory-only.
+4. Final graph SHA and updated #541/#542 parameters after composing #539 + #540 (+
+   #533 if it lands); gateway bytes for the cancellation worker.
+5. Viva card visibility / external sale and an approved real-payment scenario.
+6. Provider-level direct purchase cannot be blocked by LK alone; all LK entries are
+   single-owner, but a user with a valid Viva token can still call the provider
+   directly. Sales stay closed until this residual risk is accepted or Viva restricts
+   the product.
+
+## 11. Hermes intake checklist
+
+- [ ] Read this packet and `RA_BOOST_CHECKOUT.md`.
+- [ ] Verify the PR head and CI on that exact head.
+- [ ] Re-run `test:ra-boost-checkout` against a disposable MongoDB.
+- [ ] Re-run `test:ra-boost-terms` and `test:ra-boost-commercial`.
+- [ ] Obtain the approved scope file and the current preimage; rebuild terms and the
+      final graph.
+- [ ] Verify the final graph SHA and update #541/#542 parameters.
+- [ ] Install disabled, verify status/HELD, then run the approved smoke.
+- [ ] Reject if any hash check is bypassed or the cancellation service is started
+      without separate authority.

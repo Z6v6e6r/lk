@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  parseRaBoostPurchaseResponse,
+  parseRaBoostStatusResponse,
+  RA_BOOST_AMOUNT_MINOR,
+  RA_BOOST_PRODUCT_ID,
+} from '../../src/components/subscription-storefront/raBoostCommercialContract.ts';
+
+const orderId = '11111111-1111-4111-8111-111111111111';
+const future = new Date(Date.now() + 7 * 86400000).toISOString();
+const past = new Date(Date.now() - 1000).toISOString();
+
+test('the RA Boost purchase contract binds the exact product amount, order and bank link', () => {
+  assert.equal(RA_BOOST_PRODUCT_ID, 'aa5f492e-17d1-4f02-be28-16dad1660f84');
+  const parsed = parseRaBoostPurchaseResponse(200, {
+    contractVersion: 1, action: 'PURCHASE', status: 'AWAITING_PAYMENT', orderId,
+    paymentUrl: 'https://pay.vivacrm.ru/pay/' + orderId, amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB',
+  });
+  assert.deepEqual(parsed, {
+    status: 'AWAITING_PAYMENT', orderId, amountMinor: RA_BOOST_AMOUNT_MINOR,
+    paymentUrl: 'https://pay.vivacrm.ru/pay/' + orderId,
+  });
+  assert.equal(parseRaBoostPurchaseResponse(200, {
+    contractVersion: 1, action: 'PURCHASE', status: 'ACTIVE', orderId, amountMinor: RA_BOOST_AMOUNT_MINOR,
+    currency: 'RUB', activatedAt: past, expiresAt: future,
+  }).status, 'ACTIVE');
+});
+
+test('an unknown or partial purchase answer never becomes a payment link', () => {
+  for (const [status, payload] of [
+    [202, { contractVersion: 1, action: 'PURCHASE', status: 'UNKNOWN', amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB' }],
+    [200, { contractVersion: 1, action: 'PURCHASE', status: 'AWAITING_PAYMENT', orderId, amountMinor: RA_BOOST_AMOUNT_MINOR + 1, currency: 'RUB', paymentUrl: 'https://pay.vivacrm.ru/pay/x' }],
+    [200, { contractVersion: 1, action: 'PURCHASE', status: 'AWAITING_PAYMENT', orderId, amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'USD', paymentUrl: 'https://pay.vivacrm.ru/pay/x' }],
+    [200, { contractVersion: 1, action: 'PURCHASE', status: 'AWAITING_PAYMENT', orderId, amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', paymentUrl: 'https://evil.example/pay/x' }],
+    [200, { contractVersion: 1, action: 'PURCHASE', status: 'AWAITING_PAYMENT', orderId: 'not-a-uuid', amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', paymentUrl: 'https://pay.vivacrm.ru/pay/x' }],
+    [200, { contractVersion: 1, action: 'PURCHASE', status: 'ACTIVE', orderId, amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt: past, expiresAt: past }],
+  ]) {
+    assert.throws(() => parseRaBoostPurchaseResponse(status, payload));
+  }
+});
+
+test('status requires server activation evidence and rejects a foreign order', () => {
+  const active = parseRaBoostStatusResponse(200, {
+    contractVersion: 1, action: 'STATUS', status: 'ACTIVE', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt: past, expiresAt: future,
+  });
+  assert.equal(active.status, 'ACTIVE');
+  assert.equal(parseRaBoostStatusResponse(200, {
+    contractVersion: 1, action: 'STATUS', status: 'CLOSED', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB',
+  }).status, 'CLOSED');
+  assert.equal(parseRaBoostStatusResponse(200, {
+    contractVersion: 1, action: 'STATUS', status: 'UNKNOWN', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', code: 'RA_BOOST_RIGHTS_LOCKED',
+  }).code, 'RA_BOOST_RIGHTS_LOCKED');
+  assert.throws(() => parseRaBoostStatusResponse(404, { code: 'RA_BOOST_ORDER_NOT_FOUND' }));
+  assert.throws(() => parseRaBoostStatusResponse(200, {
+    contractVersion: 1, action: 'STATUS', status: 'ACTIVE', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt: past, expiresAt: past,
+  }));
+});

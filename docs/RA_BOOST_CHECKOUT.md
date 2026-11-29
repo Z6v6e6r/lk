@@ -10,7 +10,11 @@ transaction and then report payment and activation separately.
 ## Public request and response
 
 Both routes accept POST with `Content-Type: application/json`, the caller's Viva
-bearer token in `Authorization`, and no query parameters.
+bearer token in `Authorization`, and no query parameters. The `/sub_hab` storefront
+calls only these routes for РАбуста; it no longer creates the order through the
+direct browser Viva transaction endpoint. The two exact nginx locations are
+`scripts/nginx/lk-subscription-ra-boost-location.conf`, with separate purchase and
+status quotas from `lk-subscription-ra-boost-guard.conf`.
 
 - `/lk/subscriptions/ra-boost/purchase`
 - `/lk/subscriptions/ra-boost/status`
@@ -110,6 +114,11 @@ not reset, granted or extended by the purchase. Only
   `https://padlhub.ru/lk`.
 - `vivacrm_access_token` / `vivacrm_token_expires_at` — existing service credential
   for readback and instance scans only.
+
+The checked-in terms snapshot requires `publicationDigest` to equal
+`sha256:<canonical policy without the digest>`; the contract rejects a mismatch. The
+snapshot is built by `scripts/ra_boost/build_terms.mjs` from the exact Viva card and
+an approved station/service scope file.
 
 `composeRaBoostCheckout` appends one private tab to a fresh exact preimage using the
 existing `lk_subscription_booking_find_20260804` Mongo anchor: two POST routes,
