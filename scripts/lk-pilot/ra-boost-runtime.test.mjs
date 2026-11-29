@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createRaBoostReadIo, prepareRaBoostRuntime, startRaBoostRuntime } from "./ra-boost-runtime.mjs";
+import { createRaBoostReadIo, prepareRaBoostRuntime, startRaBoostRuntime, verifyRaBoostMongoReadAccess } from "./ra-boost-runtime.mjs";
 import { residencyFixture } from "../tests/fixtures/residency-booking-context.mjs";
 import { RESIDENCY_PRODUCT_ID } from "../lib/residencyBookingContext.mjs";
 
@@ -16,10 +16,34 @@ function withUrl(response, url) {
   return response;
 }
 const readBearer = "fixture-viva-read-" + "x".repeat(24);
-const contextBearer = "fixture-cup-read-" + "y".repeat(24);
+const contextBearer = "lk-test-residency-read-v1." + "a".repeat(64);
 const actorBearer = "Bearer fixture-user";
 const quotePath = "/lk/subscriptions/game-price-preview?pilotOffer=ra-boost";
-const contextUrl = "https://padlhub.su/api/internal/subscriptions/residency-booking-context";
+const contextUrl = "http://127.0.0.1:18930/api/internal/subscriptions/residency-booking-context";
+
+test("Mongo startup admits only the three collection reads", async () => {
+  const db = "pilot-fixture";
+  const privileges = ["lk_subscription_product_identity", "lk_subscription_daily_booking_ops", "lk_games"]
+    .map(collection => ({ resource: { db, collection }, actions: ["find"] }));
+  const inspect = (authenticatedUserPrivileges, authenticatedUsers = [{ user: "fixture", db }]) => ({ db: name => {
+    assert.equal(name, "admin");
+    return { command: async command => {
+      assert.deepEqual(command, { connectionStatus: 1, showPrivileges: true });
+      return { authInfo: { authenticatedUsers, authenticatedUserPrivileges } };
+    } };
+  } });
+  await verifyRaBoostMongoReadAccess(inspect(privileges), db);
+  const [first, second, third] = privileges;
+  for (const candidate of [
+    [first, second],
+    [first, second, first],
+    [first, second, { ...third, actions: ["find", "insert"] }],
+    [first, second, { ...third, resource: { db, collection: "" } }],
+    [first, second, { ...third, resource: { ...third.resource, db: "foreign" } }],
+    [...privileges, { resource: { cluster: true }, actions: ["inprog"] }],
+  ]) await assert.rejects(verifyRaBoostMongoReadAccess(inspect(candidate), db), /Mongo principal/);
+  await assert.rejects(verifyRaBoostMongoReadAccess(inspect(privileges, []), db), /Mongo principal/);
+});
 
 test("isolated I/O refuses foreign actors, unreviewed URLs and all writes before forwarding", async () => {
   const calls = [];
@@ -86,7 +110,8 @@ test("standalone Node-RED recalculates a full slot with read-only CUP and a link
       assert.equal(init.redirect, "error");
       if (url.href === contextUrl) {
         assert.equal(init.method, "POST");
-        assert.equal(init.headers["X-Subscriptions-Integration-Token"], contextBearer);
+        assert.equal(init.headers["X-Subscriptions-Lk-Test-Residency-Read-Token"], contextBearer);
+        assert.equal(init.headers["X-Subscriptions-Integration-Token"], undefined);
         assert.deepEqual(JSON.parse(init.body), { clientSubscriptionId: base });
         return failContext ? new Response(null, { status: 503 })
           : Response.json(residencyFixture({ clientSubscriptionId: base, startsAt: new Date(time).toISOString() }));

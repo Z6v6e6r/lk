@@ -13,7 +13,8 @@ const prefix = "lk_subscription_price_preview_20260908_";
 const tabId = "lk_test_ra_boost_readonly";
 const route = "/lk/subscriptions/game-price-preview";
 const viva = "https://api.vivacrm.ru";
-const cupContext = "https://padlhub.su/api/internal/subscriptions/residency-booking-context";
+const cupContext = "http://127.0.0.1:18930/api/internal/subscriptions/residency-booking-context";
+const isCupReadToken = value => typeof value === "string" && /^lk-test-residency-read-v1\.[a-f0-9]{64}$/.test(value);
 const boostProductId = "aa5f492e-17d1-4f02-be28-16dad1660f84";
 const credentialMarker = "lk-test-isolated-transport";
 const digest = value => createHash("sha256").update(value).digest("hex");
@@ -158,6 +159,19 @@ const rejected = (msg, statusCode = 503) => {
   return msg;
 };
 
+export async function verifyRaBoostMongoReadAccess(client, database) {
+  const { authInfo } = await client.db("admin").command({ connectionStatus: 1, showPrivileges: true });
+  const privileges = authInfo?.authenticatedUserPrivileges;
+  const expected = new Set(Object.values(collections));
+  if (authInfo?.authenticatedUsers?.length !== 1 || !Array.isArray(privileges)
+    || privileges.length !== expected.size || !privileges.every(({ resource, actions }) =>
+      resource?.db === database && resource.cluster !== true && resource.anyResource !== true
+      && Array.isArray(actions) && actions.length === 1 && actions[0] === "find"
+      && expected.delete(resource.collection))) {
+    throw new Error("Mongo principal must have only find on the three pilot collections");
+  }
+}
+
 export function createRaBoostReadIo({ actors, vivaAdmin, cupToken, readCollection, forward = fetch }) {
   const admitted = new Set(actors);
   if (!admitted.size || [...admitted].some(id => !isUuid(id))) throw new Error("Explicit Viva client IDs required");
@@ -168,7 +182,7 @@ export function createRaBoostReadIo({ actors, vivaAdmin, cupToken, readCollectio
       if (ctx?.pilotRaBoost !== true || ctx.tenantKey !== "iSkq6G") return rejected(msg, 403);
       try {
         const url = new URL(msg.url);
-        if (url.username || url.password || url.hash || url.port || msg.url !== url.href) return rejected(msg);
+        if (url.username || url.password || url.hash || (url.port && url.href !== cupContext) || msg.url !== url.href) return rejected(msg);
         const profile = ctx.step === "profile";
         if (!profile && !authorized(ctx)) return rejected(msg, 403);
         let init;
@@ -178,8 +192,8 @@ export function createRaBoostReadIo({ actors, vivaAdmin, cupToken, readCollectio
           if (admin && !token(vivaAdmin)) return rejected(msg);
           init = { method: "GET", headers: { Authorization: authorization, Accept: "application/json" } };
         } else if (ctx.step === "residency_context" && msg.method === "POST" && url.href === cupContext
-          && token(cupToken) && isUuid(ctx.residencyPending?.id) && ctx.residencyPending.id === msg.payload?.clientSubscriptionId) {
-          init = { method: "POST", headers: { Authorization: ctx.auth, "X-Subscriptions-Integration-Token": cupToken,
+          && isCupReadToken(cupToken) && isUuid(ctx.residencyPending?.id) && ctx.residencyPending.id === msg.payload?.clientSubscriptionId) {
+          init = { method: "POST", headers: { Authorization: ctx.auth, "X-Subscriptions-Lk-Test-Residency-Read-Token": cupToken,
             "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({ clientSubscriptionId: ctx.residencyPending.id }) };
         } else return rejected(msg);
@@ -289,7 +303,7 @@ export async function startRaBoostRuntime({ directory, nodeRedPackage, port = 18
       userDir, flowFile: "flows.json", httpNodeRoot: "/", httpAdminRoot: false, disableEditor: true,
       functionGlobalContext: {
         lkTestQuoteIo: quoteIo,
-        lkTestResidencyContextAvailable: token(config.cupToken),
+        lkTestResidencyContextAvailable: isCupReadToken(config.cupToken),
         vivacrm_access_token: credentialMarker,
         vivacrm_token_expires_at: config.vivaAdminExpiresAt,
       },
@@ -328,7 +342,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     const client = new MongoClient(uri, { maxPoolSize: 3, serverSelectionTimeoutMS: 3_000 });
     const readCollection = (name, filter) => client.db(config.database).collection(name).find(filter, { limit: 1001, maxTimeMS: 4_000 }).toArray();
-    const runtime = await startRaBoostRuntime({ directory: first, nodeRedPackage: config.nodeRedPackage, config, readCollection });
+    let runtime;
+    try {
+      await verifyRaBoostMongoReadAccess(client, config.database);
+      runtime = await startRaBoostRuntime({ directory: first, nodeRedPackage: config.nodeRedPackage, config, readCollection });
+    } catch (error) {
+      await client.close();
+      throw error;
+    }
     const stop = async () => { await runtime.stop(); await client.close(); };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);

@@ -105,10 +105,19 @@ node scripts/lk-pilot/ra-boost-runtime.mjs start /absolute/reviewed-runtime-dir 
 Секреты передаются сервису отдельно от графа: `LK_TEST_RA_BOOST_MONGO_READ_URI`,
 `LK_TEST_RA_BOOST_VIVA_READ_TOKEN`, `LK_TEST_RA_BOOST_VIVA_READ_TOKEN_EXPIRES_AT`
 (Unix time в миллисекундах), `LK_TEST_RA_BOOST_CUP_CONTEXT_TOKEN` для чтения
-контекста Резидентства. Mongo-пользователю нужен только `find` по коллекциям
+контекста Резидентства. Изолированный адаптер ЦУП нужно разместить на loopback
+с маршрутом `http://127.0.0.1:18930/api/internal/subscriptions/residency-booking-context`.
+Он проверяет `X-Subscriptions-Lk-Test-Residency-Read-Token` формата
+`lk-test-residency-read-v1.<64 hex>` и Viva ID конкретного участника пилота.
+Пилотный Node-RED не отправляет этот токен в общий ЦУП. При недоступном или
+просроченном контексте Резидентства расчёт не вызывает refresh.
+
+Mongo-пользователю нужен только `find` по коллекциям
 `lk_subscription_product_identity`, `lk_subscription_daily_booking_ops` и
-`lk_games`. Реальный токен Viva используется только обёрткой чтения, вне функций
-Node-RED. CUP refresh и исходящие записи Viva заблокированы.
+`lk_games` выбранной базы. Перед запуском процесс проверяет эффективные права
+через `connectionStatus`. Широкий пользователь, права на запись или wildcard
+для базы отклоняются. Реальный токен Viva используется только обёрткой чтения,
+вне функций Node-RED. CUP refresh и исходящие записи Viva заблокированы.
 
 Node-RED слушает `127.0.0.1:18928`; админский API и редактор выключены. После
 проверки сервиса включается `LK_TEST_ISOLATED_RA_BOOST_ENABLED=true` только в
