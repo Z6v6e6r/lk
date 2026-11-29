@@ -60,3 +60,15 @@ test('status requires server activation evidence and rejects a foreign order', (
     amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt: past, expiresAt: past,
   }));
 });
+test('the storefront RA Boost path is the only writer and never falls through to direct Viva', async () => {
+  const fs = await import('node:fs');
+  const source = fs.readFileSync(new URL('../../src/components/subscription-storefront/zeroCheckoutPayment.ts', import.meta.url), 'utf8');
+  const branch = source.indexOf("if (key === 'ra-boost') return createRaBoostPayment");
+  const direct = source.indexOf('const subHabDirect = isSubHabDirectCheckout(key);');
+  assert.ok(branch > 0 && direct > branch, 'RA Boost must branch before the direct product path');
+  const custody = source.slice(source.indexOf('async function createRaBoostPayment'), source.indexOf('/** Server status is the only source'));
+  assert.match(custody, /createRaBoostOrder\(/);
+  assert.doesNotMatch(custody, /apiBuySubscroption|apiCreateTournamentSubscriptionPurchase/);
+  const reconciliation = fs.readFileSync(new URL('../../src/components/subscription-storefront/usePendingCheckoutReconciliation.ts', import.meta.url), 'utf8');
+  assert.match(reconciliation, /'ra-boost'/);
+});
