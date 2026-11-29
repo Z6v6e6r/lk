@@ -5,7 +5,7 @@ interface SubscriptionsContainerProps {
   UserSubscriptions: SubscriptionResponse | null;
   listState: "loading" | "ready" | "error";
   onRetry: () => void;
-  phone: string;
+  namesById: Record<string, string>;
   openSubInfo: (sub: Subscription, subName: string) => void;
 }
 
@@ -15,7 +15,7 @@ export function SubscriptionsContainer({
   UserSubscriptions,
   listState,
   onRetry,
-  phone,
+  namesById,
   openSubInfo,
 }: SubscriptionsContainerProps) {
   return (
@@ -28,7 +28,7 @@ export function SubscriptionsContainer({
         <SubscroptionCard
           key={sub.subscriptionId}
           subscription={sub}
-          phone={phone}
+          resolvedName={namesById[sub.subscriptionId]}
           openSubInfo={openSubInfo}
         />
       ))}
