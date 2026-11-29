@@ -53,6 +53,18 @@ export function formatResidencyDate(value: string): string {
   return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "long", year: "numeric" }).format(new Date(parsed));
 }
 
+export function describeActiveResidency(status: LifecycleStatus | null): string | null {
+  if (status?.state !== "ACTIVE") return null;
+  const expiry = Date.parse(status.validUntil ?? "");
+  if (!Number.isFinite(expiry)) return "Резидентство активно";
+  const date = new Intl.DateTimeFormat("ru-RU", {
+    day: "numeric",
+    month: "long",
+    timeZone: "Europe/Moscow",
+  }).format(expiry);
+  return "Действует до " + date;
+}
+
 export function formatResidencyMoney(minor: number): string {
   return new Intl.NumberFormat("ru-RU").format(Math.round(minor / 100)) + " ₽";
 }
