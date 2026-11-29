@@ -416,6 +416,10 @@ async function createRaBoostPayment(key: string, phone: string, expectedPrice: n
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     if (!lock) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
     const existing = readAttempt(key);
+    const ownerBinding = (await subscriptionPromoAttemptKey(RA_BOOST_PRODUCT_ID, phone)).split(':').pop()!;
+    if (existing?.ownerBinding && existing.ownerBinding !== ownerBinding) {
+      throw new StorefrontPaymentError('Сохранённая попытка РАбусты относится к другому аккаунту. Войдите в него или обратитесь в поддержку.');
+    }
     if (existing?.state === 'paid') return { status: 'settled' as const, message: RA_BOOST_ACTIVE_MESSAGE };
     if (existing?.transactionId) {
       let status;
@@ -453,7 +457,6 @@ async function createRaBoostPayment(key: string, phone: string, expectedPrice: n
     if (!expectedQuote || expectedQuote.priceMinor !== quote.priceMinor || expectedQuote.activationDays !== quote.activationDays) {
       throw new StorefrontPaymentError('Условия активации изменились. Обновите данные перед оплатой.');
     }
-    const ownerBinding = (await subscriptionPromoAttemptKey(RA_BOOST_PRODUCT_ID, phone)).split(':').pop()!;
     const attempt: Attempt = existing?.state === 'pending' && !existing.transactionId
       ? existing : { key, paymentRef: `zero-${window.crypto.randomUUID()}`, state: 'pending', ownerBinding };
     try { saveAttempt(attempt); }
@@ -506,6 +509,8 @@ async function resumeRaBoostPayment(phone: string, canProceed: () => boolean) {
   return navigator.locks.request(ATTEMPT_PREFIX + 'ra-boost', { ifAvailable: true }, async lock => {
     const attempt = readAttempt('ra-boost');
     if (!lock || !attempt || !phone.trim() || !canProceed()) return pending;
+    const ownerBinding = (await subscriptionPromoAttemptKey(RA_BOOST_PRODUCT_ID, phone)).split(':').pop()!;
+    if (attempt.ownerBinding && attempt.ownerBinding !== ownerBinding) return pending;
     if (attempt.state === 'paid') return { status: 'paid' as const, message: RA_BOOST_ACTIVE_MESSAGE };
     if (!attempt.transactionId) return pending;
     let status;
