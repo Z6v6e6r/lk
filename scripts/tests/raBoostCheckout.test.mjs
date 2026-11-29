@@ -594,6 +594,43 @@ test('reconciliation leaves a paid but not yet activated order in PAID', async (
   assert.equal(stateOf(h), 'PAID');
 });
 
+
+test('a foreign candidate is excluded from reconciliation', async () => {
+  const foreign = transaction({
+    id: 'dddddddd-1111-4111-8111-dddddddddddd', clientId: otherActor, client: { id: otherActor },
+    createDate: iso(0),
+  });
+  const own = transaction({ id: 'dddddddd-2222-4222-8222-dddddddddddd', createDate: iso(0) });
+  const h = new Harness();
+  h.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  h.payments.set(foreign.id, foreign);
+  h.payments.set(own.id, own);
+  h.clientTransactions = [foreign];
+  const none = await h.run('PURCHASE');
+  assert.equal(none.statusCode, 202);
+
+  const mixed = new Harness();
+  mixed.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  mixed.payments.set(foreign.id, foreign);
+  mixed.payments.set(own.id, own);
+  mixed.clientTransactions = [foreign, own];
+  const result = await mixed.run('PURCHASE');
+  assert.equal(result.payload.orderId, own.id);
+  assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+});
+
+test('a closed attempt replays as CLOSED for its original key but not for a new one', async () => {
+  const h = new Harness();
+  h.seedLock('CLOSED', { orderId, closedReason: 'PROVIDER_CLOSED' });
+  const replay = await h.run('PURCHASE');
+  assert.equal(replay.payload.status, 'CLOSED');
+  assert.equal(h.posts.length, 0);
+
+  const fresh = await h.run('PURCHASE', { key: 'operation-0002' });
+  assert.equal(fresh.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(h.posts.length, 1);
+});
+
 test('the composer adds the lock tab, insert node and duplicate-key recovery wiring', () => {
   const source = [
     { id: 'lk1tab', type: 'tab' },

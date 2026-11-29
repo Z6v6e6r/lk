@@ -13,8 +13,9 @@ approved inputs listed at the end. New orders are disabled by default:
 - Exact HEAD: recorded in the handover comment on PR #540 after each push.
 - Stack base: `codex/lk1-sequential-checkout` (PR #522), base commit `de13c4ef`.
 - PR: https://github.com/Z6v6e6r/lk/pull/540 (Draft)
-- Delta over #522: four commits, 11 files, +1930 lines
-  (`git diff --stat de13c4ef..HEAD`).
+- Delta over #522: see `git diff --stat de13c4ef..HEAD` (five commits).
+- Entitlement integration plan (not implemented, blocked):
+  [RA_BOOST_ENTITLEMENT_PLAN.md](RA_BOOST_ENTITLEMENT_PLAN.md).
 
 ## Changed files and checksums (sha256)
 
@@ -24,12 +25,13 @@ c20f65a02af1ed75b1097811b714691245f48ee98207a5ecc132d5122f5c3f77  scripts/nodere
 96718b6983649e9d7175b06e1e3d79e4883635e50efd3d127287eddf19343607  scripts/nodered_ra_boost_checkout_nodes/prepare.js
 d8f6c86327ba4f027717a111c07a326018e4fd13c33e365cafbe762bb195b415  scripts/nodered_ra_boost_checkout_nodes/router.js
 0a34c588937edb6dbf03f4f16263b53096f198d6f8a8e1d42e01917d0e3170a5  scripts/patch_nodered_ra_boost_checkout.mjs
-ed836e8134f1832a8429b6d37f7db7a0e27ea080aeda7a9e0ad3ffb6049e1e50  scripts/tests/raBoostCheckout.test.mjs
+ed92bf8cfffaf931ee9c716ab0a3d48670a1243e43dd1ebb5f1d9abc0ca8d727  scripts/tests/raBoostCheckout.test.mjs
 b4c05a5857b480735ef276482a7b3c053532af8cfbf08a91564919fd35cb5eb5  scripts/validate_ra_boost_terms.mjs
 2701e00045a6260dd68fa9fe912eb622a4f258358077b3292aa496ea83246f1a  scripts/tests/raBoostTerms.test.mjs
 1d0ee102ab0f7728fbcef173076516ada7272e4f8057ac38931cff1afd7733b4  package.json
 997b3eecfd6bcb460d2d0c1616a7e98919a0fd5730ff39c9289a35b159350e2d  docs/RA_BOOST_CHECKOUT.md
 1b9fd55546ce721a4a4ea3fdec3d7ec69539b9cb37a89a65a6125a24655714eb  docs/RA_BOOST_POLICY.md
+4b08b45d7d1a0af0c02b083abc1ebcaf182ba4c5bc6f35519aff93deaf098001  docs/RA_BOOST_ENTITLEMENT_PLAN.md
 ```
 
 A dry-run composition against the available 147 snapshot
