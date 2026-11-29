@@ -1,4 +1,4 @@
-import { hasZeroAttempt, resolveZeroOffer } from './zeroCheckoutPayment';
+import { hasZeroAttempt, parseZeroLiveProductQuote, resolveZeroOffer } from './zeroCheckoutPayment';
 import { startCheckout } from './zeroCheckoutMount';
 import { fastOfferKey } from './zeroCheckoutOffers';
 import { usePendingCheckoutReconciliation } from './usePendingCheckoutReconciliation';
@@ -6,13 +6,15 @@ import { SubscriptionPromoCodeDialog } from './SubscriptionPromoCodeDialog';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetchTournamentSubscriptionStatus, apiGetSubscriptionProduct } from '../../utils/apiClient';
 import { CABINET_URL } from '../../consts/api_config';
+import { RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase';
 import { SubscriptionStorefront } from './SubscriptionStorefront';
 import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentation } from './presentation';
 import {
   billingFromStatus, canContinue, energy5BillingOptions, storefrontPlanKeysForSearch,
-  friendshipBillingOptions, scopedStorefrontStatuses,
+  friendshipBillingOptions, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, readSubHabProductPrice,
+  scopedStorefrontStatuses, subHabAdditionalPlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
-  parseFriendshipTwoHoursProduct, type StorefrontStatus,
+  parseFriendshipTwoHoursProduct, type StorefrontStatus, type SubHabPrices,
 } from './catalog';
 import type { SubscriptionPlanSelection, SubscriptionStorefrontView } from './model';
 import { loadTournamentSubscriptionStatuses } from '../../utils/tournamentSubscriptionStatusLoader';
@@ -31,6 +33,11 @@ import markUrl from './assets/brand/подписка.svg';
 const PAYMENT_CONFIRM_ATTEMPTS = 3;
 const PAYMENT_CONFIRM_RETRY_MS = 4000;
 
+function readResidencyCheckoutPrice(product: unknown): number | null {
+  try { return parseZeroLiveProductQuote(product, 'residency').priceMinor; }
+  catch { return null; }
+}
+
 export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   onBack?: () => void;
   cabinetUrl?: string | null;
@@ -38,13 +45,19 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   /** Variant requested by the hosting Tilda block; URL `variant` is the fallback. */
   variant?: string | null;
 }) {
-  const searchVariant = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('variant');
+  const search = typeof window === 'undefined' ? '' : window.location.search;
+  const searchVariant = new URLSearchParams(search).get('variant');
   // An empty host value (a Tilda block whose data prop is blank) must not shadow
   // the documented `?variant=` fallback.
   const isAtlantyVariant = (normalizeStorefrontVariant(variant) ?? normalizeStorefrontVariant(searchVariant)) === ATLANTY_VARIANT;
+  const showSubHabOffers = !previewView && !isAtlantyVariant && typeof window !== 'undefined'
+    && isSubHabCatalogue(window.location.pathname, search);
   const [statuses, setStatuses] = useState<readonly StorefrontStatus[] | null>(null);
   /** Provider price of the two-hour product, verified together with its direction scope. */
   const [twoHourProductPriceMinor, setTwoHourProductPriceMinor] = useState<number | null>(null);
+  const [subHabPrices, setSubHabPrices] = useState<SubHabPrices>({
+    residency: null, residencyCheckout: null, raBoost: null,
+  });
   const [error, setError] = useState(false);
   const [promoSelection, setPromoSelection] = useState<{ productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
   const [notice, setNotice] = useState<string | null>(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('subscriptionPromoReturn') === '1'
@@ -63,20 +76,29 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       const deadline = setTimeout(() => controller?.abort(), 12_000);
       try {
         const signal = controller.signal;
-        const [result, twoHourProduct, twoHourStatus] = await Promise.all([loadTournamentSubscriptionStatuses(
+        // The independent Viva product reads can succeed even if the shared inventory fails.
+        const [inventory, twoHourProduct, twoHourStatus, residencyResult, raBoostResult] = await Promise.all([loadTournamentSubscriptionStatuses(
           [{ counterKey: 'network_friendship' }],
           async params => {
             const response = await apiFetchTournamentSubscriptionStatus(params ?? {}, { signal });
             return { ...response, data: response.data ? scopedStorefrontStatuses(response.data, params?.counterKey) : null };
           },
-        ), apiGetSubscriptionProduct(FRIENDSHIP_TWO_HOURS_PRODUCT_ID, { signal }).catch(() => null),
-        apiFetchTournamentSubscriptionStatus({ counterKey: 'friendship_two_hours' }, { signal }).catch(() => null)]);
+        ).catch(() => null), apiGetSubscriptionProduct(FRIENDSHIP_TWO_HOURS_PRODUCT_ID, { signal }).catch(() => null),
+        apiFetchTournamentSubscriptionStatus({ counterKey: 'friendship_two_hours' }, { signal }).catch(() => null),
+        showSubHabOffers ? apiGetSubscriptionProduct(RESIDENCY_PRODUCT_ID, { signal, fresh: true }).catch(() => null) : null,
+        showSubHabOffers ? apiGetSubscriptionProduct(RA_BOOST_PRODUCT_ID, { signal, fresh: true }).catch(() => null) : null]);
         if (cancelled) return;
+        const residencyProduct = !residencyResult?.error ? residencyResult?.data : null;
+        setSubHabPrices({
+          residency: readSubHabProductPrice(residencyProduct, RESIDENCY_PRODUCT_ID, 30),
+          residencyCheckout: readResidencyCheckoutPrice(residencyProduct),
+          raBoost: readSubHabProductPrice(!raBoostResult?.error ? raBoostResult?.data : null, RA_BOOST_PRODUCT_ID, 7),
+        });
         setTwoHourProductPriceMinor(twoHourProduct && !twoHourProduct.error
           ? parseFriendshipTwoHoursProduct(twoHourProduct.data) : null);
-        if (result.aggregateResult.error || !result.aggregateResult.data) throw new Error('Status unavailable');
+        if (!inventory || inventory.aggregateResult.error || !inventory.aggregateResult.data) throw new Error('Status unavailable');
         setStatuses([
-          ...result.statuses.filter(status => !result.failedExplicitCounterKeys.includes(status.counterKey ?? '')),
+          ...inventory.statuses.filter(status => !inventory.failedExplicitCounterKeys.includes(status.counterKey ?? '')),
           ...(!twoHourStatus?.error && Array.isArray(twoHourStatus?.data)
             ? scopedStorefrontStatuses(twoHourStatus.data, 'friendship_two_hours') : []),
         ]);
@@ -91,7 +113,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     }
     void refresh();
     return () => { cancelled = true; clearTimeout(timer); controller?.abort(); };
-  }, [previewView, isAtlantyVariant]);
+  }, [previewView, isAtlantyVariant, showSubHabOffers]);
 
   /**
    * Confirms a payment created by this widget once the bank returns the visitor
@@ -158,8 +180,8 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     } catch (failure) { setFailure(failure instanceof Error ? failure.message : 'Не удалось открыть оформление.'); }
   }
 
-  const planKeys = storefrontPlanKeysForSearch(typeof window === 'undefined' ? '' : window.location.search);
-  const basePlans = isAtlantyVariant
+  const planKeys = storefrontPlanKeysForSearch(search);
+  const counterPlans = isAtlantyVariant
     ? [{
       ...atlantyPlanPresentation,
       id: ATLANTY_PLAN_ID,
@@ -187,6 +209,9 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
         ctaDisabled: (key === 'friendship' ? error : !status || !canContinue(status, error)),
       }];
     });
+  const basePlans = showSubHabOffers
+    ? [...counterPlans, ...subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups)]
+    : counterPlans;
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {
       const key = fastOfferKey(plan.id, option.id);
@@ -240,7 +265,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
         </div> : statusNotice}
       </div>
     </div>}
-    {(previewView || statuses || isAtlantyVariant || plans.some(plan => plan.billingOptions.some(option => option.canResume))) && <>
+    {(previewView || statuses || isAtlantyVariant || (showSubHabOffers && error) || plans.some(plan => plan.billingOptions.some(option => option.canResume))) && <>
       {notice && <p className="subscription-status-message" role="status">{notice}</p>}
       {failure && <p className="subscription-status-message subscription-status-message--error" role="alert">{failure}</p>}
       <SubscriptionStorefront view={view} onBack={onBack} onChoose={handleChoose}

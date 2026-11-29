@@ -171,6 +171,7 @@ function PlanCardBody(props: {
   readonly onChoose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly checkoutAddon?: ReactNode;
 }): React.JSX.Element {
+  const displayedPriceMinor = props.selectedOption.priceMinor ?? props.selectedOption.informationalPriceMinor ?? null;
   return (
     <div className="subscription-card__panel">
       <div className="subscription-card__header">
@@ -209,7 +210,7 @@ function PlanCardBody(props: {
                 <s className="subscription-card__price-compare" aria-hidden="true">{`${rubles(props.selectedOption.priceCompareMinor)} ₽`}</s>
               </>
               : null}
-            <strong>{props.selectedOption.priceMinor === null ? "—" : `${rubles(props.selectedOption.priceMinor)} ₽`}</strong>
+            <strong>{displayedPriceMinor === null ? "—" : `${rubles(displayedPriceMinor)} ₽`}</strong>
             <span>{props.selectedOption.priceSuffix ?? '/ мес.'}</span>
           </p>
           <BillingOptions

@@ -641,6 +641,17 @@ test('new live products preserve residency-only and two-hour coverage and exact 
   }
 });
 
+test('Residency catalogue quote rejects a product limited to the resident tournament', async () => {
+  const f = zeroFixture();
+  f.setLiveProduct('residency', {
+    hasDirectionLimitation: true,
+    availableDirections: [{ id: 7291 }],
+    availableTypes: [{ id: 839 }, { id: 2572 }],
+  });
+  await assert.rejects(f.adapter.loadZeroOfferPrice('residency'));
+  assert.equal(f.writes.length, 0);
+});
+
 test('Zero Block adapter reads new prices through a supporting runtime and rejects old runtime without fallback', async () => {
   const source = readFileSync(new URL('../../docs/zero-block/padlhub-zero-block.js', import.meta.url), 'utf8');
   for (const support of [true, false]) {
