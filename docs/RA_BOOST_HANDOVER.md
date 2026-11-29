@@ -111,7 +111,10 @@ while a provider transaction may be payable.
    limits interact.
 3. A working (non-preview) ЦУП publication adapter, an isolated ЦУП instance and
    credentials. #157 is advisory-only and rejects publication by design; there is no
-   approved `benefitRules`/`createGame`/`joinGame` policy for this product.
+   approved `benefitRules`/`createGame`/`joinGame` policy for this product. The
+   available 147 snapshot `147-source-20261120T083944Z` contains no `RA_BOOST`
+   terms, preview nodes or product mapping, so there is no published snapshot on the
+   target to reuse.
 4. RC0 production flow preimage/manifest and the authorized target, needed for the
    minimal delta and candidate checksums.
 5. The `/sub_hab` entry contract and the eight-screen acceptance fixtures with
