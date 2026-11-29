@@ -6,20 +6,24 @@ import cssInjectedByJs from "vite-plugin-css-injected-by-js";
 const replacements: Record<string, Record<string, string>> = {
   "GamesPage.tsx": {
     "details-action-row details-join-action-row": `<BookingOptions category="game" title="Запись на игру"
-      offerTarget={step === "details" && canCurrentUserCheckSplitSubscriptionsInDetails ? detailsJoinPricePreview.target : null}
+      eventDetails={[detailsStudioName, detailsRoomName, detailsDateLabel, [detailsTimeFrom, detailsTimeTo].filter(Boolean).join("–")].filter(Boolean).join(" · ")}
+      canReview={step === "details" && canCurrentUserJoinSplitGameInDetails}
+      offerTarget={step === "details" && canCurrentUserJoinSplitGameInDetails ? detailsJoinPricePreview.target : null}
       amountMinor={minorFromRubles(detailsSplitShareAmount)} regularLabel="Разовое участие"
       regularDetail={isDetailsSplitPaymentGame ? \`Моя доля 1/\${detailsSplitShareCount} стоимости\` : undefined}
       {...gameBookingOptions(detailsSplitSubscriptionOptions, detailsJoinPricePreview.bySubscriptionId, detailsDurationMinutes,
-        detailsSplitSubscriptions)}
+        detailsSplitSubscriptions, detailsJoinPricePreview.expiryBySubscriptionId)}
       loading={detailsSplitSubscriptionsLoading} />`,
     "game-payment-stack": `<BookingOptions category="game" title="Создание игры"
-      offerTarget={splitPaymentSelected ? publicSplitPricePreview.target : null}
+      eventDetails={[studio?.name, publicCreateSummaryCourtLabel, dateLabel, publicCreateSummaryTimeLabel].filter(Boolean).join(" · ")}
+      canReview={canProceedToPayment && !loadingPay && !gameCreationPending}
+      offerTarget={splitPaymentSelected && !gameCreationPending ? publicSplitPricePreview.target : null}
       amountMinor={minorFromRubles(basePaymentAmount, splitPaymentSelected ? splitShareCount : 1)}
       regularLabel={splitPaymentSelected ? "Разовое участие" : "Полная оплата корта"}
       regularDetail={splitPaymentSelected ? \`Моя доля 1/\${splitShareCount} стоимости\` : "Оплата всего корта без применения льгот"}
       terms={splitPaymentSelected ? undefined : "Стоимость оплачивается полностью за всех игроков. Льготы не расходуются."}
       {...(splitPaymentSelected ? gameBookingOptions(splitSubscriptionPaymentOptions, publicSplitPricePreview.bySubscriptionId, duration,
-        splitSubscriptions) : {})}
+        splitSubscriptions, publicSplitPricePreview.expiryBySubscriptionId) : {})}
       loading={splitPaymentSelected && (splitSubscriptionsLoading || publicSplitPricePreview.state === "checking")}
       onRefresh={splitPaymentSelected && splitHasSubscriptionPaymentOptions && publicSplitPricePreview.state === "unavailable"
         ? publicSplitPricePreview.refresh : undefined} />`,
@@ -27,11 +31,11 @@ const replacements: Record<string, Record<string, string>> = {
   },
   "GroupSchedulePage.tsx": {
     "tournament-signup-registration group-schedule-registration group-schedule-registration--trainer":
-      '<BookingOptions category="training" key={selectedTraining.id} title={selectedTraining.title} offerTarget={selectedTraining.status === "AVAILABLE" && !selectedTraining.inBooking && !selectedTraining.inWaitlist ? { targetKind: "GROUP_TRAINING", exerciseId: selectedTraining.id } : null} amountMinor={null} {...eventBookingOptions(checkout?.oneTimes ?? [], currentDiscountQuotes, Date.now(), proTrainingSelected, checkout?.clientSubscriptions)} loading={discountPending} />',
+      '<BookingOptions category="training" key={selectedTraining.id} title={selectedTraining.title} canReview={Boolean(checkout?.exercise.id === selectedTraining.id && selectedTraining.status === "AVAILABLE" && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !registrationLoading && !isRegistered && !trialBookingBlocked && !actionLoading)} eventDetails={[selectedTraining.studioName, selectedTraining.date, selectedTraining.timeLabel].filter(Boolean).join(" · ")} offerTarget={selectedTraining.status === "AVAILABLE" && !selectedTraining.inBooking && !selectedTraining.inWaitlist ? { targetKind: "GROUP_TRAINING", exerciseId: selectedTraining.id } : null} amountMinor={null} {...eventBookingOptions(checkout?.oneTimes ?? [], currentDiscountQuotes, Date.now(), proTrainingSelected, checkout?.clientSubscriptions)} loading={discountPending} />',
   },
   "TournamentSignupPage.tsx": {
     "tournament-signup-register-stack":
-      '<BookingOptions category="tournament" key={selectedExerciseId} title={selectedTournament?.title ?? "Запись на турнир"} offerTarget={selectedExerciseId && selectedTournament?.status === "AVAILABLE" && registration?.canRegister ? { targetKind: "TOURNAMENT", exerciseId: selectedExerciseId } : null} amountMinor={null} {...eventBookingOptions(checkout?.oneTimes ?? [], currentDiscountQuotes, Date.now(), false, checkout?.clientSubscriptions)} loading={discountPending} />',
+      '<BookingOptions category="tournament" key={selectedExerciseId} title={selectedTournament?.title ?? "Запись на турнир"} canReview={Boolean(checkout && canRegister && !loadingDetail && registrationResolvedFor === [selectedId, selectedExerciseId].join(":") && !actionLoading)} eventDetails={[selectedTournament?.studioName, selectedTournament?.date, selectedTournament?.timeLabel].filter(Boolean).join(" · ")} offerTarget={selectedExerciseId && selectedTournament?.status === "AVAILABLE" && registration?.canRegister ? { targetKind: "TOURNAMENT", exerciseId: selectedExerciseId } : null} amountMinor={null} {...eventBookingOptions(checkout?.oneTimes ?? [], currentDiscountQuotes, Date.now(), false, checkout?.clientSubscriptions)} loading={discountPending} />',
   },
 };
 
@@ -82,7 +86,7 @@ export function isolateBookingPilot(): Plugin {
         if (detail && ts.isJsxAttribute(node) && node.name.getText(sourceFile) === "onOpen"
           && node.initializer?.getText(sourceFile).includes(detail[0])) {
           seen.set("onOpen", (seen.get("onOpen") ?? 0) + 1);
-          add(node, `onOpen={() => navigateWithinPilot(pilotHref("${detail[1]}", new URLSearchParams({ eventId: ${detail[2]}.id, date: ${detail[2]}.date })))}`);
+          add(node, `onOpen={() => navigateWithinPilot(pilotHref("${detail[1]}", new URLSearchParams({ eventId: ${detail[2]}.id, ...(${detail[2]}.date ? { date: ${detail[2]}.date } : {}) })))}`);
           return;
         }
         if (ts.isJsxElement(node)) {

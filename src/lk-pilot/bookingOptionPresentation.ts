@@ -14,6 +14,7 @@ export type BookingOption = {
   basePriceMinor?: number | null;
   benefit?: string | null;
   visitsLeft?: number;
+  expiresAt?: number;
 };
 
 export function minorFromRubles(value: number | null | undefined, shares = 1): number | null {
@@ -68,6 +69,7 @@ export function gameBookingOptions(
   previews: Readonly<Record<string, SubscriptionPricePreview>>,
   durationMinutes: number,
   ownedSubscriptions: readonly OwnedGameSubscription[] = [],
+  expiryBySubscriptionId: Readonly<Record<string, number>> = {},
 ) {
   const options: BookingOption[] = [];
   const explanations: string[] = [];
@@ -86,7 +88,9 @@ export function gameBookingOptions(
       : freeMinutes > 0 && quote.paidMinutes > 0
         ? `${freeMinutes} мин бесплатно · доплата за ${quote.paidMinutes} мин`
         : confirmedGameDiscount(quote, displayName === residencyLabel);
-    options.push({ id: subscriptionId, name: displayName, amountMinor: quote.amountMinor, basePriceMinor: quote.basePriceMinor, benefit });
+    const expiresAt = expiryBySubscriptionId[subscriptionId];
+    options.push({ id: subscriptionId, name: displayName, amountMinor: quote.amountMinor, basePriceMinor: quote.basePriceMinor,
+      benefit, ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) });
   }
   const hasSubscriptionRate = options.some(option => option.name !== residencyLabel
     && option.amountMinor !== null && option.basePriceMinor != null && option.amountMinor < option.basePriceMinor);
@@ -137,7 +141,7 @@ export function eventBookingOptions(
         ? `${quote.freeMinutes} мин бесплатно · доплата за ${quote.paidMinutes} мин`
         : quote.discountPercent > 0 ? `Скидка ${quote.discountPercent}% на запись` : null;
     options.push({ id: `quote:${quote.subscriptionId}:${quote.productId}`, name: isEventResidencyQuote(quote) ? residencyLabel : quote.subscriptionName,
-      amountMinor: quote.amountMinor, basePriceMinor: quote.basePriceMinor, benefit });
+      amountMinor: quote.amountMinor, basePriceMinor: quote.basePriceMinor, benefit, expiresAt: quote.expiresAt });
   }
   for (const pack of getGroupScheduleOwnedPacks(ownedProducts)) {
     if (getProEnergyPackName(pack) !== "Энергия 5") continue;

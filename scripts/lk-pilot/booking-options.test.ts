@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { gameBookingOptions, eventBookingOptions, pilotGamePricePreview } from "../../src/lk-pilot/bookingOptionPresentation.ts";
 import type { SubscriptionPricePreview } from "../../src/components/games/subscriptionPricePreview.ts";
@@ -12,6 +14,34 @@ import { addPilotGameResidencyCandidates } from "../../src/lk-pilot/gameResidenc
 import { filterSplitCategoryCompatibleSubscriptions, filterSplitEligibleSubscriptions } from "../../src/components/games/splitSubscriptionAvailability.ts";
 import { RESIDENCY_LIFECYCLE_PRODUCT_ID } from "../../src/residency/residencyLifecycleClient.ts";
 
+test("the four checkout slots typecheck in the transformed components", async () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const components = [
+    "games/GamesPage.tsx",
+    "group-schedule/GroupSchedulePage.tsx",
+    "tournament-signup/TournamentSignupPage.tsx",
+  ].map(file => path.join(root, "src", "components", file));
+  const transform = isolateBookingPilot().transform as CallableFunction;
+  const transformed = new Map(await Promise.all(components.map(async file => [
+    file, Reflect.apply(transform, undefined, [await readFile(file, "utf8"), file]) as string,
+  ] as const)));
+  const { config } = ts.readConfigFile(path.join(root, "tsconfig.app.json"), ts.sys.readFile);
+  const { options } = ts.parseJsonConfigFileContent(config, ts.sys, root);
+  Object.assign(options, {
+    paths: { "/src/*": [path.join(root, "src", "*")] },
+    noUnusedLocals: false,
+    noUnusedParameters: false,
+  });
+  const host = ts.createCompilerHost(options);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (file, language, onError, shouldCreateNewFile) => transformed.has(file)
+    ? ts.createSourceFile(file, transformed.get(file)!, language)
+    : getSourceFile(file, language, onError, shouldCreateNewFile);
+  const program = ts.createProgram(components, options, host);
+  const diagnostics = components.flatMap(file => program.getSemanticDiagnostics(program.getSourceFile(file)!));
+  assert.equal(ts.formatDiagnosticsWithColorAndContext(diagnostics, host), "");
+});
+
 test("pilot game creation keeps one payment selector and keeps game join separate", async () => {
   const path = fileURLToPath(new URL("../../src/components/games/GamesPage.tsx", import.meta.url));
   const source = await readFile(path, "utf8");
@@ -22,9 +52,11 @@ test("pilot game creation keeps one payment selector and keeps game join separat
   assert.equal([...transformed.matchAll(/<BookingOptions\b/g)].length, 2);
   assert.equal([...transformed.matchAll(/<BookingOptions category="game" title="Создание игры"/g)].length, 1);
   assert.match(transformed, /<BookingOptions category="game" title="Запись на игру"/);
-  assert.match(transformed, /gameBookingOptions\(detailsSplitSubscriptionOptions,[^)]*,\s*detailsSplitSubscriptions\)/);
-  assert.match(transformed, /gameBookingOptions\(splitSubscriptionPaymentOptions,[^)]*,\s*splitSubscriptions\)/);
+  assert.match(transformed, /gameBookingOptions\(detailsSplitSubscriptionOptions,[^)]*,\s*detailsSplitSubscriptions,\s*detailsJoinPricePreview\.expiryBySubscriptionId\)/);
+  assert.match(transformed, /gameBookingOptions\(splitSubscriptionPaymentOptions,[^)]*,\s*splitSubscriptions,\s*publicSplitPricePreview\.expiryBySubscriptionId\)/);
   assert.match(transformed, /preview=\{pilotGamePricePreview\(publicSplitPricePreview, splitSubscriptionPaymentOptions, splitSubscriptions\)\}/);
+  assert.match(transformed, /canReview=\{step === "details" && canCurrentUserJoinSplitGameInDetails\}/);
+  assert.match(transformed, /canReview=\{canProceedToPayment && !loadingPay && !gameCreationPending\}/);
   assert.doesNotMatch(transformed, /className="team-card game-create-payment-method-card"/);
   assert.match(transformed, /addPilotGameResidencyCandidates\(filterSplitEligibleSubscriptions\(/);
   assert.match(transformed, /addPilotGameResidencyCandidates\(filterSplitCategoryCompatibleSubscriptions\(/);
@@ -41,6 +73,7 @@ test("training and tournament details use the shared event presentation", async 
     assert.equal([...transformed.matchAll(/<BookingOptions\b/g)].length, 1);
     assert.ok(transformed.includes(`<BookingOptions category="${category}"`));
     assert.match(transformed, /eventBookingOptions\(checkout\?\.oneTimes/);
+    assert.ok(transformed.includes(category === "training" ? "!isRegistered && !trialBookingBlocked" : "checkout && canRegister && !loadingDetail && registrationResolvedFor"));
   }
 });
 
@@ -189,6 +222,7 @@ test("event methods use the server's discount and suppress expired quotes", () =
     ["tariff:event-ticket", "Разовая", undefined],
     ["quote:active:event-ticket", "Резидентство ПадлхАБ", "Скидка 50% на запись"],
   ]);
+  assert.equal(result.options[1]?.expiresAt, quote.expiresAt);
   assert.deepEqual(result.explanations, ["Подписка с лимитом · Лимит исчерпан"]);
 });
 

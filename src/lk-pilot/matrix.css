@@ -182,3 +182,32 @@ html[data-preview-skin] .details-date-capitalize::first-letter { text-transform:
 .matrix-add-on-cost div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 4px 0; }
 .matrix-add-on-cost div:last-child { font-weight: 700; }
 .matrix-add-on-cost dd { margin: 0; }
+
+.matrix-checkout-dialog {
+  position: fixed;
+  inset: auto 0 0;
+  width: min(560px, 100%);
+  max-width: 100%;
+  max-height: min(760px, 94dvh);
+  padding: 0;
+  border: 1px solid #e6e3ed;
+  border-radius: 20px 20px 0 0;
+  background: #f5f5f7;
+  overflow: hidden;
+}
+.matrix-checkout-dialog::backdrop { background: rgb(26 19 37 / 52%); }
+.matrix-checkout-dialog .matrix-purchase-offer { max-height: min(760px, 94dvh); height: auto; }
+.matrix-checkout-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid #e6e3ed;
+  background: #fff;
+}
+.matrix-checkout-header .matrix-back { margin: 0; min-height: 44px; }
+.matrix-checkout-dialog .matrix-purchase-booking:last-child { margin-bottom: 0; }
+@media (min-width: 620px) {
+  .matrix-checkout-dialog { inset: 0; border-radius: 20px; }
+}
