@@ -218,7 +218,7 @@ test("the Node-RED finalize path reads the exact product from Viva and declines 
   }
 });
 
-test("client does not trust stale or cross-target prices and retains the separate product amount", () => {
+test("client does not trust stale or cross-target prices and retains the separate product amount", (t) => {
   const serverTimeMs = 1_000_000;
   const selectionKey = pilotOfferSelectionKey(game);
   const pilotOffer: RaBoostPreview = {
@@ -227,7 +227,12 @@ test("client does not trust stale or cross-target prices and retains the separat
     productAmountMinor: 880_000, expiresAt: serverTimeMs + 20_000,
   };
   const data = { pilotOffer, serverTimeMs };
-  assert.equal(readRaBoostPreview(data, selectionKey, 150)?.productAmountMinor, 880_000);
+  t.mock.method(Date, "now", () => 1);
+  const before = performance.timeOrigin + performance.now();
+  const quote = readRaBoostPreview(data, selectionKey, 150);
+  const after = performance.timeOrigin + performance.now();
+  assert.equal(quote?.productAmountMinor, 880_000);
+  assert.ok(quote && quote.expiresAt >= before + 19_850 && quote.expiresAt <= after + 19_850);
   assert.equal(readRaBoostPreview(data, "another selected slot", 150), null);
   assert.equal(readRaBoostPreview(data, selectionKey, 22_000), null);
   assert.equal(readRaBoostPreview({ ...data, pilotOffer: { ...pilotOffer, productAmountMinor: 0 } }, selectionKey, 150), null);

@@ -3,7 +3,7 @@ import { usePilotComparisonScope } from "./PilotSession";
 import { CheckoutReview, type CheckoutReviewSelection } from "./CheckoutReview";
 import { money, type BookingOption } from "./bookingOptionPresentation";
 import { useRaBoostPreview, useUnexpiredRaBoost } from "./useRaBoostPreview";
-import { pilotOfferSelectionKey, type PilotOfferTarget, type RaBoostPreview } from "./raBoostPreview";
+import { pilotOfferSelectionKey, quoteFreshnessTime, quoteTime, type PilotOfferTarget, type RaBoostPreview } from "./raBoostPreview";
 
 export const comparisonCategories = ["game", "training", "tournament"] as const;
 type ComparisonCategory = typeof comparisonCategories[number];
@@ -29,7 +29,7 @@ export function readComparisonQuote(category: ComparisonCategory, scope: string 
   if (!scope) return null;
   try {
     const value = JSON.parse(sessionStorage.getItem(comparisonKey(category)) ?? "null") as ComparisonQuote | null;
-    return value && value.scope === scope && value.expiresAt > Date.now() && Array.isArray(value.options) ? value : null;
+    return value && value.scope === scope && value.expiresAt > quoteFreshnessTime() && Array.isArray(value.options) ? value : null;
   } catch {
     return null;
   }
@@ -38,7 +38,7 @@ export function readComparisonQuote(category: ComparisonCategory, scope: string 
 function storeComparisonQuote(category: ComparisonCategory, snapshot: string, scope: string) {
   try {
     sessionStorage.setItem(comparisonKey(category), JSON.stringify({
-      ...JSON.parse(snapshot), scope, expiresAt: Date.now() + 15_000,
+      ...JSON.parse(snapshot), scope, expiresAt: quoteTime() + 15_000,
     }));
   } catch {
     // Event prices remain available when browser storage is unavailable.
@@ -68,7 +68,7 @@ export function BookingOptions({
   const scope = usePilotComparisonScope();
   const [selection, setSelection] = useState<string | null>(null);
   const [openedReview, setOpenedReview] = useState<string | null>(null);
-  const [quoteClock, setQuoteClock] = useState(Date.now);
+  const [quoteClock, setQuoteClock] = useState(quoteFreshnessTime);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const freshBoost = useRaBoostPreview(canReview ? offerTarget : null, scope);
   const regular: BookingOption = { id: "regular", name: regularLabel, amountMinor, benefit: regularDetail };
@@ -137,16 +137,18 @@ export function BookingOptions({
 
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
-    const refreshClock = () => setQuoteClock(Date.now());
+    const refreshClock = () => setQuoteClock(quoteFreshnessTime());
     let timer: number | undefined;
     const frame = window.requestAnimationFrame(() => {
-      timer = window.setTimeout(refreshClock, Math.max(0, nextExpiry - Date.now()));
+      timer = window.setTimeout(refreshClock, Math.max(0, nextExpiry - quoteFreshnessTime()));
     });
     window.addEventListener("focus", refreshClock);
+    document.addEventListener("visibilitychange", refreshClock);
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       window.removeEventListener("focus", refreshClock);
+      document.removeEventListener("visibilitychange", refreshClock);
     };
   }, [nextExpiry]);
 
@@ -204,8 +206,8 @@ export function BookingOptions({
       <footer className="matrix-booking-footer">
         <button ref={reviewButton} className="matrix-confirm" type="button" disabled={!review}
           onClick={() => {
-            if (selected?.expiresAt !== undefined && selected.expiresAt <= Date.now()) {
-              setQuoteClock(Date.now());
+            if (selected?.expiresAt !== undefined && selected.expiresAt <= quoteFreshnessTime()) {
+              setQuoteClock(quoteFreshnessTime());
               return;
             }
             setOpenedReview(reviewKey);

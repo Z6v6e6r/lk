@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { readAuthToken } from "../utils/authTokenStorage";
-import { pilotOfferSelectionKey, readRaBoostPreview, type PilotOfferTarget, type RaBoostPreview } from "./raBoostPreview";
+import { pilotOfferSelectionKey, quoteFreshnessTime, readRaBoostPreview, type PilotOfferTarget, type RaBoostPreview } from "./raBoostPreview";
 
 const previewUrl = "https://padlhub.su/lk/subscriptions/game-price-preview?pilotOffer=ra-boost";
 
@@ -53,7 +53,7 @@ export function useUnexpiredRaBoost(offer: RaBoostPreview | null | undefined) {
   const deadline = offer?.expiresAt ?? 0;
   const subscribe = useCallback((notify: () => void) => {
     if (!deadline) return () => {};
-    const timer = window.setTimeout(notify, Math.max(0, deadline - Date.now()));
+    const timer = window.setTimeout(notify, Math.max(0, deadline - quoteFreshnessTime()));
     window.addEventListener("focus", notify);
     document.addEventListener("visibilitychange", notify);
     return () => {
@@ -62,6 +62,6 @@ export function useUnexpiredRaBoost(offer: RaBoostPreview | null | undefined) {
       document.removeEventListener("visibilitychange", notify);
     };
   }, [deadline]);
-  const isCurrent = useSyncExternalStore(subscribe, () => deadline > Date.now(), () => false);
+  const isCurrent = useSyncExternalStore(subscribe, () => deadline > quoteFreshnessTime(), () => false);
   return isCurrent ? offer : null;
 }
