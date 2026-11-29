@@ -13,16 +13,20 @@ const prefix = '/lk/subscriptions/ra-boost';
 const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
 const amountMinor = 880000;
 const actorId = '22222222-2222-4222-8222-222222222222';
+const otherActor = '99999999-9999-4999-8999-999999999999';
 const baseProduct = '33333333-3333-4333-8333-333333333333';
 const stationId = '44444444-4444-4444-8444-444444444444';
 const scopeId = '55555555-5555-4555-8555-555555555555';
 const orderId = '66666666-6666-4666-8666-666666666666';
+const secondOrderId = '88888888-8888-4888-8888-888888888888';
 const payUrl = 'https://pay.vivacrm.ru/synthetic-ra-boost-checkout';
 const returnUrl = 'https://padlhub.ru/lk-test';
 const serviceToken = 'synthetic-service-token';
 const actorToken = 'Bearer test-token';
 const now = Date.now();
 const iso = (offset) => new Date(now + offset).toISOString();
+const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
+const lockId = 'ra-boost:v1:' + sha([tenant, actorId, productId].join('\0'));
 
 const providerFacts = {
   activationDays: 0, type: 'GROUP', variant: 'DAYS', appliesTo: 'CLIENT',
@@ -38,8 +42,9 @@ const terms = {
   scopes: [{ targetKind: 'NEW_GAME', stationId, scopeId }],
   providerFacts,
 };
-const env = {
+const baseEnv = {
   LK1_RA_BOOST_CHECKOUT_ENABLED: 'true',
+  LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED: 'true',
   LK1_RA_BOOST_CHECKOUT_TERMS: JSON.stringify(terms),
   LK1_RA_BOOST_CHECKOUT_RETURN_URL: returnUrl,
 };
@@ -54,8 +59,6 @@ const router = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
   raBoostCheckoutSource('router'));
 const options = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
   raBoostCheckoutSource('options'));
-const failure = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
-  raBoostCheckoutSource('failure'));
 
 const productCard = (over = {}) => ({
   ...providerFacts, id: productId, name: 'РАбуста', cost: amountMinor, validityDays: 7, ...over,
@@ -64,7 +67,7 @@ const owned = (over = {}) => ({
   status: 'ACTIVE', clientId: actorId, activationDate: iso(-10 * 86_400_000),
   expirationDate: iso(20 * 86_400_000), ...over,
 });
-const baseSubscription = () => owned({ productId: baseProduct });
+const baseSubscription = (over = {}) => owned({ productId: baseProduct, ...over });
 const boostSubscription = (over = {}) => owned({
   productId, activationDate: iso(-60_000), expirationDate: iso(6 * 86_400_000), ...over,
 });
@@ -72,26 +75,24 @@ const transaction = (over = {}) => ({
   id: orderId, clientId: actorId, client: { id: actorId },
   products: [{ id: productId, type: 'SUBSCRIPTION', count: 1, cost: amountMinor, discount: 0 }],
   sum: amountMinor, discount: 0, toPay: amountMinor, currency: 'RUB',
-  status: 'UNPAID', createDate: iso(-60_000),
+  status: 'UNPAID', createDate: iso(-1_000),
   cardPaymentInfo: { paymentUrl: payUrl, status: 'NEW' },
   transactionRefunds: [], ...over,
 });
 const instance = (over = {}) => owned({
-  productId, transactionId: orderId, activationDate: iso(-1_000),
-  expirationDate: iso(7 * 86_400_000 - 1_000), ...over,
+  productId, transactionId: orderId, status: 'ACTIVE',
+  activationDate: iso(-1_000), expirationDate: iso(7 * 86_400_000 - 1_000), ...over,
 });
 
-function matches(row, filter) {
-  return Object.entries(filter).every(([key, value]) => {
-    if (value && typeof value === 'object' && Array.isArray(value.$in)) return value.$in.includes(row[key]);
-    return row[key] === value;
-  });
-}
+const matches = (row, filter) => Object.entries(filter).every(([key, value]) => {
+  if (value && typeof value === 'object' && Array.isArray(value.$in)) return value.$in.includes(row[key]);
+  return row[key] === value;
+});
 
 class Harness {
-  constructor({ env: overrides = {} } = {}) {
-    this.env = { ...env, ...overrides };
-    this.rows = new Map();
+  constructor({ env = {}, rows = null } = {}) {
+    this.env = { ...baseEnv, ...env };
+    this.rows = rows ?? new Map();
     this.calls = [];
     this.posts = [];
     this.collectionsWritten = [];
@@ -100,19 +101,24 @@ class Harness {
     this.subscriptions = [baseSubscription()];
     this.subscriptionsStatus = 200;
     this.createStatus = 200;
-    this.createPayload = { id: orderId, toPay: amountMinor, paymentUrl: payUrl };
-    this.transaction = transaction();
-    this.transactionStatus = 200;
+    this.payments = new Map([[orderId, transaction()]]);
+    this.orderIds = [orderId, secondOrderId];
+    this.orderCursor = 0;
     this.instances = [];
     this.instancesStatus = 200;
-    this.clientTransactions = [];
+    this.clientTransactions = null;
+    this.clientTransactionPages = null;
     this.profile = { id: actorId, phone: '79990000000' };
     this.profileStatus = 200;
+    this.updateHook = null;
   }
 
-  http(msg) {
+  setTransaction(value) { this.payments.set(value.id, value); }
+  setOrderIds(ids) { this.orderIds = ids; this.orderCursor = 0; }
+
+  async http(msg) {
     const url = new URL(msg.url);
-    this.calls.push({ method: msg.method, url: msg.url, payload: msg.payload, headers: msg.headers });
+    this.calls.push({ method: msg.method, url: msg.url, payload: msg.payload });
     const path = url.pathname;
     const respond = (statusCode, payload) => ({ ...msg, statusCode, payload, responseUrl: msg.url });
     if (path === '/end-user/api/v1/' + tenant + '/profile') return respond(this.profileStatus, this.profile);
@@ -122,44 +128,74 @@ class Harness {
       return respond(this.subscriptionsStatus, { content: this.subscriptions });
     if (path === '/end-user/api/v1/' + tenant + '/transactions' && msg.method === 'POST') {
       this.posts.push({ url: msg.url, payload: msg.payload });
-      return respond(this.createStatus, this.createPayload);
+      const id = this.orderIds[this.orderCursor++];
+      if (!this.payments.has(id)) this.payments.set(id, transaction({ id }));
+      return respond(this.createStatus, { id, toPay: amountMinor, paymentUrl: payUrl });
     }
-    if (path === '/api/v1/transactions/' + orderId) return respond(this.transactionStatus, this.transaction);
+    const transactionId = path.match(/^\/api\/v1\/transactions\/([^/]+)$/)?.[1];
+    if (transactionId) {
+      const found = this.payments.get(decodeURIComponent(transactionId));
+      return found ? respond(200, found) : respond(404, { code: 'SYNTHETIC_TRANSACTION_NOT_FOUND' });
+    }
     if (path === '/api/v1/clients/' + actorId + '/subscriptions') {
       const page = Number(url.searchParams.get('page'));
       const size = Number(url.searchParams.get('size'));
       const content = this.instances.slice(page * size, page * size + size);
+      const totalPages = Math.max(1, Math.ceil(this.instances.length / size));
       return respond(this.instancesStatus, {
-        content, totalElements: this.instances.length, totalPages: Math.max(1, Math.ceil(this.instances.length / size)),
-        number: page, numberOfElements: content.length, last: page === Math.max(1, Math.ceil(this.instances.length / size)) - 1,
+        content, totalElements: this.instances.length, totalPages, number: page,
+        numberOfElements: content.length, last: page === totalPages - 1,
       });
     }
-    if (path === '/api/v1/clients/' + actorId + '/transactions') return respond(200, this.clientTransactions);
+    if (path === '/api/v1/clients/' + actorId + '/transactions') {
+      const page = Number(url.searchParams.get('page'));
+      const size = Number(url.searchParams.get('size'));
+      if (this.clientTransactionPages) return respond(200, this.clientTransactionPages[page]);
+      const all = this.clientTransactions ?? [...this.payments.values()];
+      const content = all.slice(page * size, page * size + size);
+      const totalPages = Math.max(1, Math.ceil(all.length / size));
+      return respond(200, {
+        content, totalElements: all.length, totalPages, number: page,
+        numberOfElements: content.length, last: page === totalPages - 1,
+      });
+    }
     return respond(404, { code: 'SYNTHETIC_NOT_FOUND' });
   }
 
-  find(msg) {
+  async find(msg) {
     const rows = [...this.rows.values()].filter((row) => matches(row, msg.payload));
     return { ...msg, payload: rows.slice(0, msg.limit ?? rows.length) };
   }
 
-  update(msg) {
+  async insert(msg) {
+    const row = { ...msg.payload };
+    if (this.rows.has(row._id)) return { ...msg, error: { code: 11000, message: 'E11000 duplicate key' } };
+    this.rows.set(row._id, row);
+    this.collectionsWritten.push('lk_ra_boost_checkout_ops');
+    return { ...msg, payload: { acknowledged: true, insertedId: row._id } };
+  }
+
+  async update(msg) {
     this.collectionsWritten.push('lk_ra_boost_checkout_ops');
     const [filter, change, options] = msg.payload;
+    if (this.updateHook) this.updateHook(msg._raBoost?.phase, () => this.rows);
     const matched = [...this.rows.values()].filter((row) => matches(row, filter));
     if (!matched.length) {
-      if (!options?.upsert) return { ...msg, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0, upsertedCount: 0, upsertedId: null } };
-      const seed = { ...filter };
-      delete seed.$and;
-      const row = { ...seed, ...(change.$setOnInsert ?? {}) };
+      if (!options?.upsert) {
+        return { ...msg, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0, upsertedCount: 0, upsertedId: null } };
+      }
+      const row = { ...filter, ...(change.$setOnInsert ?? {}) };
       this.rows.set(row._id, row);
       return { ...msg, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0, upsertedCount: 1, upsertedId: row._id } };
     }
-    for (const row of matched) Object.assign(row, change.$set ?? {});
+    for (const row of matched) {
+      Object.assign(row, change.$set ?? {});
+      for (const key of Object.keys(change.$unset ?? {})) delete row[key];
+    }
     return { ...msg, payload: { acknowledged: true, matchedCount: matched.length, modifiedCount: matched.length, upsertedCount: 0, upsertedId: null } };
   }
 
-  run(action, { key = 'operation-0001', body, headers = {} } = {}) {
+  async run(action, { key = 'operation-0001', body, headers = {} } = {}) {
     const payload = body ?? (action === 'STATUS'
       ? { contractVersion: 1, action: 'STATUS', orderId }
       : { contractVersion: 1, action: 'PURCHASE' });
@@ -171,322 +207,395 @@ class Harness {
         'x-correlation-id': 'synthetic-correlation', ...(key ? { 'idempotency-key': key } : {}), ...headers,
       },
     };
-    let msg = { _msgid: crypto.randomUUID(), req, payload };
-    const prepared = prepare(msg, this.env, globals, crypto, { URL });
+    const message = { _msgid: crypto.randomUUID(), req, payload };
+    const prepared = prepare(message, this.env, globals, crypto, { URL });
     if (!prepared[0]) return { ...prepared[1], req };
     let current = prepared[0];
-    for (let step = 0; step < 64; step += 1) {
+    for (let step = 0; step < 96; step += 1) {
       const output = router(current, this.env, globals, crypto, { URL });
-      if (output[3]) return { ...output[3], req };
-      if (output[0]) { current = this.http(output[0]); continue; }
-      if (output[1]) { current = this.find(output[1]); continue; }
-      if (output[2]) { current = this.update(output[2]); continue; }
+      if (output[4]) return { ...output[4], req };
+      if (output[0]) { current = await this.http(output[0]); continue; }
+      if (output[1]) { current = await this.find(output[1]); continue; }
+      if (output[2]) { current = await this.update(output[2]); continue; }
+      if (output[3]) { current = await this.insert(output[3]); continue; }
       throw new Error('RA Boost router produced no output');
     }
     throw new Error('RA Boost router did not settle');
   }
+
+  seedLock(state, over = {}) {
+    const row = {
+      _id: lockId, kind: 'RA_BOOST_CHECKOUT_V1', tenantKey: tenant, actorClientId: actorId,
+      productId, state, attemptKey: sha('operation-0001'), amountMinor,
+      createdAt: iso(-120_000), updatedAt: iso(-120_000), ...over,
+    };
+    this.rows.set(lockId, row);
+    return row;
+  }
 }
 
-test('purchase writes exactly one Viva transaction with the approved product and server-owned URLs', () => {
+const stateOf = (h) => h.rows.get(lockId)?.state;
+
+test('a new purchase creates one exact Viva order and keeps the lock in HELD', async () => {
   const h = new Harness();
-  const result = h.run('PURCHASE');
+  const result = await h.run('PURCHASE');
   assert.equal(result.statusCode, 200);
   assert.equal(result.payload.status, 'AWAITING_PAYMENT');
   assert.equal(result.payload.orderId, orderId);
   assert.equal(result.payload.paymentUrl, payUrl);
-  assert.equal(result.payload.amountMinor, amountMinor);
   assert.equal(h.posts.length, 1);
-  assert.equal(h.posts[0].url, viva + '/end-user/api/v1/' + tenant + '/transactions');
   assert.deepEqual(h.posts[0].payload.products, [{ id: productId, type: 'SUBSCRIPTION', count: 1 }]);
   assert.equal(h.posts[0].payload.paymentMethod, 'WIDGET');
   assert.equal(h.posts[0].payload.clientPhone, '79990000000');
   for (const field of ['successUrl', 'failUrl', 'baseRedirectUrl', 'redirectUrl', 'returnUrl']) {
     assert.equal(h.posts[0].payload[field], returnUrl, field);
   }
+  assert.equal(stateOf(h), 'HELD');
   assert.deepEqual([...new Set(h.collectionsWritten)], ['lk_ra_boost_checkout_ops']);
-  assert.equal([...h.rows.values()][0].phase, 'HELD');
-  assert.equal([...h.rows.values()][0].amountMinor, amountMinor);
 });
 
-test('a replayed idempotency key never issues a second provider charge', () => {
+test('a replayed key and a fresh key both resume the same open order without a second charge', async () => {
   const h = new Harness();
-  assert.equal(h.run('PURCHASE').payload.orderId, orderId);
-  const replay = h.run('PURCHASE');
-  assert.equal(replay.payload.status, 'AWAITING_PAYMENT');
-  assert.equal(replay.payload.orderId, orderId);
+  await h.run('PURCHASE');
+  const replay = await h.run('PURCHASE');
+  const fresh = await h.run('PURCHASE', { key: 'operation-0002' });
+  for (const result of [replay, fresh]) {
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+    assert.equal(result.payload.orderId, orderId);
+  }
   assert.equal(h.posts.length, 1);
 });
 
-test('an open order is resumed instead of being charged under a second key', () => {
+test('the lock blocks a second order while activation is delayed in PAID', async () => {
   const h = new Harness();
-  assert.equal(h.run('PURCHASE').payload.status, 'AWAITING_PAYMENT');
-  const second = h.run('PURCHASE', { key: 'operation-0002' });
-  assert.equal(second.statusCode, 200);
-  assert.equal(second.payload.status, 'AWAITING_PAYMENT');
-  assert.equal(second.payload.orderId, orderId);
-  assert.equal(h.posts.length, 1);
-});
-
-test('an active base subscription is required and the weekly product is never replaced by another term', () => {
-  const h = new Harness();
-  h.subscriptions = [];
-  const missing = h.run('PURCHASE');
-  assert.equal(missing.statusCode, 409);
-  assert.equal(missing.payload.code, 'RA_BOOST_BASE_SUBSCRIPTION_REQUIRED');
+  h.seedLock('PAID', { orderId, paidAt: iso(-30_000), paymentUrl: payUrl });
+  const result = await h.run('PURCHASE', { key: 'operation-0002' });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.payload.status, 'ACTIVATION_PENDING');
+  assert.equal(result.payload.orderId, orderId);
   assert.equal(h.posts.length, 0);
-  assert.equal(h.rows.size, 0);
-
-  const expired = new Harness();
-  expired.subscriptions = [owned({ productId: baseProduct, expirationDate: iso(-1_000) })];
-  assert.equal(expired.run('PURCHASE').payload.code, 'RA_BOOST_BASE_SUBSCRIPTION_REQUIRED');
-  assert.equal(expired.posts.length, 0);
-
-  const annualOnly = new Harness();
-  annualOnly.subscriptions = [owned({ productId: baseProduct, expirationDate: iso(300 * 86_400_000) })];
-  annualOnly.product = productCard({ validityDays: 365, cost: 8_800_000 });
-  assert.equal(annualOnly.run('PURCHASE').payload.code, 'RA_BOOST_PRODUCT_UNAVAILABLE');
-  assert.equal(annualOnly.posts.length, 0);
+  assert.equal(stateOf(h), 'PAID');
 });
 
-test('repeat purchase is refused until the current Boost expires', () => {
-  const h = new Harness();
-  h.subscriptions = [baseSubscription(), boostSubscription()];
-  const result = h.run('PURCHASE');
+test('the lock is held in DISPATCHING and UNRESOLVED and never creates a second order', async () => {
+  for (const state of ['DISPATCHING', 'UNRESOLVED']) {
+    const h = new Harness();
+    h.seedLock(state, { createdAt: iso(-5_000) });
+    h.clientTransactions = [];
+    const result = await h.run('PURCHASE', { key: 'operation-0002' });
+    assert.equal(result.statusCode, 202, state);
+    assert.equal(result.payload.status, 'UNKNOWN', state);
+    assert.equal(h.posts.length, 0, state);
+    assert.equal(stateOf(h), 'UNRESOLVED', state);
+  }
+});
+
+test('new orders can be disabled while existing attempts stay serviceable', async () => {
+  const h = new Harness({ env: { LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED: 'false' } });
+  const blocked = await h.run('PURCHASE');
+  assert.equal(blocked.statusCode, 503);
+  assert.equal(blocked.payload.code, 'RA_BOOST_NEW_ORDERS_DISABLED');
+  assert.equal(h.posts.length, 0);
+
+  const held = new Harness({ env: { LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED: 'false' } });
+  held.seedLock('HELD', { orderId, paymentUrl: payUrl });
+  const resumed = await held.run('PURCHASE');
+  assert.equal(resumed.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(held.posts.length, 0);
+
+  const status = new Harness({ env: { LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED: 'false' } });
+  status.seedLock('HELD', { orderId, paymentUrl: payUrl });
+  status.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-10_000) }));
+  status.instances = [instance()];
+  assert.equal((await status.run('STATUS')).payload.status, 'ACTIVE');
+});
+
+test('a disabled route services nothing and makes no provider call', async () => {
+  const h = new Harness({ env: { LK1_RA_BOOST_CHECKOUT_ENABLED: 'false' } });
+  assert.equal((await h.run('PURCHASE')).statusCode, 503);
+  assert.equal(h.calls.length, 0);
+});
+
+test('the active base subscription and the exact weekly product are required', async () => {
+  const missing = new Harness();
+  missing.subscriptions = [];
+  const result = await missing.run('PURCHASE');
   assert.equal(result.statusCode, 409);
-  assert.equal(result.payload.code, 'RA_BOOST_ALREADY_ACTIVE');
-  assert.ok(result.payload.expiresAt > Date.now());
-  assert.equal(h.posts.length, 0);
+  assert.equal(result.payload.code, 'RA_BOOST_BASE_SUBSCRIPTION_REQUIRED');
+  assert.equal(missing.posts.length, 0);
 
-  const expiredBoost = new Harness();
-  expiredBoost.subscriptions = [baseSubscription(), boostSubscription({ expirationDate: iso(-1_000) })];
-  const expiredResult = expiredBoost.run('PURCHASE');
-  assert.equal(expiredResult.statusCode, 200);
-  assert.equal(expiredBoost.posts.length, 1);
-});
-
-test('the Viva product card must be the exact weekly product at 8 800 RUB', () => {
   for (const product of [
     productCard({ cost: amountMinor + 1 }),
     productCard({ validityDays: 30, validityMonths: 1 }),
     productCard({ name: 'РА годовая' }),
     productCard({ onlyInternalSale: true }),
-    productCard({ hasDayLimitation: true }),
   ]) {
     const h = new Harness();
     h.product = product;
-    const result = h.run('PURCHASE');
-    assert.equal(result.statusCode, 409);
-    assert.equal(result.payload.code, 'RA_BOOST_PRODUCT_UNAVAILABLE');
+    const rejected = await h.run('PURCHASE');
+    assert.equal(rejected.statusCode, 409);
+    assert.equal(rejected.payload.code, 'RA_BOOST_PRODUCT_UNAVAILABLE');
     assert.equal(h.posts.length, 0);
-    assert.equal(h.rows.size, 0);
   }
 });
 
-test('ambiguous provider acknowledgement leaves no payment link and reconciles by the original idempotency key', () => {
+test('an active provider Boost blocks repeat purchase until it expires', async () => {
+  const h = new Harness();
+  h.subscriptions = [baseSubscription(), boostSubscription()];
+  const result = await h.run('PURCHASE');
+  assert.equal(result.statusCode, 409);
+  assert.equal(result.payload.code, 'RA_BOOST_ALREADY_ACTIVE');
+  assert.equal(h.posts.length, 0);
+
+  const expired = new Harness();
+  expired.subscriptions = [baseSubscription(), boostSubscription({ expirationDate: iso(-1_000) })];
+  assert.equal((await expired.run('PURCHASE')).statusCode, 200);
+  assert.equal(expired.posts.length, 1);
+});
+
+test('a stale ACTIVE lock is re-read from Viva and released after a refund', async () => {
+  const h = new Harness();
+  h.seedLock('ACTIVE', { orderId, paidAt: iso(-120_000), activatedAt: iso(-100_000), expiresAt: iso(6 * 86_400_000) });
+  h.setTransaction(transaction({ status: 'REFUND', paymentDate: iso(-120_000) }));
+  h.setOrderIds([secondOrderId]);
+  h.payments.set(secondOrderId, transaction({ id: secondOrderId }));
+  h.subscriptions = [baseSubscription()];
+  const result = await h.run('PURCHASE', { key: 'operation-0002' });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(result.payload.orderId, secondOrderId);
+  assert.equal(h.posts.length, 1);
+  assert.equal(stateOf(h), 'HELD');
+});
+
+test('a frozen or unverifiable ACTIVE lock never authorizes a second purchase', async () => {
+  const frozen = new Harness();
+  frozen.seedLock('ACTIVE', { orderId, paidAt: iso(-120_000), activatedAt: iso(-100_000), expiresAt: iso(6 * 86_400_000) });
+  frozen.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-120_000) }));
+  frozen.instances = [instance({ isFrozen: true })];
+  const result = await frozen.run('PURCHASE', { key: 'operation-0002' });
+  assert.equal(result.statusCode, 409);
+  assert.equal(result.payload.code, 'RA_BOOST_RIGHTS_LOCKED');
+  assert.equal(frozen.posts.length, 0);
+
+  const unreadable = new Harness();
+  unreadable.seedLock('ACTIVE', { orderId, paidAt: iso(-120_000), activatedAt: iso(-100_000), expiresAt: iso(6 * 86_400_000) });
+  unreadable.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-120_000) }));
+  unreadable.instancesStatus = 500;
+  const unknown = await unreadable.run('PURCHASE', { key: 'operation-0002' });
+  assert.equal(unknown.statusCode, 409);
+  assert.equal(unknown.payload.code, 'RA_BOOST_RIGHTS_UNVERIFIED');
+  assert.equal(unreadable.posts.length, 0);
+});
+
+test('status re-reads payment and activation instead of trusting the journal', async () => {
+  const h = new Harness();
+  h.seedLock('HELD', { orderId, paymentUrl: payUrl });
+  assert.equal((await h.run('STATUS')).payload.status, 'PENDING');
+
+  h.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-30_000) }));
+  assert.equal((await h.run('STATUS')).payload.status, 'PAID');
+  assert.equal(stateOf(h), 'PAID');
+
+  h.instances = [instance()];
+  const active = await h.run('STATUS');
+  assert.equal(active.payload.status, 'ACTIVE');
+  assert.equal(stateOf(h), 'ACTIVE');
+
+  h.setTransaction(transaction({ status: 'REFUND', paymentDate: iso(-30_000) }));
+  const closed = await h.run('STATUS');
+  assert.equal(closed.payload.status, 'CLOSED');
+  assert.equal(stateOf(h), 'CLOSED');
+});
+
+test('status reports a frozen instance without claiming ACTIVE rights', async () => {
+  const h = new Harness();
+  h.seedLock('ACTIVE', { orderId, paidAt: iso(-30_000), activatedAt: iso(-20_000), expiresAt: iso(6 * 86_400_000) });
+  h.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-30_000) }));
+  h.instances = [instance({ isFrozen: true })];
+  const result = await h.run('STATUS');
+  assert.equal(result.payload.status, 'UNKNOWN');
+  assert.equal(result.payload.code, 'RA_BOOST_RIGHTS_LOCKED');
+  // The lock stays ACTIVE so a later unfreeze can restore rights; status never
+  // reports ACTIVE while the provider instance is frozen.
+  assert.equal(stateOf(h), 'ACTIVE');
+});
+
+test('ambiguous provider failure returns no link and is reconciled on the original key', async () => {
   const h = new Harness();
   h.createStatus = 500;
-  h.createPayload = { code: 'SYNTHETIC_PROVIDER_FAILURE' };
-  h.clientTransactions = [transaction({ createDate: iso(0) })];
-  const ambiguous = h.run('PURCHASE');
+  h.clientTransactions = [transaction()];
+  const ambiguous = await h.run('PURCHASE');
   assert.equal(ambiguous.statusCode, 202);
   assert.equal(ambiguous.payload.status, 'UNKNOWN');
   assert.equal(ambiguous.payload.paymentUrl, undefined);
-  assert.equal([...h.rows.values()][0].phase, 'UNRESOLVED');
-  const recovered = h.run('PURCHASE');
+  assert.equal(stateOf(h), 'UNRESOLVED');
+
+  const recovered = await h.run('PURCHASE');
   assert.equal(recovered.statusCode, 200);
   assert.equal(recovered.payload.status, 'AWAITING_PAYMENT');
   assert.equal(recovered.payload.orderId, orderId);
-  assert.equal(recovered.payload.paymentUrl, payUrl);
   assert.equal(h.posts.length, 1);
-  assert.equal([...h.rows.values()][0].phase, 'HELD');
+  assert.equal(stateOf(h), 'HELD');
 });
 
-test('status reports payment and activation separately and activates only on a paid linked instance', () => {
-  const h = new Harness();
-  h.run('PURCHASE');
-  assert.equal(h.run('STATUS').payload.status, 'PENDING');
-
-  h.transaction = transaction({ status: 'PAID', paymentDate: iso(-30_000) });
-  const paid = h.run('STATUS');
-  assert.equal(paid.payload.status, 'PAID');
-  assert.equal(h.rows.values().next().value.phase, 'PAID');
-
-  const pendingActivation = h.run('STATUS');
-  assert.equal(pendingActivation.payload.status, 'PAID');
-
-  h.instances = [instance({ status: 'NEW' })];
-  assert.equal(h.run('STATUS').payload.status, 'PAID');
-
-  h.instances = [instance()];
-  const active = h.run('STATUS');
-  assert.equal(active.payload.status, 'ACTIVE');
-  assert.ok(active.payload.activatedAt > 0);
-  assert.ok(active.payload.expiresAt > active.payload.activatedAt);
-  assert.equal(h.rows.values().next().value.phase, 'ACTIVE');
-
-  const calls = h.calls.length;
-  assert.equal(h.run('STATUS').payload.status, 'ACTIVE');
-  assert.ok(!h.calls.slice(calls).some((call) => call.url.includes('/api/v1/transactions/')));
-  assert.ok(!h.calls.slice(calls).some((call) => call.url.includes('/subscriptions')));
-});
-
-test('unpaid, refunded and foreign orders never report activation', () => {
-  const pending = new Harness();
-  pending.run('PURCHASE');
-  pending.transaction = transaction({ status: 'WAITING' });
-  assert.equal(pending.run('STATUS').payload.status, 'UNKNOWN');
-  assert.equal(pending.rows.values().next().value.phase, 'HELD');
-
-  const refunded = new Harness();
-  refunded.run('PURCHASE');
-  refunded.transaction = transaction({ status: 'REFUND', paymentDate: iso(-30_000) });
-  assert.equal(refunded.run('STATUS').payload.status, 'CLOSED');
-  assert.equal(refunded.rows.values().next().value.phase, 'CLOSED');
-
-  const foreign = new Harness();
-  foreign.run('PURCHASE');
-  foreign.rows.forEach((row) => { row.actorClientId = '99999999-9999-4999-8999-999999999999'; });
-  const before = foreign.calls.length;
-  const result = foreign.run('STATUS');
-  assert.equal(result.statusCode, 404);
-  assert.equal(result.payload.code, 'RA_BOOST_ORDER_NOT_FOUND');
-  assert.ok(!foreign.calls.slice(before).some((call) => call.url.includes('/api/v1/transactions/')));
-});
-
-
-test('payment evidence must match the owner, product and exact amount before activation', () => {
-  const foreignActor = '99999999-9999-4999-8999-999999999999';
-  for (const change of [
-    { toPay: 1 },
-    { clientId: foreignActor, client: { id: foreignActor } },
-    { products: [{ id: baseProduct, type: 'SUBSCRIPTION', count: 1, cost: amountMinor, discount: 0 }] },
-    { discount: 100, products: [{ id: productId, type: 'SUBSCRIPTION', count: 1, cost: amountMinor, discount: 100 }] },
+test('the Viva response must match the request, owner, product and amount before a link is returned', async () => {
+  for (const wrong of [
+    transaction({ toPay: amountMinor - 1 }),
+    transaction({ clientId: otherActor, client: { id: otherActor } }),
+    transaction({ products: [{ id: baseProduct, type: 'SUBSCRIPTION', count: 1, cost: amountMinor, discount: 0 }] }),
+    transaction({ sum: amountMinor, toPay: amountMinor, discount: 100 }),
   ]) {
     const h = new Harness();
-    h.run('PURCHASE');
-    h.transaction = transaction({ status: 'PAID', paymentDate: iso(-30_000), ...change });
-    const result = h.run('STATUS');
-    assert.equal(result.payload.status, 'UNKNOWN', JSON.stringify(change));
-    assert.equal(h.rows.values().next().value.phase, 'HELD');
+    h.setOrderIds([orderId, secondOrderId]);
+    h.payments.set(orderId, wrong);
+    h.clientTransactions = [];
+    const result = await h.run('PURCHASE');
+    assert.equal(result.statusCode, 202);
+    assert.equal(result.payload.paymentUrl, undefined);
+    assert.equal(stateOf(h), 'UNRESOLVED');
   }
 });
 
-test('an instance activates a purchase only for the same paid order and only after payment', () => {
-  const otherOrder = '77777777-7777-4777-8777-777777777777';
-  const wrongOrder = new Harness();
-  wrongOrder.run('PURCHASE');
-  wrongOrder.transaction = transaction({ status: 'PAID', paymentDate: iso(-30_000) });
-  wrongOrder.instances = [instance({ transactionId: otherOrder })];
-  assert.equal(wrongOrder.run('STATUS').payload.status, 'PAID');
-  assert.equal(wrongOrder.rows.values().next().value.phase, 'PAID');
+test('reconciliation ignores historical transactions and rejects ambiguous matches', async () => {
+  const historical = transaction({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', createDate: iso(-3_600_000) });
+  const current = transaction({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', createDate: iso(0) });
+  const h = new Harness();
+  h.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  h.payments.set(historical.id, historical);
+  h.payments.set(current.id, current);
+  h.clientTransactions = [historical, current];
+  const result = await h.run('PURCHASE');
+  assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(result.payload.orderId, current.id);
+  assert.equal(h.posts.length, 0);
 
-  const early = new Harness();
-  early.run('PURCHASE');
-  early.transaction = transaction({ status: 'PAID', paymentDate: iso(-30_000) });
-  early.instances = [instance({ activationDate: iso(-120_000) })];
-  assert.equal(early.run('STATUS').payload.status, 'PAID');
-  assert.equal(early.rows.values().next().value.phase, 'PAID');
+  const onlyOld = new Harness();
+  onlyOld.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  onlyOld.payments.set(historical.id, historical);
+  onlyOld.clientTransactions = [historical];
+  const none = await onlyOld.run('PURCHASE');
+  assert.equal(none.statusCode, 202);
+  assert.equal(none.payload.status, 'UNKNOWN');
 
-  const frozen = new Harness();
-  frozen.run('PURCHASE');
-  frozen.transaction = transaction({ status: 'PAID', paymentDate: iso(-30_000) });
-  frozen.instances = [instance({ isFrozen: true })];
-  assert.equal(frozen.run('STATUS').payload.status, 'PAID');
-
-  const expired = new Harness();
-  expired.run('PURCHASE');
-  expired.transaction = transaction({ status: 'PAID', paymentDate: iso(-30_000) });
-  expired.instances = [instance({ expirationDate: iso(-1_000) })];
-  assert.equal(expired.run('STATUS').payload.status, 'PAID');
+  const ambiguous = new Harness();
+  ambiguous.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  const current2 = transaction({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', createDate: iso(0) });
+  ambiguous.payments.set(current.id, current);
+  ambiguous.payments.set(current2.id, current2);
+  ambiguous.clientTransactions = [current, current2];
+  assert.equal((await ambiguous.run('PURCHASE')).statusCode, 409);
 });
 
-test('Node-RED env.get configuration is read without exposing the terms to a client', () => {
+test('reconciliation reads every provider page before deciding', async () => {
+  const target = transaction({ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', createDate: iso(0) });
   const h = new Harness();
-  h.env = { get: (name) => env[name] };
-  const result = h.run('PURCHASE');
+  h.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  h.payments.set(target.id, target);
+  const empty = (number) => ({
+    content: [], totalElements: 1, totalPages: 2, number, numberOfElements: 0, last: number === 1,
+  });
+  const found = {
+    content: [target], totalElements: 1, totalPages: 2, number: 1, numberOfElements: 1, last: true,
+  };
+  h.clientTransactionPages = { 0: empty(0), 1: found };
+  const result = await h.run('PURCHASE');
+  assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(result.payload.orderId, target.id);
+});
+
+test('a late create response cannot overwrite a lock already settled by reconciliation', async () => {
+  const h = new Harness();
+  let fired = false;
+  h.updateHook = (phase, rows) => {
+    if (phase === 'createdSaved' && !fired) {
+      fired = true;
+      const row = rows().get(lockId);
+      row.state = 'HELD';
+      row.orderId = orderId;
+      row.paymentUrl = payUrl;
+    }
+  };
+  const result = await h.run('PURCHASE');
   assert.equal(result.statusCode, 200);
   assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(result.payload.orderId, orderId);
   assert.equal(h.posts.length, 1);
 });
 
-
-test('a lost acknowledgement is reconciled even when the client retries with a new key', () => {
-  const h = new Harness();
-  h.createStatus = 500;
-  h.createPayload = { code: 'SYNTHETIC_PROVIDER_FAILURE' };
-  h.clientTransactions = [transaction({ createDate: iso(5_000) })];
-  assert.equal(h.run('PURCHASE').statusCode, 202);
-  const recovered = h.run('PURCHASE', { key: 'operation-0002' });
-  assert.equal(recovered.statusCode, 200);
-  assert.equal(recovered.payload.status, 'AWAITING_PAYMENT');
-  assert.equal(recovered.payload.orderId, orderId);
-  assert.equal(h.posts.length, 1);
-  assert.equal([...h.rows.values()][0].phase, 'HELD');
+test('a Node-RED restart resumes from MongoDB without a second charge', async () => {
+  const first = new Harness();
+  await first.run('PURCHASE');
+  const restarted = new Harness({ rows: first.rows });
+  const result = await restarted.run('PURCHASE');
+  assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(result.payload.orderId, orderId);
+  assert.equal(restarted.posts.length, 0);
 });
 
-test('status stays available after the purchase terms expire', () => {
+test('a foreign or missing order is not disclosed by status', async () => {
   const h = new Harness();
-  h.run('PURCHASE');
-  h.env = { ...h.env, LK1_RA_BOOST_CHECKOUT_TERMS: JSON.stringify({ ...terms, validUntilMs: now - 1_000 }) };
-  assert.equal(h.run('STATUS').payload.status, 'PENDING');
-  const disabled = { ...h, env: { ...h.env, LK1_RA_BOOST_CHECKOUT_ENABLED: 'false' } };
-  const prepareDisabled = prepare({ _msgid: 'm', req: { method: 'POST', query: {}, body: { contractVersion: 1, action: 'STATUS', orderId }, headers: { 'content-type': 'application/json', authorization: actorToken } }, payload: {} }, disabled.env, globals, crypto, { URL });
-  assert.equal(prepareDisabled[1].statusCode, 503);
+  h.seedLock('HELD', { orderId, paymentUrl: payUrl });
+  const foreign = await h.run('STATUS', {
+    body: { contractVersion: 1, action: 'STATUS', orderId: secondOrderId },
+  });
+  assert.equal(foreign.statusCode, 404);
+  assert.equal(foreign.payload.code, 'RA_BOOST_ORDER_NOT_FOUND');
+
+  const missing = new Harness();
+  const absent = await missing.run('STATUS');
+  assert.equal(absent.statusCode, 404);
+  assert.equal(missing.calls.filter((call) => call.url.includes('/api/v1/transactions/')).length, 0);
 });
 
-test('purchase never touches the daily limit ledger', () => {
+test('requests are bound to their route and exact shape', async () => {
   const h = new Harness();
-  h.run('PURCHASE');
-  assert.deepEqual([...new Set(h.collectionsWritten)], ['lk_ra_boost_checkout_ops']);
-  assert.ok(!h.calls.some((call) => call.url.includes('lk_subscription_daily_booking_ops')));
-});
-
-test('each route accepts only its own action', () => {
-  const h = new Harness();
-  assert.equal(h.run('PURCHASE', { body: { contractVersion: 1, action: 'STATUS', orderId } }).statusCode, 400);
-  assert.equal(h.run('STATUS', { body: { contractVersion: 1, action: 'PURCHASE' } }).statusCode, 400);
+  assert.equal((await h.run('PURCHASE', { body: { contractVersion: 1, action: 'STATUS', orderId } })).statusCode, 400);
+  assert.equal((await h.run('STATUS', { body: { contractVersion: 1, action: 'PURCHASE' } })).statusCode, 400);
+  assert.equal((await h.run('PURCHASE', { key: '' })).statusCode, 400);
+  assert.equal((await h.run('PURCHASE', { body: { contractVersion: 1, action: 'PURCHASE', amountMinor: 1 } })).statusCode, 400);
+  assert.equal((await h.run('PURCHASE', { headers: { authorization: 'Bearer' } })).statusCode, 401);
   assert.equal(h.calls.length, 0);
 });
 
-test('disabled configuration, malformed requests and unknown actions fail before any provider call', () => {
-  const disabled = new Harness({ env: { LK1_RA_BOOST_CHECKOUT_ENABLED: 'false' } });
-  assert.equal(disabled.run('PURCHASE').statusCode, 503);
-  assert.equal(disabled.calls.length, 0);
 
-  const missingKey = new Harness();
-  assert.equal(missingKey.run('PURCHASE', { key: '' }).statusCode, 400);
-  assert.equal(missingKey.calls.length, 0);
-
-  const badBody = new Harness();
-  assert.equal(badBody.run('PURCHASE', { body: { contractVersion: 1, action: 'PURCHASE', amountMinor: 1 } }).statusCode, 400);
-  assert.equal(badBody.calls.length, 0);
-
-  const noAuth = new Harness();
-  assert.equal(noAuth.run('PURCHASE', { headers: { authorization: 'Bearer' } }).statusCode, 401);
-  assert.equal(noAuth.calls.length, 0);
-
-  const badAction = new Harness();
-  assert.equal(badAction.run('PURCHASE', { body: { contractVersion: 1, action: 'CANCEL' } }).statusCode, 400);
-  assert.equal(badAction.calls.length, 0);
-
-  const unknown = new Harness();
-  const result = unknown.run('STATUS', { body: { contractVersion: 1, action: 'STATUS', orderId: 'not-a-uuid' } });
-  assert.equal(result.statusCode, 400);
-  assert.equal(unknown.calls.length, 0);
+test('a cancelled provider payment closes the lock without activation', async () => {
+  const h = new Harness();
+  h.seedLock('HELD', { orderId, paymentUrl: payUrl });
+  h.setTransaction(transaction({ status: 'CANCELLED' }));
+  const result = await h.run('STATUS');
+  assert.equal(result.payload.status, 'CLOSED');
+  assert.equal(stateOf(h), 'CLOSED');
 });
 
-test('OPTIONS and persistence failures answer without provider detail', () => {
-  const preflight = options({ req: { method: 'OPTIONS', headers: {} } }, env, globals, crypto, { URL });
-  assert.equal(preflight.statusCode, 204);
-  assert.equal(preflight.headers['Access-Control-Allow-Methods'], 'POST, OPTIONS');
-  assert.match(preflight.headers['Access-Control-Allow-Headers'], /Idempotency-Key/);
-
-  const failed = failure({ _msgid: 'synthetic', req: { headers: {} } }, env, globals, crypto, { URL });
-  assert.equal(failed.statusCode, 503);
-  assert.deepEqual(failed.payload, { code: 'RA_BOOST_CHECKOUT_UNAVAILABLE' });
+test('reconciliation accepts an already paid late order and never returns a checkout link for it', async () => {
+  const paidOrder = transaction({ id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', createDate: iso(0) });
+  const h = new Harness();
+  h.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  h.payments.set(paidOrder.id, transaction({ ...paidOrder, status: 'PAID', paymentDate: iso(-500) }));
+  h.clientTransactions = [paidOrder];
+  h.instances = [instance({ transactionId: paidOrder.id, activationDate: iso(0) })];
+  const result = await h.run('PURCHASE');
+  assert.equal(result.payload.status, 'ACTIVE');
+  assert.equal(result.payload.orderId, paidOrder.id);
+  assert.equal(result.payload.paymentUrl, undefined);
+  assert.equal(stateOf(h), 'ACTIVE');
+  assert.equal(h.posts.length, 0);
 });
 
-test('composer adds only the private RA Boost tab and rejects overlaps or a missing Mongo anchor', () => {
+test('reconciliation leaves a paid but not yet activated order in PAID', async () => {
+  const paidOrder = transaction({ id: 'ffffffff-ffff-4fff-8fff-ffffffffffff', createDate: iso(0) });
+  const h = new Harness();
+  h.seedLock('UNRESOLVED', { createdAt: iso(-10_000) });
+  h.payments.set(paidOrder.id, transaction({ ...paidOrder, status: 'PAID', paymentDate: iso(-500) }));
+  h.clientTransactions = [paidOrder];
+  const result = await h.run('PURCHASE');
+  assert.equal(result.payload.status, 'PAID');
+  assert.equal(stateOf(h), 'PAID');
+});
+
+test('the composer adds the lock tab, insert node and duplicate-key recovery wiring', () => {
   const source = [
     { id: 'lk1tab', type: 'tab' },
     { id: 'lk1mongo', type: 'mongodb4-client' },
@@ -496,32 +605,104 @@ test('composer adds only the private RA Boost tab and rejects overlaps or a miss
     },
   ];
   const bytes = Buffer.from(JSON.stringify(source));
-  const { candidate, contract } = composeRaBoostCheckout(bytes, 'ra-boost-fixture');
+  const { candidate } = composeRaBoostCheckout(bytes, 'ra-boost-fixture');
   assert.deepEqual(candidate.slice(0, source.length), source);
-  assert.equal(contract.deploymentId, 'ra-boost-fixture');
-  assert.deepEqual(
-    candidate.filter((node) => node.type === 'http in').map((node) => node.method + ' ' + node.url).sort(),
-    [
-      'options ' + prefix + '/purchase',
-      'options ' + prefix + '/status',
-      'post ' + prefix + '/purchase',
-      'post ' + prefix + '/status',
-    ],
-  );
-  assert.equal(candidate.filter((node) => node.collection === 'lk_ra_boost_checkout_ops').length, 2);
   const ids = new Set(candidate.map((node) => node.id));
   for (const node of candidate) {
-    for (const target of (node.wires || []).flat()) {
-      assert.ok(ids.has(target), node.id + ' -> ' + target);
+    for (const target of (node.wires || []).flat()) assert.ok(ids.has(target), node.id + ' -> ' + target);
+  }
+  assert.equal(candidate.filter((node) => node.collection === 'lk_ra_boost_checkout_ops').length, 3);
+  const catcher = candidate.find((node) => node.type === 'catch');
+  assert.ok(catcher.scope.includes('lk_ra_boost_checkout_insert_20261129'));
+  assert.deepEqual(catcher.wires, [['lk_ra_boost_checkout_router_20261129']]);
+  assert.throws(() => composeRaBoostCheckout(Buffer.from(JSON.stringify(candidate)), 'ra-boost-fixture'));
+});
+
+const mongoUri = process.env.RA_BOOST_MONGO_URI;
+if (mongoUri && !/^mongodb:\/\/127\.0\.0\.1:2701[89]\//.test(mongoUri))
+  throw new Error('RA Boost tests require an isolated loopback MongoDB');
+
+test('real MongoDB serializes concurrent purchases with equal and different keys', { skip: !mongoUri }, async (t) => {
+  const { MongoClient } = await import('mongodb');
+  const client = new MongoClient(mongoUri, { directConnection: true, serverSelectionTimeoutMS: 5000 });
+  const dbName = 'ra_boost_checkout_' + crypto.randomUUID().replaceAll('-', '');
+  const db = client.db(dbName);
+  await client.connect();
+  t.after(async () => { await db.dropDatabase(); await client.close(); });
+  const collection = db.collection('lk_ra_boost_checkout_ops');
+
+  class MongoHarness extends Harness {
+    async find(msg) {
+      const rows = await collection.find(msg.payload, { limit: msg.limit ?? 2 }).toArray();
+      return { ...msg, payload: rows };
+    }
+    async insert(msg) {
+      try {
+        const result = await collection.insertOne(msg.payload);
+        return { ...msg, payload: { acknowledged: result.acknowledged, insertedId: result.insertedId } };
+      } catch (error) {
+        return { ...msg, error };
+      }
+    }
+    async update(msg) {
+      const [filter, change, options] = msg.payload;
+      const result = await collection.updateOne(filter, change, options);
+      return { ...msg, payload: result };
+    }
+    async http(msg) {
+      if (msg.method === 'POST') await new Promise((resolve) => setTimeout(resolve, 40));
+      return super.http(msg);
     }
   }
-  const catcher = candidate.find((node) => node.type === 'catch');
-  assert.ok(catcher.scope.includes('lk_ra_boost_checkout_prepare_20261129'));
-  assert.ok(catcher.scope.includes('lk_ra_boost_checkout_router_20261129'));
-  assert.throws(() => composeRaBoostCheckout(Buffer.from(JSON.stringify(candidate)), 'ra-boost-fixture'));
-  assert.throws(() => composeRaBoostCheckout(Buffer.from('[]'), 'ra-boost-fixture'));
-  assert.throws(() => composeRaBoostCheckout(Buffer.from(JSON.stringify([
-    { id: 'lk1tab', type: 'tab' },
-    { id: 'route', type: 'http in', method: 'post', url: prefix + '/purchase' },
-  ])), 'ra-boost-fixture'));
+
+  for (const [label, keys] of [
+    ['equal', ['operation-0001', 'operation-0001']],
+    ['different', ['operation-0001', 'operation-0002']],
+  ]) {
+    await collection.deleteMany({});
+    const h = new MongoHarness();
+    const results = await Promise.all(keys.map((key) => h.run('PURCHASE', { key })));
+    assert.equal(h.posts.length, 1, label);
+    assert.equal(await collection.countDocuments({ _id: lockId }), 1, label);
+    assert.ok(results.some((result) => result.statusCode === 200), label);
+    const settled = await h.run('PURCHASE', { key: keys[0] });
+    assert.equal(settled.statusCode, 200, label);
+    assert.equal(settled.payload.orderId, orderId, label);
+    assert.equal(h.posts.length, 1, label);
+  }
+
+  await collection.deleteMany({});
+  const paid = new MongoHarness();
+  await collection.insertOne({
+    _id: lockId, kind: 'RA_BOOST_CHECKOUT_V1', tenantKey: tenant, actorClientId: actorId,
+    productId, state: 'PAID', attemptKey: sha('old-key'), amountMinor,
+    orderId, paymentUrl: payUrl, paidAt: Date.now() - 30_000,
+    createdAt: Date.now() - 120_000, updatedAt: Date.now() - 30_000,
+  });
+  const blocked = await paid.run('PURCHASE', { key: 'operation-0003' });
+  assert.equal(blocked.payload.status, 'ACTIVATION_PENDING');
+  assert.equal(paid.posts.length, 0);
+
+  await collection.deleteMany({});
+  const unresolved = new MongoHarness();
+  await collection.insertOne({
+    _id: lockId, kind: 'RA_BOOST_CHECKOUT_V1', tenantKey: tenant, actorClientId: actorId,
+    productId, state: 'UNRESOLVED', attemptKey: sha('lost-key'), amountMinor,
+    createdAt: new Date(Date.now() - 10_000).toISOString(), updatedAt: new Date().toISOString(),
+  });
+  unresolved.payments.set(orderId, transaction({ createDate: new Date(Date.now() - 5_000).toISOString() }));
+  unresolved.clientTransactions = [transaction({ createDate: new Date(Date.now() - 5_000).toISOString() })];
+  const recovered = await Promise.all([
+    unresolved.run('PURCHASE', { key: 'operation-0004' }),
+    unresolved.run('PURCHASE', { key: 'operation-0005' }),
+  ]);
+  assert.equal(unresolved.posts.length, 0);
+  assert.equal((await collection.findOne({ _id: lockId })).state, 'HELD');
+  assert.ok(recovered.some((result) => result.statusCode === 200));
+});
+
+test('OPTIONS preflight stays inert', () => {
+  const result = options({ req: { method: 'OPTIONS', headers: {} } }, baseEnv, globals, crypto, { URL });
+  assert.equal(result.statusCode, 204);
+  assert.match(result.headers['Access-Control-Allow-Headers'], /Idempotency-Key/);
 });

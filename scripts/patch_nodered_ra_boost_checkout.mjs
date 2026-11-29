@@ -21,7 +21,7 @@ const ids = Object.fromEntries(
     'http',
     'find',
     'update',
-    'failure',
+    'insert',
     'catch',
     'response',
     'optionsResponse',
@@ -34,11 +34,11 @@ const libs = [
 ];
 
 export function raBoostCheckoutSource(name) {
-  if (!['prepare', 'router', 'options', 'failure'].includes(name))
+  if (!['prepare', 'router', 'options'].includes(name))
     throw new Error('RA_BOOST_CHECKOUT_NODE_UNKNOWN');
   const shared = read('./nodered_ra_boost_checkout_nodes/contract.js');
-  if (name === 'options' || name === 'failure') {
-    return shared + '\n' + read('./nodered_ra_boost_checkout_nodes/' + name + '.js');
+  if (name === 'options') {
+    return shared + '\n' + read('./nodered_ra_boost_checkout_nodes/options.js');
   }
   return shared + '\n' + read('./nodered_subscription_price_preview_nodes/raBoost.js')
     + '\n' + read('./nodered_ra_boost_checkout_nodes/' + name + '.js');
@@ -149,9 +149,10 @@ export function composeRaBoostCheckout(liveBytes, deploymentId) {
     }),
     fn('prepare', ['http', 'response']),
     fn('options', ['optionsResponse']),
-    fn('router', ['http', 'find', 'update', 'response']),
+    fn('router', ['http', 'find', 'update', 'insert', 'response']),
     mongo('find', 'find'),
     mongo('update', 'updateOne'),
+    mongo('insert', 'insertOne'),
     node('http', 'http request', {
       method: 'use',
       url: '',
@@ -165,11 +166,10 @@ export function composeRaBoostCheckout(liveBytes, deploymentId) {
       followRedirects: false,
       wires: [[ids.router]],
     }),
-    fn('failure', ['response']),
     node('catch', 'catch', {
-      scope: [ids.prepare, ids.router, ids.options, ids.http, ids.find, ids.update],
+      scope: [ids.prepare, ids.router, ids.options, ids.http, ids.find, ids.update, ids.insert],
       uncaught: false,
-      wires: [[ids.failure]],
+      wires: [[ids.router]],
     }),
     node('response', 'http response', { headers: {}, statusCode: '', wires: [] }),
     node('optionsResponse', 'http response', { headers: {}, statusCode: '', wires: [] }),

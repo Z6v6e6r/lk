@@ -65,6 +65,7 @@ const raBoostReturnUrl = (value) => {
   } catch { return null; }
 };
 const raBoostEnabled = () => raBoostEnv('LK1_RA_BOOST_CHECKOUT_ENABLED') === 'true';
+const raBoostNewOrdersEnabled = () => raBoostEnv('LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED') === 'true';
 const raBoostConfig = () => {
   if (!raBoostEnabled()) return null;
   const raw = raBoostEnv('LK1_RA_BOOST_CHECKOUT_TERMS');

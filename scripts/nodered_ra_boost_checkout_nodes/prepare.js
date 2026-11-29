@@ -18,7 +18,6 @@ const idempotencyKey = body.action === 'PURCHASE'
   : null;
 if (body.action === 'PURCHASE' && !raBoostKey.test(idempotencyKey))
   return fail(400, 'RA_BOOST_IDEMPOTENCY_KEY_REQUIRED');
-if (body.action === 'PURCHASE' && !raBoostConfig()) return fail(503, 'RA_BOOST_CHECKOUT_UNAVAILABLE');
 msg._raBoost = {
   phase: 'start',
   action: body.action,
