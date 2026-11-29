@@ -235,8 +235,15 @@ Install (owner-approved target only):
 1. Compose the exact final graph from the current preimage; record preimage/candidate
    SHA and the exact-graph contract.
 2. Validate terms with `validate_ra_boost_terms.mjs`.
-3. Install `ENABLED=true`, `NEW_ORDERS_ENABLED=false`; install the two nginx
-   locations before the static `^~ /lk/` block and the two limit zones.
+3. Install `ENABLED=true`, `NEW_ORDERS_ENABLED=false`; build the nginx candidate and
+   install the two locations before the static `^~ /lk/` block plus the two limit
+   zones:
+
+   ```sh
+   sha=$(sha256sum /etc/nginx/conf.d/lk.conf | cut -d' ' -f1)
+   node scripts/nginx/prepare_ra_boost_checkout.mjs build /etc/nginx/conf.d/lk.conf /tmp/lk.ra-boost.conf "$sha"
+   # backup, install /tmp/lk.ra-boost.conf, add the guard zones, nginx -t, reload
+   ```
 4. Verify status/HELD on a pre-seeded synthetic attempt and confirm one provider POST.
 5. Add the launcher/worker SHA parameters from `finalize_graph.mjs`; deploy the
    storefront with `VITE_SUB_HAB_RA_BOOST_SALE=true` only when new orders are allowed.
