@@ -1,4 +1,5 @@
 import type { ApiError, Booking } from "./apiClient";
+import { RA_BOOST_PRODUCT_ID } from "../consts/subscriptionProductIds.ts";
 import {
   EXERCISE_CATEGORY_GROUP_TRAINING,
   EXERCISE_CATEGORY_GROUP_TRAINING_TYPE_IDS,
@@ -182,6 +183,7 @@ const collectMarkers = (value: unknown, seen = new Set<unknown>()): string[] => 
     "uuid",
     "productId",
     "subscriptionProductId",
+    "templateId",
     "subscriptionId",
     "clientSubscriptionId",
     "counterKey",
@@ -209,6 +211,7 @@ export function resolveSubscriptionCategoryDailyLimitPlanKey(
 
   for (const marker of markers) {
     const comparable = normalizeComparableId(marker);
+    if (comparable === normalizeComparableId(RA_BOOST_PRODUCT_ID)) return "ra";
     const matchedById = comparableProductIds.find(([, productId]) => productId && comparable === productId);
     if (matchedById) return matchedById[0] as SubscriptionCategoryDailyLimitPlanKey;
   }

@@ -19,6 +19,6 @@ export function hasGroupTrainingSubscriptionEvidence(
     ...products.filter(product => product.source === "client-subscription")
       .map(product => ({ ...product, status: "ACTIVE" })),
     ...quotes.filter(quote => quote.status === "AVAILABLE")
-      .map(quote => ({ name: quote.subscriptionName, status: "ACTIVE" })),
+      .map(quote => ({ name: quote.subscriptionName, productId: quote.productId, status: "ACTIVE" })),
   ]);
 }

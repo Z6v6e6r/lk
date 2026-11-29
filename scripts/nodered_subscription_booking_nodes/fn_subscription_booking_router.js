@@ -1159,6 +1159,9 @@ const resolvePlanKey = (value) => {
   for (const [planKey, productId] of Object.entries(PLAN_PRODUCT_IDS)) {
     if (markers.some((marker) => normalizeId(marker) === productId)) return planKey;
   }
+  if (markers.some((marker) => normalizeId(marker) === "aa5f492e-17d1-4f02-be28-16dad1660f84")
+    || (Array.isArray(value) ? value : [value]).flatMap(collectExactProductIds)
+      .includes("aa5f492e-17d1-4f02-be28-16dad1660f84")) return "ra";
   const normalized = markers.map(normalizeMarker).filter(Boolean);
   if (normalized.some((marker) => marker.includes("friendshiptwohours") || marker.includes("дружба2часа"))) return "friendship_two_hours";
   if (normalized.some((marker) => (

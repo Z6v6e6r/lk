@@ -6,6 +6,7 @@ export const PRO_TRAINING_DIRECTION_IDS = Object.freeze([5502, 5503, 5504, 5505,
 
 const PRO_TRAINING_DISCOUNT_PRODUCT_IDS = Object.freeze([
   "b91e14d1-fe6e-4d0b-be39-3e45ad86b759", // RA
+  "aa5f492e-17d1-4f02-be28-16dad1660f84", // RA Boost
   "3b4806f1-6f9a-46df-a7d7-45075b4e7274", // promo RA
   "9eb8a7a4-c195-492a-95e4-3fb82899ac10", // Academy
   "6bda152b-0a9c-4308-82d0-3cd4e6aa680d", // promo Academy

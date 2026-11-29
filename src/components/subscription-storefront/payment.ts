@@ -26,7 +26,7 @@ export const PAYMENT_REF_QUERY_KEY = 'summerPaymentRef';
 const PENDING_PAYMENT_STORAGE_KEY = 'padlhub_tournament_subscription_pending_refs';
 const PENDING_PAYMENT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
-export type StorefrontBillingOptionId = 'monthly' | 'annual' | 'monthly-two-hours';
+export type StorefrontBillingOptionId = 'monthly' | 'annual' | 'monthly-two-hours' | 'weekly';
 
 export interface StorefrontBillingTarget {
   counterKey: 'friendship' | 'friendship_two_hours' | 'network_friendship' | 'ra' | 'academy' | 'energy5' | 'atlanty' | 'topocraty' | 'patriots';

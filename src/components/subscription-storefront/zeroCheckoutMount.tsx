@@ -5,7 +5,7 @@ import { CheckoutAuthProvider } from './CheckoutAuthProvider';
 import { ZeroCheckoutDialog } from './ZeroCheckoutDialog';
 import { checkoutSessionIdentity, type FastCheckoutSession } from './zeroCheckoutSession';
 import { cancelFastIntent, createFastIntent, takeFastOAuthIntent } from './zeroCheckoutIntent';
-import { hasZeroAttempt, hasRecordedZeroAttempt, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
+import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
 
 const SELECTION_KEY = 'padlhub_zero_checkout_selection_v1';
 let checkoutRoot: Root | null = null;
@@ -37,7 +37,7 @@ export function closeCheckout(): boolean {
 
 /** Opens a single checkout, never creates a payment, and never selects from arbitrary product IDs. */
 function mountCheckout(offerKey: string, fast?: FastCheckoutSession, resumeExisting = false): boolean {
-  if (!resolveZeroOffer(offerKey)) throw new Error('Неизвестное предложение PadlHub');
+  if (!canOpenZeroOffer(offerKey)) throw new Error('Неизвестное предложение PadlHub');
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   if (typeof HTMLDialogElement === 'undefined' || !HTMLDialogElement.prototype.showModal) throw new Error('Для оформления нужен актуальный Safari или Chrome');
   // Preserve only the selected public offer across an optional OAuth round trip.
@@ -58,7 +58,7 @@ export function openCheckout(offerKey: string): boolean { return mountCheckout(o
 export function startCheckout(offerKey: string, expectedPrice: number, event: Event): boolean {
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   const offer = resolveZeroOffer(offerKey);
-  if (!offer || !(offer.target || offer.promo || offer.liveProductId)) throw new Error('Предложение недоступно.');
+  if (!canOpenZeroOffer(offerKey) || !offer || !(offer.target || offer.promo || offer.liveProductId)) throw new Error('Предложение недоступно.');
   const intent = createFastIntent(offerKey, expectedPrice, event, hasZeroAttempt(offerKey));
   try { return mountCheckout(offerKey, { id: intent.id, initialIdentity: checkoutSessionIdentity(), resume: intent.resume }); }
   catch (error) { cancelFastIntent(intent.id); throw error; }
@@ -71,13 +71,13 @@ export function resumeCheckout(expectedOfferKey?: string): boolean {
     cancelFastIntent();
     const key = keys[0];
     return keys.length === 1 && (!expectedOfferKey || key === expectedOfferKey)
-      && Boolean(resolveZeroOffer(key)) && hasRecordedZeroAttempt(key) ? openCheckout(key) : false;
+      && canOpenZeroOffer(key) && hasRecordedZeroAttempt(key) ? openCheckout(key) : false;
   }
   if (isCheckoutReturn()) { cancelFastIntent(); return false; }
   try {
     const selected = JSON.parse(window.sessionStorage.getItem(SELECTION_KEY) || 'null');
     if (selected && typeof selected.key === 'string' && (!expectedOfferKey || selected.key === expectedOfferKey)
-      && resolveZeroOffer(selected.key)
+      && canOpenZeroOffer(selected.key)
       && typeof selected.at === 'number' && Date.now() - selected.at >= 0 && Date.now() - selected.at < 30 * 60_000) {
       const intent = takeFastOAuthIntent(selected.key);
       return intent

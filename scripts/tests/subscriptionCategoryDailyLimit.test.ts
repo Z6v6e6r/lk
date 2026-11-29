@@ -1,3 +1,4 @@
+import { RA_BOOST_PRODUCT_ID } from "../../src/consts/subscriptionProductIds.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -272,4 +273,12 @@ test("maps category daily limit api errors back to user-facing messages", () => 
   assert.match(message ?? "", /Вам доступно использование абонемента на одно событие данной категории/);
   assert.match(message ?? "", /у вас уже есть Групповая тренировка: Игра\+Тренер/);
   assert.match(message ?? "", /на станции Сколково в 09:00-10:00 на 03\.07\.2026/);
+});
+
+
+test("weekly RA resolves via exact Viva product aliases", () => {
+  for (const product of [{ productId: RA_BOOST_PRODUCT_ID }, { templateId: RA_BOOST_PRODUCT_ID }, { product: { id: RA_BOOST_PRODUCT_ID } }]) {
+    assert.equal(resolveSubscriptionCategoryDailyLimitPlanKey([{ ...product, name: "РАбуста" }]), "ra");
+  }
+  assert.equal(resolveSubscriptionCategoryDailyLimitPlanKey({ name: "РАбуста" }), null);
 });
