@@ -10,7 +10,7 @@ base subscription and only through the single server-owned checkout.
 | Item | Value |
 | --- | --- |
 | Integrated branch | `codex/ra-boost-final-integration` |
-| Integrated HEAD | filled by the final commit; see the PR head |
+| Integrated code HEAD | `007ed46f` (the PR head adds this evidence update) |
 | #540 reviewed source | `834aae92c7b61902f408b82322246f2b8e0608df` |
 | Main merged into it | `060cfcd3` (merge of #539), 2026-11-30 |
 | #541 candidate head | `ba1350f5cd72f75c2978f7c4ec86e7d53e09eff9` |
@@ -193,7 +193,8 @@ the currently stopped cancellation service.
 | ESLint on changed files | clean |
 | `test:subscription-critical-matrix` | 136/136 on this head (includes all new checkout/terms/contract/ingress tests) |
 | parity pure tests | 2 pass; full preimage test blocked (missing f8a6) |
-| `npm run build:prod` (sale flag off) | production bundles built; see the PR evidence |
+| `npm run build:prod` (sale flag off) | production bundles built successfully |
+| Storefront builds | disabled and enabled (`VITE_SUB_HAB_RA_BOOST_SALE`) both build successfully |
 | CI on exact HEAD | recorded on the Draft PR |
 | Provider payment / booking / deployment | not performed |
 
