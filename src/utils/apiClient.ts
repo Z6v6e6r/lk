@@ -56,7 +56,7 @@ import { isRequestTimeoutError, runWithAbortTimeout } from "./requestTimeout.ts"
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin.ts";
 import { nativeSubscriptionCancellationVerified, pollNativeSubscriptionCancellation, nativeCancellationRequestId } from "./nativeSubscriptionCancellation";
 import { SplitPaymentAmbiguityGuard } from "./splitPaymentAmbiguityGuard.ts";
-import { SplitCreateAttempts, isAmbiguousSplitCreate, recoverSplitCreateResult,
+import { SplitCreateAttempts, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, recoverSplitCreateResult,
   pendingSplitCreateResult, type SplitCreateResultBinding } from "./splitCreateRecovery.ts";
 import { createTournamentParticipantReader } from "./tournamentParticipantRead.ts";
 import {
@@ -9106,13 +9106,6 @@ function buildPadelSplitRequest(
 }
 
 const PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS = 10_000;
-const PADEL_SPLIT_AMBIGUOUS_STATES = new Set([
-  "PENDING_CONFIRMATION",
-  "SUBSCRIPTION_ENTITLEMENT_CONFIRMATION_PENDING",
-  "SUBSCRIPTION_ENTITLEMENT_CONFIRM_PENDING",
-  "SUBSCRIPTION_BOOKING_CONFIRMED_RECONCILIATION_REQUIRED",
-  "SUBSCRIPTION_ENTITLEMENT_CONFIRMED_RECONCILIATION_REQUIRED",
-]);
 let browserPadelSplitAmbiguityGuard: SplitPaymentAmbiguityGuard | null = null;
 
 function getBrowserPadelSplitAmbiguityGuard(): SplitPaymentAmbiguityGuard | null {
@@ -9179,20 +9172,6 @@ function markPadelSplitDecisionSettled(
   );
 }
 
-function hasPadelSplitAmbiguousState(value: unknown, seen = new Set<unknown>()): boolean {
-  if (!value || seen.has(value)) return false;
-  if (typeof value === "string") {
-    return PADEL_SPLIT_AMBIGUOUS_STATES.has(value.trim().toUpperCase());
-  }
-  if (typeof value !== "object") return false;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.some((item) => hasPadelSplitAmbiguousState(item, seen));
-  }
-  return ["code", "state", "reasonCode", "details", "raw", "error", "data"]
-    .some((key) => hasPadelSplitAmbiguousState((value as Record<string, unknown>)[key], seen));
-}
-
 async function requestPadelSplitPayment(
   splitRequest: ReturnType<typeof buildPadelSplitRequest>,
   baseUrl: string,
@@ -9235,9 +9214,11 @@ async function requestPadelSplitPayment(
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
     );
-    const ambiguous = hasPadelSplitAmbiguousState(response.data)
-      || hasPadelSplitAmbiguousState(response.error?.raw)
-      || (response.error != null && ((response.status ?? 0) >= 500 || response.status === null));
+    const ambiguous = splitRequest.path.startsWith("/lk/games/split/create?")
+      ? isAmbiguousSplitCreate(response)
+      : hasPadelSplitAmbiguousState(response.data)
+        || hasPadelSplitAmbiguousState(response.error?.raw)
+        || (response.error != null && ((response.status ?? 0) >= 500 || response.status === null));
     if (ambiguous || response.error == null) {
       ambiguityGuard?.markAmbiguous(ambiguityScope, ambiguityIntent);
     } else {

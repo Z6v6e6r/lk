@@ -1,4 +1,4 @@
-import type { ApiResult } from './apiClient';
+import type { ApiError, ApiResult } from './apiClient';
 
 export interface SplitCreateResultBinding {
   operationId: string;
@@ -14,9 +14,41 @@ export const SPLIT_CREATE_RECOVERY_DELAYS_MS = [0, 1200, 2200, 3500, 5000] as co
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const uuid = (value: unknown): value is string => typeof value === 'string'
   && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
+const PADEL_SPLIT_AMBIGUOUS_STATES = new Set([
+  'PENDING_CONFIRMATION',
+  'SUBSCRIPTION_ENTITLEMENT_CONFIRMATION_PENDING',
+  'SUBSCRIPTION_ENTITLEMENT_CONFIRM_PENDING',
+  'SUBSCRIPTION_BOOKING_CONFIRMED_RECONCILIATION_REQUIRED',
+  'SUBSCRIPTION_ENTITLEMENT_CONFIRMED_RECONCILIATION_REQUIRED',
+]);
+
+export function hasPadelSplitAmbiguousState(value: unknown, seen = new Set<unknown>()): boolean {
+  if (!value || seen.has(value)) return false;
+  if (typeof value === 'string') {
+    return PADEL_SPLIT_AMBIGUOUS_STATES.has(value.trim().toUpperCase());
+  }
+  if (typeof value !== 'object') return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => hasPadelSplitAmbiguousState(item, seen));
+  }
+  return ['code', 'state', 'reasonCode', 'details', 'raw', 'error', 'data']
+    .some((key) => hasPadelSplitAmbiguousState((value as Record<string, unknown>)[key], seen));
+}
+
+export function isSplitCreateVivaTokenRefreshRefusal(error: ApiError | null): boolean {
+  // Only the split CREATE router's direct refusal before any booking writes is safe to retry.
+  const raw = error?.raw;
+  return error?.status === 503 && record(raw) && typeof raw.error === 'string'
+    && Object.keys(raw).length === 2 && record(raw.details) && Object.keys(raw.details).length === 2
+    && raw.details.code === 'VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS'
+    && raw.details.retryAfterSeconds === 1;
+}
+
 export function isAmbiguousSplitCreate(result: Result): boolean {
+  if (result.status === 503 && isSplitCreateVivaTokenRefreshRefusal(result.error)) return false;
   if (result.status === null || (result.status >= 500) || result.status === 408) return true;
-  if (result.error) return false;
+  if (result.error) return hasPadelSplitAmbiguousState(result.error.raw);
   const data = record(result.data) && record(result.data.data) ? result.data.data : result.data;
   return !record(data) || (data.state != null && !['CONFIRMED', 'FULL_PRICE_WITHOUT_SUBSCRIPTION'].includes(String(data.state)))
     || !uuid(data.exerciseId) || !uuid(data.bookingId)

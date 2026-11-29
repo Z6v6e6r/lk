@@ -4,6 +4,7 @@ import { getProfileLevelNumericText, getProfileLevelGrade } from "../../utils/pl
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { moscowBookingEndIso } from "../../utils/bookingEndTime";
+import { isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { isRequestTimeoutError, runWithAbortTimeout } from "../../utils/requestTimeout";
 import { BOOKING_CONVERSION_UNVERIFIED, evaluateBookingConversionEvidence } from "./bookingConversionEvidence";
@@ -11011,6 +11012,9 @@ export default function GamesPage({
       if (pending) {
         setGameCreationPending(true);
         setPayError(null);
+      } else if (resolvedPaymentMode === "subscription" && isSplitCreateVivaTokenRefreshRefusal(paymentResult.error)) {
+        setGameCreationPending(false);
+        setPayError("Авторизация сервиса бронирования обновляется. Подождите несколько секунд и повторите попытку.");
       } else if (dailyLimitMessage) {
         setPayError(dailyLimitMessage);
       } else if (resolvedPaymentMode === "subscription") {

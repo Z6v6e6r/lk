@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
 import { isRequestTimeoutError, runWithAbortTimeout } from '../../src/utils/requestTimeout.ts';
+import { isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
 
 const source = fs.readFileSync('src/components/games/GamesPage.tsx', 'utf8');
 const file = ts.createSourceFile('GamesPage.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -59,6 +60,7 @@ function harness(stage) {
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     resolveSubscriptionCategoryDailyLimitErrorMessage: () => null,
+    isSplitCreateVivaTokenRefreshRefusal,
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
@@ -199,6 +201,26 @@ test('pending CREATE stays busy; unresolved recovery shows a neutral check actio
   assert.equal(h.state.error, null);
   assert.equal(h.context.gameCreationPending, true);
   assert.equal(h.visual().label, 'Проверить создание игры');
+});
+
+test('token refresh restores the create button and displays a manual retry without persisting a card', async () => {
+  const h = harness('slot');
+  h.context.apiCreatePadelSplitGamePayment = async () => {
+    h.state.writes++;
+    return { data: null, status: 503, error: { status: 503, raw: {
+      error: 'Авторизация Viva временно обновляется',
+      details: { code: 'VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS', retryAfterSeconds: 1 },
+    } } };
+  };
+  const submit = h.submit();
+  await flush(); h.read.resolve({ data: [] }); await submit;
+  assert.match(h.state.error, /повторите попытку/);
+  assert.equal(h.context.gameCreationPending, false);
+  assert.equal(h.visual().label, 'Создать игру по подписке');
+  assert.equal(h.visual().busy, false);
+  assert.equal(h.visual().disabled, false);
+  assert.equal(h.state.cardPayloads.length, 0);
+  assert.equal(h.state.writes, 1);
 });
 
 test('late confirmed result completes one LK card with original paymentRef and draft metadata', async () => {
