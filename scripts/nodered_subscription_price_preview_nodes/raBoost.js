@@ -8,6 +8,7 @@ function readPilotRaBoostPolicy(raw, tenant, now) {
   if (!policy || policy.tenantKey !== tenant || policy.state !== 'PUBLISHED' || policy.currency !== 'RUB'
     || typeof policy.publicationDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(policy.publicationDigest)
     || !Number.isSafeInteger(policy.validUntilMs) || policy.validUntilMs <= now
+    || typeof policy.saleEnabled !== 'boolean'
     || !uuid(policy.productId) || !Number.isSafeInteger(policy.productAmountMinor) || policy.productAmountMinor <= 0 || policy.productAmountMinor > 100000000
     || !Number.isSafeInteger(policy.durationDays) || policy.durationDays < 1 || policy.durationDays > 365
     || !pilotRaBoostProviderFacts(policy.providerFacts)
@@ -34,6 +35,9 @@ function pilotRaBoostOwnedProductId(ctx, canonical, row) {
   const products = new Set(canonical.collectExactProductIds(row));
   if (products.size > 1) return null;
   const [providerId] = products;
+  if (ctx.pilotOrderInstance && pilotRaBoostInstanceId(row) === ctx.pilotOrderInstance.id) {
+    return !providerId || providerId === ctx.pilotRaBoostPolicy.productId ? ctx.pilotRaBoostPolicy.productId : null;
+  }
   const subscriptionId = row.subscriptionId || row.clientSubscriptionId || row.id;
   const mappedId = row.status === 'ACTIVE' && typeof subscriptionId === 'string'
     && Object.hasOwn(ctx.metadata, subscriptionId)
@@ -84,6 +88,8 @@ function pilotRaBoostCandidate(ctx, canonical, service, now) {
   if (bestPrice <= 0 || Object.keys(ctx.instanceErrors).length) return null;
 
   const ownsBoost = ownedProducts.filter(({ productId }) => productId === policy.productId).map(({ row }) => row);
+  if (ctx.pilotOrderInstance && (ownsBoost.length !== 1
+    || pilotRaBoostInstanceId(ownsBoost[0]) !== ctx.pilotOrderInstance.id)) return null;
   // Ambiguous, frozen, unactivated and not-yet-effective instances cannot lead to a
   // duplicate offer or an included price.
   const covers = row => row?.status === 'ACTIVE' && row.isFrozen !== true && !row.frozenUntil && !row.holdUntil
@@ -179,12 +185,121 @@ function pilotRaBoostProviderFacts(product) {
     hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false };
 }
 
-function pilotRaBoostProviderMatches(product, policy) {
+function pilotRaBoostProviderMatches(product, policy, mode = 'offer') {
   const normalizedName = typeof product?.name === 'string' ? product.name.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, '') : '';
   const facts = pilotRaBoostProviderFacts(product);
   return product?.id === policy.productId && normalizedName === 'рабуста'
     && product.cost === policy.productAmountMinor && product.validityDays === policy.durationDays
     && (product.discountPrice == null || product.discountPrice === product.cost)
-    && product.validityMonths == null && product.onlyInternalSale !== true && product.showToUser !== false
+    && product.validityMonths == null && (mode === 'included'
+      || mode === 'offer' && policy.saleEnabled && product.onlyInternalSale !== true
+        && product.internalSaleOnly !== true && product.showToUser !== false)
     && facts !== null && JSON.stringify(facts) === JSON.stringify(pilotRaBoostProviderFacts(policy.providerFacts));
+}
+
+// Viva payment status alone does not identify the product, owner or issued instance.
+function pilotRaBoostExactId(values) {
+  const ids = values.filter(value => value != null);
+  return ids.length && typeof ids[0] === 'string'
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(ids[0])
+    && ids.every(id => id === ids[0]) ? ids[0] : null;
+}
+
+function pilotRaBoostInstant(value) {
+  return typeof value === 'string' && /T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    ? Date.parse(value) : NaN;
+}
+
+function pilotRaBoostPayment(transaction, ctx, now) {
+  const product = ctx.pilotRaBoostPolicy;
+  const line = transaction?.products?.[0];
+  if (!transaction || pilotRaBoostExactId([transaction.id, transaction.uuid, transaction.transactionId]) !== ctx.pilotOrderId
+    || pilotRaBoostExactId([transaction.clientId, transaction.client?.id, transaction.client?.uuid,
+      transaction.client?.clientId]) !== ctx.actorClientId
+    || !Array.isArray(transaction.products) || transaction.products.length !== 1 || line?.count !== 1
+    || (line.type != null && line.type !== 'SUBSCRIPTION')
+    || pilotRaBoostExactId([line.id, line.uuid, line.productId, line.product?.id, transaction.productId]) !== product.productId
+    || !Number.isSafeInteger(line.cost) || !Number.isSafeInteger(line.discount) || line.discount < 0
+    || transaction.sum !== line.cost || transaction.discount !== line.discount
+    || transaction.toPay !== line.cost - line.discount || transaction.toPay !== product.productAmountMinor
+    || (transaction.currency != null && transaction.currency !== product.currency)) return null;
+  const transactionStatus = transaction.transactionStatus;
+  const states = [transaction.status, transaction.state, transaction.paymentStatus,
+    typeof transactionStatus === 'object' ? transactionStatus?.status : transactionStatus,
+    transactionStatus?.transactionStatus].filter(value => value != null);
+  const state = states[0];
+  if (states.some(value => value !== state)) return null;
+  if (['REFUND', 'REFUNDED', 'CANCELLED', 'CANCELED', 'FAILED', 'REJECTED', 'EXPIRED'].includes(state)) return { state: 'closed' };
+  if ([transaction.refundSum, transaction.refundedAmountMinor].some(value => value != null && value !== 0)
+    || transaction.refundedAt || transaction.refundDate
+    || (line.refunded != null && line.refunded !== false)
+    || (transaction.transactionRefunds != null && (!Array.isArray(transaction.transactionRefunds)
+      || transaction.transactionRefunds.length))) return null;
+  if (state === 'UNPAID' && !transaction.paymentDate) return { state: 'pending' };
+  const paidAt = pilotRaBoostInstant(transaction.paymentDate);
+  return state === 'PAID' && Number.isFinite(paidAt) && paidAt > 0 && paidAt <= now
+    && [transaction.paidAmountMinor, transaction.amountPaidMinor].every(value => value == null || value === transaction.toPay)
+    ? { state: 'paid', paidAt } : null;
+}
+
+function pilotRaBoostInstancePath(ctx) {
+  return '/api/v1/clients/' + encodeURIComponent(ctx.actorClientId) + '/subscriptions?includeFinished=true&size=200&page=' + ctx.pilotInstancePages.page;
+}
+
+function pilotRaBoostInstanceId(row) {
+  return pilotRaBoostExactId([row?.subscriptionId, row?.clientSubscriptionId, row?.id, row?.uuid]);
+}
+
+function pilotRaBoostInstanceOrderIds(row) {
+  return [row?.transactionId, row?.transactionUuid, row?.transaction?.id, row?.transaction?.uuid, row?.transaction?.transactionId];
+}
+
+function pilotRaBoostCollectInstancePage(body, ctx) {
+  const scan = ctx.pilotInstancePages;
+  if (!Array.isArray(body?.content) || !Number.isSafeInteger(body.totalElements)
+    || body.totalElements < 0 || body.totalElements > 1000 || body.number !== scan.page
+    || body.totalPages !== Math.max(1, Math.ceil(body.totalElements / 200))
+    || body.numberOfElements !== body.content.length || body.last !== (body.number === body.totalPages - 1)
+    || body.content.length !== Math.min(200, body.totalElements - scan.page * 200)
+    || (scan.page > 0 && scan.total !== body.totalElements)) return false;
+  const ids = body.content.map(pilotRaBoostInstanceId);
+  if (ids.some(id => id === null) || new Set([...scan.ids, ...ids]).size !== scan.ids.length + ids.length) return false;
+  scan.total = body.totalElements;
+  scan.totalPages = body.totalPages;
+  scan.ids.push(...ids);
+  scan.linked.push(...body.content.filter(row => pilotRaBoostInstanceOrderIds(row).includes(ctx.pilotOrderId)));
+  return true;
+}
+
+function pilotRaBoostLinkedInstance(row, ctx, canonical, now) {
+  const id = pilotRaBoostInstanceId(row);
+  if (!id || pilotRaBoostExactId(pilotRaBoostInstanceOrderIds(row)) !== ctx.pilotOrderId
+    || pilotRaBoostExactId([row.productId, row.subscriptionProductId, row.product?.id,
+      row.product?.uuid]) !== ctx.pilotRaBoostPolicy.productId
+    || [row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId].some(value => value != null && value !== ctx.actorClientId)
+    || ['CANCELLED', 'CANCELED', 'FINISHED', 'EXPIRED', 'REFUNDED'].includes(row.status)
+    || [row.subscriptionStatus, row.state].some(value => value != null && value !== row.status)) return null;
+  if (row.status === 'NEW') return { id };
+  const activatedAt = canonical.lk1LifecycleInstant(row.activationDate);
+  const expiresAt = canonical.lk1LifecycleInstant(row.expirationDate, true);
+  if (row.status !== 'ACTIVE' || row.isFrozen === true || row.frozenUntil || row.holdUntil
+    || !Number.isFinite(activatedAt) || !Number.isFinite(expiresAt) || activatedAt < ctx.pilotPaidAt
+    || expiresAt <= activatedAt || expiresAt <= now) return null;
+  return activatedAt <= now ? { id, activatedAt, expiresAt } : { id };
+}
+
+function pilotRaBoostMatchOwnedOrderInstance(rows, ctx, canonical, now) {
+  const proof = ctx.pilotOrderInstance;
+  const matches = rows.filter(row => [row.subscriptionId, row.clientSubscriptionId, row.id, row.uuid].includes(proof.id));
+  if (matches.length !== 1) return null;
+  const row = matches[0];
+  if (pilotRaBoostInstanceId(row) !== proof.id || row.status !== 'ACTIVE' || row.isFrozen === true
+    || row.frozenUntil || row.holdUntil || (row.visitsLeft != null && !(row.visitsLeft > 0))
+    || [row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId].some(value => value != null && value !== ctx.actorClientId)
+    || pilotRaBoostInstanceOrderIds(row).some(value => value != null && value !== ctx.pilotOrderId)
+    || [row.productId, row.subscriptionProductId, row.product?.id, row.product?.uuid]
+      .some(value => value != null && value !== ctx.pilotRaBoostPolicy.productId)
+    || canonical.lk1LifecycleInstant(row.activationDate) !== proof.activatedAt
+    || canonical.lk1LifecycleInstant(row.expirationDate, true) !== proof.expiresAt || proof.expiresAt <= now) return null;
+  return { row, activatedAt: proof.activatedAt };
 }

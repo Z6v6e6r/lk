@@ -599,8 +599,13 @@ export function composePilotRaBoostPreviewArtifacts(liveBytes, deploymentId) {
   const target = 'const target = body.target;';
   const ids = "  || invalid(!Array.isArray(ids), 'SUBSCRIPTIONS_SHAPE', ids)";
   const entryDone = '  target: existing ?';
+  versions.entry.func = pilotReplace(versions.entry.func, 'const body = msg.payload;',
+    pilotSourceRange(entry, 'const rawBody =', 'const auth =').trimEnd());
   versions.entry.func = pilotReplace(versions.entry.func, target,
-    pilotSourceRange(entry, 'const pilotRaBoost =', target) + target);
+    pilotSourceRange(entry, 'if (pilotRaBoost && invalid(', target) + target);
+  const selectionKey = '  existingGame: existing,';
+  versions.entry.func = pilotReplace(versions.entry.func, selectionKey,
+    selectionKey + "\n  ...(pilotOrder ? { pilotOrderId } : {}),");
   versions.entry.func = pilotReplace(versions.entry.func,
     '    target: { ...target }, exerciseId:', '    target: { ...target }, ...(pilotRaBoost ? { pilotRaBoost } : {}), exerciseId:');
   versions.entry.func = pilotReplace(versions.entry.func,
@@ -610,12 +615,14 @@ export function composePilotRaBoostPreviewArtifacts(liveBytes, deploymentId) {
   const router = read('router');
   const start = "if (ctx.step === 'start')";
   const profile = "if (ctx.step === 'profile')";
+  const afterProfile = "if (ctx.step === 'groupExercise')";
   const subscriptions = "  if (eventRoute && ctx.requestedIds === undefined)";
   const count = '    if (ctx.requestedIds.length > 20';
   const next = "while (ctx.step === 'next')";
   const instance = '  if (ctx.instanceErrors?.[id])';
   for (const [oldStart, newStart, end] of [
     [start, start, profile],
+    [profile, profile, afterProfile],
     [subscriptions, '  if ((eventRoute || ctx.pilotRaBoost)', count],
     [next, "if (ctx.step === 'pilotRaBoostProduct')", instance],
   ]) {
@@ -627,6 +634,8 @@ export function composePilotRaBoostPreviewArtifacts(liveBytes, deploymentId) {
   versions.final.func = pilotReplace(versions.final.func,
     ': { quotes: ctx.quotes || [], serverTimeMs: Date.now() };',
     pilotSourceRange(read('final'), ': { quotes: ctx.pilotRaBoost', 'delete msg._subscriptionPricePreview;').trimEnd());
+  versions.final.func = pilotReplace(versions.final.func, 'msg.payload = ctx.done && ctx.error',
+    pilotSourceRange(read('final'), 'const serverTimeMs =', 'msg.payload = ctx.done && ctx.error') + 'msg.payload = ctx.done && ctx.error');
   for (const node of Object.values(versions)) new Function('msg', 'node', node.func);
   const candidateBytes = Buffer.from(`${JSON.stringify(candidate, null, 2)}\n`);
   const allowedChanges = Object.keys(versions).map(name => ({ id: PREFIX + name, fields: ['func'] }));

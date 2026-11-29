@@ -1,5 +1,10 @@
 import { subscriptionPriceSelectionKey, type SubscriptionPriceTarget } from "../components/games/subscriptionPricePreview.ts";
 
+/** Monotonic browser time on the same scale as an epoch timestamp. */
+export const quoteTime = () => performance.timeOrigin + performance.now();
+// The wall clock can expire a quote after waking from sleep, but can never extend it.
+export const quoteFreshnessTime = () => Math.max(quoteTime(), Date.now());
+
 export type PilotOfferTarget = SubscriptionPriceTarget | { targetKind: "GROUP_TRAINING" | "TOURNAMENT"; exerciseId: string };
 
 export type RaBoostPreview = {
@@ -44,5 +49,5 @@ export function readRaBoostPreview(data: unknown, selectionKey: string, elapsedM
     || !Number.isFinite(elapsedMs) || elapsedMs < 0
     || !Number.isSafeInteger(quote.expiresAt) || quote.expiresAt <= serverTimeMs! + elapsedMs
     || quote.expiresAt > serverTimeMs! + 30_000) return null;
-  return { ...quote, expiresAt: Date.now() + quote.expiresAt - serverTimeMs! - elapsedMs };
+  return { ...quote, expiresAt: quoteTime() + quote.expiresAt - serverTimeMs! - elapsedMs };
 }

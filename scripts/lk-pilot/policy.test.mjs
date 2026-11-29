@@ -156,5 +156,54 @@ test("RA Boost pilot request forwards only the advisory action and a normal targ
   assert.equal(readPilotTarget(viva + "/transactions?pilotOffer=ra-boost", "POST"), null);
   assert.ok(isPilotPostBodyAllowed(new URL(url), { target }));
   assert.equal(isPilotPostBodyAllowed(new URL(url), { target, subscriptionIds: [] }), false);
+  const orderId = "00000000-0000-4000-8000-000000000005";
+  const gameTarget = { targetKind: "NEW_GAME", slotId: "fixture", stationId: orderId, roomId: orderId,
+    masterServiceId: orderId, subServiceIds: [orderId], startsAt: "2026-11-30T12:00:00+03:00",
+    durationMinutes: 60, shareCount: 4 };
+  assert.ok(isPilotPostBodyAllowed(new URL(url), { target: gameTarget, orderId }));
+  assert.equal(isPilotPostBodyAllowed(new URL(url), { target, orderId }), false);
+  assert.equal(isPilotPostBodyAllowed(new URL(quotes), { target: gameTarget, orderId }), false);
+  assert.equal(isPilotPostBodyAllowed(new URL(url), { target: gameTarget, orderId: "wrong" }), false);
+  assert.equal(isPilotPostBodyAllowed(new URL(url), { target: gameTarget, orderId, activate: true }), false);
   assert.equal(isPilotPostBodyAllowed(new URL(url), { target: { ...target, offerAmount: 0 } }), false);
+});
+
+test("only opt-in Boost requests reach the fixed isolated loopback, without a shared fallback", async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "lk-ra-isolated-route-"));
+  const order = "00000000-0000-4000-8000-000000000005";
+  const target = { targetKind: "NEW_GAME", slotId: "fixture", stationId: order, roomId: order,
+    masterServiceId: order, subServiceIds: [order], startsAt: "2026-11-30T12:00:00+03:00",
+    durationMinutes: 60, shareCount: 4 };
+  const shared = [], isolated = [];
+  const args = { directory, pageOrigin: "https://padlhub.ru",
+    forward: async (url, init) => { shared.push([url.href, init]); return Response.json({}); } };
+  const enabled = createPilotServer({ ...args, boostForward: async (url, init) => {
+    isolated.push([url, init]);
+    return Response.json({});
+  } });
+  const disabled = createPilotServer(args);
+  for (const server of [enabled, disabled]) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+  }
+  t.after(async () => {
+    await Promise.all([enabled, disabled].map(server => new Promise(resolve => server.close(resolve))));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const request = (server, url, body) => fetch("http://127.0.0.1:" + server.address().port + "/lk-pilot-api", {
+    method: "POST", headers: { origin: args.pageOrigin, "x-lk-pilot-target": url,
+      "content-type": "application/json", authorization: "Bearer fixture" }, body: JSON.stringify(body),
+  });
+  const boost = quotes + "?pilotOffer=ra-boost";
+  assert.equal((await request(disabled, boost, { target })).status, 503);
+  assert.equal((await request(enabled, boost, { target, orderId: order, purchase: true })).status, 405);
+  assert.equal((await request(enabled, boost + "&other=1", { target })).status, 405);
+  assert.equal((await request(enabled, boost, { target, orderId: order })).status, 200);
+  assert.equal((await request(enabled, quotes, { target })).status, 200);
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0][0], quotes);
+  assert.equal(isolated.length, 1);
+  assert.equal(isolated[0][0], "http://127.0.0.1:18928/lk/subscriptions/game-price-preview?pilotOffer=ra-boost");
+  assert.deepEqual(JSON.parse(isolated[0][1].body), { target, orderId: order });
+  assert.equal(isolated[0][1].redirect, "manual");
 });
