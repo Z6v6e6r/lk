@@ -11,7 +11,7 @@ import { installGlobalErrorTracking, trackAnalyticsEvent } from './utils/analyti
 import './components/subscription-storefront/storefront-idle-guard.css';
 import { isFastOffer } from './components/subscription-storefront/zeroCheckoutOffers';
 import { openCheckout, closeCheckout, resumeCheckout, isCheckoutOpen, startCheckout } from './components/subscription-storefront/zeroCheckoutMount';
-import { loadZeroOfferPrice, resolveZeroOffer } from './components/subscription-storefront/zeroCheckoutPayment';
+import { canOpenZeroOffer, loadZeroOfferPrice, resolveZeroOffer } from './components/subscription-storefront/zeroCheckoutPayment';
 
 type MountData = { previewView?: SubscriptionStorefrontView; cabinetUrl?: string | null; variant?: string | null };
 type MountOptions = { targetId?: string; onClose?: () => void; data?: MountData };
@@ -81,7 +81,8 @@ declare global { interface Window { LKWidgetSubscriptionStorefront?: {
 } } }
 window.LKWidgetSubscriptionStorefront = {
   mount, unmount, checkoutVersion: 1, checkoutIsolationVersion: 1, checkoutChannel: IS_DEV_RELEASE_CHANNEL ? 'dev' : 'prod',
-  openCheckout, closeCheckout, resumeCheckout, isCheckoutOpen, directCheckoutAllOffersVersion: 1, supportsDirectCheckoutOffer: (key: string) => { const o = resolveZeroOffer(key); return isFastOffer(key) && !!(o?.target || o?.promo || o?.liveProductId); }, directCheckoutVersion: 1, startCheckout, loadCheckoutOfferPrice: loadZeroOfferPrice, supportsCheckoutOffer: (offerKey: string) => {
+  openCheckout, closeCheckout, resumeCheckout, isCheckoutOpen, directCheckoutAllOffersVersion: 1, supportsDirectCheckoutOffer: (key: string) => { const o = resolveZeroOffer(key); return isFastOffer(key) && canOpenZeroOffer(key) && !!(o?.target || o?.promo || o?.liveProductId); }, directCheckoutVersion: 1, startCheckout, loadCheckoutOfferPrice: loadZeroOfferPrice, supportsCheckoutOffer: (offerKey: string) => {
+    if (!canOpenZeroOffer(offerKey)) return false;
     const offer = resolveZeroOffer(offerKey);
     return Boolean(offer && (offer.promo || offer.target || offer.liveProductId));
   },

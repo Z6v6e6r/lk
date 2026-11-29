@@ -1,4 +1,5 @@
 import {composeResidencyPreview, optimizeResidencyPreviewUsageReads} from '../lib/residencyBookingSources.mjs';
+import { RA_BOOST_PRODUCT_ID, buildRaBoostPlanRulesTransition } from '../patch_live_lk1_ra_boost_parity.mjs';
 import {RESIDENCY_PRODUCT_ID} from '../lib/residencyBookingContext.mjs';
 import {residencyFixture} from './fixtures/residency-booking-context.mjs';
 // Preview == booking: the advisory preview resolves the plan rule with the same
@@ -1179,4 +1180,28 @@ test('a requested instance without verified product metadata keeps the usage che
   assert.deepEqual(result.steps.filter(step => usageReadSteps.includes(step)), usageReadSteps);
   assert.equal(result.quotes.find(quote => quote.subscriptionId === unknown.subscriptionId)?.reasonCode,
     'SUBSCRIPTION_PRODUCT_CURRENT_STATE_UNAVAILABLE');
+});
+
+
+test('weekly RA uses the same quote and booking decision at 7/8 active bookings', requiresResolver, () => {
+  const ordinary = { ...planRule(RA, 'ra', PLAN_FROM), maxActiveBookings: 8 };
+  const { desired: planRules } = buildRaBoostPlanRulesTransition({ formatVersion: 1, rules: [ordinary] });
+  for (const count of [7, 8]) {
+    const active = Array.from({ length: count }, (_, index) => ({ id: uuid(130 + index),
+      clientSubscriptionId: uuid(20), paymentType: 'SUBSCRIPTION',
+      exerciseDate: '2099-09-22T07:00:00+03:00', timeFrom: '2099-09-22T07:00:00+03:00',
+      timeTo: '2099-09-22T08:00:00+03:00', exerciseId: uuid(230 + index),
+      exerciseType: { id: 1613 }, exerciseDirection: { id: 4588 } }));
+    const results = [RA, RA_BOOST_PRODUCT_ID].map(productId => preview({
+      subscriptions: [subscription(productId)], planRules, active,
+    }));
+    const [monthly, weekly] = results.map(soleQuote);
+    assert.deepEqual([weekly.freeMinutes, weekly.paidMinutes, weekly.amountMinor],
+      [monthly.freeMinutes, monthly.paidMinutes, monthly.amountMinor]);
+    assert.equal(weekly.freeMinutes, count === 7 ? 60 : 0);
+    const { input, decision } = results[1].findings[0];
+    assert.equal(input.lk1ProductBinding.policyProductId, RA_BOOST_PRODUCT_ID);
+    assert.equal(decision.benefit.finalPriceMinor, weekly.amountMinor);
+    assert.equal(decision.subscriptionVisitCount, count === 7 ? 1 : 0);
+  }
 });

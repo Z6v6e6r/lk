@@ -9,9 +9,10 @@ import {
   ATLANTY_MONTHLY_PRODUCT_ID, ATLANTY_ANNUAL_PRODUCT_ID, TOPOCRATY_PLAN_ID, TOPOCRATY_PRODUCT_ID,
   PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID,
   FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS, FRIENDSHIP_TWO_HOURS_TYPE_IDS,
-  isSubHabCatalogue, parseFriendshipTwoHoursProduct, RA_BOOST_PRODUCT_ID, readSubHabProductPrice,
+  isSubHabCatalogue, parseFriendshipTwoHoursProduct, readSubHabProductPrice,
   storefrontPlanKeysForSearch, subHabAdditionalPlans,
 } from '../../src/components/subscription-storefront/catalog.ts';
+import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import { fastOfferKey, isFastOffer } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
 
 const available = { counterKey: 'ra', priceMinor: 2380000, canPurchase: true, bindingReady: true, unlimited: false, remainingCount: 12, totalLimit: 100 };
@@ -24,7 +25,7 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
 });
 
 test('additional offers show prices and benefits with only a matching Residency quote eligible for checkout', () => {
-  const prices = { residency: 79_000, residencyCheckout: 79_000, raBoost: 880_000 };
+  const prices = { residency: 79_000, residencyCheckout: 79_000, raBoost: 880_000, raBoostCheckout: 880_000 };
   const raBenefits = [{ id: 'daily', title: '1 час в день на выбор', items: [] }];
   const [residency, boost] = subHabAdditionalPlans(prices, raBenefits);
   assert.equal(residency.label, 'Резидент');
@@ -47,8 +48,8 @@ test('additional offers show prices and benefits with only a matching Residency 
   assert.equal(boost.billingOptions[0].ctaDisabled, true);
   assert.equal(boost.billingOptions[0].statusMessage, 'Условия подписки «РА» на 7 дней');
   assert.strictEqual(boost.benefitGroups, raBenefits);
-  assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), null);
-  assert.equal(isFastOffer(boost.id), false);
+  assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), 'ra-boost');
+  assert.equal(isFastOffer(boost.id), true);
 });
 
 test('display prices use the exact Viva product, period and a valid current amount', () => {

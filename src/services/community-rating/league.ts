@@ -1,6 +1,7 @@
 import { communityType, parseCommunityTypeSettings, resolveLeagueDivision, type LeagueDivision } from '../community-policy.ts';
 import { buildCommunityRatingSnapshot, type CommunityRatingSnapshot } from './aggregates.ts';
-import type { CommunityRatingFact } from './facts.ts';
+import { extractCommunityRatingFacts, resolveCommunityRatingTournamentPostLinkId, type CommunityRatingFact, type ExtractCommunityRatingFactsParams } from './facts.ts';
+import { readTimeForFriendsLeagueExercise, TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, TIME_FOR_FRIENDS_LEAGUE_START_TS, TIME_FOR_FRIENDS_LEAGUE_TITLE } from './timeForFriendsLeague.ts';
 
 export interface LeagueResultAssignment {
   _id: string; communityId: string; factId: string; eventId: string; eventType: string; playerKey: string;
@@ -67,4 +68,32 @@ export function buildLeagueRatingTables(snapshot: CommunityRatingSnapshot, facts
     period: snapshot.period, tab: snapshot.tab, nowTs: snapshot.updatedAtTs, updatedAt: snapshot.updatedAt,
     calculationVersion: snapshot.calculationVersion,
   }).rows }));
+}
+
+export function extractTimeForFriendsLeagueFacts(input: ExtractCommunityRatingFactsParams): CommunityRatingFact[] {
+  const verifiedPosts = new Set<Record<string, unknown>>();
+  const allPosts = list(input.feedPosts).map(raw => {
+    const post = object(raw);
+    if (post.communityId !== input.community.id || post.archived === true || post.kind !== "TOURNAMENT") return post;
+    const exercise = readTimeForFriendsLeagueExercise(post.timeForFriendsLeagueExercise, resolveCommunityRatingTournamentPostLinkId(post));
+    if (exercise?.directionId !== "5278" || Date.parse(exercise.startsAt) < TIME_FOR_FRIENDS_LEAGUE_START_TS) return post;
+    const verifiedPost = { ...post, startAt: exercise.startsAt };
+    verifiedPosts.add(verifiedPost);
+    return verifiedPost;
+  });
+
+  return extractCommunityRatingFacts({
+    ...input, feedPosts: [...verifiedPosts], publicationContextPosts: allPosts, games: [], visits: [],
+  }).filter(fact => fact.eventType === "tournament");
+}
+
+export function buildTimeForFriendsLeagueTable(snapshot: CommunityRatingSnapshot, facts: CommunityRatingFact[]): LeagueRatingTable {
+  return {
+    id: TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID,
+    name: TIME_FOR_FRIENDS_LEAGUE_TITLE,
+    rows: buildCommunityRatingSnapshot({
+      communityId: snapshot.communityId, facts, period: snapshot.period, tab: "tournaments",
+      nowTs: snapshot.updatedAtTs, updatedAt: snapshot.updatedAt, calculationVersion: snapshot.calculationVersion,
+    }).rows,
+  };
 }

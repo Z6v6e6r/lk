@@ -1,3 +1,4 @@
+import { createTimeForFriendsLeagueSourceVerifier, rotateLeagueVerificationOrder } from "./lib/timeForFriendsLeagueSources.mjs";
 import { MongoClient } from "mongodb";
 import {
   COMMUNITY_RATING_COLLECTIONS,
@@ -112,7 +113,10 @@ try {
   await client.connect();
   const db = client.db(dbName);
   const collections = buildCollections(db);
-  const communityIds = await resolveCommunityIds(db, communityId, allCommunities);
+  const nowTs = Date.now();
+  const cycle = Math.floor(nowTs / 900_000) + Math.floor(nowTs / 86_400_000);
+  const leagueSourceVerifier = createTimeForFriendsLeagueSourceVerifier({ posts: db.collection("lk_community_feed"), dryRun, cycle });
+  const communityIds = rotateLeagueVerificationOrder(await resolveCommunityIds(db, communityId, allCommunities), cycle);
 
   if (communityIds.length === 0) {
     console.log(JSON.stringify({ ok: true, dryRun, results: [] }, null, 2));
@@ -126,10 +130,12 @@ try {
   const results = [];
   for (const id of communityIds) {
     const result = await recalculateCommunityRating({
+      verifyTimeForFriendsSources: leagueSourceVerifier.verify,
       collections,
       communityId: id,
       periods,
       tabs,
+      nowTs,
       dryRun,
       ensureIndexes: false,
     });
@@ -144,6 +150,7 @@ try {
     ok: true,
     dryRun,
     db: dbName,
+    timeForFriendsLeagueVerification: leagueSourceVerifier.stats,
     communities: results.length,
     results,
   }, null, 2));

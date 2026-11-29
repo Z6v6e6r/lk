@@ -1,3 +1,4 @@
+import { RA_BOOST_PRODUCT_ID } from "../../src/consts/subscriptionProductIds.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hasGroupTrainingSubscription, hasGroupTrainingSubscriptionEvidence } from "../../src/utils/groupScheduleSubscriptionOffer.ts";
@@ -37,4 +38,11 @@ test("Energy, other plans, expired subscriptions and an empty list keep the offe
   for (const status of ["EXPIRED", "FINISHED", "INACTIVE"]) {
     assert.equal(hasGroupTrainingSubscription([{ name: "РА", status }, { name: "Академия", status }]), false);
   }
+});
+
+
+test("a validated weekly RA quote hides the training offer only when available", () => {
+  const quote = { subscriptionName: "РАбуста", productId: RA_BOOST_PRODUCT_ID, status: "AVAILABLE" } as GroupSubscriptionDiscountQuote;
+  assert.equal(hasGroupTrainingSubscriptionEvidence([], [quote]), true);
+  assert.equal(hasGroupTrainingSubscriptionEvidence([], [{ ...quote, status: "UNAVAILABLE" }]), false);
 });

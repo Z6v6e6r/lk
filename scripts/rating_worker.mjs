@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createTimeForFriendsLeagueSourceVerifier, rotateLeagueVerificationOrder } from "./lib/timeForFriendsLeagueSources.mjs";
 import { runRatingTransaction } from "./lib/ratingTransaction.mjs";
 import { recoverStationMessageOutbox } from './lib/stationMessageOwner.mjs';
 import { processCommunityPolicies } from './lib/communityPolicyProjection.mjs';
@@ -1127,17 +1128,22 @@ export async function resolveRatingWorkerCommunityIds(db, { mode, sinceIso, regi
 
 async function recalculateCommunities(db, communityIds, nowIso, dryRun) {
   const collections = buildCollections(db);
+  const nowTs = Date.parse(nowIso);
+  const cycle = Math.floor(nowTs / 900_000) + Math.floor(nowTs / 86_400_000);
+  const orderedCommunityIds = rotateLeagueVerificationOrder([...communityIds].sort(), cycle);
+  const leagueSourceVerifier = createTimeForFriendsLeagueSourceVerifier({ posts: db.collection("lk_community_feed"), dryRun, cycle });
   if (!dryRun) await ensureCommunityRatingStorageIndexes(collections.storage);
   const results = [];
   const concurrency = 6;
-  for (let index = 0; index < communityIds.length; index += concurrency) {
-    const batchIds = communityIds.slice(index, index + concurrency);
+  for (let index = 0; index < orderedCommunityIds.length; index += concurrency) {
+    const batchIds = orderedCommunityIds.slice(index, index + concurrency);
     const batchResults = await Promise.all(batchIds.map(async (communityId) => {
       const result = await recalculateCommunityRating({
+        verifyTimeForFriendsSources: leagueSourceVerifier.verify,
         collections,
         communityId,
         periods: [...COMMUNITY_RATING_PERIODS],
-        nowTs: Date.parse(nowIso),
+        nowTs,
         tabs: ["overall", "dynamics", "games", "tournaments"],
         updatedAt: nowIso,
         dryRun,
@@ -1149,6 +1155,7 @@ async function recalculateCommunities(db, communityIds, nowIso, dryRun) {
     console.error(`[rating-worker] community batch ${Math.min(index + concurrency, communityIds.length)}/${communityIds.length}`);
   }
   return {
+    timeForFriendsLeagueVerification: leagueSourceVerifier.stats,
     communities: results.length,
     facts: results.reduce((sum, item) => sum + item.facts, 0),
     snapshots: results.reduce((sum, item) => sum + item.snapshots, 0),

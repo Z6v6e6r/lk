@@ -18,7 +18,8 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
     && !params.has('offer') && !params.has('offerKey');
 }
 
-export const RA_BOOST_PRODUCT_ID = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
+export const RA_BOOST_PRICE_MINOR = 880000;
+export const RA_BOOST_SALE_ENABLED = import.meta.env?.VITE_SUB_HAB_RA_BOOST_SALE === 'true';
 
 /** A catalogue price is informational until the checkout validates the product terms. */
 export function readSubHabProductPrice(payload: unknown, productId: string, validityDays: number): number | null {
@@ -35,6 +36,7 @@ export interface SubHabPrices {
   residency: number | null;
   residencyCheckout: number | null;
   raBoost: number | null;
+  raBoostCheckout: number | null;
 }
 
 export function subHabAdditionalPlans(
@@ -42,6 +44,7 @@ export function subHabAdditionalPlans(
   raBenefits: SubscriptionPlanView['benefitGroups'],
 ): SubscriptionPlanView[] {
   const canBuyResidency = prices.residency !== null && prices.residency === prices.residencyCheckout;
+  const canBuyRaBoost = RA_BOOST_SALE_ENABLED && prices.raBoost !== null && prices.raBoost === prices.raBoostCheckout;
   return [
     {
       id: 'residency',
@@ -84,10 +87,10 @@ export function subHabAdditionalPlans(
         id: 'weekly',
         label: '7 дней',
         priceSuffix: '/ 7 дней',
-        priceMinor: null,
+        priceMinor: canBuyRaBoost ? prices.raBoostCheckout : null,
         informationalPriceMinor: prices.raBoost ?? undefined,
-        ctaDisabled: true,
-        ctaLabel: 'Пока недоступно',
+        ctaDisabled: !canBuyRaBoost,
+        ctaLabel: canBuyRaBoost ? 'Купить РАбуста' : 'Пока недоступно',
         statusMessage: 'Условия подписки «РА» на 7 дней',
       }],
     },
