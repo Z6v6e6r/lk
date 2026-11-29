@@ -169,6 +169,10 @@ const EXTERNAL_PAID_STATUSES = ["PAID", "COMPLETED"];
 const EXTERNAL_SETTLED_STATUSES = ["CANCELLED", "CANCELED", "REFUND", "REFUNDED", "FAILED", "DECLINED", "EXPIRED"];
 const EXTERNAL_PAGE_SIZE = 100;
 const EXTERNAL_MAX_PAGES = 5;
+const PREVIEW_STUDIO_PAGE_SIZE = 500;
+const PREVIEW_MAX_STUDIOS = 50;
+const PREVIEW_STUDIO_CONCURRENCY = 5;
+const PREVIEW_SUBSCRIPTION_PAGE_SIZE = 200;
 
 /** The provider list takes calendar dates in the club timezone, not UTC timestamps. */
 function moscowDate(isoValue) {
@@ -237,6 +241,103 @@ function normalizeExternalTransaction(row, expectedClientId, productId) {
   };
 }
 
+async function readCompletePreviewPages(readPage, pageSize, maxPages, code) {
+  const rows = [];
+  let total;
+  for (let page = 0; page < maxPages; page += 1) {
+    const body = unwrap(await readPage(page));
+    const { content, number, totalElements, totalPages, last, numberOfElements, size } = body ?? {};
+    if (page === 0) total = totalElements;
+    if (!Array.isArray(content) || number !== page || size !== pageSize
+      || !Number.isSafeInteger(totalElements) || totalElements < 0 || totalElements !== total
+      || totalPages !== Math.ceil(totalElements / pageSize) || totalPages > maxPages
+      || page > Math.max(totalPages - 1, 0) || last !== (page >= totalPages - 1)
+      || numberOfElements !== content.length || content.length !== Math.min(pageSize, total - rows.length)) {
+      throw providerError(code);
+    }
+    rows.push(...content);
+    if (last) return rows;
+  }
+  throw providerError(code);
+}
+
+function uuid(value) {
+  return typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
+}
+
+function uniquePreviewId(values, code) {
+  const present = values.filter((value) => value !== null && value !== undefined);
+  if (!present.length || present.some((value) => !uuid(value))) {
+    throw providerError(code);
+  }
+  const canonical = present[0].toLowerCase();
+  if (present.some((value) => value.toLowerCase() !== canonical)) throw providerError(code);
+  return canonical;
+}
+
+// The Admin listing is scoped by the client ID obtained from the authenticated /profile.
+// It supplies the exact product ID that can be missing from the end-user list.
+async function findPreviewOwnedInstance({ adminRead, clientId, productId }) {
+  if (!uuid(clientId)) throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
+  const rows = await readCompletePreviewPages((page) => adminRead(
+    "/api/v1/clients/" + encodeURIComponent(clientId) + "/subscriptions",
+    { includeFinished: true, size: PREVIEW_SUBSCRIPTION_PAGE_SIZE, page }),
+  PREVIEW_SUBSCRIPTION_PAGE_SIZE, 5, "RESIDENCY_SUBSCRIPTIONS_PARTIAL");
+  const seen = new Set();
+  const matches = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
+    const instance = uniquePreviewId([row.subscriptionId, row.clientSubscriptionId, row.id, row.uuid], "RESIDENCY_SUBSCRIPTIONS_INVALID");
+    if (seen.has(instance)) throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
+    seen.add(instance);
+    const owners = [row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId, row.clientSubscription?.clientId];
+    if (owners.some((id) => id != null && (!uuid(id) || id.toLowerCase() !== clientId.toLowerCase()))) {
+      throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
+    }
+    const product = uniquePreviewId([row.productId, row.subscriptionProductId, row.product?.id, row.product?.uuid],
+      "RESIDENCY_SUBSCRIPTION_PRODUCT_UNAVAILABLE");
+    if (product !== productId.toLowerCase()) continue;
+    if (row.status === "ACTIVE" || row.status === "NEW") matches.push(instance);
+    else if (!["HOLD", "FROZEN", "FINISHED", "EXPIRED", "REFUNDED", "NO_VISITS"].includes(row.status)) {
+      throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
+    }
+  }
+  if (matches.length > 1) throw providerError("RESIDENCY_SUBSCRIPTIONS_AMBIGUOUS");
+  return matches[0] ?? null;
+}
+
+async function listPreviewTransactions({ adminRead, clientId, productId, sinceIso, untilIso, now }) {
+  const invalid = "RESIDENCY_EXTERNAL_ATTEMPTS_INVALID";
+  const partial = "RESIDENCY_EXTERNAL_ATTEMPTS_PARTIAL";
+  if (!uuid(clientId) || !iso(sinceIso) || !iso(untilIso) || Date.parse(sinceIso) >= Date.parse(untilIso)) {
+    throw providerError(invalid);
+  }
+  const studios = await readCompletePreviewPages((page) => adminRead("/api/v1/studios",
+    { size: PREVIEW_STUDIO_PAGE_SIZE, page }), PREVIEW_STUDIO_PAGE_SIZE, 1, partial);
+  const studioIds = studios.map((row) => uniquePreviewId([row?.id, row?.uuid], invalid));
+  if (studioIds.length === 0 || studioIds.length > PREVIEW_MAX_STUDIOS || new Set(studioIds).size !== studioIds.length) {
+    throw providerError(partial);
+  }
+  const dateFrom = moscowDate(sinceIso) + "T00:00:00+03:00";
+  const dateTo = moscowDate(untilIso) + "T23:59:59.999+03:00";
+  const transactions = [];
+  const seen = new Set();
+  for (let start = 0; start < studioIds.length; start += PREVIEW_STUDIO_CONCURRENCY) {
+    const group = studioIds.slice(start, start + PREVIEW_STUDIO_CONCURRENCY);
+    const pages = await Promise.all(group.map((studioId) => readCompletePreviewPages((page) => adminRead(
+      "/api/v1/transactions", { studioId, clientIds: clientId, productIds: productId, dateFrom, dateTo,
+        page, size: EXTERNAL_PAGE_SIZE, sort: "createDate,desc" }), EXTERNAL_PAGE_SIZE, EXTERNAL_MAX_PAGES, partial)));
+    for (const row of pages.flat()) {
+      const transaction = normalizeExternalTransaction(row, clientId, productId);
+      const id = uuid(transaction.transactionId) ? transaction.transactionId.toLowerCase() : transaction.transactionId;
+      if (seen.has(id)) throw providerError(partial);
+      seen.add(id);
+      transactions.push(transaction);
+    }
+  }
+  return { checkedAt: now().toISOString(), transactions };
+}
+
 /**
  * Lists this client's transactions for the residency product over a calendar window.
  *
@@ -301,6 +402,18 @@ export function createVivaCupResidencyPorts({
     c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/profile",
     { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c)
     .then((body) => validateProfile(body, c.readOnlyPreview)));
+
+  function previewAdminReader() {
+    const token = getAdminToken();
+    if (!text(token, 8192)) throw providerError("RESIDENCY_ADMIN_TOKEN_UNAVAILABLE");
+    const deadline = performance.now() + c.timeoutMs;
+    return (path, query) => {
+      const timeoutMs = Math.floor(deadline - performance.now());
+      if (timeoutMs <= 0) throw providerError("RESIDENCY_UPSTREAM_TIMEOUT", 504);
+      return requestJson(fetchImpl, c.vivaBaseUrl + path + "?" + new URLSearchParams(query),
+        { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + token } }, { timeoutMs });
+    };
+  }
 
   async function catalogRead() {
     const body = await requestJson(fetchImpl,
@@ -525,9 +638,12 @@ export function createVivaCupResidencyPorts({
 
   async function statusRead() {
     try {
-      const instance = await findInstance({ productId: c.productId });
-      if (!instance) return { state: "NONE", source: "VIVA_OWNED_SUBSCRIPTIONS", observedAt: now().toISOString() };
-      return await cupContext({ clientSubscriptionId: instance.clientSubscriptionId, refresh: false });
+      const holder = c.readOnlyPreview ? await profile() : null;
+      const clientSubscriptionId = c.readOnlyPreview
+        ? await findPreviewOwnedInstance({ adminRead: previewAdminReader(), clientId: holder.clientId, productId: c.productId })
+        : (await findInstance({ productId: c.productId }))?.clientSubscriptionId;
+      if (!clientSubscriptionId) return { state: "NONE", source: "VIVA_OWNED_SUBSCRIPTIONS", observedAt: now().toISOString() };
+      return await cupContext({ clientSubscriptionId, refresh: false });
     } catch (error) {
       // Any failure after a partial/absent read is UNAVAILABLE, never absence. A 404
       // from the provider proves nothing about this user's residency.
@@ -550,6 +666,10 @@ export function createVivaCupResidencyPorts({
     external: {
       async list({ sinceIso, untilIso }) {
         const holder = await profile();
+        if (c.readOnlyPreview) {
+          return listPreviewTransactions({ adminRead: previewAdminReader(), clientId: holder.clientId,
+            productId: c.productId, sinceIso, untilIso, now });
+        }
         return listClientTransactions({ fetchImpl, config: c, getAdminToken, now, clientId: holder.clientId, productId: c.productId, sinceIso, untilIso });
       },
     },

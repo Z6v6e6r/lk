@@ -119,6 +119,19 @@ normalized by adding the plus prefix. The provider profile ID remains the
 subject of subscription ownership and previous purchase checks. The checkout
 profile still requires E.164, and the preview provider refuses payment creation.
 
+For the closed preview, status resolves the exact product and instance in
+Viva Admin's client-scoped `/clients/{id}/subscriptions` pages. The path ID
+comes from the authenticated Viva profile. The adapter rejects incomplete
+pages, conflicting owner or product fields and multiple matching active
+instances. CUP's read-only booking context still supplies the active window.
+
+Previous purchases in the preview are checked across the complete Viva studio
+list. Transaction reads carry the exact client and product, a single
+`studioId` and the same Moscow calendar range expressed as timestamps with
+offset. Missing pages, a failed studio read, duplicate transactions and
+inconsistent ownership fail closed. This preview path issues no provider
+payment or booking request and does not change checkout admission.
+
 ### Current status
 
 GET /status

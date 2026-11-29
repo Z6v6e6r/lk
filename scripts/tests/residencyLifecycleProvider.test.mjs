@@ -10,6 +10,8 @@ const ADMIN = "s".repeat(32);
 const CLIENT = "00000000-0000-4000-8000-000000000001";
 const SUB = "00000000-0000-4000-8000-000000000002";
 const TXN = "00000000-0000-4000-8000-000000000003";
+const STUDIO = "00000000-0000-4000-8000-000000000004";
+const OTHER_STUDIO = "00000000-0000-4000-8000-000000000005";
 const CONFIG = {
   vivaBaseUrl: "https://api.vivacrm.ru",
   cupBaseUrl: "https://cup.example/api",
@@ -61,6 +63,23 @@ function txn(overrides = {}) {
 function subscription(overrides = {}) {
   return { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z", ...overrides };
+}
+
+function springPage(rows, size, number = 0, totalElements = rows.length) {
+  const totalPages = Math.ceil(totalElements / size);
+  return { content: rows, size, number, numberOfElements: rows.length, totalElements, totalPages,
+    last: number >= totalPages - 1 };
+}
+
+function adminSubscription(overrides = {}) {
+  return {
+    subscriptionId: SUB,
+    product: { id: RESIDENCY_PRODUCT_ID },
+    status: "ACTIVE",
+    purchaseDate: "2026-11-18T09:05:00.123456",
+    expirationDate: "2026-12-18",
+    ...overrides,
+  };
 }
 
 function build(overrides = {}) {
@@ -150,7 +169,9 @@ test("the preview reads catalog, active status and previous purchases with the c
   const { ports, calls } = build({ config: { readOnlyPreview: true }, routes: {
     "/profile": () => response(profile({ phone: COMPACT_PHONE })),
     "/products/subscriptions/": () => response(product(PREVIEW_SCOPE)),
-    "/api/v1/transactions?": () => response(transactionPage([externalRow()])),
+    "/api/v1/clients/": () => response(springPage([adminSubscription()], 200)),
+    "/api/v1/studios?": () => response(springPage([{ id: STUDIO }], 500)),
+    "/api/v1/transactions?": () => response(springPage([externalRow()], 100)),
   } });
   const catalog = await ports.catalog.read();
   assert.equal(catalog.priceMinor, 79000);
@@ -161,8 +182,12 @@ test("the preview reads catalog, active status and previous purchases with the c
   const list = calls.find((call) => call.url.includes("/api/v1/transactions?"));
   assert.equal(new URL(list.url).searchParams.get("clientIds"), CLIENT);
   assert.equal(list.options.headers.Authorization, "Bearer " + ADMIN);
+  const owner = calls.find((call) => call.url.includes("/api/v1/clients/"));
+  assert.equal(new URL(owner.url).pathname, `/api/v1/clients/${CLIENT}/subscriptions`);
+  assert.equal(owner.options.headers.Authorization, "Bearer " + ADMIN);
   const context = calls.find((call) => call.url.includes("/residency-booking-context"));
   assert.deepEqual(JSON.parse(context.options.body), { clientSubscriptionId: SUB });
+  assert.equal(context.options.headers.Authorization, "Bearer " + ACTOR);
   const callsBeforePayment = calls.length;
   await assert.rejects(ports.payments.create({ amountMinor: 79000 }), (error) =>
     error.code === "RESIDENCY_ORDERS_DISABLED" && error.outcome === "REJECTED");
@@ -183,12 +208,88 @@ test("preview only normalizes the observed format without relaxing ownership or 
     assert.equal(invalid.calls.length, 1);
   }
   const foreign = build({ config: { readOnlyPreview: true }, routes: {
-    ...compact, "/subscriptions?": () => response([subscription({ clientId: "other-owned-client" })]),
+    ...compact, "/api/v1/clients/": () => response(springPage([adminSubscription({ clientId: OTHER_STUDIO })], 200)),
   } });
   assert.deepEqual(await foreign.ports.status.read(), {
     state: "UNAVAILABLE", source: "VIVA_CUP", reason: "RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT",
   });
   assert.equal(foreign.calls.some(({ options }) => options.method === "POST"), false);
+});
+
+test("preview resolves the exact nested product only after a complete paged Admin read", async () => {
+  const unrelated = Array.from({ length: 200 }, (_, index) => adminSubscription({
+    subscriptionId: "00000000-0000-4000-8000-" + String(1000 + index).padStart(12, "0"),
+    product: { id: STUDIO },
+  }));
+  const preview = build({ config: { readOnlyPreview: true }, routes: {
+    "/api/v1/clients/": (url) => {
+      const page = Number(new URL(url).searchParams.get("page"));
+      const owned = adminSubscription({ product: { id: RESIDENCY_PRODUCT_ID.toUpperCase() }, client: { uuid: CLIENT } });
+      return response(springPage(page === 0 ? unrelated : [owned], 200, page, 201));
+    },
+  } });
+  assert.equal((await preview.ports.status.read()).state, "ACTIVE");
+  assert.equal(preview.calls.filter((call) => call.url.includes("/api/v1/clients/")).length, 2);
+  const empty = build({ config: { readOnlyPreview: true }, routes: {
+    "/api/v1/clients/": () => response(springPage([], 200)),
+  } });
+  assert.equal((await empty.ports.status.read()).state, "NONE");
+  assert.equal(empty.calls.some(({ options }) => options.method === "POST"), false);
+});
+
+test("preview status fails closed on a partial page, unknown product or ambiguous active ownership", async () => {
+  for (const [payload, reason] of [
+    [{ ...springPage([adminSubscription()], 200), totalElements: 2 }, "RESIDENCY_SUBSCRIPTIONS_PARTIAL"],
+    [springPage([adminSubscription({ product: null })], 200), "RESIDENCY_SUBSCRIPTION_PRODUCT_UNAVAILABLE"],
+    [springPage([adminSubscription({ productId: STUDIO })], 200), "RESIDENCY_SUBSCRIPTION_PRODUCT_UNAVAILABLE"],
+    [springPage([adminSubscription({ client: { uuid: OTHER_STUDIO } })], 200), "RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT"],
+    [springPage([adminSubscription(), adminSubscription({ subscriptionId: TXN })], 200), "RESIDENCY_SUBSCRIPTIONS_AMBIGUOUS"],
+    [springPage([adminSubscription(), adminSubscription()], 200), "RESIDENCY_SUBSCRIPTIONS_INVALID"],
+    [springPage([adminSubscription({ subscriptionId: "abcdef00-0000-4000-8000-000000000008" }),
+      adminSubscription({ subscriptionId: "ABCDEF00-0000-4000-8000-000000000008" })], 200), "RESIDENCY_SUBSCRIPTIONS_INVALID"],
+  ]) {
+    const { ports, calls } = build({ config: { readOnlyPreview: true }, routes: {
+      "/api/v1/clients/": () => response(payload),
+    } });
+    const result = await ports.status.read();
+    assert.equal(result.state, "UNAVAILABLE");
+    assert.equal(result.reason, reason);
+    assert.equal(calls.some(({ options }) => options.method === "POST"), false);
+  }
+});
+
+test("preview checks each studio with zoned dates and retains non-first-studio open transactions", async () => {
+  const preview = build({ config: { readOnlyPreview: true }, routes: {
+    "/api/v1/studios?": () => response(springPage([{ id: STUDIO }, { id: OTHER_STUDIO }], 500)),
+    "/api/v1/transactions?": (url) => {
+      const q = new URL(url).searchParams;
+      assert.equal(q.get("clientIds"), CLIENT);
+      assert.equal(q.get("productIds"), RESIDENCY_PRODUCT_ID);
+      assert.equal(q.get("dateFrom"), "2026-10-20T00:00:00+03:00");
+      assert.equal(q.get("dateTo"), "2026-11-18T23:59:59.999+03:00");
+      return response(springPage(q.get("studioId") === STUDIO ? [] : [externalRow()], 100));
+    },
+  } });
+  const result = await preview.ports.external.list({ sinceIso: "2026-10-19T22:00:00.000Z", untilIso: NOW.toISOString() });
+  assert.deepEqual(result.transactions.map((tx) => tx.state), ["OPEN"]);
+  assert.equal(preview.calls.filter(({ url }) => url.includes("/api/v1/transactions?")).length, 2);
+  assert.equal(preview.calls.every(({ options }) => options.method === "GET"), true);
+});
+
+test("preview never treats an incomplete studio search or an unowned transaction as no purchases", async () => {
+  const scope = { sinceIso: "2026-10-19T09:00:00.000Z", untilIso: NOW.toISOString() };
+  for (const [reply, reason] of [
+    [(studioId) => studioId === STUDIO ? response(springPage([], 100)) : response({ code: "BAD_REQUEST" }, 400), /BAD_REQUEST/],
+    [() => response(springPage([externalRow({ clientId: STUDIO })], 100)), /RESIDENCY_EXTERNAL_OWNERSHIP_CONFLICT/],
+    [() => response(springPage([externalRow()], 100)), /RESIDENCY_EXTERNAL_ATTEMPTS_PARTIAL/],
+    [() => response(springPage([externalRow({ productId: STUDIO })], 100)), /RESIDENCY_EXTERNAL_PRODUCT_MISMATCH/],
+  ]) {
+    const preview = build({ config: { readOnlyPreview: true }, routes: {
+      "/api/v1/studios?": () => response(springPage([{ id: STUDIO }, { id: OTHER_STUDIO }], 500)),
+      "/api/v1/transactions?": (url) => reply(new URL(url).searchParams.get("studioId")),
+    } });
+    await assert.rejects(preview.ports.external.list(scope), reason);
+  }
 });
 
 test("create sends one exact subscription line and returns a payable link", async () => {
