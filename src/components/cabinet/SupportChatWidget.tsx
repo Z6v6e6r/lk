@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type CSSProperties,
   type FormEvent,
 } from "react";
@@ -22,6 +23,7 @@ import type {
 } from "../../utils/apiClient";
 import { trackAnalyticsEvent } from "../../utils/analytics";
 import { SUPPORT_WEB_CONNECTOR } from "../../consts/api_config";
+import { prepareSupportPhoto, SUPPORT_PHOTO_TOTAL_BYTES, type SupportPhoto } from "../../utils/supportPhotos";
 
 const SUPPORT_CHANNEL = "WEB";
 const SUPPORT_CONNECTOR = SUPPORT_WEB_CONNECTOR;
@@ -123,12 +125,12 @@ function formatMessageTime(createdAt: string | null, createdTs: number): string 
 }
 
 function isAdminMessage(message: SupportDialogMessage): boolean {
-  return message.authorType === "ADMIN" || message.direction === "OUTBOUND";
+  return message.authorType === "ADMIN" || message.direction === "OUTBOUND" || message.direction === "SYSTEM";
 }
 
 function isServiceMessage(message: SupportDialogMessage): boolean {
   const type = (message.eventType || "").toUpperCase();
-  return type !== "MESSAGE" && type !== "ADMIN_REPLY" && type !== "TEXT";
+  return type !== "MESSAGE" && type !== "ADMIN_REPLY" && type !== "TEXT" && type !== "MEDIA";
 }
 
 function isMatchingClientEcho(
@@ -157,6 +159,21 @@ export function SupportChatWidget({
   const [messages, setMessages] = useState<SupportDialogMessage[]>([]);
   const [selectedStationId, setSelectedStationId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const photoRecipient = useMemo(
+    () => ({ isOpen, clientId: profile.id, stationId: selectedStationId }),
+    [isOpen, profile.id, selectedStationId],
+  );
+  const [photoDraft, setPhotoDraft] = useState<{
+    recipient: typeof photoRecipient;
+    photos: SupportPhoto[];
+    preparing: boolean;
+    error?: string;
+  } | null>(null);
+  const currentPhotoDraft = photoDraft?.recipient === photoRecipient ? photoDraft : null;
+  const photos = currentPhotoDraft?.photos ?? [];
+  const isPreparingPhotos = currentPhotoDraft?.preparing ?? false;
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const photoPickerRecipientRef = useRef<typeof photoRecipient | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isLoadingStations, setIsLoadingStations] = useState(false);
@@ -418,6 +435,7 @@ export function SupportChatWidget({
   }, [isYandexBrowser]);
 
   const handleSelectStation = (stationId: string) => {
+    if (stationId !== selectedStationId) setPhotoDraft(null);
     setSelectedStationId(stationId);
     setLoadError(null);
     setSendError(null);
@@ -430,11 +448,40 @@ export function SupportChatWidget({
       });
   };
 
+  const handleSelectPhotos = async (event: ChangeEvent<HTMLInputElement>) => {
+    const pickerRecipient = photoPickerRecipientRef.current;
+    photoPickerRecipientRef.current = null;
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    if (pickerRecipient !== photoRecipient) return;
+    if (!files.length || isSending || isPreparingPhotos || supportUnavailable) return;
+    if (requireStationSelection && !selectedStationId) return;
+
+    setSendError(null);
+    setPhotoDraft({ recipient: photoRecipient, photos, preparing: true });
+    try {
+      if (photos.length + files.length > 10) throw new Error("Можно прикрепить до 10 фото.");
+      const next = [...photos];
+      for (const file of files) next.push(await prepareSupportPhoto(file));
+      if (next.reduce((sum, photo) => sum + (photo.size ?? 0), 0) > SUPPORT_PHOTO_TOTAL_BYTES) {
+        throw new Error("Общий размер фото слишком большой. Отправьте их несколькими сообщениями.");
+      }
+      setPhotoDraft((current) => current?.recipient === photoRecipient
+        ? { recipient: photoRecipient, photos: next, preparing: false }
+        : current);
+    } catch (error) {
+      setPhotoDraft((current) => current?.recipient === photoRecipient
+        ? { ...current, preparing: false, error: error instanceof Error ? error.message : "Не удалось подготовить фото." }
+        : current);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSending || isPreparingPhotos) return;
 
     const text = draft.trim();
-    if (!text) return;
+    if (!text && !photos.length) return;
 
     if (supportUnavailable) {
       setSendError("Чат пока недоступен: support backend не опубликован на сервере.");
@@ -454,84 +501,90 @@ export function SupportChatWidget({
     if (
       previousSubmit
       && previousSubmit.stationId === (selectedStationId ?? "__academy__")
-      && previousSubmit.text === text
+      && previousSubmit.text === text + photos.map(x => x.id).join(",")
       && now - previousSubmit.at < 1800
     ) {
       return;
     }
     lastSubmitRef.current = {
       stationId: selectedStationId ?? "__academy__",
-      text,
+      text: text + photos.map(x => x.id).join(","),
       at: now,
     };
 
     setIsSending(true);
     setSendError(null);
 
-    const result = await apiCreateSupportDialogEvent({
-      connector,
-      channel: SUPPORT_CHANNEL,
-      direction: "INBOUND",
-      authorType: "CLIENT",
-      eventType: "MESSAGE",
-      text,
-      phone: profile.phone,
-      primaryPhone: profile.phone,
-      displayName,
-      clientName: displayName,
-      senderName: displayName,
-      userId: profile.id,
-      clientId: profile.id,
-      senderId: profile.id,
-      channelUserId: profile.id,
-      chatId: `lk:${profile.id}`,
-      externalThreadId: `lk:${profile.id}:${selectedStationId ?? "academy"}`,
-      stationId: selectedStationId,
-      stationName,
-      authStatus: "AUTHORIZED",
-      workflowState: "READY",
-      metadata: {
-        source: "lk_support_widget",
-        surface: "cabinet",
-      },
-    });
+    try {
+      const result = await apiCreateSupportDialogEvent({
+        connector,
+        channel: SUPPORT_CHANNEL,
+        direction: "INBOUND",
+        authorType: "CLIENT",
+        eventType: "MESSAGE",
+        text,
+        attachments: photos,
+        phone: profile.phone,
+        primaryPhone: profile.phone,
+        displayName,
+        clientName: displayName,
+        senderName: displayName,
+        userId: profile.id,
+        clientId: profile.id,
+        senderId: profile.id,
+        channelUserId: profile.id,
+        chatId: `lk:${profile.id}`,
+        externalThreadId: `lk:${profile.id}:${selectedStationId ?? "academy"}`,
+        stationId: selectedStationId,
+        stationName,
+        authStatus: "AUTHORIZED",
+        workflowState: "READY",
+        metadata: {
+          source: "lk_support_widget",
+          surface: "cabinet",
+        },
+      });
 
-    if (result.error || !result.data) {
-      setSendError(result.error?.message || "Не удалось отправить сообщение.");
-      setIsSending(false);
-      return;
-    }
+      if (result.error || !result.data) {
+        setSendError(result.error?.message || "Не удалось отправить сообщение.");
+        return;
+      }
 
-    let nextDialogsForReload = dialogsRef.current;
+      let nextDialogsForReload = dialogsRef.current;
 
-    if (result.data.dialog) {
-      setDialogs((current) => upsertDialog(current, result.data.dialog as SupportDialog));
-      nextDialogsForReload = upsertDialog(nextDialogsForReload, result.data.dialog as SupportDialog);
-    } else {
-      nextDialogsForReload = await loadDialogs(true);
-    }
+      if (result.data.dialog) {
+        setDialogs((current) => upsertDialog(current, result.data.dialog as SupportDialog));
+        nextDialogsForReload = upsertDialog(nextDialogsForReload, result.data.dialog as SupportDialog);
+      } else {
+        nextDialogsForReload = await loadDialogs(true);
+      }
 
-    const echoedMessage = result.data.message;
-    const dialogForReload =
-      (result.data.dialog as SupportDialog | null)
-      ?? resolveActiveDialog(nextDialogsForReload, selectedStationId);
+      const echoedMessage = result.data.message;
+      const dialogForReload =
+        (result.data.dialog as SupportDialog | null)
+        ?? resolveActiveDialog(nextDialogsForReload, selectedStationId);
 
-    if (isMatchingClientEcho(echoedMessage, text, selectedStationId)) {
-      setMessages((current) => upsertMessage(current, echoedMessage));
-    } else {
-      await loadMessages(dialogForReload, true);
-    }
+      if (!photos.length && isMatchingClientEcho(echoedMessage, text, selectedStationId)) {
+        setMessages((current) => upsertMessage(current, echoedMessage));
+      } else {
+        await loadMessages(dialogForReload, true);
+      }
 
-    setDraft("");
-    setIsSending(false);
+      setDraft("");
+      setPhotoDraft((current) => current?.recipient === photoRecipient ? null : current);
 
       trackAnalyticsEvent("support_chat_message_sent", {
-      clientId: profile.id,
-      stationId: selectedStationId,
-      channel: SUPPORT_CHANNEL,
-      connector,
-      dialogId: result.data.dialog?.id ?? null,
-    });
+        clientId: profile.id,
+        stationId: selectedStationId,
+        channel: SUPPORT_CHANNEL,
+        connector,
+        dialogId: result.data.dialog?.id ?? null,
+      });
+    } catch {
+      setSendError("Не удалось подтвердить отправку. Обновите историю перед повторной попыткой.");
+    } finally {
+      setIsSending(false);
+    }
   };
 
   return (
@@ -584,7 +637,7 @@ export function SupportChatWidget({
         </a>
       </div>
 
-      <Modal isOpen={isOpen} onClose={() => setIsOpen(false)} title={title}>
+      <Modal isOpen={isOpen} onClose={() => { setPhotoDraft(null); setIsOpen(false); }} title={title}>
         <div className="support-chat-modal">
           <div className="support-chat-intro">{introText}</div>
 
@@ -654,6 +707,11 @@ export function SupportChatWidget({
                         </div>
                       )}
                       <div className="support-chat-message-text">{message.text}</div>
+                      {message.attachments?.map(photo => (
+                        <a key={photo.id} href={photo.url} target="_blank" rel="noopener noreferrer" className="support-chat-photo-link">
+                          <img src={photo.url} alt={photo.name || "Фото в переписке"} loading="lazy" referrerPolicy="no-referrer" />
+                        </a>
+                      ))}
                       <div className="support-chat-message-time">
                         {formatMessageTime(message.createdAt, message.createdTs)}
                       </div>
@@ -666,12 +724,45 @@ export function SupportChatWidget({
           </div>
 
           <form className="support-chat-composer" onSubmit={handleSubmit}>
-            {sendError && (
+            {photos.length > 0 && <div className="support-chat-photo-drafts">
+              {photos.map(photo => <div key={photo.id} className="support-chat-photo-draft">
+                <img src={photo.url} alt={photo.name || "Выбранное фото"} />
+                <button
+                  type="button"
+                  disabled={isSending || isPreparingPhotos}
+                  aria-label={`Убрать фото ${photo.name || ""}`}
+                  onClick={() => setPhotoDraft((current) => current?.recipient === photoRecipient
+                    ? { ...current, photos: current.photos.filter((item) => item.id !== photo.id), error: undefined }
+                    : current)}
+                >×</button>
+              </div>)}
+            </div>}
+            {(sendError || currentPhotoDraft?.error) && (
               <div className="support-chat-error" role="alert">
-                {sendError}
+                {sendError || currentPhotoDraft?.error}
               </div>
             )}
             <div className="support-chat-composer-main">
+              <input
+                ref={photoInputRef}
+                disabled={isSending || isPreparingPhotos || supportUnavailable || (requireStationSelection && !selectedStationId)}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                hidden
+                onChange={handleSelectPhotos}
+              />
+              <button
+                className="support-chat-photo-button"
+                type="button"
+                disabled={isSending || isPreparingPhotos || supportUnavailable || (requireStationSelection && !selectedStationId)}
+                onClick={() => {
+                  photoPickerRecipientRef.current = photoRecipient;
+                  photoInputRef.current?.click();
+                }}
+              >
+                {isPreparingPhotos ? "Обработка…" : "Фото"}
+              </button>
               <textarea
                 className="support-chat-textarea"
                 placeholder={
@@ -695,7 +786,8 @@ export function SupportChatWidget({
                 disabled={
                   supportUnavailable
                   || (requireStationSelection && !selectedStationId)
-                  || !draft.trim()
+                  || (!draft.trim() && !photos.length)
+                  || isPreparingPhotos
                   || isSending
                 }
               >
