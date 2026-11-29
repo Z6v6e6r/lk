@@ -318,6 +318,7 @@ export function SupportChatWidget({
     const result = await apiFetchSupportDialogMessages({
       dialogId: dialogToLoad.id,
       limit: SUPPORT_MESSAGES_LIMIT,
+      includePhotos: connector === SUPPORT_CONNECTOR,
     });
 
     if (result.data) {
@@ -334,7 +335,7 @@ export function SupportChatWidget({
     }
 
     return [] as SupportDialogMessage[];
-  }, []);
+  }, [connector]);
 
   useEffect(() => {
     if (!isOpen) return;

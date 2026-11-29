@@ -10,6 +10,7 @@ import {
   SERV2,
   SERV2_FALLBACK,
   SUPPORT_API_BASE,
+  SUPPORT_WEB_CONNECTOR,
   SUCCESS_URL,
   FAIL_URL,
   GAMES_MASTER_SERVICE_ID,
@@ -7867,6 +7868,7 @@ export async function apiFetchSupportDialogMessages(params: {
   dialogId: string;
   limit?: number;
   beforeTs?: number;
+  includePhotos?: boolean;
 }) {
   const dialogId = params.dialogId.trim();
   if (!dialogId) {
@@ -7892,13 +7894,16 @@ export async function apiFetchSupportDialogMessages(params: {
     beforeTs: String(beforeTs),
   });
 
-  const response = await requestSupportWithFallback<unknown>(
-    `/support/dialogs/${encodeURIComponent(dialogId)}/messages?${query.toString()}`,
-    {
-      method: "GET",
-      retries: 1,
-    },
-  );
+  const suffix = `/support/dialogs/${encodeURIComponent(dialogId)}/messages?${query.toString()}`;
+  const photoApiBase = trimTrailingSlashes(SUPPORT_API_BASE);
+  const photoHistory = params.includePhotos && photoApiBase && readAuthToken()
+    ? await request<unknown>(`${photoApiBase}${suffix}`, {
+        method: "GET", auth: true, retries: 0, redirect: "error", cache: "no-store",
+      })
+    : null;
+  const response = photoHistory && !photoHistory.error
+    ? photoHistory
+    : await requestSupportWithFallback<unknown>(suffix, { method: "GET", retries: 1 });
 
   if (response.error) {
     return {
@@ -7969,6 +7974,14 @@ export async function apiCreateSupportDialogEvent(payload: SupportDialogEventPay
     || payload.clientName?.trim()
     || `Клиент ${phone}`;
 
+  const photoApiBase = trimTrailingSlashes(SUPPORT_API_BASE);
+  if (attachments.length && (connector !== SUPPORT_WEB_CONNECTOR || !photoApiBase || !stationId)) {
+    return {
+      data: null as SupportDialogEventResponse | null,
+      error: { status: 400, message: "Выберите станцию для отправки фото" },
+      status: 400 as ApiStatus,
+    };
+  }
   const body = SUPPORT_API_BASE
     ? {
         connector,
@@ -7977,8 +7990,8 @@ export async function apiCreateSupportDialogEvent(payload: SupportDialogEventPay
         displayName,
         phone,
         text,
-        kind: attachments.length ? "MEDIA" : "TEXT",
-        attachments,
+        kind: "TEXT",
+        attachments: [],
         ...(stationId ? { stationId, selectedStationId: stationId } : {}),
         ...(stationName ? { stationName, selectedStationName: stationName } : {}),
         meta: {
@@ -7996,30 +8009,33 @@ export async function apiCreateSupportDialogEvent(payload: SupportDialogEventPay
         phone,
         primaryPhone: phone,
         text,
-        kind: attachments.length ? "MEDIA" : "TEXT",
-        attachments,
+        kind: "TEXT",
+        attachments: [],
         connector,
         channel: (payload.channel || "WEB").trim().toUpperCase(),
         ...(stationId ? { stationId, selectedStationId: stationId } : {}),
         ...(stationName ? { stationName, selectedStationName: stationName } : {}),
       };
 
-  const response = await requestSupportWithFallback<unknown>(`/support/dialogs/events`, {
-    method: "POST",
-    retries: 0,
-    body: JSON.stringify(body),
-  });
+  const response = attachments.length
+    ? await request<unknown>(`${photoApiBase}/support/dialogs/photo-events`, {
+        method: "POST", auth: true, retries: 0, redirect: "error",
+        body: JSON.stringify({ stationId, text, attachments, expectedClientId: externalUserId }),
+      })
+    : await requestSupportWithFallback<unknown>(`/support/dialogs/events`, {
+        method: "POST", retries: 0, body: JSON.stringify(body),
+      });
 
   if (response.error) {
     return {
       data: null as SupportDialogEventResponse | null,
-      error: response.error,
+      error: attachments.length ? messageSendError(response.error, response.status) : response.error,
       status: response.status,
     };
   }
 
   const parsed = extractSupportDialogEventResponse(response.data);
-  if (!parsed) {
+  if (!parsed || (attachments.length > 0 && (!parsed.ok || !parsed.message))) {
     return {
       data: null as SupportDialogEventResponse | null,
       error: {
