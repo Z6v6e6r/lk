@@ -258,7 +258,15 @@ independent: a build can show the card while the route keeps new orders closed.
 Install (owner-approved target only):
 
 1. Compose the exact final graph from the current preimage; record preimage/candidate
-   SHA and the exact-graph contract.
+   SHA and the exact-graph contract:
+
+   ```sh
+   node scripts/ra_boost/compose_release.mjs /private/RC0.flow.json /private/ra-boost-release
+   ```
+
+   The composer applies #539 parity first and #540 checkout second, refuses a
+   non-`f8a6e1d4…` 5 825-node preimage and writes `candidate.flow.json`,
+   `contract.json` and `parameters.json` in a new private directory.
 2. Validate terms with `validate_ra_boost_terms.mjs`.
 3. Install `ENABLED=true`, `NEW_ORDERS_ENABLED=false`; build the nginx candidate and
    install the two locations before the static `^~ /lk/` block plus the two limit

@@ -9,6 +9,7 @@
     "test:ra-boost-commercial": "node --experimental-strip-types --test scripts/tests/raBoostCommercialContract.test.mjs scripts/tests/raBoostCheckoutIngress.test.mjs",
     "ra-boost:build-terms": "node scripts/ra_boost/build_terms.mjs",
     "ra-boost:finalize-graph": "node scripts/ra_boost/finalize_graph.mjs",
+    "ra-boost:compose-release": "node scripts/ra_boost/compose_release.mjs",
     "event:registrations:export": "node --experimental-strip-types scripts/export_event_registrations.mjs",
     "dev": "vite",
     "build": "npm run build:prod && npm run build:dev:bundles",
