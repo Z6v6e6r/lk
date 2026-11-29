@@ -806,6 +806,12 @@ function ChatComposer({
               className="community-chat-figma-send-button"
               aria-label={visiblePhoto ? "Отправить фото" : "Отправить сообщение"}
               disabled={!canSend || isSending || isPreparingPhoto || photoSendingDisabled}
+              onMouseDown={(event) => {
+                if (visiblePhoto && event.button === 0 && document.activeElement === textareaRef.current) {
+                  // Keep the composer in place until the pointer activates the submit button.
+                  event.preventDefault();
+                }
+              }}
             >
               <SendIcon />
             </button>
