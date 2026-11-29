@@ -19,7 +19,6 @@ const LK1_CONFIRMED_ORPHAN_RELEASE = "lk1_confirmed_orphan_release";
 const LK1_FREE_FIRST_EVENT_PRODUCTS = Object.freeze({
   // РА and Академия, including their promo variants (owner decision 2026-09-16).
   "b91e14d1-fe6e-4d0b-be39-3e45ad86b759": Object.freeze(["group_training", "tournament"]),
-  "aa5f492e-17d1-4f02-be28-16dad1660f84": Object.freeze(["group_training", "tournament"]),
   "3b4806f1-6f9a-46df-a7d7-45075b4e7274": Object.freeze(["group_training", "tournament"]),
   "9eb8a7a4-c195-492a-95e4-3fb82899ac10": Object.freeze(["group_training"]),
   "6bda152b-0a9c-4308-82d0-3cd4e6aa680d": Object.freeze(["group_training"]),

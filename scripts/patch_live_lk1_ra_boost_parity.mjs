@@ -40,6 +40,7 @@ function replaceOnce(source, before, after) {
 }
 
 export function patchRaBoostRouter(source) {
+  assert.ok(!source.includes(RA_BOOST_PRODUCT_ID), 'Weekly router mapping already present');
   const pro = `  "${RA_PRODUCT_ID}", // RA\n`;
   const firstEvent = `  "${RA_PRODUCT_ID}": Object.freeze(["group_training", "tournament"]),\n`;
   const planFallback = '  const normalized = markers.map(normalizeMarker).filter(Boolean);\n';

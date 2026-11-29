@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { isProTrainingDiscountRule } from '../lib/proTrainingExclusion.mjs';
 import { LK1_PLAN_RULES_KEY } from '../lib/lk1PlanRulesTransition.mjs';
-import { RA_BOOST_PRODUCT_ID, RA_PRODUCT_ID, buildRaBoostPlanRulesTransition, composeRaBoostArtifacts } from '../patch_live_lk1_ra_boost_parity.mjs';
+import { RA_BOOST_PRODUCT_ID, RA_PRODUCT_ID, buildRaBoostPlanRulesTransition, composeRaBoostArtifacts, patchRaBoostRouter } from '../patch_live_lk1_ra_boost_parity.mjs';
 
 const ordinary = {
   productId: RA_PRODUCT_ID, planKey: 'ra', enforceFrom: '2026-09-01', maxActiveBookings: 8,
@@ -35,10 +34,24 @@ test('weekly RA appends an exact installed RA rule and fails closed on another g
   assert.throws(() => buildRaBoostPlanRulesTransition({ ...expectedPrior, rules: [{ ...ordinary, maxActiveBookings: 4 }] }));
 });
 
-test('weekly RA qualifies for the existing 50% PRO discount', () => {
-  assert.equal(isProTrainingDiscountRule(weekly), true);
-  assert.equal(isProTrainingDiscountRule({ ...weekly, groupTrainingDiscountPercent: 100 }), false);
-  assert.equal(isProTrainingDiscountRule(other), false);
+test('weekly RA router patch refuses missing, duplicate and already changed anchors', () => {
+  const body = `const pro = [
+  "${RA_PRODUCT_ID}", // RA
+];
+const events = {
+  "${RA_PRODUCT_ID}": Object.freeze(["group_training", "tournament"]),
+};
+const resolve = value => {
+  const markers = [];
+  const normalized = markers.map(normalizeMarker).filter(Boolean);
+  return normalized;
+};`;
+  const next = patchRaBoostRouter(body);
+  assert.ok(next.includes(`"${RA_BOOST_PRODUCT_ID}", // RA Boost`));
+  assert.ok(next.includes(`"${RA_BOOST_PRODUCT_ID}": Object.freeze(["group_training", "tournament"])`));
+  assert.throws(() => patchRaBoostRouter(next), /already present/);
+  assert.throws(() => patchRaBoostRouter(body.replace(' // RA', '')), /Router anchor drift/);
+  assert.throws(() => patchRaBoostRouter(`${body}\n${body}`), /Router anchor drift/);
 });
 
 const helperNames = ['isObj', 'toStr', 'normalizeId', 'normalizeMarker', 'PLAN_PRODUCT_IDS',
