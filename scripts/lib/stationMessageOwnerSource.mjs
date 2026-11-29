@@ -10,7 +10,12 @@ export const messageOwnerIds=Object.fromEntries(['router','messageFind','message
 export const messageOwnerRuntimeSource=()=>stationLifetimeRuntimeSource()+'\n'+fs.readFileSync(new URL('./stationMessageProof.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('./stationMessageStream.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('./stationMessageHistory.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('./stationMessageRead.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('./stationMessageOwner.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/^export /gm,'');
 export function patchStationMessageOwner(bytes,{expectedFlowSha256,mongoClientId,stationPhotos=false}){
   if(crypto.createHash('sha256').update(bytes).digest('hex')!==expectedFlowSha256)throw Error('MESSAGE_GRAPH_PREIMAGE');
-  const flow=addTypedCommunityResponseRedaction(JSON.parse(bytes)),ids=new Set([...Object.values(messageOwnerIds),...stationPhotoReservedIds]),byId=new Map(flow.map(n=>[n.id,n]));
+  return composeStationMessageOwner(addTypedCommunityResponseRedaction(JSON.parse(bytes)), {mongoClientId,stationPhotos});
+}
+
+// The full-graph compiler verifies deployed redaction before composing history.
+export function composeStationMessageOwner(flow,{mongoClientId,stationPhotos=false,routeFlow=flow}){
+  const ids=new Set([...Object.values(messageOwnerIds),...stationPhotoReservedIds]),byId=new Map(flow.map(n=>[n.id,n]));
   const reserved=v=>typeof v==='string'?ids.has(v):v&&typeof v==='object'?Object.values(v).some(reserved):false;
   if(flow.some(reserved))throw Error('MESSAGE_GRAPH_RESERVED_REFERENCE');
   if(!flow.some(n=>n.id===mongoClientId&&n.type==='mongodb4-client'))throw Error('MESSAGE_MONGO_CLIENT_REQUIRED');
@@ -46,7 +51,7 @@ export function patchStationMessageOwner(bytes,{expectedFlowSha256,mongoClientId
     render[0].func=render[0].func.replace('  messages: sliced,',"  messages: sliced,\n  ...(msg._stationPhotoSendEnabled === true ? {stationPhotoSendEnabled:true} : {}),");
     if(flow.some(n=>n.z===writer.z&&['catch','complete'].includes(n.type)&&(!Array.isArray(n.scope)||!n.scope.length)))throw Error('STATION_PHOTO_OBSERVER_SCOPE_UNSAFE');
   }
-  for(const n of flow)if(n.type==='http in'&&['get','post','all'].includes(String(n.method||'get').toLowerCase())){
+  for(const n of routeFlow)if(n.type==='http in'&&['get','post','all'].includes(String(n.method||'get').toLowerCase())){
     const path=String(n.url||'').replace(/\/$/,'');
     for(const [method,route]of newRoutes){
       const currentMethod=String(n.method||'get').toLowerCase();
