@@ -4,6 +4,11 @@ import { parseEventNotice, type EventNotice } from '../../utils/communityApi';
 import { EventCommunityPanel } from './EventCommunityPanel';
 import type { EventRegistration } from '../../utils/communityApi';
 import { BuySupscription } from "./BuySubscription";
+import {
+  isTimeForFriendsLeague,
+  TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID,
+  TIME_FOR_FRIENDS_LEAGUE_START_TS,
+} from "../../services/community-rating/timeForFriendsLeague";
 import { useCommunityRatingMonth } from "./community-feed/useCommunityRatingMonth";
 import { AvatarImage } from "../UI/AvatarImage";
 import {
@@ -1654,9 +1659,17 @@ export function CommunitiesSection({
   const [eventJoin, setEventJoin] = useState<{community?: CommunityRecord; inviteCode?: string; inviteLink?: string; notice?: EventNotice} | null>(null);
   const [joiningCommunityId, setJoiningCommunityId] = useState<string | null>(null);
   const [activeCommunityTab, setActiveCommunityTab] = useState<CommunityDetailTab>("RANKING");
-  const [activeRankingType, setActiveRankingType] = useState<CommunityRankingTypeId>("overall");
+  const [rankingTypeOverride, setRankingTypeOverride] = useState<{
+    communityId: string;
+    league: boolean;
+    type: CommunityRankingTypeId;
+  } | null>(null);
+  const [leaguePeriodOverride, setLeaguePeriodOverride] = useState<{
+    communityId: string;
+    period: CommunityRatingPeriod;
+  } | null>(null);
   const rankingMonthStartTs = useCommunityRatingMonth();
-  const [activeRankingPeriod, setActiveRankingPeriod] = useState<CommunityRatingPeriod>(COMMUNITY_RATING_DEFAULT_PERIOD);
+  const [ordinaryRankingPeriod, setOrdinaryRankingPeriod] = useState<CommunityRatingPeriod>(COMMUNITY_RATING_DEFAULT_PERIOD);
   const [isFeedComposerOpen, setIsFeedComposerOpen] = useState(false);
   const [graphZoomOverride, setGraphZoomOverride] = useState<number | null>(null);
   const [graphViewport, setGraphViewport] = useState({ width: 0, height: 0 });
@@ -1912,11 +1925,24 @@ export function CommunitiesSection({
     setCommunityReportSubmitting(false);
     setCommunityLeaveSubmitting(false);
     setActiveCommunityTab("RANKING");
-    setActiveRankingType("overall");
+    setRankingTypeOverride(null);
+    setLeaguePeriodOverride(null);
     setIsFeedComposerOpen(false);
   }, [selectedCommunityId]);
 
   const selectedCommunity = communities.find((community) => community.id === selectedCommunityId) ?? null;
+  const timeForFriendsLeague = isTimeForFriendsLeague(selectedCommunity);
+  const leagueRankingEnabled = timeForFriendsLeague && rankingMonthStartTs >= TIME_FOR_FRIENDS_LEAGUE_START_TS;
+  const activeRankingType = rankingTypeOverride && rankingTypeOverride.communityId === selectedCommunityId
+    && rankingTypeOverride.league === leagueRankingEnabled
+    ? rankingTypeOverride.type
+    : leagueRankingEnabled ? "tournaments" : "overall";
+  const activeRankingPeriod = leagueRankingEnabled
+    ? (leaguePeriodOverride?.communityId === selectedCommunityId ? leaguePeriodOverride.period : "month")
+    : ordinaryRankingPeriod;
+  const showOfficialLeagueTable = leagueRankingEnabled && activeRankingType === "tournaments";
+  const showGenericLeagueTable = selectedCommunity?.communityType === "LEAGUE" && !timeForFriendsLeague;
+
   const focusedCommunity = communities.find((community) => community.id === focusedCommunityId) ?? communities[0] ?? null;
   const isSelectedCommunityFeedLoaded = selectedCommunityId
     ? Object.prototype.hasOwnProperty.call(feedByCommunityId, selectedCommunityId)
@@ -3324,8 +3350,10 @@ export function CommunitiesSection({
   useEffect(() => { setCommunitySubscriptionOpen(false); }, [selectedCommunityId]);
   const [activeLeagueDivision, setActiveLeagueDivision] = useState<string | null>(null);
   useEffect(() => { setActiveLeagueDivision(null); }, [selectedCommunityId]);
-  const leagueTables = selectedCommunity?.communityType === 'LEAGUE' ? currentBackendRanking?.leagueTables ?? [] : [];
-  const leagueTable = leagueTables.find(table => table.id === activeLeagueDivision) ?? leagueTables[0];
+  const leagueTables = currentBackendRanking?.leagueTables ?? [];
+  const leagueTable = showOfficialLeagueTable
+    ? leagueTables.find(table => table.id === TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID)
+    : leagueTables.find(table => table.id === activeLeagueDivision) ?? leagueTables[0];
   const currentRankingData = useMemo(() => {
     if (!selectedCommunity) {
       return { rows: [], confirmedGamesCount: 0 } satisfies CommunityRankingData;
@@ -3334,12 +3362,12 @@ export function CommunitiesSection({
     if (!currentBackendRanking) {
       return { rows: [], confirmedGamesCount: 0 } satisfies CommunityRankingData;
     }
-    if (selectedCommunity.communityType === 'LEAGUE') {
+    if (showOfficialLeagueTable || showGenericLeagueTable) {
       return leagueTable ? buildCommunityRankingDataFromBackend(selectedCommunity, { ...currentBackendRanking, items: leagueTable.rows, rows: leagueTable.rows })
         : { rows: [], confirmedGamesCount: 0 } satisfies CommunityRankingData;
     }
     return buildCommunityRankingDataFromBackend(selectedCommunity, currentBackendRanking);
-  }, [currentBackendRanking, selectedCommunity, leagueTable]);
+  }, [currentBackendRanking, selectedCommunity, leagueTable, showOfficialLeagueTable, showGenericLeagueTable]);
   const currentRankingRows = currentRankingData.rows;
   const currentRankingGamesCount = currentRankingData.confirmedGamesCount;
   const isCurrentRankingLoading = selectedCommunity
@@ -5814,7 +5842,8 @@ export function CommunitiesSection({
             {activeCommunityTab === "RANKING" && !usesJumpRanking(selectedCommunity.id) && selectedCommunity.communityType !== 'EVENT' && (
               <CommunityRankingScreen
                 community={selectedCommunity}
-                divisions={leagueTables.map(table => ({ id: table.id, name: table.name }))}
+                divisions={showGenericLeagueTable ? leagueTables.map(table => ({ id: table.id, name: table.name })) : []}
+                officialLeague={leagueRankingEnabled}
                 activeDivision={leagueTable?.id ?? null}
                 onChangeDivision={setActiveLeagueDivision}
                 rows={currentRankingRows}
@@ -5824,11 +5853,16 @@ export function CommunitiesSection({
                 gamesCount={currentRankingGamesCount}
                 chatBadgeCount={currentChatUnreadBadgeCount}
                 isLoading={isCurrentRankingLoading}
-                error={rankingRefreshError ?? (selectedCommunity.communityType === 'LEAGUE' && !isCurrentRankingLoading && !leagueTables.length ? 'Таблицы дивизионов ещё не подготовлены.' : null)}
+                error={rankingRefreshError ?? (!isCurrentRankingLoading && currentBackendRanking && !leagueTable
+                  ? showOfficialLeagueTable ? "Итог Лиги ещё не подготовлен." : showGenericLeagueTable ? "Таблицы дивизионов ещё не подготовлены." : null
+                  : null)}
                 currentUserId={profileId}
                 currentUserPhone={profilePhone}
-                onChangeType={setActiveRankingType}
-                onChangePeriod={setActiveRankingPeriod}
+                onChangeType={type => setRankingTypeOverride({ communityId: selectedCommunity.id, league: leagueRankingEnabled, type })}
+                onChangePeriod={period => {
+                  if (leagueRankingEnabled) setLeaguePeriodOverride({ communityId: selectedCommunity.id, period });
+                  else setOrdinaryRankingPeriod(period);
+                }}
                 onOpenRatingBreakdown={(row) => {
                   handleOpenRatingBreakdown(row);
                 }}
