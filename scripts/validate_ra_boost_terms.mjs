@@ -1,0 +1,58 @@
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
+const amountMinor = 880000;
+const durationDays = 7;
+const tenant = 'iSkq6G';
+const raBoostSource = readFileSync(new URL('./nodered_subscription_price_preview_nodes/raBoost.js', import.meta.url), 'utf8');
+const readPolicy = new Function(raBoostSource + '\nreturn readPilotRaBoostPolicy;')();
+const canonical = (value) => {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  }
+  return value;
+};
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+export function validateRaBoostTerms(raw, now = Date.now()) {
+  const errors = [];
+  let policy;
+  try {
+    policy = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return { ok: false, errors: ['TERMS_NOT_JSON'], policy: null };
+  }
+  if (!readPolicy(JSON.stringify(policy), tenant, now)) errors.push('POLICY_REJECTED');
+  if (policy?.tenantKey !== tenant) errors.push('TENANT_MISMATCH');
+  if (policy?.productId !== productId) errors.push('PRODUCT_MISMATCH');
+  if (policy?.productAmountMinor !== amountMinor) errors.push('AMOUNT_MISMATCH');
+  if (policy?.durationDays !== durationDays) errors.push('DURATION_MISMATCH');
+  if (policy?.saleEnabled !== true) errors.push('SALE_DISABLED');
+  return {
+    ok: errors.length === 0,
+    errors,
+    policy: errors.length ? null : policy,
+    termsSha256: sha256(JSON.stringify(canonical(policy))),
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const path = process.argv[2];
+  if (!path) {
+    console.error('Usage: node scripts/validate_ra_boost_terms.mjs TERMS.json');
+    process.exitCode = 2;
+  } else {
+    try {
+      const result = validateRaBoostTerms(readFileSync(path, 'utf8'));
+      console.log(JSON.stringify({ ok: result.ok, errors: result.errors,
+        productId, amountMinor, durationDays, termsSha256: result.termsSha256 }, null, 2));
+      if (!result.ok) process.exitCode = 1;
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  }
+}

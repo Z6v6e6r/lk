@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test:community-types": "node --experimental-strip-types --test scripts/tests/communityTypes.test.ts scripts/tests/communityAuthCompatibility.test.mjs scripts/tests/eventCommunity.test.ts scripts/tests/eventLaunchPreparation.test.ts scripts/tests/eventRegistrationExport.test.ts",
+    "test:ra-boost-checkout": "node --test scripts/tests/raBoostCheckout.test.mjs",
     "event:registrations:export": "node --experimental-strip-types scripts/export_event_registrations.mjs",
     "dev": "vite",
     "build": "npm run build:prod && npm run build:dev:bundles",
@@ -219,7 +220,7 @@
     "test:lk-games-cors-nginx": "node --test scripts/tests/lkGamesCorsNginx.test.mjs",
     "test:a3pay-dev-viva-booking": "node --experimental-strip-types --test scripts/tests/a3PayGameCreateDemo.test.ts scripts/tests/a3PayDevVivaBooking.nodered.test.ts",
     "test:managed-subscription-policy": "node --experimental-strip-types --test scripts/tests/managedSubscriptionPolicyEvaluator.nodered.test.ts",
-    "test:subscription-critical-matrix": "node --experimental-strip-types --test scripts/tests/subscriptionCriticalMatrix.test.ts scripts/tests/subscriptionDecisionJourneySource.test.ts scripts/tests/managedSubscriptionDevRuntime.test.ts scripts/tests/subscriptionUsageShadow.test.ts scripts/tests/subscriptionUsageShadowIntegration.test.ts",
+    "test:subscription-critical-matrix": "node --experimental-strip-types --test scripts/tests/subscriptionCriticalMatrix.test.ts scripts/tests/subscriptionDecisionJourneySource.test.ts scripts/tests/managedSubscriptionDevRuntime.test.ts scripts/tests/subscriptionUsageShadow.test.ts scripts/tests/subscriptionUsageShadowIntegration.test.ts scripts/tests/raBoostCheckout.test.mjs scripts/tests/raBoostTerms.test.mjs",
     "test:night-e-acceptance": "node --experimental-strip-types --test scripts/tests/gameAtlasAcceptance.test.ts scripts/tests/gameAtlasAvailableGamesQuery.test.ts scripts/tests/gameAtlasUi.test.ts scripts/tests/publicCreateFlow.devRouting.test.ts scripts/tests/subscriptionCriticalMatrix.test.ts scripts/tests/subscriptionDecisionJourneySource.test.ts scripts/tests/managedSubscriptionDevRuntime.test.ts scripts/tests/subscriptionUsageShadow.test.ts scripts/tests/subscriptionUsageShadowIntegration.test.ts scripts/tests/requestTimeout.test.ts scripts/tests/splitPaymentAmbiguityGuard.test.ts scripts/tests/splitPayment.apiClient.test.ts",
     "test:lk1-subscription-activation-packet": "node --test scripts/tests/lk1SubscriptionActivationPacket.test.mjs",
     "test:lk1-topokraty-friendship": "node --experimental-strip-types --test scripts/tests/topokratyFriendshipHotfix.test.mjs scripts/tests/lk1TopokratyFriendship.test.mjs",
@@ -284,7 +285,8 @@
     "build:jump-live": "node --experimental-strip-types scripts/build_padel_jump_live.mjs",
     "test:jump-live": "node --experimental-strip-types --test scripts/tests/padelJump*.test.ts scripts/tests/padelJump*.test.mjs scripts/tests/vivaOAuth.test.ts && python3 scripts/tests/padelJumpDeployment.test.py",
     "test:fpr-canonical-start": "node --experimental-strip-types --test scripts/tests/fprCanonicalStart.test.ts scripts/tests/fprCanonicalStart.nodered.test.mjs scripts/tests/fprCanonicalDryRun.test.mjs",
-    "test:support-photos": "node --experimental-strip-types --test scripts/tests/supportPhotos*.test.mjs scripts/tests/supportEventPayload.apiClient.test.ts"
+    "test:support-photos": "node --experimental-strip-types --test scripts/tests/supportPhotos*.test.mjs scripts/tests/supportEventPayload.apiClient.test.ts",
+    "test:ra-boost-terms": "node --test scripts/tests/raBoostTerms.test.mjs"
   },
   "dependencies": {
     "@capacitor/ios": "^8.4.0",
