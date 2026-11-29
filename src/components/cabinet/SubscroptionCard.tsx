@@ -13,18 +13,26 @@ interface SubscroptionCardProps {
 }
 
 export function SubscroptionCard({ subscription, phone, openSubInfo }: SubscroptionCardProps) {
-  const [name, setName] = useState(() => subscription.name?.trim() || "Абонемент");
+  const listName = subscription.name?.trim();
+  const [resolvedName, setResolvedName] = useState<string>();
 
   useEffect(() => {
-    apiFetchSubscriptioName(subscription.subscriptionId, phone).then((res) => {
-      if (res.data?.sertName) setName(res.data.sertName);
-    });
-  }, [subscription.subscriptionId, phone]);
+    if (listName) return;
+    let active = true;
+    void apiFetchSubscriptioName(subscription.subscriptionId, phone).then(
+      (res) => {
+        const name = res.data?.sertName?.trim();
+        if (active && name) setResolvedName(name);
+      },
+      () => {},
+    );
+    return () => { active = false; };
+  }, [listName, subscription.subscriptionId, phone]);
 
+  const name = listName || resolvedName || "Абонемент";
   const isActive = subscription.status === "ACTIVE";
   const statusLabel = isActive ? "Активен" : subscription.activationDate == null ? "Не активирован" : "Истёк";
-  const displayName = name || subscription.name || "Абонемент";
-  const statusTone = resolveSubscriptionStatusTone(displayName);
+  const statusTone = resolveSubscriptionStatusTone(name);
   const statusClassName = [
     "sub-status-badge",
     isActive ? "active" : "inactive",
@@ -32,7 +40,7 @@ export function SubscroptionCard({ subscription, phone, openSubInfo }: Subscropt
   ].filter(Boolean).join(" ");
 
   const usageDisplay = resolveSubscriptionUsageDisplay({
-    subscriptionName: displayName,
+    subscriptionName: name,
     validityDate: subscription.expirationDate,
     visitsLeft: subscription.visitsLeft,
     showTennisVisits: true,
