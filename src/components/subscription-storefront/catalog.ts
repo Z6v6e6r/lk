@@ -40,7 +40,7 @@ export function subHabAdditionalPlans(prices: SubHabPrices): SubscriptionPlanVie
     {
       id: 'residency',
       label: 'Резидент',
-      labelKind: 'plain',
+      artUrl: new URL('./assets/plan-art/resident.svg', import.meta.url).href,
       benefitGroups: [
         {
           id: 'discounts',
@@ -72,7 +72,7 @@ export function subHabAdditionalPlans(prices: SubHabPrices): SubscriptionPlanVie
     {
       id: 'ra-boost',
       label: 'РАбуста',
-      labelKind: 'plain',
+      artUrl: new URL('./assets/plan-art/ra-boost.svg', import.meta.url).href,
       benefitGroups: [
         {
           id: 'residency',
