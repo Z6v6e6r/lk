@@ -11,8 +11,11 @@ export function storefrontPlanKeysForSearch(search: string): readonly Storefront
 }
 
 export function isSubHabCatalogue(pathname: string, search: string): boolean {
+  const params = new URLSearchParams(search);
   return (pathname === '/sub_hab' || pathname === '/sub_hab/')
-    && new URLSearchParams(search).get('plans') !== 'ra,academy';
+    && params.get('plans') !== 'ra,academy'
+    && normalizeStorefrontVariant(params.get('variant')) !== ATLANTY_VARIANT
+    && !params.has('offer') && !params.has('offerKey');
 }
 
 export const RA_BOOST_PRODUCT_ID = 'aa5f492e-17d1-4f02-be28-16dad1660f84';

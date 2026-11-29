@@ -34,7 +34,7 @@ const PAYMENT_CONFIRM_ATTEMPTS = 3;
 const PAYMENT_CONFIRM_RETRY_MS = 4000;
 
 function readResidencyCheckoutPrice(product: unknown): number | null {
-  try { return parseZeroLiveProductQuote(product, 'residency').priceMinor; }
+  try { return parseZeroLiveProductQuote(product, 'residency', 'sub_hab').priceMinor; }
   catch { return null; }
 }
 

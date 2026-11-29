@@ -1,5 +1,6 @@
 import { parseZeroOperationLink } from '../../src/components/subscription-storefront/zeroCheckoutResume.ts';
 import { hasVerifiedCheckoutReset, parseZeroAttempt } from '../../src/components/subscription-storefront/zeroCheckoutCustody.ts';
+import { isSubHabCatalogue } from '../../src/components/subscription-storefront/catalog.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -244,7 +245,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
-    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink,
+    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
     ...regularPayment, ...promo, ...f.adapter,
@@ -641,15 +642,55 @@ test('new live products preserve residency-only and two-hour coverage and exact 
   }
 });
 
-test('Residency catalogue quote rejects a product limited to the resident tournament', async () => {
+test('only sub_hab checkout accepts the exact Residency plus resident-tournament coverage', async () => {
   const f = zeroFixture();
-  f.setLiveProduct('residency', {
+  const scope = {
     hasDirectionLimitation: true,
     availableDirections: [{ id: 7291 }],
     availableTypes: [{ id: 839 }, { id: 2572 }],
-  });
+    validityMonths: null,
+    freezingDays: 0,
+  };
+  f.setLiveProduct('residency', scope);
   await assert.rejects(f.adapter.loadZeroOfferPrice('residency'));
+  for (const search of ['?plans=ra,academy', '?variant=atlanty', '?offer=', '?offerKey=ra-promo']) {
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab' + search;
+    await assert.rejects(f.adapter.loadZeroOfferPrice('residency'));
+  }
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  const quote = await f.adapter.loadZeroOfferQuote('residency');
+  assert.equal(quote.priceMinor, 79_000);
+  assert.equal(quote.activationDays, 0);
+  for (const invalid of [
+    { onlyInternalSale: true }, { hasDayLimitation: true }, { freezingDays: 1 }, { validityMonths: 1 },
+    { availableDirections: [{ id: 5278 }] }, { availableDirections: [{ id: 7291 }, { id: 5278 }] },
+    { availableTypes: [{ id: 839 }, { id: 839 }] },
+  ]) assert.throws(() => f.adapter.parseZeroLiveProductQuote(liveProductFixture('residency', { ...scope, ...invalid }), 'residency', 'sub_hab'));
   assert.equal(f.writes.length, 0);
+  f.setResult({ data: { transactionId: 'fixture-residency', toPay: 79_000, paymentUrl: 'https://bank.example/zero' } });
+  const result = await f.adapter.createZeroPayment('residency', fixturePhone, quote.priceMinor, () => true, quote);
+  assert.equal(result.status, 'redirect');
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0][0], RESIDENCY_PRODUCT_ID);
+});
+
+test('an unverified sub_hab Residency invoice cannot be opened, resumed or recreated', async () => {
+  for (const response of [
+    { transactionId: 'fixture-residency', toPay: 1 },
+    { transactionId: 'fixture-residency', toPay: 0, paid: true },
+    { toPay: 79_000 },
+  ]) {
+    const f = zeroFixture();
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+    const quote = await f.adapter.loadZeroOfferQuote('residency');
+    f.setResult({ data: { ...response, paymentUrl: 'https://bank.example/zero' } });
+    await assert.rejects(f.adapter.createZeroPayment('residency', fixturePhone, quote.priceMinor, () => true, quote));
+    const reads = f.counterRequests.length;
+    assert.equal((await f.adapter.resumeZeroPayment('residency', fixturePhone, () => true)).status, 'pending');
+    assert.equal(f.counterRequests.length, reads);
+    await assert.rejects(f.adapter.createZeroPayment('residency', fixturePhone, quote.priceMinor, () => true, quote));
+    assert.equal(f.writes.length, 1);
+  }
 });
 
 test('Zero Block adapter reads new prices through a supporting runtime and rejects old runtime without fallback', async () => {
