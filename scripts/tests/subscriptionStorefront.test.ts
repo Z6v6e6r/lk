@@ -25,7 +25,8 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
 
 test('additional offers show prices and benefits with only a matching Residency quote eligible for checkout', () => {
   const prices = { residency: 79_000, residencyCheckout: 79_000, raBoost: 880_000 };
-  const [residency, boost] = subHabAdditionalPlans(prices);
+  const raBenefits = [{ id: 'daily', title: '1 час в день на выбор', items: [] }];
+  const [residency, boost] = subHabAdditionalPlans(prices, raBenefits);
   assert.equal(residency.label, 'Резидент');
   assert.equal(residency.billingOptions[0].priceMinor, 79_000);
   assert.equal(residency.billingOptions[0].ctaDisabled, false);
@@ -33,18 +34,19 @@ test('additional offers show prices and benefits with only a matching Residency 
   assert.deepEqual(residency.benefitGroups[0].items.map(item => item.badge), ['30%', '50%']);
   assert.deepEqual(residency.benefitGroups[1].items.map(item => item.label), ['Ракетка', 'Полотенце']);
   for (const residencyCheckout of [null, 89_000]) {
-    const [unavailable] = subHabAdditionalPlans({ ...prices, residencyCheckout });
+    const [unavailable] = subHabAdditionalPlans({ ...prices, residencyCheckout }, raBenefits);
     assert.equal(unavailable.billingOptions[0].priceMinor, null);
     assert.equal(unavailable.billingOptions[0].informationalPriceMinor, 79_000);
     assert.equal(unavailable.billingOptions[0].ctaDisabled, true);
   }
 
   assert.equal(boost.label, 'РАбуста');
+  assert.equal(boost.billingOptions[0].priceSuffix, '/ 7 дней');
   assert.equal(boost.billingOptions[0].priceMinor, null);
   assert.equal(boost.billingOptions[0].informationalPriceMinor, 880_000);
   assert.equal(boost.billingOptions[0].ctaDisabled, true);
-  assert.equal(boost.billingOptions[0].statusMessage, 'Предварительные условия');
-  assert.deepEqual(boost.benefitGroups.map(group => group.id), ['residency', 'friendship-ra', 'friendship-two-hours', 'limits']);
+  assert.equal(boost.billingOptions[0].statusMessage, 'Условия подписки «РА» на 7 дней');
+  assert.strictEqual(boost.benefitGroups, raBenefits);
   assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), null);
   assert.equal(isFastOffer(boost.id), false);
 });

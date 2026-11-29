@@ -210,7 +210,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       }];
     });
   const basePlans = showSubHabOffers
-    ? [...counterPlans, ...subHabAdditionalPlans(subHabPrices)]
+    ? [...counterPlans, ...subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups)]
     : counterPlans;
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {

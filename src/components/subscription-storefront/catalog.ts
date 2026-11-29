@@ -34,7 +34,10 @@ export interface SubHabPrices {
   raBoost: number | null;
 }
 
-export function subHabAdditionalPlans(prices: SubHabPrices): SubscriptionPlanView[] {
+export function subHabAdditionalPlans(
+  prices: SubHabPrices,
+  raBenefits: SubscriptionPlanView['benefitGroups'],
+): SubscriptionPlanView[] {
   const canBuyResidency = prices.residency !== null && prices.residency === prices.residencyCheckout;
   return [
     {
@@ -73,37 +76,7 @@ export function subHabAdditionalPlans(prices: SubHabPrices): SubscriptionPlanVie
       id: 'ra-boost',
       label: 'РАбуста',
       artUrl: new URL('./assets/plan-art/ra-boost.svg', import.meta.url).href,
-      benefitGroups: [
-        {
-          id: 'residency',
-          title: 'С действующим Резидентством',
-          items: [
-            { id: 'daily', label: 'Бесплатно в день на выбор: до часа игры, групповая тренировка или турнир' },
-          ],
-        },
-        {
-          id: 'friendship-ra',
-          title: 'С подпиской «Дружба» или «РА»',
-          items: [
-            { id: 'daily', label: 'Бесплатно в день: до 2 часов игры, два занятия (групповые тренировки или турниры) либо час игры и одно занятие' },
-          ],
-        },
-        {
-          id: 'friendship-two-hours',
-          title: 'С подпиской «Дружба 2.0»',
-          items: [
-            { id: 'daily', label: 'Бесплатно в день: до 2 часов игры и одна групповая тренировка или турнир' },
-          ],
-        },
-        {
-          id: 'limits',
-          title: 'Условия участия',
-          items: [
-            { id: 'share', label: 'Бесплатное время игры покрывает вашу ¼ стоимости корта' },
-            { id: 'pro', label: 'До одной тренировки ПРО в пределах дневного лимита с «РА» или «Дружбой 2.0»' },
-          ],
-        },
-      ],
+      benefitGroups: raBenefits,
       billingOptions: [{
         id: 'weekly',
         label: '7 дней',
@@ -112,7 +85,7 @@ export function subHabAdditionalPlans(prices: SubHabPrices): SubscriptionPlanVie
         informationalPriceMinor: prices.raBoost ?? undefined,
         ctaDisabled: true,
         ctaLabel: 'Пока недоступно',
-        statusMessage: 'Предварительные условия',
+        statusMessage: 'Условия подписки «РА» на 7 дней',
       }],
     },
   ];
