@@ -2875,23 +2875,26 @@ export function Cabinet({
     ),
     [profile?.phone, referralSubscriptions, shouldShowReferralHeaderCtas],
   );
+  const shareOwnerSubscriptionId = shareOwnerCandidate?.subscriptionId;
+  const renewalOwnerSubscriptionId = renewalOwnerCandidate?.subscriptionId;
   useEffect(() => {
     if (!referralSubscriptionsReady) return;
     const phone = profile?.phone?.trim() || "";
-    const targets = [
-      shareOwnerCandidate ? { candidate: shareOwnerCandidate, mode: "share" as const } : null,
-      renewalOwnerCandidate ? { candidate: renewalOwnerCandidate, mode: "renewal" as const } : null,
-    ].filter((entry): entry is { candidate: NonNullable<typeof shareOwnerCandidate>; mode: "share" | "renewal" } => Boolean(entry));
 
-    if (!phone || targets.length === 0) {
+    if (!phone || (!shareOwnerSubscriptionId && !renewalOwnerSubscriptionId)) {
       setReferralInviteUrlByKey((current) => (Object.keys(current).length > 0 ? {} : current));
       return;
     }
 
-    const pending = targets.filter(({ candidate, mode }) => {
-      const key = `${mode}:${candidate.subscriptionId}`;
-      return !referralInviteUrlByKey[key];
-    });
+    const targets = [
+      { subscriptionId: shareOwnerSubscriptionId, mode: "share" },
+      { subscriptionId: renewalOwnerSubscriptionId, mode: "renewal" },
+    ] as const;
+    const pending = targets.flatMap(({ subscriptionId, mode }) => (
+      subscriptionId && !referralInviteUrlByKey[`${mode}:${subscriptionId}`]
+        ? [{ subscriptionId, mode }]
+        : []
+    ));
     if (pending.length === 0) return;
 
     let cancelled = false;
@@ -2900,18 +2903,18 @@ export function Cabinet({
 
     void (async () => {
       const resolvedEntries = await Promise.all(
-        pending.map(async ({ candidate, mode }) => {
+        pending.map(async ({ subscriptionId, mode }) => {
           const result = await apiCreateReferralSubscriptionInvite({
             ownerPhone: phone,
-            ownerSubscriptionId: candidate.subscriptionId,
+            ownerSubscriptionId: subscriptionId,
             mode,
           });
           const inviteId = result.data?.inviteId || null;
           const url = buildReferralSubscriptionUrl(inviteId, mode, {
             ownerPhone: phone,
-            ownerSubscriptionId: candidate.subscriptionId,
+            ownerSubscriptionId: subscriptionId,
           });
-          return url ? { key: `${mode}:${candidate.subscriptionId}`, url } : null;
+          return url ? { key: `${mode}:${subscriptionId}`, url } : null;
         }),
       );
 
@@ -2934,7 +2937,7 @@ export function Cabinet({
     return () => {
       cancelled = true;
     };
-  }, [profile?.phone, referralInviteUrlByKey, referralSubscriptionsReady, renewalOwnerCandidate, shareOwnerCandidate]);
+  }, [profile?.phone, referralInviteUrlByKey, referralSubscriptionsReady, renewalOwnerSubscriptionId, shareOwnerSubscriptionId]);
   const shareOffer = useMemo(() => {
     if (!shouldShowReferralHeaderCtas) return null;
     if (!shareOwnerCandidate) return null;
