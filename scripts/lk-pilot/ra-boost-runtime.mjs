@@ -318,6 +318,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       cupToken: process.env.LK_TEST_RA_BOOST_CUP_CONTEXT_TOKEN,
     };
     const uri = process.env.LK_TEST_RA_BOOST_MONGO_READ_URI;
+    // Keep the dedicated read credentials in the I/O closures, outside the
+    // environment inherited by Node-RED Function nodes.
+    delete process.env.LK_TEST_RA_BOOST_MONGO_READ_URI;
+    delete process.env.LK_TEST_RA_BOOST_VIVA_READ_TOKEN;
+    delete process.env.LK_TEST_RA_BOOST_CUP_CONTEXT_TOKEN;
     if (!/^mongodb(?:\+srv)?:\/\//.test(uri ?? "") || !/^[a-zA-Z0-9_-]{1,63}$/.test(config.database ?? "")) {
       throw new Error("Dedicated Mongo read connection required");
     }
