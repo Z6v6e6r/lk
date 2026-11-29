@@ -10,7 +10,7 @@ base subscription and only through the single server-owned checkout.
 | Item | Value |
 | --- | --- |
 | Integrated branch | `codex/ra-boost-final-integration` |
-| Integrated code HEAD | `007ed46f` (the PR head adds this evidence update) |
+| Integrated code HEAD | `f59ba85a` (the PR head adds this evidence update) |
 | #540 reviewed source | `834aae92c7b61902f408b82322246f2b8e0608df` |
 | Main merged into it | `060cfcd3` (merge of #539), 2026-11-30 |
 | #541 candidate head | `ba1350f5cd72f75c2978f7c4ec86e7d53e09eff9` |
@@ -188,19 +188,22 @@ the currently stopped cancellation service.
 | --- | --- |
 | `test:ra-boost-checkout` + real MongoDB 7.0.24 on 127.0.0.1:27018 | 28/28 |
 | `test:ra-boost-terms` (validator + builder) | 5 tests, pass |
-| `test:ra-boost-commercial` (contract + ingress) | 5 tests, pass |
+| `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 6 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
 | `test:subscription-critical-matrix` | 136/136 on this head (includes all new checkout/terms/contract/ingress tests) |
-| parity pure tests | 2 pass; full preimage test blocked (missing f8a6) |
+| parity pure tests | 2 pass, 1 skipped (missing reviewed 5 825-node f8a6 preimage) |
 | `npm run build:prod` (sale flag off) | production bundles built successfully |
 | Storefront builds | disabled and enabled (`VITE_SUB_HAB_RA_BOOST_SALE`) both build successfully |
 | CI on exact HEAD | recorded on the Draft PR |
 | Provider payment / booking / deployment | not performed |
 
-The new tests are mandatory in `test:subscription-critical-matrix`, which the LK1
-exact-head gate executes. The real-Mongo case skips only when
-`RA_BOOST_MONGO_URI` is absent.
+The new tests are mandatory in `test:subscription-critical-matrix` **and** are listed
+explicitly in the LK1 exact-head workflow with
+`RA_BOOST_MONGO_URI=mongodb://127.0.0.1:27017/ra_boost_checkout_test`, so CI runs the
+real-Mongo concurrency case instead of skipping it. The two stale shadow source
+assertions that were red on merged `main` were updated to the current ternary and
+read-only guard; no runtime behavior changed.
 
 ## 8. Configuration
 
