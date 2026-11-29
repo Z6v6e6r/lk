@@ -993,7 +993,7 @@ if (ctx.step === 'evaluate') {
 if (ctx.step === 'pilotRaBoostProduct') {
   const policy = ctx.pilotRaBoostPolicy;
   if (ok() && msg.responseUrl === `https://api.vivacrm.ru/end-user/api/v1/${ctx.tenantKey}/products/subscriptions/${policy.productId}`
-    && pilotRaBoostProviderMatches(canonical.unwrapRecord(msg.payload), policy)) {
+    && pilotRaBoostProviderMatches(canonical.unwrapRecord(msg.payload), policy, ctx.pilotRaBoostCandidate.mode)) {
     ctx.pilotOffer = { ...ctx.pilotRaBoostCandidate,
       expiresAt: Math.min(ctx.pilotRaBoostCandidate.expiresAt, Date.now() + 25_000, policy.validUntilMs) };
   }

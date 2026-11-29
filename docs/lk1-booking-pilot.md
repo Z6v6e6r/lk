@@ -86,3 +86,45 @@ Viva. Пилот хранит номер в текущей вкладке вме
 тестовыми ответами. Для живой проверки требуется подтверждённая публикация условий
 РАбуста и заказ Viva. Предложение купить Резидентство или обычную подписку
 потребует отдельного серверного расчёта для конкретного события.
+
+## Отдельный Node-RED для расчёта РАбуста
+
+Пакет запуска собирается из свежего снимка графа, проверенного по точному
+исходному содержимому функций. В нём 12 узлов, среди них один HTTP-вход.
+Ни один production-inject, запись MongoDB или конфигурация учётных данных
+из исходного графа в пакет не попадает.
+
+```sh
+node scripts/lk-pilot/ra-boost-runtime.mjs prepare /absolute/reviewed-flows.json /absolute/new-runtime-dir
+node scripts/lk-pilot/ra-boost-runtime.mjs start /absolute/reviewed-runtime-dir /absolute/approved-config.json
+```
+
+Поля конфигурации запуска: `nodeRedPackage` (абсолютный путь к Node-RED 4.0.9),
+`database`, `actors` (точные Viva ID), `flowSha256` из проверенного пакета,
+`approvedPolicyDigest` и `terms` с утверждёнными условиями и сроком действия. Срок проверяется при старте и при расчёте.
+Секреты передаются сервису отдельно от графа: `LK_TEST_RA_BOOST_MONGO_READ_URI`,
+`LK_TEST_RA_BOOST_VIVA_READ_TOKEN`, `LK_TEST_RA_BOOST_VIVA_READ_TOKEN_EXPIRES_AT`
+(Unix time в миллисекундах), `LK_TEST_RA_BOOST_CUP_CONTEXT_TOKEN` для чтения
+контекста Резидентства. Mongo-пользователю нужен только `find` по коллекциям
+`lk_subscription_product_identity`, `lk_subscription_daily_booking_ops` и
+`lk_games`. Реальный токен Viva используется только обёрткой чтения, вне функций
+Node-RED. CUP refresh и исходящие записи Viva заблокированы.
+
+Node-RED слушает `127.0.0.1:18928`; админский API и редактор выключены. После
+проверки сервиса включается `LK_TEST_ISOLATED_RA_BOOST_ENABLED=true` только в
+прокси `lk-test`. На новый порт отправляется точный запрос
+`POST …/game-price-preview?pilotOffer=ra-boost`; остальные запросы идут как прежде.
+Без выделенного процесса расчёт РАбуста остаётся закрыт.
+
+Скрытая карточка Viva и `saleEnabled: false` исключают предложение покупки.
+Предварительная цена уже активного экземпляра по-прежнему проходит проверку
+карточки и ограничений. Продолжение по номеру заказа дополнительно требует
+подтверждённый платёж и связь с этим экземпляром.
+
+Проверка с нативным Node-RED и тестовыми ответами Viva, MongoDB и ЦУП:
+
+```sh
+LK_TEST_RA_BOOST_SOURCE_FLOW=/absolute/reviewed-flows.json \
+LK_TEST_RA_BOOST_NODERED_PACKAGE=/absolute/node_modules/node-red \
+node --test scripts/lk-pilot/ra-boost-runtime.test.mjs
+```

@@ -8,6 +8,7 @@ function readPilotRaBoostPolicy(raw, tenant, now) {
   if (!policy || policy.tenantKey !== tenant || policy.state !== 'PUBLISHED' || policy.currency !== 'RUB'
     || typeof policy.publicationDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(policy.publicationDigest)
     || !Number.isSafeInteger(policy.validUntilMs) || policy.validUntilMs <= now
+    || typeof policy.saleEnabled !== 'boolean'
     || !uuid(policy.productId) || !Number.isSafeInteger(policy.productAmountMinor) || policy.productAmountMinor <= 0 || policy.productAmountMinor > 100000000
     || !Number.isSafeInteger(policy.durationDays) || policy.durationDays < 1 || policy.durationDays > 365
     || !pilotRaBoostProviderFacts(policy.providerFacts)
@@ -184,13 +185,15 @@ function pilotRaBoostProviderFacts(product) {
     hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false };
 }
 
-function pilotRaBoostProviderMatches(product, policy) {
+function pilotRaBoostProviderMatches(product, policy, mode = 'offer') {
   const normalizedName = typeof product?.name === 'string' ? product.name.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, '') : '';
   const facts = pilotRaBoostProviderFacts(product);
   return product?.id === policy.productId && normalizedName === 'рабуста'
     && product.cost === policy.productAmountMinor && product.validityDays === policy.durationDays
     && (product.discountPrice == null || product.discountPrice === product.cost)
-    && product.validityMonths == null && product.onlyInternalSale !== true && product.internalSaleOnly !== true && product.showToUser !== false
+    && product.validityMonths == null && (mode === 'included'
+      || mode === 'offer' && policy.saleEnabled && product.onlyInternalSale !== true
+        && product.internalSaleOnly !== true && product.showToUser !== false)
     && facts !== null && JSON.stringify(facts) === JSON.stringify(pilotRaBoostProviderFacts(policy.providerFacts));
 }
 

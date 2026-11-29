@@ -7,6 +7,7 @@ import { isPilotPostBodyAllowed, readPilotTarget } from "./policy.mjs";
 const staticPath = /^\/lk-pilot\/([a-f0-9]{24})\/((?:subscription-storefront\/)?[a-zA-Z0-9_-]+\.m?js|release\.json|fonts\/[a-zA-Z0-9_.-]+\.woff2)$/;
 const mime = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".woff2": "font/woff2" };
 const allowHeaders = ["accept", "authorization", "content-type"];
+const isolatedBoostQuote = "http://127.0.0.1:18928/lk/subscriptions/game-price-preview?pilotOffer=ra-boost";
 
 function error(response, status, code) {
   response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ code }));
@@ -23,7 +24,7 @@ async function requestBody(request, limit = 65536) {
   return Buffer.concat(chunks);
 }
 
-export function createPilotServer({ directory, pageOrigin, forward }) {
+export function createPilotServer({ directory, pageOrigin, forward, boostForward }) {
   const localPage = new URL(pageOrigin).hostname === "127.0.0.1";
   const requestUpstream = forward ?? (pageOrigin === "https://padlhub.ru" ? fetch : async () =>
     Response.json({ code: "LK_PILOT_OFFLINE" }, { status: 503 }));
@@ -100,7 +101,10 @@ export function createPilotServer({ directory, pageOrigin, forward }) {
         if (!response.writableEnded) downstream.abort();
       });
       const signal = AbortSignal.any([downstream.signal, AbortSignal.timeout(isSubscriptionQuote ? 29_000 : 8_000)]);
-      const upstream = await requestUpstream(target, { method, headers, body, redirect: "manual", signal });
+      const boost = isSubscriptionQuote && target.searchParams.get("pilotOffer") === "ra-boost";
+      if (boost && !boostForward) return error(response, 503, "LK_PILOT_RA_BOOST_NOT_ENABLED");
+      const init = { method, headers, body, redirect: "manual", signal };
+      const upstream = boost ? await boostForward(isolatedBoostQuote, init) : await requestUpstream(target, init);
       if (upstream.status >= 300 && upstream.status < 400) return error(response, 502, "LK_PILOT_UPSTREAM_REDIRECT");
       if (!(upstream.headers.get("content-type") ?? "").includes("application/json")) {
         return error(response, 502, "LK_PILOT_UPSTREAM_RESPONSE");
@@ -123,5 +127,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!directory || !Number.isSafeInteger(port) || !["https://padlhub.ru", "http://127.0.0.1:24927"].includes(pageOrigin)) {
     throw new Error("Usage: node scripts/lk-pilot/server.mjs OUTPUT_DIR [PORT] [PAGE_ORIGIN]");
   }
-  createPilotServer({ directory, pageOrigin }).listen(port, "127.0.0.1");
+  const boostForward = process.env.LK_TEST_ISOLATED_RA_BOOST_ENABLED === "true" ? fetch : undefined;
+  createPilotServer({ directory, pageOrigin, boostForward }).listen(port, "127.0.0.1");
 }

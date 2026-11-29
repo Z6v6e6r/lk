@@ -15,7 +15,7 @@ const facts = { activationDays: 0, type: "GROUP", variant: "DAYS", appliesTo: "C
   hasStudioLimitation: false, hasDirectionLimitation: false, hasTypeLimitation: false,
   hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false,
   availableStudios: [], availableDirections: [], availableTypes: [] };
-const terms = { tenantKey: "iSkq6G", state: "PUBLISHED", currency: "RUB", publicationDigest: "sha256:" + "a".repeat(64),
+const terms = { tenantKey: "iSkq6G", state: "PUBLISHED", currency: "RUB", saleEnabled: true, publicationDigest: "sha256:" + "a".repeat(64),
   validUntilMs: Date.now() + 300_000, productId: boost, productAmountMinor: 880_000, durationDays: 7,
   baseProducts: { [base]: "residency" }, providerFacts: facts, scopes: [{ targetKind: "NEW_GAME", stationId: station, scopeId: master }] };
 const root = "https://api.vivacrm.ru";
