@@ -6,12 +6,13 @@ import { SubscriptionPromoCodeDialog } from './SubscriptionPromoCodeDialog';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetchTournamentSubscriptionStatus, apiGetSubscriptionProduct } from '../../utils/apiClient';
 import { CABINET_URL } from '../../consts/api_config';
+import { RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import { RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase';
 import { SubscriptionStorefront } from './SubscriptionStorefront';
 import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentation } from './presentation';
 import {
   billingFromStatus, canContinue, energy5BillingOptions, storefrontPlanKeysForSearch,
-  friendshipBillingOptions, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, readSubHabProductPrice,
+  friendshipBillingOptions, isSubHabCatalogue, readSubHabProductPrice,
   scopedStorefrontStatuses, subHabAdditionalPlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
   parseFriendshipTwoHoursProduct, type StorefrontStatus, type SubHabPrices,
@@ -33,8 +34,8 @@ import markUrl from './assets/brand/подписка.svg';
 const PAYMENT_CONFIRM_ATTEMPTS = 3;
 const PAYMENT_CONFIRM_RETRY_MS = 4000;
 
-function readResidencyCheckoutPrice(product: unknown): number | null {
-  try { return parseZeroLiveProductQuote(product, 'residency', 'sub_hab').priceMinor; }
+function readSubHabCheckoutPrice(product: unknown, offer: 'residency' | 'ra-boost'): number | null {
+  try { return parseZeroLiveProductQuote(product, offer, 'sub_hab').priceMinor; }
   catch { return null; }
 }
 
@@ -56,7 +57,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   /** Provider price of the two-hour product, verified together with its direction scope. */
   const [twoHourProductPriceMinor, setTwoHourProductPriceMinor] = useState<number | null>(null);
   const [subHabPrices, setSubHabPrices] = useState<SubHabPrices>({
-    residency: null, residencyCheckout: null, raBoost: null,
+    residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null,
   });
   const [error, setError] = useState(false);
   const [promoSelection, setPromoSelection] = useState<{ productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
@@ -89,10 +90,12 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
         showSubHabOffers ? apiGetSubscriptionProduct(RA_BOOST_PRODUCT_ID, { signal, fresh: true }).catch(() => null) : null]);
         if (cancelled) return;
         const residencyProduct = !residencyResult?.error ? residencyResult?.data : null;
+        const raBoostProduct = !raBoostResult?.error ? raBoostResult?.data : null;
         setSubHabPrices({
           residency: readSubHabProductPrice(residencyProduct, RESIDENCY_PRODUCT_ID, 30),
-          residencyCheckout: readResidencyCheckoutPrice(residencyProduct),
-          raBoost: readSubHabProductPrice(!raBoostResult?.error ? raBoostResult?.data : null, RA_BOOST_PRODUCT_ID, 7),
+          residencyCheckout: readSubHabCheckoutPrice(residencyProduct, 'residency'),
+          raBoost: readSubHabProductPrice(raBoostProduct, RA_BOOST_PRODUCT_ID, 7),
+          raBoostCheckout: readSubHabCheckoutPrice(raBoostProduct, 'ra-boost'),
         });
         setTwoHourProductPriceMinor(twoHourProduct && !twoHourProduct.error
           ? parseFriendshipTwoHoursProduct(twoHourProduct.data) : null);

@@ -592,6 +592,7 @@ jobs:
           scripts/tests/lk1ActiveBookingLimit.test.mjs
           scripts/tests/pulkovoFriendship.test.mjs
           scripts/tests/patriotsFriendshipParity.test.mjs
+          scripts/tests/lk1RaBoostParity.test.mjs
           scripts/tests/vskFriendship.test.mjs
           scripts/tests/vskTilda.test.mjs
           scripts/tests/lk1PlanRulesResolver.test.mjs
