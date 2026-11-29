@@ -20,7 +20,7 @@ const orderId = '66666666-6666-4666-8666-666666666666';
 const payUrl = 'https://pay.vivacrm.ru/synthetic-ra-boost-checkout';
 const returnUrl = 'https://padlhub.ru/lk-test';
 const serviceToken = 'synthetic-service-token';
-const actorToken = 'Bearer synthetic-actor-token';
+const actorToken = 'Bearer test-token';
 const now = Date.now();
 const iso = (offset) => new Date(now + offset).toISOString();
 
