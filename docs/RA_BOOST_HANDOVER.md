@@ -32,9 +32,15 @@ b4c05a5857b480735ef276482a7b3c053532af8cfbf08a91564919fd35cb5eb5  scripts/valida
 1b9fd55546ce721a4a4ea3fdec3d7ec69539b9cb37a89a65a6125a24655714eb  docs/RA_BOOST_POLICY.md
 ```
 
-The composed Node-RED candidate is **not included**: it must be built from a fresh
-authorized preimage of the target flow, and no target preimage/RC0 manifest was
-available in this session. Compose with:
+A dry-run composition against the available 147 snapshot
+`147-source-20261120T083944Z.flow.json` (2026-11-20, not current RC0) succeeded:
+
+- preimage SHA-256 `a490eaa815ee3c3a28c727a92faa27971c4fb8defcfb3fb895ebf824069041dd`
+- candidate SHA-256 `7d3a12a87cbf789c0b1b7e66d3df1c8e146e669980ab6e8f60ef0ea47aefd086`
+- 5 678 → 5 693 nodes (+15), exact-graph contract validated, anchor and Mongo client present.
+
+The composed Node-RED candidate is **not included**: it must be rebuilt from the
+actual RC0 preimage of the target flow, and no current RC0 manifest was available. Compose with:
 
 ```sh
 node -e "const fs=require('fs');import('./scripts/patch_nodered_ra_boost_checkout.mjs').then(m=>{const r=m.composeRaBoostCheckout(fs.readFileSync(process.argv[1]),process.argv[2]);fs.writeFileSync(process.argv[3],r.candidateBytes)})" PREIMAGE.json DEPLOYMENT_ID CANDIDATE.json

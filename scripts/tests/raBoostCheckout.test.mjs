@@ -8,7 +8,6 @@ import {
 } from '../patch_nodered_ra_boost_checkout.mjs';
 
 const tenant = 'iSkq6G';
-const viva = 'https://api.vivacrm.ru';
 const prefix = '/lk/subscriptions/ra-boost';
 const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
 const amountMinor = 880000;
