@@ -59,7 +59,7 @@ import { isRequestTimeoutError, runWithAbortTimeout } from "./requestTimeout.ts"
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin.ts";
 import { nativeSubscriptionCancellationVerified, pollNativeSubscriptionCancellation, nativeCancellationRequestId } from "./nativeSubscriptionCancellation";
 import { SplitPaymentAmbiguityGuard } from "./splitPaymentAmbiguityGuard.ts";
-import { SplitCreateAttempts, isAmbiguousSplitCreate, recoverSplitCreateResult,
+import { SplitCreateAttempts, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, recoverSplitCreateResult,
   pendingSplitCreateResult, type SplitCreateResultBinding } from "./splitCreateRecovery.ts";
 import { createTournamentParticipantReader } from "./tournamentParticipantRead.ts";
 import {
@@ -9127,13 +9127,6 @@ function buildPadelSplitRequest(
 }
 
 const PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS = 10_000;
-const PADEL_SPLIT_AMBIGUOUS_STATES = new Set([
-  "PENDING_CONFIRMATION",
-  "SUBSCRIPTION_ENTITLEMENT_CONFIRMATION_PENDING",
-  "SUBSCRIPTION_ENTITLEMENT_CONFIRM_PENDING",
-  "SUBSCRIPTION_BOOKING_CONFIRMED_RECONCILIATION_REQUIRED",
-  "SUBSCRIPTION_ENTITLEMENT_CONFIRMED_RECONCILIATION_REQUIRED",
-]);
 let browserPadelSplitAmbiguityGuard: SplitPaymentAmbiguityGuard | null = null;
 
 function getBrowserPadelSplitAmbiguityGuard(): SplitPaymentAmbiguityGuard | null {
@@ -9200,20 +9193,6 @@ function markPadelSplitDecisionSettled(
   );
 }
 
-function hasPadelSplitAmbiguousState(value: unknown, seen = new Set<unknown>()): boolean {
-  if (!value || seen.has(value)) return false;
-  if (typeof value === "string") {
-    return PADEL_SPLIT_AMBIGUOUS_STATES.has(value.trim().toUpperCase());
-  }
-  if (typeof value !== "object") return false;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.some((item) => hasPadelSplitAmbiguousState(item, seen));
-  }
-  return ["code", "state", "reasonCode", "details", "raw", "error", "data"]
-    .some((key) => hasPadelSplitAmbiguousState((value as Record<string, unknown>)[key], seen));
-}
-
 async function requestPadelSplitPayment(
   splitRequest: ReturnType<typeof buildPadelSplitRequest>,
   baseUrl: string,
@@ -9256,9 +9235,11 @@ async function requestPadelSplitPayment(
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
     );
-    const ambiguous = hasPadelSplitAmbiguousState(response.data)
-      || hasPadelSplitAmbiguousState(response.error?.raw)
-      || (response.error != null && ((response.status ?? 0) >= 500 || response.status === null));
+    const ambiguous = splitRequest.path.startsWith("/lk/games/split/create?")
+      ? isAmbiguousSplitCreate(response)
+      : hasPadelSplitAmbiguousState(response.data)
+        || hasPadelSplitAmbiguousState(response.error?.raw)
+        || (response.error != null && ((response.status ?? 0) >= 500 || response.status === null));
     if (ambiguous || response.error == null) {
       ambiguityGuard?.markAmbiguous(ambiguityScope, ambiguityIntent);
     } else {
@@ -10637,14 +10618,74 @@ export async function apiFetchSubscriptioName(subId: string, _phone: string): Pr
   });
 }
 
+export const SUBSCRIPTION_NAME_BATCH_LIMIT = 12;
+const SUBSCRIPTION_NAME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isSubscriptionNameLookupId(value: unknown): value is string {
+  return typeof value === "string" && SUBSCRIPTION_NAME_ID.test(value);
+}
+
+interface SubscriptionNameBatch {
+  content: { subscriptionId: string; sertName: string }[];
+}
+
+function normalizeSubscriptionNames(value: unknown, requested: Set<string>): SubscriptionNameBatch | null {
+  if (!isRecord(value) || !Array.isArray(value.content) || value.content.length > requested.size) return null;
+  const seen = new Set<string>();
+  const content: SubscriptionNameBatch["content"] = [];
+  for (const item of value.content) {
+    if (!isRecord(item) || typeof item.subscriptionId !== "string" || !requested.has(item.subscriptionId)
+      || seen.has(item.subscriptionId) || typeof item.sertName !== "string" || item.sertName.length > 500
+      || !item.sertName.trim()) return null;
+    seen.add(item.subscriptionId);
+    content.push({ subscriptionId: item.subscriptionId, sertName: item.sertName.trim() });
+  }
+  return { content };
+}
+
+export async function apiFetchSubscriptionNames(ids: string[]): Promise<ApiResult<SubscriptionNameBatch>> {
+  const unique = [...new Set(ids)].sort();
+  if (!unique.length || unique.length > SUBSCRIPTION_NAME_BATCH_LIMIT || !unique.every(isSubscriptionNameLookupId)
+    || new Set(unique.map(id => id.toLowerCase())).size !== unique.length) {
+    return { data: null, error: { status: 400, message: "Некорректный список абонементов" }, status: 400 };
+  }
+  const token = readAuthToken();
+  if (!token) return { data: null, error: { status: 401, message: "Не авторизован" }, status: 401 };
+  const requested = new Set(unique);
+  const result = await readSubscriptionSnapshot<SubscriptionNameBatch>({
+    key: JSON.stringify(["names", unique, API_BASE, TENANT_KEY, SERV2, SERV2_FALLBACK, IS_DEV_RELEASE_CHANNEL]),
+    token,
+    currentToken: readAuthToken,
+    sanitize: value => {
+      const normalized = normalizeSubscriptionNames(value, requested);
+      return normalized?.content.length === requested.size ? normalized : null;
+    },
+    load: async () => {
+      const response = await fetchSubscriptionProduct<SubscriptionNameBatch>(`/lk/subscriptions/product?subIds=${encodeURIComponent(unique.join(","))}`, token);
+      if (response.error) return response;
+      const data = normalizeSubscriptionNames(response.data, requested);
+      return data
+        ? { data, error: null, status: response.status }
+        : { data: null, error: { status: null, message: "Некорректный ответ со списком названий" }, status: null };
+    },
+  });
+  return readAuthToken() === token ? result : {
+    data: null, error: { status: 409, message: "Сессия изменилась. Обновите список абонементов." }, status: 409,
+  };
+}
+
 async function fetchSubscriptionName(subId: string): Promise<ApiResult<SubscriptionName>> {
+  return fetchSubscriptionProduct(`/lk/subscriptions/product?subId=${encodeURIComponent(subId)}`);
+}
+
+async function fetchSubscriptionProduct<T>(path: string, token?: string): Promise<ApiResult<T>> {
   const candidates = resolveLkApiBaseUrlCandidates(SERV2, SERV2_FALLBACK);
   try {
     return await runWithAbortTimeout(35_000, async (signal) => {
-      let result: ApiResult<SubscriptionName> = { data: null, error: { status: null, message: "Ошибка сети" }, status: null };
+      let result: ApiResult<T> = { data: null, error: { status: null, message: "Ошибка сети" }, status: null };
       for (const baseUrl of candidates.length ? candidates : [getServ2Origin()]) {
-        result = await rawRequest<SubscriptionName>(`/lk/subscriptions/product?subId=${encodeURIComponent(subId)}`, {
-          method: "GET", auth: true, baseUrl, signal,
+        result = await rawRequest<T>(path, {
+          method: "GET", auth: true, baseUrl, signal, headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
         if (signal.aborted || (result.status !== null && result.status < 500)) break;
       }
@@ -11514,10 +11555,10 @@ export async function apiGetSubscriptionsForSale() {
  * anonymous reads, so a public page can verify the exact product identity, price,
  * period and the direction/type scope it promises before it offers the plan.
  */
-export async function apiGetSubscriptionProduct(productId: string, options: { signal?: AbortSignal } = {}) {
+export async function apiGetSubscriptionProduct(productId: string, options: { signal?: AbortSignal; fresh?: boolean } = {}) {
   return request<unknown>(
     `${API_BASE}/end-user/api/v1/${TENANT_KEY}/products/subscriptions/${encodeURIComponent(productId)}`,
-    { method: "GET", retries: 1, signal: options.signal },
+    { method: "GET", retries: options.fresh ? 0 : 1, signal: options.signal, ...(options.fresh ? { cache: "no-store" } : {}) },
   );
 }
 

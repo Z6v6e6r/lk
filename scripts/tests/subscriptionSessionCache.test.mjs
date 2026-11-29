@@ -135,6 +135,58 @@ test('actual list API facade uses snapshot and preserves query variants', async 
   await api({ includeFinished: true, size: 1000 }); assert.equal(calls.length, 3);
 });
 
+function nameBatchApi(fetchProduct) {
+  const source = fs.readFileSync('src/utils/apiClient.ts', 'utf8');
+  const body = source.slice(source.indexOf('export const SUBSCRIPTION_NAME_BATCH_LIMIT'), source.indexOf('async function fetchSubscriptionName('));
+  const js = ts.transpileModule(body.replaceAll('export ', ''), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const { cache } = browser();
+  let auth = token('a');
+  const read = new Function('API_BASE', 'TENANT_KEY', 'SERV2', 'SERV2_FALLBACK', 'IS_DEV_RELEASE_CHANNEL',
+    'readAuthToken', 'readSubscriptionSnapshot', 'fetchSubscriptionProduct', 'isRecord', `${js}; return apiFetchSubscriptionNames;`)(
+    'https://fixture.invalid', 'tenant', 'https://serv.invalid', '', false, () => auth, cache.readSubscriptionSnapshot,
+    fetchProduct, value => value !== null && typeof value === 'object' && !Array.isArray(value));
+  return { read, setToken: next => { auth = next; } };
+}
+
+test('batch names have one sorted, account-scoped cache key and preserve only requested display fields', async () => {
+  const id1 = randomUUID(), id2 = randomUUID(), calls = [];
+  const content = [{ subscriptionId: id1, sertName: ' A ', productId: 'ignore' }, { subscriptionId: id2, sertName: 'B' }];
+  const api = nameBatchApi(async (path, auth) => { calls.push({ path, auth }); return ok({ content }); });
+  const [first, second] = await Promise.all([api.read([id1, id2]), api.read([id2, id1, id2])]);
+  assert.deepEqual(first.data, { content: [{ subscriptionId: id1, sertName: 'A' }, { subscriptionId: id2, sertName: 'B' }] });
+  assert.deepEqual(JSON.parse(JSON.stringify(second.data)), first.data);
+  assert.equal(calls.length, 1);
+  assert.equal(new URL(calls[0].path, 'https://fixture.invalid').searchParams.get('subIds'), [id1, id2].sort().join(','));
+  assert.equal(calls[0].auth, token('a'));
+  api.setToken(token('b'));
+  await api.read([id1, id2]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].auth, token('b'));
+});
+
+test('fresh batch results reject extras and duplicates, and partial results do not suppress future loads', async () => {
+  const id1 = randomUUID(), id2 = randomUUID();
+  const first = { subscriptionId: id1, sertName: 'A' };
+  let content = [first], calls = 0;
+  const api = nameBatchApi(async () => { calls++; return ok({ content }); });
+  assert.deepEqual((await api.read([id1, id2])).data, { content });
+  content = [first, { subscriptionId: randomUUID(), sertName: 'Other' }];
+  assert.equal((await api.read([id1, id2])).data, null);
+  content = [first, first];
+  assert.equal((await api.read([id1, id2])).data, null);
+  assert.equal(calls, 3);
+});
+
+test('an in-flight batch result is discarded when its authentication session changes', async () => {
+  const id = randomUUID(), started = deferred(), finish = deferred();
+  const api = nameBatchApi(async () => { started.resolve(); return finish.promise; });
+  const read = api.read([id]);
+  await started.promise;
+  api.setToken(token('b'));
+  finish.resolve(ok({ content: [{ subscriptionId: id, sertName: 'A' }] }));
+  assert.equal((await read).status, 409);
+});
+
 test('cached annual discount candidates retain product, ownership and lifecycle evidence', () => {
   const { cache } = browser();
   const source = fs.readFileSync('src/utils/tournamentSignupApi.ts', 'utf8');

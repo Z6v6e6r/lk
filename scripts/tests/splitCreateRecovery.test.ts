@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { SplitCreateAttempts, confirmedSplitCreateResult, recoverSplitCreateResult,
-  isAmbiguousSplitCreate, pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
+  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
+import { SplitPaymentAmbiguityGuard } from '../../src/utils/splitPaymentAmbiguityGuard.ts';
+import type { ApiResult } from '../../src/utils/apiClient.ts';
 import { moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
 import { hasDeterministicSubscriptionDecision } from '../../src/utils/subscriptionDecisionContract.ts';
 
@@ -63,14 +65,20 @@ test('abort and auth change discard even a late successful status response', asy
 
 const source = fs.readFileSync('src/utils/apiClient.ts', 'utf8');
 const ast = ts.createSourceFile('apiClient.ts', source, ts.ScriptTarget.Latest, true);
-const fn = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'requestPadelSplitCreateWithPendingPoll');
-assert.ok(fn);
-const emitted = ts.transpileModule(fn.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-function harness() {
+function emitApiFunctions(...names: string[]) {
+  const functions = names.map((name) => {
+    const fn = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name);
+    assert.ok(fn);
+    return fn.getText(ast);
+  });
+  return ts.transpileModule(functions.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+}
+const emitted = emitApiFunctions('requestPadelSplitCreateWithPendingPoll');
+function harness(splitCreateAttempts = new SplitCreateAttempts()) {
   const calls: { method: string; path?: string; ref?: string }[] = [];
   let session = 'synthetic-session', reads = 0;
   const context = {
-    URLSearchParams, AbortController, readAuthToken: () => session, splitCreateAttempts: new SplitCreateAttempts(),
+    URLSearchParams, AbortController, readAuthToken: () => session, splitCreateAttempts,
     isRecord: (value: unknown) => !!value && typeof value === 'object',
     getSplitCreateAttempts: () => context.splitCreateAttempts,
     isAmbiguousSplitCreate, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
@@ -93,6 +101,75 @@ function harness() {
     run({ operationId: binding.operationId, path: '/lk/games/split/create?operationId=' + binding.operationId }, '', p,
       { delaysMs: [0, 0, 0], wait: async () => {}, ...options }) };
 }
+
+function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, string>()) {
+  const storage = { getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => { saved.set(key, value); } };
+  const h = harness(new SplitCreateAttempts(storage));
+  const guard = new SplitPaymentAmbiguityGuard(storage);
+  Object.assign(h.context, {
+    PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS: 10_000,
+    getBrowserPadelSplitAmbiguityGuard: () => guard,
+    buildPadelSplitPaymentPayload: (params: Record<string, unknown>) => params,
+    isRequestTimeoutError: () => false,
+    hasPadelSplitAmbiguousState,
+    request: async (path: string, options: { method: string; body?: string; retries: number }) => {
+      assert.equal(options.retries, 0);
+      h.calls.push({ method: options.method, path, ref: options.body ? JSON.parse(options.body).paymentRef : undefined });
+      return options.method === 'POST' ? reply : pending();
+    },
+  });
+  vm.runInContext(emitApiFunctions('hashPadelSplitAmbiguityKey', 'buildPadelSplitAmbiguityScope',
+    'buildPadelSplitAmbiguityIntent', 'requestPadelSplitPayment'), h.context);
+  return { ...h, tryCard: () => h.context.requestPadelSplitPayment({ path: '/lk/games/split/create', options: {} },
+    '', { ...h.params, paymentMode: 'one_time', clientSubscriptionId: null } as typeof h.params) };
+}
+
+const tokenRefresh = { error: 'Авторизация Viva временно обновляется',
+  details: { code: 'VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS', retryAfterSeconds: 1 } };
+const refusal = (status: number | null, raw: unknown) => ({ data: null, status, error: { status, message: 'refusal', raw } });
+
+test('direct token-refresh refusal closes the attempt without GET and permits an explicit submission', async () => {
+  const saved = new Map<string, string>();
+  const h = transportHarness(refusal(503, tokenRefresh), saved);
+  let recovering = false;
+  assert.equal((await h.run({ onRecovery: () => { recovering = true; } })).status, 503);
+  assert.equal(recovering, false);
+  assert.equal(h.context.splitCreateAttempts.has(binding.operationId), false);
+  assert.deepEqual(h.calls.map(c => c.method), ['POST']);
+  const manual = await h.run({}, { ...h.params, paymentRef: 'manual-ref' });
+  assert.equal(manual.status, 503);
+  assert.deepEqual(h.calls.map(c => c.ref), [binding.paymentRef, 'manual-ref']);
+  await h.tryCard();
+  assert.deepEqual(h.calls.map(c => c.method), ['POST', 'POST', 'POST']);
+});
+
+test('unknown responses protect the original attempt across reload and block another payment mode', async () => {
+  for (const reply of [
+    refusal(null, { code: 'REQUEST_TIMEOUT' }),
+    refusal(408, tokenRefresh),
+    refusal(503, { details: { upstream: tokenRefresh } }),
+    refusal(503, { ...tokenRefresh, details: { ...tokenRefresh.details, compensation: { state: 'unknown' } } }),
+    refusal(503, { ...tokenRefresh, details: { code: tokenRefresh.details.code } }),
+    refusal(503, { code: 'OTHER_SERVER_ERROR' }),
+    refusal(409, { code: 'PENDING_CONFIRMATION' }),
+  ]) {
+    const saved = new Map<string, string>();
+    const h = transportHarness(reply, saved);
+    assert.equal((await h.run()).status, 202);
+    assert.deepEqual(h.calls.map(c => c.method), ['POST', 'GET', 'GET', 'GET']);
+
+    const reload = transportHarness(reply, saved);
+    assert.equal(reload.context.splitCreateAttempts.paymentRef(binding.operationId), binding.paymentRef);
+    assert.equal((await reload.tryCard()).status, 409);
+    assert.equal((await reload.run({}, { ...reload.params, paymentRef: 'after-reload' })).status, 202);
+    assert.deepEqual(reload.calls.map(c => c.method), ['GET', 'GET', 'GET']);
+    for (const call of reload.calls) {
+      assert.equal(call.path, '/lk/games/split/create-result?operationId=' + binding.operationId);
+    }
+    assert.equal(reload.context.splitCreateAttempts.has(binding.operationId), true);
+  }
+});
 test('actual CREATE adapter: one original POST, GET-only late recovery, same paymentRef on later checks', async () => {
   const h = harness();
   assert.equal((await h.run()).status, 200);

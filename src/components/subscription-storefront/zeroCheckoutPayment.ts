@@ -6,10 +6,12 @@ import { readSubscriptionPromoTransactionPaid } from '../../utils/subscriptionPr
 import { apiBuySubscroption, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, request, getServ2Origin } from '../../utils/apiClient';
 import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
 import { API_BASE, TENANT_KEY } from '../../consts/api_config';
+import { RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
+import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
 
 export const ZERO_CHECKOUT_RETURN = 'phCheckoutReturn';
 const ATTEMPT_PREFIX = 'padlhub_zero_checkout_attempt_v1:';
@@ -53,7 +55,7 @@ export interface ZeroOffer {
   label: string;
   period: string;
   planId: string;
-  billingOptionId: 'monthly' | 'annual' | 'monthly-two-hours';
+  billingOptionId: StorefrontBillingOptionId;
   target: ReturnType<typeof resolveStorefrontBillingTarget> | null;
   promo: ReturnType<typeof resolveStorefrontPromo> | null;
   /** Catalogue price for direct products the status API does not know about. */
@@ -65,23 +67,34 @@ export interface ZeroOffer {
 const liveProductIds: Record<string, string> = {
   vsk: VSK_PRODUCT_ID,
   residency: '4037a3a3-e551-4f9a-a9db-1410e46b8635',
+  'ra-boost': RA_BOOST_PRODUCT_ID,
   'friendship-two-hours': '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e',
 };
 
 export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
 
+const RA_BOOST_DIRECTIONS = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
+  5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291];
+const RA_BOOST_TYPES = [605, 839, 847, 1013, 1613, 2349];
+
+function exactVivaScope(rows: unknown, expected: readonly number[]): boolean {
+  if (!Array.isArray(rows) || rows.length !== expected.length) return false;
+  const ids = rows.map(row => row?.id);
+  return expected.every(id => ids.includes(id));
+}
+
 /** Public subscription resources omit admin-only productType/showToUser fields.
  * This proves exact product terms, not catalogue visibility or resident benefits.
  */
-export function parseZeroLiveProductQuote(payload: unknown, key: string): ZeroOfferQuote {
+export function parseZeroLiveProductQuote(payload: unknown, key: string, catalogue?: 'sub_hab'): ZeroOfferQuote {
   if (!Object.prototype.hasOwnProperty.call(liveProductIds, key)
     || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Product unavailable');
   const product = payload as Record<string, unknown>;
   if (product.id !== liveProductIds[key] || !Number.isSafeInteger(product.cost) || Number(product.cost) <= 0
-    || product.validityDays !== 30 || product.visits !== 30
+    || product.validityDays !== (key === 'ra-boost' ? 7 : 30) || product.visits !== 30
     || !Number.isSafeInteger(product.activationDays) || Number(product.activationDays) < 0
     || product.type !== 'GROUP' || product.variant !== 'BY_VISITS' || product.appliesTo !== 'BOOKING'
-    || ('showToUser' in product && product.showToUser !== true)
+    || ('showToUser' in product && product.showToUser !== true) || product.onlyInternalSale === true
     || ('productType' in product && product.productType !== 'SUBSCRIPTION')) throw new Error('Product terms mismatch');
   const priceMinor = product.discountPrice ?? product.cost;
   if (!Number.isSafeInteger(priceMinor) || Number(priceMinor) <= 0 || Number(priceMinor) > Number(product.cost)) {
@@ -105,15 +118,33 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string): ZeroOf
   } else if (key === 'friendship-two-hours') {
     if (!scope(product.hasDirectionLimitation, product.availableDirections, [4588, 5278])
       || !scope(product.hasTypeLimitation, product.availableTypes, [1613, 839])) throw new Error('Product coverage mismatch');
-  } else if (product.activationDays !== 0 || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== false
-    || product.hasTypeLimitation !== true || !Array.isArray(product.availableTypes)
-    || product.availableTypes.length !== 1 || product.availableTypes[0]?.id !== 2572) {
-    throw new Error('Residency product coverage mismatch');
+  } else if (key === 'ra-boost') {
+    if (catalogue !== 'sub_hab' || product.cost !== RA_BOOST_PRICE_MINOR || priceMinor !== RA_BOOST_PRICE_MINOR
+      || product.activationDays !== 1 || product.validityMonths !== null || product.freezingDays !== 0
+      || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true || product.hasTypeLimitation !== true
+      || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false
+      || !exactVivaScope(product.availableDirections, RA_BOOST_DIRECTIONS)
+      || !exactVivaScope(product.availableTypes, RA_BOOST_TYPES)) throw new Error('RA Boost product coverage mismatch');
+  } else {
+    const types = Array.isArray(product.availableTypes) ? product.availableTypes.map(row => row?.id) : [];
+    const legacyScope = product.hasDirectionLimitation === false && types.length === 1 && types[0] === 2572;
+    const tournamentScope = catalogue === 'sub_hab' && product.hasDirectionLimitation === true
+      && Array.isArray(product.availableDirections) && product.availableDirections.length === 1
+      && product.availableDirections[0]?.id === 7291
+      && types.length === 2 && types.includes(839) && types.includes(2572)
+      && product.validityMonths === null && product.freezingDays === 0
+      && product.hasDayLimitation === false && product.hasTimeRangeLimitation === false && product.hasDayTimeLimitation === false;
+    if (product.activationDays !== 0 || product.hasStudioLimitation !== false
+      || product.hasTypeLimitation !== true || (!legacyScope && !tournamentScope)) {
+      throw new Error('Residency product coverage mismatch');
+    }
   }
   return { priceMinor: Number(priceMinor), activationDays: Number(product.activationDays) };
 }
 
 export function resolveZeroOffer(key: string): ZeroOffer | null {
+  if (key === 'ra-boost') return { key, label: 'РАбуста', period: '7 дней', planId: key,
+    billingOptionId: 'weekly', target: null, promo: null, liveProductId: RA_BOOST_PRODUCT_ID };
   if (Object.prototype.hasOwnProperty.call(liveProductIds, key)) return {
     key, label: key === 'vsk' ? 'Дружба.ВСК' : key === 'residency' ? 'Резидентство ПадлхАБ' : 'Дружба 2.0', period: '30 дней',
     planId: key === 'vsk' || key === 'residency' ? key : 'friendship',
@@ -162,7 +193,22 @@ export function parsePatriotsProductPrice(payload: unknown): number {
   return product.cost;
 }
 
+function isSubHabDirectCheckout(key: string): boolean {
+  if (key !== 'residency' && key !== 'ra-boost') return false;
+  const url = new URL(window.location.href);
+  return isSubHabCatalogue(url.pathname, url.search);
+}
+
+export function canOpenZeroOffer(key: string): boolean {
+  return key === 'ra-boost'
+    ? isSubHabDirectCheckout(key) && (RA_BOOST_SALE_ENABLED || hasRecordedZeroAttempt(key))
+    : resolveZeroOffer(key) !== null;
+}
+
 export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Promise<ZeroOfferQuote> {
+  if (key === 'ra-boost' && (!RA_BOOST_SALE_ENABLED || !isSubHabDirectCheckout(key))) {
+    throw new StorefrontPaymentError('Предложение недоступно.');
+  }
   const offer = resolveZeroOffer(key);
   if (!offer?.liveProductId) return { priceMinor: await loadZeroOfferPrice(key, signal) };
   const product = await request<unknown>(
@@ -171,7 +217,8 @@ export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Pro
   );
   try {
     if (product.error) throw new Error('Product unavailable');
-    const quote = parseZeroLiveProductQuote(product.data, key);
+    const catalogue = isSubHabDirectCheckout(key) ? 'sub_hab' : undefined;
+    const quote = parseZeroLiveProductQuote(product.data, key, catalogue);
     if (key === 'friendship-two-hours') {
       const status = await request<unknown>('/lk/tournaments/summer-subscription/status?counterKey=friendship_two_hours',
         { method: 'GET', cache: 'no-store', baseUrl: getServ2Origin() || '', signal, retries: 0 });
@@ -277,6 +324,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
   const offer = resolveZeroOffer(key);
   if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || expectedPrice <= 0) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
   if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
+  const subHabDirect = isSubHabDirectCheckout(key);
   const sharedProductId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
   const create = () => navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     if (!lock || hasZeroAttempt(key)) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
@@ -314,10 +362,16 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const ids = [result.data.transactionId, result.data.id].filter((id): id is string => typeof id === 'string' && Boolean(id.trim()));
         if (new Set(ids).size > 1) throw new Error('Conflicting transaction ids');
         const transactionId = ids[0];
-        if (transactionId) { saveAttempt({ ...attempt, transactionId }); if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { transactionId }); }
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
-        if (toPay !== price && !(paid === true && toPay === 0)) throw new Error('Transaction price mismatch');
+        const priceMismatch = toPay !== price && !(paid === true && toPay === 0);
+        const unverifiedInvoice = priceMismatch || (subHabDirect && (!transactionId || (paid === true && Boolean(paymentUrl))));
+        if (transactionId) {
+          // Keep custody of an unverified invoice and block subsequent attempts to resume its link.
+          saveAttempt({ ...attempt, transactionId, state: subHabDirect && unverifiedInvoice ? 'failed' : 'pending' });
+          if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { transactionId });
+        }
+        if (unverifiedInvoice) throw new Error('Transaction terms unverified');
         if (paymentUrl) return { status: 'redirect' as const, paymentUrl: bankUrl(paymentUrl) };
         if (paid === true && (toPay == null || toPay === 0)) {
           saveAttempt({ ...attempt, state: 'paid', ...(transactionId ? { transactionId } : {}) });

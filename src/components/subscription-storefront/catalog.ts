@@ -10,6 +10,93 @@ export function storefrontPlanKeysForSearch(search: string): readonly Storefront
     : storefrontPlanKeys.filter(key => key !== 'academy');
 }
 
+export function isSubHabCatalogue(pathname: string, search: string): boolean {
+  const params = new URLSearchParams(search);
+  return (pathname === '/sub_hab' || pathname === '/sub_hab/')
+    && params.get('plans') !== 'ra,academy'
+    && normalizeStorefrontVariant(params.get('variant')) !== ATLANTY_VARIANT
+    && !params.has('offer') && !params.has('offerKey');
+}
+
+export const RA_BOOST_PRICE_MINOR = 880000;
+export const RA_BOOST_SALE_ENABLED = import.meta.env?.VITE_SUB_HAB_RA_BOOST_SALE === 'true';
+
+/** A catalogue price is informational until the checkout validates the product terms. */
+export function readSubHabProductPrice(payload: unknown, productId: string, validityDays: number): number | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const product = payload as Record<string, unknown>;
+  const price = product.discountPrice ?? product.cost;
+  return product.id === productId && product.validityDays === validityDays
+    && typeof product.cost === 'number' && Number.isSafeInteger(product.cost)
+    && typeof price === 'number' && Number.isSafeInteger(price) && price > 0 && price <= product.cost
+    ? price : null;
+}
+
+export interface SubHabPrices {
+  residency: number | null;
+  residencyCheckout: number | null;
+  raBoost: number | null;
+  raBoostCheckout: number | null;
+}
+
+export function subHabAdditionalPlans(
+  prices: SubHabPrices,
+  raBenefits: SubscriptionPlanView['benefitGroups'],
+): SubscriptionPlanView[] {
+  const canBuyResidency = prices.residency !== null && prices.residency === prices.residencyCheckout;
+  const canBuyRaBoost = RA_BOOST_SALE_ENABLED && prices.raBoost !== null && prices.raBoost === prices.raBoostCheckout;
+  return [
+    {
+      id: 'residency',
+      label: 'Резидент',
+      artUrl: new URL('./assets/plan-art/resident.svg', import.meta.url).href,
+      benefitGroups: [
+        {
+          id: 'discounts',
+          title: 'Скидки',
+          items: [
+            { id: 'game', badge: '30%', label: 'На создание открытой игры и участие в ней' },
+            { id: 'group', badge: '50%', label: 'На групповые тренировки в программе' },
+          ],
+        },
+        {
+          id: 'equipment',
+          title: 'На время игры на участвующих станциях',
+          items: [
+            { id: 'racket', label: 'Ракетка' },
+            { id: 'towel', label: 'Полотенце' },
+          ],
+        },
+      ],
+      billingOptions: [{
+        id: 'monthly',
+        label: '30 дней',
+        priceSuffix: '/ 30 дней',
+        priceMinor: canBuyResidency ? prices.residencyCheckout : null,
+        informationalPriceMinor: prices.residency ?? undefined,
+        ctaDisabled: !canBuyResidency,
+        ctaLabel: canBuyResidency ? 'Стать резидентом' : 'Сейчас недоступно',
+      }],
+    },
+    {
+      id: 'ra-boost',
+      label: 'РАбуста',
+      artUrl: new URL('./assets/plan-art/ra-boost.svg', import.meta.url).href,
+      benefitGroups: raBenefits,
+      billingOptions: [{
+        id: 'weekly',
+        label: '7 дней',
+        priceSuffix: '/ 7 дней',
+        priceMinor: canBuyRaBoost ? prices.raBoostCheckout : null,
+        informationalPriceMinor: prices.raBoost ?? undefined,
+        ctaDisabled: !canBuyRaBoost,
+        ctaLabel: canBuyRaBoost ? 'Купить РАбуста' : 'Пока недоступно',
+        statusMessage: 'Условия подписки «РА» на 7 дней',
+      }],
+    },
+  ];
+}
+
 export interface StorefrontStatus {
   counterKey: string | null;
   priceMinor: number | null;

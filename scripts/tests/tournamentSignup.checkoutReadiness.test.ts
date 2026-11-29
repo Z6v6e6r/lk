@@ -8,6 +8,51 @@ const pageSource = fs.readFileSync(
   "utf8",
 );
 
+test("pilot card loads without the list and returning to the list does not reopen the card", () => {
+  const source = ts.createSourceFile("page.tsx", pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let shouldLoadList: ts.Expression | undefined;
+  let loadListEffect: ts.Expression | undefined;
+  let autoOpenEffect: ts.Expression | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === "shouldLoadTournamentList") {
+      shouldLoadList = node.initializer;
+    }
+    if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect") {
+      const effect = node.arguments[0];
+      const text = effect?.getText(source);
+      if (text?.includes("listMountedRef.current = true")) loadListEffect = effect;
+      if (text?.includes("findTournamentByDeepLink(items")
+        && text.includes("deepLinkAutoOpenKeyRef")) autoOpenEffect = effect;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.ok(shouldLoadList && loadListEffect && autoOpenEffect);
+  const runListEffect = new Function("IS_READ_ONLY_PILOT", "selectedId", "refreshTournamentList",
+    "listMountedRef", "listRequestIdRef",
+    `const shouldLoadTournamentList = ${shouldLoadList.getText(source)}; return (${loadListEffect.getText(source)})();`);
+  let requests = 0;
+  const refresh = () => { requests++; };
+  const mounted = { current: false };
+  const requestId = { current: 0 };
+  const cleanup = runListEffect(true, "tournament-id", refresh, mounted, requestId);
+  assert.equal(requests, 0, "an unavailable list cannot restart the direct card's checkout");
+  cleanup();
+  assert.equal(mounted.current, false);
+  assert.equal(requestId.current, 1);
+  runListEffect(true, null, refresh, mounted, requestId);
+  assert.equal(requests, 1, "back loads the list");
+  runListEffect(false, "tournament-id", refresh, mounted, requestId);
+  assert.equal(requests, 2, "ordinary LK still loads the list while showing a card");
+
+  const runAutoOpen = new Function("IS_READ_ONLY_PILOT", "targetDeepLinkKey", "selectedId",
+    "targetTournamentId", "targetTournamentSlug", "items", "findTournamentByDeepLink",
+    `return (${autoOpenEffect.getText(source)})();`);
+  runAutoOpen(true, "tournament-id", null, "tournament-id", null, [], () => {
+    assert.fail("a direct pilot link must not reopen after the user goes back");
+  });
+});
+
 test("automatic tournament checkout waits for the current registration lookup", () => {
   assert.match(
     pageSource,
@@ -79,8 +124,14 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
       setActionLoading: (value: boolean) => { state.actionLoading = value; },
       setError: (value: string | null) => { state.error = value; },
       setCheckoutResolvedFor: () => {}, checkoutRequestIdRef: { current: 0 }, detail: null, selectedTournament: null,
+      discountPrefetchRef: { current: null },
+      getLkPilotAssetBase: () => null,
       findTournamentSkinPriceLabel: () => null,
-      apiFetchTournamentVivaCheckout: async () => { requests++; return result; },
+      apiFetchTournamentVivaCheckout: async (_id: string, options: Record<string, unknown>) => {
+        assert.equal(options.pilotDiscountPreview, undefined, "ordinary checkout must not start a pilot preview");
+        requests++;
+        return result;
+      },
       apiFetchTournamentVivaPublicCheckout: async () => { throw new Error("Unexpected guest checkout"); },
     };
     const loadCheckout = (mode: string) => {

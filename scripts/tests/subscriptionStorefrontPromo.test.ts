@@ -1,5 +1,9 @@
 import { parseZeroOperationLink } from '../../src/components/subscription-storefront/zeroCheckoutResume.ts';
 import { hasVerifiedCheckoutReset, parseZeroAttempt } from '../../src/components/subscription-storefront/zeroCheckoutCustody.ts';
+import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
+import { fastOfferKey } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
+import * as storefrontCatalog from '../../src/components/subscription-storefront/catalog.ts';
+const { isSubHabCatalogue } = storefrontCatalog;
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -22,6 +26,8 @@ function loadModule<T>(file: string, stubs: Record<string, unknown> = {}, global
 
 const catalog = loadModule<typeof import('../../src/utils/tournamentSubscriptionCatalog')>('utils/tournamentSubscriptionCatalog.ts');
 const promo = loadModule<typeof import('../../src/components/subscription-storefront/promo')>('components/subscription-storefront/promo.ts', catalog);
+const { legacyZeroOffersForProduct } = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutProducts')>(
+  'components/subscription-storefront/zeroCheckoutProducts.ts', { ...catalog, ...storefrontCatalog, ...promo, RA_BOOST_PRODUCT_ID });
 const fixturePhone = `+${'7'}${'900000000'}`;
 
 function paymentFixture() {
@@ -221,13 +227,20 @@ const liveProductFixture = (key: string, changes: Record<string, unknown> = {}) 
   ...changes,
 });
 
+const raBoostProductFixture = () => liveProductFixture('ra-boost', {
+  id: RA_BOOST_PRODUCT_ID, cost: 880000, discountPrice: null, validityDays: 7, validityMonths: null, freezingDays: 0,
+  availableDirections: [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
+    5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291].map(id => ({ id })),
+  availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
+});
+
 function zeroFixture(overrides: Record<string, unknown> = {}) {
   const f = paymentFixture();
   let result: any = { data: { paymentUrl: 'https://bank.example/zero', toPay: 680000 }, error: null };
   let confirmation: any = { data: { paid: true, failed: false, status: 'PAID' } };
   let price = 980000;
   let availability = true;
-  const liveProducts = { vsk: liveProductFixture('vsk'), residency: liveProductFixture('residency'), 'friendship-two-hours': liveProductFixture('friendship-two-hours') };
+  const liveProducts = { vsk: liveProductFixture('vsk'), residency: liveProductFixture('residency'), 'friendship-two-hours': liveProductFixture('friendship-two-hours'), 'ra-boost': raBoostProductFixture() };
   let twoHourStatus: Record<string, unknown> = { counterKey: 'friendship_two_hours', productId: liveProducts['friendship-two-hours'].id,
     priceMinor: 1980000, canPurchase: true, bindingReady: true, unlimited: true, totalLimit: 0, remainingCount: 0 };
   let patriotProduct: Record<string, unknown> = {
@@ -244,7 +257,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
-    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink,
+    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
     ...regularPayment, ...promo, ...f.adapter,
@@ -278,7 +291,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   }, { ...f.globals, setTimeout, clearTimeout });
   return { ...f, setPromoResult: f.setResult, adapter, writes, confirms, counterRequests, setResult: (value: any) => { result = value; },
     setConfirmation: (value: any) => { confirmation = value; }, setPrice: (value: number) => { price = value; },
-    setLiveProduct: (key: 'vsk' | 'residency' | 'friendship-two-hours', changes: Record<string, unknown>) => { liveProducts[key] = { ...liveProducts[key], ...changes }; },
+    setLiveProduct: (key: keyof typeof liveProducts, changes: Record<string, unknown>) => { liveProducts[key] = { ...liveProducts[key], ...changes }; },
     setTwoHourStatus: (changes: Record<string, unknown>) => { twoHourStatus = { ...twoHourStatus, ...changes }; },
     setPatriotProduct: (value: Record<string, unknown>) => { patriotProduct = value; },
     unavailable: () => { availability = false; }, breakTransport: () => { broken = true; }, failWrite: () => { storageFails = true; } };
@@ -638,6 +651,57 @@ test('new live products preserve residency-only and two-hour coverage and exact 
     await assert.rejects(f.adapter.loadZeroOfferPrice('friendship-two-hours'));
     await assert.rejects(f.adapter.createZeroPayment('friendship-two-hours', fixturePhone, 1980000, () => true, { priceMinor: 1980000, activationDays: 1 }));
     assert.equal(f.writes.length, 0); assert.equal(f.stored.size, 0);
+  }
+});
+
+test('only sub_hab checkout accepts the exact Residency plus resident-tournament coverage', async () => {
+  const f = zeroFixture();
+  const scope = {
+    hasDirectionLimitation: true,
+    availableDirections: [{ id: 7291 }],
+    availableTypes: [{ id: 839 }, { id: 2572 }],
+    validityMonths: null,
+    freezingDays: 0,
+  };
+  f.setLiveProduct('residency', scope);
+  await assert.rejects(f.adapter.loadZeroOfferPrice('residency'));
+  for (const search of ['?plans=ra,academy', '?variant=atlanty', '?offer=', '?offerKey=ra-promo']) {
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab' + search;
+    await assert.rejects(f.adapter.loadZeroOfferPrice('residency'));
+  }
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  const quote = await f.adapter.loadZeroOfferQuote('residency');
+  assert.equal(quote.priceMinor, 79_000);
+  assert.equal(quote.activationDays, 0);
+  for (const invalid of [
+    { onlyInternalSale: true }, { hasDayLimitation: true }, { freezingDays: 1 }, { validityMonths: 1 },
+    { availableDirections: [{ id: 5278 }] }, { availableDirections: [{ id: 7291 }, { id: 5278 }] },
+    { availableTypes: [{ id: 839 }, { id: 839 }] },
+  ]) assert.throws(() => f.adapter.parseZeroLiveProductQuote(liveProductFixture('residency', { ...scope, ...invalid }), 'residency', 'sub_hab'));
+  assert.equal(f.writes.length, 0);
+  f.setResult({ data: { transactionId: 'fixture-residency', toPay: 79_000, paymentUrl: 'https://bank.example/zero' } });
+  const result = await f.adapter.createZeroPayment('residency', fixturePhone, quote.priceMinor, () => true, quote);
+  assert.equal(result.status, 'redirect');
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0][0], RESIDENCY_PRODUCT_ID);
+});
+
+test('an unverified sub_hab Residency invoice cannot be opened, resumed or recreated', async () => {
+  for (const response of [
+    { transactionId: 'fixture-residency', toPay: 1 },
+    { transactionId: 'fixture-residency', toPay: 0, paid: true },
+    { toPay: 79_000 },
+  ]) {
+    const f = zeroFixture();
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+    const quote = await f.adapter.loadZeroOfferQuote('residency');
+    f.setResult({ data: { ...response, paymentUrl: 'https://bank.example/zero' } });
+    await assert.rejects(f.adapter.createZeroPayment('residency', fixturePhone, quote.priceMinor, () => true, quote));
+    const reads = f.counterRequests.length;
+    assert.equal((await f.adapter.resumeZeroPayment('residency', fixturePhone, () => true)).status, 'pending');
+    assert.equal(f.counterRequests.length, reads);
+    await assert.rejects(f.adapter.createZeroPayment('residency', fixturePhone, quote.priceMinor, () => true, quote));
+    assert.equal(f.writes.length, 1);
   }
 });
 
@@ -1199,4 +1263,96 @@ test('RA page reconciliation matches the exact owned invoice before enabling an 
   stop?.();
   await payment.adapter.createZeroPayment('ra', fixturePhone, 2380000, () => true);
   assert.equal(payment.writes.length, 2);
+});
+
+
+test('РАбуста sends exactly the standalone weekly product once at 8 800 ₽', async () => {
+  const f = zeroFixture();
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  assert.equal(fastOfferKey('ra-boost', 'weekly'), 'ra-boost');
+  assert.equal(fastOfferKey('ra-boost', 'monthly'), null);
+  assert.equal(f.adapter.resolveZeroOffer('ra-boost')?.period, '7 дней');
+  assert.equal(f.adapter.resolveZeroOffer(RA_BOOST_PRODUCT_ID), null);
+  assert.deepEqual([...legacyZeroOffersForProduct(RA_BOOST_PRODUCT_ID)], ['ra-boost']);
+  const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
+  assert.equal(quote.priceMinor, 880000);
+  assert.equal(quote.activationDays, 1);
+  f.setResult({ data: { transactionId: 'ra-boost-fixture', toPay: 880000, paymentUrl: 'https://bank.example/weekly' } });
+  assert.equal((await f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote)).status, 'redirect');
+  await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0][0], RA_BOOST_PRODUCT_ID);
+  assert.equal(f.writes[0][2].retries, 0);
+  assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'ra-boost');
+});
+
+test('РАбуста refuses variant and partner pages or drifted terms before creating an attempt', async () => {
+  const quote = { priceMinor: 880000, activationDays: 1 };
+  for (const page of ['/spb2', '/sub_hab?variant=atlanty', '/sub_hab?plans=ra,academy', '/sub_hab?offer=ra-promo']) {
+    const f = zeroFixture();
+    f.globals.window.location.href = 'https://padlhub.ru' + page;
+    await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.stored.size, 0);
+  }
+  const product = raBoostProductFixture();
+  for (const changes of [{ id: 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759' }, { activationDays: 0 }, { validityDays: 30 },
+    { visits: 29 }, { cost: 879999 }, { discountPrice: 870000 }, { onlyInternalSale: true }, { showToUser: false },
+    { availableDirections: product.availableDirections.slice(1) }, { availableTypes: [{ id: 605 }, ...product.availableTypes.slice(0, -1)] }]) {
+    const f = zeroFixture();
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab/';
+    await f.adapter.loadZeroOfferQuote('ra-boost');
+    f.setLiveProduct('ra-boost', changes);
+    await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.stored.size, 0);
+  }
+});
+
+test('РАбуста activation flag blocks new charges and preserves a saved owner-bound invoice', async () => {
+  const readRequests: { path: string; options: { method: string; auth: boolean } }[] = [];
+  const f = zeroFixture({ RA_BOOST_SALE_ENABLED: false,
+    request: async (path: string, options: { method: string; auth: boolean }) => {
+      readRequests.push({ path, options });
+      if (path.endsWith('/transactions/weekly-fixture/status')) return { data: { transactionStatus: 'PENDING' } };
+      if (path.endsWith('/operations/weekly-fixture')) return { data: { paymentUrl: 'https://bank.example/weekly' } };
+      throw new Error('Unexpected request');
+    },
+  });
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  assert.equal(f.adapter.canOpenZeroOffer('ra-boost'), false);
+  await assert.rejects(f.adapter.loadZeroOfferQuote('ra-boost'));
+  await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, { priceMinor: 880000, activationDays: 1 }));
+  assert.equal(readRequests.length, 0);
+  assert.equal(f.stored.size, 0);
+
+  f.stored.set('padlhub_zero_checkout_attempt_v1:ra-boost', JSON.stringify({
+    key: 'ra-boost', paymentRef: 'zero-00000000-0000-4000-8000-000000000001', state: 'pending',
+    transactionId: 'weekly-fixture', ownerBinding: 'a'.repeat(64),
+  }));
+  assert.equal(f.adapter.canOpenZeroOffer('ra-boost'), true);
+  assert.equal((await f.adapter.resumeZeroPayment('ra-boost', 'other-account', () => true)).status, 'pending');
+  assert.equal(readRequests.length, 0);
+  assert.equal((await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true)).status, 'redirect');
+  assert.equal(readRequests.length, 2);
+  assert.ok(readRequests.every(({ options }) => options.method === 'GET' && options.auth));
+  assert.equal(f.writes.length, 0);
+});
+
+test('РАбуста preserves ambiguous and invalid invoices without a second purchase or a redirect', async () => {
+  for (const response of [
+    { toPay: 880000, paymentUrl: 'https://bank.example/unidentified' },
+    { transactionId: 'weekly-fixture', toPay: 890000, paymentUrl: 'https://bank.example/mismatch' },
+    { transactionId: 'weekly-fixture', toPay: 0, paid: true, paymentUrl: 'https://bank.example/contradiction' },
+  ]) {
+    const f = zeroFixture();
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+    f.setResult({ data: response });
+    const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
+    await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
+    assert.equal(f.adapter.hasZeroAttempt('ra-boost'), true);
+    assert.equal((await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true)).status, 'pending');
+    await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
+    assert.equal(f.writes.length, 1);
+  }
 });

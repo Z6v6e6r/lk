@@ -10,7 +10,7 @@ import {composeResidencyGateway,composeResidencyEvaluator,composeResidencyPrevie
 // No export or provider data is included in this repository.
 export const RESIDENCY_TARGETS = Object.freeze([
   {id:'lk_subscription_booking_router_20260804',sha256:'f9139fde6fec431b9c306250519e520f6ab8e06bb5df09e276547d13e6ed86c9',compose:composeResidencyGateway},
-  {id:'lk_subscription_price_preview_20260908_router',sha256:'b4325899a8579fb727b6a09d3400b91064f19308d6b3f4557e50a642d8391102',compose:composeResidencyPreview},
+  {id:'lk_subscription_price_preview_20260908_router',sha256:'b4325899a8579fb727b6a09d3400b91064f19308d6b3f4557e50a642d8391102',compose:source=>composeResidencyPreview(source,{skipUnusedUsage:false})},
   {id:'lk_subscription_managed_policy_20260820',sha256:'fcc12d8261873f2b82b17236bfb77669bc59dce27fdada073e656d6384a24cb6',compose:composeResidencyEvaluator},
   {id:'lk_subscription_price_preview_20260908_evaluate',sha256:'988c0a0ccc1c8d86503127abd1b5817d89a44899674e1789341cdcc5eec48d8a',compose:composeResidencyEvaluator}
 ]);

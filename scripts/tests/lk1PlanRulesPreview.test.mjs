@@ -1,4 +1,5 @@
-import {composeResidencyPreview} from '../lib/residencyBookingSources.mjs';
+import {composeResidencyPreview, optimizeResidencyPreviewUsageReads} from '../lib/residencyBookingSources.mjs';
+import { RA_BOOST_PRODUCT_ID, buildRaBoostPlanRulesTransition } from '../patch_live_lk1_ra_boost_parity.mjs';
 import {RESIDENCY_PRODUCT_ID} from '../lib/residencyBookingContext.mjs';
 import {residencyFixture} from './fixtures/residency-booking-context.mjs';
 // Preview == booking: the advisory preview resolves the plan rule with the same
@@ -403,6 +404,7 @@ function preview(options = {}) {
     ...(options.exercise ? { exercise: options.exercise } : {}),
   };
   const findings = [];
+  const steps = [];
   const request = { req: { headers: { authorization: 'Bearer fixture-user' } },
     // The target shapes are fixtures: the club/PRO-training suite drives a synthetic
     // GROUP_TRAINING exercise, the Patriots suite drives an already-resolved EXISTING_GAME
@@ -412,12 +414,13 @@ function preview(options = {}) {
     payload: { target: options.eventTarget || (options.groupExercise
       ? { targetKind: "GROUP_TRAINING", exerciseId: options.groupExercise.id }
       : options.target?.targetKind === 'EXISTING_GAME' ? options.target : { ...target, ...options.target }),
-      subscriptionIds: options.ids || subscriptions.map(row => row.subscriptionId) } };
+      subscriptionIds: options.ids === null ? undefined : options.ids || subscriptions.map(row => row.subscriptionId) } };
   // entry/final return `msg`; the router returns one message per output port.
   let message = scope.entry(request, host, { warn() {} });
   for (let hop = 0; hop < 200; hop++) {
     const ctx = message._subscriptionPricePreview;
     assert.ok(ctx, `Preview lost its state machine at hop ${hop}`);
+    steps.push(ctx.step);
     if (ctx.step === 'residency_context') {
       assert.equal(message.method,'POST');
       assert.equal(message.url,'https://padlhub.su/api/internal/subscriptions/residency-booking-refresh');
@@ -436,19 +439,19 @@ function preview(options = {}) {
       message = { ...message, payload: provider[ctx.step], ...(database ? {} : { statusCode: 200 }) };
     }
     const next = routerOutputs(scope, host, message);
-    if (next === undefined) return finish(scope.final(message, host, { warn() {} }), findings, scope);
+    if (next === undefined) return finish(scope.final(message, host, { warn() {} }), findings, scope, steps);
     // The quote loop marks the batch complete (`done` without `error`) and only
     // then emits the collected quotes; `final` is what strips the preview state.
     if (next._subscriptionPricePreview.done && !next._subscriptionPricePreview.error) {
       return finish(scope.final({ ...next, _subscriptionPricePreview: { ...next._subscriptionPricePreview, step: 'complete' } },
-        host, { warn() {} }), findings, scope);
+        host, { warn() {} }), findings, scope, steps);
     }
     message = next;
   }
   throw new Error('Preview state machine did not terminate');
 }
-const finish = (message, findings, scope) => ({ statusCode: message.statusCode,
-  quotes: message.payload?.quotes || [], error: message.payload?.error?.code, findings, scope });
+const finish = (message, findings, scope, steps) => ({ statusCode: message.statusCode,
+  quotes: message.payload?.quotes || [], error: message.payload?.error?.code, findings, scope, steps });
 const soleQuote = result => {
   assert.equal(result.error, undefined, `Preview failed: ${result.error}`);
   assert.equal(result.quotes.length, 1);
@@ -1071,6 +1074,8 @@ test('residency advisory uses CUP with zero visits and never falls back to a loc
   assert.equal(result.quotes[0].freeMinutes,0);
   assert.equal(result.quotes[0].amountMinor,result.quotes[0].basePriceMinor-Math.floor(result.quotes[0].basePriceMinor*30/100));
   assert.equal(result.findings.filter(f=>f.residencyRead).length,1);
+  assert.ok(result.steps.includes('price'));
+  assert.deepEqual(result.steps.filter(step => usageReadSteps.includes(step)), []);
   const disabled=preview({composition:residencyComposition,subscriptions:[row],target:{startsAt:date}});
   assert.equal(disabled.quotes[0].status,'UNAVAILABLE');
   assert.equal(disabled.quotes[0].reasonCode,'RESIDENCY_BOOKING_NOT_CONFIGURED');
@@ -1089,4 +1094,114 @@ test('residency group preview applies 50 percent without visit-redemption eligib
   assert.equal(result.quotes[0].amountMinor,275000);
   assert.equal(result.quotes[0].freeMinutes,0);
   assert.equal(result.findings.filter(f=>f.residencyRead).length,1);
+});
+
+test('the installed Residency router can take the same shortcut exactly once', () => {
+  const installed = composeResidencyPreview(router, { skipUnusedUsage: false });
+  assert.equal(optimizeResidencyPreviewUsageReads(installed), residencyRouterBody);
+  assert.throws(() => optimizeResidencyPreviewUsageReads(residencyRouterBody), /already installed/);
+  assert.throws(() => optimizeResidencyPreviewUsageReads(router), /must be installed/);
+});
+
+const usageReadSteps = ['activeBookings', 'historyBookings', 'operations'];
+const residencyStartsAt = () => new Date(Date.now() + 86400000).toISOString().slice(0, 10) + 'T12:00:00+03:00';
+const residencyEvent = ({ startsAt, tournament = false }) => ({
+  id: uuid(98), studio: { id: station }, room: { id: room },
+  direction: { id: tournament ? 5278 : 6307 }, type: { id: tournament ? 839 : 2349 },
+  timeFrom: startsAt, timeTo: new Date(Date.parse(startsAt) + 90 * 60000).toISOString(),
+  availableClientSubscriptions: [],
+});
+const residencyEvidence = tournaments => ({ id }) => residencyFixture({ clientSubscriptionId: id, tournaments });
+
+test('only Residency skips usage reads and still verifies the tournament tariff and CUP context', () => {
+  const exercise = residencyEvent({ startsAt: residencyStartsAt(), tournament: true });
+  for (const tournaments of [true, false]) {
+    const result = preview({
+      composition: residencyComposition, ids: null,
+      subscriptions: [subscription(RESIDENCY_PRODUCT_ID, { visitsLeft: 0 })],
+      groupExercise: exercise, eventTarget: { targetKind: 'TOURNAMENT', exerciseId: exercise.id },
+      globals: residencyGlobals, residencyContext: residencyEvidence(tournaments),
+      active: [null], history: [null], operations: { invalid: true },
+    });
+    const quote = soleQuote(result);
+    assert.deepEqual(result.steps, ['start', 'profile', 'groupExercise', 'subscriptions', 'metadata',
+      'catalog', 'groupTariff', 'residency_context']);
+    assert.equal(quote.kind, 'TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1');
+    assert.equal(quote.basePriceMinor, 550000);
+    assert.equal(quote.status, tournaments ? 'AVAILABLE' : 'UNAVAILABLE');
+    assert.equal(quote.amountMinor, tournaments ? 275000 : null);
+    assert.equal(quote.reasonCode, tournaments ? null : 'RESIDENCY_BOOKING_CONTEXT_INVALID');
+  }
+});
+
+test('mixed Residency and RA retain the daily allowance calculation in either order', () => {
+  const startsAt = residencyStartsAt();
+  const exercise = { ...residencyEvent({ startsAt }), direction: { id: 3108 }, type: { id: 605 } };
+  const residency = subscription(RESIDENCY_PRODUCT_ID, { visitsLeft: 0 });
+  const other = subscription(RA, { subscriptionId: uuid(21) });
+  const previousBooking = {
+    id: uuid(81), clientId: actor, clientSubscriptionId: other.subscriptionId,
+    paymentType: 'SUBSCRIPTION', isCancelled: false,
+    exercise: { ...exercise, id: uuid(82), timeFrom: startsAt.replace('12:00', '08:00'),
+      timeTo: startsAt.replace('12:00', '09:30') },
+  };
+  const evidence = ({ id }) => {
+    const value = residencyFixture({ clientSubscriptionId: id });
+    value.context.policy.benefitRules.find(rule => rule.category === 'GROUP_TRAINING')
+      .externalEventTypeIds.push('viva:direction:3108:type:605');
+    return value;
+  };
+  for (const subscriptions of [[residency, other], [other, residency]]) {
+    const options = { composition: residencyComposition, ids: null, subscriptions, groupExercise: exercise,
+      planProducts: [RA], globals: residencyGlobals, residencyContext: evidence };
+    const result = preview({ ...options, active: [previousBooking], history: [previousBooking] });
+    const byId = new Map(result.quotes.map(quote => [quote.subscriptionId, quote]));
+    assert.deepEqual(result.steps.filter(step => usageReadSteps.includes(step)), usageReadSteps);
+    assert.equal(byId.get(residency.subscriptionId)?.amountMinor, 275000);
+    assert.equal(byId.get(other.subscriptionId)?.amountMinor, 275000);
+    assert.equal(result.findings.find(finding => finding.input)?.input.usage.freeFirstEvent.usedEventsToday, 1);
+    assert.equal(preview(options).quotes.find(quote => quote.subscriptionId === other.subscriptionId)?.amountMinor, 0);
+    assert.throws(() => preview({ ...options, history: [null] }), /PRICE_PREVIEW_BOOKINGS_INCOMPLETE/);
+    assert.throws(() => preview({ ...options, operations: { invalid: true } }), /LK1_ALLOWANCE_READ_FAILED/);
+  }
+});
+
+test('a requested instance without verified product metadata keeps the usage checks', () => {
+  const residency = subscription(RESIDENCY_PRODUCT_ID);
+  const unknown = subscription(UNKNOWN, { subscriptionId: uuid(21) });
+  const result = preview({
+    composition: residencyComposition, subscriptions: [residency, unknown],
+    groupExercise: residencyEvent({ startsAt: residencyStartsAt() }),
+    globals: residencyGlobals, residencyContext: residencyEvidence(false),
+    instances: [{ _id: JSON.stringify(['instance', 'iSkq6G', actor, residency.subscriptionId]),
+      kind: 'instance', tenantKey: 'iSkq6G', actorClientId: actor, subscriptionId: residency.subscriptionId,
+      productId: RESIDENCY_PRODUCT_ID }],
+  });
+  assert.deepEqual(result.steps.filter(step => usageReadSteps.includes(step)), usageReadSteps);
+  assert.equal(result.quotes.find(quote => quote.subscriptionId === unknown.subscriptionId)?.reasonCode,
+    'SUBSCRIPTION_PRODUCT_CURRENT_STATE_UNAVAILABLE');
+});
+
+
+test('weekly RA uses the same quote and booking decision at 7/8 active bookings', requiresResolver, () => {
+  const ordinary = { ...planRule(RA, 'ra', PLAN_FROM), maxActiveBookings: 8 };
+  const { desired: planRules } = buildRaBoostPlanRulesTransition({ formatVersion: 1, rules: [ordinary] });
+  for (const count of [7, 8]) {
+    const active = Array.from({ length: count }, (_, index) => ({ id: uuid(130 + index),
+      clientSubscriptionId: uuid(20), paymentType: 'SUBSCRIPTION',
+      exerciseDate: '2099-09-22T07:00:00+03:00', timeFrom: '2099-09-22T07:00:00+03:00',
+      timeTo: '2099-09-22T08:00:00+03:00', exerciseId: uuid(230 + index),
+      exerciseType: { id: 1613 }, exerciseDirection: { id: 4588 } }));
+    const results = [RA, RA_BOOST_PRODUCT_ID].map(productId => preview({
+      subscriptions: [subscription(productId)], planRules, active,
+    }));
+    const [monthly, weekly] = results.map(soleQuote);
+    assert.deepEqual([weekly.freeMinutes, weekly.paidMinutes, weekly.amountMinor],
+      [monthly.freeMinutes, monthly.paidMinutes, monthly.amountMinor]);
+    assert.equal(weekly.freeMinutes, count === 7 ? 60 : 0);
+    const { input, decision } = results[1].findings[0];
+    assert.equal(input.lk1ProductBinding.policyProductId, RA_BOOST_PRODUCT_ID);
+    assert.equal(decision.benefit.finalPriceMinor, weekly.amountMinor);
+    assert.equal(decision.subscriptionVisitCount, count === 7 ? 1 : 0);
+  }
 });

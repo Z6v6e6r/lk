@@ -1,4 +1,5 @@
-import { assignLeagueResults, buildLeagueRatingTables, type LeagueResultAssignment } from './league.ts';
+import { assignLeagueResults, buildLeagueRatingTables, buildTimeForFriendsLeagueTable, extractTimeForFriendsLeagueFacts, type LeagueResultAssignment } from './league.ts';
+import { isTimeForFriendsLeague } from './timeForFriendsLeague.ts';
 import { communityType, parseCommunityTypeSettings } from '../community-policy.ts';
 import {
   COMMUNITY_RATING_CALCULATION_VERSION,
@@ -130,6 +131,7 @@ export interface RecalculateCommunityRatingParams {
   nowTs?: number;
   updatedAt?: string | null;
   calculationVersion?: string | null;
+  verifyTimeForFriendsSources?: (source: CommunityRatingSourceData, facts: CommunityRatingFact[]) => Promise<boolean>;
   dryRun?: boolean;
   ensureIndexes?: boolean;
 }
@@ -439,7 +441,7 @@ export function buildCommunityRatingRecalculationPlan(
   const communityId = params.communityId.trim();
   const calculationVersion = params.calculationVersion || COMMUNITY_RATING_CALCULATION_VERSION;
   const updatedAt = params.updatedAt || new Date(params.nowTs ?? Date.now()).toISOString();
-  const extracted = extractCommunityRatingFacts({
+  const ratingSource = {
     community: params.source.community,
     feedPosts: params.source.feedPosts,
     games: params.source.games,
@@ -448,8 +450,10 @@ export function buildCommunityRatingRecalculationPlan(
     ratingEvents: params.source.ratingEvents,
     ratingStates: params.source.ratingStates,
     collectedAt: updatedAt,
-  }).filter((fact) => fact.calculationVersion === calculationVersion);
-  const assigned = assignLeagueResults({ community: params.source.community, facts: extracted,
+  };
+  const extracted = extractCommunityRatingFacts(ratingSource).filter((fact) => fact.calculationVersion === calculationVersion);
+  const timeForFriendsLeague = isTimeForFriendsLeague(params.source.community);
+  const assigned: ReturnType<typeof assignLeagueResults> = timeForFriendsLeague ? { facts: extracted, assignments: [] } : assignLeagueResults({ community: params.source.community, facts: extracted,
     existing: params.source.leagueResults, ratingEvents: params.source.ratingEvents,
     records: [...params.source.games, ...params.source.tournaments], nowIso: updatedAt });
   const facts = assigned.facts;
@@ -470,7 +474,15 @@ export function buildCommunityRatingRecalculationPlan(
 
   const configured = communityType(params.source.community.communityType) === 'LEAGUE'
     ? parseCommunityTypeSettings('LEAGUE', params.source.community.typeSettings).divisions : undefined;
-  if (configured || facts.some(fact => fact.leagueDivision)) {
+  if (timeForFriendsLeague) {
+    const officialFacts = extractTimeForFriendsLeagueFacts(ratingSource);
+    for (const operation of batch.operations.community_rating_snapshots) {
+      if ('replaceOne' in operation && operation.replaceOne.replacement.tab === 'tournaments') {
+        const snapshot = operation.replaceOne.replacement;
+        Object.assign(snapshot, { leagueTables: [buildTimeForFriendsLeagueTable(snapshot, officialFacts)] });
+      }
+    }
+  } else if (configured || facts.some(fact => fact.leagueDivision)) {
     for (const operation of batch.operations.community_rating_snapshots) {
       if ('replaceOne' in operation) {
         const snapshot = operation.replaceOne.replacement;
@@ -540,7 +552,7 @@ export async function recalculateCommunityRating(
   const source = await collectCommunityRatingSourceData(params.collections.source, params.communityId);
   if (!source) return null;
 
-  let plan = buildCommunityRatingRecalculationPlan({
+  const buildPlan = () => buildCommunityRatingRecalculationPlan({
     communityId: params.communityId,
     source,
     periods: params.periods,
@@ -549,6 +561,11 @@ export async function recalculateCommunityRating(
     updatedAt: params.updatedAt,
     calculationVersion: params.calculationVersion,
   });
+  let plan = buildPlan();
+  if (params.verifyTimeForFriendsSources && isTimeForFriendsLeague(source.community)
+    && await params.verifyTimeForFriendsSources(source, plan.facts)) {
+    plan = buildPlan();
+  }
 
   if (params.dryRun) {
     return {
