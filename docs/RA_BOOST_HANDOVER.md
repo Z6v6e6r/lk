@@ -90,11 +90,11 @@ while a provider transaction may be payable.
 
 ## Evidence
 
-- LOCAL: 28/28 tests with a real isolated MongoDB 7.0.24 on loopback, including
-  equal/different-key concurrency, restart, PAID-delay, sale-disable,
-  stale-`ACTIVE` re-read, frozen/refund/cancel, reconciliation pagination,
-  historical-order rejection, late create response, full Viva response matching and
-  the terms validator.
+- LOCAL: 30/30 tests (28 checkout + 2 terms) with a real isolated MongoDB 7.0.24
+  on loopback, including equal/different-key concurrency, restart, PAID-delay,
+  sale-disable, stale-`ACTIVE` re-read, frozen/refund/cancel, reconciliation
+  pagination, foreign/historical-order rejection, closed replay, late create
+  response, full Viva response matching and the terms validator.
 - CI: `test:ra-boost-checkout` and `test:ra-boost-terms` are part of
   `test:subscription-critical-matrix`, which the LK1 exact-head gate runs. The
   real-Mongo part needs a loopback Mongo URI and is skipped when absent.
