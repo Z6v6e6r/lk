@@ -72,3 +72,13 @@ test('the storefront RA Boost path is the only writer and never falls through to
   const reconciliation = fs.readFileSync(new URL('../../src/components/subscription-storefront/usePendingCheckoutReconciliation.ts', import.meta.url), 'utf8');
   assert.match(reconciliation, /'ra-boost'/);
 });
+test('the exact-head gate runs every RA Boost checkout test on a disposable Mongo', async () => {
+  const fs = await import('node:fs');
+  const workflow = fs.readFileSync(new URL('../../.github/workflows/lk1-subscription-enforcement.yml', import.meta.url), 'utf8');
+  for (const file of ['raBoostCheckout.test.mjs', 'raBoostTerms.test.mjs', 'raBoostTermsBuild.test.mjs',
+    'raBoostCommercialContract.test.mjs', 'raBoostCheckoutIngress.test.mjs']) {
+    assert.ok(workflow.includes('scripts/tests/' + file), file + ' must run in the exact-head gate');
+  }
+  assert.match(workflow, /RA_BOOST_MONGO_URI: mongodb:\/\/127\.0\.0\.1:27019\/ra_boost_checkout_test/);
+  assert.match(workflow, /127\.0\.0\.1:27019:27017/);
+});

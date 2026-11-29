@@ -10,7 +10,7 @@ base subscription and only through the single server-owned checkout.
 | Item | Value |
 | --- | --- |
 | Integrated branch | `codex/ra-boost-final-integration` |
-| Integrated code HEAD | `dc35d2bd` (the PR head adds this evidence update) |
+| Integrated source HEAD | `41ea61e3` (the PR head adds this evidence and gate assertion) |
 | Draft PR | #544 |
 | #540 reviewed source | `834aae92c7b61902f408b82322246f2b8e0608df` |
 | Main merged into it | `060cfcd3` (merge of #539), 2026-11-30 |
@@ -212,11 +212,11 @@ the currently stopped cancellation service.
 | `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 6 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
-| `test:subscription-critical-matrix` | 137/137 on this head (includes all new checkout/terms/contract/ingress tests) |
+| `test:subscription-critical-matrix` | 138/138 on this head (includes all new checkout/terms/contract/ingress tests) |
 | parity pure tests | 2 pass, 1 skipped (missing reviewed 5 825-node f8a6 preimage) |
 | `npm run build:prod` (sale flag off) | production bundles built successfully |
 | Storefront builds | disabled and enabled (`VITE_SUB_HAB_RA_BOOST_SALE`) both build successfully |
-| CI on exact HEAD `dc35d2bd` | [LK1 gate](https://github.com/Z6v6e6r/lk/actions/runs/46312454283) pass 6m0s; monthly-mongodb pass |
+| CI on source HEAD `41ea61e3` | [LK1 gate](https://github.com/Z6v6e6r/lk/actions/runs/46313194827) pass 7m42s; monthly-mongodb pass |
 | Provider payment / booking / deployment | not performed |
 
 The new tests are mandatory in `test:subscription-critical-matrix` **and** are listed
