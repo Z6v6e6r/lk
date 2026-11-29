@@ -79,8 +79,14 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
       setActionLoading: (value: boolean) => { state.actionLoading = value; },
       setError: (value: string | null) => { state.error = value; },
       setCheckoutResolvedFor: () => {}, checkoutRequestIdRef: { current: 0 }, detail: null, selectedTournament: null,
+      discountPrefetchRef: { current: null },
+      getLkPilotAssetBase: () => null,
       findTournamentSkinPriceLabel: () => null,
-      apiFetchTournamentVivaCheckout: async () => { requests++; return result; },
+      apiFetchTournamentVivaCheckout: async (_id: string, options: Record<string, unknown>) => {
+        assert.equal(options.pilotDiscountPreview, undefined, "ordinary checkout must not start a pilot preview");
+        requests++;
+        return result;
+      },
       apiFetchTournamentVivaPublicCheckout: async () => { throw new Error("Unexpected guest checkout"); },
     };
     const loadCheckout = (mode: string) => {
