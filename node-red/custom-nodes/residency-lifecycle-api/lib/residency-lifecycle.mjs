@@ -93,7 +93,7 @@ const fail = (statusCode, code, message, details) => { throw new ResidencyLifecy
  */
 export function createResidencyLifecycle(deps) {
   if (!deps || typeof deps !== "object") throw new Error("RESIDENCY_LIFECYCLE_DEPS_REQUIRED");
-  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external } = deps;
+  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external, identity } = deps;
   for (const [name, value] of Object.entries({ clock, ids, sha256, store, catalog, payments, activation, discounts, status })) {
     if (!value || typeof value !== "object" && typeof value !== "function") throw new Error("RESIDENCY_LIFECYCLE_DEP_INVALID:" + name);
   }
@@ -267,6 +267,13 @@ export function createResidencyLifecycle(deps) {
    * response and a different device, and it never depends on the mutation response that
    * created the condition.
    */
+  function paymentLinkHold(order) {
+    if (Object.hasOwn(order.payment, "linkHold")) return order.payment.linkHold;
+    const historicalConflict = order.payment.lastErrorCode === "EXTERNAL_PURCHASE_DETECTED"
+      || order.activation.lastErrorCode === "EXTERNAL_PURCHASE_DETECTED";
+    return historicalConflict ? { transactionIds: null } : null;
+  }
+
   function recoveryView(order) {
     const reason = (value) => (text(value, 64) ? value : null);
     if (order.state === ORDER_STATES.ACTIVE) {
@@ -310,7 +317,7 @@ export function createResidencyLifecycle(deps) {
         since: reason(order.activation?.lastErrorCode) ? order.updatedAt : order.payment?.lastCheckedAt || order.updatedAt,
       };
     }
-    if (["DISPATCHING", "UNKNOWN"].includes(order.payment.status)) {
+    if (["DISPATCHING", "UNKNOWN"].includes(order.payment.status) || paymentLinkHold(order)) {
       const leaseExpired = clock.now() >= Date.parse(order.createdAt) + dispatchLeaseMs;
       return {
         state: RECOVERY_STATES.UNKNOWN_OUTCOME, required: true,
@@ -342,10 +349,11 @@ export function createResidencyLifecycle(deps) {
   }
 
   function paymentView(order) {
-    const payable = order.state === ORDER_STATES.PENDING_PAYMENT && order.payment.status === "PENDING";
+    const held = order.state === ORDER_STATES.PENDING_PAYMENT && paymentLinkHold(order);
+    const payable = order.state === ORDER_STATES.PENDING_PAYMENT && order.payment.status === "PENDING" && !held;
     const recovery = recoveryView(order);
     return {
-      status: order.payment.status === "DISPATCHING" ? "UNKNOWN" : order.payment.status,
+      status: order.payment.status === "DISPATCHING" || held ? "UNKNOWN" : order.payment.status,
       paymentUrl: payable && text(order.payment.paymentUrl, 4096) ? order.payment.paymentUrl : null,
       expiresAt: order.payment.expiresAt || null,
       overdue: isOverdue(order),
@@ -628,11 +636,16 @@ export function createResidencyLifecycle(deps) {
       });
     }
 
+    const providerClientId = identity ? await identity.resolve({ tenantId, userId }) : null;
+    if (identity && !uuid(providerClientId)) {
+      fail(503, "RESIDENCY_PROVIDER_IDENTITY_UNAVAILABLE", "A verified Viva owner is required");
+    }
     const now = nowIso();
     const order = {
       schemaVersion: RESIDENCY_LIFECYCLE_VERSION,
       orderId: ids.orderId(tenantId, keyHash),
       tenantId, userId,
+      ...(providerClientId ? { providerClientId } : {}),
       idempotencyKeyHash: keyHash,
       requestHash: hash,
       mode,
@@ -737,17 +750,17 @@ export function createResidencyLifecycle(deps) {
     // window, keep the durable order but do not hand the user a second payable link.
     if (payment.status === "PENDING" && text(payment.paymentUrl, 4096)) {
       const after = await readExternalAttempts({ tenantId, userId });
+      const competing = after.state === "OK" ? blockingExternalAttempts(
+        after.attempts.filter((row) => row.transactionId !== payment.providerTransactionId), current) : [];
       const raceError = after.state !== "OK" && externalGuardRequired ? (after.reason || "EXTERNAL_CHECK_FAILED")
-        : after.state === "OK" ? (blockingExternalAttempts(
-          after.attempts.filter((row) => row.transactionId !== payment.providerTransactionId), current).length
-          ? "EXTERNAL_PURCHASE_DETECTED" : null)
-          : null;
+        : competing.length ? "EXTERNAL_PURCHASE_DETECTED" : null;
       if (raceError) {
         const unresolved = await applyCreateOutcome(order, ORDER_STATES.PENDING_PAYMENT, {
           payment: {
             ...order.payment, status: "UNKNOWN",
             providerTransactionId: text(payment.providerTransactionId, 128) ? payment.providerTransactionId : null,
             paymentUrl: null, lastCheckedAt: nowIso(), lastErrorCode: raceError,
+            linkHold: { transactionIds: [...new Set(competing.map((row) => row.transactionId))] },
           },
           activation: { ...order.activation, state: "NOT_STARTED", lastErrorCode: raceError },
         });
@@ -776,7 +789,7 @@ export function createResidencyLifecycle(deps) {
    * result (or a confirmed PAID) changes the order.
    */
   async function expireIfDue(order) {
-    if (order.state !== ORDER_STATES.PENDING_PAYMENT) return order;
+    if (order.state !== ORDER_STATES.PENDING_PAYMENT || paymentLinkHold(order)) return order;
     if (["DISPATCHING", "UNKNOWN"].includes(order.payment.status) && !order.payment.providerTransactionId) {
       // A crashed or unverifiable dispatch keeps the slot. The dispatch lease records a
       // reason for operators and clients; it is not a permission to buy again.
@@ -992,7 +1005,7 @@ export function createResidencyLifecycle(deps) {
       payment.paymentUrl = null;
       payment.paidAt = iso(evidence.paidAt) ? evidence.paidAt : current.payment.paidAt || nowIso();
       payment.lastErrorCode = null;
-    } else if (evidence.status === "PENDING") {
+    } else if (evidence.status === "PENDING" && !paymentLinkHold(current)) {
       payment.status = "PENDING";
       payment.paymentUrl = text(evidence.paymentUrl, 4096) ? evidence.paymentUrl : current.payment.paymentUrl;
       payment.expiresAt = iso(evidence.expiresAt) ? evidence.expiresAt : current.payment.expiresAt;
@@ -1000,7 +1013,9 @@ export function createResidencyLifecycle(deps) {
     } else {
       payment.status = "UNKNOWN";
       payment.paymentUrl = null;
-      payment.lastErrorCode = text(evidence.lastErrorCode, 64) ? evidence.lastErrorCode : "DISPATCH_OUTCOME_UNKNOWN";
+      payment.lastErrorCode = paymentLinkHold(current) ? current.payment.lastErrorCode
+        : text(evidence.lastErrorCode, 64) ? evidence.lastErrorCode : "DISPATCH_OUTCOME_UNKNOWN";
+      if (evidence.linkHold && !paymentLinkHold(current)) payment.linkHold = evidence.linkHold;
     }
     // A concurrent activation claim is owned by that worker; do not overwrite it.
     const activation = patch.activation && typeof patch.activation === "object"
@@ -1340,13 +1355,20 @@ export function createResidencyLifecycle(deps) {
     }
     validateIdempotencyKey(command.idempotencyKey);
     const eventId = text(command.eventId, 128) ? command.eventId : null;
-    const order = await store.getOrder(command.tenantId, command.userId, command.orderId);
+    let order = await store.getOrder(command.tenantId, command.userId, command.orderId);
     if (!order) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     assertOrderShape(order);
 
     if (eventId && order.events.some((event) => event.eventId === eventId)) {
       return { order: publicOrder(order), idempotentReplay: true };
     }
+    if (command.providerClientId !== undefined && (!uuid(command.providerClientId)
+      || command.providerClientId !== order.providerClientId || !uuid(order.payment.providerTransactionId))) {
+      fail(409, "RESIDENCY_BACKGROUND_ORDER_BINDING", "Background order binding changed");
+    }
+    const hold = paymentLinkHold(order);
+    const heldTransactionIds = Array.isArray(hold?.transactionIds) ? hold.transactionIds : null;
+    let externalClosureVerified = false;
     if (external && ![ORDER_STATES.ACTIVE, ORDER_STATES.CANCELLED, ORDER_STATES.PAID_REQUIRES_REVIEW].includes(order.state)) {
       const externalView = await readExternalAttempts({ tenantId: command.tenantId, userId: command.userId });
       if (externalView.state !== "OK" && externalGuardRequired) {
@@ -1359,7 +1381,8 @@ export function createResidencyLifecycle(deps) {
         const ownTransaction = text(order.payment?.providerTransactionId, 128) ? order.payment.providerTransactionId : null;
         const paidAfterOrder = externalView.attempts.filter((row) => row.state === "PAID"
           && row.transactionId !== ownTransaction
-          && Date.parse(row.createdAt) >= Date.parse(order.createdAt) - EXTERNAL_PAID_GRACE_MS);
+          && (heldTransactionIds?.includes(row.transactionId)
+            || Date.parse(row.createdAt) >= Date.parse(order.createdAt) - EXTERNAL_PAID_GRACE_MS));
         if (paidAfterOrder.length) {
           // Two paid operations for one residency: the original order is preserved for a
           // human decision instead of activating one of them silently.
@@ -1368,6 +1391,11 @@ export function createResidencyLifecycle(deps) {
             events: appendEvent(order, eventId),
           });
           return { order: publicOrder(review), idempotentReplay: false, reviewRequired: true };
+        }
+        if (heldTransactionIds !== null) {
+          externalClosureVerified = externalView.attempts.every(row => row.transactionId === ownTransaction
+            || (row.state !== "OPEN" && row.state !== "UNKNOWN"))
+            && heldTransactionIds.every(id => externalView.attempts.some(row => row.transactionId === id && row.state === "SETTLED"));
         }
       }
     }
@@ -1427,6 +1455,27 @@ export function createResidencyLifecycle(deps) {
       });
     } catch { return failClosedRead(); }
     if (!read || !["PAID", "PENDING", "FAILED", "UNKNOWN"].includes(read.status)) return failClosedRead();
+
+    if (!order.providerClientId && command.providerClientId === undefined && identity
+      && (read.status === "PENDING" || read.status === "PAID")
+      && read.providerTransactionId === order.payment.providerTransactionId) {
+      const providerClientId = await identity.resolve({ tenantId: order.tenantId, userId: order.userId });
+      if (uuid(providerClientId)) {
+        const bound = { ...order, providerClientId, revision: order.revision + 1 };
+        const updated = await store.updateOrder(order.tenantId, order.orderId, order.revision, bound);
+        if (!updated?.ok) return failClosedRead();
+        order = bound;
+      }
+    }
+
+    if (hold && !externalClosureVerified && read.status === "PAID") {
+      const review = await transition(order, ORDER_STATES.PAID_REQUIRES_REVIEW, {
+        payment: { ...order.payment, status: "PAID", paymentUrl: null, lastCheckedAt: nowIso() },
+        activation: { ...order.activation, state: "REQUIRES_REVIEW", lastErrorCode: "EXTERNAL_PURCHASE_UNRESOLVED" },
+        events: appendEvent(order, eventId),
+      });
+      return { order: publicOrder(review), idempotentReplay: false, reviewRequired: true };
+    }
 
     if (read.status === "PAID") {
       if (!money(read.amountMinor) || read.amountMinor !== order.pricing.totalMinor) {
@@ -1493,11 +1542,18 @@ export function createResidencyLifecycle(deps) {
       // A late PENDING/UNKNOWN read never reopens an expired order.
       return { order: publicOrder(order), idempotentReplay: false };
     }
+    if (hold && (!externalClosureVerified || read.status !== "PENDING"
+      || read.amountMinor !== order.pricing.totalMinor
+      || (read.providerTransactionId != null && read.providerTransactionId !== order.payment.providerTransactionId)
+      || !text(read.paymentUrl, 4096) || !iso(read.expiresAt) || Date.parse(read.expiresAt) <= clock.now())) {
+      return failClosedRead();
+    }
     if (read.status === "PENDING") {
       const pending = await transition(order, ORDER_STATES.PENDING_PAYMENT, {
         payment: {
           ...order.payment,
           status: "PENDING",
+          ...(hold ? { linkHold: null } : {}),
           paymentUrl: text(read.paymentUrl, 4096) ? read.paymentUrl : order.payment.paymentUrl,
           expiresAt: iso(read.expiresAt) ? read.expiresAt : order.payment.expiresAt,
           lastCheckedAt: nowIso(), lastErrorCode: null,

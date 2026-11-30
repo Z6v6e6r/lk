@@ -82,19 +82,26 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
     if (url.endsWith("/profile")) return response({ id: CLIENT, phone: "+15550000000" });
     if (url.includes("/products/subscriptions/")) return response({ id: RESIDENCY_PRODUCT_ID, title: "Резидентство ПадлхАБ",
       cost: 79000, discountPrice: 79000, validityDays: 30, visits: 30, activationDays: 0, type: "GROUP", variant: "BY_VISITS",
-      appliesTo: "BOOKING", hasStudioLimitation: false, hasDirectionLimitation: false, hasTypeLimitation: true,
-      availableTypes: [{ id: 2572 }], hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false });
-    if (url.endsWith("/transactions") && !url.includes("/api/v1/transactions/")) {
-      state.createCalls += 1;
-      state.lastCreateBody = JSON.parse(arguments[1]?.body || "null");
-      return response({ id: TXN, paymentUrl: "https://bank.example/pay/1", toPay: 79000, paymentDueDate: "2026-11-18T09:20:00.000Z" });
-    }
+      appliesTo: "BOOKING", hasStudioLimitation: false, hasDirectionLimitation: true, hasTypeLimitation: true,
+      availableDirections: [{ id: 7291 }], availableTypes: [{ id: 839 }, { id: 2572 }], hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false });
     if (url.includes("/api/v1/transactions/")) {
       return response({ id: TXN, status: state.failed ? "CANCELLED" : state.paid ? "PAID" : "UNPAID", toPay: 79000,
         paymentDate: "2026-11-18T09:05:00.000Z", client: { id: CLIENT },
         products: [{ id: RESIDENCY_PRODUCT_ID, type: "SUBSCRIPTION", count: 1 }],
         refundSum: 0, transactionRefunds: [], cardPaymentInfo: { paymentUrl: "https://bank.example/pay/1" },
         paymentDueDate: "2026-11-18T09:20:00.000Z" });
+    }
+    if (url.includes("/api/v1/clients/") && url.includes("/subscriptions?")) {
+      const content = state.subscription ? [{ ...state.subscription, transactionId: TXN }] : [];
+      return response({ content, number: 0, numberOfElements: content.length, totalElements: content.length,
+        size: 200, totalPages: Math.ceil(content.length / 200), last: true });
+    }
+    if (url.includes("/residency-activate-paid-order")) {
+      state.cupCalls += 1;
+      state.activationCalls += 1;
+      return response({ state: "ACTIVE", clientSubscriptionId: SUB, providerTransactionId: TXN,
+        activeFrom: "2026-11-18T09:05:00.000Z", activeTo: "2026-12-18T09:05:00.000Z",
+        observedAt: new Date(state.now).toISOString(), validUntil: new Date(state.now + 20000).toISOString() });
     }
     if (url.includes("/subscriptions?")) return response(state.subscription ? [state.subscription] : []);
     if (url.includes("/residency-booking-refresh") || url.includes("/residency-booking-context")) {
@@ -106,10 +113,15 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
     }
     return response({ code: "UNEXPECTED" }, 404);
   };
+  const salesWriter = async (input) => {
+    state.createCalls++;
+    state.lastCreateBody = input;
+    return { id: TXN, paymentUrl: "https://bank.example/pay/1", toPay: 79000, paymentDueDate: "2026-11-18T09:20:00.000Z" };
+  };
   const store = memoryStore();
   const createLifecycle = (actor) => {
     const ports = createVivaCupResidencyPorts({ fetch: fetchImpl, config: CONFIG, clock: { now: () => state.now },
-      actorToken: actor.actorToken, getAdminToken: () => "s".repeat(32), now: () => new Date(state.now) });
+      actorToken: actor.actorToken, salesWriter, getAdminToken: () => "s".repeat(32), now: () => new Date(state.now) });
     return createResidencyLifecycle({
       clock: { now: () => state.now },
       config: engineConfig,
@@ -120,6 +132,7 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
       payments: ports.payments,
       activation: ports.activation,
       status: ports.status,
+      identity: ports.identity,
       discounts: { async quote({ baseAmountMinor }) { return { discountLines: [], totalMinor: baseAmountMinor }; } },
     });
   };
@@ -129,6 +142,25 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
 
 const actor = { tenantId: TENANT, userId: USER, actorToken: "u".repeat(32) };
 const req = (method, path, body, headers = {}, who = actor) => ({ method, path, body, actor: who, headers });
+
+test("a previous owned order learns its provider owner from an exact reconcile without creating another payment", async () => {
+  const { api, state, store } = harness();
+  const created = await api.handle(req("POST", "/lk/residency/orders", { expectedTotalMinor: 79000 }, { "Idempotency-Key": KEY }));
+  const id = created.body.order.orderId;
+  const row = store.orders.get(id);
+  assert.equal(row.providerClientId, CLIENT);
+  delete row.providerClientId;
+  const reconcile = req("POST", "/lk/residency/orders/" + id + "/reconcile", {}, { "Idempotency-Key": KEY2 });
+  const foreign = await api.handle({ ...reconcile, actor: { ...actor, userId: "different" } });
+  assert.equal(foreign.statusCode, 404);
+  assert.equal(row.providerClientId, undefined);
+  const pending = await api.handle(reconcile);
+  assert.equal(pending.statusCode, 200);
+  assert.equal(pending.body.order.state, "PENDING_PAYMENT");
+  assert.equal(store.orders.get(id).providerClientId, CLIENT);
+  assert.equal(store.orders.get(id).payment.providerTransactionId, TXN);
+  assert.equal(state.createCalls, 1);
+});
 
 test("auth, routing, idempotency and body limits are closed", async () => {
   const { api } = harness();
@@ -170,6 +202,7 @@ test("full user journey: catalog -> checkout -> payment -> CUP activation -> sta
   assert.equal(state.activationCalls, 0);
 
   state.paid = true;
+  state.now = Date.parse("2026-11-18T09:05:01.000Z");
   state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
   const paid = await api.handle(req("POST", "/lk/residency/orders/" + created.body.order.orderId + "/reconcile", { eventId: "evt-2" }, { "Idempotency-Key": KEY2 }));
@@ -213,6 +246,7 @@ test("order, unresolved and payment GETs are read-only and never activate", asyn
   const orderId = created.body.order.orderId;
   const before = structuredClone(store.orders.get(orderId));
   state.paid = true;
+  state.now = Date.parse("2026-11-18T09:05:01.000Z");
   state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
   state.now = Date.parse("2026-11-18T09:30:00.000Z");
@@ -292,6 +326,7 @@ test("stopping the pilot keeps existing order reads, reconcile and activation av
   assert.equal(payment.body.paymentUrl, "https://bank.example/pay/1");
 
   state.paid = true;
+  state.now = Date.parse("2026-11-18T09:05:01.000Z");
   state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
   const activated = await api.handle(req("POST", "/lk/residency/orders/" + orderId + "/reconcile", { eventId: "evt-after-stop" },

@@ -1,7 +1,7 @@
 // Viva + CUP adapters for the LK1 residency lifecycle.
 //
 // Reads that must be authoritative use the server Viva Admin credential; the purchase
-// itself uses the authenticated actor's short-lived Viva token. CUP remains the
+// requires an explicitly bound sales writer. CUP remains the
 // residency evidence owner: an order becomes ACTIVE only from the CUP verified context.
 // No tariff, discount or entitlement is computed here.
 
@@ -34,6 +34,8 @@ function assertConfig(config) {
   const failUrl = url(config.failUrl, "FAIL_URL");
   const paymentTtlMs = Number.isSafeInteger(config.paymentTtlMs) && config.paymentTtlMs > 0 ? config.paymentTtlMs : DEFAULT_TTL_MS;
   return { vivaBaseUrl, cupBaseUrl, tenantKey, productId, cupIntegrationToken, successUrl, failUrl, paymentTtlMs,
+    readOnlyPreview: config.readOnlyPreview === true,
+    workerToken: config.workerToken,
     timeoutMs: Number.isSafeInteger(config.timeoutMs) && config.timeoutMs >= 500 && config.timeoutMs <= 15000 ? config.timeoutMs : 8000 };
 }
 
@@ -82,18 +84,10 @@ function providerError(code, statusCode = 503) {
   return error;
 }
 
-// Only an explicit provider refusal of the request itself proves that no transaction was
-// created. Transport errors, timeouts, 5xx and ambiguous statuses never do.
-const CREATE_REJECTION_STATUS = [400, 401, 403, 404, 405, 415, 422];
-
 function withOutcome(error, outcome) {
   const resolved = error instanceof Error ? error : providerError(String(error?.code || "RESIDENCY_UPSTREAM_UNAVAILABLE"));
   resolved.outcome = outcome;
   return resolved;
-}
-
-function createFailureOutcome(error) {
-  return CREATE_REJECTION_STATUS.includes(Number(error?.upstreamStatus)) ? "REJECTED" : "UNKNOWN";
 }
 
 async function requestJson(fetchImpl, url, options, config) {
@@ -129,17 +123,24 @@ async function requestJson(fetchImpl, url, options, config) {
   }
 }
 
-function validateProduct(body, productId) {
+function validateProduct(body, productId, readOnlyPreview) {
   const product = unwrap(body);
   if (!product || product.id !== productId) throw providerError("RESIDENCY_PRODUCT_MISMATCH");
   const price = product.discountPrice ?? product.cost;
+  const typeIds = Array.isArray(product.availableTypes) ? product.availableTypes.map((type) => type?.id) : [];
+  const previousScope = product.hasDirectionLimitation === false && typeIds.length === 1 && typeIds[0] === 2572;
+  const residentDayScope = productId === RESIDENCY_PRODUCT_ID && product.hasDirectionLimitation === true
+    && Array.isArray(product.availableDirections) && product.availableDirections.length === 1
+    && product.availableDirections[0]?.id === 7291
+    && typeIds.length === 2 && typeIds.includes(2572) && typeIds.includes(839);
+  const scopeMatches = residentDayScope || (readOnlyPreview && previousScope);
   if (!Number.isSafeInteger(product.cost) || product.cost <= 0 || !Number.isSafeInteger(price) || price <= 0 || price > product.cost
+    || (residentDayScope && (product.cost !== 79000 || price !== 79000))
     || product.validityDays !== 30 || product.visits !== 30 || product.activationDays !== 0
     || product.type !== "GROUP" || product.variant !== "BY_VISITS" || product.appliesTo !== "BOOKING"
-    || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== false
+    || product.hasStudioLimitation !== false
     || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false
-    || product.hasTypeLimitation !== true || !Array.isArray(product.availableTypes) || product.availableTypes.length !== 1
-    || product.availableTypes[0]?.id !== 2572) {
+    || product.hasTypeLimitation !== true || !scopeMatches) {
     throw providerError("RESIDENCY_PRODUCT_TERMS_MISMATCH");
   }
   return { productId, title: text(product.title, 160) ? product.title : "Резидентство ПадлхАБ", priceMinor: price,
@@ -148,10 +149,13 @@ function validateProduct(body, productId) {
 
 function validateProfile(body) {
   const profile = unwrap(body);
-  if (!profile || !text(profile.id, 128) || !text(profile.phone, 32) || !/^\+[1-9][0-9]{7,14}$/.test(profile.phone)) {
+  const rawPhone = profile?.phone;
+  const phone = typeof rawPhone === "string" && /^7[0-9]{10}$/.test(rawPhone)
+    ? "+" + rawPhone : rawPhone;
+  if (!text(profile?.id, 128) || !text(phone, 32) || !/^\+[1-9][0-9]{7,14}$/.test(phone)) {
     throw providerError("RESIDENCY_PROFILE_UNAVAILABLE", 403);
   }
-  return { clientId: profile.id, phone: profile.phone };
+  return { clientId: profile.id, phone };
 }
 
 const MOSCOW_TIME_ZONE = "Europe/Moscow";
@@ -160,6 +164,10 @@ const EXTERNAL_PAID_STATUSES = ["PAID", "COMPLETED"];
 const EXTERNAL_SETTLED_STATUSES = ["CANCELLED", "CANCELED", "REFUND", "REFUNDED", "FAILED", "DECLINED", "EXPIRED"];
 const EXTERNAL_PAGE_SIZE = 100;
 const EXTERNAL_MAX_PAGES = 5;
+const PREVIEW_STUDIO_PAGE_SIZE = 500;
+const PREVIEW_MAX_STUDIOS = 50;
+const PREVIEW_STUDIO_CONCURRENCY = 5;
+const PREVIEW_SUBSCRIPTION_PAGE_SIZE = 200;
 
 /** The provider list takes calendar dates in the club timezone, not UTC timestamps. */
 function moscowDate(isoValue) {
@@ -228,6 +236,109 @@ function normalizeExternalTransaction(row, expectedClientId, productId) {
   };
 }
 
+async function readCompletePreviewPages(readPage, pageSize, maxPages, code) {
+  const rows = [];
+  let total;
+  for (let page = 0; page < maxPages; page += 1) {
+    const body = unwrap(await readPage(page));
+    const { content, number, totalElements, totalPages, last, numberOfElements, size } = body ?? {};
+    if (page === 0) total = totalElements;
+    if (!Array.isArray(content) || number !== page || size !== pageSize
+      || !Number.isSafeInteger(totalElements) || totalElements < 0 || totalElements !== total
+      || totalPages !== Math.ceil(totalElements / pageSize) || totalPages > maxPages
+      || page > Math.max(totalPages - 1, 0) || last !== (page >= totalPages - 1)
+      || numberOfElements !== content.length || content.length !== Math.min(pageSize, total - rows.length)) {
+      throw providerError(code);
+    }
+    rows.push(...content);
+    if (last) return rows;
+  }
+  throw providerError(code);
+}
+
+function uuid(value) {
+  return typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
+}
+
+function uniquePreviewId(values, code) {
+  const present = values.filter((value) => value !== null && value !== undefined);
+  if (!present.length || present.some((value) => !uuid(value))) {
+    throw providerError(code);
+  }
+  const canonical = present[0].toLowerCase();
+  if (present.some((value) => value.toLowerCase() !== canonical)) throw providerError(code);
+  return canonical;
+}
+
+// The Admin listing is scoped by the client ID obtained from the authenticated /profile.
+// It supplies the exact product ID that can be missing from the end-user list.
+async function findAdminOwnedInstance({ adminRead, clientId, productId, providerTransactionId }) {
+  if (!uuid(clientId)) throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
+  const rows = await readCompletePreviewPages((page) => adminRead(
+    "/api/v1/clients/" + encodeURIComponent(clientId) + "/subscriptions",
+    { includeFinished: true, size: PREVIEW_SUBSCRIPTION_PAGE_SIZE, page }),
+  PREVIEW_SUBSCRIPTION_PAGE_SIZE, 5, "RESIDENCY_SUBSCRIPTIONS_PARTIAL");
+  const seen = new Set();
+  const matches = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
+    const instance = uniquePreviewId([row.subscriptionId, row.clientSubscriptionId, row.id, row.uuid], "RESIDENCY_SUBSCRIPTIONS_INVALID");
+    if (seen.has(instance)) throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
+    seen.add(instance);
+    const owners = [row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId, row.clientSubscription?.clientId];
+    if (owners.some((id) => id != null && (!uuid(id) || id.toLowerCase() !== clientId.toLowerCase()))) {
+      throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
+    }
+    const product = uniquePreviewId([row.productId, row.subscriptionProductId, row.product?.id, row.product?.uuid],
+      "RESIDENCY_SUBSCRIPTION_PRODUCT_UNAVAILABLE");
+    if (product !== productId.toLowerCase()) continue;
+    if (row.status === "ACTIVE" || row.status === "NEW") {
+      if (providerTransactionId !== undefined) {
+        const transaction = uniquePreviewId([row.transactionId, row.transactionUuid, row.transaction?.id, row.transaction?.uuid],
+          "RESIDENCY_SUBSCRIPTION_TRANSACTION_UNVERIFIED");
+        if (transaction !== providerTransactionId) continue;
+      }
+      matches.push(instance);
+    } else if (!["HOLD", "FROZEN", "FINISHED", "EXPIRED", "REFUNDED", "NO_VISITS"].includes(row.status)) {
+      throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
+    }
+  }
+  if (matches.length > 1) throw providerError("RESIDENCY_SUBSCRIPTIONS_AMBIGUOUS");
+  return matches[0] ?? null;
+}
+
+async function listPreviewTransactions({ adminRead, clientId, productId, sinceIso, untilIso, now }) {
+  const invalid = "RESIDENCY_EXTERNAL_ATTEMPTS_INVALID";
+  const partial = "RESIDENCY_EXTERNAL_ATTEMPTS_PARTIAL";
+  if (!uuid(clientId) || !iso(sinceIso) || !iso(untilIso) || Date.parse(sinceIso) >= Date.parse(untilIso)) {
+    throw providerError(invalid);
+  }
+  const studios = await readCompletePreviewPages((page) => adminRead("/api/v1/studios",
+    { size: PREVIEW_STUDIO_PAGE_SIZE, page }), PREVIEW_STUDIO_PAGE_SIZE, 1, partial);
+  const studioIds = studios.map((row) => uniquePreviewId([row?.id, row?.uuid], invalid));
+  if (studioIds.length === 0 || studioIds.length > PREVIEW_MAX_STUDIOS || new Set(studioIds).size !== studioIds.length) {
+    throw providerError(partial);
+  }
+  const dateFrom = moscowDate(sinceIso) + "T00:00:00+03:00";
+  const dateTo = moscowDate(untilIso) + "T23:59:59.999+03:00";
+  const transactions = [];
+  const seen = new Set();
+  for (let start = 0; start < studioIds.length; start += PREVIEW_STUDIO_CONCURRENCY) {
+    const group = studioIds.slice(start, start + PREVIEW_STUDIO_CONCURRENCY);
+    const pages = await Promise.all(group.map((studioId) => readCompletePreviewPages((page) => adminRead(
+      "/api/v1/transactions", { studioId, clientIds: clientId, productIds: productId, dateFrom, dateTo,
+        page, size: EXTERNAL_PAGE_SIZE, sort: "createDate,desc" }), EXTERNAL_PAGE_SIZE, EXTERNAL_MAX_PAGES, partial)));
+    for (const row of pages.flat()) {
+      const transaction = normalizeExternalTransaction(row, clientId, productId);
+      const id = uuid(transaction.transactionId) ? transaction.transactionId.toLowerCase() : transaction.transactionId;
+      if (seen.has(id)) throw providerError(partial);
+      seen.add(id);
+      transactions.push(transaction);
+    }
+  }
+  return { checkedAt: now().toISOString(), transactions };
+}
+
 /**
  * Lists this client's transactions for the residency product over a calendar window.
  *
@@ -281,59 +392,72 @@ export function createVivaCupResidencyPorts({
   config,
   actorToken,
   getAdminToken,
+  salesWriter,
+  workerClientId,
   now = () => new Date(),
 }) {
   if (typeof fetchImpl !== "function") throw new Error("RESIDENCY_FETCH_REQUIRED");
-  if (!text(actorToken, 8192)) throw new Error("RESIDENCY_ACTOR_TOKEN_REQUIRED");
+  const worker = workerClientId != null;
+  if (worker ? actorToken != null || !uuid(workerClientId) : !text(actorToken, 8192)) {
+    throw new Error("RESIDENCY_PROVIDER_IDENTITY_REQUIRED");
+  }
   if (typeof getAdminToken !== "function") throw new Error("RESIDENCY_ADMIN_TOKEN_REQUIRED");
   const c = assertConfig(config);
+  if (worker && (!text(c.workerToken, 256) || c.workerToken.length < 32 || /\s/.test(c.workerToken))) {
+    throw new Error("RESIDENCY_WORKER_TOKEN_REQUIRED");
+  }
   let profilePromise = null;
-  const profile = () => (profilePromise ||= requestJson(fetchImpl,
+  const profile = () => worker ? Promise.resolve({ clientId: workerClientId }) : (profilePromise ||= requestJson(fetchImpl,
     c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/profile",
     { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c)
-    .then(validateProfile));
+    .then((body) => validateProfile(body)));
+
+  function adminReader() {
+    const token = getAdminToken();
+    if (!text(token, 8192)) throw providerError("RESIDENCY_ADMIN_TOKEN_UNAVAILABLE");
+    const deadline = performance.now() + c.timeoutMs;
+    return (path, query) => {
+      const timeoutMs = Math.floor(deadline - performance.now());
+      if (timeoutMs <= 0) throw providerError("RESIDENCY_UPSTREAM_TIMEOUT", 504);
+      return requestJson(fetchImpl, c.vivaBaseUrl + path + "?" + new URLSearchParams(query),
+        { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + token } }, { timeoutMs });
+    };
+  }
 
   async function catalogRead() {
-    const product = validateProduct(await requestJson(fetchImpl,
+    if (worker) throw providerError("RESIDENCY_WORKER_READ_FORBIDDEN", 403);
+    const body = await requestJson(fetchImpl,
       c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/products/subscriptions/" + encodeURIComponent(c.productId),
-      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c), c.productId);
+      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c);
+    const product = validateProduct(body, c.productId, c.readOnlyPreview);
     return { ...product, benefits: [], renewalEligible: false, checkedAt: now().toISOString() };
   }
 
-  async function createPayment({ amountMinor, successUrl, failUrl }) {
+  async function createPayment({ orderId, amountMinor, successUrl, failUrl }) {
+    if (worker || c.readOnlyPreview || typeof salesWriter !== "function") {
+      throw withOutcome(providerError("RESIDENCY_ORDERS_DISABLED"), "REJECTED");
+    }
+    if (!uuid(orderId) || amountMinor !== 79000) {
+      throw withOutcome(providerError("RESIDENCY_SALE_INVALID", 400), "REJECTED");
+    }
     const returnSuccess = httpsUrl(successUrl || c.successUrl);
     const returnFail = httpsUrl(failUrl || c.failUrl);
-    if (!returnSuccess || !returnFail) throw providerError("RESIDENCY_RETURN_TARGET_INVALID", 400);
+    if (!returnSuccess || !returnFail) throw withOutcome(providerError("RESIDENCY_RETURN_TARGET_INVALID", 400), "REJECTED");
     let holder;
     try {
       holder = await profile();
     } catch (error) {
-      // The profile read happens before the transaction POST: nothing was created.
       throw withOutcome(error, "REJECTED");
     }
-    const body = {
-      clientPhone: holder.phone,
-      failUrl: returnFail,
-      failRedirectUrl: returnFail,
-      failureRedirectUrl: returnFail,
-      paymentMethod: "WIDGET",
-      products: [{ id: c.productId, type: "SUBSCRIPTION", count: 1 }],
-      count: 1,
-      id: c.productId,
-      type: "SUBSCRIPTION",
-      baseRedirectUrl: returnSuccess,
-      redirectUrl: returnSuccess,
-      returnUrl: returnSuccess,
-      successRedirectUrl: returnSuccess,
-      successUrl: returnSuccess,
-    };
     let response;
     try {
-      response = unwrap(await requestJson(fetchImpl,
-        c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/transactions",
-        { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer " + actorToken }, body: JSON.stringify(body) }, c));
+      response = unwrap(await salesWriter({
+        tenantId: c.tenantKey, orderId, clientId: holder.clientId,
+        productId: c.productId, amountMinor, currency: "RUB",
+        successUrl: returnSuccess, failUrl: returnFail,
+      }));
     } catch (error) {
-      throw withOutcome(error, createFailureOutcome(error));
+      throw withOutcome(error, error?.outcome === "REJECTED" ? "REJECTED" : "UNKNOWN");
     }
     // From here the provider may already own a financial operation. Any doubt is
     // reported as UNCONFIRMED with the transaction id we managed to observe, so the
@@ -347,20 +471,15 @@ export function createVivaCupResidencyPorts({
       const toPay = Number.isSafeInteger(response.toPay) ? response.toPay : null;
       const paid = response.paid === true;
       if (paid) {
-        if (toPay !== null && toPay !== 0 && toPay !== amountMinor) throw providerError("RESIDENCY_PAYMENT_INVALID");
-        if (toPay === 0 || toPay === null) {
-          return { status: "PAID", providerTransactionId: transactionId, paymentUrl: null, amountMinor,
-            paidAt: iso(response.paymentDate) ? isoMillis(response.paymentDate) : now().toISOString() };
+        if (!uuid(transactionId) || (toPay !== null && toPay !== 0 && toPay !== amountMinor)) {
+          throw providerError("RESIDENCY_PAYMENT_INVALID");
         }
-        // A paid response with the full amount is not trusted on its own: read the
-        // Admin transaction and require the same terminal evidence as a callback.
-        if (!transactionId) throw providerError("RESIDENCY_PAYMENT_INVALID");
         const verified = await readPayment({ amountMinor, providerTransactionId: transactionId });
         if (verified?.status !== "PAID") throw providerError("RESIDENCY_PAYMENT_INVALID");
         return verified;
       }
       const paymentUrl = httpsUrl(response.paymentUrl);
-      if (!paymentUrl || toPay !== amountMinor) throw providerError("RESIDENCY_PAYMENT_INVALID");
+      if (!uuid(transactionId) || !paymentUrl || toPay !== amountMinor) throw providerError("RESIDENCY_PAYMENT_INVALID");
       const due = iso(response.paymentDueDate) ? isoMillis(response.paymentDueDate) : null;
       return { status: "PENDING", providerTransactionId: transactionId, paymentUrl, amountMinor,
         expiresAt: due || new Date(now().getTime() + c.paymentTtlMs).toISOString() };
@@ -387,12 +506,21 @@ export function createVivaCupResidencyPorts({
     if (Array.isArray(transaction.transactionRefunds) && transaction.transactionRefunds.length > 0) return { status: "FAILED" };
     const status = String(transaction.status || transaction.transactionStatus || "").toUpperCase();
     if (["PAID", "COMPLETED"].includes(status)) {
-      // A PAID card transaction can carry the charged amount in toPay; a fully
-      // discounted/zero issuance carries 0. Anything else is not this order.
-      if (!Number.isSafeInteger(transaction.toPay) || (transaction.toPay !== 0 && transaction.toPay !== amountMinor)) {
+      const line = transaction.products[0];
+      if (transaction.toPay !== amountMinor || amountMinor !== 79000) {
         throw providerError("RESIDENCY_PAYMENT_AMOUNT_MISMATCH");
       }
-      if (!iso(transaction.paymentDate)) return { status: "UNKNOWN" };
+      if (worker && (status !== "PAID" || transaction.sum !== amountMinor || transaction.discount !== 0
+        || line.cost !== amountMinor || line.discount !== 0 || transaction.paymentMethod === "NO_PAYMENT"
+        || [transaction, line].some(row => row.refunded === true || row.refundedAt
+          || (row.refundStatus != null && row.refundStatus !== "NONE"))
+        || (transaction.refundSum != null && transaction.refundSum !== 0)
+        || (transaction.transactionRefunds != null && !Array.isArray(transaction.transactionRefunds)))) {
+        throw providerError("RESIDENCY_PAYMENT_INVALID");
+      }
+      if (!iso(transaction.paymentDate) || (worker && Date.parse(transaction.paymentDate) > now().getTime())) {
+        return { status: "UNKNOWN" };
+      }
       return { status: "PAID", providerTransactionId, amountMinor, paymentUrl: null, paidAt: isoMillis(transaction.paymentDate) };
     }
     if (["UNPAID", "WAITING", "PENDING", "CREATED"].includes(status)) {
@@ -406,6 +534,16 @@ export function createVivaCupResidencyPorts({
   }
 
   async function findInstance({ productId, providerTransactionId, paidAt }) {
+    if (providerTransactionId !== undefined) {
+      if (!uuid(providerTransactionId) || !iso(paidAt) || productId !== c.productId) return null;
+      const holder = await profile();
+      const clientSubscriptionId = await findAdminOwnedInstance({
+        adminRead: adminReader(), clientId: holder.clientId, productId,
+        providerTransactionId: providerTransactionId.toLowerCase(),
+      });
+      return clientSubscriptionId ? { clientSubscriptionId, purchasedAt: isoMillis(paidAt) } : null;
+    }
+    if (worker) return null;
     const holder = await profile();
     const rows = [];
     let total = null;
@@ -448,44 +586,23 @@ export function createVivaCupResidencyPorts({
     }
     if (matches.length === 0) return null;
     matches.sort((left, right) => Date.parse(right.purchasedAt) - Date.parse(left.purchasedAt));
-    const newest = matches[0];
-    if (providerTransactionId && paidAt && Date.parse(newest.purchasedAt) + 5 * 60 * 1000 < Date.parse(paidAt)) {
-      throw providerError("RESIDENCY_SUBSCRIPTION_STALE");
-    }
-    return newest;
+    return matches[0];
   }
 
-  async function cupContext({ clientSubscriptionId, refresh, allowNotActive = false }) {
-    const body = await requestJson(fetchImpl,
-      c.cupBaseUrl + "/internal/subscriptions/" + (refresh ? "residency-booking-refresh" : "residency-booking-context"),
-      { method: "POST", headers: {
-        Accept: "application/json", "Content-Type": "application/json",
-        Authorization: "Bearer " + actorToken,
-        "X-Subscriptions-Integration-Token": c.cupIntegrationToken,
-      }, body: JSON.stringify({ clientSubscriptionId }) }, c);
+  function cupRequest(route, payload) {
+    const headers = worker
+      ? { "X-Residency-Worker-Token": c.workerToken }
+      : { Authorization: "Bearer " + actorToken, "X-Subscriptions-Integration-Token": c.cupIntegrationToken };
+    return requestJson(fetchImpl, c.cupBaseUrl + "/internal/subscriptions/" + route,
+      { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(payload) }, c);
+  }
+
+  async function cupContext(clientSubscriptionId) {
+    const body = await cupRequest("residency-booking-context", { clientSubscriptionId });
     if (body?.providerProductId !== c.productId) throw providerError("RESIDENCY_EVIDENCE_PRODUCT_MISMATCH");
-    const context = body?.context;
-    if (!context || typeof context !== "object") throw providerError("RESIDENCY_EVIDENCE_INVALID");
-    const instance = context.instance;
-    // A read-only context is also evidence when it explicitly says that no active
-    // instance exists. A malformed instance is still an error: it cannot be
-    // interpreted as "not applied".
-    if (instance === undefined || instance === null) {
-      if (allowNotActive) {
-        return { state: "NOT_ACTIVE",
-          observedAt: iso(body.observedAt) ? isoMillis(body.observedAt) : now().toISOString() };
-      }
-      throw providerError("RESIDENCY_EVIDENCE_INVALID");
-    }
-    if (typeof instance !== "object" || Array.isArray(instance)
-      || typeof instance.state !== "string" || instance.state.length === 0) {
-      throw providerError("RESIDENCY_EVIDENCE_INVALID");
-    }
-    if (instance.state !== "ACTIVE") {
-      if (allowNotActive) {
-        return { state: "NOT_ACTIVE",
-          observedAt: iso(body.observedAt) ? isoMillis(body.observedAt) : now().toISOString() };
-      }
+    const instance = body?.context?.instance;
+    if (!instance || typeof instance !== "object" || Array.isArray(instance) || instance.state !== "ACTIVE") {
       throw providerError("RESIDENCY_EVIDENCE_INVALID");
     }
     if (!iso(instance.activeFrom) || !iso(instance.activeTo)
@@ -496,9 +613,9 @@ export function createVivaCupResidencyPorts({
       source: "CUP_RESIDENCY_POLICY", observedAt: iso(body.observedAt) ? isoMillis(body.observedAt) : now().toISOString() };
   }
 
-  async function activate({ clientSubscriptionId }) {
+  async function activate(command) {
     try {
-      return await cupContext({ clientSubscriptionId, refresh: true });
+      return await requestActivationProof(worker ? "residency-worker-activate" : "residency-activate-paid-order", command);
     } catch (error) {
       if (error?.upstreamStatus === 403 || error?.upstreamStatus === 409) {
         return { state: "REJECTED", reason: typeof error.code === "string" ? error.code : "ACTIVATION_REJECTED" };
@@ -507,16 +624,45 @@ export function createVivaCupResidencyPorts({
     }
   }
 
-  /** Read-only CUP context used to finalize a stale IN_FLIGHT claim without a second refresh. */
-  async function readContext({ clientSubscriptionId }) {
-    return cupContext({ clientSubscriptionId, refresh: false, allowNotActive: true });
+  async function requestActivationProof(route, { clientSubscriptionId, providerTransactionId }) {
+    if (!text(clientSubscriptionId, 128) || !text(providerTransactionId, 128)) {
+      throw providerError("RESIDENCY_EVIDENCE_INVALID");
+    }
+    const proof = await cupRequest(route, { clientSubscriptionId, providerTransactionId,
+      ...(worker ? { providerClientId: workerClientId } : {}),
+    });
+    if (proof?.state !== "ACTIVE" || proof.clientSubscriptionId !== clientSubscriptionId
+        || proof.providerTransactionId !== providerTransactionId) {
+      throw providerError("RESIDENCY_EVIDENCE_INVALID");
+    }
+    const { activeFrom, activeTo, observedAt, validUntil } = proof;
+    const times = [activeFrom, activeTo, observedAt, validUntil].map((stamp) =>
+      typeof stamp === "string" && isoMillis(stamp) === stamp ? Date.parse(stamp) : NaN);
+    const [from, to, observed, until] = times;
+    const current = now().getTime();
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    if (!times.every(Number.isFinite) || ![thirtyDaysMs, thirtyDaysMs - 1].includes(to - from)
+        || from > observed || from > current || observed > current + 5000
+        || until <= current || until <= observed || until > observed + 30000 || until > to) {
+      throw providerError("RESIDENCY_EVIDENCE_INVALID");
+    }
+    return { state: "ACTIVE", validFrom: activeFrom, validUntil: activeTo, observedAt, source: "CUP_RESIDENCY_POLICY" };
+  }
+
+  /** Confirm the previously dispatched activation for this paid order without refreshing. */
+  function readActivation(command) {
+    return requestActivationProof(worker ? "residency-worker-readback" : "residency-activation-readback", command);
   }
 
   async function statusRead() {
+    if (worker) throw providerError("RESIDENCY_WORKER_READ_FORBIDDEN", 403);
     try {
-      const instance = await findInstance({ productId: c.productId });
-      if (!instance) return { state: "NONE", source: "VIVA_OWNED_SUBSCRIPTIONS", observedAt: now().toISOString() };
-      return await cupContext({ clientSubscriptionId: instance.clientSubscriptionId, refresh: false });
+      const holder = c.readOnlyPreview ? await profile() : null;
+      const clientSubscriptionId = c.readOnlyPreview
+        ? await findAdminOwnedInstance({ adminRead: adminReader(), clientId: holder.clientId, productId: c.productId })
+        : (await findInstance({ productId: c.productId }))?.clientSubscriptionId;
+      if (!clientSubscriptionId) return { state: "NONE", source: "VIVA_OWNED_SUBSCRIPTIONS", observedAt: now().toISOString() };
+      return await cupContext(clientSubscriptionId);
     } catch (error) {
       // Any failure after a partial/absent read is UNAVAILABLE, never absence. A 404
       // from the provider proves nothing about this user's residency.
@@ -532,13 +678,18 @@ export function createVivaCupResidencyPorts({
 
   return {
     catalog: { read: catalogRead },
+    identity: { resolve: async () => (await profile()).clientId },
     payments: { create: createPayment, read: readPayment },
-    activation: { findInstance, activate, read: readContext },
+    activation: { findInstance, activate, read: readActivation },
     discounts: { quote: discountsQuote },
     status: { read: statusRead },
     external: {
       async list({ sinceIso, untilIso }) {
         const holder = await profile();
+        if (c.readOnlyPreview || worker) {
+          return listPreviewTransactions({ adminRead: adminReader(), clientId: holder.clientId,
+            productId: c.productId, sinceIso, untilIso, now });
+        }
         return listClientTransactions({ fetchImpl, config: c, getAdminToken, now, clientId: holder.clientId, productId: c.productId, sinceIso, untilIso });
       },
     },
