@@ -5,7 +5,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { isResidencyPurchaseRoute, RESIDENCY_PRODUCT_ID } from '../../src/residency/residencyPurchase.ts';
+import { isLegacyResidencyRecoveryRoute, RESIDENCY_OFFER_KEY, RESIDENCY_PRODUCT_ID } from '../../src/residency/residencyPurchase.ts';
+import { readResidencyLifecycleRoute } from '../../src/residency/residencyLifecycleRoute.ts';
 import { buildVivaOAuthReturnUrl, readPendingVivaOAuth } from '../../src/utils/vivaOAuth.ts';
 import { getVivaOAuthStorageKey } from '../../src/utils/authMode.ts';
 
@@ -175,15 +176,18 @@ test('only explicit payment evidence can settle; settled markers also block acci
   }
 });
 
-test('shared API preserves legacy retry behavior and honors the promo no-retry option', async () => {
+test('shared API blocks direct Residency purchases and keeps ordinary retry behavior', async () => {
   const source = readFileSync(new URL('../../src/utils/apiClient.ts', import.meta.url), 'utf8');
   const start = source.indexOf('export async function apiBuySubscroption(');
   const end = source.indexOf('const TOURNAMENT_SUBSCRIPTION_PLAN_TYPES', start);
   const calls: [string, { retries: number; auth: boolean; body: string }][] = [];
-  const context = { exports: {} as Pick<typeof import('../../src/utils/apiClient'), 'apiBuySubscroption'>, API_BASE: 'https://fixture.invalid', TENANT_KEY: 'fixture', SUCCESS_URL: '/ok', FAIL_URL: '/fail',
+  const context = { exports: {} as Pick<typeof import('../../src/utils/apiClient'), 'apiBuySubscroption'>, API_BASE: 'https://fixture.invalid', TENANT_KEY: 'fixture', SUCCESS_URL: '/ok', FAIL_URL: '/fail', RESIDENCY_PRODUCT_ID,
     request: async (...args: [string, { retries: number; auth: boolean; body: string }]) => { calls.push(args); return {}; },
   };
   vm.runInNewContext(ts.transpileModule(source.slice(start, end), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, context);
+  const blocked = await context.exports.apiBuySubscroption(RESIDENCY_PRODUCT_ID.toUpperCase(), fixturePhone);
+  assert.equal(blocked.status, 409);
+  assert.equal(calls.length, 0);
   await context.exports.apiBuySubscroption('product', fixturePhone);
   await context.exports.apiBuySubscroption('product', fixturePhone, { retries: 0 });
   assert.equal(calls[0][1].retries, 1);
@@ -244,7 +248,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
-    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink,
+    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, RESIDENCY_OFFER_KEY, RESIDENCY_PRODUCT_ID,
     DIRECT_RECOVERY_PRODUCT: '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', readClosedDirectCheckout: async () => false,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
     ...regularPayment, ...promo, ...f.adapter,
@@ -575,11 +579,21 @@ for (const key of ['residency', 'friendship-two-hours'] as const) {
     assert.throws(() => f.adapter.parseZeroLiveProductQuote(liveProductFixture(key), 'constructor'));
   });
 
-  test(`Zero Block ${key} rechecks price and activation after confirmation, before the first POST`, async () => {
+  test(`Zero Block ${key} validates the purchase path before any POST`, async () => {
+    if (key === RESIDENCY_OFFER_KEY) {
+      const f = zeroFixture();
+      const quote = await f.adapter.loadZeroOfferQuote(key);
+      const reads = f.counterRequests.length;
+      await assert.rejects(f.adapter.createZeroPayment(key, fixturePhone, quote.priceMinor, () => true, quote), /личном кабинете/);
+      assert.equal(f.counterRequests.length, reads);
+      assert.equal(f.writes.length, 0);
+      assert.equal(f.stored.size, 0);
+      return;
+    }
     for (const change of [{ cost: 1990000 }, { activationDays: 15 }]) {
       const f = zeroFixture(); const shown = await f.adapter.loadZeroOfferQuote(key);
       f.setLiveProduct(key, change);
-      if (key !== 'residency' && change.cost) f.setTwoHourStatus({ priceMinor: change.cost });
+      if (change.cost) f.setTwoHourStatus({ priceMinor: change.cost });
       await assert.rejects(f.adapter.createZeroPayment(key, fixturePhone, shown.priceMinor, () => true, shown), /измен|подтвердить/);
       assert.equal(f.writes.length, 0); assert.equal(f.stored.size, 0);
     }
@@ -588,6 +602,8 @@ for (const key of ['residency', 'friendship-two-hours'] as const) {
     await assert.rejects(f.adapter.createZeroPayment(key, fixturePhone, quote.priceMinor, () => true));
     assert.equal(f.writes.length, 0); assert.equal(f.stored.size, 0);
   });
+
+  if (key === RESIDENCY_OFFER_KEY) continue;
 
   test(`Zero Block ${key} uses one exact direct transaction and marker; return/confirm never purchases`, async () => {
     const f = zeroFixture(); const quote = await f.adapter.loadZeroOfferQuote(key);
@@ -689,15 +705,39 @@ test('new public product quotes use an explicit discounted price without computi
   assert.equal(options[0].cache, 'no-store');
 });
 
-test('only the explicit residency purchase and bank-return routes open checkout', () => {
-  for (const query of ['?buyResidency=1', '?buyResidency=1&authMode=viva', '?phCheckoutReturn=residency']) {
-    assert.equal(isResidencyPurchaseRoute(query), true);
-  }
-  for (const query of ['', '?residency=1&stationId=123', '?buyResidency=0', '?buyResidency=1&buyResidency=0',
+test('the canonical residency purchase and legacy recovery routes stay distinct', () => {
+  assert.equal(readResidencyLifecycleRoute('?buyResidency=1'), 'purchase');
+  assert.equal(readResidencyLifecycleRoute('?buyResidency=lifecycle'), 'purchase');
+  assert.equal(readResidencyLifecycleRoute('?phResidencyLifecycleReturn=1'), 'return');
+  assert.equal(isLegacyResidencyRecoveryRoute('?phCheckoutReturn=residency'), true);
+  for (const query of ['', '?buyResidency=1', '?residency=1&phCheckoutReturn=residency',
     '?phCheckoutReturn=friendship', '?phCheckoutReturn=residency&phCheckoutReturn=friendship',
-    '?buyResidency=1&phCheckoutReturn=foreign', '?productId=' + RESIDENCY_PRODUCT_ID]) {
-    assert.equal(isResidencyPurchaseRoute(query), false);
+    '?buyResidency=1&phCheckoutReturn=residency', '?phResidencyLifecycleReturn=1&phCheckoutReturn=residency',
+    '?productId=' + RESIDENCY_PRODUCT_ID]) {
+    assert.equal(isLegacyResidencyRecoveryRoute(query), false);
   }
+});
+
+test('legacy Residency only resumes the exact saved payment owned by the current account', async () => {
+  const reads: string[] = [];
+  const f = zeroFixture({ request: async (url: string, options: RequestInit) => {
+    const path = new URL(url).pathname;
+    reads.push(path);
+    assert.equal(options.method, 'GET');
+    assert.equal(options.cache, 'no-store');
+    return { data: path.endsWith('/status') ? { transactionStatus: 'UNPAID' } : { paymentUrl: 'https://bank.example/existing' } };
+  } });
+  const key = 'padlhub_zero_checkout_attempt_v1:residency';
+  const attempt = { key: 'residency', paymentRef: 'zero-00000000-0000-4000-8000-000000000001', ownerBinding: 'a'.repeat(64), transactionId: 'old-residency' };
+  f.stored.set(key, JSON.stringify({ ...attempt, state: 'failed' }));
+  assert.equal((await f.adapter.resumeZeroPayment('residency', fixturePhone, () => true)).status, 'pending');
+  f.stored.set(key, JSON.stringify({ ...attempt, state: 'pending' }));
+  assert.equal((await f.adapter.resumeZeroPayment('residency', fixturePhone.slice(0, -1) + '1', () => true)).status, 'pending');
+  assert.deepEqual(reads, []);
+  assert.deepEqual({ ...await f.adapter.resumeZeroPayment('residency', fixturePhone, () => true) },
+    { status: 'redirect', paymentUrl: 'https://bank.example/existing' });
+  assert.deepEqual(reads, ['/end-user/api/v2/iSkq6G/transactions/old-residency/status', '/end-user/api/v2/iSkq6G/operations/old-residency']);
+  assert.equal(f.writes.length, 0);
 });
 
 test('OAuth returns to the selected residency route after the cabinet callback', () => {
@@ -710,7 +750,7 @@ test('OAuth returns to the selected residency route after the cabinet callback',
   } });
   try {
     const returnTo = buildVivaOAuthReturnUrl();
-    assert.equal(isResidencyPurchaseRoute(new URL(returnTo).search), true);
+    assert.equal(readResidencyLifecycleRoute(new URL(returnTo).search), 'purchase');
     assert.equal(new URL(returnTo).searchParams.has('code'), false);
     storage.set(getVivaOAuthStorageKey(), JSON.stringify({ provider: 'yandex', state: 'fixture', codeVerifier: 'fixture',
       redirectUri: 'https://padlhub.ru/lk_new?authMode=viva', returnTo }));

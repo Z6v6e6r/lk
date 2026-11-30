@@ -18,7 +18,7 @@ import {
   readResidencyLifecycleAttempt,
   saveResidencyLifecycleAttempt,
 } from "./residencyLifecycleAttempt.ts";
-import { readResidencyLifecycleRoute, residencyLifecycleLegacyUrl } from "./residencyLifecycleRoute.ts";
+import { readResidencyLifecycleRoute, legacyResidencyRecoveryUrl } from "./residencyLifecycleRoute.ts";
 import { useResidencyPilotAccess } from "./useResidencyPilotAccess";
 import {
   describeActiveResidency,
@@ -35,8 +35,24 @@ function safePaymentUrl(value: string | null): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" ? url.toString() : null;
+    return url.protocol === "https:" && !url.username && !url.password ? url.toString() : null;
   } catch { return null; }
+}
+
+function payableUrl(order: LifecycleOrder | null): string | null {
+  if (order?.state !== "PENDING_PAYMENT" || order.payment.status !== "PENDING"
+    || order.recovery.state !== "AWAITING_PAYMENT" || order.payment.overdue) return null;
+  return safePaymentUrl(order.payment.paymentUrl);
+}
+
+function reconcileOwnedOrder(orderId: string, signal?: AbortSignal) {
+  const attempt = readResidencyLifecycleAttempt();
+  const matchingAttempt = attempt && (attempt.orderId === null || attempt.orderId === orderId) ? attempt : null;
+  const reconcileKey = matchingAttempt?.reconcileKey || newResidencyLifecycleKey();
+  if (matchingAttempt) saveResidencyLifecycleAttempt({ ...matchingAttempt, orderId, reconcileKey });
+  // An owner status check is repeatable after a pending read. Provider event IDs
+  // are reserved for actual callbacks and retain their deduplication semantics.
+  return residencyLifecycleClient.reconcile(orderId, { idempotencyKey: reconcileKey, signal });
 }
 
 function failureMessage(failure: LifecycleFailure): string {
@@ -47,11 +63,14 @@ function failureMessage(failure: LifecycleFailure): string {
   if (failure.code === "RESIDENCY_EXTERNAL_CHECK_UNAVAILABLE") return "Не удалось проверить наличие другой покупки. Новый заказ не создан; повторите позже.";
   if (failure.code === "RESIDENCY_CLIENT_AUTH_REQUIRED" || failure.status === 401) return "Сессия истекла. Войдите снова.";
   if (failure.networkError) return "Нет связи с сервером. Если оплата уже отправлена, не повторяйте её — сначала проверьте заказ.";
+  if (failure.code === "RESIDENCY_PRODUCT_TERMS_MISMATCH") {
+    return "Условия резидентства в системе оплаты отличаются от опубликованных. Новая покупка недоступна. Ранее начатый заказ можно проверить.";
+  }
   if (failure.code === "RESIDENCY_PRICE_CHANGED") return "Цена или условия изменились. Прочитайте новую цену и подтвердите её снова.";
   return "Не удалось выполнить запрос. Повторите позже.";
 }
 
-export function ResidencyLifecyclePurchasePage() {
+export function ResidencyLifecyclePurchasePage({ newSalesEnabled = false }: { newSalesEnabled?: boolean } = {}) {
   const auth = useAuth();
   if (auth.isRestoringSession || auth.isLoading) {
     return <main className="ph-residency-purchase ph-residency-pilot"><p role="status">Проверяем сессию…</p></main>;
@@ -60,15 +79,15 @@ export function ResidencyLifecyclePurchasePage() {
     return <main className="ph-residency-purchase ph-residency-pilot">
       <article className="ph-residency-card">
         <h1 className="ph-residency-badge"><span className="ph-residency-plus" aria-hidden="true">+</span><span>Резидент</span></h1>
-        <p>Новое оформление резидентства доступно после входа в личный кабинет.</p>
+        <p>Войдите в личный кабинет, чтобы увидеть статус резидентства или проверить заказ.</p>
         <AuthForm onLogin={() => { window.location.reload(); }} />
       </article>
     </main>;
   }
-  return <ResidencyLifecycleSession key={auth.phone} />;
+  return <ResidencyLifecycleSession key={auth.phone} newSalesEnabled={newSalesEnabled} />;
 }
 
-function ResidencyLifecycleSession() {
+function ResidencyLifecycleSession({ newSalesEnabled }: { newSalesEnabled: boolean }) {
   const route = useMemo(() => readResidencyLifecycleRoute(typeof window === "undefined" ? "" : window.location.search), []);
   const mounted = useRef(true);
   const busy = useRef(false);
@@ -79,16 +98,10 @@ function ResidencyLifecycleSession() {
   const [externalCheck, setExternalCheck] = useState<LifecycleExternalCheck | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const pilotAccess = useResidencyPilotAccess(route === "purchase");
-  const pilotOpen = pilotAccess.state === "open";
-  const canCreate = pilotOpen && pilotAccess.canCreate;
+  const checkSalesAccess = newSalesEnabled && route === "purchase";
+  const pilotAccess = useResidencyPilotAccess(checkSalesAccess);
+  const canCreate = checkSalesAccess && pilotAccess.state === "open" && pilotAccess.canCreate;
   const canNavigateToPayment = useRef(false);
-  const servicingOrder = order !== null || phase === "creating" || phase === "recovery";
-  const leavePilot = route === "purchase" && pilotAccess.state === "closed" && !servicingOrder;
-
-  useEffect(() => {
-    if (leavePilot) window.location.replace(appendCurrentAuthModeToNavigableUrl("/lk_new"));
-  }, [leavePilot]);
 
   useEffect(() => {
     canNavigateToPayment.current = canCreate;
@@ -103,27 +116,29 @@ function ResidencyLifecycleSession() {
     if (mounted.current) setter(value);
   }, []);
 
-  const loadOrder = useCallback(async (orderId: string, reconcile: boolean) => {
-    const read = await residencyLifecycleClient.getOrder(orderId);
+  const loadOrder = useCallback(async (orderId: string, ownedFallbackId: string | undefined, signal?: AbortSignal) => {
+    let read = await residencyLifecycleClient.getOrder(orderId, signal);
+    if (signal?.aborted) return;
+    if (!read.ok && read.failure.status === 404 && ownedFallbackId && ownedFallbackId !== orderId) {
+      orderId = ownedFallbackId;
+      read = await residencyLifecycleClient.getOrder(orderId, signal);
+      if (signal?.aborted) return;
+    }
     if (!read.ok) {
+      if (route === "return" && read.failure.status === 404) return false;
       setSafe(setError, failureMessage(read.failure));
       setSafe(setPhase, "error");
       return;
     }
     setSafe(setOrder, read.value);
     if (read.value.state === "ACTIVE") { setSafe(setPhase, "active"); return; }
-    if (read.value.recovery.required) {
-      setSafe(setPhase, read.value.recovery.state === "AWAITING_PAYMENT" ? "payment" : "recovery");
-      return;
-    }
-    if (reconcile) {
-      const attempt = readResidencyLifecycleAttempt();
-      const reconcileKey = attempt?.reconcileKey || newResidencyLifecycleKey();
-      if (attempt) saveResidencyLifecycleAttempt({ ...attempt, orderId, reconcileKey });
-      const result = await residencyLifecycleClient.reconcile(orderId, {
-        idempotencyKey: reconcileKey,
-        eventId: "lk1-return-" + orderId,
-      });
+    const { payment, recovery, state, terminal } = read.value;
+    const confirmedPayment = payment.status === "PAID" && recovery.state === "ACTIVATION_PENDING";
+    const bankReturnAwaitingPayment = route === "return" && state === "PENDING_PAYMENT" && payment.status === "PENDING"
+      && (recovery.state === "AWAITING_PAYMENT" || recovery.state === "AWAITING_CONFIRMATION");
+    if (!terminal && recovery.retryable && (confirmedPayment || bankReturnAwaitingPayment)) {
+      const result = await reconcileOwnedOrder(orderId, signal);
+      if (signal?.aborted) return;
       if (!result.ok) {
         setSafe(setError, failureMessage(result.failure));
         setSafe(setPhase, "recovery");
@@ -134,15 +149,15 @@ function ResidencyLifecycleSession() {
         : result.value.order.recovery.state === "AWAITING_PAYMENT" ? "payment" : "recovery");
       return;
     }
-    setSafe(setPhase, read.value.state === "PENDING_PAYMENT" ? "payment" : "recovery");
-  }, [setSafe]);
+    setSafe(setPhase, recovery.state === "AWAITING_PAYMENT" ? "payment" : "recovery");
+  }, [route, setSafe]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     if (route === null) { setSafe(setPhase, "blocked"); setSafe(setError, "Маршрут нового оформления не распознан."); return; }
-    if (route === "purchase" && !pilotOpen) return;
     setSafe(setPhase, "loading");
     setSafe(setError, null);
-    const unresolved = await residencyLifecycleClient.listUnresolvedDetailed();
+    const unresolved = await residencyLifecycleClient.listUnresolvedDetailed(signal);
+    if (signal?.aborted) return;
     if (!unresolved.ok) {
       setSafe(setError, failureMessage(unresolved.failure));
       setSafe(setPhase, "error");
@@ -151,36 +166,48 @@ function ResidencyLifecycleSession() {
     setSafe(setExternalCheck, unresolved.value.externalCheck);
     if (route === "return") {
       const attempt = readResidencyLifecycleAttempt();
-      const orderId = unresolved.value.orders[0]?.orderId || attempt?.orderId || null;
-      if (!orderId) {
-        // A completed activation is no longer "unresolved" and the bank return does not
-        // carry an order id. The authoritative status is the only safe proof here.
-        const current = await residencyLifecycleClient.readStatus();
-        if (current.ok && current.value.state === "ACTIVE") {
-          setSafe(setStatus, current.value);
-          setSafe(setPhase, "active");
-          return;
-        }
-        setSafe(setPhase, "recovery");
-        setSafe(setError, "Заказ не найден. Если оплата была, обратитесь в поддержку клуба — не создавайте новую покупку.");
+      const ownedFallbackId = unresolved.value.orders[0]?.orderId;
+      const orderId = attempt?.orderId || ownedFallbackId;
+      if (orderId && (await loadOrder(orderId, ownedFallbackId, signal)) !== false) return;
+      // Completed orders no longer appear in the unresolved list.
+      const current = await residencyLifecycleClient.readStatus(signal);
+      if (signal?.aborted) return;
+      if (current.ok && current.value.state === "ACTIVE") {
+        setSafe(setStatus, current.value);
+        setSafe(setPhase, "active");
         return;
       }
-      await loadOrder(orderId, true);
+      setSafe(setPhase, "recovery");
+      setSafe(setError, "Заказ не найден. Если оплата была, обратитесь в поддержку клуба.");
       return;
     }
-    if (unresolved.value.orders.length) { setSafe(setOrder, unresolved.value.orders[0]); setSafe(setPhase, "recovery"); return; }
+    if (unresolved.value.orders.length) {
+      const existing = unresolved.value.orders[0];
+      if (existing.payment.status === "PAID" && existing.recovery.state === "ACTIVATION_PENDING") {
+        await loadOrder(existing.orderId, undefined, signal);
+      } else {
+        setSafe(setOrder, existing);
+        setSafe(setPhase, "recovery");
+      }
+      return;
+    }
     const [nextCatalog, nextStatus] = await Promise.all([
-      residencyLifecycleClient.readCatalog(),
-      residencyLifecycleClient.readStatus(),
+      checkSalesAccess ? residencyLifecycleClient.readCatalog(signal) : null,
+      residencyLifecycleClient.readStatus(signal),
     ]);
-    if (!nextCatalog.ok) { setSafe(setError, failureMessage(nextCatalog.failure)); setSafe(setPhase, "error"); return; }
+    if (signal?.aborted) return;
     if (!nextStatus.ok) { setSafe(setError, failureMessage(nextStatus.failure)); setSafe(setPhase, "error"); return; }
-    setSafe(setCatalog, nextCatalog.value);
     setSafe(setStatus, nextStatus.value);
+    setSafe(setCatalog, nextCatalog?.ok ? nextCatalog.value : null);
+    if (nextCatalog && !nextCatalog.ok) setSafe(setError, failureMessage(nextCatalog.failure));
     setSafe(setPhase, "ready");
-  }, [loadOrder, pilotOpen, route, setSafe]);
+  }, [checkSalesAccess, loadOrder, route, setSafe]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   let oldCheckoutPending = false;
   try { oldCheckoutPending = typeof window !== "undefined" && hasZeroAttempt("residency"); } catch { oldCheckoutPending = false; }
@@ -191,11 +218,12 @@ function ResidencyLifecycleSession() {
     [catalog, status, order, oldCheckoutPending, externalCheck],
   );
 
-  const refreshUnresolved = useCallback(async () => {
+  const refreshUnresolved = useCallback(async (showMissing = true) => {
     const unresolved = await residencyLifecycleClient.listUnresolvedDetailed();
     if (!unresolved.ok) { setSafe(setError, failureMessage(unresolved.failure)); setSafe(setPhase, "error"); return; }
     setSafe(setExternalCheck, unresolved.value.externalCheck);
     if (unresolved.value.orders.length) { setSafe(setOrder, unresolved.value.orders[0]); setSafe(setPhase, "recovery"); return; }
+    if (!showMissing) { setSafe(setPhase, "ready"); return; }
     setSafe(setNotice, "Сервер не нашёл незавершённый заказ. Если оплата была, обратитесь в поддержку клуба — не создавайте новую покупку.");
   }, [setSafe]);
 
@@ -215,13 +243,7 @@ function ResidencyLifecycleSession() {
     busy.current = true;
     setSafe(setError, null);
     try {
-      const attempt = readResidencyLifecycleAttempt();
-      const reconcileKey = attempt?.reconcileKey || newResidencyLifecycleKey();
-      if (attempt) saveResidencyLifecycleAttempt({ ...attempt, orderId: order.orderId, reconcileKey });
-      const result = await residencyLifecycleClient.reconcile(order.orderId, {
-        idempotencyKey: reconcileKey,
-        eventId: "lk1-check-" + order.orderId,
-      });
+      const result = await reconcileOwnedOrder(order.orderId);
       if (!result.ok) { setSafe(setError, failureMessage(result.failure)); return; }
       setSafe(setOrder, result.value.order);
       setSafe(setPhase, result.value.order.state === "ACTIVE" ? "active"
@@ -272,6 +294,13 @@ function ResidencyLifecycleSession() {
           setSafe(setPhase, "ready");
           return;
         }
+        if (code === "RESIDENCY_PRODUCT_TERMS_MISMATCH") {
+          clearResidencyLifecycleAttempt();
+          setSafe(setCatalog, null);
+          setSafe(setNotice, failureMessage(result.failure));
+          await refreshUnresolved(false);
+          return;
+        }
         if (code === "RESIDENCY_PRICE_CHANGED") {
           clearResidencyLifecycleAttempt();
           const fresh = await residencyLifecycleClient.readCatalog();
@@ -296,43 +325,35 @@ function ResidencyLifecycleSession() {
       const attempt = readResidencyLifecycleAttempt();
       if (attempt) saveResidencyLifecycleAttempt({ ...attempt, orderId: result.value.order.orderId });
       if (result.value.order.state === "ACTIVE") { setSafe(setPhase, "active"); return; }
-      const paymentUrl = safePaymentUrl(result.value.order.payment.paymentUrl);
+      const paymentUrl = payableUrl(result.value.order);
       if (paymentUrl && mounted.current && canNavigateToPayment.current) {
         window.location.assign(paymentUrl);
         return;
       }
       setSafe(setPhase, result.value.order.recovery.state === "AWAITING_PAYMENT" ? "payment" : "recovery");
     } finally { busy.current = false; }
-  }, [canCreate, catalog, decision, setSafe]);
+  }, [canCreate, catalog, decision, refreshUnresolved, setSafe]);
 
-  if (route === "purchase" && !pilotOpen && !servicingOrder) {
-    const message = leavePilot ? "Возвращаемся в личный кабинет…"
-      : pilotAccess.state === "unavailable" ? "Не удалось проверить доступ к пилоту." : "Проверяем доступ к пилоту…";
-    return <main className="ph-residency-purchase ph-residency-pilot">
-      <p role="status">{message}</p>
-      {pilotAccess.state === "unavailable" && <a href={appendCurrentAuthModeToNavigableUrl("/lk_new").toString()}>Вернуться в личный кабинет</a>}
-    </main>;
-  }
-
-  const totalMinor = catalog?.product.priceMinor ?? 79000;
-  const activePreview = phase === "ready" && !canCreate ? describeActiveResidency(status) : null;
+  const totalMinor = catalog?.product.priceMinor;
+  const activePreview = !canCreate ? describeActiveResidency(status) : null;
   const modeLabel = decision?.kind === "READY" && decision.mode === "RENEWAL" ? "Продлить резидентство" : "Стать резидентом";
-  const paymentUrl = safePaymentUrl(order?.payment.paymentUrl ?? null);
+  const paymentUrl = payableUrl(order);
 
   return <main className="ph-residency-purchase ph-residency-pilot" data-pilot-old-checkout={String(oldCheckoutPending)}
     aria-busy={phase === "loading" || phase === "creating"}>
     <article className="ph-residency-card" aria-labelledby="ph-residency-pilot-title">
-      <p className="ph-residency-pilot-badge">Персональный пилот · ЛК1</p>
       <h1 id="ph-residency-pilot-title" className="ph-residency-badge">
         <span className="ph-residency-plus" aria-hidden="true">+</span>
         <span>Резидент</span>
       </h1>
-      <p className="ph-residency-price"><strong>{formatResidencyMoney(totalMinor)}</strong><span>/ 30 дней</span></p>
-      <hr className="ph-residency-divider" />
-      <ul className="ph-residency-benefits">
-        <li><strong>30%</strong><span>Скидка на создание / участие в игре</span></li>
-        <li><strong>50%</strong><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>
-      </ul>
+      {catalog && <>
+        <p className="ph-residency-price"><strong>{formatResidencyMoney(catalog.product.priceMinor)}</strong><span>/ {catalog.product.termDays} дней</span></p>
+        <hr className="ph-residency-divider" />
+        <ul className="ph-residency-benefits">
+          <li><strong>30%</strong><span>Скидка на свою долю при создании игры и участии в ней</span></li>
+          <li><strong>50%</strong><span>Скидка на групповые тренировки, входящие в программу</span></li>
+        </ul>
+      </>}
 
       {phase === "loading" && <p role="status">Проверяем доступ и условия…</p>}
       {phase === "creating" && <p role="status">Создаём заказ. Не закрывайте страницу.</p>}
@@ -343,20 +364,25 @@ function ResidencyLifecycleSession() {
 
       {phase === "blocked" && <>
         <p>Оформление недоступно для этого аккаунта или приостановлено.</p>
-        <a className="ph-residency-pilot-link" href={residencyLifecycleLegacyUrl()}>Открыть прежнее оформление</a>
       </>}
 
-      {activePreview && <p role="status" className="ph-residency-pilot-order"><strong>{activePreview}</strong></p>}
-
+      {phase === "ready" && status?.state === "ACTIVE" &&
+        <p role="status">{activePreview ?? ("Резидентство активно" + (status.validUntil ? " до " + formatResidencyDate(status.validUntil) : ""))}</p>}
+      {phase === "ready" && status?.state === "EXPIRED" && <p role="status">Срок резидентства истёк.</p>}
+      {phase === "ready" && status?.state === "UNAVAILABLE" && <p role="status">Статус резидентства временно недоступен.</p>}
       {phase === "ready" && !activePreview && decision?.kind === "BLOCKED" && <>
         <p role="status">{decision.message}</p>
-        {(decision.code === "LEGACY_CHECKOUT_PENDING" || decision.code === "EXTERNAL_CHECKOUT_PENDING")
-          && <a className="ph-residency-pilot-link" href={residencyLifecycleLegacyUrl()}>Проверить прежнее оформление</a>}
         {decision.eligibleAt && <p className="ph-residency-pilot-muted">Доступно с {formatResidencyDate(decision.eligibleAt)}</p>}
       </>}
 
-      {phase === "ready" && !canCreate && <p role="status">Предпросмотр. Оформление и оплата отключены.</p>}
-      {phase === "ready" && canCreate && decision?.kind === "READY" && <>
+      {!order && (oldCheckoutPending || externalCheck?.requiresReview) && <a className="ph-residency-pilot-link"
+        href={appendCurrentAuthModeToNavigableUrl(legacyResidencyRecoveryUrl()).toString()}>Проверить прежнюю покупку</a>}
+      {phase === "ready" && !canCreate && <p role="status">
+        {pilotAccess.state === "checking" ? "Проверяем доступ к покупке…"
+          : pilotAccess.state === "unavailable" ? "Не удалось проверить доступ к покупке."
+          : "Новые заказы недоступны. Уже начатые заказы можно проверить."}
+      </p>}
+      {phase === "ready" && canCreate && totalMinor !== undefined && decision?.kind === "READY" && <>
         <p className="ph-residency-pilot-muted">Цена и условия прочитаны с сервера. Нажимая кнопку, вы подтверждаете итоговую сумму {formatResidencyMoney(totalMinor)}.</p>
         <button className="ph-residency-cta" type="button" onClick={() => { void start(); }}>
           {modeLabel} · {formatResidencyMoney(totalMinor)}
@@ -371,7 +397,7 @@ function ResidencyLifecycleSession() {
       {phase === "active" && !order && status && <>
         <section className="ph-residency-pilot-order" aria-label="Состояние резидентства">
           <p><strong>Резидентство активно</strong>{status.validUntil ? " до " + formatResidencyDate(status.validUntil) : ""}</p>
-          <p className="ph-residency-pilot-muted">Скидки 30% на игры и 50% на групповые тренировки и турниры действуют в оплаченный период.</p>
+          <p className="ph-residency-pilot-muted">Доступные льготы отображаются при выборе записи в личном кабинете.</p>
         </section>
       </>}
 
@@ -380,22 +406,24 @@ function ResidencyLifecycleSession() {
           <p><strong>Заказ:</strong> {order.state === "ACTIVE" ? "резидентство активно"
             : order.state === "PAID_REQUIRES_REVIEW" ? "оплата требует проверки"
             : order.state === "PAYMENT_FAILED" ? "оплата не прошла"
+            : order.state === "CANCELLED" ? "заказ отменён"
+            : order.state === "EXPIRED" ? "срок оплаты истёк"
             : order.payment.status === "UNKNOWN" ? "результат оплаты неизвестен"
             : order.payment.status === "PENDING" ? "ожидает оплаты" : "обрабатывается"}</p>
           {order.residency?.validUntil && <p>Действует до {formatResidencyDate(order.residency.validUntil)}</p>}
           {order.payment.instruction && <p className="ph-residency-pilot-muted">{order.payment.instruction}</p>}
         </section>
-        {phase !== "active" && paymentUrl && (route === "return" || canCreate)
+        {phase !== "active" && paymentUrl
           && <a className="ph-residency-cta" href={paymentUrl} rel="noopener noreferrer">Открыть ссылку на оплату</a>}
         {phase !== "active" && <button className="ph-residency-pilot-secondary" type="button" onClick={() => { void reconcile(); }}>Проверить оплату</button>}
         {phase === "recovery" && <button className="ph-residency-pilot-secondary" type="button" onClick={() => { void refreshUnresolved(); }}>Найти мой незавершённый заказ</button>}
         {canCreate && ["PAYMENT_FAILED", "EXPIRED", "CANCELLED"].includes(order.state)
           && <button className="ph-residency-pilot-secondary" type="button" onClick={restartAfterTerminal}>Начать новую покупку</button>}
         {order.state === "PAID_REQUIRES_REVIEW" || order.state === "ACTIVATION_FAILED" ? <p role="alert">Оплата получена, но резидентство требует проверки. Обратитесь в поддержку клуба.</p> : null}
-        {phase === "active" && <p role="status">Резидентство активно. Скидки 30% на игры и 50% на групповые тренировки и турниры действуют в оплаченный период.</p>}
+        {phase === "active" && <p role="status">Резидентство активно. Доступные льготы отображаются при выборе записи в личном кабинете.</p>}
       </>}
 
-      <p className="ph-residency-pilot-muted">Новое оформление. Условия и цена проверяются на сервере; повторная оплата при неизвестном результате не создаётся.</p>
+      {catalog && <p className="ph-residency-pilot-muted">Условия и цена проверяются на сервере перед оформлением.</p>}
     </article>
   </main>;
 }
