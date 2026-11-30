@@ -104,7 +104,7 @@ LK1_RA_BOOST_CHECKOUT_TERMS=
 | `test:ra-boost-commercial` | 10/10 |
 | `test:ra-boost-cup` | 6/6 |
 | `test:ra-boost-stand` (настоящий Node-RED, изолированный MongoDB, синтетическая Viva) | 15/15 |
-| `test:ra-boost-release` (пакет, установка, откат) | 4/4 |
+| `test:ra-boost-release` (пакет, установка, откат) | 5/5 |
 | `test:subscription-critical-matrix` | 151/151 |
 | `tsc -b` | чисто |
 

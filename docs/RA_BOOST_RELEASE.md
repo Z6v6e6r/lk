@@ -231,7 +231,7 @@ the currently stopped cancellation service.
 | `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 10 tests, pass |
 | `test:ra-boost-cup` (isolated ЦУП publication contract) | 6 tests, pass |
 | `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 15 scenarios, pass |
-| `test:ra-boost-release` (package, install and rollback) | 4 tests, pass |
+| `test:ra-boost-release` (package, install and rollback) | 5 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
 | `test:subscription-critical-matrix` | 138/138 on this head (includes all new checkout/terms/contract/ingress tests) |
