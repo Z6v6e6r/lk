@@ -241,6 +241,11 @@ the currently stopped cancellation service.
 | CI on source HEAD `41ea61e3` | [LK1 gate](https://github.com/Z6v6e6r/lk/actions/runs/46313194827) pass 7m42s; monthly-mongodb pass |
 | Provider payment / booking / deployment | not performed |
 
+The checkout stand and the package rehearsal also run in the exact-head workflow as the
+`check_ra_boost_stand` gate: a pinned `node-red@4.0.9` runtime, the disposable Mongo on
+27019, an explicit `node-red --version` precondition, and both suites mandatory. A
+skipped or failing stand now blocks the gate instead of hiding in a log.
+
 The new tests are mandatory in `test:subscription-critical-matrix` **and** are listed
 explicitly in the LK1 exact-head workflow with
 `RA_BOOST_MONGO_URI=mongodb://127.0.0.1:27019/ra_boost_checkout_test` (a second host
