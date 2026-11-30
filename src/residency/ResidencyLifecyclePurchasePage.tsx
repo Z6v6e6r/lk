@@ -404,6 +404,8 @@ function ResidencyLifecycleSession({ newSalesEnabled }: { newSalesEnabled: boole
           <p><strong>Заказ:</strong> {order.state === "ACTIVE" ? "резидентство активно"
             : order.state === "PAID_REQUIRES_REVIEW" ? "оплата требует проверки"
             : order.state === "PAYMENT_FAILED" ? "оплата не прошла"
+            : order.state === "CANCELLED" ? "заказ отменён"
+            : order.state === "EXPIRED" ? "срок оплаты истёк"
             : order.payment.status === "UNKNOWN" ? "результат оплаты неизвестен"
             : order.payment.status === "PENDING" ? "ожидает оплаты" : "обрабатывается"}</p>
           {order.residency?.validUntil && <p>Действует до {formatResidencyDate(order.residency.validUntil)}</p>}
