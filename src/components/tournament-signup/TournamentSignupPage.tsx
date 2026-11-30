@@ -2469,7 +2469,7 @@ export default function TournamentSignupPage({
                                   }}
                                   disabled={actionLoading}
                                 >
-                                  {residentDay ? "Войти и записаться по действующей подписке" : "Войти и записаться по подписке"}
+                                  {residentDay ? "Войти и выбрать способ записи" : "Войти и записаться по подписке"}
                                 </button>
                               </div>
                             )}

@@ -1,4 +1,5 @@
 import type { TournamentVivaCheckout, TournamentVivaProduct } from "./tournamentSignupApi";
+import { RESIDENCY_PRODUCT_ID } from "../residency/residencyPurchase.ts";
 
 export interface TournamentPricingPreviewRow {
   id: string;
@@ -97,6 +98,42 @@ export function normalizeTournamentProductName(value: string | null | undefined)
 }
 
 const RESIDENT_DAY_DIRECTION_ID = "7291";
+const RESIDENT_DAY_MEMBERSHIP_PRICE_MINOR = 79000;
+const ENDED_MEMBERSHIP_STATUSES = new Set(["EXPIRED", "FINISHED", "CANCELED", "CANCELLED", "ARCHIVED", "DELETED"]);
+const RESIDENCY_NAMES = new Set(["резидентство", "резидентство падлхаб"]);
+
+export function isResidentDayMembershipOffer(product: TournamentVivaProduct) {
+  const raw = product.raw;
+  if (!isRecord(raw)) return false;
+  return product.source === "subscription" && product.type === "SUBSCRIPTION"
+    && product.id.toLowerCase() === RESIDENCY_PRODUCT_ID && product.cost === RESIDENT_DAY_MEMBERSHIP_PRICE_MINOR
+    && raw.cost === RESIDENT_DAY_MEMBERSHIP_PRICE_MINOR
+    && (raw.discountPrice == null || raw.discountPrice === RESIDENT_DAY_MEMBERSHIP_PRICE_MINOR)
+    && raw.clientSubscriptionId == null && raw.subscriptionId == null
+    && !product.isCustomTournamentEnergy && raw.onlyInternalSale !== true && raw.showToUser !== false;
+}
+
+export function confirmsNoOwnedResidency(value: unknown) {
+  if (!isRecord(value) || !Array.isArray(value.content) || value.last !== true
+    || value.totalElements !== value.content.length || (value.number ?? 0) !== 0) return false;
+
+  return value.content.every((row: unknown) => {
+    if (!isRecord(row)) return false;
+    const status = pickString(row, ["status", "state", "subscriptionStatus"])?.toUpperCase();
+    if (status && ENDED_MEMBERSHIP_STATUSES.has(status)) return true;
+    const records = [row, row.subscription, row.clientSubscription, row.clientSub].filter(isRecord);
+    const identities = records.flatMap(record => [
+      ...["productId", "subscriptionProductId", "templateId"].map(key => pickString(record, [key])?.toLowerCase()),
+      pickString(record.product, ["id", "productId"])?.toLowerCase(),
+    ]).filter(Boolean);
+    const names = records.flatMap(record => [
+      pickString(record, ["name", "title", "productName", "subscriptionName"]),
+      pickString(record.product, ["name", "title"]),
+    ]).map(normalizeTournamentProductName).filter(Boolean);
+    return new Set(identities).size <= 1 && (identities.length > 0 || names.length > 0)
+      && !identities.includes(RESIDENCY_PRODUCT_ID) && !names.some(name => RESIDENCY_NAMES.has(name));
+  });
+}
 
 export function isResidentDayTournament(exercise: unknown, tournament?: unknown) {
   const sources = [exercise, tournament].filter(isRecord);
