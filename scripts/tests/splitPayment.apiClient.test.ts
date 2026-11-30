@@ -306,7 +306,7 @@ test("subscription create recovers with GET while join retains its existing idem
 
   assert.match(joinFunction, /requestPadelSplitJoinWithPendingPoll\(splitRequest, baseUrl, params\)/);
   assert.doesNotMatch(joinFunction, /await requestPadelSplitPayment\(splitRequest, baseUrl, params\)/);
-  assert.match(createFunction, /requestPadelSplitCreateWithPendingPoll\(splitRequest, baseUrl, params, options\)/);
+  assert.match(createFunction, /requestPadelSplitCreateWithPendingPoll\(splitRequest, baseUrl, params, \{ \.\.\.options, createAttempt \}\)/);
   assert.doesNotMatch(createFunction, /await requestPadelSplitPayment\(splitRequest, baseUrl, params\)/);
   assert.doesNotMatch(createFunction, /requestPadelSplitJoinWithPendingPoll/);
   assert.match(createPollFunction, /recoverSplitCreateResult/);

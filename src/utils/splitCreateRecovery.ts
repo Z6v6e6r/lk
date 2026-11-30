@@ -9,11 +9,25 @@ export interface SplitCreateResultBinding {
   fromTime: string;
   toTime: string;
 }
+export interface SplitCreateAttemptSelection {
+  operationId: string;
+  recoveryOnly: boolean;
+}
 type Result = ApiResult<unknown>;
 export const SPLIT_CREATE_RECOVERY_DELAYS_MS = [0, 1200, 2200, 3500, 5000] as const;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const uuid = (value: unknown): value is string => typeof value === 'string'
   && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
+const createAttemptIdentity = (id: string) => {
+  const match = /^(lk-split-create-[a-z0-9]{1,100})(?::rejoin:([1-9]\d{0,3}))?$/.exec(id);
+  const generation = Number(match?.[2] || 0);
+  return match && generation <= 1000 ? { base: match[1], generation } : null;
+};
+const nextCreateAttempt = (id: string) => {
+  const parsed = createAttemptIdentity(id);
+  return parsed && parsed.generation < 1000 ? `${parsed.base}:rejoin:${parsed.generation + 1}` : null;
+};
+export const belongsToSplitCreateAttempt = (base: string, operationId: string) => createAttemptIdentity(operationId)?.base === base;
 const PADEL_SPLIT_AMBIGUOUS_STATES = new Set([
   'PENDING_CONFIRMATION',
   'SUBSCRIPTION_ENTITLEMENT_CONFIRMATION_PENDING',
@@ -75,6 +89,17 @@ export function confirmedSplitCreateResult(value: unknown, binding: SplitCreateR
   } catch { return false; }
 }
 
+export function releasedSplitCreateSuccessor(result: Result, binding: SplitCreateResultBinding): string | null {
+  if (result.status !== 409 || !record(result.error?.raw)) return null;
+  const raw = result.error.raw;
+  const details = record(raw.details) ? raw.details : raw;
+  if (details.code !== 'SPLIT_CREATE_RELEASED' || details.operationId !== binding.operationId
+    || typeof details.nextOperationId !== 'string' || details.nextOperationId !== nextCreateAttempt(binding.operationId)) return null;
+  if (details === raw && (raw.schemaVersion !== 1 || raw.recovery !== 'SPLIT_CREATE_RESULT_V1' || raw.state !== 'RELEASED'
+    || !Object.entries(binding).filter(([key]) => key !== 'paymentRef').every(([key, expected]) => raw[key] === expected))) return null;
+  return details.nextOperationId;
+}
+
 export const pendingSplitCreateResult = (operationId: string): Result => ({ data: {
   state: 'PENDING_CONFIRMATION', operationId, code: 'SPLIT_CREATE_RESULT_UNCONFIRMED',
   message: 'Создание отправлено. Подтверждение пока не получено. Проверьте результат этой попытки — повторное создание не требуется.',
@@ -112,6 +137,7 @@ export async function recoverSplitCreateResult(
     catch { if (!current()) return stopped(); continue; }
     if (!current()) return stopped();
     if (result.status === 401 || result.status === 403) return result;
+    if (releasedSplitCreateSuccessor(result, binding)) return result;
     if (!result.error && result.status === 200 && confirmedSplitCreateResult(result.data, binding)) {
       const data = result.data as Record<string, unknown>;
       return { ...result, data: { ...data, paymentRef: data.referenceSource === 'STORED_RECEIPT' ? data.paymentRef : binding.paymentRef } };
@@ -127,8 +153,10 @@ interface AttemptStorage { getItem(key: string): string | null; setItem(key: str
 // survives reload until the LK card is saved; it never authorizes another CREATE.
 export class SplitCreateAttempts {
   private readonly refs = new Map<string, string>();
+  private readonly released = new Set<string>();
   private readonly storage: AttemptStorage | null;
   private readonly key = 'lk_split_create_attempt_refs_v1:';
+  private readonly releasedKey = 'lk_split_create_released_v1:';
   private storageWritable = true;
   constructor(storage: AttemptStorage | null = null) { this.storage = storage; }
   private sync(operationId: string): void {
@@ -167,4 +195,45 @@ export class SplitCreateAttempts {
   adopt(operationId: string, paymentRef: string): void { this.refs.set(operationId, paymentRef); this.persist(operationId); }
   has(operationId: string): boolean { this.sync(operationId); return this.refs.has(operationId); }
   paymentRef(operationId: string): string | undefined { this.sync(operationId); return this.refs.get(operationId); }
+
+  resolve(base: string): string {
+    let operationId = base;
+    for (let next = nextCreateAttempt(operationId); next; next = nextCreateAttempt(operationId)) {
+      if (!this.released.has(operationId) && this.storage && this.storageWritable) {
+        let stored: string | null = null;
+        try { stored = this.storage.getItem(this.releasedKey + operationId); }
+        catch { this.storageWritable = false; }
+        if (stored === next) this.released.add(operationId);
+        else if (stored) throw new Error('SPLIT_CREATE_SUCCESSOR_INVALID');
+      }
+      if (!this.released.has(operationId)) break;
+      operationId = next;
+    }
+    return operationId;
+  }
+
+  releasedPredecessors(operationId: string): string[] {
+    const id = createAttemptIdentity(operationId);
+    if (!id?.generation) return [];
+    this.resolve(id.base);
+    const predecessors: string[] = [];
+    let previous = id.base;
+    while (previous !== operationId) {
+      const next = nextCreateAttempt(previous);
+      if (!next || !this.released.has(previous)) return [];
+      predecessors.push(previous);
+      previous = next;
+    }
+    return predecessors;
+  }
+
+  release(operationId: string, next: string): void {
+    if (next !== nextCreateAttempt(operationId)) throw new Error('SPLIT_CREATE_SUCCESSOR_INVALID');
+    this.released.add(operationId);
+    if (this.storage && this.storageWritable) {
+      try { this.storage.setItem(this.releasedKey + operationId, next); }
+      catch { this.storageWritable = false; }
+    }
+    this.complete(operationId);
+  }
 }

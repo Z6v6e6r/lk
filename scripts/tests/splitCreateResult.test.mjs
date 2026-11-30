@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import test from 'node:test';
 import { createSplitCreateResultProtocol } from '../lib/splitCreateResult.mjs';
 import { composeSplitCreateResultFlow, splitCreateResultNode, SPLIT_CREATE_RESULT_IDS } from '../lib/splitCreateResultFlow.mjs';
+import { composeSplitCreateSuccessorFlow, patchSplitCreateSuccessorGateway } from '../lib/splitCreateSuccessorFlow.mjs';
 import { splitCreateTiming, SPLIT_CREATE_TIMING_TARGETS, SPLIT_CREATE_RECEIPT_ANCHOR, SPLIT_CREATE_RECEIPT_FIELD } from '../lib/splitCreateTiming.mjs';
 
 const id = n => `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
@@ -42,8 +44,9 @@ function run(f, mutate = () => {}) {
     effects.push(next.effect);
     if (next.effect.kind === 'reply') return { ...next.effect, effects };
     const stage = next.state.stage;
-    let body = stage === 'profile' ? { id: id(1) } : ['operation', 'operation_recheck'].includes(stage)
+    let body = stage === 'profile' ? { id: id(1) } : ['operation', 'operation_recheck', 'release_recheck'].includes(stage)
       ? [structuredClone(f.op)] : stage === 'exercise' ? structuredClone(f.exercise)
+        : stage === 'release_job' ? [structuredClone(f.job)] : stage === 'release_transaction' ? structuredClone(f.tx)
         : { content: [structuredClone(f.booking)], last: true, number: 0, totalElements: 1 };
     const event = { status: 200, body };
     mutate(stage, event, next.state);
@@ -51,6 +54,148 @@ function run(f, mutate = () => {}) {
   }
   assert.fail('unbounded protocol');
 }
+
+function releasedFixture() {
+  const f = fixture(61250), { op } = f;
+  op.serviceDate = '2035-01-02';
+  op.lk1.decision.subscriptionVisitCount = 1;
+  op.lk1.transactionIntent.productId = id(8);
+  op.createReceipt.deadlineAt = new Date(now - 120000).toISOString();
+  op.state = 'RELEASED';
+  op.releasedAt = new Date(now - 60000).toISOString();
+  op.releasedBookingIds = [op.bookingId];
+  const requestId = 'synthetic-seat-job';
+  const jobKey = `lk1-free-cancel-job:${JSON.stringify([op.tenantKey, op.actorClientId, op.bookingId, requestId])}`;
+  const binding = { tenantKey: op.tenantKey, actorClientId: op.actorClientId, clientSubscriptionId: op.clientSubscriptionId,
+    bookingId: op.bookingId, exerciseId: op.exerciseId, operationKey: op._id, operationId: op.operationId,
+    serviceDate: op.serviceDate, fingerprint: op.lk1.fingerprint };
+  op.lk1.seatRelease = { schemaVersion: 1, method: 'NONE', visitReturnVerified: false, financialRecoveryRequired: false,
+    creditRecoveryRequired: true, verifiedAt: op.updatedAt, snapshot: { left: 353, missingCredits: 2 }, binding, requestId, jobKey };
+  f.job = { _id: jobKey, kind: 'LK1_FREE_CANCEL_JOB_V1', tenantKey: op.tenantKey, clientSubscriptionId: op.clientSubscriptionId,
+    binding, mode: 'SEAT_ONLY', method: 'NONE', phase: 'DONE', requestId, completedAt: op.updatedAt };
+  f.tx = { id: op.lk1.transactionId, client: { id: op.actorClientId }, status: 'UNPAID', toPay: 61250,
+    paymentDueDate: op.createReceipt.deadlineAt, cardPaymentInfo: { status: 'REJECTED', declineOutcome: 'EXPIRED' },
+    products: [{ id: id(8), paymentBookingIds: [op.bookingId] }], receipts: [{ status: 'new' }] };
+  return f;
+}
+
+test('released paid CREATE yields the bound next attempt, never the old payment URL', () => {
+  const f = releasedFixture();
+  const result = run(f);
+  assert.equal(result.status, 409);
+  assert.equal(result.body.code, 'SPLIT_CREATE_RELEASED');
+  assert.equal(result.body.nextOperationId, `${f.op.operationId}:rejoin:1`);
+  assert.equal(result.body.clientSubscriptionId, f.op.clientSubscriptionId);
+  assert.equal(result.body.paymentUrl, undefined);
+  assert.equal(result.body.transactionId, undefined);
+  assert.deepEqual(result.effects.filter(e => e.kind === 'http').map(e => e.path.split('/').at(-2)), ['iSkq6G', 'transactions']);
+  assert.equal(result.effects.filter(e => e.kind === 'find').length, 3);
+  assert.ok(result.effects.filter(e => e.kind === 'http').every(e => e.method === 'GET'));
+});
+
+test('unfinished, paid, refunded, foreign or changed released attempts cannot advance', () => {
+  for (const tamper of [
+    f => { f.op.lk1.seatRelease.financialRecoveryRequired = true; },
+    f => { f.op.lk1.seatRelease.binding.actorClientId = id(19); },
+    f => { f.job.phase = 'SEAT_INTENT'; }, f => { f.job.method = 'SERVICE'; },
+    f => { f.tx.status = 'PAID'; }, f => { f.tx.status = 'REFUND'; },
+    f => { f.tx.client.id = id(19); }, f => { f.tx.products[0].paymentBookingIds = [id(19)]; },
+    f => { f.tx.cardPaymentInfo.status = 'NEW'; }, f => { f.tx.paymentDate = f.op.updatedAt; },
+  ]) {
+    const f = releasedFixture(); tamper(f);
+    assert.equal(run(f).status, 202, tamper.toString());
+  }
+  assert.equal(run(releasedFixture(), (stage, event) => {
+    if (stage === 'release_recheck') event.body[0].lk1.seatRelease = null;
+  }).status, 202);
+});
+
+test('a new CREATE with a visit and a surcharge recovers only the exact SUBSCRIPTION booking', () => {
+  const f = fixture(61250);
+  f.binding.operationId += ':rejoin:1';
+  f.op.operationId = f.binding.operationId;
+  f.op._id = `lk1-product:${JSON.stringify([f.op.tenantKey, f.op.actorClientId, f.op.operationId])}`;
+  f.op.lk1.fingerprint = f.op.lk1.fingerprint.replace('preflight:lk-split-create-synthetic', `preflight:${f.op.operationId}`);
+  f.op.lk1.decision.subscriptionVisitCount = 1;
+  f.booking.paymentType = 'SUBSCRIPTION';
+  f.booking.clientSubscriptionId = f.op.clientSubscriptionId;
+  const paid = run(f);
+  assert.equal(paid.status, 200);
+  assert.equal(paid.body.paymentUrl, f.op.lk1.checkout.paymentUrl);
+  assert.equal(paid.body.toPay, 612.5);
+  assert.equal(paid.body.operationId, f.op.operationId);
+  for (const change of [{ clientSubscriptionId: id(19) }, { isCancelled: true }, { paymentType: 'ON_PLACE', clientSubscriptionId: null }]) {
+    assert.equal(run({ ...f, booking: { ...f.booking, ...change } }).status, 202);
+  }
+});
+
+test('CREATE ingress gates the deterministic successor and never forwards old checkout', () => {
+  const source = fs.readFileSync('scripts/nodered_lk1_hub_nodes/gateway.js', 'utf8');
+  const between = (left, right) => source.slice(source.indexOf(left), source.indexOf(right, source.indexOf(left)));
+  const gateway = patchSplitCreateSuccessorGateway(between('const lk1ReadonlyLookup', 'const lk1DiscountOwned')
+    + between('const lk1ReplayIdentityMatches', '// REJOIN_HELPERS_END')
+    + between('if (ctx.step === "lk1_ingress_operation_find") {', '    if (operation.state === "RELEASED" && lk1HttpRejoinRequest')
+    .replaceAll('    const httpPreviousId = lk1HttpRejoinPrevious(ctx.operationId);', '    const httpPreviousId = null;')
+    + 'return { kind: "existing" };\n}}\nreturn { kind: "ordinary", step: ctx.step };');
+  const f = releasedFixture();
+  const drive = new Function('ctx', 'msg', `
+    const isObj = x => !!x && typeof x === 'object';
+    const managedActionForTarget = () => null;
+    const OUTPUT_MONGO_FIND = 1;
+    const emit = () => ({ kind: 'find', key: msg.payload._id, allowed: checkRead(msg) });
+    let checkRead;
+    const lk1Stop = (_, code) => ({ kind: 'stop', code });
+    const lk1RejoinPreviousId = () => null;
+    const prepareAdminGet = (_, step) => { ctx.step = step; return { kind: 'transaction' }; };
+    const finishError = (_, status, message, details) => ({ kind: 'refusal', status, details });
+    return (() => { ${gateway.replace('const lk1Find =', 'checkRead = lk1ReadonlyLookup;\nconst lk1Find =')} })();`);
+  const successorId = `${f.op.operationId}:rejoin:1`;
+  function runGateway(operationId, op = f.op, tx = f.tx, ctxPatch = {}) {
+    const ctx = { caller: 'split_create_readonly_preflight', managedAction: 'CREATE_GAME', exerciseId: `preflight:${operationId}`,
+      operationId, actorClientId: f.op.actorClientId, tenantKey: f.op.tenantKey, clientSubscriptionId: f.op.clientSubscriptionId,
+      lk1CreatePayload: f.op.lk1.createPayload, prospectiveTarget: { studioId: f.op.lk1.target.stationId,
+        roomId: f.op.lk1.target.roomId, timeFrom: f.binding.fromTime, timeTo: f.binding.toTime },
+      lk1IngressReplay: true, step: 'lk1_ingress_operation_find', ...ctxPatch };
+    let output = drive(ctx, { payload: operationId === f.op.operationId ? [op] : [] });
+    for (let i = 0; i < 6; i++) {
+      if (output.kind === 'find') {
+        assert.equal(output.allowed, true);
+        output = drive(ctx, { payload: output.key === f.op._id ? [op] : output.key === f.job._id ? [f.job] : [] });
+      } else if (output.kind === 'transaction') output = drive(ctx, { statusCode: 200, payload: tx });
+      else return output;
+    }
+    assert.fail('unbounded ingress');
+  }
+  const nowMock = Date.now;
+  Date.now = () => now;
+  try {
+    assert.deepEqual(runGateway(successorId), { kind: 'ordinary', step: 'lk1_profile_continue' });
+    assert.equal(runGateway(f.op.operationId).details.nextOperationId, successorId);
+    assert.equal(runGateway(`${f.op.operationId}:rejoin:2`).kind, 'stop');
+    assert.equal(runGateway(successorId, f.op, { ...f.tx, status: 'PAID' }).kind, 'stop');
+    assert.equal(runGateway(successorId, f.op, f.tx, { clientSubscriptionId: id(19) }).kind, 'stop');
+  } finally { Date.now = nowMock; }
+});
+
+test('installed reader upgrade modifies only the existing gateway and GET function bodies', () => {
+  const existing = [
+    { id: 'tab', type: 'tab' },
+    { id: SPLIT_CREATE_RESULT_IDS.get, z: 'tab', type: 'http in', url: '/lk/games/split/create-result',
+      method: 'get', wires: [[SPLIT_CREATE_RESULT_IDS.handler]] },
+    { id: SPLIT_CREATE_RESULT_IDS.handler, z: 'tab', type: 'function', name: 'reader',
+      func: 'const p = function createSplitCreateResultProtocol() {}; return msg;', wires: [[]] },
+    { id: 'lk_subscription_booking_router_20260804', z: 'tab', type: 'function', name: 'gateway',
+      func: fs.readFileSync('scripts/nodered_lk1_hub_nodes/gateway.js', 'utf8'), wires: [[]] },
+    { id: 'unrelated', z: 'tab', type: 'function', name: 'unrelated', func: 'return msg;', wires: [[]] },
+  ];
+  const raw = Buffer.from(JSON.stringify(existing));
+  const hash = createHash('sha256').update(raw).digest('hex');
+  const { candidateBytes } = composeSplitCreateSuccessorFlow(raw, hash);
+  const after = JSON.parse(candidateBytes);
+  assert.deepEqual(after.map((node, index) => ({ ...node, ...('func' in node && { func: existing[index].func }) })), existing);
+  assert.deepEqual(after.filter((node, i) => node.func !== existing[i].func).map(node => node.name), ['reader', 'gateway']);
+  assert.throws(() => composeSplitCreateSuccessorFlow(raw, '0'.repeat(64)), /preimage/);
+});
 test('late confirmed free create: only profile/exercise/bookings GETs and majority reads, whitelisted result', () => {
   const r = run(fixture());
   assert.equal(r.status, 200);
