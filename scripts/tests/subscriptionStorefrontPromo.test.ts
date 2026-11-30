@@ -707,7 +707,7 @@ test('legacy Residency resumes the exact owned transaction by GET and keeps an u
   f.stored.set(key, JSON.stringify({ ...attempt, state: 'failed' }));
   assert.equal((await f.adapter.resumeZeroPayment('residency', fixturePhone, () => true)).status, 'pending');
   f.stored.set(key, JSON.stringify({ ...attempt, state: 'pending' }));
-  assert.equal((await f.adapter.resumeZeroPayment('residency', '+79000000001', () => true)).status, 'pending');
+  assert.equal((await f.adapter.resumeZeroPayment('residency', fixturePhone.slice(0, -1) + '1', () => true)).status, 'pending');
   assert.deepEqual(reads, []);
   assert.deepEqual({ ...await f.adapter.resumeZeroPayment('residency', fixturePhone, () => true) },
     { status: 'redirect', paymentUrl: 'https://bank.example/existing' });
