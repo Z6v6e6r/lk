@@ -1,4 +1,5 @@
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
+import { RESIDENCY_PRODUCT_ID } from "../residency/residencyPurchase";
 import { CUSTOM_FIELD_IDS } from "./customFields";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
@@ -10712,7 +10713,10 @@ export async function apiBuySubscroption(
     retries?: 0 | 1;
     promoCode?: string | null;
   } = {},
-) {
+): Promise<ApiResult<PaymentUrl>> {
+  if (subscroptionId.trim().toLowerCase() === RESIDENCY_PRODUCT_ID) {
+    return { data: null, status: 409, error: { status: 409, message: "Оформление Резидентства доступно в личном кабинете." } };
+  }
   const successUrl = options.successUrl?.trim() || options.baseRedirectUrl?.trim() || SUCCESS_URL;
   const failUrl = options.failUrl?.trim() || options.baseRedirectUrl?.trim() || FAIL_URL;
   const baseRedirectUrl = options.baseRedirectUrl?.trim() || successUrl;

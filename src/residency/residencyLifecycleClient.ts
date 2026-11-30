@@ -438,12 +438,12 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       return parsed ? { ok: true, value: parsed } : invalid(result);
     },
 
-    async reconcile(orderId: string, input: { idempotencyKey: string; eventId: string; signal?: AbortSignal }): Promise<LifecycleResult<{ order: LifecycleOrder; retryable: boolean; reviewRequired: boolean }>> {
+    async reconcile(orderId: string, input: { idempotencyKey: string; eventId?: string; signal?: AbortSignal }): Promise<LifecycleResult<{ order: LifecycleOrder; retryable: boolean; reviewRequired: boolean }>> {
       const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId) + "/reconcile", {
         method: "POST",
         idempotencyKey: input.idempotencyKey,
         signal: input.signal,
-        body: { eventId: input.eventId },
+        body: input.eventId ? { eventId: input.eventId } : {},
       });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const parsed = orderEnvelope(result.data);
