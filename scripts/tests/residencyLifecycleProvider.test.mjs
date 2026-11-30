@@ -9,6 +9,7 @@ const ACTOR = "u".repeat(32);
 const ADMIN = "s".repeat(32);
 const CLIENT = "00000000-0000-4000-8000-000000000001";
 const SUB = "00000000-0000-4000-8000-000000000002";
+const ORDER = "00000000-0000-4000-8000-000000000009";
 const TXN = "00000000-0000-4000-8000-000000000003";
 const STUDIO = "00000000-0000-4000-8000-000000000004";
 const OTHER_STUDIO = "00000000-0000-4000-8000-000000000005";
@@ -34,8 +35,8 @@ function product(overrides = {}) {
   return {
     id: RESIDENCY_PRODUCT_ID, title: "Резидентство ПадлхАБ", cost: 79000, discountPrice: 79000,
     validityDays: 30, visits: 30, activationDays: 0, type: "GROUP", variant: "BY_VISITS", appliesTo: "BOOKING",
-    hasStudioLimitation: false, hasDirectionLimitation: false, hasTypeLimitation: true,
-    availableTypes: [{ id: 2572 }], hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false,
+    hasStudioLimitation: false, ...RESIDENT_DAY_SCOPE, hasTypeLimitation: true,
+    hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false,
     ...overrides,
   };
 }
@@ -45,7 +46,7 @@ function profile(overrides = {}) {
 }
 
 const COMPACT_PHONE = "7" + "0".repeat(10);
-const PREVIEW_SCOPE = {
+const RESIDENT_DAY_SCOPE = {
   hasDirectionLimitation: true,
   availableDirections: [{ id: 7291 }],
   availableTypes: [{ id: 839 }, { id: 2572 }],
@@ -54,7 +55,8 @@ const PREVIEW_SCOPE = {
 function txn(overrides = {}) {
   return {
     id: TXN, status: "PAID", toPay: 79000, paymentDate: "2026-11-18T09:05:00.000Z",
-    client: { id: CLIENT }, products: [{ id: RESIDENCY_PRODUCT_ID, type: "SUBSCRIPTION", count: 1 }],
+    client: { id: CLIENT }, sum: 79000, discount: 0,
+    products: [{ id: RESIDENCY_PRODUCT_ID, type: "SUBSCRIPTION", count: 1, cost: 79000, discount: 0 }],
     refundSum: 0, transactionRefunds: [], cardPaymentInfo: { paymentUrl: "https://pay.vivacrm.ru/x" },
     paymentDueDate: "2026-11-18T09:20:00.000Z", ...overrides,
   };
@@ -84,6 +86,7 @@ function adminSubscription(overrides = {}) {
 
 function build(overrides = {}) {
   const calls = [];
+  const sales = [];
   const routes = overrides.routes || {};
   const fetchImpl = async (url, options) => {
     calls.push({ url, options });
@@ -102,11 +105,23 @@ function build(overrides = {}) {
     }
     return response({ code: "UNEXPECTED" }, 404);
   };
+  const salesWriter = overrides.salesWriter === null ? undefined : async (input) => {
+    sales.push(input);
+    const reply = routes["/transactions"]
+      ? await routes["/transactions"]("/transactions")
+      : response({ paymentUrl: "https://bank.example/pay/1", toPay: 79000, id: TXN, paymentDueDate: "2026-11-18T09:20:00.000Z" });
+    const payload = JSON.parse(await reply.text());
+    if (reply.status !== 200) throw Object.assign(new Error(payload.code), {
+      code: payload.code, outcome: reply.status === 422 ? "REJECTED" : "UNKNOWN",
+    });
+    return payload;
+  };
   const ports = createVivaCupResidencyPorts({
-    fetch: fetchImpl, config: { ...CONFIG, ...overrides.config }, clock: { now: () => NOW.getTime() }, actorToken: ACTOR,
-    getAdminToken: overrides.getAdminToken || (() => ADMIN), now: () => NOW,
+    fetch: fetchImpl, config: { ...CONFIG, ...overrides.config }, salesWriter,
+    ...(overrides.workerClientId ? { workerClientId: overrides.workerClientId } : { actorToken: ACTOR }),
+    getAdminToken: overrides.getAdminToken || (() => ADMIN), now: () => overrides.workerClientId ? new Date(NOW.getTime() + 600000) : NOW,
   });
-  return { ports, calls };
+  return { ports, calls, sales };
 }
 
 test("catalog validates the exact residency product and reads its current price", async () => {
@@ -131,21 +146,24 @@ test("catalog fails closed on any changed product term", async () => {
   }
 });
 
-test("the live carrier scope is accepted only in the read-only preview for the canonical product", async () => {
-  const routes = { "/products/subscriptions/": () => response(product(PREVIEW_SCOPE)) };
+test("the canonical Resident Day scope is accepted without modifying the provider SKU", async () => {
+  const routes = { "/products/subscriptions/": () => response(product(RESIDENT_DAY_SCOPE)) };
   const preview = build({ routes, config: { readOnlyPreview: true } });
   const catalog = await preview.ports.catalog.read();
   assert.equal(catalog.priceMinor, 79000);
   assert.equal(catalog.termDays, 30);
   assert.equal((await build({ config: { readOnlyPreview: true } }).ports.catalog.read()).priceMinor, 79000);
   const reverseOrder = build({ config: { readOnlyPreview: true }, routes: {
-    "/products/subscriptions/": () => response(product({ ...PREVIEW_SCOPE, availableTypes: [{ id: 2572 }, { id: 839 }] })),
+    "/products/subscriptions/": () => response(product({ ...RESIDENT_DAY_SCOPE, availableTypes: [{ id: 2572 }, { id: 839 }] })),
   } });
   assert.equal((await reverseOrder.ports.catalog.read()).priceMinor, 79000);
-  await assert.rejects(build({ routes }).ports.catalog.read(), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
-  await assert.rejects(build({ routes, config: { readOnlyPreview: "true" } }).ports.catalog.read(), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
+  assert.equal((await build({ routes }).ports.catalog.read()).priceMinor, 79000);
+  const formerScope = { "/products/subscriptions/": () => response(product({
+    hasDirectionLimitation: false, availableDirections: [], availableTypes: [{ id: 2572 }],
+  })) };
+  await assert.rejects(build({ routes: formerScope }).ports.catalog.read(), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
   const differentProduct = build({ config: { readOnlyPreview: true, productId: SUB }, routes: {
-    "/products/subscriptions/": () => response(product({ ...PREVIEW_SCOPE, id: SUB })),
+    "/products/subscriptions/": () => response(product({ ...RESIDENT_DAY_SCOPE, id: SUB })),
   } });
   await assert.rejects(differentProduct.ports.catalog.read(), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);
 });
@@ -155,12 +173,12 @@ test("preview scope keeps all other product terms and refuses an ambiguous or di
     { availableDirections: [] }, { availableDirections: [{ id: 7292 }] }, { availableDirections: [{ id: "7291" }] },
     { availableDirections: [{ id: 7291 }, { id: 7291 }] }, { hasDirectionLimitation: false }, { hasTypeLimitation: false },
     { availableTypes: [{ id: 839 }] }, { availableTypes: [{ id: 839 }, { id: 839 }] },
-    { availableTypes: [{ id: "839" }, { id: 2572 }] }, { availableTypes: [...PREVIEW_SCOPE.availableTypes, { id: 1 }] },
+    { availableTypes: [{ id: "839" }, { id: 2572 }] }, { availableTypes: [...RESIDENT_DAY_SCOPE.availableTypes, { id: 1 }] },
     { hasStudioLimitation: true }, { hasDayLimitation: true }, { hasTimeRangeLimitation: true }, { hasDayTimeLimitation: true },
     { validityDays: 31 }, { visits: 29 }, { activationDays: 1 }, { type: "SINGLE" },
   ];
   for (const change of changes) {
-    const routes = { "/products/subscriptions/": () => response(product({ ...PREVIEW_SCOPE, ...change })) };
+    const routes = { "/products/subscriptions/": () => response(product({ ...RESIDENT_DAY_SCOPE, ...change })) };
     await assert.rejects(build({ routes, config: { readOnlyPreview: true } }).ports.catalog.read(),
       /RESIDENCY_PRODUCT_TERMS_MISMATCH/, JSON.stringify(change));
   }
@@ -169,7 +187,7 @@ test("preview scope keeps all other product terms and refuses an ambiguous or di
 test("the preview reads catalog, active status and previous purchases with the compact Viva phone", async () => {
   const { ports, calls } = build({ config: { readOnlyPreview: true }, routes: {
     "/profile": () => response(profile({ phone: COMPACT_PHONE })),
-    "/products/subscriptions/": () => response(product(PREVIEW_SCOPE)),
+    "/products/subscriptions/": () => response(product(RESIDENT_DAY_SCOPE)),
     "/api/v1/clients/": () => response(springPage([adminSubscription()], 200)),
     "/api/v1/studios?": () => response(springPage([{ id: STUDIO }], 500)),
     "/api/v1/transactions?": () => response(springPage([externalRow()], 100)),
@@ -190,7 +208,7 @@ test("the preview reads catalog, active status and previous purchases with the c
   assert.deepEqual(JSON.parse(context.options.body), { clientSubscriptionId: SUB });
   assert.equal(context.options.headers.Authorization, "Bearer " + ACTOR);
   const callsBeforePayment = calls.length;
-  await assert.rejects(ports.payments.create({ amountMinor: 79000 }), (error) =>
+  await assert.rejects(ports.payments.create({ orderId: ORDER, amountMinor: 79000 }), (error) =>
     error.code === "RESIDENCY_ORDERS_DISABLED" && error.outcome === "REJECTED");
   assert.equal(calls.length, callsBeforePayment);
   assert.deepEqual(calls.filter(({ options }) => options.method !== "GET"), [context]);
@@ -199,7 +217,7 @@ test("the preview reads catalog, active status and previous purchases with the c
 test("preview only normalizes the observed format without relaxing ownership or checkout profile checks", async () => {
   const compact = { "/profile": () => response(profile({ phone: COMPACT_PHONE })) };
   const outsidePreview = build({ routes: compact });
-  await assert.rejects(outsidePreview.ports.payments.create({ amountMinor: 79000 }), /RESIDENCY_PROFILE_UNAVAILABLE/);
+  assert.equal((await outsidePreview.ports.payments.create({ orderId: ORDER, amountMinor: 79000 })).status, "PENDING");
   assert.equal(outsidePreview.calls.some(({ options }) => options.method === "POST"), false);
   for (const change of [{ phone: null }, { phone: Number(COMPACT_PHONE) }, { phone: "8" + COMPACT_PHONE.slice(1) },
     { phone: COMPACT_PHONE.slice(1) }, { phone: " " + COMPACT_PHONE }, { phone: COMPACT_PHONE.slice(0, -1) + "x" },
@@ -293,31 +311,31 @@ test("preview never treats an incomplete studio search or an unowned transaction
   }
 });
 
-test("create sends one exact subscription line and returns a payable link", async () => {
-  const { ports, calls } = build();
-  const result = await ports.payments.create({ amountMinor: 79000 });
+test("create uses the bound writer and returns a payable link without sending a Viva user POST", async () => {
+  const { ports, calls, sales } = build();
+  const result = await ports.payments.create({ orderId: ORDER, amountMinor: 79000 });
   assert.equal(result.status, "PENDING");
   assert.equal(result.providerTransactionId, TXN);
   assert.equal(result.paymentUrl, "https://bank.example/pay/1");
   assert.equal(result.amountMinor, 79000);
-  const body = JSON.parse(calls.find((call) => call.url.endsWith("/transactions")).options.body);
-  assert.deepEqual(body.products, [{ id: RESIDENCY_PRODUCT_ID, type: "SUBSCRIPTION", count: 1 }]);
-  assert.equal(body.clientPhone, "+15550000000");
-  assert.equal(body.paymentMethod, "WIDGET");
+  assert.deepEqual(sales, [{ tenantId: CONFIG.tenantKey, orderId: ORDER, clientId: CLIENT,
+    productId: RESIDENCY_PRODUCT_ID, amountMinor: 79000, currency: "RUB",
+    successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl }]);
+  assert.equal(calls.some(({ options }) => options.method === "POST"), false);
 });
 
 test("an already paid create is PAID without inventing a URL", async () => {
   const { ports } = build({ routes: { "/transactions": (url) => url.endsWith("/transactions")
     ? response({ paid: true, toPay: 79000, id: TXN })
     : response(txn()) } });
-  const result = await ports.payments.create({ amountMinor: 79000 });
+  const result = await ports.payments.create({ orderId: ORDER, amountMinor: 79000 });
   assert.equal(result.status, "PAID");
   assert.equal(result.paymentUrl, null);
   assert.equal(result.paidAt, "2026-11-18T09:05:00.000Z");
   const changed = build({ routes: { "/transactions": (url) => url.endsWith("/transactions")
     ? response({ paid: true, toPay: 1, id: TXN })
     : response(txn()) } });
-  const unconfirmed = await changed.ports.payments.create({ amountMinor: 79000 });
+  const unconfirmed = await changed.ports.payments.create({ orderId: ORDER, amountMinor: 79000 });
   // A contradictory paid response is never trusted and never discarded: the transaction
   // id is returned so the owner can persist it and recover the real result later.
   assert.equal(unconfirmed.status, "UNCONFIRMED");
@@ -326,11 +344,11 @@ test("an already paid create is PAID without inventing a URL", async () => {
 
 test("an unverifiable create is UNCONFIRMED with its transaction id, not an exception", async () => {
   const mismatch = build({ routes: { "/transactions": () => response({ paymentUrl: "https://bank.example/pay/1", toPay: 1, id: TXN }) } });
-  const unconfirmed = await mismatch.ports.payments.create({ amountMinor: 79000 });
+  const unconfirmed = await mismatch.ports.payments.create({ orderId: ORDER, amountMinor: 79000 });
   assert.equal(unconfirmed.status, "UNCONFIRMED");
   assert.equal(unconfirmed.providerTransactionId, TXN);
   const insecure = build({ routes: { "/transactions": () => response({ paymentUrl: "http://bank.example/pay/1", toPay: 79000, id: TXN }) } });
-  const insecureResult = await insecure.ports.payments.create({ amountMinor: 79000 });
+  const insecureResult = await insecure.ports.payments.create({ orderId: ORDER, amountMinor: 79000 });
   assert.equal(insecureResult.status, "UNCONFIRMED");
   assert.equal(insecureResult.providerTransactionId, TXN);
 });
@@ -341,7 +359,7 @@ test("paid create whose Admin verification fails keeps the transaction id", asyn
       ? response({ paid: true, toPay: 79000, id: TXN })
       : response({ code: "RESIDENCY_UPSTREAM_UNAVAILABLE" }, 503),
   } });
-  const result = await ports.payments.create({ amountMinor: 79000 });
+  const result = await ports.payments.create({ orderId: ORDER, amountMinor: 79000 });
   assert.equal(result.status, "UNCONFIRMED");
   assert.equal(result.providerTransactionId, TXN);
   assert.equal(result.paymentUrl, null);
@@ -350,12 +368,12 @@ test("paid create whose Admin verification fails keeps the transaction id", asyn
 
 test("only an explicit provider refusal proves that no transaction was created", async () => {
   const rejected = build({ routes: { "/transactions": () => response({ code: "VALIDATION" }, 422) } });
-  await assert.rejects(rejected.ports.payments.create({ amountMinor: 79000 }), (error) => {
+  await assert.rejects(rejected.ports.payments.create({ orderId: ORDER, amountMinor: 79000 }), (error) => {
     assert.equal(error.outcome, "REJECTED");
     return true;
   });
   const ambiguous = build({ routes: { "/transactions": () => response({ code: "INTERNAL" }, 500) } });
-  await assert.rejects(ambiguous.ports.payments.create({ amountMinor: 79000 }), (error) => {
+  await assert.rejects(ambiguous.ports.payments.create({ orderId: ORDER, amountMinor: 79000 }), (error) => {
     assert.equal(error.outcome, "UNKNOWN");
     return true;
   });
@@ -363,7 +381,7 @@ test("only an explicit provider refusal proves that no transaction was created",
 
 test("an unusable return target is refused before the provider POST", async () => {
   const { ports, calls } = build();
-  await assert.rejects(ports.payments.create({ amountMinor: 79000, successUrl: "http://insecure.example" }),
+  await assert.rejects(ports.payments.create({ orderId: ORDER, amountMinor: 79000, successUrl: "http://insecure.example" }),
     /RESIDENCY_RETURN_TARGET_INVALID/);
   assert.equal(calls.some((call) => call.options?.method === "POST"), false);
 });
@@ -551,10 +569,30 @@ test("no residency price discount is invented", async () => {
   assert.deepEqual(await ports.discounts.quote({ baseAmountMinor: 79000 }), { discountLines: [], totalMinor: 79000 });
 });
 
-test("a PAID zero-payment transaction is accepted without forcing the card amount", async () => {
+test("a PAID zero-payment transaction never represents an exact 790 RUB receipt", async () => {
   const { ports } = build({ routes: { "/api/v1/transactions/": () => response(txn({ toPay: 0 })) } });
-  const result = await ports.payments.read({ amountMinor: 79000, providerTransactionId: TXN });
-  assert.equal(result.status, "PAID");
+  await assert.rejects(ports.payments.read({ amountMinor: 79000, providerTransactionId: TXN }), /AMOUNT_MISMATCH/);
+});
+
+test("sales writer absent refuses new transactions without touching any provider route", async () => {
+  const { ports, calls } = build({ salesWriter: null });
+  await assert.rejects(ports.payments.create({ orderId: ORDER, amountMinor: 79000 }), /ORDERS_DISABLED/);
+  assert.deepEqual(calls, []);
+  assert.equal((await ports.payments.read({ amountMinor: 79000, providerTransactionId: TXN })).status, "PAID");
+});
+
+test("background lookup uses only the admin reader and checks full positive receipt and bound owner", async () => {
+  const workerClientId = CLIENT;
+  const config = { workerToken: "synthetic-worker-fixture-only".padEnd(40, "_") };
+  const read = { amountMinor: 79000, providerTransactionId: TXN };
+  const { ports, calls } = build({ workerClientId, config });
+  assert.equal((await ports.payments.read(read)).status, "PAID");
+  assert.deepEqual(calls.map(({ options }) => options.headers.Authorization), ["Bearer " + ADMIN]);
+  for (const change of [{ sum: 1 }, { discount: 1 }, { toPay: 78999 }, { toPay: 79001 },
+    { paymentMethod: "NO_PAYMENT" }, { refunded: true }, { client: { id: OTHER_STUDIO } }]) {
+    const changed = build({ workerClientId, config, routes: { "/api/v1/transactions/": () => response(txn(change)) } });
+    await assert.rejects(changed.ports.payments.read(read));
+  }
 });
 
 test("a Viva subscriptions 404 is UNAVAILABLE, never NONE", async () => {

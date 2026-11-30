@@ -134,6 +134,8 @@ function readConfig(env) {
     // opens the page, and the verified tenant:user is written to the server log. It is
     // off by default and never enabled by a request parameter.
     identityLog: readEnv(env, "LK_RESIDENCY_LIFECYCLE_IDENTITY_LOG", "false") === "true",
+    workerEnabled: readEnv(env, "LK_RESIDENCY_LIFECYCLE_WORKER_ENABLED", "false") === "true",
+    workerToken: readEnv(env, "LK_RESIDENCY_LIFECYCLE_WORKER_TOKEN", ""),
     timeoutMs: Number(readEnv(env, "LK_RESIDENCY_LIFECYCLE_TIMEOUT_MS", "8000")),
     paymentTtlMs: Number(readEnv(env, "LK_RESIDENCY_LIFECYCLE_PAYMENT_TTL_MS", "1200000")),
     dispatchLeaseMs: Number(readEnv(env, "LK_RESIDENCY_LIFECYCLE_DISPATCH_LEASE_MS", "120000")),
@@ -239,6 +241,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
     };
     let runtimePromise = null;
     let closing = false;
+    let workerTimer = null;
     const inFlight = new Set();
     const assertOpen = () => {
       if (closing) throw Object.assign(new Error("Residency lifecycle is closing"), { code: "RESIDENCY_LIFECYCLE_CLOSING", statusCode: 503 });
@@ -275,7 +278,8 @@ module.exports = function registerResidencyLifecycleApi(RED) {
           import("./lib/residency-lifecycle-http.mjs"),
           import("./lib/residency-lifecycle-provider.mjs"),
           import("./lib/residency-lifecycle-store.mjs"),
-        ]).then(async ([{ MongoClient }, core, http, provider, storeModule]) => {
+          import("./lib/residency-lifecycle-worker.mjs"),
+        ]).then(async ([{ MongoClient }, core, http, provider, storeModule, workerModule]) => {
           const client = new MongoClient(config.mongoUri, MONGO_CLIENT_OPTIONS);
           try {
             await client.connect();
@@ -315,65 +319,76 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               node.warn(JSON.stringify({ event: "residency_lifecycle_create_policy_invalid",
                 reason: config.pilotUsersError || "AUDIENCE" }));
             }
+            const createLifecycle = (actor) => {
+              const ports = provider.createVivaCupResidencyPorts({
+                fetch: globalThis.fetch,
+                config: {
+                  vivaBaseUrl: config.vivaBaseUrl,
+                  cupBaseUrl: config.cupBaseUrl,
+                  cupIntegrationToken: config.cupIntegrationToken,
+                  tenantKey: config.tenantKey,
+                  productId: config.productId,
+                  successUrl: config.successUrl,
+                  failUrl: config.failUrl,
+                  timeoutMs: config.timeoutMs,
+                  paymentTtlMs: config.paymentTtlMs,
+                  readOnlyPreview: config.previewOnly,
+                  workerToken: config.workerToken,
+                },
+                clock: { now: () => Date.now() },
+                actorToken: actor.actorToken,
+                workerClientId: actor.workerClientId,
+                getAdminToken: () => {
+                  const context = globalContext();
+                  const expiresAt = Number(context.get("vivacrm_token_expires_at") || 0);
+                  if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() + 30_000) return "";
+                  const value = context.get("vivacrm_access_token");
+                  return typeof value === "string" ? value : "";
+                },
+                now: () => new Date(),
+              });
+              return core.createResidencyLifecycle({
+                clock: { now: () => Date.now() },
+                config: {
+                  returnTargets: config.returnTargets,
+                  defaultReturnTarget: config.defaultReturnTarget,
+                  dispatchLeaseMs: config.dispatchLeaseMs,
+                  externalGuardRequired: config.externalGuard,
+                  externalLookbackMs: config.externalLookbackMs,
+                },
+                ids: {
+                  orderId: (tenantId, keyHash) => {
+                    const hex = crypto.createHash("sha256").update(tenantId + "\0" + keyHash).digest("hex");
+                    return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-4" + hex.slice(13, 16)
+                      + "-8" + hex.slice(17, 20) + "-" + hex.slice(20, 32);
+                  },
+                  eventId: () => crypto.randomUUID(),
+                },
+                sha256: (value) => crypto.createHash("sha256").update(value).digest("hex"),
+                store,
+                catalog: ports.catalog,
+                payments: ports.payments,
+                activation: ports.activation,
+                discounts: ports.discounts,
+                status: ports.status,
+                external: ports.external,
+                identity: ports.identity,
+              });
+            };
+            // A release flag cannot authorize Viva's independent writers. There is no
+            // attested sales writer on this runtime. Continue to serve owned recovery.
             const api = http.createResidencyLifecycleApi({
               allowOrigin: config.allowOrigin,
               previewOnly: config.previewOnly,
-              ...createAdmissionPolicies(config),
-              createLifecycle: (actor) => {
-                const ports = provider.createVivaCupResidencyPorts({
-                  fetch: globalThis.fetch,
-                  config: {
-                    vivaBaseUrl: config.vivaBaseUrl,
-                    cupBaseUrl: config.cupBaseUrl,
-                    cupIntegrationToken: config.cupIntegrationToken,
-                    tenantKey: config.tenantKey,
-                    productId: config.productId,
-                    successUrl: config.successUrl,
-                    failUrl: config.failUrl,
-                    timeoutMs: config.timeoutMs,
-                    paymentTtlMs: config.paymentTtlMs,
-                    readOnlyPreview: config.previewOnly && !config.createEnabled,
-                  },
-                  clock: { now: () => Date.now() },
-                  actorToken: actor.actorToken,
-                  getAdminToken: () => {
-                    const context = globalContext();
-                    const expiresAt = Number(context.get("vivacrm_token_expires_at") || 0);
-                    if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() + 30_000) return "";
-                    const value = context.get("vivacrm_access_token");
-                    return typeof value === "string" ? value : "";
-                  },
-                  now: () => new Date(),
-                });
-                return core.createResidencyLifecycle({
-                  clock: { now: () => Date.now() },
-                  config: {
-                    returnTargets: config.returnTargets,
-                    defaultReturnTarget: config.defaultReturnTarget,
-                    dispatchLeaseMs: config.dispatchLeaseMs,
-                    externalGuardRequired: config.externalGuard,
-                    externalLookbackMs: config.externalLookbackMs,
-                  },
-                  ids: {
-                    orderId: (tenantId, keyHash) => {
-                      const hex = crypto.createHash("sha256").update(tenantId + "\0" + keyHash).digest("hex");
-                      return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-4" + hex.slice(13, 16)
-                        + "-8" + hex.slice(17, 20) + "-" + hex.slice(20, 32);
-                    },
-                    eventId: () => crypto.randomUUID(),
-                  },
-                  sha256: (value) => crypto.createHash("sha256").update(value).digest("hex"),
-                  store,
-                  catalog: ports.catalog,
-                  payments: ports.payments,
-                  activation: ports.activation,
-                  discounts: ports.discounts,
-                  status: ports.status,
-                  external: ports.external,
-                });
-              },
+              ...createAdmissionPolicies({ ...config, createEnabled: false }),
+              createLifecycle,
             });
-            return { client, collection, api, config };
+            const worker = config.workerEnabled && !config.previewOnly && config.externalGuard
+              && /^[!-~]{32,256}$/.test(config.workerToken)
+              ? workerModule.createResidencyReconcileWorker({ store, tenantId: config.tenantKey, createLifecycle })
+              : null;
+            if (config.workerEnabled && !worker) node.warn(JSON.stringify({ event: "residency_worker_disabled" }));
+            return { client, collection, api, config, worker };
           } catch (error) {
             await client.close().catch(() => {});
             throw error;
@@ -440,8 +455,29 @@ module.exports = function registerResidencyLifecycleApi(RED) {
       } finally { inFlight.delete(operation); }
     };
 
+    function scheduleWorker(delay) {
+      workerTimer = setTimeout(() => {
+        const operation = (async () => {
+          const { worker } = await node.getRuntime();
+          if (!worker || closing) return false;
+          const counts = await worker.runBatch();
+          if (counts.checked) node.warn(JSON.stringify({ event: "residency_worker_batch", ...counts }));
+          return true;
+        })();
+        inFlight.add(operation);
+        operation.catch(() => {
+          node.warn(JSON.stringify({ event: "residency_worker_batch_failed" }));
+        }).then(keepRunning => {
+          if (!closing && keepRunning !== false) scheduleWorker(30_000);
+        }).finally(() => inFlight.delete(operation));
+      }, delay);
+      workerTimer.unref?.();
+    }
+    if (process.env.LK_RESIDENCY_LIFECYCLE_WORKER_ENABLED === "true") scheduleWorker(1000);
+
     node.on("close", async (_removed, done) => {
       closing = true;
+      clearTimeout(workerTimer);
       try {
         await Promise.allSettled([...inFlight]);
         const runtime = runtimePromise ? await runtimePromise : null;

@@ -93,7 +93,7 @@ const fail = (statusCode, code, message, details) => { throw new ResidencyLifecy
  */
 export function createResidencyLifecycle(deps) {
   if (!deps || typeof deps !== "object") throw new Error("RESIDENCY_LIFECYCLE_DEPS_REQUIRED");
-  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external } = deps;
+  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external, identity } = deps;
   for (const [name, value] of Object.entries({ clock, ids, sha256, store, catalog, payments, activation, discounts, status })) {
     if (!value || typeof value !== "object" && typeof value !== "function") throw new Error("RESIDENCY_LIFECYCLE_DEP_INVALID:" + name);
   }
@@ -636,11 +636,16 @@ export function createResidencyLifecycle(deps) {
       });
     }
 
+    const providerClientId = identity ? await identity.resolve({ tenantId, userId }) : null;
+    if (identity && !uuid(providerClientId)) {
+      fail(503, "RESIDENCY_PROVIDER_IDENTITY_UNAVAILABLE", "A verified Viva owner is required");
+    }
     const now = nowIso();
     const order = {
       schemaVersion: RESIDENCY_LIFECYCLE_VERSION,
       orderId: ids.orderId(tenantId, keyHash),
       tenantId, userId,
+      ...(providerClientId ? { providerClientId } : {}),
       idempotencyKeyHash: keyHash,
       requestHash: hash,
       mode,
@@ -1357,6 +1362,10 @@ export function createResidencyLifecycle(deps) {
     if (eventId && order.events.some((event) => event.eventId === eventId)) {
       return { order: publicOrder(order), idempotentReplay: true };
     }
+    if (command.providerClientId !== undefined && (!uuid(command.providerClientId)
+      || command.providerClientId !== order.providerClientId || !uuid(order.payment.providerTransactionId))) {
+      fail(409, "RESIDENCY_BACKGROUND_ORDER_BINDING", "Background order binding changed");
+    }
     const hold = paymentLinkHold(order);
     const heldTransactionIds = Array.isArray(hold?.transactionIds) ? hold.transactionIds : null;
     let externalClosureVerified = false;
@@ -1446,6 +1455,18 @@ export function createResidencyLifecycle(deps) {
       });
     } catch { return failClosedRead(); }
     if (!read || !["PAID", "PENDING", "FAILED", "UNKNOWN"].includes(read.status)) return failClosedRead();
+
+    if (!order.providerClientId && command.providerClientId === undefined && identity
+      && (read.status === "PENDING" || read.status === "PAID")
+      && read.providerTransactionId === order.payment.providerTransactionId) {
+      const providerClientId = await identity.resolve({ tenantId: order.tenantId, userId: order.userId });
+      if (uuid(providerClientId)) {
+        const bound = { ...order, providerClientId, revision: order.revision + 1 };
+        const updated = await store.updateOrder(order.tenantId, order.orderId, order.revision, bound);
+        if (!updated?.ok) return failClosedRead();
+        order = bound;
+      }
+    }
 
     if (hold && !externalClosureVerified && read.status === "PAID") {
       const review = await transition(order, ORDER_STATES.PAID_REQUIRES_REVIEW, {

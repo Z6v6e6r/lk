@@ -113,8 +113,21 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     return rows.map((row) => clone(withoutMongoId(row)));
   }
 
+  async function listBackgroundOrders({ tenantId, after, sinceIso, limit }) {
+    const rows = await collection.find({
+      tenantId,
+      ...(after ? { orderId: { $gt: after } } : {}),
+      createdAt: { $gte: sinceIso },
+      state: { $in: ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING", "ACTIVATION_FAILED", "EXPIRED"] },
+      providerClientId: { $type: "string" },
+      "payment.providerTransactionId": { $type: "string" },
+    }, { projection: { _id: 0, orderId: 1, userId: 1, providerClientId: 1 } })
+      .sort({ orderId: 1 }).limit(limit).maxTimeMS(5000).toArray();
+    return rows;
+  }
+
   return { findOrderByKey, getOrder, insertOrder, updateOrder, findUnresolvedOrder, listUnresolvedOrders,
-    listRecentOrders, findOrdersByTransactionIds, listExpiredPending };
+    listRecentOrders, findOrdersByTransactionIds, listExpiredPending, listBackgroundOrders };
 }
 
 /**
