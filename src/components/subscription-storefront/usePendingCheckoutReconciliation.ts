@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from './zeroCheckoutSession';
-import { hasRecordedZeroAttempt, hasZeroAttempt, resumeZeroPayment } from './zeroCheckoutPayment';
+import { hasCheckableSubHabAttempt, hasRecordedZeroAttempt, hasZeroAttempt, isSubHabDirectCheckout, resumeZeroPayment } from './zeroCheckoutPayment';
 import { isCheckoutOpen } from './zeroCheckoutMount';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 
@@ -14,7 +14,10 @@ const CHECK_DEADLINE_MS = 20_000;
 export function usePendingCheckoutReconciliation(offerKeys: readonly string[], enabled: boolean): readonly string[] {
   const auth = useAuth();
   const ready = enabled && auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
-  const keys = JSON.stringify(RECOVERABLE_KEYS.filter(key => offerKeys.includes(key)));
+  const keys = JSON.stringify([
+    ...RECOVERABLE_KEYS.filter(key => offerKeys.includes(key)),
+    ...offerKeys.filter(isSubHabDirectCheckout),
+  ]);
   const [checking, setChecking] = useState<readonly string[]>([]);
 
   useEffect(() => {
@@ -28,7 +31,9 @@ export function usePendingCheckoutReconciliation(offerKeys: readonly string[], e
       if (!visible() || running || Date.now() - lastCheck < RETRY_INTERVAL_MS) return;
       const token = checkoutSessionToken();
       if (!token || !checkoutTransportMatches(token)) return;
-      const pending = (JSON.parse(keys) as string[]).filter(key => hasRecordedZeroAttempt(key) && hasZeroAttempt(key));
+      const pending = (JSON.parse(keys) as string[]).filter(key => isSubHabDirectCheckout(key)
+        ? hasCheckableSubHabAttempt(key)
+        : hasRecordedZeroAttempt(key) && hasZeroAttempt(key));
       if (!pending.length) { setChecking([]); return; }
       running = true;
       lastCheck = Date.now();
@@ -45,7 +50,7 @@ export function usePendingCheckoutReconciliation(offerKeys: readonly string[], e
           // The existing adapter validates ownership, receipts and locks. In
           // particular, a restart result is NOT passed to the purchase handler.
           try {
-            const result = await resumeZeroPayment(key, phone, current);
+            const result = await resumeZeroPayment(key, phone, current, 'status-only');
             if (!current()) return;
             if (result.status === 'restart' || result.status === 'paid') {
               window.dispatchEvent(new CustomEvent('padlhub:checkout-notice', { detail: result.message }));

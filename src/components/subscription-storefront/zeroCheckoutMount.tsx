@@ -5,7 +5,7 @@ import { CheckoutAuthProvider } from './CheckoutAuthProvider';
 import { ZeroCheckoutDialog } from './ZeroCheckoutDialog';
 import { checkoutSessionIdentity, type FastCheckoutSession } from './zeroCheckoutSession';
 import { cancelFastIntent, createFastIntent, takeFastOAuthIntent } from './zeroCheckoutIntent';
-import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
+import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, isSubHabDirectCheckout, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
 
 const SELECTION_KEY = 'padlhub_zero_checkout_selection_v1';
 let checkoutRoot: Root | null = null;
@@ -36,7 +36,7 @@ export function closeCheckout(): boolean {
 }
 
 /** Opens a single checkout, never creates a payment, and never selects from arbitrary product IDs. */
-function mountCheckout(offerKey: string, fast?: FastCheckoutSession, resumeExisting = false): boolean {
+function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manual' | 'resume' | 'status-only' = 'manual'): boolean {
   if (!canOpenZeroOffer(offerKey)) throw new Error('Неизвестное предложение PadlHub');
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   if (typeof HTMLDialogElement === 'undefined' || !HTMLDialogElement.prototype.showModal) throw new Error('Для оформления нужен актуальный Safari или Chrome');
@@ -47,7 +47,7 @@ function mountCheckout(offerKey: string, fast?: FastCheckoutSession, resumeExist
   host.className = 'ph-zero-checkout-host';
   document.body.appendChild(host);
   checkoutRoot = createRoot(host);
-  checkoutRoot.render(<CheckoutBoundary><CheckoutAuthProvider intentId={fast?.id} initialIdentity={fast?.initialIdentity}><ZeroCheckoutDialog resumeExisting={resumeExisting} fast={fast} offerKey={offerKey} onClose={closeCheckout} onBusy={setBusy} /></CheckoutAuthProvider></CheckoutBoundary>);
+  checkoutRoot.render(<CheckoutBoundary><CheckoutAuthProvider intentId={fast?.id} initialIdentity={fast?.initialIdentity}><ZeroCheckoutDialog resumeExisting={mode === 'resume'} statusOnly={mode === 'status-only'} fast={fast} offerKey={offerKey} onClose={closeCheckout} onBusy={setBusy} /></CheckoutAuthProvider></CheckoutBoundary>);
   return true;
 }
 
@@ -55,11 +55,14 @@ function mountCheckout(offerKey: string, fast?: FastCheckoutSession, resumeExist
 export function openCheckout(offerKey: string): boolean { return mountCheckout(offerKey); }
 
 /** A live trusted card gesture is the explicit purchase confirmation. */
-export function startCheckout(offerKey: string, expectedPrice: number, event: Event): boolean {
+export function startCheckout(offerKey: string, expectedPrice: number, event: Event, resumeOnly = false): boolean {
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   const offer = resolveZeroOffer(offerKey);
   if (!canOpenZeroOffer(offerKey) || !offer || !(offer.target || offer.promo || offer.liveProductId)) throw new Error('Предложение недоступно.');
-  const intent = createFastIntent(offerKey, expectedPrice, event, hasZeroAttempt(offerKey));
+  const resume = hasZeroAttempt(offerKey);
+  if (resumeOnly && !resume) throw new Error('Статус оплаты обновился. Проверьте личный кабинет перед новой покупкой.');
+  if (resume && isSubHabDirectCheckout(offerKey) && isCheckoutReturn()) return mountCheckout(offerKey, undefined, 'status-only');
+  const intent = createFastIntent(offerKey, expectedPrice, event, resume);
   try { return mountCheckout(offerKey, { id: intent.id, initialIdentity: checkoutSessionIdentity(), resume: intent.resume }); }
   catch (error) { cancelFastIntent(intent.id); throw error; }
 }
@@ -71,7 +74,8 @@ export function resumeCheckout(expectedOfferKey?: string): boolean {
     cancelFastIntent();
     const key = keys[0];
     return keys.length === 1 && (!expectedOfferKey || key === expectedOfferKey)
-      && canOpenZeroOffer(key) && hasRecordedZeroAttempt(key) ? openCheckout(key) : false;
+      && canOpenZeroOffer(key) && hasRecordedZeroAttempt(key)
+      ? mountCheckout(key, undefined, isSubHabDirectCheckout(key) ? 'status-only' : 'manual') : false;
   }
   if (isCheckoutReturn()) { cancelFastIntent(); return false; }
   try {
@@ -81,7 +85,7 @@ export function resumeCheckout(expectedOfferKey?: string): boolean {
       && typeof selected.at === 'number' && Date.now() - selected.at >= 0 && Date.now() - selected.at < 30 * 60_000) {
       const intent = takeFastOAuthIntent(selected.key);
       return intent
-        ? mountCheckout(selected.key, { id: intent.id, initialIdentity: null, sessionBinding: intent.sessionBinding, resume: intent.resume }) : mountCheckout(selected.key, undefined, hasZeroAttempt(selected.key));
+        ? mountCheckout(selected.key, { id: intent.id, initialIdentity: null, sessionBinding: intent.sessionBinding, resume: intent.resume }) : mountCheckout(selected.key, undefined, hasZeroAttempt(selected.key) ? 'resume' : 'manual');
     }
   } catch { /* Invalid UI state does not start checkout. */ }
   return false;
