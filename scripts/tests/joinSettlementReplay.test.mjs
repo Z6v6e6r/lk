@@ -68,7 +68,7 @@ function fixture(nodes, cohort = 'residency', action = 'JOIN_GAME') {
   const ctx = {
     caller: isCreate ? 'split_create_readonly_preflight' : (actionIsGame ? 'split' : 'http'),
     action: 'book', managedAction: actionIsGame ? action : undefined, category,
-    tenantKey: tenant, actorClientId: actor, actorPhone: '79000000001',
+    tenantKey: tenant, actorClientId: actor, actorPhone: '12025550113',
     operationId, clientSubscriptionId: subscription, exerciseId, lk1IngressReplay: true,
     step: 'lk1_ingress_operation_find', authHeader: 'Bearer synthetic-user',
   };
@@ -189,7 +189,7 @@ for (const [baseline, path] of [['ab2af12d', process.env.JOIN_PRODUCTION_GRAPH],
     const data = fixture(before);
     const payment = {
       operationType: 'TRANSACTION', operationId: transactionId, bookingId, exerciseId,
-      clientPhoneE164: '+79000000001', verifiedAt: '2026-11-30T09:02:00.000Z', amountMinor: price, currency: 'RUB',
+      clientPhoneE164: '+12025550113', verifiedAt: '2026-11-30T09:02:00.000Z', amountMinor: price, currency: 'RUB',
     };
     const callback = before.confirm({
       _legacyPaymentConfirm: { operationType: 'TRANSACTION', operationId: transactionId, bookingId,
@@ -203,7 +203,7 @@ for (const [baseline, path] of [['ab2af12d', process.env.JOIN_PRODUCTION_GRAPH],
       commandId: '77738668-da06-45e6-bc1a-ed3ee0a83786',
       projection: { legacyGameId: gameId, canonicalGameId: 'fixture-canonical-game',
         relation: 'PARTICIPANT', aggregateRevision: 2, reservationId,
-        player: { userId: 'fixture-canonical-actor', displayName: 'Fixture Actor', phoneE164: '+79000000001' } },
+        player: { userId: 'fixture-canonical-actor', displayName: 'Fixture Actor', phoneE164: '+12025550113' } },
     };
     for (const replayed of [false, true]) {
       const projected = before.project({ ...callback, statusCode: 200, payload: { ...canonicalProjection, replayed } })[0];
@@ -314,10 +314,10 @@ for (const [baseline, path] of [['ab2af12d', process.env.JOIN_PRODUCTION_GRAPH],
   if (baseline === 'exact-v4') test('exact-v4 owner shortcut with URL null retains ids and clears due amount', () => {
     const input = () => ({
       _splitCtx: { action: 'join', operationId, exerciseId, gameId },
-      _guardedPaidJoin: { phase: 'reserve', key: operationId, phoneE164: '+79000000001', url: ownerUrl, next: { branch: 0 } },
+      _guardedPaidJoin: { phase: 'reserve', key: operationId, phoneE164: '+12025550113', url: ownerUrl, next: { branch: 0 } },
       requestTimeout: 7000, method: 'POST', url: ownerUrl, responseUrl: ownerUrl, statusCode: 200,
       req: { headers: { authorization: 'Bearer synthetic-user' } },
-      payload: { reservationId, confirmed: true, clientId: actor, clientPhoneE164: '+79000000001',
+      payload: { reservationId, confirmed: true, clientId: actor, clientPhoneE164: '+12025550113',
         checkout: { ok: true, mode: 'join', operationId, paymentRef: operationId, gameId, exerciseId,
           bookingId, transactionId, paymentUrl: null, settlementState: 'PAYMENT_REQUIRED', toPayMinor: price, toPay: 700 } },
     });
