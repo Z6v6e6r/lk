@@ -228,7 +228,7 @@ const liveProductFixture = (key: string, changes: Record<string, unknown> = {}) 
 });
 
 const raBoostProductFixture = () => liveProductFixture('ra-boost', {
-  id: RA_BOOST_PRODUCT_ID, cost: 880000, discountPrice: null, validityDays: 7, validityMonths: null, freezingDays: 0,
+  id: RA_BOOST_PRODUCT_ID, cost: 880000, discountPrice: null, validityDays: 7, visits: 7, validityMonths: null, freezingDays: 0,
   availableDirections: [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
     5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291].map(id => ({ id })),
   availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
@@ -1299,7 +1299,7 @@ test('РАбуста refuses variant and partner pages or drifted terms before c
   }
   const product = raBoostProductFixture();
   for (const changes of [{ id: 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759' }, { activationDays: 0 }, { validityDays: 30 },
-    { visits: 29 }, { cost: 879999 }, { discountPrice: 870000 }, { onlyInternalSale: true }, { showToUser: false },
+    { visits: 6 }, { visits: 8 }, { visits: 30 }, { cost: 879999 }, { discountPrice: 870000 }, { onlyInternalSale: true }, { showToUser: false },
     { availableDirections: product.availableDirections.slice(1) }, { availableTypes: [{ id: 605 }, ...product.availableTypes.slice(0, -1)] }]) {
     const f = zeroFixture();
     f.globals.window.location.href = 'https://padlhub.ru/sub_hab/';

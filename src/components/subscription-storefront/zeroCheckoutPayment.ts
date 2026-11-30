@@ -90,8 +90,9 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
   if (!Object.prototype.hasOwnProperty.call(liveProductIds, key)
     || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Product unavailable');
   const product = payload as Record<string, unknown>;
+  const terms = key === 'ra-boost' ? { validityDays: 7, visits: 7 } : { validityDays: 30, visits: 30 };
   if (product.id !== liveProductIds[key] || !Number.isSafeInteger(product.cost) || Number(product.cost) <= 0
-    || product.validityDays !== (key === 'ra-boost' ? 7 : 30) || product.visits !== 30
+    || product.validityDays !== terms.validityDays || product.visits !== terms.visits
     || !Number.isSafeInteger(product.activationDays) || Number(product.activationDays) < 0
     || product.type !== 'GROUP' || product.variant !== 'BY_VISITS' || product.appliesTo !== 'BOOKING'
     || ('showToUser' in product && product.showToUser !== true) || product.onlyInternalSale === true
