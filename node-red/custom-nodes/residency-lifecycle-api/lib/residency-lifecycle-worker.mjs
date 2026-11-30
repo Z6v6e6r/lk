@@ -16,6 +16,7 @@ export function createResidencyReconcileWorker({ store, tenantId, createLifecycl
         const lifecycle = createLifecycle({ workerClientId: row.providerClientId });
         const result = await lifecycle.reconcile({
           tenantId, userId: row.userId, orderId: row.orderId, providerClientId: row.providerClientId,
+          idempotencyKey: "residency-worker:" + row.orderId,
         });
         if (result.order.state === ORDER_STATES.ACTIVE) counts.activated++;
         if (result.reviewRequired) counts.review++;
