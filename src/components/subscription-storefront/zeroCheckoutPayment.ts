@@ -11,6 +11,8 @@ import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
+import { createRaBoostOrder, readRaBoostStatus } from './raBoostCommercialCheckout';
+import { raBoostPaidVerdict, type RaBoostPaidVerdict } from './raBoostCommercialContract';
 import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
 
 export const ZERO_CHECKOUT_RETURN = 'phCheckoutReturn';
@@ -324,6 +326,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
   const offer = resolveZeroOffer(key);
   if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || expectedPrice <= 0) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
   if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
+  if (key === 'ra-boost') return createRaBoostPayment(key, phone, expectedPrice, canProceed, expectedQuote);
   const subHabDirect = isSubHabDirectCheckout(key);
   const sharedProductId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
   const create = () => navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
@@ -400,6 +403,219 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
   return sharedProductId ? withSubscriptionPromoLock(sharedProductId, phone, create, true) : create();
 }
 
+const RA_BOOST_ACTIVE_MESSAGE = 'Оплата подтверждена. РАбуста активирована.';
+const RA_BOOST_PAID_MESSAGE = 'Оплата подтверждена. Активация РАбусты ещё не завершена — проверьте статус позже.';
+const RA_BOOST_CLOSED_MESSAGE = 'Покупка РАбусты закрыта. Проверьте условия и оформите новую покупку при необходимости.';
+
+function clearAttempt(key: string) {
+  try { window.localStorage.removeItem(ATTEMPT_PREFIX + key); } catch { /* the server lock remains authoritative */ }
+}
+
+/**
+ * A saved paid marker is UX state, not proof of current rights. The server status decides
+ * whether the attempt is still active, still paid, or closed by expiry/refund and therefore
+ * free for a later purchase. An unverifiable answer keeps the marker so a second charge is
+ * never risked by a network error.
+ */
+async function raBoostRevalidatedPaid(attempt: Attempt): Promise<RaBoostPaidVerdict> {
+  if (!attempt.transactionId) return 'unverified';
+  try { return raBoostPaidVerdict(await readRaBoostStatus(attempt.transactionId)); }
+  catch { return 'unverified'; }
+}
+
+/** The RA Boost route is the only writer: no direct Viva purchase is issued here. */
+async function createRaBoostPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null) {
+  if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
+  return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
+    if (!lock) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
+    let existing = readAttempt(key);
+    const ownerBinding = (await subscriptionPromoAttemptKey(RA_BOOST_PRODUCT_ID, phone)).split(':').pop()!;
+    if (existing?.ownerBinding && existing.ownerBinding !== ownerBinding) {
+      throw new StorefrontPaymentError('Сохранённая попытка РАбусты относится к другому аккаунту. Войдите в него или обратитесь в поддержку.');
+    }
+    if (existing?.state === 'paid') {
+      const current = await raBoostRevalidatedPaid(existing);
+      // Only a verified closed attempt releases the marker, so an expired week can be
+      // bought again while an unverifiable answer still blocks a duplicate charge.
+      if (current !== 'closed') {
+        return { status: 'settled' as const, message: current === 'active' ? RA_BOOST_ACTIVE_MESSAGE : RA_BOOST_PAID_MESSAGE };
+      }
+      clearAttempt(key);
+      existing = null;
+    }
+    if (existing?.transactionId) {
+      let status;
+      try { status = await readRaBoostStatus(existing.transactionId); }
+      catch { throw new StorefrontPaymentError('Сохранённая попытка РАбусты не подтверждена. Не повторяйте оплату: проверьте статус или обратитесь в поддержку.'); }
+      if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
+      if (status.status === 'ACTIVE') {
+        saveAttempt({ ...existing, state: 'paid' });
+        return { status: 'settled' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+      }
+      if (status.status === 'CLOSED') clearAttempt(key);
+      else if (status.status === 'PAID') return { status: 'settled' as const, message: RA_BOOST_PAID_MESSAGE };
+      else if (status.status === 'PENDING' || status.status === 'UNKNOWN') {
+        // PENDING may still own a payable link. Resume the same server attempt by
+        // its original idempotency key; never create a second order.
+        const resumed = await createRaBoostOrder(existing.paymentRef);
+        if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
+        if (resumed.status === 'AWAITING_PAYMENT') {
+          saveAttempt({ ...existing, transactionId: resumed.orderId });
+          return { status: 'redirect' as const, paymentUrl: resumed.paymentUrl };
+        }
+        if (resumed.status === 'ACTIVE' || resumed.status === 'ALREADY_ACTIVE') {
+          saveAttempt({ ...existing, state: 'paid' });
+          return { status: 'settled' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+        }
+        if (resumed.status === 'PAID' || resumed.status === 'ACTIVATION_PENDING') {
+          return { status: 'settled' as const, message: RA_BOOST_PAID_MESSAGE };
+        }
+        throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
+      }
+    }
+    const quote = await loadZeroOfferQuote(key);
+    if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
+    if (quote.priceMinor !== expectedPrice) throw new StorefrontPaymentError('Цена изменилась. Обновите данные и подтвердите новую цену.');
+    if (!expectedQuote || expectedQuote.priceMinor !== quote.priceMinor || expectedQuote.activationDays !== quote.activationDays) {
+      throw new StorefrontPaymentError('Условия активации изменились. Обновите данные перед оплатой.');
+    }
+    const attempt: Attempt = existing?.state === 'pending' && !existing.transactionId
+      ? existing : { key, paymentRef: `zero-${window.crypto.randomUUID()}`, state: 'pending', ownerBinding };
+    try { saveAttempt(attempt); }
+    catch { throw new StorefrontPaymentError('Разрешите сохранение данных сайта, чтобы продолжить оформление.'); }
+    if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
+    const result = await createRaBoostOrder(attempt.paymentRef);
+    if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
+    if (result.status === 'AWAITING_PAYMENT') {
+      saveAttempt({ ...attempt, transactionId: result.orderId });
+      return { status: 'redirect' as const, paymentUrl: result.paymentUrl };
+    }
+    if (result.status === 'ACTIVE' || result.status === 'ALREADY_ACTIVE') {
+      saveAttempt({ ...attempt, transactionId: result.orderId, state: 'paid' });
+      return { status: 'settled' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+    }
+    if (result.status === 'PAID' || result.status === 'ACTIVATION_PENDING') {
+      saveAttempt({ ...attempt, transactionId: result.orderId });
+      return { status: 'settled' as const, message: RA_BOOST_PAID_MESSAGE };
+    }
+    clearAttempt(key);
+    return { status: 'restart' as const, message: RA_BOOST_CLOSED_MESSAGE };
+  });
+}
+
+/** Server status is the only source of RA Boost payment and activation proof. */
+async function confirmRaBoostPayment() {
+  const pending = { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
+  const attempt = readAttempt('ra-boost');
+  if (!attempt) return pending;
+  if (attempt.state === 'paid') {
+    const current = await raBoostRevalidatedPaid(attempt);
+    if (current === 'closed') {
+      clearAttempt('ra-boost');
+      return { status: 'restart' as const, message: RA_BOOST_CLOSED_MESSAGE };
+    }
+    return { status: 'paid' as const, message: current === 'active' ? RA_BOOST_ACTIVE_MESSAGE : RA_BOOST_PAID_MESSAGE };
+  }
+  if (!attempt.transactionId) {
+    // The saved key still owns the server-side attempt even when no transaction ID was
+    // received. Reconcile through the purchase route instead of staying pending forever.
+    let resumed;
+    try { resumed = await createRaBoostOrder(attempt.paymentRef); } catch { return pending; }
+    if (resumed.status === 'ACTIVE' || resumed.status === 'ALREADY_ACTIVE') {
+      saveAttempt({ ...attempt, transactionId: resumed.orderId, state: 'paid' });
+      return { status: 'paid' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+    }
+    if (resumed.status === 'AWAITING_PAYMENT') {
+      saveAttempt({ ...attempt, transactionId: resumed.orderId });
+      return pending;
+    }
+    if (resumed.status === 'PAID' || resumed.status === 'ACTIVATION_PENDING') {
+      saveAttempt({ ...attempt, transactionId: resumed.orderId });
+      return { status: 'pending' as const, message: RA_BOOST_PAID_MESSAGE };
+    }
+    clearAttempt('ra-boost');
+    return { status: 'restart' as const, message: RA_BOOST_CLOSED_MESSAGE };
+  }
+  let status;
+  try { status = await readRaBoostStatus(attempt.transactionId); } catch { return pending; }
+  if (status.status === 'ACTIVE') {
+    saveAttempt({ ...attempt, state: 'paid' });
+    return { status: 'paid' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+  }
+  if (status.status === 'CLOSED') {
+    clearAttempt('ra-boost');
+    return { status: 'restart' as const, message: RA_BOOST_CLOSED_MESSAGE };
+  }
+  if (status.status === 'PAID') return { status: 'pending' as const, message: RA_BOOST_PAID_MESSAGE };
+  return pending;
+}
+
+/** Resume reads server status first; a PENDING attempt resumes the same held order by its original key. */
+async function resumeRaBoostPayment(phone: string, canProceed: () => boolean) {
+  const pending = { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
+  if (!navigator.locks) return pending;
+  return navigator.locks.request(ATTEMPT_PREFIX + 'ra-boost', { ifAvailable: true }, async lock => {
+    const attempt = readAttempt('ra-boost');
+    if (!lock || !attempt || !phone.trim() || !canProceed()) return pending;
+    const ownerBinding = (await subscriptionPromoAttemptKey(RA_BOOST_PRODUCT_ID, phone)).split(':').pop()!;
+    if (attempt.ownerBinding && attempt.ownerBinding !== ownerBinding) return pending;
+    if (attempt.state === 'paid') {
+      const current = await raBoostRevalidatedPaid(attempt);
+      if (current === 'closed') {
+        clearAttempt('ra-boost');
+        return { status: 'restart' as const, message: RA_BOOST_CLOSED_MESSAGE };
+      }
+      return { status: 'paid' as const, message: current === 'active' ? RA_BOOST_ACTIVE_MESSAGE : RA_BOOST_PAID_MESSAGE };
+    }
+    if (!attempt.transactionId) {
+      // Resume by the saved key: the purchase route reconciles the same server-owned lock
+      // and returns the recovered order ID, which is then persisted for later status.
+      if (!canProceed()) return pending;
+      let resumed;
+      try { resumed = await createRaBoostOrder(attempt.paymentRef); } catch { return pending; }
+      if (!canProceed()) return pending;
+      if (resumed.status === 'AWAITING_PAYMENT') {
+        saveAttempt({ ...attempt, transactionId: resumed.orderId });
+        return { status: 'redirect' as const, paymentUrl: resumed.paymentUrl };
+      }
+      if (resumed.status === 'ACTIVE' || resumed.status === 'ALREADY_ACTIVE') {
+        saveAttempt({ ...attempt, transactionId: resumed.orderId, state: 'paid' });
+        return { status: 'paid' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+      }
+      if (resumed.status === 'PAID' || resumed.status === 'ACTIVATION_PENDING') {
+        saveAttempt({ ...attempt, transactionId: resumed.orderId });
+        return pending;
+      }
+      clearAttempt('ra-boost');
+      return { status: 'restart' as const, message: RA_BOOST_CLOSED_MESSAGE };
+    }
+    let status;
+    try { status = await readRaBoostStatus(attempt.transactionId); } catch { return pending; }
+    if (!canProceed()) return pending;
+    if (status.status === 'ACTIVE') {
+      saveAttempt({ ...attempt, state: 'paid' });
+      return { status: 'paid' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+    }
+    if (status.status === 'CLOSED') {
+      clearAttempt('ra-boost');
+      return { status: 'restart' as const, message: RA_BOOST_CLOSED_MESSAGE };
+    }
+    if (status.status !== 'PENDING') return pending;
+    // The route resumes the exact same held order for the original key.
+    const resumed = await createRaBoostOrder(attempt.paymentRef);
+    if (!canProceed()) return pending;
+    if (resumed.status === 'AWAITING_PAYMENT') {
+      saveAttempt({ ...attempt, transactionId: resumed.orderId });
+      return { status: 'redirect' as const, paymentUrl: resumed.paymentUrl };
+    }
+    if (resumed.status === 'ACTIVE' || resumed.status === 'ALREADY_ACTIVE') {
+      saveAttempt({ ...attempt, state: 'paid' });
+      return { status: 'paid' as const, message: RA_BOOST_ACTIVE_MESSAGE };
+    }
+    return pending;
+  });
+}
+
 export async function confirmZeroPayment(key: string) {
   if (!navigator.locks) return { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, lock => lock
@@ -407,6 +623,7 @@ export async function confirmZeroPayment(key: string) {
 }
 /** Caller holds the same offer lock used by create/renewal. */
 async function confirmZeroPaymentOwned(key: string) {
+  if (key === 'ra-boost') return confirmRaBoostPayment();
   const offer = resolveZeroOffer(key);
   const attempt = readAttempt(key);
   if (attempt?.state === 'paid') return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
@@ -437,6 +654,7 @@ async function confirmZeroPaymentOwned(key: string) {
 
 /** Resume only the saved account/offer attempt. Never issue a purchase POST here. */
 export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean) {
+  if (key === 'ra-boost') return resumeRaBoostPayment(phone, canProceed);
   const pending = { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
   if (!navigator.locks) return pending;
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {

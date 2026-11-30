@@ -252,6 +252,10 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   let broken = false;
   let storageFails = false;
   const writes: any[] = [], confirms: any[] = [], counterRequests: string[] = [];
+  const raBoostOrders: string[] = [], raBoostStatusCalls: string[] = [];
+  let raBoostOrderResult: any = { status: 'AWAITING_PAYMENT', orderId: '00000000-0000-4000-8000-000000000002',
+    paymentUrl: 'https://pay.vivacrm.ru/weekly-fixture', amountMinor: 880000 };
+  let raBoostStatusResult: any = { status: 'PENDING' };
   Object.assign(f.globals.window.location, { origin: 'https://padlhub.ru', pathname: '/spb2', href: 'https://padlhub.ru/spb2?authMode=viva&code=private&summerPaymentRef=foreign&utm_source=tilda#old' });
   Object.assign(f.globals.window, { crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' } });
   const setItem = f.globals.window.localStorage.setItem;
@@ -285,11 +289,16 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
       return { data: [{ counterKey: new URL(path, 'https://fixture.invalid').searchParams.get('counterKey'), priceMinor: price, canPurchase: availability, bindingReady: true, remainingCount: 2, totalLimit: 10, unlimited: false }] };
     },
     apiBuySubscroption: async (...args: any[]) => { writes.push(args); if (broken) throw new Error('timeout'); return result; },
+    createRaBoostOrder: async (key: string) => { raBoostOrders.push(key); if (broken) throw new Error('timeout'); return typeof raBoostOrderResult === 'function' ? raBoostOrderResult(key) : raBoostOrderResult; },
+    readRaBoostStatus: async (orderId: string) => { raBoostStatusCalls.push(orderId); return raBoostStatusResult; },
     apiCreateTournamentSubscriptionPurchase: async (...args: any[]) => { writes.push(args); if (broken) throw new Error('timeout'); return { ...result, data: result.data ? { toPayMinor: price, ...result.data } : result.data }; },
     apiConfirmTournamentSubscriptionPurchase: async (...args: any[]) => { confirms.push(args); return confirmation; },
     ...overrides,
   }, { ...f.globals, setTimeout, clearTimeout });
-  return { ...f, setPromoResult: f.setResult, adapter, writes, confirms, counterRequests, setResult: (value: any) => { result = value; },
+  return { ...f, setPromoResult: f.setResult, adapter, writes, confirms, counterRequests, raBoostOrders, raBoostStatusCalls,
+    setRaBoostOrder: (value: any) => { raBoostOrderResult = value; },
+    setRaBoostStatus: (value: any) => { raBoostStatusResult = value; },
+    setResult: (value: any) => { result = value; },
     setConfirmation: (value: any) => { confirmation = value; }, setPrice: (value: number) => { price = value; },
     setLiveProduct: (key: keyof typeof liveProducts, changes: Record<string, unknown>) => { liveProducts[key] = { ...liveProducts[key], ...changes }; },
     setTwoHourStatus: (changes: Record<string, unknown>) => { twoHourStatus = { ...twoHourStatus, ...changes }; },
@@ -1277,13 +1286,16 @@ test('РАбуста sends exactly the standalone weekly product once at 8 800 �
   const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
   assert.equal(quote.priceMinor, 880000);
   assert.equal(quote.activationDays, 1);
-  f.setResult({ data: { transactionId: 'ra-boost-fixture', toPay: 880000, paymentUrl: 'https://bank.example/weekly' } });
   assert.equal((await f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote)).status, 'redirect');
-  await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.writes[0][0], RA_BOOST_PRODUCT_ID);
-  assert.equal(f.writes[0][2].retries, 0);
-  assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'ra-boost');
+  // A repeated click resumes the same server order; it never calls the direct provider.
+  assert.equal((await f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote)).status, 'redirect');
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.raBoostOrders.length, 2);
+  assert.match(f.raBoostOrders[0], /^zero-[0-9a-f-]{36}$/);
+  assert.equal(f.raBoostOrders[0], f.raBoostOrders[1]);
+  assert.equal(f.stored.size, 1);
+  assert.equal(JSON.parse(f.stored.get('padlhub_zero_checkout_attempt_v1:ra-boost')).transactionId,
+    '00000000-0000-4000-8000-000000000002');
 });
 
 test('РАбуста refuses variant and partner pages or drifted terms before creating an attempt', async () => {
@@ -1293,6 +1305,7 @@ test('РАбуста refuses variant and partner pages or drifted terms before c
     f.globals.window.location.href = 'https://padlhub.ru' + page;
     await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
     assert.equal(f.writes.length, 0);
+    assert.equal(f.raBoostOrders.length, 0);
     assert.equal(f.stored.size, 0);
   }
   const product = raBoostProductFixture();
@@ -1305,54 +1318,47 @@ test('РАбуста refuses variant and partner pages or drifted terms before c
     f.setLiveProduct('ra-boost', changes);
     await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
     assert.equal(f.writes.length, 0);
+    assert.equal(f.raBoostOrders.length, 0);
     assert.equal(f.stored.size, 0);
   }
 });
 
 test('РАбуста activation flag blocks new charges and preserves a saved owner-bound invoice', async () => {
-  const readRequests: { path: string; options: { method: string; auth: boolean } }[] = [];
-  const f = zeroFixture({ RA_BOOST_SALE_ENABLED: false,
-    request: async (path: string, options: { method: string; auth: boolean }) => {
-      readRequests.push({ path, options });
-      if (path.endsWith('/transactions/weekly-fixture/status')) return { data: { transactionStatus: 'PENDING' } };
-      if (path.endsWith('/operations/weekly-fixture')) return { data: { paymentUrl: 'https://bank.example/weekly' } };
-      throw new Error('Unexpected request');
-    },
-  });
+  const f = zeroFixture({ RA_BOOST_SALE_ENABLED: false });
   f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
   assert.equal(f.adapter.canOpenZeroOffer('ra-boost'), false);
   await assert.rejects(f.adapter.loadZeroOfferQuote('ra-boost'));
   await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, { priceMinor: 880000, activationDays: 1 }));
-  assert.equal(readRequests.length, 0);
+  assert.equal(f.raBoostOrders.length, 0);
   assert.equal(f.stored.size, 0);
 
   f.stored.set('padlhub_zero_checkout_attempt_v1:ra-boost', JSON.stringify({
     key: 'ra-boost', paymentRef: 'zero-00000000-0000-4000-8000-000000000001', state: 'pending',
-    transactionId: 'weekly-fixture', ownerBinding: 'a'.repeat(64),
+    transactionId: '00000000-0000-4000-8000-000000000002', ownerBinding: 'a'.repeat(64),
   }));
   assert.equal(f.adapter.canOpenZeroOffer('ra-boost'), true);
   assert.equal((await f.adapter.resumeZeroPayment('ra-boost', 'other-account', () => true)).status, 'pending');
-  assert.equal(readRequests.length, 0);
+  assert.equal(f.raBoostStatusCalls.length, 0);
+  f.setRaBoostStatus({ status: 'PENDING' });
   assert.equal((await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true)).status, 'redirect');
-  assert.equal(readRequests.length, 2);
-  assert.ok(readRequests.every(({ options }) => options.method === 'GET' && options.auth));
+  assert.deepEqual(f.raBoostStatusCalls, ['00000000-0000-4000-8000-000000000002']);
+  assert.equal(f.raBoostOrders.length, 1);
   assert.equal(f.writes.length, 0);
 });
 
-test('РАбуста preserves ambiguous and invalid invoices without a second purchase or a redirect', async () => {
-  for (const response of [
-    { toPay: 880000, paymentUrl: 'https://bank.example/unidentified' },
-    { transactionId: 'weekly-fixture', toPay: 890000, paymentUrl: 'https://bank.example/mismatch' },
-    { transactionId: 'weekly-fixture', toPay: 0, paid: true, paymentUrl: 'https://bank.example/contradiction' },
-  ]) {
-    const f = zeroFixture();
-    f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
-    f.setResult({ data: response });
-    const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
-    await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
-    assert.equal(f.adapter.hasZeroAttempt('ra-boost'), true);
-    assert.equal((await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true)).status, 'pending');
-    await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
-    assert.equal(f.writes.length, 1);
-  }
+test('РАбуста preserves an ambiguous route answer without a second order or a redirect', async () => {
+  const f = zeroFixture();
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  f.setRaBoostOrder(() => { throw new Error('provider unknown'); });
+  const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
+  await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
+  assert.equal(f.adapter.hasZeroAttempt('ra-boost'), true);
+  // Resume reconciles a saved key that never received a transaction id: it replays the
+  // same purchase key instead of staying a permanent no-op.
+  assert.equal((await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true)).status, 'pending');
+  assert.equal(f.raBoostStatusCalls.length, 0);
+  await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
+  assert.equal(f.raBoostOrders.length, 3);
+  assert.equal(new Set(f.raBoostOrders).size, 1);
+  assert.equal(f.writes.length, 0);
 });

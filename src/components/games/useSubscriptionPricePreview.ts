@@ -16,8 +16,8 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
   const idsKey = JSON.stringify([...new Set(subscriptionIds)].sort());
   const scope = JSON.stringify([actorId, selectionKey, idsKey, enabled, availabilityLoading, refreshVersion]);
   const ids = useMemo<string[]>(() => JSON.parse(idsKey), [idsKey]);
-  const [state, setState] = useState<{scope: string; loading: boolean; quotes: SubscriptionPriceQuote[] | null; receivedAt: number}>({
-    scope: "", loading: false, quotes: null, receivedAt: 0,
+  const [state, setState] = useState<{scope: string; loading: boolean; quotes: SubscriptionPriceQuote[] | null; receivedAt: number; receivedMonotonicAt: number}>({
+    scope: "", loading: false, quotes: null, receivedAt: 0, receivedMonotonicAt: 0,
   });
   const generation = useRef(0);
   useEffect(() => {
@@ -27,13 +27,14 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
     const controller = new AbortController();
     let current = true;
     let settled = false;
-    setState({scope, loading: true, quotes: null, receivedAt: 0});
+    setState({scope, loading: true, quotes: null, receivedAt: 0, receivedMonotonicAt: 0});
     const deadline = setTimeout(() => controller.abort("deadline"), 30_000);
     const debounce = setTimeout(() => {
       const requestStartedAt = performance.now();
       void apiFetchSubscriptionPricePreview(target, ids, controller.signal).then(result => {
         if (!current) return;
-        const elapsedMs = performance.now() - requestStartedAt;
+        const completedAt = performance.now();
+        const elapsedMs = completedAt - requestStartedAt;
         const serverTimeMs = result.data?.serverTimeMs;
         const hasServerTime = typeof serverTimeMs === "number" && Number.isSafeInteger(serverTimeMs)
           && serverTimeMs > 0 && Number.isFinite(elapsedMs) && elapsedMs >= 0
@@ -47,9 +48,9 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
         // Validate freshness against the server clock at receipt, then retain this display snapshot for the
         // unchanged selection. CREATE/JOIN independently checks the chosen subscription;
         // this preview is never sent as authorization or as the amount to charge.
-        setState({scope, loading: false, quotes, receivedAt});
+        setState({scope, loading: false, quotes, receivedAt, receivedMonotonicAt: performance.timeOrigin + completedAt});
       }).catch(() => {
-        if (current) setState({scope, loading: false, quotes: null, receivedAt: 0});
+        if (current) setState({scope, loading: false, quotes: null, receivedAt: 0, receivedMonotonicAt: 0});
       }).finally(() => { settled = true; clearTimeout(deadline); });
     }, 300);
     return () => {
@@ -66,6 +67,10 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
   const input = { selectionKey, durationMinutes: target?.durationMinutes ?? 0,
     subscriptionIds: ids, quotes: state.scope === scope ? state.quotes : null,
     loading: canCheck && (availabilityLoading || state.scope !== scope || state.loading), now: state.receivedAt };
-  return { ...subscriptionPricePreview(input), bySubscriptionId: subscriptionPricePreviewsById(input),
+  const bySubscriptionId = subscriptionPricePreviewsById(input);
+  const expiryBySubscriptionId = Object.fromEntries((input.quotes ?? [])
+    .filter(quote => bySubscriptionId[quote.subscriptionId]?.state === "available")
+    .map(quote => [quote.subscriptionId, state.receivedMonotonicAt + quote.expiresAt - state.receivedAt]));
+  return { ...subscriptionPricePreview(input), bySubscriptionId, expiryBySubscriptionId, target,
     refresh: () => setRefreshVersion(version => version + 1) };
 }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { gameBookingOptions, eventBookingOptions, pilotGamePricePreview } from "../../src/lk-pilot/bookingOptionPresentation.ts";
 import type { SubscriptionPricePreview } from "../../src/components/games/subscriptionPricePreview.ts";
@@ -12,6 +14,34 @@ import { addPilotGameResidencyCandidates } from "../../src/lk-pilot/gameResidenc
 import { filterSplitCategoryCompatibleSubscriptions, filterSplitEligibleSubscriptions } from "../../src/components/games/splitSubscriptionAvailability.ts";
 import { RESIDENCY_LIFECYCLE_PRODUCT_ID } from "../../src/residency/residencyLifecycleClient.ts";
 
+test("the four checkout slots typecheck in the transformed components", async () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const components = [
+    "games/GamesPage.tsx",
+    "group-schedule/GroupSchedulePage.tsx",
+    "tournament-signup/TournamentSignupPage.tsx",
+  ].map(file => path.join(root, "src", "components", file));
+  const transform = isolateBookingPilot().transform as CallableFunction;
+  const transformed = new Map(await Promise.all(components.map(async file => [
+    file, Reflect.apply(transform, undefined, [await readFile(file, "utf8"), file]) as string,
+  ] as const)));
+  const { config } = ts.readConfigFile(path.join(root, "tsconfig.app.json"), ts.sys.readFile);
+  const { options } = ts.parseJsonConfigFileContent(config, ts.sys, root);
+  Object.assign(options, {
+    paths: { "/src/*": [path.join(root, "src", "*")] },
+    noUnusedLocals: false,
+    noUnusedParameters: false,
+  });
+  const host = ts.createCompilerHost(options);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (file, language, onError, shouldCreateNewFile) => transformed.has(file)
+    ? ts.createSourceFile(file, transformed.get(file)!, language)
+    : getSourceFile(file, language, onError, shouldCreateNewFile);
+  const program = ts.createProgram(components, options, host);
+  const diagnostics = components.flatMap(file => program.getSemanticDiagnostics(program.getSourceFile(file)!));
+  assert.equal(ts.formatDiagnosticsWithColorAndContext(diagnostics, host), "");
+});
+
 test("pilot game creation keeps one payment selector and keeps game join separate", async () => {
   const path = fileURLToPath(new URL("../../src/components/games/GamesPage.tsx", import.meta.url));
   const source = await readFile(path, "utf8");
@@ -22,9 +52,11 @@ test("pilot game creation keeps one payment selector and keeps game join separat
   assert.equal([...transformed.matchAll(/<BookingOptions\b/g)].length, 2);
   assert.equal([...transformed.matchAll(/<BookingOptions category="game" title="Создание игры"/g)].length, 1);
   assert.match(transformed, /<BookingOptions category="game" title="Запись на игру"/);
-  assert.match(transformed, /gameBookingOptions\(detailsSplitSubscriptionOptions,[^)]*,\s*detailsSplitSubscriptions\)/);
-  assert.match(transformed, /gameBookingOptions\(splitSubscriptionPaymentOptions,[^)]*,\s*splitSubscriptions\)/);
+  assert.match(transformed, /gameBookingOptions\(detailsSplitSubscriptionOptions,[^)]*,\s*detailsSplitSubscriptions,\s*detailsJoinPricePreview\.expiryBySubscriptionId\)/);
+  assert.match(transformed, /gameBookingOptions\(splitSubscriptionPaymentOptions,[^)]*,\s*splitSubscriptions,\s*publicSplitPricePreview\.expiryBySubscriptionId\)/);
   assert.match(transformed, /preview=\{pilotGamePricePreview\(publicSplitPricePreview, splitSubscriptionPaymentOptions, splitSubscriptions\)\}/);
+  assert.match(transformed, /canReview=\{step === "details" && canCurrentUserJoinSplitGameInDetails\}/);
+  assert.match(transformed, /canReview=\{canProceedToPayment && !loadingPay && !gameCreationPending\}/);
   assert.doesNotMatch(transformed, /className="team-card game-create-payment-method-card"/);
   assert.match(transformed, /addPilotGameResidencyCandidates\(filterSplitEligibleSubscriptions\(/);
   assert.match(transformed, /addPilotGameResidencyCandidates\(filterSplitCategoryCompatibleSubscriptions\(/);
@@ -41,6 +73,7 @@ test("training and tournament details use the shared event presentation", async 
     assert.equal([...transformed.matchAll(/<BookingOptions\b/g)].length, 1);
     assert.ok(transformed.includes(`<BookingOptions category="${category}"`));
     assert.match(transformed, /eventBookingOptions\(checkout\?\.oneTimes/);
+    assert.ok(transformed.includes(category === "training" ? "!isRegistered && !trialBookingBlocked" : "checkout && canRegister && !loadingDetail && registrationResolvedFor"));
   }
 });
 
@@ -87,6 +120,35 @@ test("the pilot forwards an active residency with Viva's tournament-only product
     ...content[3], subscriptionId: `10000000-0000-4000-8000-${String(20 + index).padStart(12, "0")}`,
   }));
   assert.equal(addPilotGameResidencyCandidates(full, [verified, legacy], day, time), full);
+});
+
+test("both game flows send Viva's two-type residency record for server verification", () => {
+  const summary = sanitizeSubscriptionSnapshot({ content: [{
+    subscriptionId: "10000000-0000-4000-8000-000000000010",
+    status: "ACTIVE", expirationDate: "2026-12-10", holdUntil: null,
+    hasStudioLimitation: false,
+    hasTypeLimitation: true, availableTypes: [{ id: 839, name: "Падел Турнир" }, { id: 2572, name: "Резидентство" }],
+    hasDirectionLimitation: true, availableDirections: [{ id: 7291, name: "Турнир Резидент" }],
+  }] });
+  assert.ok(summary);
+  const { content } = summary;
+  const [subscription] = content;
+  const date = "2026-11-27";
+  const types = new Set(["1613"]), directions = new Set(["4588"]);
+  const create = filterSplitEligibleSubscriptions(content, types, directions, null, 1, 60, date);
+  const join = filterSplitCategoryCompatibleSubscriptions(content, types, directions, null);
+  assert.deepEqual([create, join], [[], []]);
+  for (const eligible of [create, join]) {
+    assert.deepEqual(addPilotGameResidencyCandidates(eligible, content, date), [subscription]);
+  }
+  assert.deepEqual(addPilotGameResidencyCandidates([], [{
+    ...subscription, availableDirections: [{ id: 7292, name: "Другое направление" }],
+  }], date), []);
+  assert.deepEqual(addPilotGameResidencyCandidates([], [{
+    ...subscription, availableTypes: [{ id: 839, name: "Падел Турнир" }, { id: 2572, name: "Другая подписка" }],
+  }], date), []);
+  const malformed = { ...subscription, availableTypes: { length: 2 } as unknown as typeof subscription.availableTypes };
+  assert.deepEqual(addPilotGameResidencyCandidates([], [malformed, subscription], date), [subscription]);
 });
 
 test("both game selectors name a verified residency, even when Viva sends a generic name", () => {
@@ -160,6 +222,7 @@ test("event methods use the server's discount and suppress expired quotes", () =
     ["tariff:event-ticket", "Разовая", undefined],
     ["quote:active:event-ticket", "Резидентство ПадлхАБ", "Скидка 50% на запись"],
   ]);
+  assert.equal(result.options[1]?.expiresAt, quote.expiresAt);
   assert.deepEqual(result.explanations, ["Подписка с лимитом · Лимит исчерпан"]);
 });
 
@@ -236,4 +299,18 @@ test("the pilot labels the owned Friendship 2.0 product even when Viva omits its
     ["По подписке", 280_000],
     ["Другая подписка", 280_000],
   ]);
+});
+
+test("Energy 5 requires an owned visit option for the event and a confirmed positive balance", () => {
+  const pack = {
+    id: "fixture-pack", name: "Энергия 5", type: "SUBSCRIPTION", source: "client-subscription", cost: null,
+    visitsTotal: 5, raw: { productId: "dfa72adf-233b-4285-8d69-e5eab4234fbe", visitsLeft: 3 },
+  } as const;
+  const valid = eventBookingOptions([], [], 100, false, [pack]);
+  assert.deepEqual(valid.options, [{ id: "pack:fixture-pack", name: "По абонементу Энергия 5", amountMinor: 0, visitsLeft: 3 }]);
+  for (const unconfirmed of [
+    { ...pack, source: "subscription" as const },
+    { ...pack, raw: { ...pack.raw, visitsLeft: 0 } },
+    { ...pack, raw: { productId: pack.raw.productId } },
+  ]) assert.deepEqual(eventBookingOptions([], [], 100, false, [unconfirmed]).options, []);
 });

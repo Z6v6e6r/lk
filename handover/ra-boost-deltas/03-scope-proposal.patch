@@ -1,0 +1,286 @@
+diff --git a/scripts/ra_boost/scope_proposal.mjs b/scripts/ra_boost/scope_proposal.mjs
+new file mode 100644
+index 00000000..65222d78
+--- /dev/null
++++ b/scripts/ra_boost/scope_proposal.mjs
+@@ -0,0 +1,176 @@
++#!/usr/bin/env node
++/**
++ * Build the РАбуста scope proposal from confirmed Viva data only.
++ *
++ * The proposal is deterministic and deliberately conservative:
++ *  - master services are derived from the supplied Viva export and must match the
++ *    product's confirmed direction/type limitation lists;
++ *  - group-training and tournament scopes are NEVER derived automatically: they are
++ *    included only from an explicit approved list;
++ *  - an unapproved station, a station without coverage or an event direction that is
++ *    absent from the export fails the proposal instead of being filtered out.
++ *
++ * The output is a proposal for the owner's approval, not an approved scope file.
++ */
++import crypto from 'node:crypto';
++import fs from 'node:fs';
++import { pathToFileURL } from 'node:url';
++import { RA_BOOST_DIRECTION_IDS, RA_BOOST_TYPE_IDS } from './build_terms.mjs';
++
++const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
++const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
++const rows = (value, key) => (Array.isArray(value) ? value : Array.isArray(value?.[key]) ? value[key] : null);
++
++function exactServices(value) {
++  const list = rows(value, 'services');
++  if (!list || !list.length) throw new Error('EXPORT_EMPTY');
++  return list.map((row) => {
++    if (!row || typeof row !== 'object') throw new Error('EXPORT_ROW_INVALID');
++    if (!UUID.test(row.id || '') || !UUID.test(row.stationId || '')) throw new Error('EXPORT_ROW_INVALID');
++    if (!Number.isSafeInteger(row.directionId) || !Number.isSafeInteger(row.typeId)) throw new Error('EXPORT_ROW_INVALID');
++    return { id: row.id, stationId: row.stationId, directionId: row.directionId, typeId: row.typeId };
++  });
++}
++
++function exactStations(value) {
++  const list = rows(value, 'stations');
++  if (!list || !list.length) throw new Error('STATIONS_REQUIRED');
++  const seen = new Set();
++  return list.map((station) => {
++    const stationId = typeof station === 'string' ? station : station?.stationId;
++    const name = typeof station === 'string' ? '' : station?.name;
++    if (!UUID.test(stationId || '')) throw new Error('STATION_ID_INVALID');
++    if (seen.has(stationId)) throw new Error('STATION_DUPLICATE');
++    seen.add(stationId);
++    if (typeof name !== 'string' || !name.trim()) throw new Error('STATION_NAME_REQUIRED');
++    return { stationId, name: name.trim() };
++  });
++}
++
++/**
++ * Derive the proposal. `eventDirections` is the explicit approved list; anything not
++ * listed is absent from the proposal.
++ */
++export function buildScopeProposal({ exportFile, stationsFile, eventDirections = [], now = Date.now() }) {
++  const exportBytes = Buffer.isBuffer(exportFile) ? exportFile : fs.readFileSync(exportFile);
++  const stationBytes = Buffer.isBuffer(stationsFile) ? stationsFile : fs.readFileSync(stationsFile);
++  const services = exactServices(JSON.parse(exportBytes.toString('utf8')));
++  const stations = exactStations(JSON.parse(stationBytes.toString('utf8')));
++  const approved = new Set(stations.map((station) => station.stationId));
++  for (const service of services) {
++    if (!approved.has(service.stationId)) throw new Error('UNAPPROVED_STATION:' + service.stationId);
++  }
++  const directions = new Set(RA_BOOST_DIRECTION_IDS);
++  const types = new Set(RA_BOOST_TYPE_IDS);
++  const covered = new Map();
++  const scopes = [];
++  const seen = new Set();
++  const push = (targetKind, stationId, scopeId) => {
++    const key = targetKind + ':' + stationId + ':' + scopeId;
++    if (seen.has(key)) throw new Error('SCOPE_DUPLICATE:' + key);
++    seen.add(key);
++    scopes.push({ targetKind, stationId, scopeId });
++  };
++  for (const station of stations) {
++    const own = services.filter((service) => service.stationId === station.stationId
++      && directions.has(service.directionId) && types.has(service.typeId));
++    if (!own.length) throw new Error('STATION_WITHOUT_COVERAGE:' + station.name);
++    covered.set(station.stationId, own.length);
++    for (const service of own) push('NEW_GAME', station.stationId, service.id);
++  }
++  // Events never expand automatically: only an explicitly approved direction is added,
++  // and only when the export proves that direction exists at that station.
++  for (const entry of eventDirections) {
++    const stationId = entry?.stationId;
++    const kind = entry?.kind;
++    const directionId = entry?.directionId;
++    if (!approved.has(stationId)) throw new Error('EVENT_STATION_NOT_APPROVED:' + stationId);
++    if (!['GROUP_TRAINING', 'TOURNAMENT'].includes(kind)) throw new Error('EVENT_KIND_INVALID');
++    if (!Number.isSafeInteger(directionId) || !directions.has(directionId)) {
++      throw new Error('EVENT_DIRECTION_NOT_CONFIRMED:' + directionId);
++    }
++    if (!services.some((service) => service.stationId === stationId && service.directionId === directionId)) {
++      throw new Error('EVENT_DIRECTION_NOT_IN_EXPORT:' + directionId);
++    }
++    push(kind, stationId, directionId);
++  }
++  if (!scopes.length) throw new Error('SCOPE_PROPOSAL_EMPTY');
++  return {
++    schemaVersion: 1,
++    state: 'PROPOSED',
++    generatedAt: new Date(now).toISOString(),
++    productId: 'aa5f492e-17d1-4f02-be28-16dad1660f84',
++    provenance: {
++      exportSha256: sha256(exportBytes),
++      stationsSha256: sha256(stationBytes),
++      confirmedDirections: [...RA_BOOST_DIRECTION_IDS],
++      confirmedTypes: [...RA_BOOST_TYPE_IDS],
++      eventDirectionsApproved: eventDirections.length,
++    },
++    stations: stations.map((station) => ({
++      stationId: station.stationId, name: station.name, services: covered.get(station.stationId),
++    })),
++    scopes,
++    counts: {
++      newGame: scopes.filter((scope) => scope.targetKind === 'NEW_GAME').length,
++      groupTraining: scopes.filter((scope) => scope.targetKind === 'GROUP_TRAINING').length,
++      tournament: scopes.filter((scope) => scope.targetKind === 'TOURNAMENT').length,
++    },
++  };
++}
++
++/**
++ * Inventory of the stations present in a Viva export. It only reports what the export
++ * contains; it never turns a discovered station into an approved one.
++ */
++export function inventoryStations(exportFile) {
++  const exportBytes = Buffer.isBuffer(exportFile) ? exportFile : fs.readFileSync(exportFile);
++  const services = exactServices(JSON.parse(exportBytes.toString('utf8')));
++  const directions = new Set(RA_BOOST_DIRECTION_IDS);
++  const types = new Set(RA_BOOST_TYPE_IDS);
++  const stations = new Map();
++  for (const service of services) {
++    const entry = stations.get(service.stationId) ?? {
++      stationId: service.stationId, services: 0, confirmedServices: 0, directions: new Set(),
++    };
++    entry.services += 1;
++    if (directions.has(service.directionId) && types.has(service.typeId)) {
++      entry.confirmedServices += 1;
++      entry.directions.add(service.directionId);
++    }
++    stations.set(service.stationId, entry);
++  }
++  return {
++    exportSha256: sha256(exportBytes),
++    stations: [...stations.values()]
++      .map((entry) => ({ ...entry, directions: [...entry.directions].sort((a, b) => a - b) }))
++      .sort((a, b) => a.stationId.localeCompare(b.stationId)),
++  };
++}
++
++if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
++  const [command, first, second, third, fourth] = process.argv.slice(2);
++  const run = () => {
++    if (command === 'stations') {
++      if (!first || second) throw new Error('Usage: stations EXPORT.json');
++      return inventoryStations(first);
++    }
++    if (command === 'build') {
++      if (!first || !second || !third) throw new Error('Usage: build EXPORT.json STATIONS.json OUTPUT.json [EVENTS.json]');
++      const result = buildScopeProposal({
++        exportFile: first,
++        stationsFile: second,
++        eventDirections: fourth ? JSON.parse(fs.readFileSync(fourth, 'utf8')) : [],
++      });
++      fs.writeFileSync(third, JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
++      return { ok: true, output: third, counts: result.counts };
++    }
++    throw new Error('Usage: build EXPORT.json STATIONS.json OUTPUT.json [EVENTS.json] | stations EXPORT.json');
++  };
++  try {
++    console.log(JSON.stringify(run(), null, 2));
++  } catch (error) {
++    console.error(error.message);
++    process.exitCode = error.message.startsWith('Usage:') ? 2 : 1;
++  }
++}
+diff --git a/scripts/tests/raBoostScopeProposal.test.mjs b/scripts/tests/raBoostScopeProposal.test.mjs
+new file mode 100644
+index 00000000..33c172ed
+--- /dev/null
++++ b/scripts/tests/raBoostScopeProposal.test.mjs
+@@ -0,0 +1,98 @@
++/**
++ * The scope proposal is derived only from confirmed Viva data and never expands events
++ * automatically. These tests pin the refusals, because a silently widened scope would
++ * grant discounts at stations the owner never approved.
++ */
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { buildScopeProposal, inventoryStations } from '../ra_boost/scope_proposal.mjs';
++
++const stationA = '44444444-4444-4444-8444-444444444444';
++const stationB = '55555555-5555-4555-8555-555555555555';
++const stationX = '99999999-9999-4999-8999-999999999999';
++const service = (id, stationId, directionId, typeId) => ({ id, stationId, directionId, typeId });
++
++const exportRows = [
++  service('11111111-1111-4111-8111-111111111111', stationA, 4588, 1613),
++  service('22222222-2222-4222-8222-222222222222', stationA, 9999, 1613), // direction not confirmed
++  service('33333333-3333-4333-8333-333333333333', stationA, 5278, 9999), // type not confirmed
++  service('66666666-6666-4666-8666-666666666666', stationB, 2680, 605),
++];
++const stations = [{ stationId: stationA, name: 'Селигерская' }, { stationId: stationB, name: 'Сколково' }];
++const json = (value) => Buffer.from(JSON.stringify(value));
++
++test('a proposal derives master services from the export and keeps unconfirmed rows out', () => {
++  const proposal = buildScopeProposal({
++    exportFile: json({ services: exportRows }), stationsFile: json({ stations }),
++  });
++  assert.equal(proposal.state, 'PROPOSED');
++  assert.equal(proposal.productId, 'aa5f492e-17d1-4f02-be28-16dad1660f84');
++  assert.deepEqual(proposal.counts, { newGame: 2, groupTraining: 0, tournament: 0 });
++  assert.deepEqual(proposal.scopes.map((scope) => scope.scopeId).sort(), [
++    '11111111-1111-4111-8111-111111111111', '66666666-6666-4666-8666-666666666666',
++  ]);
++  assert.equal(proposal.provenance.confirmedDirections.length, 22);
++  assert.equal(proposal.provenance.confirmedTypes.length, 6);
++  assert.match(proposal.provenance.exportSha256, /^[a-f0-9]{64}$/);
++  assert.deepEqual(proposal.stations.map((station) => station.services), [1, 1]);
++});
++
++test('events are added only from the explicit approved list', () => {
++  const proposal = buildScopeProposal({
++    exportFile: json({ services: exportRows }), stationsFile: json({ stations }),
++    eventDirections: [
++      { stationId: stationA, kind: 'GROUP_TRAINING', directionId: 4588 },
++      { stationId: stationA, kind: 'TOURNAMENT', directionId: 4588 },
++    ],
++  });
++  assert.deepEqual(proposal.counts, { newGame: 2, groupTraining: 1, tournament: 1 });
++  assert.equal(proposal.provenance.eventDirectionsApproved, 2);
++  assert.ok(proposal.scopes.some((scope) => scope.targetKind === 'TOURNAMENT' && scope.scopeId === 4588));
++});
++
++test('an unapproved station, missing coverage or an unproven event direction is refused', () => {
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: [...exportRows, service('77777777-7777-4777-8777-777777777777', stationX, 4588, 1613)] }),
++    stationsFile: json({ stations }),
++  }), /UNAPPROVED_STATION/);
++
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: [exportRows[0]] }),
++    stationsFile: json({ stations }),
++  }), /STATION_WITHOUT_COVERAGE/);
++
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: exportRows }), stationsFile: json({ stations }),
++    eventDirections: [{ stationId: stationB, kind: 'GROUP_TRAINING', directionId: 4588 }],
++  }), /EVENT_DIRECTION_NOT_IN_EXPORT/);
++
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: exportRows }), stationsFile: json({ stations }),
++    eventDirections: [{ stationId: stationA, kind: 'GROUP_TRAINING', directionId: 9999 }],
++  }), /EVENT_DIRECTION_NOT_CONFIRMED/);
++});
++
++test('the station inventory reports the export without approving anything', () => {
++  const inventory = inventoryStations(json({ services: exportRows }));
++  assert.deepEqual(inventory.stations, [
++    { stationId: stationA, services: 3, confirmedServices: 1, directions: [4588] },
++    { stationId: stationB, services: 1, confirmedServices: 1, directions: [2680] },
++  ]);
++  assert.match(inventory.exportSha256, /^[a-f0-9]{64}$/);
++});
++
++test('the proposal never invents stations or accepts a malformed export', () => {
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: [] }), stationsFile: json({ stations }),
++  }), /EXPORT_EMPTY/);
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: exportRows }), stationsFile: json({ stations: [stations[0], stations[0]] }),
++  }), /STATION_DUPLICATE/);
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: exportRows }), stationsFile: json({ stations: [{ stationId: stationA }] }),
++  }), /STATION_NAME_REQUIRED/);
++  assert.throws(() => buildScopeProposal({
++    exportFile: json({ services: [{ id: 'bad', stationId: stationA, directionId: 1, typeId: 1 }] }),
++    stationsFile: json({ stations }),
++  }), /EXPORT_ROW_INVALID/);
++});

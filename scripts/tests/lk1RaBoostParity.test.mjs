@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
@@ -121,5 +122,20 @@ test('reviewed 147 preimage, both writers and booking/preview product behaviour'
         assert.equal(lk1FreeFirstEventCovers(RA_BOOST_PRODUCT_ID, category, directionId), expected);
       }
       assert.equal(isProTrainingDiscountRule(weekly), true);
+    }
+    // A release package refuses to verify without this receipt, so the payable evidence
+    // travels with the candidate instead of living only in a CI log.
+    const receiptPath = process.env.LK1_RA_BOOST_PARITY_RECEIPT;
+    if (receiptPath) {
+      const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+      fs.writeFileSync(receiptPath, JSON.stringify({
+        schemaVersion: 1,
+        reviewedSourceSha256: sha256(raw),
+        candidateSha256: sha256(candidateBytes),
+        writers: changes.length,
+        planRule: true,
+        priceRouter: true,
+        checkedAt: new Date().toISOString(),
+      }, null, 2) + '\n');
     }
   });
