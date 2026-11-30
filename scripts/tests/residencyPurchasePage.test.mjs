@@ -258,3 +258,20 @@ test('overdue payment links are hidden in owner recovery even if the provider re
   assert.doesNotMatch(f.render(), /bank\.example/);
   assert.match(f.render(), /Проверить оплату/);
 });
+
+test('terminal checkout states identify the reason and do not expose a payment link', async () => {
+  for (const [state, status, label] of [
+    ['PAYMENT_FAILED', 'FAILED', /оплата не прошла/],
+    ['CANCELLED', 'NONE', /заказ отменён/],
+    ['EXPIRED', 'PENDING', /срок оплаты истёк/],
+  ]) {
+    const f = lifecycleFixture({ order: {
+      orderId: 'existing', state, terminal: true,
+      payment: { status, paymentUrl: 'https://bank.example/old' },
+      recovery: { state: 'TERMINAL', retryable: false },
+    } });
+    f.render(); await f.flush();
+    assert.match(f.render(), label);
+    assert.doesNotMatch(f.render(), /bank\.example/);
+  }
+});
