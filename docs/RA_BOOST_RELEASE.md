@@ -230,7 +230,7 @@ the currently stopped cancellation service.
 | `test:ra-boost-terms` (validator + builder) | 7 tests, pass |
 | `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 10 tests, pass |
 | `test:ra-boost-cup` (isolated ЦУП publication contract) | 6 tests, pass |
-| `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 15 scenarios, pass |
+| `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 16 scenarios, pass |
 | `test:ra-boost-release` (package, install and rollback) | 5 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
@@ -326,7 +326,11 @@ Rollback:
 3. Approved station/service scope file for the eight screens; without it the policy
    builder rejects publication.
 4. Exact current 5 825-node preimage and target graph; #539 is pinned to
-   `f8a6e1d4…`, which is absent locally. Until it is supplied the booking scenarios —
+   `f8a6e1d4…`, which is absent locally. A bounded disk search found one 19 MB /
+   5 831-node 147 flow (`/private/tmp/residency-147-rollout.*/dispatch-rc3/
+   candidate.flow.json`, sha256 `112b6959…`) from the residency line: its two
+   `LK1_PLAN_RULES` initializers do not contain the Boost UUID, so it is **not** the
+   reviewed preimage and was not used to claim parity. Until it is supplied the booking scenarios —
    game create/join, group training, tournament, free visit, surcharge, daily limit and
    ПРО — cannot be replayed on the real graph. **This is the mandatory open check that
    keeps the candidate at NO-GO.**

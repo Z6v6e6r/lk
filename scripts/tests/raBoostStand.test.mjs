@@ -24,6 +24,18 @@ const lockId = 'ra-boost:v1:' + crypto.createHash('sha256')
 const iso = (offset) => new Date(Date.now() + offset).toISOString();
 const day = 86_400_000;
 
+async function counts(dbName) {
+  const client = new MongoClient(uri, { directConnection: true, serverSelectionTimeoutMS: 5000 });
+  await client.connect();
+  try {
+    const db = client.db(dbName);
+    return {
+      locks: await db.collection('lk_ra_boost_checkout_ops').countDocuments(),
+      ledger: await db.collection('lk_subscription_daily_booking_ops').countDocuments(),
+    };
+  } finally { await client.close(); }
+}
+
 async function locks(dbName) {
   const client = new MongoClient(uri, { directConnection: true, serverSelectionTimeoutMS: 5000 });
   await client.connect();
@@ -61,6 +73,17 @@ test('a standalone purchase runs through the real graph and records one lock', {
   assert.equal(rows[0].state, 'HELD');
   assert.equal(rows[0].orderId, orderId);
   assert.match(rows[0].attemptNonce, /^[a-f0-9-]{36}$/);
+});
+
+test('a purchase and activation never write the daily booking ledger', { skip }, async (t) => {
+  const { stand: s, dbName } = await stand(t);
+  s.state.transactions.set(orderId, paid());
+  s.state.instances = [instance()];
+  await s.purchase();
+  assert.equal((await s.status()).payload.status, 'ACTIVE');
+  // Rights come from the instance; the purchase must not create, reset or extend a
+  // daily allowance row of its own.
+  assert.deepEqual(await counts(dbName), { locks: 1, ledger: 0 });
 });
 
 test('payment and activation move the lock PENDING -> PAID -> ACTIVE with server instants', { skip }, async (t) => {
