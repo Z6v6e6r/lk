@@ -6,6 +6,7 @@ import { readSubscriptionPromoTransactionPaid } from '../../utils/subscriptionPr
 import { apiBuySubscroption, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, request, getServ2Origin } from '../../utils/apiClient';
 import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
 import { API_BASE, TENANT_KEY } from '../../consts/api_config';
+import { RESIDENCY_OFFER_KEY, RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
@@ -64,7 +65,7 @@ export interface ZeroOffer {
 
 const liveProductIds: Record<string, string> = {
   vsk: VSK_PRODUCT_ID,
-  residency: '4037a3a3-e551-4f9a-a9db-1410e46b8635',
+  [RESIDENCY_OFFER_KEY]: RESIDENCY_PRODUCT_ID,
   'friendship-two-hours': '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e',
 };
 
@@ -273,6 +274,7 @@ function bankUrl(value: string): string {
  * Durable markers contain no phone, access token or bank URL and never expire on ambiguity.
  */
 export async function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null) {
+  if (key === RESIDENCY_OFFER_KEY) throw new StorefrontPaymentError('Оформление Резидентства доступно в личном кабинете.');
   const offer = resolveZeroOffer(key);
   if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || expectedPrice <= 0) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
   if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
