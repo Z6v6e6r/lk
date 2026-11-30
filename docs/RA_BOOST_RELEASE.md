@@ -20,6 +20,16 @@ base subscription and only through the single server-owned checkout.
 | Amount | `880000` minor units (8 800 ₽) |
 | Term | 7 days from activation; `validityMonths` absent |
 
+Integration base for the release owner: this branch is built on the `main` line that
+contains #539 (`060cfcd3`), while the protected LK frontend baseline recorded by the
+residency contour is `9fb552de` ("Show #543 active expiry on installed LK1", child of
+`d1e289bb`). The two lines share the merge base `f0de6ab9` but neither contains the
+other, so the final candidate is the release owner's composition of
+`9fb552de` + this delta. The delta's storefront files
+(`zeroCheckoutPayment.ts`, `raBoostCommercialContract.ts`) are the only places a
+conflict is plausible; the Node-RED, policy, nginx, ЦУП and package files are new or
+additive. No competing change was made in the residency worktree.
+
 The integration merges current `main` (which already contains #539 and the
 `/sub_hab` sale) with the #540 checkout route. No production deployment, provider
 payment, booking or ЦУП publication was performed. The existing profile-resolution
