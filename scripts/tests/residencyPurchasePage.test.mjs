@@ -124,7 +124,8 @@ function lifecycleFixture({
         return reconcile(id, args); },
       createOrder: async args => { calls.push(['create', args]); created = true; return createOrder(args); },
     } },
-    './useResidencyPilotAccess': { useResidencyPilotAccess: () => canCreate ? { state: 'open', canCreate: true } : { state: 'closed' } },
+    './useResidencyPilotAccess': { useResidencyPilotAccess: check => !check ? { state: 'checking' } : canCreate
+      ? { state: 'open', canCreate: true } : { state: 'closed' } },
     './residencyLifecyclePurchase.ts': {
       formatResidencyDate: () => 'fixture', formatResidencyMoney: minor => `${minor / 100} ₽`,
       resolveResidencyLifecycleDecision: () => ({ kind: 'READY', mode: 'NEW' }),
@@ -140,6 +141,14 @@ function lifecycleFixture({
     flush: async () => { h.flushEffects(); await new Promise(setImmediate); },
   };
 }
+
+test('paused sales show the closed message without waiting for a capability read', async () => {
+  const f = lifecycleFixture({ canCreate: false });
+  f.render(); await f.flush();
+  assert.match(f.render(), /Новые заказы недоступны/);
+  assert.doesNotMatch(f.render(), /Проверяем доступ к покупке/);
+  assert.deepEqual(f.calls, ['GET owned orders', 'GET status']);
+});
 
 test('stopping sales still reads and renders an owned pending order and its valid payment link', async () => {
   const f = lifecycleFixture({ canCreate: false, order: { orderId: 'existing', state: 'PENDING_PAYMENT',
