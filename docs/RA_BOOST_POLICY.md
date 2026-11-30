@@ -68,25 +68,39 @@ evidence only**. They are not a booking entitlement, and this packet does not co
 them into the booking routers.
 
 A working ЦУП policy needs the approved `benefitRules`, `createGame`, `joinGame`
-and limit fields from the product owners. Publication of an add-on with enabled
+and limit fields from the product owners. The publisher sends `benefitRules` when a
+snapshot carries them and the ЦУП must validate rather than bypass them. Publication of an add-on with enabled
 benefits is currently rejected by construction: the #157 adapter is
 `ADVISORY_ONLY`, publishes no runtime projection and throws
 `RA_BOOST_PREVIEW_ONLY` for a command.
 
-## Publication procedure (to rehearse in an isolated ЦУП)
+## Publication procedure (isolated ЦУП only)
 
-1. Create the draft type (code `ra-boost-7d`) and provider binding to the exact VIVA
-   product with `PRODUCT_CANDIDATE`/verified evidence as required by the chosen
-   adapter.
-2. Attach the approved `baseProducts`, scopes, provider facts, validity and
-   `benefitRules` version; compute the publication digest.
-3. Run the preview and compare every blocked reason. A working adapter must validate
-   benefits/limits rather than bypass them.
-4. Publish only in an isolated ЦУП with a dedicated Mongo principal and the command
-   flag disabled elsewhere; keep LK `NEW_ORDERS_ENABLED=false` until the publication
-   and booking entitlement are verified together.
-5. Record the publication digest, policy version, tenant, product, scope list and
-   validity window in the LK terms snapshot.
+The publisher is `scripts/ra_boost/publish_policy.mjs`. It refuses a target that is
+not an isolated origin (loopback, RFC1918 or `.test`), an unvalidated snapshot, an
+inferred or empty scope, and a read-back whose digest does not match the receipt.
+
+1. Bind the exact VIVA product as VERIFIED in the ЦУП allowlist. An unknown SKU is
+   refused (`CUP_PRODUCT_NOT_VERIFIED`); the ЦУП recomputes every digest itself and
+   never trusts the caller's claim.
+2. Attach the snapshotted `scopes` (the approved station/service file), provider facts,
+   `saleMode`, validity and the benefit-rules version; the publication digest binds
+   all of them.
+3. Publish: `publish_policy.mjs publish terms.json CUP_URL TOKEN PUBLICATION_ID`. The
+   receipt carries the publication version and the `termsSha256` pinned in
+   `LK1_RA_BOOST_CHECKOUT_TERMS`.
+4. Stop or restore new sales with `publish_policy.mjs state CUP_URL TOKEN
+   PUBLICATION_ID ACTIVE|SUSPENDED`; suspension never deletes the publication.
+5. Keep LK `NEW_ORDERS_ENABLED=false` until the publication and the booking
+   entitlement are verified together, then install disabled first (see
+   [RA_BOOST_RELEASE.md](RA_BOOST_RELEASE.md)).
+
+Recovery: stop new sales in the ЦУП and in LK, restore the previous terms snapshot and
+graph bytes, and keep `lk_ra_boost_checkout_ops` for reconciliation. Publication must
+not be rolled back by deleting provider evidence.
+
+The rehearsal stand is `scripts/tests/support/isolatedCup.mjs`; it proves the
+procedure, not a production ЦУП publication.
 
 Recovery: keep the last known-good publication and the LK terms snapshot; on drift
 or a failed rehearsal, disable `NEW_ORDERS_ENABLED`, restore the previous terms and

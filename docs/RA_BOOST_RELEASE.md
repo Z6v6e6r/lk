@@ -45,7 +45,7 @@ into this source.
 | `/sub_hab` card / Zero checkout | Browser `POST /end-user/api/v1/iSkq6G/transactions` via `apiBuySubscroption` | `POST /lk/subscriptions/ra-boost/purchase` on the private route |
 | Status / return / refresh | Local marker + direct provider read | `POST /lk/subscriptions/ra-boost/status` |
 | Event card / LK pilot | No new order; requires a pre-existing order id | Unchanged; preview only |
-| Direct provider request | Outside LK control | Not an LK entry; see blocker 6 |
+| Direct provider request | Outside LK control | Not an LK entry; see blocker 8 |
 
 `src/components/subscription-storefront/zeroCheckoutPayment.ts` branches to
 `createRaBoostPayment` before the ordinary direct-product path. The route owns:
@@ -69,7 +69,7 @@ Competition evidence: 28 checkout tests on a real isolated MongoDB 7.0.24 includ
 equal/different-key concurrency, restart, PAID-delay, disable, stale `ACTIVE`,
 frozen/refund/cancel, foreign/historical order and late response. Every LK entry now
 serializes through the same document. A provider-level direct request remains
-outside this lock (blocker 6); sales therefore stay closed until the residual risk is
+outside this lock (blocker 8); sales therefore stay closed until the residual risk is
 accepted.
 
 ## 3. P0.2 — policy and publication
@@ -142,7 +142,7 @@ expired instance cannot grant rights.
 
 Parity evidence: the local parity contract tests pass. The full 147 preimage test is
 blocked because the reviewed 5 825-node preimage `f8a6e1d4…` is not present; see
-blocker 2. No booking was created.
+blocker 4. No booking was created.
 
 ### Booking scenario coverage
 
@@ -316,22 +316,26 @@ Rollback:
 
 ## 10. Blockers to close before enabling sales
 
-0a. The storefront bundle must be rebuilt from a clean commit: the current
+1. Owner confirmation of the standalone product contract (#539); the implementation is
+   ready in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md) and all
+   sales flags remain off until then.
+2. The storefront bundle must be rebuilt from a clean commit: the current
    `dist/subscription-storefront/release.json` declares `sourceDirty: true` and
    `sourceCommit 7ace4b84`, and the package builder refuses a dirty bundle
    (`STOREFRONT_BUNDLE_DIRTY`) as well as an SRI mismatch.
-0. Owner confirmation of the standalone product contract (#539); the implementation is
-   ready in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md) and all
-   sales flags remain off until then.
-1. Approved station/service scope file for the eight screens; without it the policy
+3. Approved station/service scope file for the eight screens; without it the policy
    builder rejects publication.
-2. Exact current 5 825-node preimage and target graph; #539 is pinned to
-   `f8a6e1d4…`, which is absent locally.
-3. Working ЦУП publication adapter/instance; #157 is advisory-only.
-4. Final graph SHA and updated #541/#542 parameters after composing #539 + #540 (+
+4. Exact current 5 825-node preimage and target graph; #539 is pinned to
+   `f8a6e1d4…`, which is absent locally. Until it is supplied the booking scenarios —
+   game create/join, group training, tournament, free visit, surcharge, daily limit and
+   ПРО — cannot be replayed on the real graph. **This is the mandatory open check that
+   keeps the candidate at NO-GO.**
+5. Working ЦУП publication adapter/instance; #157 is advisory-only, so the publisher
+   contract is rehearsed only against the isolated stand.
+6. Final graph SHA and updated #541/#542 parameters after composing #539 + #540 (+
    #533 if it lands); gateway bytes for the cancellation worker.
-5. Viva card visibility / external sale and an approved real-payment scenario.
-6. Provider-level direct purchase cannot be blocked by LK alone; all LK entries are
+7. Viva card visibility / external sale and an approved real-payment scenario.
+8. Provider-level direct purchase cannot be blocked by LK alone; all LK entries are
    single-owner, but a user with a valid Viva token can still call the provider
    directly. Stock Viva controls limit the exposure without LK changes: the product's
    "internal sale only" switch (`onlyInternalSale`/`internalSaleOnly`), hiding it from
