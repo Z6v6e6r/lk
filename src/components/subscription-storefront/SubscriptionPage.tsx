@@ -34,8 +34,8 @@ import markUrl from './assets/brand/подписка.svg';
 const PAYMENT_CONFIRM_ATTEMPTS = 3;
 const PAYMENT_CONFIRM_RETRY_MS = 4000;
 
-function readSubHabCheckoutPrice(product: unknown, offer: 'residency' | 'ra-boost'): number | null {
-  try { return parseZeroLiveProductQuote(product, offer, 'sub_hab').priceMinor; }
+function readRaBoostCheckoutPrice(product: unknown): number | null {
+  try { return parseZeroLiveProductQuote(product, 'ra-boost', 'sub_hab').priceMinor; }
   catch { return null; }
 }
 
@@ -57,7 +57,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   /** Provider price of the two-hour product, verified together with its direction scope. */
   const [twoHourProductPriceMinor, setTwoHourProductPriceMinor] = useState<number | null>(null);
   const [subHabPrices, setSubHabPrices] = useState<SubHabPrices>({
-    residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null,
+    residency: null, raBoost: null, raBoostCheckout: null,
   });
   const [error, setError] = useState(false);
   const [promoSelection, setPromoSelection] = useState<{ productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
@@ -93,9 +93,8 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
         const raBoostProduct = !raBoostResult?.error ? raBoostResult?.data : null;
         setSubHabPrices({
           residency: readSubHabProductPrice(residencyProduct, RESIDENCY_PRODUCT_ID, 30),
-          residencyCheckout: readSubHabCheckoutPrice(residencyProduct, 'residency'),
           raBoost: readSubHabProductPrice(raBoostProduct, RA_BOOST_PRODUCT_ID, 7),
-          raBoostCheckout: readSubHabCheckoutPrice(raBoostProduct, 'ra-boost'),
+          raBoostCheckout: readRaBoostCheckoutPrice(raBoostProduct),
         });
         setTwoHourProductPriceMinor(twoHourProduct && !twoHourProduct.error
           ? parseFriendshipTwoHoursProduct(twoHourProduct.data) : null);
@@ -178,7 +177,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     const key = fastOfferKey(selection.planId, selection.billingOptionId);
     const option = plans.find(p => p.id === selection.planId)?.billingOptions.find(b => b.id === selection.billingOptionId);
     try {
-      if (!key || !option || option.ctaDisabled || !option.canResume && option.priceMinor === null) throw new StorefrontPaymentError('Этот вариант подписки пока недоступен для оплаты');
+      if (!key || !option || option.ctaDisabled || !option.canResume && !option.priceAtCheckout && option.priceMinor === null) throw new StorefrontPaymentError('Этот вариант подписки пока недоступен для оплаты');
       startCheckout(key, option.priceMinor ?? 0, gesture);
     } catch (failure) { setFailure(failure instanceof Error ? failure.message : 'Не удалось открыть оформление.'); }
   }

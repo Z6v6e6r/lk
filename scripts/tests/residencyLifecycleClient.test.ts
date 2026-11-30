@@ -71,14 +71,15 @@ function memoryStorage() {
   } as Storage;
 }
 
-test("the pilot route is strict and never matches the old residency routes", () => {
+test("both purchase URLs use one owner and bank returns stay distinct", () => {
   assert.equal(readResidencyLifecycleRoute("?buyResidency=lifecycle"), "purchase");
+  assert.equal(readResidencyLifecycleRoute("?buyResidency=1"), "purchase");
   assert.equal(readResidencyLifecycleRoute("?phResidencyLifecycleReturn=1"), "return");
   assert.equal(readResidencyLifecycleRoute("?buyResidency=lifecycle", true), "purchase");
   assert.equal(readResidencyLifecycleRoute("?phResidencyLifecycleReturn=1", true), null);
   assert.equal(readResidencyLifecycleRoute("?buyResidency=lifecycle&v=20261118"), "purchase");
   for (const search of [
-    "?buyResidency=1", "?buyResidency=1&phCheckoutReturn=residency", "?residency=1",
+    "?phCheckoutReturn=residency", "?buyResidency=1&phCheckoutReturn=residency", "?residency=1",
     "?buyResidency=lifecycle&buyResidency=lifecycle", "?buyResidency=lifecycle&phResidencyLifecycleReturn=1",
     "?buyResidency=lifecycle&phCheckoutReturn=residency", "?phResidencyLifecycleReturn=1&buyResidency=1",
     "?phResidencyLifecycleReturn=1&phResidencyLifecycleReturn=1", "",
