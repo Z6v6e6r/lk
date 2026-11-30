@@ -690,6 +690,20 @@ jobs:
           NODERED_RUNTIME_ROOT="$RUNNER_TEMP/function98-runtime" node --test scripts/tests/splitCreateResultRuntime.test.mjs
           NODERED_RUNTIME_ROOT="$RUNNER_TEMP/function98-runtime" node --test scripts/tests/gamePrivateProjection.runtime.test.mjs
 
+      - name: Run the RA Boost checkout on a native Node-RED stand
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+          RA_BOOST_MONGO_URI: mongodb://127.0.0.1:27019/ra_boost_stand_test
+          NODERED_RUNTIME_ROOT: ${{ runner.temp }}/ra-boost-node-red
+        id: check_ra_boost_stand
+        run: |
+          test -x "$NODERED_RUNTIME_ROOT/node_modules/.bin/node-red" \
+            || npm install --prefix "$NODERED_RUNTIME_ROOT" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund node-red@4.0.9
+          "$NODERED_RUNTIME_ROOT/node_modules/.bin/node-red" --version
+          node --test scripts/tests/raBoostStand.test.mjs
+          node --test scripts/tests/raBoostReleasePackage.test.mjs
+
       - name: Run Partner membership R4 gates
         if: steps.route.outputs.profile == 'release' || steps.route.outputs.profile == 'business'
         env:

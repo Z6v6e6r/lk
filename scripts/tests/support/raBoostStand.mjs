@@ -20,8 +20,21 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { composeRaBoostCheckout } from '../../patch_nodered_ra_boost_checkout.mjs';
 
-/** A stand needs a real node-red binary; without it the suite skips rather than hangs. */
-export const nodeRedAvailable = spawnSync('node-red', ['--version'], { stdio: 'ignore' }).status === 0;
+/**
+ * Resolve the node-red binary: explicit override, then a CI runtime prefix, then PATH.
+ * A stand without a binary skips instead of hanging.
+ */
+function resolveNodeRed() {
+  if (process.env.RA_BOOST_NODE_RED) return process.env.RA_BOOST_NODE_RED;
+  const root = process.env.NODERED_RUNTIME_ROOT;
+  if (root) {
+    const candidate = path.join(root, 'node_modules', '.bin', 'node-red');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'node-red';
+}
+export const nodeRedBin = resolveNodeRed();
+export const nodeRedAvailable = spawnSync(nodeRedBin, ['--version'], { stdio: 'ignore' }).status === 0;
 
 export const tenant = 'iSkq6G';
 export const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
@@ -389,7 +402,7 @@ export async function startStand({
   let log = '';
   const boot = async () => {
     log = '';
-    child = spawn('node-red', ['--userDir', dir, '--port', String(port)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(nodeRedBin, ['--userDir', dir, '--port', String(port)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk) => { log += chunk; });
     child.stderr.on('data', (chunk) => { log += chunk; });
     const started = Date.now();
