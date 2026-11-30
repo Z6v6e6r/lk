@@ -49,6 +49,7 @@ import {
 } from "./tournamentCustomPricing";
 import { resolveTournamentSignupExerciseId } from "./tournamentExerciseId";
 import {
+  isResidentDayTournament,
   normalizeTournamentPricingPreviewSnapshot,
   normalizeTournamentPromoOnlyOfferSnapshot,
   type TournamentPricingPreview,
@@ -2639,7 +2640,8 @@ export async function apiFetchTournamentVivaCheckout(
   const studio = pickNestedRecord(exercise, ["studio"]);
   const childTournament = isChildTournamentExercise(exercise);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
-  const customPricing = childTournament || kidsAcademyTraining
+  const residentDay = isResidentDayTournament(exercise, options.tournament);
+  const customPricing = childTournament || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
@@ -2681,7 +2683,7 @@ export async function apiFetchTournamentVivaCheckout(
       auth: true,
       retries: 1,
     }),
-    childTournament ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
+    childTournament || residentDay ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
       method: "GET",
       auth: true,
       retries: 1,
@@ -2831,7 +2833,8 @@ export async function apiFetchTournamentVivaPublicCheckout(
   const studio = pickNestedRecord(exercise, ["studio"]);
   const childTournament = isChildTournamentExercise(exercise);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
-  const customPricing = childTournament || kidsAcademyTraining
+  const residentDay = isResidentDayTournament(exercise, options.tournament);
+  const customPricing = childTournament || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
@@ -2857,7 +2860,7 @@ export async function apiFetchTournamentVivaPublicCheckout(
       method: "GET",
       retries: 1,
     }),
-    childTournament ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
+    childTournament || residentDay ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
       method: "GET",
       retries: 1,
     }),

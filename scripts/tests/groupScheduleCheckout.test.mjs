@@ -1,5 +1,6 @@
 import { isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, PADEL_KIDS_PRODUCT_ID, resolvePadelKidsVisits } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { buildTournamentPricingPreviewFromCheckout, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -55,7 +56,7 @@ const checkout = (overrides = {}) => ({
 });
 const getErrorMessage = (error, fallback) => error?.message || fallback;
 
-function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]) {
+function checkoutReader(name, failed, extraExercise = {}, sellable = [product()], resolveTournamentCustomPricing = () => null) {
   const calls = [];
   const exercise = { id: training.id, availableClientSubscriptions: [product("client-subscription", "owned-pack")],
     availableClientOneTimes: [product("client-one-time", "owned-visit")], ...extraExercise };
@@ -74,7 +75,7 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     isRecord: value => Boolean(value && typeof value === "object"),
     pickNestedRecord: () => null,
     pickString: () => null,
-    resolveTournamentCustomPricing: () => null, isChildTournamentExercise, isKidsAcademyTraining, isPadelKidsProduct,
+    resolveTournamentCustomPricing, isChildTournamentExercise, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
     needsPadelKidsIdentity, resolvePadelKidsVisits,
     pickFirstArray: (value, keys) => value[keys[0]] || [],
     normalizeVivaProducts: (items, source) => items.map(item => ({ ...item, source })),
@@ -118,6 +119,25 @@ test("child tournament checkout preserves the paid tariff and omits subscription
     assert.deepEqual(result.data.subscriptions, []);
     assert.deepEqual(result.data.tariffErrors, []);
     assert.equal(calls.some(call => call.url.includes("/products/subscriptions?")), false);
+  }
+});
+
+test("Resident Day keeps one-time and owned subscription options but omits the subscription catalog", async () => {
+  for (const name of ["apiFetchTournamentVivaCheckout", "apiFetchTournamentVivaPublicCheckout"]) {
+    const { read, calls } = checkoutReader(name, [], { direction: { id: 7291 } }, [product()], () => {
+      assert.fail("Resident Day must use Viva tariffs even if a skin sets a custom price");
+    });
+    const result = await read(training.id, { skinPriceLabel: "2 000 ₽" });
+    assert.equal(result.error, null);
+    assert.equal(result.data.oneTimes[0].cost, 150000);
+    assert.deepEqual(result.data.clientSubscriptions.map(item => item.id),
+      name === "apiFetchTournamentVivaCheckout" ? ["owned-pack"] : []);
+    assert.deepEqual(result.data.subscriptions, []);
+    assert.deepEqual(result.data.tariffErrors, []);
+    assert.equal(calls.some(call => call.url.includes("/products/subscriptions?")), false);
+    if (name === "apiFetchTournamentVivaPublicCheckout") {
+      assert.deepEqual(buildTournamentPricingPreviewFromCheckout(result.data)?.rows.map(row => row.id), ["one-time-fixture-product"]);
+    }
   }
 });
 
@@ -359,7 +379,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
       const data = url.endsWith("/profile") ? profile : url.includes("/exercises/") ? exercise : [];
       return { data, error: null, status: 200 };
     },
-    resolveTournamentCustomPricing: () => null, isChildTournamentExercise, isKidsAcademyTraining, isPadelKidsProduct,
+    resolveTournamentCustomPricing: () => null, isChildTournamentExercise, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
     needsPadelKidsIdentity, resolvePadelKidsVisits,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     resolveClientSubscriptionProductNames: async items => items.map(item => ({

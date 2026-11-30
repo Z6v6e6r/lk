@@ -96,6 +96,30 @@ export function normalizeTournamentProductName(value: string | null | undefined)
     .trim();
 }
 
+const RESIDENT_DAY_DIRECTION_ID = "7291";
+
+export function isResidentDayTournament(exercise: unknown, tournament?: unknown) {
+  const sources = [exercise, tournament].filter(isRecord);
+  if (isRecord(tournament)) {
+    sources.push(...[tournament.exercise, tournament.sourceTournamentSnapshot].filter(isRecord));
+    if (isRecord(tournament.details) && isRecord(tournament.details.exercise)) {
+      sources.push(tournament.details.exercise);
+    }
+  }
+  for (const value of sources) {
+    const directionId = pickString(value.direction, ["id", "directionId"])
+      ?? pickString(value.exerciseDirection, ["id", "directionId"])
+      ?? pickString(value, ["directionId", "exerciseDirectionId", "vivaDirectionId", "direction"]);
+    if (directionId && /^\d+$/.test(directionId)) return directionId === RESIDENT_DAY_DIRECTION_ID;
+  }
+
+  return sources.some((value) => {
+    const name = normalizeTournamentProductName(pickString(value, ["title", "name", "displayName"])
+      ?? pickString(value.direction, ["name"]));
+    return name === "день резидента" || name === "турнир резидент";
+  });
+}
+
 export function isPromoOnlyTournamentProduct(productOrName: TournamentVivaProduct | string | null | undefined) {
   const name = typeof productOrName === "string" ? productOrName : productOrName?.name;
   return PROMO_ONLY_PURCHASABLE_PRODUCT_NAMES.has(normalizeTournamentProductName(name));

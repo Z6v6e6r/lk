@@ -57,6 +57,7 @@ import {
   buildTournamentPricingPreviewFromCheckout,
   hasPromoOnlyTournamentProducts,
   isPromoOnlyTournamentProduct,
+  isResidentDayTournament,
   normalizeTournamentProductName,
   type TournamentPricingPromoOnlyOffer,
   type TournamentPricingPreview,
@@ -486,9 +487,12 @@ function getTournamentCheckoutProducts(checkout: TournamentVivaCheckout) {
 function findMatchingTournamentPaymentProduct(
   checkout: TournamentVivaCheckout,
   product: TournamentVivaProduct,
+  residentDay: boolean,
 ) {
   const products = getTournamentCheckoutProducts(checkout);
-  return products.find((candidate) => candidate.source === product.source && candidate.id === product.id)
+  const exactMatch = products.find((candidate) => candidate.source === product.source && candidate.id === product.id);
+  if (residentDay) return exactMatch ?? null;
+  return exactMatch
     ?? products.find((candidate) => candidate.isCustomTournamentEnergy && product.isCustomTournamentEnergy)
     ?? products.find((candidate) => candidate.id === product.id)
     ?? products.find((candidate) => (
@@ -947,7 +951,8 @@ function toCommunityTournamentCard(
 }
 
 function shouldRequestTournamentPricingPreview(tournament: TournamentSignupSummary) {
-  return !tournament.storedPricingPreview && !tournament.storedSummerSubscriptionOffer;
+  return isResidentDayTournament(null, tournament.raw)
+    || (!tournament.storedPricingPreview && !tournament.storedSummerSubscriptionOffer);
 }
 
 function buildStoredTournamentPricingState(items: TournamentSignupSummary[]) {
@@ -957,7 +962,7 @@ function buildStoredTournamentPricingState(items: TournamentSignupSummary[]) {
 
   items.forEach((item) => {
     const exerciseId = String(item.exerciseId || "").trim();
-    if (!exerciseId) return;
+    if (!exerciseId || isResidentDayTournament(null, item.raw)) return;
     if (item.storedPricingPreview) {
       pricingPreviewByExerciseId[exerciseId] = item.storedPricingPreview;
     }
@@ -1065,6 +1070,9 @@ export default function TournamentSignupPage({
     ?? selectedListTournament?.exerciseId ?? selectedId;
   const checkoutContextKey = `${selectedId}:${selectedExerciseId}:${isAuthenticated ? `auth:${phone}` : "public"}:${isRestoringSession}`;
   const checkout = checkoutResolvedFor === checkoutContextKey ? checkoutSnapshot : null;
+  const checkoutTournament = (detail?.id === selectedId ? detail?.raw ?? detail : null)
+    ?? selectedListTournament?.raw ?? selectedListTournament;
+  const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
   const discountContextKey = `${checkoutContextKey}:${checkout?.profile?.id}`;
   const childTournament = isChildTournamentExercise(checkout?.exercise);
   const discountPending = Boolean(!childTournament && isAuthenticated && checkout?.profile && !checkout.customPricing
@@ -1664,13 +1672,12 @@ export default function TournamentSignupPage({
     discountPrefetchRef.current?.abort();
     const prefetch = mode === "auth" && getLkPilotAssetBase() ? new AbortController() : null;
     discountPrefetchRef.current = prefetch;
-    const tournamentPayload = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
     const fetchCheckout = mode === "auth"
       ? apiFetchTournamentVivaCheckout
       : apiFetchTournamentVivaPublicCheckout;
     const result = await fetchCheckout(selectedExerciseId, {
-      tournament: tournamentPayload,
-      skinPriceLabel: findTournamentSkinPriceLabel(tournamentPayload),
+      tournament: checkoutTournament,
+      skinPriceLabel: findTournamentSkinPriceLabel(checkoutTournament),
       ...(prefetch ? { pilotDiscountPreview: { kind: "TOURNAMENT", signal: prefetch.signal } } : {}),
     });
     if (checkoutRequestIdRef.current !== requestId) return;
@@ -1693,7 +1700,9 @@ export default function TournamentSignupPage({
         return;
       }
       setError(
-        result.data.customPricing
+        isResidentDayTournament(result.data.exercise, checkoutTournament)
+          ? "Для этого турнира пока нет доступных способов записи"
+          : result.data.customPricing
           ? "Для кастомной цены в Viva не найден продукт «Энергия турниры»"
           : result.data.purchasedProducts.length > 0
           ? "У клиента есть подходящий продукт, но для списания нужен отдельный Viva-пейлоад. Покупаемые услуги для этого турнира не найдены."
@@ -1706,10 +1715,9 @@ export default function TournamentSignupPage({
   }, [
     actionLoading,
     checkoutContextKey,
-    detail,
+    checkoutTournament,
     selectedExerciseId,
     selectedId,
-    selectedTournament,
     subscriptionUsageShadowEnabled,
   ]);
 
@@ -1901,7 +1909,7 @@ export default function TournamentSignupPage({
       setError(discountError);
       return;
     }
-    const matchedProduct = findMatchingTournamentPaymentProduct(checkout, pendingPaymentProduct);
+    const matchedProduct = findMatchingTournamentPaymentProduct(checkout, pendingPaymentProduct, residentDay);
     if (!matchedProduct) {
       setPendingPaymentProduct(null);
       setError("После входа выбранный способ оплаты не найден. Выберите способ записи ещё раз.");
@@ -1919,6 +1927,7 @@ export default function TournamentSignupPage({
     discountPending,
     isAuthenticated,
     pendingPaymentProduct,
+    residentDay,
     subscriptionUsageShadowEnabled,
   ]);
 
@@ -2387,15 +2396,17 @@ export default function TournamentSignupPage({
                             )}
                             {purchasableSubscriptionProducts.length > 0 && (
                               <div className="tournament-signup-payment-group">
-                                <button
-                                  type="button"
-                                  className="tournament-signup-payment-purchase-toggle"
-                                  onClick={() => setPurchasableListOpen((current) => !current)}
-                                  disabled={actionLoading}
-                                >
-                                  {childTournament ? "Разовая оплата" : isPurchasableListOpen ? "Скрыть абонементы" : "Записаться разово или по абонементу"}
-                                </button>
-                                {isPurchasableListOpen && (
+                                {!residentDay && (
+                                  <button
+                                    type="button"
+                                    className="tournament-signup-payment-purchase-toggle"
+                                    onClick={() => setPurchasableListOpen((current) => !current)}
+                                    disabled={actionLoading}
+                                  >
+                                    {childTournament ? "Разовая оплата" : isPurchasableListOpen ? "Скрыть абонементы" : "Записаться разово или по абонементу"}
+                                  </button>
+                                )}
+                                {(residentDay || isPurchasableListOpen) && (
                                   <div className="tournament-signup-payment-purchase-list">
                                     {purchasableSubscriptionProducts.map((product) => {
                                       const discount = matchTournamentSubscriptionDiscount(currentDiscountQuotes, product);
@@ -2431,7 +2442,7 @@ export default function TournamentSignupPage({
                               </div>
                             )}
                             {childTournament ? null : isAuthenticated ? (
-                              purchasableSubscriptionProducts.length > 0 && (
+                              !residentDay && purchasableSubscriptionProducts.length > 0 && (
                                 <div className="tournament-signup-payment-group">
                                   <button
                                     type="button"
@@ -2459,7 +2470,7 @@ export default function TournamentSignupPage({
                                   }}
                                   disabled={actionLoading}
                                 >
-                                  Войти и записаться по подписке
+                                  {residentDay ? "Войти и записаться по действующей подписке" : "Войти и записаться по подписке"}
                                 </button>
                               </div>
                             )}
