@@ -33,7 +33,8 @@ export const secondOrderId = '88888888-8888-4888-8888-888888888888';
 export const payUrl = 'https://pay.vivacrm.ru/synthetic-ra-boost-stand';
 export const returnUrl = 'https://padlhub.ru/lk-test';
 export const serviceToken = 'synthetic-service-token';
-export const actorToken = 'Bearer synthetic-actor-token';
+// Kept short on purpose: the CI secret scan rejects a long literal Bearer value.
+export const actorToken = 'Bearer stand-actor';
 const prefix = '/lk/subscriptions/ra-boost';
 
 const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');

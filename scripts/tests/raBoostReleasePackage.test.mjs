@@ -38,12 +38,17 @@ async function artifacts(t) {
 
   const storefront = path.join(root, 'storefront');
   fs.mkdirSync(storefront);
+  // Same shape as the real storefront manifest: SRI integrity and a clean-tree flag.
   const bundle = Buffer.from('window.__lkRaBoost="stand";\n');
   fs.writeFileSync(path.join(storefront, 'subscription-storefront.js'), bundle);
   fs.writeFileSync(path.join(storefront, 'release.json'), JSON.stringify({
     version: '20261201T000000Z',
     sourceCommit: '9fb552defc4ecdb166a0f360fabeb4f45e48e9f8',
-    files: { 'subscription-storefront.js': sha(bundle) },
+    sourceDirty: false,
+    script: {
+      fileName: 'subscription-storefront.js',
+      integrity: 'sha384-' + crypto.createHash('sha384').update(bundle).digest('base64'),
+    },
   }));
 
   const cup = await startIsolatedCup({ verifiedProducts: [productId] });
@@ -87,6 +92,19 @@ test('a drifted or incomplete package fails verification', async (t) => {
   const tampered = verifyReleasePackage({ root });
   assert.equal(tampered.ok, false);
   assert.ok(tampered.problems.some((problem) => problem.includes('storefront/')), tampered.problems.join(','));
+});
+
+test('a storefront bundle from a dirty tree or with a broken SRI is refused', async (t) => {
+  const { root } = await artifacts(t);
+  const releasePath = path.join(root, 'storefront', 'release.json');
+  const release = JSON.parse(fs.readFileSync(releasePath, 'utf8'));
+  fs.writeFileSync(releasePath, JSON.stringify({ ...release, sourceDirty: true }));
+  assert.throws(() => buildReleasePackage({ root }), /STOREFRONT_BUNDLE_DIRTY/);
+
+  fs.writeFileSync(releasePath, JSON.stringify({
+    ...release, script: { ...release.script, integrity: 'sha384-' + 'A'.repeat(64) },
+  }));
+  assert.throws(() => buildReleasePackage({ root }), /STOREFRONT_INTEGRITY_MISMATCH/);
 });
 
 test('a package without the isolated ЦУП receipt or with a mismatched policy is refused', async (t) => {

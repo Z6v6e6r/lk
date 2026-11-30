@@ -316,6 +316,10 @@ Rollback:
 
 ## 10. Blockers to close before enabling sales
 
+0a. The storefront bundle must be rebuilt from a clean commit: the current
+   `dist/subscription-storefront/release.json` declares `sourceDirty: true` and
+   `sourceCommit 7ace4b84`, and the package builder refuses a dirty bundle
+   (`STOREFRONT_BUNDLE_DIRTY`) as well as an SRI mismatch.
 0. Owner confirmation of the standalone product contract (#539); the implementation is
    ready in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md) and all
    sales flags remain off until then.

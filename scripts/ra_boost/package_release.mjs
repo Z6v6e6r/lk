@@ -89,15 +89,21 @@ function checkStorefront(storefrontRoot) {
   require_(typeof manifest.version === 'string' && manifest.version.length > 8, 'STOREFRONT_VERSION_INVALID');
   require_(!String(manifest.version).includes('latest') && !String(manifest.sourceCommit).includes('latest'),
     'STOREFRONT_LATEST_FORBIDDEN');
-  const files = manifest.files && typeof manifest.files === 'object' ? Object.keys(manifest.files) : [];
-  require_(files.length > 0, 'STOREFRONT_FILES_MISSING');
-  for (const file of files) {
-    const bytes = require_(readIf(path.join(storefrontRoot, path.basename(file))), 'STOREFRONT_BUNDLE_MISSING:' + file);
-    const expected = manifest.files[file];
-    const declared = typeof expected === 'string' ? expected : expected?.sha256;
-    if (declared) require_(sha256(bytes) === declared, 'STOREFRONT_BUNDLE_HASH_MISMATCH:' + file);
-  }
-  return { sourceCommit: manifest.sourceCommit, version: manifest.version, files, sha256: sha256(release) };
+  // A served bundle must come from a clean tree: a dirty build is not a release artifact.
+  require_(manifest.sourceDirty === false, 'STOREFRONT_BUNDLE_DIRTY');
+  const script = manifest.script;
+  require_(script && typeof script.fileName === 'string' && script.fileName.endsWith('.js'),
+    'STOREFRONT_SCRIPT_MISSING');
+  require_(/^sha384-[A-Za-z0-9+/]{64}$/.test(script.integrity || ''), 'STOREFRONT_INTEGRITY_MISSING');
+  const bytes = require_(readIf(path.join(storefrontRoot, path.basename(script.fileName))),
+    'STOREFRONT_BUNDLE_MISSING:' + script.fileName);
+  // The loader verifies Subresource Integrity, so the package verifies the same bytes.
+  const integrity = 'sha384-' + crypto.createHash('sha384').update(bytes).digest('base64');
+  require_(integrity === script.integrity, 'STOREFRONT_INTEGRITY_MISMATCH');
+  return {
+    sourceCommit: manifest.sourceCommit, version: manifest.version,
+    script: script.fileName, integrity, sha256: sha256(release),
+  };
 }
 
 function checkIngress(candidate, guard) {
