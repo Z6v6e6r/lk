@@ -6,8 +6,9 @@ import test from "node:test";
 import fs from "node:fs";
 import ts from "typescript";
 import { isTrialGroupTraining } from "../../src/utils/trialGroupTraining.ts";
+import { isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
 function loadCheckoutFunction(name: string, dependencies: Record<string, unknown>) {
-  dependencies = { isKidsAcademyTraining, isChildTournamentExercise, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
+  dependencies = { isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("tournamentSignupApi.ts",
     fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);

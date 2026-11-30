@@ -83,10 +83,11 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
       setCheckout: (value: null) => { state.checkout = value; },
       setActionLoading: (value: boolean) => { state.actionLoading = value; },
       setError: (value: string | null) => { state.error = value; },
-      setCheckoutResolvedFor: () => {}, checkoutRequestIdRef: { current: 0 }, detail: null, selectedTournament: null,
+      setCheckoutResolvedFor: () => {}, checkoutRequestIdRef: { current: 0 }, checkoutTournament: null,
       findTournamentSkinPriceLabel: () => null,
       apiFetchTournamentVivaCheckout: async () => { requests++; return result; },
       apiFetchTournamentVivaPublicCheckout: async () => { throw new Error("Unexpected guest checkout"); },
+      isResidentDayTournament: () => false,
     };
     const loadCheckout = (mode: string) => {
       const promise = compile(loadBody!, { ...common, ...state })(mode);

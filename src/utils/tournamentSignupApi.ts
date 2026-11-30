@@ -1,5 +1,6 @@
 import { isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, needsKidsTrainingIdentity, withKidsTrainingIdentity } from "./kidsTrainingSubscriptions";
 import { isSpanishTrainingExercise } from "./spanishTrainingExclusion";
+import { RESIDENCY_PRODUCT_ID } from "../residency/residencyPurchase";
 import {
   API_BASE,
   PHAB_API_BASE,
@@ -47,6 +48,9 @@ import {
 } from "./tournamentCustomPricing";
 import { resolveTournamentSignupExerciseId } from "./tournamentExerciseId";
 import {
+  confirmsNoOwnedResidency,
+  isResidentDayMembershipOffer,
+  isResidentDayTournament,
   normalizeTournamentPricingPreviewSnapshot,
   normalizeTournamentPromoOnlyOfferSnapshot,
   type TournamentPricingPreview,
@@ -2613,6 +2617,37 @@ export async function apiCancelTournamentRegistration(
   };
 }
 
+async function canOfferNewResidentDayMembership() {
+  const session = readAuthToken();
+  if (!session) return false;
+  const ownership = await apiFetchSubscriptions({ includeFinished: true, size: 1000, fresh: true });
+  return session === readAuthToken() && !ownership.error && confirmsNoOwnedResidency(ownership.data);
+}
+
+function readVivaTournamentSubscriptionProducts(exerciseId: string) {
+  return request<unknown>(
+    `/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`,
+    { method: "GET", auth: true, retries: 1, cache: "no-store" },
+  );
+}
+
+function readResidentDayMembershipOffer(result: ApiResult<unknown>) {
+  if (result.error) return null;
+  const offers = normalizeVivaProducts(extractItems(result.data), "subscription")
+    .filter(product => product.id.toLowerCase() === RESIDENCY_PRODUCT_ID);
+  return offers.length === 1 && isResidentDayMembershipOffer(offers[0]) ? offers[0] : null;
+}
+
+function residentDayMembershipUnavailable(): ApiResult<TournamentVivaTransactionResult> {
+  return { data: null, error: { status: 409,
+    message: "Резидентство за 790 ₽ недоступно. Обновите способы записи." }, status: 409 };
+}
+
+function residentDayMembershipPaymentUnverified(): ApiResult<TournamentVivaTransactionResult> {
+  return { data: null, error: { status: 202,
+    message: "Viva не подтвердила оплату резидентства за 790 ₽. Проверьте запись перед повторной попыткой." }, status: 202 };
+}
+
 export async function apiFetchTournamentVivaCheckout(
   exerciseId: string,
   options: {
@@ -2662,7 +2697,8 @@ export async function apiFetchTournamentVivaCheckout(
   const childTournament = isChildTournamentExercise(exercise);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
   const allowPiterKids = kidsAcademyTraining && isPiterKidsAcademyTraining(exercise);
-  const customPricing = childTournament || kidsAcademyTraining
+  const residentDay = isResidentDayTournament(exercise, options.tournament);
+  const customPricing = childTournament || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
@@ -2689,7 +2725,8 @@ export async function apiFetchTournamentVivaCheckout(
       auth: true,
       retries: 1,
     }),
-    childTournament ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
+    childTournament ? null : residentDay ? readVivaTournamentSubscriptionProducts(exerciseId)
+      : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
       method: "GET",
       auth: true,
       retries: 1,
@@ -2706,9 +2743,13 @@ export async function apiFetchTournamentVivaCheckout(
     "client-one-time",
   );
   const oneTimes = oneTimesResult.error ? [] : normalizeVivaProducts(extractItems(oneTimesResult.data), "one-time");
-  const subscriptions = subscriptionsResult && !subscriptionsResult.error
+  const residencyOffer = residentDay && subscriptionsResult ? readResidentDayMembershipOffer(subscriptionsResult) : null;
+  const catalogSubscriptions = !residentDay && subscriptionsResult && !subscriptionsResult.error
     ? normalizeVivaProducts(extractItems(subscriptionsResult.data), "subscription")
       .filter(product => !kidsAcademyTraining || isKidsTrainingProduct(product, allowPiterKids)) : [];
+  const subscriptions = residentDay
+    ? (residencyOffer && await canOfferNewResidentDayMembership() ? [residencyOffer] : [])
+    : catalogSubscriptions;
   const category = resolveSubscriptionCategoryDailyLimitCategoryFromEvent(exercise);
   if (!childTournament && !kidsAcademyTraining && LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED && (category === "group_training" || category === "tournament")) {
     // A display candidate only: the gateway re-reads the same actor-owned
@@ -2835,7 +2876,8 @@ export async function apiFetchTournamentVivaPublicCheckout(
   const childTournament = isChildTournamentExercise(exercise);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
   const allowPiterKids = kidsAcademyTraining && isPiterKidsAcademyTraining(exercise);
-  const customPricing = childTournament || kidsAcademyTraining
+  const residentDay = isResidentDayTournament(exercise, options.tournament);
+  const customPricing = childTournament || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
@@ -2861,7 +2903,7 @@ export async function apiFetchTournamentVivaPublicCheckout(
       method: "GET",
       retries: 1,
     }),
-    childTournament ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
+    childTournament || residentDay ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
       method: "GET",
       retries: 1,
     }),
@@ -3495,20 +3537,37 @@ export async function apiCreateTournamentVivaTransaction(
       message: "На детский турнир можно записаться только с разовой оплатой." }, status: 409 };
   }
   if (params.product.isCustomTournamentEnergy) {
+    if (isResidentDayTournament(params.exercise, params.tournament)) return residentDayMembershipUnavailable();
     return apiCreateTournamentCustomEnergyTransaction(params);
   }
   if (params.product.source === "client-subscription") {
     return apiCreateTournamentVivaBookingFromSubscription(params);
   }
 
-  const tournamentOwnerTarget = tournamentCheckout || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise)
+  const residentDayPurchase = params.product.source === "subscription"
+    && isResidentDayTournament(params.exercise, params.tournament);
+  const purchaseSession = residentDayPurchase ? readAuthToken() : null;
+  let purchaseProduct = params.product;
+  if (residentDayPurchase) {
+    if (!purchaseSession || !isResidentDayMembershipOffer(params.product) || params.promoCode) {
+      return residentDayMembershipUnavailable();
+    }
+    const [catalog, canOffer] = await Promise.all([
+      readVivaTournamentSubscriptionProducts(params.exerciseId),
+      canOfferNewResidentDayMembership(),
+    ]);
+    const offer = canOffer ? readResidentDayMembershipOffer(catalog) : null;
+    if (!offer || purchaseSession !== readAuthToken()) return residentDayMembershipUnavailable();
+    purchaseProduct = offer;
+  }
+  const tournamentOwnerTarget = tournamentCheckout || residentDayPurchase || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise)
     === "tournament" || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.tournament) === "tournament";
   const paymentWatcher = tournamentOwnerTarget ? null : await createVivaPaymentWatcher(params.clientId);
   const transactionStartedAtMs = Date.now();
   const returnUrls = buildTournamentPaymentReturnUrls(params.exerciseId);
   const successUrl = params.successUrl?.trim() || returnUrls.successUrl;
   const failUrl = params.failUrl?.trim() || returnUrls.failUrl;
-  const payload = buildTournamentVivaTransactionPayload(params, successUrl, failUrl);
+  const payload = buildTournamentVivaTransactionPayload({ ...params, product: purchaseProduct }, successUrl, failUrl);
 
   const initialTournamentKey = tournamentOwnerTarget
     ? `tournament:${params.exerciseId}:${params.clientId || params.profile?.id || "self"}` : null;
@@ -3534,7 +3593,10 @@ export async function apiCreateTournamentVivaTransaction(
         : `${API_BASE}/end-user/api/v2/${TENANT_KEY}/transactions`,
     {
       ...(trialOperationId ? { baseUrl: getServ2Origin() } : {}),
-      ...(tournamentOperationId ? { headers: { "Idempotency-Key": tournamentOperationId } } : {}),
+      ...(tournamentOperationId || purchaseSession ? { headers: {
+        ...(tournamentOperationId ? { "Idempotency-Key": tournamentOperationId } : {}),
+        ...(purchaseSession ? { Authorization: `Bearer ${purchaseSession}` } : {}),
+      } } : {}),
       method: "POST",
       auth: true,
       retries: 0,
@@ -3542,7 +3604,7 @@ export async function apiCreateTournamentVivaTransaction(
         exerciseId: params.exerciseId, productId: params.product.id,
         source: params.product.source, promoCode: params.promoCode ?? null,
       } : tournamentOperationId ? {
-        productId: params.product.id, source: params.product.source, promoCode: params.promoCode ?? null, successUrl, failUrl,
+        productId: purchaseProduct.id, source: purchaseProduct.source, promoCode: params.promoCode ?? null, successUrl, failUrl,
       } : payload),
     },
   );
@@ -3569,6 +3631,10 @@ export async function apiCreateTournamentVivaTransaction(
   if (result.error) {
     const outcomeMayBeUnknown = result.status == null || result.status >= 500;
     if (outcomeMayBeUnknown) {
+      if (residentDayPurchase) {
+        paymentWatcher?.close();
+        return residentDayMembershipPaymentUnverified();
+      }
       const watcherResolution = paymentWatcher?.wait.then((event) => {
         if (!event) return null;
         return {
@@ -3630,11 +3696,11 @@ export async function apiCreateTournamentVivaTransaction(
   }
 
   const transactionId = extractTransactionId(result.data);
-  const bookingWatcher = transactionId
+  const bookingWatcher = transactionId && !residentDayPurchase
     ? await createVivaBookingWatcher(params.clientId, transactionId)
     : null;
-  const responseBookingId = extractBookingId(result.data);
-  const responseToPay = extractToPay(result.data);
+  const responseBookingId = residentDayPurchase ? pickString(result.data, ["bookingId"]) : extractBookingId(result.data);
+  const responseToPay = residentDayPurchase ? pickNumber(result.data, ["toPayMinor"]) : extractToPay(result.data);
   const directPaymentUrl = extractPaymentUrl(result.data);
   const watcherResolution = paymentWatcher?.wait.then((event) => {
     if (!event) return null;
@@ -3647,7 +3713,7 @@ export async function apiCreateTournamentVivaTransaction(
       raw: result.data,
     } satisfies TournamentVivaPaymentResolution;
   }) ?? Promise.resolve<TournamentVivaPaymentResolution | null>(null);
-  const paymentResolutionPromises: Array<Promise<TournamentVivaPaymentResolution | null>> = [
+  const paymentResolutionPromises: Array<Promise<TournamentVivaPaymentResolution | null>> = residentDayPurchase ? [] : [
     watcherResolution,
     ...(tournamentOwnerTarget ? [] : [pollTournamentVivaPaymentResolution(params.exerciseId, transactionId)]),
   ];
@@ -3659,13 +3725,15 @@ export async function apiCreateTournamentVivaTransaction(
       pollTournamentVivaTransactionResolution(transactionId, transactionStartedAtMs),
     );
   }
-  const resolvedPayment = directPaymentUrl
+  const resolvedPayment = directPaymentUrl || paymentResolutionPromises.length === 0
     ? null
     : await withTournamentPaymentBudget(paymentResolutionPromises);
   const paymentUrl = directPaymentUrl || resolvedPayment?.paymentUrl || null;
-  const bookingId = resolvedPayment?.bookingId ?? responseBookingId;
+  const bookingId = residentDayPurchase ? responseBookingId : resolvedPayment?.bookingId ?? responseBookingId;
   const toPay = resolvedPayment?.toPay ?? responseToPay;
-  const paymentExpiresAt = resolvedPayment?.paymentExpiresAt ?? (paymentUrl ? buildPaymentExpiresAt(transactionStartedAtMs) : null);
+  const paymentExpiresAt = residentDayPurchase
+    ? readVivaPaymentDueDate(result.data)
+    : resolvedPayment?.paymentExpiresAt ?? (paymentUrl ? buildPaymentExpiresAt(transactionStartedAtMs) : null);
   const paid = resolvedPayment?.paid === true || (!paymentUrl && toPay != null && toPay <= 0);
   const bookingEvent = !paymentUrl && !paid && bookingWatcher
     ? await Promise.race([
@@ -3676,7 +3744,26 @@ export async function apiCreateTournamentVivaTransaction(
   bookingWatcher?.close();
   paymentWatcher?.close();
 
+  if (residentDayPurchase && paymentUrl) {
+    const amountKeys = ["toPayKopecks", "toPayMinor", "toPay"];
+    const amounts = [result.data, resolvedPayment?.raw].flatMap(value =>
+      amountKeys.map(key => pickNumber(value, [key])).filter(amount => amount !== null));
+    const resolution = resolvedPayment?.raw;
+    const echoes = [resolution, pickNestedRecord(resolution, ["data", "result", "transaction"])];
+    const conflicts = echoes.some(value => {
+      const transactionEcho = pickString(value, ["transactionId", "transaction_id"]);
+      const bookingEcho = pickString(value, ["bookingId"]);
+      return (transactionEcho && transactionEcho !== transactionId) || (bookingEcho && bookingEcho !== bookingId);
+    });
+    if (!transactionId || !bookingId || bookingId === transactionId || conflicts || responseToPay !== purchaseProduct.cost
+      || !paymentExpiresAt || Date.parse(paymentExpiresAt) <= Date.now()
+      || amounts.some(amount => amount !== purchaseProduct.cost)) {
+      return residentDayMembershipPaymentUnverified();
+    }
+  }
+
   if (!paymentUrl && !paid) {
+    if (residentDayPurchase) return residentDayMembershipPaymentUnverified();
     const mappedMessage = mapTournamentVivaFailureMessage(bookingEvent?.error);
     // Name the transaction and Viva's own code on screen: this failure is otherwise
     // indistinguishable between "Viva created nothing", "Viva refuses this target" and

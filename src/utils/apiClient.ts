@@ -5339,6 +5339,7 @@ export interface SubscriptionFetchOptions {
   page?: number;
   size?: number;
   sort?: string[];
+  fresh?: boolean;
 }
 
 export async function apiFetchSubscriptions(options: SubscriptionFetchOptions = {}) {
@@ -5353,6 +5354,9 @@ export async function apiFetchSubscriptions(options: SubscriptionFetchOptions = 
 
   const suffix = query.toString() ? `?${query.toString()}` : "";
   const url = `${API_BASE}/end-user/api/v1/${TENANT_KEY}/subscriptions${suffix}`;
+  if (options.fresh) {
+    return request<SubscriptionResponse>(url, { method: "GET", auth: true, retries: 1, cache: "no-store" });
+  }
   return readSubscriptionSnapshot<SubscriptionResponse>({
     key: JSON.stringify(["list", url, SERV2, SERV2_FALLBACK, IS_DEV_RELEASE_CHANNEL]),
     token: readAuthToken(),
