@@ -4,7 +4,6 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import crypto from 'node:crypto';
 import {
   assertIsolatedCup, policyDigest, publishPolicy, setPolicyState,
 } from '../ra_boost/publish_policy.mjs';
@@ -38,10 +37,6 @@ test('republication of the same snapshot is idempotent and a changed one is vers
 
   const changed = termsFor('STANDALONE');
   changed.scopes = [...changed.scopes, { targetKind: 'GROUP_TRAINING', stationId: changed.scopes[0].stationId, scopeId: 4588 }];
-  const rest = Object.fromEntries(Object.entries(changed).filter(([key]) => key !== 'publicationDigest'));
-  const canonical = (value) => Array.isArray(value) ? value.map(canonical)
-    : value && typeof value === 'object'
-      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
   changed.publicationDigest = policyDigest(changed);
   const next = await publishPolicy({ cupUrl: cup.url, token: cup.token, terms: changed, publicationId });
   assert.equal(next.version, 2);

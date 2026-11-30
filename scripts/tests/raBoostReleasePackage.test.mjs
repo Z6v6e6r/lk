@@ -38,7 +38,7 @@ async function artifacts(t) {
 
   const storefront = path.join(root, 'storefront');
   fs.mkdirSync(storefront);
-  const bundle = Buffer.from('window.__lkRaBoost=\"stand\";\n');
+  const bundle = Buffer.from('window.__lkRaBoost="stand";\n');
   fs.writeFileSync(path.join(storefront, 'subscription-storefront.js'), bundle);
   fs.writeFileSync(path.join(storefront, 'release.json'), JSON.stringify({
     version: '20261201T000000Z',

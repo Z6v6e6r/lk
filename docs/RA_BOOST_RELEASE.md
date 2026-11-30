@@ -319,8 +319,12 @@ Rollback:
 5. Viva card visibility / external sale and an approved real-payment scenario.
 6. Provider-level direct purchase cannot be blocked by LK alone; all LK entries are
    single-owner, but a user with a valid Viva token can still call the provider
-   directly. Sales stay closed until this residual risk is accepted or Viva restricts
-   the product.
+   directly. Stock Viva controls limit the exposure without LK changes: the product's
+   "internal sale only" switch (`onlyInternalSale`/`internalSaleOnly`), hiding it from
+   users (`showToUser=false`) and its catalog visibility. LK re-reads the card and
+   refuses to offer a non-public product, so turning the Viva switch on also stops the
+   LK offer; it does not revoke a token already held by a client. Sales stay closed
+   until this residual risk is accepted or Viva restricts the product.
 
 ## 11. Hermes intake checklist
 
