@@ -14,6 +14,11 @@ const terms = {
   baseProducts: { '33333333-3333-4333-8333-333333333333': 'ra' },
   scopes: [{ targetKind: 'NEW_GAME', stationId: '44444444-4444-4444-8444-444444444444',
     scopeId: '55555555-5555-4555-8555-555555555555' }],
+  benefitRules: {
+    maxActiveBookings: 8, freeGameMinutesPerDay: 60, gameOverageDiscountPercent: 30,
+    groupTrainingDiscountPercent: 50, tournamentDiscountPercent: 50, proDiscountPercent: 50,
+    proFreeVisit: false, freeFirstGroupOrTournamentPerDay: true,
+  },
   providerFacts,
 };
 terms.publicationDigest = raBoostTermsDigest(terms);
@@ -41,6 +46,25 @@ test('wrong product, amount, term, tenant or disabled sale are rejected', () => 
   }
   assert.equal(validateRaBoostTerms({ ...terms, scopes: [] }).ok, false);
   assert.equal(validateRaBoostTerms({ ...terms, validUntilMs: Date.now() - 1000 }).ok, false);
+});
+
+test('the published benefit matrix is exact and cannot drift', () => {
+  const drift = { ...terms, benefitRules: { ...terms.benefitRules, groupTrainingDiscountPercent: 40 } };
+  drift.publicationDigest = raBoostTermsDigest(drift);
+  const drifted = validateRaBoostTerms(drift);
+  assert.equal(drifted.ok, false);
+  assert.ok(drifted.errors.includes('BENEFIT_RULES_MISMATCH'), drifted.errors.join(','));
+
+  const missing = { ...terms };
+  delete missing.benefitRules;
+  missing.publicationDigest = raBoostTermsDigest(missing);
+  const absent = validateRaBoostTerms(missing);
+  assert.equal(absent.ok, false);
+  assert.ok(absent.errors.includes('BENEFIT_RULES_MISSING'), absent.errors.join(','));
+
+  const extra = { ...terms, benefitRules: { ...terms.benefitRules, freeVisits: 3 } };
+  extra.publicationDigest = raBoostTermsDigest(extra);
+  assert.equal(validateRaBoostTerms(extra).ok, false);
 });
 
 test('the sale mode is explicit and the standalone pass needs no base product', () => {

@@ -84,8 +84,8 @@ inferred or empty scope, and a read-back whose digest does not match the receipt
    refused (`CUP_PRODUCT_NOT_VERIFIED`); the ЦУП recomputes every digest itself and
    never trusts the caller's claim.
 2. Attach the snapshotted `scopes` (the approved station/service file), provider facts,
-   `saleMode`, validity and the benefit-rules version; the publication digest binds
-   all of them.
+   `saleMode`, validity and `benefitRules`; the publication digest binds all of them.
+   The validator and the ЦУП refuse a missing or drifted benefit matrix.
 3. Publish: `publish_policy.mjs publish terms.json CUP_URL TOKEN PUBLICATION_ID`. The
    receipt carries the publication version and the `termsSha256` pinned in
    `LK1_RA_BOOST_CHECKOUT_TERMS`.

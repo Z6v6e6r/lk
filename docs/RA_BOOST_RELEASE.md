@@ -227,14 +227,14 @@ the currently stopped cancellation service.
 | Evidence | Result |
 | --- | --- |
 | `test:ra-boost-checkout` + real MongoDB 7.0.24 on 127.0.0.1:27018 | 36/36 |
-| `test:ra-boost-terms` (validator + builder) | 7 tests, pass |
+| `test:ra-boost-terms` (validator + builder) | 8 tests, pass |
 | `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 10 tests, pass |
 | `test:ra-boost-cup` (isolated ЦУП publication contract) | 6 tests, pass |
 | `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 16 scenarios, pass |
 | `test:ra-boost-release` (package, install and rollback) | 5 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
-| `test:subscription-critical-matrix` | 138/138 on this head (includes all new checkout/terms/contract/ingress tests) |
+| `test:subscription-critical-matrix` | 152/152 on this head (includes all new checkout/terms/contract/ingress/ЦУП tests) |
 | parity pure tests | 2 pass, 1 skipped (missing reviewed 5 825-node f8a6 preimage) |
 | `npm run build:prod` (sale flag off) | production bundles built successfully |
 | Storefront builds | disabled and enabled (`VITE_SUB_HAB_RA_BOOST_SALE`) both build successfully |

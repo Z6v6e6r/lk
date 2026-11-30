@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import crypto from 'node:crypto';
 import {
   assertIsolatedCup, policyDigest, publishPolicy, setPolicyState,
 } from '../ra_boost/publish_policy.mjs';
@@ -12,6 +13,10 @@ import { termsFor, productId } from './support/raBoostStand.mjs';
 import { startIsolatedCup } from './support/isolatedCup.mjs';
 
 const publicationId = 'ra-boost-2026-12';
+const canonical = (value) => Array.isArray(value) ? value.map(canonical)
+  : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
+const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
 test('a validated snapshot publishes into an isolated ЦУП with a stable digest', async (t) => {
   const cup = await startIsolatedCup({ verifiedProducts: [productId] });
@@ -65,6 +70,24 @@ test('the ЦУП refuses an unverified SKU, a wrong digest and inferred coverage
     publishPolicy({ cupUrl: cup.url, token: cup.token, terms: empty, publicationId }),
     /TERMS_REJECTED|SCOPES_REQUIRED/,
   );
+
+  // The ЦУП itself rejects an unapproved benefit matrix, even from a trusted caller.
+  const drift = JSON.parse(JSON.stringify(terms));
+  drift.benefitRules.groupTrainingDiscountPercent = 40;
+  drift.publicationDigest = policyDigest(drift);
+  const benefitDrift = await fetch(cup.url + '/cup/policies', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + cup.token },
+    body: JSON.stringify({
+      contractVersion: 1, publicationId: 'ra-boost-benefit-drift', policy: drift,
+      providerEvidence: {
+        productId, factsSha256: sha256(JSON.stringify(canonical(drift.providerFacts))),
+      },
+      termsSha256: sha256(JSON.stringify(canonical(drift))),
+    }),
+  });
+  assert.equal(benefitDrift.status, 409);
+  assert.equal((await benefitDrift.json()).code, 'CUP_BENEFIT_RULES_MISMATCH');
 
   // The ЦУП itself rejects inconsistent provider evidence, even from a trusted caller.
   const response = await fetch(cup.url + '/cup/policies', {

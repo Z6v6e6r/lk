@@ -26,7 +26,22 @@
 | Повторная покупка | только после окончания текущего экземпляра |
 
 Порядок первого бесплатного визита и дневные ограничения — действующие правила
-обычного РА; они не переопределяются этим контрактом.
+обычного РА; они не переопределяются этим контрактом. Эти правила публикуются внутри
+снимка политики (`benefitRules`), чтобы ЦУП проверял именно то, что предоставляется:
+
+| Правило в снимке | Значение |
+| --- | --- |
+| `maxActiveBookings` | 8 |
+| `freeGameMinutesPerDay` | 60 |
+| `gameOverageDiscountPercent` | 30 |
+| `groupTrainingDiscountPercent` | 50 |
+| `tournamentDiscountPercent` | 50 |
+| `proDiscountPercent` | 50 |
+| `proFreeVisit` | false |
+| `freeFirstGroupOrTournamentPerDay` | true |
+
+Валидатор отвергает отсутствующую или изменённую матрицу (`BENEFIT_RULES_MISSING`,
+`BENEFIT_RULES_MISMATCH`), а ЦУП — снимок, который предоставляет другие права.
 
 ## 2. Два режима продажи
 
@@ -100,12 +115,12 @@ LK1_RA_BOOST_CHECKOUT_TERMS=
 | Проверка | Результат |
 | --- | --- |
 | `test:ra-boost-checkout` | 36/36, включая реальный MongoDB |
-| `test:ra-boost-terms` | 7/7 |
+| `test:ra-boost-terms` | 8/8 |
 | `test:ra-boost-commercial` | 10/10 |
 | `test:ra-boost-cup` | 6/6 |
 | `test:ra-boost-stand` (настоящий Node-RED, изолированный MongoDB, синтетическая Viva) | 16/16 |
 | `test:ra-boost-release` (пакет, установка, откат) | 5/5 |
-| `test:subscription-critical-matrix` | 151/151 |
+| `test:subscription-critical-matrix` | 152/152 |
 | `tsc -b` | чисто |
 
 Standalone-сценарий: покупка без единой другой подписки создаёт ровно один заказ и

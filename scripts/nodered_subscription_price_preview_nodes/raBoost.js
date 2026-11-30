@@ -17,6 +17,7 @@ function readPilotRaBoostPolicy(raw, tenant, now) {
     || !['STANDALONE', 'ADDON'].includes(policy.saleMode)
     || !policy.baseProducts || typeof policy.baseProducts !== 'object' || Array.isArray(policy.baseProducts)
     || (policy.saleMode === 'ADDON' && !Object.entries(policy.baseProducts).length)
+    || (policy.benefitRules !== undefined && !pilotRaBoostBenefitRules(policy.benefitRules))
     || !Object.entries(policy.baseProducts).every(([id, plan]) =>
       uuid(id) && ['residency', 'friendship', 'friendship-2', 'ra'].includes(plan))
     || !Array.isArray(policy.scopes) || !policy.scopes.length || !policy.scopes.every(scope => scope
@@ -25,6 +26,25 @@ function readPilotRaBoostPolicy(raw, tenant, now) {
         || ['GROUP_TRAINING', 'TOURNAMENT'].includes(scope.targetKind) && Number.isSafeInteger(scope.scopeId)
       ))) return null;
   return policy;
+}
+
+// The published snapshot may carry the benefit matrix. Structure is checked here; the
+// approved values are enforced by the ЦУП publication.
+function pilotRaBoostBenefitRules(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const keys = ['maxActiveBookings', 'freeGameMinutesPerDay', 'gameOverageDiscountPercent',
+    'groupTrainingDiscountPercent', 'tournamentDiscountPercent', 'proDiscountPercent',
+    'proFreeVisit', 'freeFirstGroupOrTournamentPerDay'].sort().join(',');
+  if (Object.keys(value).sort().join(',') !== keys) return null;
+  const percent = (item) => Number.isSafeInteger(item) && item >= 0 && item <= 100;
+  if (!Number.isSafeInteger(value.maxActiveBookings) || value.maxActiveBookings < 1 || value.maxActiveBookings > 64
+    || !Number.isSafeInteger(value.freeGameMinutesPerDay) || value.freeGameMinutesPerDay < 0
+    || value.freeGameMinutesPerDay > 1440
+    || !['gameOverageDiscountPercent', 'groupTrainingDiscountPercent', 'tournamentDiscountPercent',
+      'proDiscountPercent'].every(key => percent(value[key]))
+    || typeof value.proFreeVisit !== 'boolean'
+    || typeof value.freeFirstGroupOrTournamentPerDay !== 'boolean') return null;
+  return value;
 }
 
 function pilotRaBoostCoverage({ plan, service, pro, activeCount, gameMinutes, eventCount, proUsed, duration }) {

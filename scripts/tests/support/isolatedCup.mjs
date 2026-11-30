@@ -23,8 +23,20 @@ const digestOf = (policy) => 'sha256:' + sha256(JSON.stringify(canonical(
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
+const APPROVED_BENEFITS = Object.freeze({
+  maxActiveBookings: 8,
+  freeGameMinutesPerDay: 60,
+  gameOverageDiscountPercent: 30,
+  groupTrainingDiscountPercent: 50,
+  tournamentDiscountPercent: 50,
+  proDiscountPercent: 50,
+  proFreeVisit: false,
+  freeFirstGroupOrTournamentPerDay: true,
+});
+
 export async function startIsolatedCup({
   verifiedProducts = [], token = 'cup-synthetic-token', now = () => Date.now(),
+  approvedBenefits = APPROVED_BENEFITS,
 } = {}) {
   const policies = new Map();
   const verified = new Set(verifiedProducts);
@@ -78,6 +90,13 @@ export async function startIsolatedCup({
         // Every digest is recomputed from the stored snapshot.
         if (policy.publicationDigest !== digestOf(policy)) return deny(409, 'CUP_POLICY_DIGEST_MISMATCH');
         if (body.termsSha256 !== sha256(JSON.stringify(canonical(policy)))) return deny(409, 'CUP_TERMS_DIGEST_MISMATCH');
+        // The ЦУП owns the approved benefit matrix: a snapshot that grants different
+        // rights is refused instead of being published.
+        if (!policy.benefitRules || typeof policy.benefitRules !== 'object'
+          || Object.entries(approvedBenefits).some(([key, value]) => policy.benefitRules[key] !== value)
+          || Object.keys(policy.benefitRules).length !== Object.keys(approvedBenefits).length) {
+          return deny(409, 'CUP_BENEFIT_RULES_MISMATCH');
+        }
         if (!Array.isArray(policy.scopes) || !policy.scopes.length) return deny(409, 'CUP_SCOPES_REQUIRED');
         if (policy.scopes.some((scope) => !scope || !UUID.test(scope.stationId))) return deny(409, 'CUP_SCOPE_INVALID');
         if (!Number.isSafeInteger(policy.validUntilMs) || policy.validUntilMs <= now()) return deny(409, 'CUP_VALIDITY_EXPIRED');

@@ -63,6 +63,11 @@ export function termsFor(saleMode = 'STANDALONE') {
     productId, productAmountMinor: amountMinor, durationDays: 7, saleMode,
     baseProducts: saleMode === 'STANDALONE' ? {} : { [baseProduct]: 'ra' },
     scopes: [{ targetKind: 'NEW_GAME', stationId, scopeId }],
+    benefitRules: {
+      maxActiveBookings: 8, freeGameMinutesPerDay: 60, gameOverageDiscountPercent: 30,
+      groupTrainingDiscountPercent: 50, tournamentDiscountPercent: 50, proDiscountPercent: 50,
+      proFreeVisit: false, freeFirstGroupOrTournamentPerDay: true,
+    },
     providerFacts,
   };
   return { ...body, publicationDigest: 'sha256:' + sha(JSON.stringify(canonical(body))) };

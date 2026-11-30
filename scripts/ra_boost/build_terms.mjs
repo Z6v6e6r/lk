@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { raBoostTermsDigest, validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
+import { RA_BOOST_BENEFIT_RULES, raBoostTermsDigest, validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
+
+export { RA_BOOST_BENEFIT_RULES };
 
 export const RA_BOOST_PRODUCT_ID = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
 export const RA_BOOST_AMOUNT_MINOR = 880000;
@@ -98,6 +100,7 @@ export function buildRaBoostTerms({
     saleMode,
     baseProducts: Object.fromEntries(Object.entries(baseProducts).sort(([a], [b]) => a.localeCompare(b))),
     scopes: scopes(scopeRows),
+    benefitRules: { ...RA_BOOST_BENEFIT_RULES },
     providerFacts: productFacts(product),
   };
   terms.publicationDigest = raBoostTermsDigest(terms);
