@@ -1,0 +1,469 @@
+diff --git a/scripts/ra_boost/publish_policy.mjs b/scripts/ra_boost/publish_policy.mjs
+new file mode 100644
+index 00000000..bef5553e
+--- /dev/null
++++ b/scripts/ra_boost/publish_policy.mjs
+@@ -0,0 +1,166 @@
++#!/usr/bin/env node
++/**
++ * Publish a validated РАбуста policy snapshot into an ISOLATED ЦУП.
++ *
++ * The publisher never infers product data: it refuses an unvalidated snapshot, an
++ * inferred/empty scope, a target that is not an isolated ЦУП, or a publication whose
++ * read-back does not match. The production ЦУП adapter is still an external dependency;
++ * this contract is rehearsed against `scripts/tests/support/isolatedCup.mjs`.
++ */
++import crypto from 'node:crypto';
++import fs from 'node:fs';
++import { pathToFileURL } from 'node:url';
++import { validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
++
++const PRODUCT_ID = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
++const TENANT = 'iSkq6G';
++const AMOUNT_MINOR = 880000;
++const DURATION_DAYS = 7;
++const PUBLICATION_ID = /^[a-z0-9][a-z0-9-]{7,63}$/;
++const ISOLATED_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|(?:[a-z0-9-]+\.)+test)$/;
++
++const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
++const canonical = (value) => {
++  if (Array.isArray(value)) return value.map(canonical);
++  if (value && typeof value === 'object') {
++    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
++  }
++  return value;
++};
++export const policyDigest = (policy) => 'sha256:' + sha256(JSON.stringify(canonical(
++  Object.fromEntries(Object.entries(policy).filter(([key]) => key !== 'publicationDigest')),
++)));
++
++/** Only a loopback, private or .test origin may receive a policy publication. */
++export function assertIsolatedCup(value) {
++  let url;
++  try { url = new URL(value); } catch { throw new Error('CUP_TARGET_INVALID'); }
++  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('CUP_TARGET_INVALID');
++  if (url.username || url.password || url.hash || url.search) throw new Error('CUP_TARGET_INVALID');
++  if (!ISOLATED_HOST.test(url.hostname)) throw new Error('CUP_TARGET_NOT_ISOLATED');
++  return url;
++}
++
++function assertSnapshot(terms, now) {
++  const checked = validateRaBoostTerms(terms, now);
++  if (!checked.ok) throw new Error('TERMS_REJECTED:' + checked.errors.join(','));
++  const policy = checked.policy;
++  if (policy.productId !== PRODUCT_ID || policy.tenantKey !== TENANT
++    || policy.productAmountMinor !== AMOUNT_MINOR || policy.durationDays !== DURATION_DAYS)
++    throw new Error('TERMS_NOT_THE_EXACT_PRODUCT');
++  // No inferred coverage: the approved station/service scope file is mandatory.
++  if (!Array.isArray(policy.scopes) || !policy.scopes.length) throw new Error('SCOPES_REQUIRED');
++  if (policy.publicationDigest !== policyDigest(policy)) throw new Error('DIGEST_MISMATCH');
++  return { policy, termsSha256: checked.termsSha256 };
++}
++
++async function request(base, path, { method = 'POST', token, body, idempotencyKey } = {}) {
++  const headers = { 'content-type': 'application/json', 'x-correlation-id': crypto.randomUUID() };
++  if (token) headers.authorization = 'Bearer ' + token;
++  if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
++  const response = await fetch(new URL(path, base), {
++    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
++    signal: AbortSignal.timeout(15000),
++  });
++  const text = await response.text();
++  let payload = null;
++  try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
++  return { statusCode: response.status, payload };
++}
++
++/**
++ * Publish the exact snapshot. The ЦУП re-verifies the SKU mapping against the provider
++ * evidence, the digest and the scope before it stores a version.
++ */
++export async function publishPolicy({
++  cupUrl, token, terms, publicationId, now = Date.now(), fetchReadback = true,
++}) {
++  if (!PUBLICATION_ID.test(publicationId || '')) throw new Error('PUBLICATION_ID_INVALID');
++  const base = assertIsolatedCup(cupUrl);
++  const { policy, termsSha256 } = assertSnapshot(terms, now);
++  const body = {
++    contractVersion: 1,
++    publicationId,
++    // The ЦУП recomputes every digest from the snapshot it stores; it never trusts a claim.
++    policy,
++    tenantKey: policy.tenantKey,
++    productId: policy.productId,
++    productAmountMinor: policy.productAmountMinor,
++    durationDays: policy.durationDays,
++    saleMode: policy.saleMode,
++    providerEvidence: {
++      productId: policy.productId,
++      factsSha256: sha256(JSON.stringify(canonical(policy.providerFacts))),
++      providerFacts: policy.providerFacts,
++    },
++    scopes: policy.scopes,
++    benefitRules: policy.benefitRules ?? null,
++    publicationDigest: policy.publicationDigest,
++    termsSha256,
++    validUntilMs: policy.validUntilMs,
++    state: 'ACTIVE',
++  };
++  const published = await request(base, 'cup/policies', { token, body, idempotencyKey: publicationId });
++  if (published.statusCode !== 200 && published.statusCode !== 201) {
++    throw new Error('CUP_REJECTED:' + (published.payload?.code || published.statusCode));
++  }
++  const result = published.payload;
++  if (!result || result.publicationId !== publicationId) throw new Error('CUP_RECEIPT_INVALID');
++  if (result.digest !== termsSha256) throw new Error('CUP_RECEIPT_DIGEST_MISMATCH');
++  if (result.verifiedProductId !== policy.productId) throw new Error('CUP_RECEIPT_PRODUCT_MISMATCH');
++  if (!Number.isSafeInteger(result.version) || result.version < 1) throw new Error('CUP_RECEIPT_VERSION_INVALID');
++
++  if (fetchReadback) {
++    const read = await request(base, 'cup/policies/' + publicationId, { method: 'GET', token });
++    if (read.statusCode !== 200) throw new Error('CUP_READBACK_MISSING');
++    if (read.payload?.digest !== termsSha256 || read.payload?.state !== result.state) {
++      throw new Error('CUP_READBACK_MISMATCH');
++    }
++  }
++  return {
++    publicationId, version: result.version, digest: result.digest, termsSha256,
++    state: result.state, verifiedProductId: result.verifiedProductId, publishedAt: result.publishedAt,
++    cupOrigin: base.origin, saleMode: policy.saleMode,
++  };
++}
++
++/** Suspend or restore a published policy. Suspension stops new sales without deleting evidence. */
++export async function setPolicyState({ cupUrl, token, publicationId, state }) {
++  if (!['ACTIVE', 'SUSPENDED'].includes(state)) throw new Error('POLICY_STATE_INVALID');
++  const base = assertIsolatedCup(cupUrl);
++  const result = await request(base, 'cup/policies/' + publicationId + '/state', {
++    token, body: { contractVersion: 1, state, reason: state === 'SUSPENDED' ? 'NEW_SALES_STOP' : 'RESTORE' },
++    idempotencyKey: publicationId + ':' + state.toLowerCase(),
++  });
++  if (result.statusCode !== 200) throw new Error('CUP_STATE_REJECTED:' + (result.payload?.code || result.statusCode));
++  if (result.payload?.publicationId !== publicationId || result.payload?.state !== state) {
++    throw new Error('CUP_STATE_READBACK_MISMATCH');
++  }
++  return result.payload;
++}
++
++if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
++  const [command, ...args] = process.argv.slice(2);
++  const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
++  const usage = () => {
++    console.error('Usage: node scripts/ra_boost/publish_policy.mjs publish TERMS.json CUP_URL TOKEN PUBLICATION_ID');
++    console.error('       node scripts/ra_boost/publish_policy.mjs state CUP_URL TOKEN PUBLICATION_ID ACTIVE|SUSPENDED');
++    process.exitCode = 2;
++  };
++  const run = async () => {
++    if (command === 'publish' && args.length === 4) {
++      return publishPolicy({ terms: readJson(args[0]), cupUrl: args[1], token: args[2], publicationId: args[3] });
++    }
++    if (command === 'state' && args.length === 4) {
++      return setPolicyState({ cupUrl: args[0], token: args[1], publicationId: args[2], state: args[3] });
++    }
++    return usage();
++  };
++  try {
++    const result = await run();
++    if (result) console.log(JSON.stringify(result, null, 2));
++  } catch (error) {
++    console.error(error.message);
++    process.exitCode = 1;
++  }
++}
+diff --git a/scripts/tests/raBoostCupPublication.test.mjs b/scripts/tests/raBoostCupPublication.test.mjs
+new file mode 100644
+index 00000000..fe18d860
+--- /dev/null
++++ b/scripts/tests/raBoostCupPublication.test.mjs
+@@ -0,0 +1,148 @@
++/**
++ * P0.2 rehearsal: publish the validated РАбуста policy into an ISOLATED ЦУП stand.
++ * The stand is synthetic and local; the production ЦУП adapter remains external.
++ */
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import crypto from 'node:crypto';
++import {
++  assertIsolatedCup, policyDigest, publishPolicy, setPolicyState,
++} from '../ra_boost/publish_policy.mjs';
++import { validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
++import { termsFor, productId } from './support/raBoostStand.mjs';
++import { startIsolatedCup } from './support/isolatedCup.mjs';
++
++const publicationId = 'ra-boost-2026-12';
++const canonical = (value) => Array.isArray(value) ? value.map(canonical)
++  : value && typeof value === 'object'
++    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
++const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
++
++test('a validated snapshot publishes into an isolated ЦУП with a stable digest', async (t) => {
++  const cup = await startIsolatedCup({ verifiedProducts: [productId] });
++  t.after(() => cup.close());
++  const terms = termsFor('STANDALONE');
++  const receipt = await publishPolicy({ cupUrl: cup.url, token: cup.token, terms, publicationId });
++  assert.equal(receipt.version, 1);
++  assert.equal(receipt.state, 'ACTIVE');
++  assert.equal(receipt.digest, validateRaBoostTerms(terms).termsSha256);
++  assert.equal(receipt.verifiedProductId, productId);
++  assert.equal(receipt.saleMode, 'STANDALONE');
++  assert.equal(receipt.cupOrigin, cup.url);
++  assert.equal(cup.get(publicationId).policy.saleMode, 'STANDALONE');
++});
++
++test('republication of the same snapshot is idempotent and a changed one is versioned', async (t) => {
++  const cup = await startIsolatedCup({ verifiedProducts: [productId] });
++  t.after(() => cup.close());
++  const terms = termsFor('STANDALONE');
++  const first = await publishPolicy({ cupUrl: cup.url, token: cup.token, terms, publicationId });
++  const again = await publishPolicy({ cupUrl: cup.url, token: cup.token, terms, publicationId });
++  assert.equal(first.version, again.version);
++
++  const changed = termsFor('STANDALONE');
++  changed.scopes = [...changed.scopes, { targetKind: 'GROUP_TRAINING', stationId: changed.scopes[0].stationId, scopeId: 4588 }];
++  changed.publicationDigest = policyDigest(changed);
++  const next = await publishPolicy({ cupUrl: cup.url, token: cup.token, terms: changed, publicationId });
++  assert.equal(next.version, 2);
++  assert.notEqual(next.digest, first.digest);
++});
++
++test('the ЦУП refuses an unverified SKU, a wrong digest and inferred coverage', async (t) => {
++  const unverified = await startIsolatedCup({ verifiedProducts: [] });
++  t.after(() => unverified.close());
++  const terms = termsFor('STANDALONE');
++  await assert.rejects(
++    publishPolicy({ cupUrl: unverified.url, token: unverified.token, terms, publicationId }),
++    /CUP_REJECTED:CUP_PRODUCT_NOT_VERIFIED/,
++  );
++
++  const cup = await startIsolatedCup({ verifiedProducts: [productId] });
++  t.after(() => cup.close());
++  const drifted = { ...terms, scopes: [...terms.scopes, { targetKind: 'NEW_GAME', stationId: terms.scopes[0].stationId, scopeId: '55555555-5555-4555-8555-555555555556' }] };
++  await assert.rejects(
++    publishPolicy({ cupUrl: cup.url, token: cup.token, terms: drifted, publicationId }),
++    /TERMS_REJECTED:.*DIGEST_MISMATCH|DIGEST_MISMATCH/,
++  );
++
++  const empty = { ...terms, scopes: [] };
++  await assert.rejects(
++    publishPolicy({ cupUrl: cup.url, token: cup.token, terms: empty, publicationId }),
++    /TERMS_REJECTED|SCOPES_REQUIRED/,
++  );
++
++  // The ЦУП itself rejects an unapproved benefit matrix, even from a trusted caller.
++  const drift = JSON.parse(JSON.stringify(terms));
++  drift.benefitRules.groupTrainingDiscountPercent = 40;
++  drift.publicationDigest = policyDigest(drift);
++  const benefitDrift = await fetch(cup.url + '/cup/policies', {
++    method: 'POST',
++    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + cup.token },
++    body: JSON.stringify({
++      contractVersion: 1, publicationId: 'ra-boost-benefit-drift', policy: drift,
++      providerEvidence: {
++        productId, factsSha256: sha256(JSON.stringify(canonical(drift.providerFacts))),
++      },
++      termsSha256: sha256(JSON.stringify(canonical(drift))),
++    }),
++  });
++  assert.equal(benefitDrift.status, 409);
++  assert.equal((await benefitDrift.json()).code, 'CUP_BENEFIT_RULES_MISMATCH');
++
++  // The ЦУП itself rejects inconsistent provider evidence, even from a trusted caller.
++  const response = await fetch(cup.url + '/cup/policies', {
++    method: 'POST',
++    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + cup.token },
++    body: JSON.stringify({
++      contractVersion: 1, publicationId, policy: terms,
++      providerEvidence: { productId, factsSha256: 'f'.repeat(64) },
++      termsSha256: validateRaBoostTerms(terms).termsSha256,
++    }),
++  });
++  assert.equal(response.status, 409);
++  assert.equal((await response.json()).code, 'CUP_PROVIDER_EVIDENCE_MISMATCH');
++  assert.equal(cup.get(publicationId), undefined);
++});
++
++test('a publication only targets an isolated ЦУП origin', () => {
++  assert.equal(assertIsolatedCup('http://127.0.0.1:3037').origin, 'http://127.0.0.1:3037');
++  assert.equal(assertIsolatedCup('http://cup.stand.test:8080').hostname, 'cup.stand.test');
++  assert.equal(assertIsolatedCup('http://10.1.2.3:3037').hostname, '10.1.2.3');
++  for (const target of ['https://cup.padlhub.ru', 'https://padlhub.ru', 'http://example.com',
++    'http://cup.stand.test:8080?token=1', 'file:///etc/passwd']) {
++    assert.throws(() => assertIsolatedCup(target), /CUP_TARGET/, target);
++  }
++});
++
++test('suspension stops new sales without deleting the publication, restore re-enables it', async (t) => {
++  const cup = await startIsolatedCup({ verifiedProducts: [productId] });
++  t.after(() => cup.close());
++  const terms = termsFor('STANDALONE');
++  await publishPolicy({ cupUrl: cup.url, token: cup.token, terms, publicationId });
++
++  const suspended = await setPolicyState({
++    cupUrl: cup.url, token: cup.token, publicationId, state: 'SUSPENDED',
++  });
++  assert.equal(suspended.state, 'SUSPENDED');
++  assert.equal(cup.get(publicationId).version, 1);
++
++  const restored = await setPolicyState({
++    cupUrl: cup.url, token: cup.token, publicationId, state: 'ACTIVE',
++  });
++  assert.equal(restored.state, 'ACTIVE');
++  assert.equal(cup.get(publicationId).policy.productId, productId);
++});
++
++test('a publication without a valid id or credentials is refused', async (t) => {
++  const cup = await startIsolatedCup({ verifiedProducts: [productId] });
++  t.after(() => cup.close());
++  const terms = termsFor('STANDALONE');
++  await assert.rejects(
++    publishPolicy({ cupUrl: cup.url, token: cup.token, terms, publicationId: 'bad' }),
++    /PUBLICATION_ID_INVALID/,
++  );
++  await assert.rejects(
++    publishPolicy({ cupUrl: cup.url, token: 'wrong-token', terms, publicationId }),
++    /CUP_REJECTED:CUP_AUTH_REQUIRED/,
++  );
++});
+diff --git a/scripts/tests/support/isolatedCup.mjs b/scripts/tests/support/isolatedCup.mjs
+new file mode 100644
+index 00000000..6b75334d
+--- /dev/null
++++ b/scripts/tests/support/isolatedCup.mjs
+@@ -0,0 +1,137 @@
++/**
++ * Minimal ISOLATED ЦУП stand for the РАбуста policy publication rehearsal.
++ *
++ * It is not the production ЦУП. It implements the publication contract the production
++ * adapter must provide: an allowlisted VERIFIED SKU mapping, digest recomputation,
++ * versioning, idempotent republication, suspend/restore and read-back. In-memory state
++ * only; nothing is persisted and nothing leaves the process.
++ */
++import crypto from 'node:crypto';
++import http from 'node:http';
++
++const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
++const canonical = (value) => {
++  if (Array.isArray(value)) return value.map(canonical);
++  if (value && typeof value === 'object') {
++    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
++  }
++  return value;
++};
++const digestOf = (policy) => 'sha256:' + sha256(JSON.stringify(canonical(
++  Object.fromEntries(Object.entries(policy || {}).filter(([key]) => key !== 'publicationDigest')),
++)));
++
++const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
++
++const APPROVED_BENEFITS = Object.freeze({
++  maxActiveBookings: 8,
++  freeGameMinutesPerDay: 60,
++  gameOverageDiscountPercent: 30,
++  groupTrainingDiscountPercent: 50,
++  tournamentDiscountPercent: 50,
++  proDiscountPercent: 50,
++  proFreeVisit: false,
++  freeFirstGroupOrTournamentPerDay: true,
++});
++
++export async function startIsolatedCup({
++  verifiedProducts = [], token = 'cup-synthetic-token', now = () => Date.now(),
++  approvedBenefits = APPROVED_BENEFITS,
++} = {}) {
++  const policies = new Map();
++  const verified = new Set(verifiedProducts);
++  const rejected = [];
++  const server = http.createServer((req, res) => {
++    const url = new URL(req.url, 'http://127.0.0.1');
++    const chunks = [];
++    req.on('data', (chunk) => chunks.push(chunk));
++    req.on('end', () => {
++      const raw = Buffer.concat(chunks).toString('utf8');
++      let body = null;
++      try { body = raw ? JSON.parse(raw) : null; } catch { body = null; }
++      const send = (statusCode, payload) => {
++        res.writeHead(statusCode, { 'content-type': 'application/json' });
++        res.end(JSON.stringify(payload));
++      };
++      const deny = (statusCode, code) => { rejected.push(code); send(statusCode, { code }); };
++      if ((req.headers.authorization || '') !== 'Bearer ' + token) return deny(401, 'CUP_AUTH_REQUIRED');
++
++      const state = url.pathname.match(/^\/cup\/policies\/([a-z0-9-]+)\/state$/);
++      if (state && req.method === 'POST') {
++        const policy = policies.get(state[1]);
++        if (!policy) return deny(404, 'CUP_POLICY_NOT_FOUND');
++        if (!['ACTIVE', 'SUSPENDED'].includes(body?.state)) return deny(400, 'CUP_STATE_INVALID');
++        policy.state = body.state;
++        policy.updatedAt = new Date(now()).toISOString();
++        return send(200, {
++          publicationId: policy.publicationId, version: policy.version,
++          digest: policy.termsSha256, state: policy.state,
++        });
++      }
++      const read = url.pathname.match(/^\/cup\/policies\/([a-z0-9-]+)$/);
++      if (read && req.method === 'GET') {
++        const policy = policies.get(read[1]);
++        if (!policy) return deny(404, 'CUP_POLICY_NOT_FOUND');
++        return send(200, {
++          publicationId: policy.publicationId, version: policy.version, digest: policy.termsSha256,
++          state: policy.state, verifiedProductId: policy.verifiedProductId, publishedAt: policy.publishedAt,
++        });
++      }
++      if (url.pathname === '/cup/policies' && req.method === 'POST') {
++        const policy = body?.policy;
++        if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return deny(400, 'CUP_POLICY_INVALID');
++        if (body.contractVersion !== 1) return deny(400, 'CUP_CONTRACT_INVALID');
++        // The ЦУП owns the VERIFIED mapping: an unknown or unverified SKU is refused.
++        if (!verified.has(policy.productId)) return deny(409, 'CUP_PRODUCT_NOT_VERIFIED');
++        if (body.providerEvidence?.productId !== policy.productId) return deny(409, 'CUP_PROVIDER_ID_MISMATCH');
++        if (body.providerEvidence?.factsSha256 !== sha256(JSON.stringify(canonical(policy.providerFacts)))) {
++          return deny(409, 'CUP_PROVIDER_EVIDENCE_MISMATCH');
++        }
++        // Every digest is recomputed from the stored snapshot.
++        if (policy.publicationDigest !== digestOf(policy)) return deny(409, 'CUP_POLICY_DIGEST_MISMATCH');
++        if (body.termsSha256 !== sha256(JSON.stringify(canonical(policy)))) return deny(409, 'CUP_TERMS_DIGEST_MISMATCH');
++        // The ЦУП owns the approved benefit matrix: a snapshot that grants different
++        // rights is refused instead of being published.
++        if (!policy.benefitRules || typeof policy.benefitRules !== 'object'
++          || Object.entries(approvedBenefits).some(([key, value]) => policy.benefitRules[key] !== value)
++          || Object.keys(policy.benefitRules).length !== Object.keys(approvedBenefits).length) {
++          return deny(409, 'CUP_BENEFIT_RULES_MISMATCH');
++        }
++        if (!Array.isArray(policy.scopes) || !policy.scopes.length) return deny(409, 'CUP_SCOPES_REQUIRED');
++        if (policy.scopes.some((scope) => !scope || !UUID.test(scope.stationId))) return deny(409, 'CUP_SCOPE_INVALID');
++        if (!Number.isSafeInteger(policy.validUntilMs) || policy.validUntilMs <= now()) return deny(409, 'CUP_VALIDITY_EXPIRED');
++        if (policy.tenantKey !== 'iSkq6G') return deny(409, 'CUP_TENANT_MISMATCH');
++
++        const existing = policies.get(body.publicationId);
++        if (existing && existing.termsSha256 === body.termsSha256) {
++          return send(200, {
++            publicationId: existing.publicationId, version: existing.version, digest: existing.termsSha256,
++            state: existing.state, verifiedProductId: existing.verifiedProductId,
++            publishedAt: existing.publishedAt, unchanged: true,
++          });
++        }
++        const version = existing ? existing.version + 1 : 1;
++        const record = {
++          publicationId: body.publicationId, version, policy, termsSha256: body.termsSha256,
++          state: 'ACTIVE', verifiedProductId: policy.productId,
++          publishedAt: new Date(now()).toISOString(), updatedAt: new Date(now()).toISOString(),
++        };
++        policies.set(body.publicationId, record);
++        return send(201, {
++          publicationId: record.publicationId, version, digest: record.termsSha256,
++          state: record.state, verifiedProductId: record.verifiedProductId, publishedAt: record.publishedAt,
++        });
++      }
++      return deny(404, 'CUP_ROUTE_NOT_FOUND');
++    });
++  });
++  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
++  return {
++    url: 'http://127.0.0.1:' + server.address().port,
++    token,
++    policies,
++    rejected,
++    get: (id) => policies.get(id),
++    close: () => new Promise((resolve) => server.close(resolve)),
++  };
++}

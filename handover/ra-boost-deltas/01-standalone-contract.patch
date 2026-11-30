@@ -1,0 +1,262 @@
+diff --git a/scripts/nodered_subscription_price_preview_nodes/raBoost.js b/scripts/nodered_subscription_price_preview_nodes/raBoost.js
+index 44552301..c6a42842 100644
+--- a/scripts/nodered_subscription_price_preview_nodes/raBoost.js
++++ b/scripts/nodered_subscription_price_preview_nodes/raBoost.js
+@@ -12,8 +12,13 @@ function readPilotRaBoostPolicy(raw, tenant, now) {
+     || !uuid(policy.productId) || !Number.isSafeInteger(policy.productAmountMinor) || policy.productAmountMinor <= 0 || policy.productAmountMinor > 100000000
+     || !Number.isSafeInteger(policy.durationDays) || policy.durationDays < 1 || policy.durationDays > 365
+     || !pilotRaBoostProviderFacts(policy.providerFacts)
++    // STANDALONE is the #539 product: the weekly pass is bought on its own and needs no
++    // other subscription. ADDON keeps the base-subscription requirement.
++    || !['STANDALONE', 'ADDON'].includes(policy.saleMode)
+     || !policy.baseProducts || typeof policy.baseProducts !== 'object' || Array.isArray(policy.baseProducts)
+-    || !Object.entries(policy.baseProducts).length || !Object.entries(policy.baseProducts).every(([id, plan]) =>
++    || (policy.saleMode === 'ADDON' && !Object.entries(policy.baseProducts).length)
++    || (policy.benefitRules !== undefined && !pilotRaBoostBenefitRules(policy.benefitRules))
++    || !Object.entries(policy.baseProducts).every(([id, plan]) =>
+       uuid(id) && ['residency', 'friendship', 'friendship-2', 'ra'].includes(plan))
+     || !Array.isArray(policy.scopes) || !policy.scopes.length || !policy.scopes.every(scope => scope
+       && uuid(scope.stationId) && (
+@@ -23,6 +28,25 @@ function readPilotRaBoostPolicy(raw, tenant, now) {
+   return policy;
+ }
+ 
++// The published snapshot may carry the benefit matrix. Structure is checked here; the
++// approved values are enforced by the ЦУП publication.
++function pilotRaBoostBenefitRules(value) {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
++  const keys = ['maxActiveBookings', 'freeGameMinutesPerDay', 'gameOverageDiscountPercent',
++    'groupTrainingDiscountPercent', 'tournamentDiscountPercent', 'proDiscountPercent',
++    'proFreeVisit', 'freeFirstGroupOrTournamentPerDay'].sort().join(',');
++  if (Object.keys(value).sort().join(',') !== keys) return null;
++  const percent = (item) => Number.isSafeInteger(item) && item >= 0 && item <= 100;
++  if (!Number.isSafeInteger(value.maxActiveBookings) || value.maxActiveBookings < 1 || value.maxActiveBookings > 64
++    || !Number.isSafeInteger(value.freeGameMinutesPerDay) || value.freeGameMinutesPerDay < 0
++    || value.freeGameMinutesPerDay > 1440
++    || !['gameOverageDiscountPercent', 'groupTrainingDiscountPercent', 'tournamentDiscountPercent',
++      'proDiscountPercent'].every(key => percent(value[key]))
++    || typeof value.proFreeVisit !== 'boolean'
++    || typeof value.freeFirstGroupOrTournamentPerDay !== 'boolean') return null;
++  return value;
++}
++
+ function pilotRaBoostCoverage({ plan, service, pro, activeCount, gameMinutes, eventCount, proUsed, duration }) {
+   if (activeCount > 8 || (pro && (proUsed || !['ra', 'friendship-2'].includes(plan)))) return 0;
+   if (plan === 'friendship-2') return service === 'open_game'
+diff --git a/scripts/ra_boost/build_terms.mjs b/scripts/ra_boost/build_terms.mjs
+index fc8588b3..ee60da24 100644
+--- a/scripts/ra_boost/build_terms.mjs
++++ b/scripts/ra_boost/build_terms.mjs
+@@ -1,6 +1,8 @@
+ import fs from 'node:fs';
+ import { pathToFileURL } from 'node:url';
+-import { raBoostTermsDigest, validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
++import { RA_BOOST_BENEFIT_RULES, raBoostTermsDigest, validateRaBoostTerms } from '../validate_ra_boost_terms.mjs';
++
++export { RA_BOOST_BENEFIT_RULES };
+ 
+ export const RA_BOOST_PRODUCT_ID = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
+ export const RA_BOOST_AMOUNT_MINOR = 880000;
+@@ -14,9 +16,12 @@ export const RA_BOOST_BASE_PRODUCTS = Object.freeze({
+   'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b': 'friendship',
+ });
+ 
+-const DIRECTION_IDS = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
+-  5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291];
+-const TYPE_IDS = [605, 839, 847, 1013, 1613, 2349];
++/** Confirmed Viva limitation lists of the exact product card. */
++export const RA_BOOST_DIRECTION_IDS = Object.freeze([2617, 2680, 2744, 3070, 3284, 3685, 3686,
++  3687, 3935, 4588, 4790, 5278, 5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291]);
++export const RA_BOOST_TYPE_IDS = Object.freeze([605, 839, 847, 1013, 1613, 2349]);
++const DIRECTION_IDS = RA_BOOST_DIRECTION_IDS;
++const TYPE_IDS = RA_BOOST_TYPE_IDS;
+ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+ 
+ const exactIds = (rows) => Array.isArray(rows)
+@@ -72,9 +77,16 @@ function scopes(value) {
+  * Build a publication snapshot from the exact Viva product card and the approved
+  * station/event scope file. No product or coverage value is inferred here.
+  */
+-export function buildRaBoostTerms({ product, scopes: scopeRows, baseProducts = RA_BOOST_BASE_PRODUCTS, validUntilMs, now = Date.now() }) {
++export function buildRaBoostTerms({
++  product, scopes: scopeRows, baseProducts = RA_BOOST_BASE_PRODUCTS,
++  validUntilMs, now = Date.now(), saleMode = 'STANDALONE',
++}) {
+   if (!Number.isSafeInteger(validUntilMs) || validUntilMs <= now) throw new Error('VALID_UNTIL_REQUIRED');
+-  if (!baseProducts || typeof baseProducts !== 'object' || Array.isArray(baseProducts) || !Object.keys(baseProducts).length) throw new Error('BASE_PRODUCTS_REQUIRED');
++  if (!['STANDALONE', 'ADDON'].includes(saleMode)) throw new Error('SALE_MODE_INVALID');
++  if (!baseProducts || typeof baseProducts !== 'object' || Array.isArray(baseProducts)) throw new Error('BASE_PRODUCTS_REQUIRED');
++  // A standalone weekly pass needs no other subscription. The add-on contract cannot be
++  // published without the base products it depends on.
++  if (!Object.keys(baseProducts).length && saleMode !== 'STANDALONE') throw new Error('BASE_PRODUCTS_REQUIRED');
+   for (const [id, plan] of Object.entries(baseProducts)) {
+     if (!UUID.test(id) || !['residency', 'friendship', 'friendship-2', 'ra'].includes(plan)) throw new Error('BASE_PRODUCT_INVALID');
+   }
+@@ -88,8 +100,10 @@ export function buildRaBoostTerms({ product, scopes: scopeRows, baseProducts = R
+     productId: RA_BOOST_PRODUCT_ID,
+     productAmountMinor: RA_BOOST_AMOUNT_MINOR,
+     durationDays: RA_BOOST_DURATION_DAYS,
++    saleMode,
+     baseProducts: Object.fromEntries(Object.entries(baseProducts).sort(([a], [b]) => a.localeCompare(b))),
+     scopes: scopes(scopeRows),
++    benefitRules: { ...RA_BOOST_BENEFIT_RULES },
+     providerFacts: productFacts(product),
+   };
+   terms.publicationDigest = raBoostTermsDigest(terms);
+@@ -104,13 +118,16 @@ function readJson(path) {
+ 
+ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+   const [command, ...args] = process.argv.slice(2);
+-  if (command !== 'build' || args.length !== 4) {
+-    console.error('Usage: node scripts/ra_boost/build_terms.mjs build PRODUCT.json SCOPES.json VALID_UNTIL_ISO OUTPUT.json');
++  if (command !== 'build' || args.length < 4 || args.length > 5) {
++    console.error('Usage: node scripts/ra_boost/build_terms.mjs build PRODUCT.json SCOPES.json VALID_UNTIL_ISO OUTPUT.json [STANDALONE|ADDON]');
+     process.exitCode = 2;
+   } else {
+     try {
+       const validUntilMs = Date.parse(args[2]);
+-      const terms = buildRaBoostTerms({ product: readJson(args[0]), scopes: readJson(args[1]), validUntilMs });
++      const terms = buildRaBoostTerms({
++        product: readJson(args[0]), scopes: readJson(args[1]), validUntilMs,
++        ...(args[4] ? { saleMode: args[4] } : {}),
++      });
+       fs.writeFileSync(args[3], JSON.stringify(terms, null, 2) + '\n', { flag: 'wx' });
+       console.log(JSON.stringify({ ok: true, output: args[3], publicationDigest: terms.publicationDigest, termsSha256: validateRaBoostTerms(terms).termsSha256 }, null, 2));
+     } catch (error) {
+diff --git a/scripts/tests/raBoostTerms.test.mjs b/scripts/tests/raBoostTerms.test.mjs
+index 4dbc4b4d..4baaee8e 100644
+--- a/scripts/tests/raBoostTerms.test.mjs
++++ b/scripts/tests/raBoostTerms.test.mjs
+@@ -10,10 +10,15 @@ const providerFacts = { activationDays: 0, type: 'GROUP', variant: 'DAYS', appli
+ const terms = {
+   tenantKey: 'iSkq6G', state: 'PUBLISHED', currency: 'RUB', saleEnabled: true,
+   publicationDigest: 'sha256:' + 'a'.repeat(64), validUntilMs: Date.now() + 60000,
+-  productId, productAmountMinor: 880000, durationDays: 7,
++  productId, productAmountMinor: 880000, durationDays: 7, saleMode: 'ADDON',
+   baseProducts: { '33333333-3333-4333-8333-333333333333': 'ra' },
+   scopes: [{ targetKind: 'NEW_GAME', stationId: '44444444-4444-4444-8444-444444444444',
+     scopeId: '55555555-5555-4555-8555-555555555555' }],
++  benefitRules: {
++    maxActiveBookings: 8, freeGameMinutesPerDay: 60, gameOverageDiscountPercent: 30,
++    groupTrainingDiscountPercent: 50, tournamentDiscountPercent: 50, proDiscountPercent: 50,
++    proFreeVisit: false, freeFirstGroupOrTournamentPerDay: true,
++  },
+   providerFacts,
+ };
+ terms.publicationDigest = raBoostTermsDigest(terms);
+@@ -43,6 +48,43 @@ test('wrong product, amount, term, tenant or disabled sale are rejected', () =>
+   assert.equal(validateRaBoostTerms({ ...terms, validUntilMs: Date.now() - 1000 }).ok, false);
+ });
+ 
++test('the published benefit matrix is exact and cannot drift', () => {
++  const drift = { ...terms, benefitRules: { ...terms.benefitRules, groupTrainingDiscountPercent: 40 } };
++  drift.publicationDigest = raBoostTermsDigest(drift);
++  const drifted = validateRaBoostTerms(drift);
++  assert.equal(drifted.ok, false);
++  assert.ok(drifted.errors.includes('BENEFIT_RULES_MISMATCH'), drifted.errors.join(','));
++
++  const missing = { ...terms };
++  delete missing.benefitRules;
++  missing.publicationDigest = raBoostTermsDigest(missing);
++  const absent = validateRaBoostTerms(missing);
++  assert.equal(absent.ok, false);
++  assert.ok(absent.errors.includes('BENEFIT_RULES_MISSING'), absent.errors.join(','));
++
++  const extra = { ...terms, benefitRules: { ...terms.benefitRules, freeVisits: 3 } };
++  extra.publicationDigest = raBoostTermsDigest(extra);
++  assert.equal(validateRaBoostTerms(extra).ok, false);
++});
++
++test('the sale mode is explicit and the standalone pass needs no base product', () => {
++  const missing = { ...terms };
++  delete missing.saleMode;
++  missing.publicationDigest = raBoostTermsDigest(missing);
++  const missingResult = validateRaBoostTerms(missing);
++  assert.equal(missingResult.ok, false);
++  assert.ok(missingResult.errors.includes('SALE_MODE_MISSING'), missingResult.errors.join(','));
++
++  const standalone = { ...terms, saleMode: 'STANDALONE', baseProducts: {} };
++  standalone.publicationDigest = raBoostTermsDigest(standalone);
++  assert.equal(validateRaBoostTerms(standalone).ok, true);
++
++  // The add-on contract still refuses to publish without the products it prices.
++  const addon = { ...terms, saleMode: 'ADDON', baseProducts: {} };
++  addon.publicationDigest = raBoostTermsDigest(addon);
++  assert.equal(validateRaBoostTerms(addon).ok, false);
++});
++
+ test('a changed policy field without a matching publication digest is rejected', () => {
+   const changed = { ...terms, scopes: [{ targetKind: 'NEW_GAME', stationId: terms.scopes[0].stationId, scopeId: terms.scopes[0].scopeId }, { targetKind: 'EXISTING_GAME', stationId: terms.scopes[0].stationId, scopeId: terms.scopes[0].scopeId }] };
+   const result = validateRaBoostTerms(changed);
+diff --git a/scripts/tests/raBoostTermsBuild.test.mjs b/scripts/tests/raBoostTermsBuild.test.mjs
+index 7a0b0bc8..da2b3609 100644
+--- a/scripts/tests/raBoostTermsBuild.test.mjs
++++ b/scripts/tests/raBoostTermsBuild.test.mjs
+@@ -23,6 +23,8 @@ test('an exact product card and approved scopes produce a digest-bound published
+   assert.equal(terms.state, 'PUBLISHED');
+   assert.equal(terms.productAmountMinor, 880000);
+   assert.equal(terms.durationDays, 7);
++  // #539: the weekly pass is a standalone product by default.
++  assert.equal(terms.saleMode, 'STANDALONE');
+   assert.deepEqual(Object.values(terms.baseProducts).sort(), ['friendship', 'ra', 'residency']);
+   assert.deepEqual(RA_BOOST_BASE_PRODUCTS, terms.baseProducts);
+   assert.match(terms.publicationDigest, /^sha256:[0-9a-f]{64}$/);
+@@ -40,3 +42,17 @@ test('the builder refuses inferred coverage, an open-ended policy or product dri
+   assert.throws(() => buildRaBoostTerms({ product, scopes: [{ targetKind: 'NEW_GAME', stationId: 'bad', scopeId: 'bad' }], validUntilMs: Date.now() + 86400000 }), /SCOPE_STATION_INVALID/);
+   assert.throws(() => buildRaBoostTerms({ product, scopes, baseProducts: { 'not-a-uuid': 'ra' }, validUntilMs: Date.now() + 86400000 }), /BASE_PRODUCT_INVALID/);
+ });
++
++test('a standalone snapshot needs no base product while an add-on snapshot does', () => {
++  const standalone = buildRaBoostTerms({ product, scopes, baseProducts: {}, validUntilMs: Date.now() + 86400000 });
++  assert.equal(standalone.saleMode, 'STANDALONE');
++  assert.deepEqual(standalone.baseProducts, {});
++  assert.equal(validateRaBoostTerms(standalone).ok, true);
++
++  assert.throws(() => buildRaBoostTerms({
++    product, scopes, baseProducts: {}, saleMode: 'ADDON', validUntilMs: Date.now() + 86400000,
++  }), /BASE_PRODUCTS_REQUIRED/);
++  assert.throws(() => buildRaBoostTerms({
++    product, scopes, saleMode: 'SOMETHING', validUntilMs: Date.now() + 86400000,
++  }), /SALE_MODE_INVALID/);
++});
+diff --git a/scripts/validate_ra_boost_terms.mjs b/scripts/validate_ra_boost_terms.mjs
+index 133906b6..04034042 100644
+--- a/scripts/validate_ra_boost_terms.mjs
++++ b/scripts/validate_ra_boost_terms.mjs
+@@ -6,6 +6,22 @@ const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
+ const amountMinor = 880000;
+ const durationDays = 7;
+ const tenant = 'iSkq6G';
++
++/**
++ * The approved benefit and limit rules of the ordinary РА contour. The snapshot
++ * publishes them so the ЦУП validates what is granted; no value may be inferred.
++ */
++export const RA_BOOST_BENEFIT_RULES = Object.freeze({
++  maxActiveBookings: 8,
++  freeGameMinutesPerDay: 60,
++  gameOverageDiscountPercent: 30,
++  groupTrainingDiscountPercent: 50,
++  tournamentDiscountPercent: 50,
++  proDiscountPercent: 50,
++  proFreeVisit: false,
++  freeFirstGroupOrTournamentPerDay: true,
++});
++const benefitRuleKeys = Object.keys(RA_BOOST_BENEFIT_RULES).sort().join(',');
+ const raBoostSource = readFileSync(new URL('./nodered_subscription_price_preview_nodes/raBoost.js', import.meta.url), 'utf8');
+ const readPolicy = new Function(raBoostSource + '\nreturn readPilotRaBoostPolicy;')();
+ const canonical = (value) => {
+@@ -37,6 +53,13 @@ export function validateRaBoostTerms(raw, now = Date.now()) {
+   if (policy?.productAmountMinor !== amountMinor) errors.push('AMOUNT_MISMATCH');
+   if (policy?.durationDays !== durationDays) errors.push('DURATION_MISMATCH');
+   if (policy?.saleEnabled !== true) errors.push('SALE_DISABLED');
++  if (policy?.saleMode !== 'STANDALONE' && policy?.saleMode !== 'ADDON') errors.push('SALE_MODE_MISSING');
++  if (!policy?.benefitRules || typeof policy.benefitRules !== 'object' || Array.isArray(policy.benefitRules)) {
++    errors.push('BENEFIT_RULES_MISSING');
++  } else if (Object.keys(policy.benefitRules).sort().join(',') !== benefitRuleKeys
++    || Object.entries(RA_BOOST_BENEFIT_RULES).some(([key, value]) => policy.benefitRules[key] !== value)) {
++    errors.push('BENEFIT_RULES_MISMATCH');
++  }
+   if (policy && policy.publicationDigest !== raBoostTermsDigest(policy)) errors.push('DIGEST_MISMATCH');
+   return {
+     ok: errors.length === 0,
