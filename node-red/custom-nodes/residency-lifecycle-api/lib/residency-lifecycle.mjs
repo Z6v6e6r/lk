@@ -1355,7 +1355,7 @@ export function createResidencyLifecycle(deps) {
     }
     validateIdempotencyKey(command.idempotencyKey);
     const eventId = text(command.eventId, 128) ? command.eventId : null;
-    const order = await store.getOrder(command.tenantId, command.userId, command.orderId);
+    let order = await store.getOrder(command.tenantId, command.userId, command.orderId);
     if (!order) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     assertOrderShape(order);
 

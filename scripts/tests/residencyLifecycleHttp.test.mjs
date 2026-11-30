@@ -132,6 +132,7 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
       payments: ports.payments,
       activation: ports.activation,
       status: ports.status,
+      identity: ports.identity,
       discounts: { async quote({ baseAmountMinor }) { return { discountLines: [], totalMinor: baseAmountMinor }; } },
     });
   };
@@ -141,6 +142,25 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
 
 const actor = { tenantId: TENANT, userId: USER, actorToken: "u".repeat(32) };
 const req = (method, path, body, headers = {}, who = actor) => ({ method, path, body, actor: who, headers });
+
+test("a previous owned order learns its provider owner from an exact reconcile without creating another payment", async () => {
+  const { api, state, store } = harness();
+  const created = await api.handle(req("POST", "/lk/residency/orders", { expectedTotalMinor: 79000 }, { "Idempotency-Key": KEY }));
+  const id = created.body.order.orderId;
+  const row = store.orders.get(id);
+  assert.equal(row.providerClientId, CLIENT);
+  delete row.providerClientId;
+  const reconcile = req("POST", "/lk/residency/orders/" + id + "/reconcile", {}, { "Idempotency-Key": KEY2 });
+  const foreign = await api.handle({ ...reconcile, actor: { ...actor, userId: "different" } });
+  assert.equal(foreign.statusCode, 404);
+  assert.equal(row.providerClientId, undefined);
+  const pending = await api.handle(reconcile);
+  assert.equal(pending.statusCode, 200);
+  assert.equal(pending.body.order.state, "PENDING_PAYMENT");
+  assert.equal(store.orders.get(id).providerClientId, CLIENT);
+  assert.equal(store.orders.get(id).payment.providerTransactionId, TXN);
+  assert.equal(state.createCalls, 1);
+});
 
 test("auth, routing, idempotency and body limits are closed", async () => {
   const { api } = harness();
