@@ -119,23 +119,58 @@ export function buildScopeProposal({ exportFile, stationsFile, eventDirections =
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [exportPath, stationsPath, outputPath, eventsPath] = process.argv.slice(2);
-  if (!exportPath || !stationsPath || !outputPath) {
-    console.error('Usage: node scripts/ra_boost/scope_proposal.mjs EXPORT.json STATIONS.json OUTPUT.json [EVENTS.json]');
-    process.exitCode = 2;
-  } else {
-    try {
-      const result = buildScopeProposal({
-        exportFile: exportPath,
-        stationsFile: stationsPath,
-        eventDirections: eventsPath ? JSON.parse(fs.readFileSync(eventsPath, 'utf8')) : [],
-      });
-      fs.writeFileSync(outputPath, JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
-      console.log(JSON.stringify({ ok: true, output: outputPath, counts: result.counts }, null, 2));
-    } catch (error) {
-      console.error(error.message);
-      process.exitCode = 1;
+/**
+ * Inventory of the stations present in a Viva export. It only reports what the export
+ * contains; it never turns a discovered station into an approved one.
+ */
+export function inventoryStations(exportFile) {
+  const exportBytes = Buffer.isBuffer(exportFile) ? exportFile : fs.readFileSync(exportFile);
+  const services = exactServices(JSON.parse(exportBytes.toString('utf8')));
+  const directions = new Set(RA_BOOST_DIRECTION_IDS);
+  const types = new Set(RA_BOOST_TYPE_IDS);
+  const stations = new Map();
+  for (const service of services) {
+    const entry = stations.get(service.stationId) ?? {
+      stationId: service.stationId, services: 0, confirmedServices: 0, directions: new Set(),
+    };
+    entry.services += 1;
+    if (directions.has(service.directionId) && types.has(service.typeId)) {
+      entry.confirmedServices += 1;
+      entry.directions.add(service.directionId);
     }
+    stations.set(service.stationId, entry);
+  }
+  return {
+    exportSha256: sha256(exportBytes),
+    stations: [...stations.values()]
+      .map((entry) => ({ ...entry, directions: [...entry.directions].sort((a, b) => a - b) }))
+      .sort((a, b) => a.stationId.localeCompare(b.stationId)),
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [command, first, second, third, fourth] = process.argv.slice(2);
+  const run = () => {
+    if (command === 'stations') {
+      if (!first || second) throw new Error('Usage: stations EXPORT.json');
+      return inventoryStations(first);
+    }
+    if (command === 'build') {
+      if (!first || !second || !third) throw new Error('Usage: build EXPORT.json STATIONS.json OUTPUT.json [EVENTS.json]');
+      const result = buildScopeProposal({
+        exportFile: first,
+        stationsFile: second,
+        eventDirections: fourth ? JSON.parse(fs.readFileSync(fourth, 'utf8')) : [],
+      });
+      fs.writeFileSync(third, JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
+      return { ok: true, output: third, counts: result.counts };
+    }
+    throw new Error('Usage: build EXPORT.json STATIONS.json OUTPUT.json [EVENTS.json] | stations EXPORT.json');
+  };
+  try {
+    console.log(JSON.stringify(run(), null, 2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = error.message.startsWith('Usage:') ? 2 : 1;
   }
 }

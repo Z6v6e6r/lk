@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildScopeProposal } from '../ra_boost/scope_proposal.mjs';
+import { buildScopeProposal, inventoryStations } from '../ra_boost/scope_proposal.mjs';
 
 const stationA = '44444444-4444-4444-8444-444444444444';
 const stationB = '55555555-5555-4555-8555-555555555555';
@@ -70,6 +70,15 @@ test('an unapproved station, missing coverage or an unproven event direction is 
     exportFile: json({ services: exportRows }), stationsFile: json({ stations }),
     eventDirections: [{ stationId: stationA, kind: 'GROUP_TRAINING', directionId: 9999 }],
   }), /EVENT_DIRECTION_NOT_CONFIRMED/);
+});
+
+test('the station inventory reports the export without approving anything', () => {
+  const inventory = inventoryStations(json({ services: exportRows }));
+  assert.deepEqual(inventory.stations, [
+    { stationId: stationA, services: 3, confirmedServices: 1, directions: [4588] },
+    { stationId: stationB, services: 1, confirmedServices: 1, directions: [2680] },
+  ]);
+  assert.match(inventory.exportSha256, /^[a-f0-9]{64}$/);
 });
 
 test('the proposal never invents stations or accepts a malformed export', () => {

@@ -99,8 +99,16 @@ Standalone не добавляет второго писателя и не ду�
 автоматически:
 
 ```sh
-node scripts/ra_boost/scope_proposal.mjs VIVA-EXPORT.json STATIONS.json PROPOSAL.json [EVENTS.json]
+# 1. Инвентаризация: какие станции и подтверждённые услуги есть в выгрузке Viva
+node scripts/ra_boost/scope_proposal.mjs stations VIVA-EXPORT.json
+
+# 2. Предложение по явно утверждённому списку станций (и, при необходимости, событий)
+node scripts/ra_boost/scope_proposal.mjs build VIVA-EXPORT.json STATIONS.json PROPOSAL.json [EVENTS.json]
 ```
+
+Инвентаризация ничего не утверждает: она только показывает, что есть в выгрузке
+(станции, число услуг, подтверждённые направления), чтобы владелец мог сформировать
+список станций.
 
 - `VIVA-EXPORT.json` — выгрузка мастер-услуг Viva: `id`, `stationId`, `directionId`,
   `typeId`. Ничего не выводится из названий.
