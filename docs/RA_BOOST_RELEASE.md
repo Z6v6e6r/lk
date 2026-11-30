@@ -45,7 +45,7 @@ into this source.
 | `/sub_hab` card / Zero checkout | Browser `POST /end-user/api/v1/iSkq6G/transactions` via `apiBuySubscroption` | `POST /lk/subscriptions/ra-boost/purchase` on the private route |
 | Status / return / refresh | Local marker + direct provider read | `POST /lk/subscriptions/ra-boost/status` |
 | Event card / LK pilot | No new order; requires a pre-existing order id | Unchanged; preview only |
-| Direct provider request | Outside LK control | Not an LK entry; see blocker 8 |
+| Direct provider request | Outside LK control | Not an LK entry; see blocker 7 |
 
 `src/components/subscription-storefront/zeroCheckoutPayment.ts` branches to
 `createRaBoostPayment` before the ordinary direct-product path. The route owns:
@@ -69,7 +69,7 @@ Competition evidence: 28 checkout tests on a real isolated MongoDB 7.0.24 includ
 equal/different-key concurrency, restart, PAID-delay, disable, stale `ACTIVE`,
 frozen/refund/cancel, foreign/historical order and late response. Every LK entry now
 serializes through the same document. A provider-level direct request remains
-outside this lock (blocker 8); sales therefore stay closed until the residual risk is
+outside this lock (blocker 7); sales therefore stay closed until the residual risk is
 accepted.
 
 ## 3. P0.2 — policy and publication
@@ -142,7 +142,7 @@ expired instance cannot grant rights.
 
 Parity evidence: the local parity contract tests pass. The full 147 preimage test is
 blocked because the reviewed 5 825-node preimage `f8a6e1d4…` is not present; see
-blocker 4. No booking was created.
+blocker 3. No booking was created.
 
 ### Booking scenario coverage
 
@@ -231,7 +231,8 @@ the currently stopped cancellation service.
 | `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 10 tests, pass |
 | `test:ra-boost-cup` (isolated ЦУП publication contract) | 6 tests, pass |
 | `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 16 scenarios, pass |
-| `test:ra-boost-release` (package, parity gate, install and rollback) | 6 tests, pass |
+| `test:ra-boost-release` (package, parity gate, install and rollback) | 7 tests, pass |
+| `test:ra-boost-scope` (scope proposal refusals) | 4 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
 | `test:subscription-critical-matrix` | 152/152 on this head (includes all new checkout/terms/contract/ingress/ЦУП tests) |
@@ -329,16 +330,17 @@ Rollback:
 
 ## 10. Blockers to close before enabling sales
 
-1. Owner confirmation of the standalone product contract (#539); the implementation is
-   ready in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md) and all
-   sales flags remain off until then.
-2. The storefront bundle must be rebuilt from a clean commit: the current
+1. The storefront bundle must be rebuilt from a clean commit: the current
    `dist/subscription-storefront/release.json` declares `sourceDirty: true` and
    `sourceCommit 7ace4b84`, and the package builder refuses a dirty bundle
    (`STOREFRONT_BUNDLE_DIRTY`) as well as an SRI mismatch.
-3. Approved station/service scope file for the eight screens; without it the policy
-   builder rejects publication.
-4. Exact current 5 825-node preimage and target graph; the package now refuses to
+2. Approved station/service scope for the eight screens. The owner approved the product
+   contract on 2026-11-30 and asked for a scope proposal derived from confirmed Viva
+   data; `scope_proposal.mjs` does that deterministically and refuses to widen the
+   scope. Missing inputs: the Viva master-services export and the approved station
+   list. The proposal then goes to the owner; until then the policy builder cannot
+   publish.
+3. Exact current 5 825-node preimage and target graph; the package now refuses to
    verify without a `parity-receipt.json` whose `candidateSha256` equals the packaged
    graph, so the entitlement evidence cannot be skipped. #539 is pinned to
    `f8a6e1d4…`, which is absent locally. A bounded disk search found one 19 MB /
@@ -349,12 +351,12 @@ Rollback:
    game create/join, group training, tournament, free visit, surcharge, daily limit and
    ПРО — cannot be replayed on the real graph. **This is the mandatory open check that
    keeps the candidate at NO-GO.**
-5. Working ЦУП publication adapter/instance; #157 is advisory-only, so the publisher
+4. Working ЦУП publication adapter/instance; #157 is advisory-only, so the publisher
    contract is rehearsed only against the isolated stand.
-6. Final graph SHA and updated #541/#542 parameters after composing #539 + #540 (+
+5. Final graph SHA and updated #541/#542 parameters after composing #539 + #540 (+
    #533 if it lands); gateway bytes for the cancellation worker.
-7. Viva card visibility / external sale and an approved real-payment scenario.
-8. Provider-level direct purchase cannot be blocked by LK alone; all LK entries are
+6. Viva card visibility / external sale and an approved real-payment scenario.
+7. Provider-level direct purchase cannot be blocked by LK alone; all LK entries are
    single-owner, but a user with a valid Viva token can still call the provider
    directly. Stock Viva controls limit the exposure without LK changes: the product's
    "internal sale only" switch (`onlyInternalSale`/`internalSaleOnly`), hiding it from

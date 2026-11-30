@@ -16,9 +16,12 @@ export const RA_BOOST_BASE_PRODUCTS = Object.freeze({
   'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b': 'friendship',
 });
 
-const DIRECTION_IDS = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
-  5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291];
-const TYPE_IDS = [605, 839, 847, 1013, 1613, 2349];
+/** Confirmed Viva limitation lists of the exact product card. */
+export const RA_BOOST_DIRECTION_IDS = Object.freeze([2617, 2680, 2744, 3070, 3284, 3685, 3686,
+  3687, 3935, 4588, 4790, 5278, 5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291]);
+export const RA_BOOST_TYPE_IDS = Object.freeze([605, 839, 847, 1013, 1613, 2349]);
+const DIRECTION_IDS = RA_BOOST_DIRECTION_IDS;
+const TYPE_IDS = RA_BOOST_TYPE_IDS;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 const exactIds = (rows) => Array.isArray(rows)

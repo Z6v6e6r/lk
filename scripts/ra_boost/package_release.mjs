@@ -142,6 +142,9 @@ export function buildReleasePackage({ root, now = Date.now(), state = 'DISABLED'
 
   const terms = JSON.parse(fs.readFileSync(path.join(root, 'terms.json'), 'utf8'));
   const termsChecked = checkTerms(terms, now);
+  // The owner approved РАбуста as a standalone weekly pass; the add-on contract is not
+  // part of this release and must not be shipped by accident.
+  require_(terms.saleMode === 'STANDALONE', 'RELEASE_REQUIRES_STANDALONE');
   const graph = readFinalGraph(
     path.join(root, 'graph.flow.json'),
     path.join(root, 'previous.flow.json'),
@@ -248,6 +251,7 @@ export function verifyReleasePackage({ root }) {
     }
   }
   if (manifest.newOrdersEnabled !== false) problems.push('NEW_ORDERS_MUST_STAY_CLOSED_AT_PACKAGE_TIME');
+  if (manifest.product?.saleMode !== 'STANDALONE') problems.push('RELEASE_SALE_MODE_INVALID');
   if (!SHA256.test(manifest.graph?.finalSha256 || '')) problems.push('GRAPH_SHA_INVALID');
   if (!SHA256.test(manifest.graph?.rollbackSha256 || '')) problems.push('ROLLBACK_SHA_INVALID');
   if (manifest.graph?.finalSha256 === manifest.graph?.rollbackSha256) problems.push('GRAPH_NOT_DISTINCT');

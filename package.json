@@ -293,7 +293,8 @@
     "test:ra-boost-terms": "node --test scripts/tests/raBoostTerms.test.mjs scripts/tests/raBoostTermsBuild.test.mjs",
     "test:ra-boost-stand": "node --test scripts/tests/raBoostStand.test.mjs",
     "test:ra-boost-cup": "node --test scripts/tests/raBoostCupPublication.test.mjs",
-    "test:ra-boost-release": "node --test scripts/tests/raBoostReleasePackage.test.mjs"
+    "test:ra-boost-release": "node --test scripts/tests/raBoostReleasePackage.test.mjs",
+    "test:ra-boost-scope": "node --test scripts/tests/raBoostScopeProposal.test.mjs"
   },
   "dependencies": {
     "@capacitor/ios": "^8.4.0",

@@ -8,10 +8,17 @@ evidence, blockers and rollback are in
 
 ## Standalone product contract
 
-The #539 standalone variant is implemented and waiting for the owner's confirmation:
-`saleMode: STANDALONE` sells the weekly pass without another subscription, while
-`ADDON` keeps the base-subscription requirement. Contract, parameters and evidence are
-in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md). Sales remain off.
+**Approved by the owner on 2026-11-30** as a standalone weekly РА pass: 8 800 ₽,
+7 days, 30 visits, no other subscription, 8 active bookings, 60 game minutes/day, 30%
+overage, 50% group/tournament, ПРО 50% money discount without a free visit, ordinary
+first-visit rules, own instance accounting, repeat purchase only after the term, and no
+daily-limit reset on purchase. **ADDON is not part of this release**: the package
+refuses to build it and `verify` rejects it.
+
+The scope must be derived from confirmed Viva data and approved by the owner;
+`scope_proposal.mjs` does that and never widens it automatically. Contract, parameters
+and evidence are in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md).
+Sales remain off until the remaining gates close.
 
 ## What changed since RC1
 
@@ -47,7 +54,7 @@ blocker list is in the release packet.
 LOCAL: 36/36 checkout tests on an isolated MongoDB, 7/7 terms+builder, 10/10
 commercial contract+single-writer+gate+ingress, 6/6 isolated-ЦУП publication,
 16/16 checkout scenarios on a real Node-RED process with an isolated MongoDB and a
-synthetic Viva, 6/6 release-package parity/install/rollback, 151/151 critical matrix,
+synthetic Viva, 7/7 release-package parity/install/rollback, 4/4 scope proposal, 151/151 critical matrix,
 `tsc -b` clean. CI on `41ea61e3` passed the LK1 exact-head gate (7m42s) with the
 real-Mongo checkout case and monthly-mongodb. No provider payment, booking,
 deployment or real ЦУП publication was performed.

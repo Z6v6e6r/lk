@@ -15,6 +15,7 @@ import { buildRaBoostNginxCandidate, raBoostGuard } from '../nginx/prepare_ra_bo
 import {
   composeStandGraph, nodeRedAvailable, productId, startStand, termsFor,
 } from './support/raBoostStand.mjs';
+
 import { startIsolatedCup } from './support/isolatedCup.mjs';
 
 const uri = process.env.RA_BOOST_MONGO_URI;
@@ -122,6 +123,12 @@ test('a storefront bundle from a dirty tree or with a broken SRI is refused', as
     ...release, script: { ...release.script, integrity: 'sha384-' + 'A'.repeat(64) },
   }));
   assert.throws(() => buildReleasePackage({ root }), /STOREFRONT_INTEGRITY_MISMATCH/);
+});
+
+test('the release refuses the add-on contract; only the approved standalone pass ships', async (t) => {
+  const { root } = await artifacts(t);
+  fs.writeFileSync(path.join(root, 'terms.json'), JSON.stringify(termsFor('ADDON'), null, 2));
+  assert.throws(() => buildReleasePackage({ root }), /RELEASE_REQUIRES_STANDALONE/);
 });
 
 test('a package without matching 147 parity evidence is refused', async (t) => {
