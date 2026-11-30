@@ -17,9 +17,9 @@ function loadModule<T>(file: string, stubs: Record<string, unknown> = {}, global
   const source = readFileSync(new URL(`../../src/${file}`, import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\n/gm, '');
   const compiled = ts.transpileModule(`const { ${Object.keys(stubs).join(', ')} } = __stubs;\n${source}`, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
-  const context = { exports: {}, __stubs: stubs, URL, URLSearchParams, ...globals };
+  const context = { exports: {}, __stubs: stubs, URL, URLSearchParams, require: () => ({}), ...globals };
   vm.runInNewContext(compiled, context);
   return context.exports as T;
 }
@@ -1083,6 +1083,8 @@ function reconciliationFixture(overrides: Record<string, unknown> = {}) {
       checkoutSessionToken: () => token,
       checkoutTransportMatches: (value: string | null) => value === token && !!value,
       resolveCheckoutPhone: async () => { profiles++; return fixturePhone; },
+      isSubHabDirectCheckout: () => false,
+      hasCheckableSubHabAttempt: () => false,
       hasRecordedZeroAttempt: () => true,
       hasZeroAttempt: () => true,
       isCheckoutOpen: () => opened,
@@ -1355,4 +1357,97 @@ test('РАбуста preserves ambiguous and invalid invoices without a second p
     await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
     assert.equal(f.writes.length, 1);
   }
+});
+
+
+test('status reconciliation for the two /sub_hab offers reads only owned transactions and releases confirmed paid holds', async () => {
+  for (const offer of ['residency', 'ra-boost']) {
+    let status = 'UNPAID';
+    const reads: string[] = [];
+    const payment = zeroFixture({ request: async (path: string, options: { method: string; auth: boolean }) => {
+      reads.push(path);
+      assert.match(path, /\/transactions\/saved-invoice\/status$/);
+      assert.equal(options.method, 'GET');
+      assert.equal(options.auth, true);
+      return { data: { transactionStatus: status } };
+    } });
+    payment.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+    const key = 'padlhub_zero_checkout_attempt_v1:' + offer;
+    const base = { key: offer, state: 'pending', paymentRef: 'zero-00000000-0000-4000-8000-000000000001' };
+    payment.stored.set(key, JSON.stringify(base));
+    const page = reconciliationFixture({ ...payment.adapter });
+    const stop = page.start([offer]);
+    await flushReconciliation();
+    assert.equal(page.profiles(), 0);
+    assert.deepEqual(reads, []);
+    assert.equal((await payment.adapter.resumeZeroPayment(offer, fixturePhone, () => true)).status, 'pending');
+    assert.deepEqual(reads, []);
+    assert.equal(payment.adapter.hasZeroAttempt(offer), true);
+
+    const linked = JSON.stringify({ ...base, transactionId: 'saved-invoice', ownerBinding: 'a'.repeat(64) });
+    payment.stored.set(key, linked);
+    assert.equal((await payment.adapter.resumeZeroPayment(offer, 'other-account', () => true, 'status-only')).status, 'pending');
+    assert.deepEqual(reads, []);
+    for (const unconfirmed of ['UNPAID', 'EXPIRED', 'FAILED']) {
+      status = unconfirmed;
+      page.advance();
+      page.fire('focus');
+      await flushReconciliation();
+      assert.equal(payment.stored.get(key), linked);
+      assert.deepEqual(page.notices, []);
+    }
+    status = 'PAID';
+    page.advance();
+    page.fire('focus');
+    await flushReconciliation();
+    assert.equal(payment.adapter.hasZeroAttempt(offer), false);
+    assert.equal(JSON.parse(payment.stored.get(key)!).state, 'paid');
+    assert.deepEqual(page.notices, ['Оплата подтверждена. Проверьте подписку в личном кабинете.']);
+    assert.equal(reads.length, 4);
+    assert.equal(payment.writes.length, 0);
+    stop?.();
+  }
+});
+
+test('a paid response cannot replace a newer /sub_hab checkout record', async () => {
+  const key = 'padlhub_zero_checkout_attempt_v1:ra-boost';
+  const base = { key: 'ra-boost', state: 'pending', paymentRef: 'zero-00000000-0000-4000-8000-000000000001',
+    transactionId: 'saved-invoice', ownerBinding: 'a'.repeat(64) };
+  const replacement = JSON.stringify({ ...base, transactionId: 'replacement-invoice' });
+  const payment = zeroFixture({ request: async () => {
+    payment.stored.set(key, replacement);
+    return { data: { transactionStatus: 'PAID' } };
+  } });
+  payment.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  payment.stored.set(key, JSON.stringify(base));
+  assert.equal((await payment.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true, 'status-only')).status, 'pending');
+  assert.equal(payment.stored.get(key), replacement);
+  assert.equal(payment.writes.length, 0);
+});
+
+test('a rendered payment check cannot create a purchase after the attempt clears', () => {
+  let pending = false;
+  let bankReturn = false;
+  const intents: boolean[] = [];
+  const checkout = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutMount')>(
+    'components/subscription-storefront/zeroCheckoutMount.tsx', {
+      Component: class {},
+      canOpenZeroOffer: () => true,
+      resolveZeroOffer: () => ({ liveProductId: RA_BOOST_PRODUCT_ID }),
+      hasZeroAttempt: () => pending,
+      isSubHabDirectCheckout: () => true,
+      isCheckoutReturn: () => bankReturn,
+      createFastIntent: (_key: string, _price: number, _event: Event, resume: boolean) => { intents.push(resume); return { id: 'fixture' }; },
+      checkoutSessionIdentity: () => null,
+      cancelFastIntent: () => {},
+    });
+  assert.throws(() => checkout.startCheckout('ra-boost', 880000, new Event('click'), true), /Статус оплаты обновился/);
+  assert.deepEqual(intents, []);
+  pending = true;
+  // The VM has no dialog implementation. Intent recording suffices to inspect routing.
+  assert.throws(() => checkout.startCheckout('ra-boost', 880000, new Event('click')), /актуальный Safari или Chrome/);
+  assert.deepEqual(intents, [true]);
+  bankReturn = true;
+  assert.throws(() => checkout.startCheckout('ra-boost', 880000, new Event('click'), true), /актуальный Safari или Chrome/);
+  assert.deepEqual(intents, [true]);
 });

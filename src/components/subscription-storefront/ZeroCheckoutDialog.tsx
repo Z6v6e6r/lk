@@ -9,17 +9,19 @@ import { CABINET_URL } from '../../consts/api_config';
 import { StorefrontPaymentError } from './payment';
 import { resolvePromoCabinetUrl } from './promo';
 import { PATRIOTS_PLAN_ID } from './catalog';
-import { confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
+import { confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, isSubHabDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
 import './zero-checkout.css';
 
-export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExisting = false }: {
+export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExisting = false, statusOnly = false }: {
   offerKey: string; onClose: () => void; onBusy: (busy: boolean) => void;
-  fast?: FastCheckoutSession; resumeExisting?: boolean;
+  fast?: FastCheckoutSession; resumeExisting?: boolean; statusOnly?: boolean;
 }) {
   const auth = useAuth();
   const offer = useMemo(() => resolveZeroOffer(offerKey)!, [offerKey]);
   const authEvent = useCheckoutAuthEvent();
   const resuming = Boolean(fast?.resume || resumeExisting);
+  const verifyExistingPayment = resuming || statusOnly;
+  const checkingDirectPayment = verifyExistingPayment && isSubHabDirectCheckout(offerKey);
   const [fastActive, setFastActive] = useState(Boolean(fast) || resumeExisting);
   const fastStarted = useRef(false);
   const [foreground, setForeground] = useState(!document.hidden);
@@ -30,7 +32,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
-  const [blocked, setBlocked] = useState(() => hasZeroAttempt(offerKey) || isCheckoutReturn());
+  const [blocked, setBlocked] = useState(() => statusOnly || hasZeroAttempt(offerKey) || isCheckoutReturn());
   const [terms, setTerms] = useState(false);
   const [revision, setRevision] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -70,7 +72,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   }, [showDialog]);
 
   useEffect(() => {
-    if (resuming) { setLoading(false); return; }
+    if (verifyExistingPayment) { setLoading(false); return; }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
     let active = true;
@@ -80,7 +82,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       if (active) { if (fast) cancelFastIntent(fast.id); setFastActive(false); setError('Не удалось подтвердить цену и доступность. Обновите данные.'); setLoading(false); }
     }).finally(() => clearTimeout(timeout));
     return () => { active = false; controller.abort(); clearTimeout(timeout); };
-  }, [offerKey, revision, fast, resuming]);
+  }, [offerKey, revision, fast, verifyExistingPayment]);
 
   const submit = useCallback(async (checkOnly = false, automatic = false) => {
     if (!authenticated || busy.current || (!checkOnly && !resuming && (blocked || loading || price === null || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)))) return;
@@ -90,7 +92,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     let navigating = false;
     const session = checkoutSessionToken();
     try {
-      if (resuming && !session) throw new StorefrontPaymentError('Войдите в аккаунт перед оплатой.');
+      if (verifyExistingPayment && !session) throw new StorefrontPaymentError('Войдите в аккаунт, чтобы проверить оплату.');
       if (automatic) {
         if (!session || !fast) throw new StorefrontPaymentError('Войдите в аккаунт перед оплатой.');
         await verifyFastCheckoutSession(fast, authEvent.interactiveIdentity);
@@ -99,7 +101,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         }
         if (fast.resume ? !claimFastResume(fast.id) : !quote || !claimFastIntent(fast.id, quote)) throw new StorefrontPaymentError('Подтвердите предложение заново.');
       }
-      if (checkOnly && !resuming) {
+      if (checkOnly && !verifyExistingPayment) {
         const result = await withZeroDeadline(confirmZeroPayment(offerKey));
         if (alive.current) setMessage(result.message);
         return;
@@ -108,13 +110,13 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       if (!alive.current || !authReady.current) return;
       const canProceed = () => operationActive && alive.current && authReady.current && checkoutSessionToken() === session
         && (!(offer.promo || offer.liveProductId || offer.target?.directProductId) || checkoutTransportMatches(session))
-        && (!resuming || !!session && !document.hidden)
+        && (!verifyExistingPayment || !!session && !document.hidden)
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
-      let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = resuming
-        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed))
+      let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
+        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, resuming ? 'resume' : 'status-only'))
         : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote));
       if (!canProceed()) return;
-      if (result.status === 'restart' && automatic && fast) {
+      if (result.status === 'restart' && automatic && fast && !checkingDirectPayment) {
         const freshQuote = await withZeroDeadline(loadZeroOfferQuote(offerKey));
         if (!canProceed() || !claimFastRestart(fast.id, freshQuote)) throw new StorefrontPaymentError('Старая оплата закрыта. Нажмите «Оплатить» ещё раз, чтобы подтвердить актуальную цену.');
         result = await withZeroDeadline(createZeroPayment(offerKey, phone, freshQuote.priceMinor, canProceed, freshQuote));
@@ -122,7 +124,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       }
       setBlocked(true);
       if (result.status === 'redirect') { navigating = true; window.location.assign(result.paymentUrl); }
-      else { setFastActive(false); setMessage(result.message); if (resuming || automatic) dismissMessage = result.message; }
+      else { setFastActive(false); setMessage(result.message); if (resuming || automatic || checkingDirectPayment && result.status === 'paid') dismissMessage = result.message; }
     } catch (failure) {
       if (fast) cancelFastIntent(fast.id);
       if (alive.current) {
@@ -136,11 +138,13 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       busy.current = false; onBusy(false);
       if (alive.current) {
         setProcessing(false);
-        if (!navigating && (resuming || automatic)) dismissMessage ||= 'Переход к оплате прерван. Нажмите «Оплатить», чтобы продолжить.';
+        if (!navigating && (resuming || automatic)) dismissMessage ||= checkingDirectPayment
+          ? 'Проверка прервана. Нажмите «Проверить оплату», чтобы повторить.'
+          : 'Переход к оплате прерван. Нажмите «Оплатить», чтобы продолжить.';
         if (dismissMessage) dismissCheckout(dismissMessage);
       }
     }
-  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, authEvent.interactiveIdentity, resuming, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
+  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, authEvent.interactiveIdentity, resuming, checkingDirectPayment, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
 
   useEffect(() => {
     if (!fast || !fastActive || fastStarted.current || !fast.resume && (blocked || loading || !quote)) return;
@@ -171,9 +175,9 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   return <dialog ref={dialog} className="subscription-auth-block ph-zero-dialog" aria-labelledby="ph-zero-title"
     onCancel={event => { event.preventDefault(); if (!busy.current) onClose(); }}>
     <button type="button" className="subscription-auth-close" aria-label="Закрыть оформление" disabled={processing} onClick={onClose}>×</button>
-    <h2 id="ph-zero-title">{fastActive ? authenticated && !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия' : authenticated || auth.isRestoringSession ? 'Готовим оплату' : 'Вход для оплаты' : 'Оформление подписки'}</h2>
+    <h2 id="ph-zero-title">{checkingDirectPayment ? (authenticated ? 'Проверка оплаты' : 'Вход для проверки оплаты') : fastActive ? authenticated && !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия' : authenticated || auth.isRestoringSession ? 'Готовим оплату' : 'Вход для оплаты' : 'Оформление подписки'}</h2>
     <p className="ph-zero-summary">{offer.label} · {offer.period}</p>
-    <p className="ph-zero-price">{resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
+    <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
     {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Автоматическая активация отключена.'
       : `Срок действия — ${offer.period}. На активацию — ${quote.activationDays} дн.`}</p>}
     {offer.promo && <p>Акционная цена. Применимость предложения проверяется при оформлении.</p>}
@@ -189,7 +193,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         <input type="checkbox" checked={terms} disabled={processing} onChange={event => setTerms(event.target.checked)} />
         <span>Я понимаю, что бесплатный час и скидки пока не действуют, а дата запуска не определена.</span>
       </label>}
-      {fastActive && <p role="status">{processing ? 'Готовим ссылку банка…' : !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия — затем откроется банк.' : 'Проверяем предложение и вход…'}</p>}
+      {fastActive && <p role="status">{processing ? (checkingDirectPayment ? 'Проверяем статус счёта…' : 'Готовим ссылку банка…') : !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия — затем откроется банк.' : 'Проверяем предложение и вход…'}</p>}
       {!blocked && !fastActive && <button className="auth-btn" type="button" disabled={loading || price === null || processing || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)} onClick={() => { void submit(); }}>
         {processing ? 'Создаём оплату…' : fast ? `Оплатить ${new Intl.NumberFormat('ru-RU').format((price || 0) / 100)} ₽` : 'Перейти к оплате'}
       </button>}
@@ -198,7 +202,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       </button>}
     </>}
     {!blocked && !loading && !processing && <button className="ph-zero-refresh" type="button" onClick={() => { setError(null); setQuote(null); setPrice(null); setLoading(true); setRevision(value => value + 1); }}>Обновить данные</button>}
-    <p className="ph-zero-caption">{processing ? 'Дождитесь результата. Не закрывайте страницу.' : blocked && !fastActive ? 'Проверка статуса не создаёт новую покупку.' : fastActive ? 'После входа откроется защищённая страница банка для выбранной подписки.' : 'После подтверждения откроется защищённая страница банка.'}</p>
+    <p className="ph-zero-caption">{processing ? 'Дождитесь результата. Не закрывайте страницу.' : blocked && !fastActive ? 'Проверка статуса не создаёт новую покупку.' : checkingDirectPayment ? 'После проверки может открыться страница сохранённого счёта.' : fastActive ? 'После входа откроется защищённая страница банка для выбранной подписки.' : 'После подтверждения откроется защищённая страница банка.'}</p>
     <a className="ph-zero-cabinet" href={resolvePromoCabinetUrl(window.location.href, CABINET_URL)}>Личный кабинет</a>
   </dialog>;
 }

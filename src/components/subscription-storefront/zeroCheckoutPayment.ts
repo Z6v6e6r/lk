@@ -193,7 +193,7 @@ export function parsePatriotsProductPrice(payload: unknown): number {
   return product.cost;
 }
 
-function isSubHabDirectCheckout(key: string): boolean {
+export function isSubHabDirectCheckout(key: string): boolean {
   if (key !== 'residency' && key !== 'ra-boost') return false;
   const url = new URL(window.location.href);
   return isSubHabCatalogue(url.pathname, url.search);
@@ -288,6 +288,11 @@ export function hasZeroAttempt(key: string): boolean {
     return (recorded && readAttempt(key)?.state !== 'paid') || hasLegacyPending(key)
       || (Boolean(resolveZeroOffer(key)?.promo) && hasPromoPaymentAttempt(key));
   } catch { return true; }
+}
+
+export function hasCheckableSubHabAttempt(key: string): boolean {
+  const attempt = readAttempt(key);
+  return attempt?.state === 'pending' && Boolean(attempt.transactionId);
 }
 
 function readAttempt(key: string): Attempt | null {
@@ -436,14 +441,20 @@ async function confirmZeroPaymentOwned(key: string) {
 }
 
 /** Resume only the saved account/offer attempt. Never issue a purchase POST here. */
-export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean) {
-  const pending = { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
+export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean, mode: 'resume' | 'status-only' = 'resume') {
+  const subHabDirect = isSubHabDirectCheckout(key);
+  const pending = { status: 'pending' as const, message: subHabDirect
+    ? 'Не удалось подтвердить статус оплаты. Проверьте подписки в личном кабинете или обратитесь в поддержку.'
+    : ZERO_PENDING_MESSAGE };
   if (!navigator.locks) return pending;
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     const offer = resolveZeroOffer(key), attempt = readAttempt(key);
     if (!lock || !offer || !attempt || !phone.trim() || !canProceed()) return pending;
     const raw = window.localStorage.getItem(ATTEMPT_PREFIX + key);
     const current = () => canProceed() && window.localStorage.getItem(ATTEMPT_PREFIX + key) === raw;
+    const paid = { status: 'paid' as const, message: subHabDirect
+      ? 'Оплата подтверждена. Проверьте подписку в личном кабинете.'
+      : 'Оплата подтверждена. Подписка оформлена.' };
     const productId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
     const accountKey = await subscriptionPromoAttemptKey(productId || key, phone);
     if (!current()) return pending;
@@ -486,7 +497,7 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       if (shared?.kind !== 'ordinary' || !(shared.paymentRef === attempt.paymentRef
         || attempt.transactionId && shared.transactionId === attempt.transactionId)) return pending;
     }
-    if (attempt.state === 'paid') return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
+    if (attempt.state === 'paid') return paid;
     if (attempt.state !== 'pending') return pending;
     if (isDirectRecoveryProduct(productId) && attempt.transactionId) {
       const sharedRaw = window.localStorage.getItem(accountKey);
@@ -514,6 +525,7 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
         saveAttempt({ ...attempt, state: 'paid' });
         return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
       }
+      if (mode === 'status-only') return pending;
       const paymentUrl = parseZeroOperationLink(result.data);
       return paymentUrl && !result.data.paid ? { status: 'redirect' as const, paymentUrl } : pending;
     }
@@ -525,8 +537,9 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     if (!current() || state.error) return pending;
     if (state.data?.transactionStatus === 'PAID') {
       saveAttempt({ ...attempt, state: 'paid' });
-      return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
+      return paid;
     }
+    if (mode === 'status-only') return pending;
     if (!['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(state.data?.transactionStatus || '')) return pending;
     const operation = await request<unknown>(`${path}/operations/${encodeURIComponent(attempt.transactionId)}`, {
       method: 'GET', auth: true, retries: 0, cache: 'no-store',

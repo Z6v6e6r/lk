@@ -212,7 +212,7 @@ test('storefront CTA creates the payment in the widget instead of navigating to 
   const paymentSource = readFileSync(new URL('../../src/components/subscription-storefront/payment.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(catalogSource, /ab_leto|autoPurchase|subscriptionCheckoutUrl/);
   assert.doesNotMatch(pageSource, /ab_leto|subscriptionCheckoutUrl/);
-  assert.match(pageSource, /startCheckout\(key, option.priceMinor \?\? 0, gesture\)/);
+  assert.match(pageSource, /startCheckout\(key, option.priceMinor \?\? 0, gesture, option\.canResume\)/);
   assert.doesNotMatch(pageSource, /<AuthForm/);
   assert.doesNotMatch(pageSource, /StorefrontLogin/);
   assert.match(paymentSource, /apiCreateTournamentSubscriptionPurchase/);

@@ -1,4 +1,4 @@
-import { hasZeroAttempt, parseZeroLiveProductQuote, resolveZeroOffer } from './zeroCheckoutPayment';
+import { hasCheckableSubHabAttempt, hasZeroAttempt, isSubHabDirectCheckout, parseZeroLiveProductQuote, resolveZeroOffer } from './zeroCheckoutPayment';
 import { startCheckout } from './zeroCheckoutMount';
 import { fastOfferKey } from './zeroCheckoutOffers';
 import { usePendingCheckoutReconciliation } from './usePendingCheckoutReconciliation';
@@ -179,7 +179,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     const option = plans.find(p => p.id === selection.planId)?.billingOptions.find(b => b.id === selection.billingOptionId);
     try {
       if (!key || !option || option.ctaDisabled || !option.canResume && option.priceMinor === null) throw new StorefrontPaymentError('Этот вариант подписки пока недоступен для оплаты');
-      startCheckout(key, option.priceMinor ?? 0, gesture);
+      startCheckout(key, option.priceMinor ?? 0, gesture, option.canResume);
     } catch (failure) { setFailure(failure instanceof Error ? failure.message : 'Не удалось открыть оформление.'); }
   }
 
@@ -230,8 +230,14 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       const key = fastOfferKey(plan.id, option.id);
       const canResume = Boolean(key && hasZeroAttempt(key));
       const checking = Boolean(key && checkingPayments.includes(key));
-      return { ...option, canResume, ctaDisabled: canResume ? false : plan.ctaDisabled || option.ctaDisabled,
-        ...(canResume ? { ctaLabel: checking ? 'Проверяем оплату…' : 'Продолжить оплату', ctaDisabled: checking, statusMessage: undefined } : {}) };
+      if (!canResume || !key) return { ...option, canResume: false, ctaDisabled: plan.ctaDisabled || option.ctaDisabled };
+      const directCheckout = isSubHabDirectCheckout(key);
+      if (directCheckout && !hasCheckableSubHabAttempt(key)) {
+        return { ...option, canResume, ctaDisabled: true, ctaLabel: 'Статус оплаты не подтверждён',
+          statusMessage: 'Проверьте подписки в личном кабинете или обратитесь в поддержку.' };
+      }
+      return { ...option, canResume, ctaDisabled: checking, statusMessage: undefined,
+        ctaLabel: checking ? 'Проверяем оплату…' : directCheckout ? 'Проверить оплату' : 'Продолжить оплату' };
     }) };
   });
   const view = previewView ?? (isAtlantyVariant
