@@ -378,8 +378,8 @@ function ResidencyLifecycleSession({ newSalesEnabled }: { newSalesEnabled: boole
       {!order && (oldCheckoutPending || externalCheck?.requiresReview) && <a className="ph-residency-pilot-link"
         href={appendCurrentAuthModeToNavigableUrl(legacyResidencyRecoveryUrl()).toString()}>Проверить прежнюю покупку</a>}
       {phase === "ready" && !canCreate && <p role="status">
-        {pilotAccess.state === "checking" ? "Проверяем доступ к покупке…"
-          : pilotAccess.state === "unavailable" ? "Не удалось проверить доступ к покупке."
+        {checkSalesAccess && pilotAccess.state === "checking" ? "Проверяем доступ к покупке…"
+          : checkSalesAccess && pilotAccess.state === "unavailable" ? "Не удалось проверить доступ к покупке."
           : "Новые заказы недоступны. Уже начатые заказы можно проверить."}
       </p>}
       {phase === "ready" && canCreate && totalMinor !== undefined && decision?.kind === "READY" && <>
