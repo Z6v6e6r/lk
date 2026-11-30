@@ -352,6 +352,7 @@ if (op.phase === 'unresolvedSaved') {
 }
 if (op.phase === 'closedSaved') {
   if (!ack()) return unavailable();
+  if (msg.payload.matchedCount !== 1) return find('lockRace', { _id: op.key }, 1);
   if (op.continueAfterRelease) {
     op.continueAfterRelease = false;
     op.lock.state = 'CLOSED';
@@ -442,8 +443,10 @@ if (op.phase === 'instances') {
       ? reply(200, statusBody('UNKNOWN', { code: 'RA_BOOST_RIGHTS_LOCKED' }))
       : reply(409, { code: 'RA_BOOST_RIGHTS_LOCKED' });
   }
+  // The lock can be PAID when the first status call discovers an expired instance, so the
+  // release must use the state that was actually read, never a hard-coded ACTIVE.
   if (op.evidence.expired) return op.action === 'PURCHASE'
-    ? releaseAndContinue('ACTIVE', 'EXPIRED') : releaseToClosed('ACTIVE', 'EXPIRED');
+    ? releaseAndContinue(op.lock.state, 'EXPIRED') : releaseToClosed(op.lock.state, 'EXPIRED');
   if (op.lock.state === 'PAID') {
     return op.action === 'STATUS'
       ? reply(200, statusBody('PAID'))
@@ -513,7 +516,7 @@ if (op.phase === 'verifyActiveInstances') {
     return readInstances('verifyActiveInstances', op.page);
   }
   if (op.evidence.frozen) return conflict('RA_BOOST_RIGHTS_LOCKED');
-  if (op.evidence.expired) return releaseAndContinue('ACTIVE', 'EXPIRED');
+  if (op.evidence.expired) return releaseAndContinue(op.lock.state, 'EXPIRED');
   return conflict('RA_BOOST_RIGHTS_UNAVAILABLE');
 }
 return unavailable();
