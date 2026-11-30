@@ -1,3 +1,4 @@
+import { RA_BOOST_PRODUCT_ID } from "../../src/consts/subscriptionProductIds.ts";
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { isSpanishTrainingExercise } from "../../src/utils/spanishTrainingExclusion.ts";
 import test from "node:test";
@@ -86,14 +87,14 @@ test("schedule one-time button keeps Ariadna full price and renders and dispatch
   visit(source);
   assert.ok(callback, "exercise the actual payment-option render callback");
   const formatters = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ["formatMoneyMinor", "formatProductPrice", "formatProductVisits"].includes(node.name?.text ?? ""));
+    && ["formatMoneyMinor", "formatProductPrice", "formatProductPurchaseSuffix"].includes(node.name?.text ?? ""));
   const code = ts.transpileModule(`${formatters.map(node => node.getText(source)).join("\n")}\nreturn (${callback.getText(source)});`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
   const product = { id: "one-time", name: "Разовая🎾", cost: 550000, source: "one-time", visitsTotal: null };
   for (const [directionId, discountPercent] of [[6538, 50], [1001, 50], [6306, 50], [6306, 0]]) {
     const calls: unknown[][] = [];
-    const dependencies = { isKidsAcademyTraining, React, matchGroupScheduleSubscriptionDiscount, buildGroupScheduleSubscriptionDiscountProduct, isPartialSubscriptionEventDiscountQuote,
+    const dependencies = { RA_BOOST_PRODUCT_ID, isKidsAcademyTraining, React, matchGroupScheduleSubscriptionDiscount, buildGroupScheduleSubscriptionDiscountProduct, isPartialSubscriptionEventDiscountQuote,
       currentDiscountQuotes: [{ ...quote, subscriptionName: "РА",
         discountPercent, amountMinor: discountPercent === 0 ? quote.basePriceMinor : quote.amountMinor,
         kind: directionId === 6306 ? "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1" : quote.kind }],

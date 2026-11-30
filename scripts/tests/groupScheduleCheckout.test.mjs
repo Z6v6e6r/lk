@@ -18,6 +18,7 @@ import { getGroupScheduleOwnedSubscriptions } from "../../src/utils/groupSchedul
 import { hasGroupTrainingSubscriptionEvidence } from "../../src/utils/groupScheduleSubscriptionOffer.ts";
 import { resolveSubscriptionUsageDisplay } from "../../src/utils/subscriptionValidity.ts";
 import { getTournamentBookingLevelDenial, preserveTournamentLevelDenial } from "../../src/utils/tournamentSignupAvailability.ts";
+import { RA_BOOST_PRODUCT_ID } from "../../src/consts/subscriptionProductIds.ts";
 
 const require = createRequire(import.meta.url);
 const parse = path => ts.createSourceFile(path, fs.readFileSync(path, "utf8"),
@@ -201,12 +202,33 @@ function paymentOptions(overrides = {}) {
     groupSchedulePromoSectionId: "fixture-promo-section", GROUP_SCHEDULE_PROMO_TRIGGER_TEXT: "Есть промокод",
     promoInput: "", promoError: null, getAppliedGroupSchedulePromoPreview,
     matchGroupScheduleSubscriptionDiscount: () => null,
-    formatProductPrice: () => "1500 ₽", formatProductVisits: () => "",
+    formatProductPrice: () => "1500 ₽", formatProductPurchaseSuffix: () => "",
     formatMoneyMinor: amount => `${amount / 100} ₽`,
     completeRegistration: () => {}, setGroupSchedulePromoExpanded: () => {},
     ...overrides,
   });
 }
+
+test("training purchase offers show RA Boost duration and Energy visits", () => {
+  const raBoost = {
+    id: RA_BOOST_PRODUCT_ID, name: "РАбуста", source: "subscription",
+    type: "SUBSCRIPTION", cost: 880000, visitsTotal: 30,
+  };
+  const energy = { ...raBoost, id: "fixture-energy", name: "Энергия 5 🎾", cost: 1980000, visitsTotal: 5 };
+  const formatters = {};
+  for (const name of ["formatMoneyMinor", "formatProductPrice", "formatProductPurchaseSuffix"]) {
+    const declaration = find(page, node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    formatters[name] = evaluate(declaration.getText(page), { RA_BOOST_PRODUCT_ID, ...formatters });
+  }
+  const html = renderToStaticMarkup(paymentOptions({
+    purchasableProducts: [raBoost, energy],
+    ...formatters,
+  })).replace(/\s|&nbsp;/g, "");
+
+  assert.match(html, /РАбуста<.*8800₽\/7дней/);
+  assert.match(html, /Энергия5🎾<.*19800₽\/5посещ\./);
+  assert.doesNotMatch(html, /30посещ\./);
+});
 
 test("owned one-time visit has a working action, original source and no inferred zero price", () => {
   const visit = product("client-one-time", "owned-visit");

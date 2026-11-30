@@ -24,6 +24,7 @@ import { isGamePlusTrainerSummary } from "../../utils/groupScheduleModel";
 import { isTrialGroupTraining } from "../../utils/trialGroupTraining";
 import { resolveTrialGroupEligibilityCheck, type TrialGroupEligibilityDecision } from "../../utils/trialGroupEligibilityCheck";
 import { TRIAL_GROUP_CHECKOUT_ENABLED } from "../../consts/api_config";
+import { RA_BOOST_PRODUCT_ID } from "../../consts/subscriptionProductIds";
 import { isKidsAcademyTraining } from "../../utils/kidsTrainingSubscriptions";
 import { isSpanishTrainingExercise } from "../../utils/spanishTrainingExclusion";
 import { isProTraining } from "../../utils/proTrainingExclusion";
@@ -165,8 +166,9 @@ function formatProductPrice(product: TournamentVivaProduct) {
   return product.priceLabel || formatMoneyMinor(product.cost);
 }
 
-function formatProductVisits(product: TournamentVivaProduct) {
+function formatProductPurchaseSuffix(product: TournamentVivaProduct) {
   if (product.source === "one-time" || product.source === "client-one-time") return "";
+  if (product.id === RA_BOOST_PRODUCT_ID) return " / 7 дней";
   if (!product.visitsTotal) return "";
   return ` / ${product.visitsTotal} посещ.`;
 }
@@ -1504,7 +1506,7 @@ export default function GroupSchedulePage({
                                       ) : (
                                         <>
                                           {formatProductPrice(product)}
-                                          {formatProductVisits(product)}
+                                          {formatProductPurchaseSuffix(product)}
                                         </>
                                       )}
                                     </strong>
