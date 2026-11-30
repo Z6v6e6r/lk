@@ -1070,8 +1070,7 @@ export default function TournamentSignupPage({
     ?? selectedListTournament?.exerciseId ?? selectedId;
   const checkoutContextKey = `${selectedId}:${selectedExerciseId}:${isAuthenticated ? `auth:${phone}` : "public"}:${isRestoringSession}`;
   const checkout = checkoutResolvedFor === checkoutContextKey ? checkoutSnapshot : null;
-  const checkoutTournament = (detail?.id === selectedId ? detail?.raw ?? detail : null)
-    ?? selectedListTournament?.raw ?? selectedListTournament;
+  const checkoutTournament = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
   const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
   const discountContextKey = `${checkoutContextKey}:${checkout?.profile?.id}`;
   const childTournament = isChildTournamentExercise(checkout?.exercise);
