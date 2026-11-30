@@ -1353,10 +1353,12 @@ test('РАбуста preserves an ambiguous route answer without a second order 
   const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
   await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
   assert.equal(f.adapter.hasZeroAttempt('ra-boost'), true);
+  // Resume reconciles a saved key that never received a transaction id: it replays the
+  // same purchase key instead of staying a permanent no-op.
   assert.equal((await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true)).status, 'pending');
   assert.equal(f.raBoostStatusCalls.length, 0);
   await assert.rejects(f.adapter.createZeroPayment('ra-boost', fixturePhone, 880000, () => true, quote));
-  assert.equal(f.raBoostOrders.length, 2);
-  assert.equal(f.raBoostOrders[0], f.raBoostOrders[1]);
+  assert.equal(f.raBoostOrders.length, 3);
+  assert.equal(new Set(f.raBoostOrders).size, 1);
   assert.equal(f.writes.length, 0);
 });
