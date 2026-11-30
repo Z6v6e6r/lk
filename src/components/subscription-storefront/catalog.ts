@@ -34,7 +34,6 @@ export function readSubHabProductPrice(payload: unknown, productId: string, vali
 
 export interface SubHabPrices {
   residency: number | null;
-  residencyCheckout: number | null;
   raBoost: number | null;
   raBoostCheckout: number | null;
 }
@@ -43,7 +42,6 @@ export function subHabAdditionalPlans(
   prices: SubHabPrices,
   raBenefits: SubscriptionPlanView['benefitGroups'],
 ): SubscriptionPlanView[] {
-  const canBuyResidency = prices.residency !== null && prices.residency === prices.residencyCheckout;
   const canBuyRaBoost = RA_BOOST_SALE_ENABLED && prices.raBoost !== null && prices.raBoost === prices.raBoostCheckout;
   return [
     {
@@ -72,10 +70,10 @@ export function subHabAdditionalPlans(
         id: 'monthly',
         label: '30 дней',
         priceSuffix: '/ 30 дней',
-        priceMinor: canBuyResidency ? prices.residencyCheckout : null,
+        priceMinor: null,
         informationalPriceMinor: prices.residency ?? undefined,
-        ctaDisabled: !canBuyResidency,
-        ctaLabel: canBuyResidency ? 'Стать резидентом' : 'Сейчас недоступно',
+        priceAtCheckout: true,
+        ctaLabel: 'Стать резидентом',
       }],
     },
     {

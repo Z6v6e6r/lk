@@ -1,4 +1,7 @@
 import { isCheckoutReturn } from './zeroCheckoutOffers';
+import { RESIDENCY_OFFER_KEY } from '../../residency/residencyPurchase';
+import { residencyLifecyclePurchaseUrl } from '../../residency/residencyLifecycleRoute';
+import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
 import { createRoot, type Root } from 'react-dom/client';
 import { Component, type ReactNode } from 'react';
 import { CheckoutAuthProvider } from './CheckoutAuthProvider';
@@ -51,15 +54,28 @@ function mountCheckout(offerKey: string, fast?: FastCheckoutSession, resumeExist
   return true;
 }
 
-/** Legacy programmatic open/UI selection remains confirmation-only. */
-export function openCheckout(offerKey: string): boolean { return mountCheckout(offerKey); }
+function openResidencyPurchase(): boolean {
+  if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
+  window.location.assign(appendCurrentAuthModeToNavigableUrl(residencyLifecyclePurchaseUrl()).toString());
+  return true;
+}
+
+export function openCheckout(offerKey: string): boolean {
+  return offerKey === RESIDENCY_OFFER_KEY && !hasZeroAttempt(offerKey)
+    ? openResidencyPurchase() : mountCheckout(offerKey);
+}
 
 /** A live trusted card gesture is the explicit purchase confirmation. */
 export function startCheckout(offerKey: string, expectedPrice: number, event: Event): boolean {
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   const offer = resolveZeroOffer(offerKey);
   if (!canOpenZeroOffer(offerKey) || !offer || !(offer.target || offer.promo || offer.liveProductId)) throw new Error('Предложение недоступно.');
-  const intent = createFastIntent(offerKey, expectedPrice, event, hasZeroAttempt(offerKey));
+  const resuming = hasZeroAttempt(offerKey);
+  if (offerKey === RESIDENCY_OFFER_KEY && !resuming) {
+    if (!event.isTrusted || isCheckoutReturn()) throw new Error('Нажмите кнопку выбранной подписки ещё раз.');
+    return openResidencyPurchase();
+  }
+  const intent = createFastIntent(offerKey, expectedPrice, event, resuming);
   try { return mountCheckout(offerKey, { id: intent.id, initialIdentity: checkoutSessionIdentity(), resume: intent.resume }); }
   catch (error) { cancelFastIntent(intent.id); throw error; }
 }
@@ -71,7 +87,7 @@ export function resumeCheckout(expectedOfferKey?: string): boolean {
     cancelFastIntent();
     const key = keys[0];
     return keys.length === 1 && (!expectedOfferKey || key === expectedOfferKey)
-      && canOpenZeroOffer(key) && hasRecordedZeroAttempt(key) ? openCheckout(key) : false;
+      && canOpenZeroOffer(key) && hasRecordedZeroAttempt(key) ? mountCheckout(key) : false;
   }
   if (isCheckoutReturn()) { cancelFastIntent(); return false; }
   try {
@@ -79,7 +95,15 @@ export function resumeCheckout(expectedOfferKey?: string): boolean {
     if (selected && typeof selected.key === 'string' && (!expectedOfferKey || selected.key === expectedOfferKey)
       && canOpenZeroOffer(selected.key)
       && typeof selected.at === 'number' && Date.now() - selected.at >= 0 && Date.now() - selected.at < 30 * 60_000) {
+      if (selected.key === RESIDENCY_OFFER_KEY && !hasZeroAttempt(selected.key)) {
+        cancelFastIntent();
+        return false;
+      }
       const intent = takeFastOAuthIntent(selected.key);
+      if (selected.key === RESIDENCY_OFFER_KEY && intent && !intent.resume) {
+        cancelFastIntent(intent.id);
+        return mountCheckout(selected.key);
+      }
       return intent
         ? mountCheckout(selected.key, { id: intent.id, initialIdentity: null, sessionBinding: intent.sessionBinding, resume: intent.resume }) : mountCheckout(selected.key, undefined, hasZeroAttempt(selected.key));
     }

@@ -45,7 +45,7 @@ import { readPostAuthReturnUrl } from "./utils/authReturn";
 import { ResidencyPurchasePage } from "./residency/ResidencyPurchasePage";
 import { ResidencyLifecyclePurchasePage } from "./residency/ResidencyLifecyclePurchasePage";
 import { readResidencyLifecycleRoute } from "./residency/residencyLifecycleRoute";
-import { isResidencyPurchaseRoute } from "./residency/residencyPurchase";
+import { isLegacyResidencyRecoveryRoute } from "./residency/residencyPurchase";
 import type { GamesMountData, OpenGamesOptions } from "./types/gamesOverlay";
 import type { LevelsInfoMountData, OpenLevelsInfoOptions } from "./types/levelsInfoOverlay";
 import type { OpenTournamentsOptions, TournamentsMountData } from "./types/tournamentsOverlay";
@@ -1043,11 +1043,12 @@ function AppContent() {
 
 export default function App() {
   const residencyPreviewOnly = import.meta.env.VITE_LK1_RESIDENCY_PREVIEW_ONLY === "true";
+  const residencyNewSales = !residencyPreviewOnly && import.meta.env.VITE_LK1_RESIDENCY_COMMERCE_ENABLED === "true";
   if (!PUBLIC_GAME_STATION_ID && typeof window !== "undefined"
     && readResidencyLifecycleRoute(window.location.search, residencyPreviewOnly)) {
-    return <AuthProvider authMode="auto"><ResidencyLifecyclePurchasePage /></AuthProvider>;
+    return <AuthProvider authMode="auto"><ResidencyLifecyclePurchasePage newSalesEnabled={residencyNewSales} /></AuthProvider>;
   }
-  if (!PUBLIC_GAME_STATION_ID && typeof window !== "undefined" && isResidencyPurchaseRoute(window.location.search)) {
+  if (!PUBLIC_GAME_STATION_ID && typeof window !== "undefined" && isLegacyResidencyRecoveryRoute(window.location.search)) {
     return <ResidencyPurchasePage />;
   }
   if (!PUBLIC_GAME_STATION_ID && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("jumpExhibition") === "1" && new URLSearchParams(window.location.search).get("padelJumpLive") === "1") {

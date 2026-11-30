@@ -24,22 +24,22 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
   assert.equal(isSubHabCatalogue('/subsription', ''), false);
 });
 
-test('additional offers show prices and benefits with only a matching Residency quote eligible for checkout', () => {
-  const prices = { residency: 79_000, residencyCheckout: 79_000, raBoost: 880_000, raBoostCheckout: 880_000 };
+test('Residency displays an informational price and lets the checkout owner confirm the amount', () => {
+  const prices = { residency: 79_000, raBoost: 880_000, raBoostCheckout: 880_000 };
   const raBenefits = [{ id: 'daily', title: '1 час в день на выбор', items: [] }];
   const [residency, boost] = subHabAdditionalPlans(prices, raBenefits);
   assert.equal(residency.label, 'Резидент');
-  assert.equal(residency.billingOptions[0].priceMinor, 79_000);
-  assert.equal(residency.billingOptions[0].ctaDisabled, false);
+  assert.equal(residency.billingOptions[0].priceMinor, null);
+  assert.equal(residency.billingOptions[0].informationalPriceMinor, 79_000);
+  assert.equal(residency.billingOptions[0].priceAtCheckout, true);
+  assert.notEqual(residency.billingOptions[0].ctaDisabled, true);
   assert.equal(fastOfferKey(residency.id, residency.billingOptions[0].id), 'residency');
   assert.deepEqual(residency.benefitGroups[0].items.map(item => item.badge), ['30%', '50%']);
   assert.deepEqual(residency.benefitGroups[1].items.map(item => item.label), ['Ракетка', 'Полотенце']);
-  for (const residencyCheckout of [null, 89_000]) {
-    const [unavailable] = subHabAdditionalPlans({ ...prices, residencyCheckout }, raBenefits);
-    assert.equal(unavailable.billingOptions[0].priceMinor, null);
-    assert.equal(unavailable.billingOptions[0].informationalPriceMinor, 79_000);
-    assert.equal(unavailable.billingOptions[0].ctaDisabled, true);
-  }
+  const [withoutPublicPrice] = subHabAdditionalPlans({ ...prices, residency: null }, raBenefits);
+  assert.equal(withoutPublicPrice.billingOptions[0].informationalPriceMinor, undefined);
+  assert.equal(withoutPublicPrice.billingOptions[0].priceAtCheckout, true);
+  assert.notEqual(withoutPublicPrice.billingOptions[0].ctaDisabled, true);
 
   assert.equal(boost.label, 'РАбуста');
   assert.equal(boost.billingOptions[0].priceSuffix, '/ 7 дней');
