@@ -12,8 +12,12 @@ function readPilotRaBoostPolicy(raw, tenant, now) {
     || !uuid(policy.productId) || !Number.isSafeInteger(policy.productAmountMinor) || policy.productAmountMinor <= 0 || policy.productAmountMinor > 100000000
     || !Number.isSafeInteger(policy.durationDays) || policy.durationDays < 1 || policy.durationDays > 365
     || !pilotRaBoostProviderFacts(policy.providerFacts)
+    // STANDALONE is the #539 product: the weekly pass is bought on its own and needs no
+    // other subscription. ADDON keeps the base-subscription requirement.
+    || !['STANDALONE', 'ADDON'].includes(policy.saleMode)
     || !policy.baseProducts || typeof policy.baseProducts !== 'object' || Array.isArray(policy.baseProducts)
-    || !Object.entries(policy.baseProducts).length || !Object.entries(policy.baseProducts).every(([id, plan]) =>
+    || (policy.saleMode === 'ADDON' && !Object.entries(policy.baseProducts).length)
+    || !Object.entries(policy.baseProducts).every(([id, plan]) =>
       uuid(id) && ['residency', 'friendship', 'friendship-2', 'ra'].includes(plan))
     || !Array.isArray(policy.scopes) || !policy.scopes.length || !policy.scopes.every(scope => scope
       && uuid(scope.stationId) && (

@@ -160,7 +160,7 @@ test("standalone Node-RED recalculates a full slot with read-only CUP and a link
       config: { actors: [actor], flowSha256, approvedPolicyDigest: policyDigest, vivaAdmin: readBearer, vivaAdminExpiresAt: Date.now() + 60000, cupToken: contextBearer,
         terms: { tenantKey: tenant, currency: "RUB", state: "PUBLISHED", saleEnabled: true,
           publicationDigest: policyDigest, validUntilMs: Date.now() + 60000, productId: product,
-          productAmountMinor: 880000, durationDays: 7, providerFacts, baseProducts: { [RESIDENCY_PRODUCT_ID]: "residency" },
+          productAmountMinor: 880000, durationDays: 7, saleMode: "ADDON", providerFacts, baseProducts: { [RESIDENCY_PRODUCT_ID]: "residency" },
           scopes: [{ targetKind: "NEW_GAME", stationId: station, scopeId: master }] } },
     });
     t.after(() => runtime.stop());

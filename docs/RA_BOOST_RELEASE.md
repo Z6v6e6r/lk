@@ -68,7 +68,7 @@ Confirmed rules from merged #539 and #339/#521:
 
 | Rule | Value |
 | --- | --- |
-| Base subscription | active РА, Резидентство or Дружба instance |
+| Sale mode | `STANDALONE` (#539, no other subscription) or `ADDON` (active base instance); owner confirmation pending, sales stay off |
 | Limits | exactly the ordinary РА rules; purchase never writes the daily ledger |
 | Free/open-game | ordinary РА: 8 active bookings, 60 game minutes/day |
 | Group/tournament | ordinary РА: first event of the day under РА rules |
@@ -294,6 +294,9 @@ Rollback:
 
 ## 10. Blockers to close before enabling sales
 
+0. Owner confirmation of the standalone product contract (#539); the implementation is
+   ready in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md) and all
+   sales flags remain off until then.
 1. Approved station/service scope file for the eight screens; without it the policy
    builder rejects publication.
 2. Exact current 5 825-node preimage and target graph; #539 is pinned to

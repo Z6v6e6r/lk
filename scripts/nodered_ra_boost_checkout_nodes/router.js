@@ -267,7 +267,10 @@ if (op.phase === 'subscriptions') {
   const now = Date.now();
   const base = rows.filter((row) => raBoostOwned(row, now)
     && raBoostProductIds(row)[0] && Object.hasOwn(config.terms.baseProducts, raBoostProductIds(row)[0]));
-  if (!base.length) return conflict('RA_BOOST_BASE_SUBSCRIPTION_REQUIRED');
+  // РАбуста is sold as its own weekly product (#539): a standalone purchase never requires
+  // another subscription. The add-on contract keeps the explicit base-product requirement.
+  if (!base.length && config.terms.saleMode !== 'STANDALONE')
+    return conflict('RA_BOOST_BASE_SUBSCRIPTION_REQUIRED');
   const boost = rows.filter((row) => raBoostOwned(row, now) && raBoostProductIds(row)[0] === raBoostProductId);
   if (boost.length) {
     return reply(409, {

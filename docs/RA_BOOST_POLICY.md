@@ -26,11 +26,19 @@ missing; the builder below refuses an empty scope list.
 The LK route re-reads the Viva product card and rejects any name, price, term,
 monthly alias, sale flag or provider-fact drift.
 
-## Base subscriptions and scopes
+## Sale mode, base subscriptions and scopes
+
+`saleMode` is mandatory and decides whether another subscription is required:
+
+- `STANDALONE` (#539): РАбуста is a weekly product in its own right; a purchase
+  requires no other subscription. See
+  [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md).
+- `ADDON`: a purchase requires a current `ACTIVE` instance of one of the
+  `baseProducts`.
 
 `baseProducts` maps approved Viva product IDs to one of `residency`, `friendship`,
-`friendship-2`, `ra`. A purchase requires a current `ACTIVE` instance of one of
-those products.
+`friendship-2`, `ra`. It may be empty only in `STANDALONE`; a populated map still
+applies to users who hold one of those products.
 
 `scopes` is the approved station/event list:
 
@@ -105,6 +113,7 @@ requires the exact product, 880 000 minor units, seven days, tenant `iSkq6G`,
 
 ## Still required
 
+- owner confirmation of the standalone product contract (#539) before any sale;
 - approved benefit/limit matrix for the eight screens;
 - approved daily-limit and PRO interaction;
 - isolated ЦУП instance, credentials and a non-preview adapter;

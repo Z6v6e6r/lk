@@ -72,9 +72,16 @@ function scopes(value) {
  * Build a publication snapshot from the exact Viva product card and the approved
  * station/event scope file. No product or coverage value is inferred here.
  */
-export function buildRaBoostTerms({ product, scopes: scopeRows, baseProducts = RA_BOOST_BASE_PRODUCTS, validUntilMs, now = Date.now() }) {
+export function buildRaBoostTerms({
+  product, scopes: scopeRows, baseProducts = RA_BOOST_BASE_PRODUCTS,
+  validUntilMs, now = Date.now(), saleMode = 'STANDALONE',
+}) {
   if (!Number.isSafeInteger(validUntilMs) || validUntilMs <= now) throw new Error('VALID_UNTIL_REQUIRED');
-  if (!baseProducts || typeof baseProducts !== 'object' || Array.isArray(baseProducts) || !Object.keys(baseProducts).length) throw new Error('BASE_PRODUCTS_REQUIRED');
+  if (!['STANDALONE', 'ADDON'].includes(saleMode)) throw new Error('SALE_MODE_INVALID');
+  if (!baseProducts || typeof baseProducts !== 'object' || Array.isArray(baseProducts)) throw new Error('BASE_PRODUCTS_REQUIRED');
+  // A standalone weekly pass needs no other subscription. The add-on contract cannot be
+  // published without the base products it depends on.
+  if (!Object.keys(baseProducts).length && saleMode !== 'STANDALONE') throw new Error('BASE_PRODUCTS_REQUIRED');
   for (const [id, plan] of Object.entries(baseProducts)) {
     if (!UUID.test(id) || !['residency', 'friendship', 'friendship-2', 'ra'].includes(plan)) throw new Error('BASE_PRODUCT_INVALID');
   }
@@ -88,6 +95,7 @@ export function buildRaBoostTerms({ product, scopes: scopeRows, baseProducts = R
     productId: RA_BOOST_PRODUCT_ID,
     productAmountMinor: RA_BOOST_AMOUNT_MINOR,
     durationDays: RA_BOOST_DURATION_DAYS,
+    saleMode,
     baseProducts: Object.fromEntries(Object.entries(baseProducts).sort(([a], [b]) => a.localeCompare(b))),
     scopes: scopes(scopeRows),
     providerFacts: productFacts(product),
@@ -104,13 +112,16 @@ function readJson(path) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...args] = process.argv.slice(2);
-  if (command !== 'build' || args.length !== 4) {
-    console.error('Usage: node scripts/ra_boost/build_terms.mjs build PRODUCT.json SCOPES.json VALID_UNTIL_ISO OUTPUT.json');
+  if (command !== 'build' || args.length < 4 || args.length > 5) {
+    console.error('Usage: node scripts/ra_boost/build_terms.mjs build PRODUCT.json SCOPES.json VALID_UNTIL_ISO OUTPUT.json [STANDALONE|ADDON]');
     process.exitCode = 2;
   } else {
     try {
       const validUntilMs = Date.parse(args[2]);
-      const terms = buildRaBoostTerms({ product: readJson(args[0]), scopes: readJson(args[1]), validUntilMs });
+      const terms = buildRaBoostTerms({
+        product: readJson(args[0]), scopes: readJson(args[1]), validUntilMs,
+        ...(args[4] ? { saleMode: args[4] } : {}),
+      });
       fs.writeFileSync(args[3], JSON.stringify(terms, null, 2) + '\n', { flag: 'wx' });
       console.log(JSON.stringify({ ok: true, output: args[3], publicationDigest: terms.publicationDigest, termsSha256: validateRaBoostTerms(terms).termsSha256 }, null, 2));
     } catch (error) {

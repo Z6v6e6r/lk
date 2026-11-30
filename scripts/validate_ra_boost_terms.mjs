@@ -37,6 +37,7 @@ export function validateRaBoostTerms(raw, now = Date.now()) {
   if (policy?.productAmountMinor !== amountMinor) errors.push('AMOUNT_MISMATCH');
   if (policy?.durationDays !== durationDays) errors.push('DURATION_MISMATCH');
   if (policy?.saleEnabled !== true) errors.push('SALE_DISABLED');
+  if (policy?.saleMode !== 'STANDALONE' && policy?.saleMode !== 'ADDON') errors.push('SALE_MODE_MISSING');
   if (policy && policy.publicationDigest !== raBoostTermsDigest(policy)) errors.push('DIGEST_MISMATCH');
   return {
     ok: errors.length === 0,

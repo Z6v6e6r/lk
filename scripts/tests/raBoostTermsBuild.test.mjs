@@ -23,6 +23,8 @@ test('an exact product card and approved scopes produce a digest-bound published
   assert.equal(terms.state, 'PUBLISHED');
   assert.equal(terms.productAmountMinor, 880000);
   assert.equal(terms.durationDays, 7);
+  // #539: the weekly pass is a standalone product by default.
+  assert.equal(terms.saleMode, 'STANDALONE');
   assert.deepEqual(Object.values(terms.baseProducts).sort(), ['friendship', 'ra', 'residency']);
   assert.deepEqual(RA_BOOST_BASE_PRODUCTS, terms.baseProducts);
   assert.match(terms.publicationDigest, /^sha256:[0-9a-f]{64}$/);
@@ -39,4 +41,18 @@ test('the builder refuses inferred coverage, an open-ended policy or product dri
   }
   assert.throws(() => buildRaBoostTerms({ product, scopes: [{ targetKind: 'NEW_GAME', stationId: 'bad', scopeId: 'bad' }], validUntilMs: Date.now() + 86400000 }), /SCOPE_STATION_INVALID/);
   assert.throws(() => buildRaBoostTerms({ product, scopes, baseProducts: { 'not-a-uuid': 'ra' }, validUntilMs: Date.now() + 86400000 }), /BASE_PRODUCT_INVALID/);
+});
+
+test('a standalone snapshot needs no base product while an add-on snapshot does', () => {
+  const standalone = buildRaBoostTerms({ product, scopes, baseProducts: {}, validUntilMs: Date.now() + 86400000 });
+  assert.equal(standalone.saleMode, 'STANDALONE');
+  assert.deepEqual(standalone.baseProducts, {});
+  assert.equal(validateRaBoostTerms(standalone).ok, true);
+
+  assert.throws(() => buildRaBoostTerms({
+    product, scopes, baseProducts: {}, saleMode: 'ADDON', validUntilMs: Date.now() + 86400000,
+  }), /BASE_PRODUCTS_REQUIRED/);
+  assert.throws(() => buildRaBoostTerms({
+    product, scopes, saleMode: 'SOMETHING', validUntilMs: Date.now() + 86400000,
+  }), /SALE_MODE_INVALID/);
 });

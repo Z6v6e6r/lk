@@ -41,7 +41,7 @@ const providerFacts = {
 const terms = {
   tenantKey: tenant, state: 'PUBLISHED', currency: 'RUB', saleEnabled: true,
   publicationDigest: 'sha256:' + 'a'.repeat(64), validUntilMs: now + 120_000,
-  productId, productAmountMinor: amountMinor, durationDays: 7,
+  productId, productAmountMinor: amountMinor, durationDays: 7, saleMode: 'ADDON',
   baseProducts: { [baseProduct]: 'ra' },
   scopes: [{ targetKind: 'NEW_GAME', stationId, scopeId }],
   providerFacts,
@@ -50,6 +50,12 @@ const terms = {
   const body = Object.fromEntries(Object.entries(terms).filter(([key]) => key !== 'publicationDigest'));
   terms.publicationDigest = 'sha256:' + sha(JSON.stringify(canonical(body)));
 }
+const standaloneTerms = (() => {
+  const body = { ...terms, saleMode: 'STANDALONE', baseProducts: {} };
+  const rest = Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'publicationDigest'));
+  return { ...body, publicationDigest: 'sha256:' + sha(JSON.stringify(canonical(rest))) };
+})();
+const standaloneEnv = { LK1_RA_BOOST_CHECKOUT_TERMS: JSON.stringify(standaloneTerms) };
 const baseEnv = {
   LK1_RA_BOOST_CHECKOUT_ENABLED: 'true',
   LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED: 'true',
@@ -347,6 +353,33 @@ test('the active base subscription and the exact weekly product are required', a
     assert.equal(rejected.payload.code, 'RA_BOOST_PRODUCT_UNAVAILABLE');
     assert.equal(h.posts.length, 0);
   }
+});
+
+test('a standalone weekly pass is sold without any other subscription', async () => {
+  const h = new Harness({ env: standaloneEnv });
+  h.subscriptions = [];
+  const result = await h.run('PURCHASE');
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(result.payload.orderId, orderId);
+  assert.equal(h.posts.length, 1);
+  assert.equal(stateOf(h), 'HELD');
+
+  // The add-on contract keeps the explicit base-subscription requirement.
+  const addon = new Harness();
+  addon.subscriptions = [];
+  const blocked = await addon.run('PURCHASE');
+  assert.equal(blocked.statusCode, 409);
+  assert.equal(blocked.payload.code, 'RA_BOOST_BASE_SUBSCRIPTION_REQUIRED');
+  assert.equal(addon.posts.length, 0);
+
+  // One active weekly pass still blocks a second order in standalone mode.
+  const active = new Harness({ env: standaloneEnv });
+  active.subscriptions = [boostSubscription()];
+  const repeat = await active.run('PURCHASE', { key: 'operation-0002' });
+  assert.equal(repeat.statusCode, 409);
+  assert.equal(repeat.payload.code, 'RA_BOOST_ALREADY_ACTIVE');
+  assert.equal(active.posts.length, 0);
 });
 
 test('an active provider Boost blocks repeat purchase until it expires', async () => {

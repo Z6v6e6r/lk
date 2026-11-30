@@ -6,6 +6,13 @@ evidence, blockers and rollback are in
 [RA_BOOST_RELEASE.md](RA_BOOST_RELEASE.md). Checkout mechanics are in
 [RA_BOOST_CHECKOUT.md](RA_BOOST_CHECKOUT.md).
 
+## Standalone product contract
+
+The #539 standalone variant is implemented and waiting for the owner's confirmation:
+`saleMode: STANDALONE` sells the weekly pass without another subscription, while
+`ADDON` keeps the base-subscription requirement. Contract, parameters and evidence are
+in [RA_BOOST_STANDALONE_CONTRACT.md](RA_BOOST_STANDALONE_CONTRACT.md). Sales remain off.
+
 ## What changed since RC1
 
 - #540 is merged with current `main` (#539). The integration branch is

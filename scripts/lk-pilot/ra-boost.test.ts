@@ -23,7 +23,7 @@ const providerFacts = { activationDays: 0, type: "GROUP", variant: "DAYS", appli
   hasTimeRangeLimitation: false, hasDayTimeLimitation: false, availableStudios: [], availableTypes: [], availableDirections: [] };
 const terms = { providerFacts, tenantKey: "iSkq6G", state: "PUBLISHED", currency: "RUB", saleEnabled: true,
   publicationDigest: "sha256:" + "a".repeat(64), validUntilMs: Date.now() + 120_000,
-  productId: boostProduct, productAmountMinor: 880_000, durationDays: 7, baseProducts: { [baseProduct]: "residency" },
+  productId: boostProduct, productAmountMinor: 880_000, durationDays: 7, saleMode: "ADDON", baseProducts: { [baseProduct]: "residency" },
   scopes: [
     { targetKind: "NEW_GAME", stationId, scopeId: masterServiceId },
     { targetKind: "EXISTING_GAME", stationId, scopeId: masterServiceId },

@@ -10,7 +10,7 @@ const providerFacts = { activationDays: 0, type: 'GROUP', variant: 'DAYS', appli
 const terms = {
   tenantKey: 'iSkq6G', state: 'PUBLISHED', currency: 'RUB', saleEnabled: true,
   publicationDigest: 'sha256:' + 'a'.repeat(64), validUntilMs: Date.now() + 60000,
-  productId, productAmountMinor: 880000, durationDays: 7,
+  productId, productAmountMinor: 880000, durationDays: 7, saleMode: 'ADDON',
   baseProducts: { '33333333-3333-4333-8333-333333333333': 'ra' },
   scopes: [{ targetKind: 'NEW_GAME', stationId: '44444444-4444-4444-8444-444444444444',
     scopeId: '55555555-5555-4555-8555-555555555555' }],
@@ -41,6 +41,24 @@ test('wrong product, amount, term, tenant or disabled sale are rejected', () => 
   }
   assert.equal(validateRaBoostTerms({ ...terms, scopes: [] }).ok, false);
   assert.equal(validateRaBoostTerms({ ...terms, validUntilMs: Date.now() - 1000 }).ok, false);
+});
+
+test('the sale mode is explicit and the standalone pass needs no base product', () => {
+  const missing = { ...terms };
+  delete missing.saleMode;
+  missing.publicationDigest = raBoostTermsDigest(missing);
+  const missingResult = validateRaBoostTerms(missing);
+  assert.equal(missingResult.ok, false);
+  assert.ok(missingResult.errors.includes('SALE_MODE_MISSING'), missingResult.errors.join(','));
+
+  const standalone = { ...terms, saleMode: 'STANDALONE', baseProducts: {} };
+  standalone.publicationDigest = raBoostTermsDigest(standalone);
+  assert.equal(validateRaBoostTerms(standalone).ok, true);
+
+  // The add-on contract still refuses to publish without the products it prices.
+  const addon = { ...terms, saleMode: 'ADDON', baseProducts: {} };
+  addon.publicationDigest = raBoostTermsDigest(addon);
+  assert.equal(validateRaBoostTerms(addon).ok, false);
 });
 
 test('a changed policy field without a matching publication digest is rejected', () => {
