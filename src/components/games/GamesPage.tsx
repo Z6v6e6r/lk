@@ -104,6 +104,7 @@ import { persistServerGameDraftBeforeRedirect } from "../../utils/serverGameDraf
 import {
   getPendingSplitRosterPaymentConfirmation,
   removePendingSplitRosterPaymentConfirmation,
+  resolveSplitRosterPaymentLocator,
   savePendingSplitRosterPaymentConfirmation,
 } from "../../utils/splitRosterPaymentConfirmation";
 import { recoverGameExerciseId } from "../../utils/gameExerciseIdRecovery";
@@ -14667,15 +14668,22 @@ export default function GamesPage({
           }))
         : null;
 
+      if (paymentResult.data.canonicalConfirmed) {
+        removePendingSplitRosterPaymentConfirmation(paymentRef);
+        const confirmedRecord = await apiFetchPadelGameRecord(gameRecordId);
+        if (confirmedRecord.data) {
+          setActiveGameRecordStore(confirmedRecord.data);
+          setParticipants(Array.isArray(confirmedRecord.data.participants) ? confirmedRecord.data.participants : []);
+          setWaitlistPlayers(Array.isArray(confirmedRecord.data.waitlist) ? confirmedRecord.data.waitlist : []);
+          upsertGameRecordInStores(confirmedRecord.data, { communityMode: "if_exists" });
+        }
+        pushCabinetFlashNotice("Оплата участия подтверждена");
+        return;
+      }
+
       if (LEGACY_ROSTER_BRIDGE_ENABLED) {
-        const bookingId = paymentResult.data.bookingId?.trim() || "";
-        const operationType = preferredPaymentMode === "subscription"
-          ? "SUBSCRIPTION_BOOKING" as const
-          : "TRANSACTION" as const;
-        const operationId = operationType === "SUBSCRIPTION_BOOKING"
-          ? bookingId
-          : paymentResult.data.transactionId?.trim() || "";
-        if (!canonicalReservationId || !bookingId || !operationId) {
+        const locator = resolveSplitRosterPaymentLocator(preferredPaymentMode, paymentResult.data);
+        if (!canonicalReservationId || !locator) {
           setGameRosterError("Viva не вернула данные, необходимые для защищённой проверки оплаты");
           return;
         }
@@ -14683,9 +14691,7 @@ export default function GamesPage({
           gameId: gameRecordId,
           paymentRef,
           reservationId: canonicalReservationId,
-          operationType,
-          operationId,
-          bookingId,
+          ...locator,
           clientId: (profile.clientId ?? normalizedProfileId)?.trim() || null,
           createdAt: new Date().toISOString(),
         };

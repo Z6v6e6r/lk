@@ -37,6 +37,7 @@ import { PAYMENT_REF_QUERY_KEY } from "../../utils/paymentSync";
 import {
   getPendingSplitRosterPaymentConfirmation,
   removePendingSplitRosterPaymentConfirmation,
+  resolveSplitRosterPaymentLocator,
   savePendingSplitRosterPaymentConfirmation,
 } from "../../utils/splitRosterPaymentConfirmation";
 import { appendCurrentAuthModeToNavigableUrl } from "../../utils/authMode";
@@ -1614,15 +1615,16 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             }))
           : null;
 
+        if (paymentResult.data.canonicalConfirmed) {
+          removePendingSplitRosterPaymentConfirmation(paymentRef);
+          setSubmitting(null);
+          window.location.href = buildCabinetGameUrl(cabinetUrl, actualGame.id);
+          return;
+        }
+
         if (LEGACY_ROSTER_BRIDGE_ENABLED) {
-          const bookingId = paymentResult.data.bookingId?.trim() || "";
-          const operationType = resolvedPaymentMode === "subscription"
-            ? "SUBSCRIPTION_BOOKING" as const
-            : "TRANSACTION" as const;
-          const operationId = operationType === "SUBSCRIPTION_BOOKING"
-            ? bookingId
-            : paymentResult.data.transactionId?.trim() || "";
-          if (!canonicalReservationId || !bookingId || !operationId) {
+          const locator = resolveSplitRosterPaymentLocator(resolvedPaymentMode, paymentResult.data);
+          if (!canonicalReservationId || !locator) {
             setSubmitting(null);
             setDecisionError("Viva не вернула данные, необходимые для защищённой проверки оплаты");
             return;
@@ -1631,9 +1633,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             gameId: actualGame.id,
             paymentRef,
             reservationId: canonicalReservationId,
-            operationType,
-            operationId,
-            bookingId,
+            ...locator,
             clientId: profile.id?.trim() || null,
             createdAt: new Date().toISOString(),
           };

@@ -3981,6 +3981,7 @@ export interface PadelSplitPaymentResult {
   operationId?: string | null;
   gameId?: string | null;
   settlementState?: string | null;
+  canonicalConfirmed?: boolean;
   paymentUrl: string | null;
   toPay: number;
   toPayMinor: number | null;
@@ -8963,6 +8964,8 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
   const toPay = toPayMinor != null
     ? toPayMinor / 100
     : (toPayRaw > 10000 ? toPayRaw / 100 : toPayRaw);
+  const paymentUrl = extractPaymentUrl(data);
+  const transactionId = pickSplitPaymentTransactionId(data);
   const paymentModes = Array.isArray(data.paymentModes)
     ? data.paymentModes
       .filter((item): item is Record<string, unknown> => isRecord(item))
@@ -8982,7 +8985,13 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
     operationId: pickString(data, ["operationId"]) ?? null,
     gameId: pickString(data, ["gameId"]) ?? null,
     settlementState: pickString(data, ["settlementState"]) ?? null,
-    paymentUrl: extractPaymentUrl(data),
+    canonicalConfirmed: data.canonicalConfirmed === true && data.paid === true
+      && data.mode === "join" && data.selectedPaymentMode === "one_time"
+      && data.settlementState === "CONFIRMED" && toPayMinor === 0 && toPayRaw === 0
+      && !paymentUrl && Boolean(transactionId) && transactionId !== pickString(data, ["bookingId"])
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+        .test(pickString(data, ["reservationId"]) ?? ""),
+    paymentUrl,
     toPay,
     toPayMinor,
     shareAmount: pickNumeric(data, ["shareAmount"]) ?? null,
@@ -8995,7 +9004,7 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
     exerciseId: pickString(data, ["exerciseId", "vivaExerciseId"]) ?? null,
     bookingId: pickString(data, ["bookingId"]) ?? null,
     productId: pickString(data, ["productId"]) ?? null,
-    transactionId: pickSplitPaymentTransactionId(data),
+    transactionId,
     spot: pickNumeric(data, ["spot"]) ?? null,
     directionId: pickNumeric(data, ["directionId", "vivaDirectionId"]) ?? null,
     exerciseTypeId: pickNumeric(data, ["exerciseTypeId", "vivaExerciseTypeId"]) ?? null,
