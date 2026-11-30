@@ -140,9 +140,21 @@ only `lk_ra_boost_checkout_ops`; it never resets or extends
 status re-reads the transaction and the linked instance, and a frozen/refunded/
 expired instance cannot grant rights.
 
-Parity evidence: the local parity contract tests pass. The full 147 preimage test is
-blocked because the reviewed 5 825-node preimage `f8a6e1d4…` is not present; see
-blocker 3. No booking was created.
+Parity evidence: the local parity contract tests pass. `verify_graph_benefits.mjs`
+additionally executes the rule functions inside a real 147 graph and compares РАбуста
+with the ordinary РА product; on the residency-line candidate every comparison is
+identical. The full 147 preimage test and any booking execution remain blocked because
+the reviewed 5 825-node preimage `f8a6e1d4…` is not present; see blocker 3. No booking
+was created.
+
+Audit command (run by the release owner on the final graph):
+
+```sh
+node scripts/ra_boost/verify_graph_benefits.mjs /private/final.flow.json --json
+```
+
+It exits non-zero when a writer resolves a different plan, when the helper set is
+incomplete, when no writer exists or when the plan rule is missing.
 
 ### Booking scenario coverage
 
@@ -232,7 +244,8 @@ the currently stopped cancellation service.
 | `test:ra-boost-cup` (isolated ЦУП publication contract) | 6 tests, pass |
 | `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 16 scenarios, pass |
 | `test:ra-boost-release` (package, parity gate, install and rollback) | 7 tests, pass |
-| `test:ra-boost-scope` (scope proposal refusals) | 4 tests, pass |
+| `test:ra-boost-scope` (scope proposal refusals) | 5 tests, pass |
+| `test:ra-boost-graph-benefits` (rule audit fails closed) | 4 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
 | `test:subscription-critical-matrix` | 152/152 on this head (includes all new checkout/terms/contract/ingress/ЦУП tests) |
@@ -345,9 +358,13 @@ Rollback:
    graph, so the entitlement evidence cannot be skipped. #539 is pinned to
    `f8a6e1d4…`, which is absent locally. A bounded disk search found one 19 MB /
    5 831-node 147 flow (`/private/tmp/residency-147-rollout.*/dispatch-rc3/
-   candidate.flow.json`, sha256 `112b6959…`) from the residency line: its two
-   `LK1_PLAN_RULES` initializers do not contain the Boost UUID, so it is **not** the
-   reviewed preimage and was not used to claim parity. Until it is supplied the booking scenarios —
+   candidate.flow.json`, sha256 `112b6959…`) from the residency line. Its rule code was
+   executed with `verify_graph_benefits.mjs`: the plan-rule set carries an explicit
+   Boost rule and all three rule-bearing nodes (two booking writers and the price
+   router) resolve РАбуста exactly like the ordinary РА product — same plan key, same
+   first-free-event scopes, same ПРО money discount, no free ПРО visit. That is
+   rule-level parity on a real generation, **not** the reviewed preimage and **not** a
+   booking execution; it does not close this blocker. Until the exact graph is supplied the booking scenarios —
    game create/join, group training, tournament, free visit, surcharge, daily limit and
    ПРО — cannot be replayed on the real graph. **This is the mandatory open check that
    keeps the candidate at NO-GO.**

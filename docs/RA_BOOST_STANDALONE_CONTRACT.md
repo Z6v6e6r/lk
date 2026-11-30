@@ -159,7 +159,8 @@ LK1_RA_BOOST_CHECKOUT_TERMS=
 | `test:ra-boost-cup` | 6/6 |
 | `test:ra-boost-stand` (настоящий Node-RED, изолированный MongoDB, синтетическая Viva) | 16/16 |
 | `test:ra-boost-release` (пакет, паритетный гейт, установка, откат) | 7/7 |
-| `test:ra-boost-scope` (предложение области и отказы) | 4/4 |
+| `test:ra-boost-scope` (предложение области и отказы) | 5/5 |
+| `test:ra-boost-graph-benefits` (аудит правил в графе) | 4/4 |
 | `test:subscription-critical-matrix` | 152/152 |
 | `tsc -b` | чисто |
 
