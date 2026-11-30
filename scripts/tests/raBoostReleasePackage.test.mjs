@@ -26,13 +26,25 @@ async function artifacts(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-boost-package-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const { candidate } = composeStandGraph('STANDALONE');
-  fs.writeFileSync(path.join(root, 'graph.flow.json'), JSON.stringify(candidate, null, 2));
+  const graphBytes = Buffer.from(JSON.stringify(candidate, null, 2));
+  fs.writeFileSync(path.join(root, 'graph.flow.json'), graphBytes);
   // The rollback preimage is the same live graph without the RA Boost tab.
   const previous = candidate.filter((node) => !String(node.id).startsWith('lk_ra_boost_checkout_'));
   fs.writeFileSync(path.join(root, 'previous.flow.json'), JSON.stringify(previous, null, 2));
 
   const terms = termsFor('STANDALONE');
   fs.writeFileSync(path.join(root, 'terms.json'), JSON.stringify(terms, null, 2));
+
+  // Entitlement evidence for exactly these graph bytes, as the parity run emits it.
+  fs.writeFileSync(path.join(root, 'parity-receipt.json'), JSON.stringify({
+    schemaVersion: 1,
+    reviewedSourceSha256: 'f8a6e1d4732dabab8f4997dd281470b014e63636ad5234aeaa852d0ac153cd47',
+    candidateSha256: sha(graphBytes),
+    writers: 2,
+    planRule: true,
+    priceRouter: true,
+    checkedAt: '2026-12-01T00:00:00.000Z',
+  }, null, 2));
 
   const source = 'server {\n    location ^~ /lk/ {\n        alias /var/www/html/lk/;\n    }\n}\n';
   const built = buildRaBoostNginxCandidate(source, sha(source));
@@ -78,6 +90,8 @@ test('the package records exact hashes, a closed sale state and both orders', as
   assert.equal(manifest.rollback.order[0], 'close-new-orders');
   assert.deepEqual(manifest.warnings.filter((w) => w === 'CANCELLATION_GATEWAY_NOT_SUPPLIED'),
     ['CANCELLATION_GATEWAY_NOT_SUPPLIED']);
+  assert.equal(manifest.parity.candidateSha256, manifest.graph.finalSha256);
+  assert.equal(manifest.parity.writers, 2);
 
   const verified = verifyReleasePackage({ root });
   assert.equal(verified.ok, true, verified.problems.join(','));
@@ -108,6 +122,24 @@ test('a storefront bundle from a dirty tree or with a broken SRI is refused', as
     ...release, script: { ...release.script, integrity: 'sha384-' + 'A'.repeat(64) },
   }));
   assert.throws(() => buildReleasePackage({ root }), /STOREFRONT_INTEGRITY_MISMATCH/);
+});
+
+test('a package without matching 147 parity evidence is refused', async (t) => {
+  const { root } = await artifacts(t);
+  const receiptPath = path.join(root, 'parity-receipt.json');
+  const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+
+  fs.writeFileSync(receiptPath, JSON.stringify({ ...receipt, candidateSha256: sha(Buffer.from('other graph')) }));
+  assert.throws(() => buildReleasePackage({ root }), /PARITY_RECEIPT_CANDIDATE_MISMATCH/);
+
+  fs.writeFileSync(receiptPath, JSON.stringify({ ...receipt, writers: 1 }));
+  assert.throws(() => buildReleasePackage({ root }), /PARITY_WRITERS_INVALID/);
+
+  fs.writeFileSync(receiptPath, JSON.stringify({ ...receipt, planRule: false }));
+  assert.throws(() => buildReleasePackage({ root }), /PARITY_PLAN_RULE_MISSING/);
+
+  fs.rmSync(receiptPath);
+  assert.throws(() => buildReleasePackage({ root }), /PARITY_RECEIPT_MISSING/);
 });
 
 test('a package without the isolated ЦУП receipt or with a mismatched policy is refused', async (t) => {

@@ -47,7 +47,7 @@ blocker list is in the release packet.
 LOCAL: 36/36 checkout tests on an isolated MongoDB, 7/7 terms+builder, 10/10
 commercial contract+single-writer+gate+ingress, 6/6 isolated-ЦУП publication,
 16/16 checkout scenarios on a real Node-RED process with an isolated MongoDB and a
-synthetic Viva, 5/5 release-package install/rollback, 151/151 critical matrix,
+synthetic Viva, 6/6 release-package parity/install/rollback, 151/151 critical matrix,
 `tsc -b` clean. CI on `41ea61e3` passed the LK1 exact-head gate (7m42s) with the
 real-Mongo checkout case and monthly-mongodb. No provider payment, booking,
 deployment or real ЦУП publication was performed.

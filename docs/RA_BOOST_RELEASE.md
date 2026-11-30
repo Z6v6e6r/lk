@@ -231,7 +231,7 @@ the currently stopped cancellation service.
 | `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 10 tests, pass |
 | `test:ra-boost-cup` (isolated ЦУП publication contract) | 6 tests, pass |
 | `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 16 scenarios, pass |
-| `test:ra-boost-release` (package, install and rollback) | 5 tests, pass |
+| `test:ra-boost-release` (package, parity gate, install and rollback) | 6 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
 | `test:subscription-critical-matrix` | 152/152 on this head (includes all new checkout/terms/contract/ingress/ЦУП tests) |
@@ -289,7 +289,15 @@ Install (owner-approved target only):
    The composer applies #539 parity first and #540 checkout second, refuses a
    non-`f8a6e1d4…` 5 825-node preimage and writes `candidate.flow.json`,
    `contract.json` and `parameters.json` in a new private directory.
-2. Validate terms with `validate_ra_boost_terms.mjs`.
+2. Produce the entitlement evidence for the composed bytes and validate the terms:
+
+   ```sh
+   LK1_RA_BOOST_REVIEWED_SOURCE=/private/RC0.flow.json \
+   LK1_RA_BOOST_PARITY_RECEIPT=/private/ra-boost-release/parity-receipt.json \
+     node --test scripts/tests/lk1RaBoostParity.test.mjs
+   node scripts/validate_ra_boost_terms.mjs terms.json
+   node scripts/ra_boost/package_release.mjs verify /private/ra-boost-release
+   ```
 3. Install `ENABLED=true`, `NEW_ORDERS_ENABLED=false`; build the nginx candidate and
    install the two locations before the static `^~ /lk/` block plus the two limit
    zones:
@@ -325,7 +333,9 @@ Rollback:
    (`STOREFRONT_BUNDLE_DIRTY`) as well as an SRI mismatch.
 3. Approved station/service scope file for the eight screens; without it the policy
    builder rejects publication.
-4. Exact current 5 825-node preimage and target graph; #539 is pinned to
+4. Exact current 5 825-node preimage and target graph; the package now refuses to
+   verify without a `parity-receipt.json` whose `candidateSha256` equals the packaged
+   graph, so the entitlement evidence cannot be skipped. #539 is pinned to
    `f8a6e1d4…`, which is absent locally. A bounded disk search found one 19 MB /
    5 831-node 147 flow (`/private/tmp/residency-147-rollout.*/dispatch-rc3/
    candidate.flow.json`, sha256 `112b6959…`) from the residency line: its two

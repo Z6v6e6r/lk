@@ -30,6 +30,7 @@ const ROLES = Object.freeze({
   'previous-gateway.js': 'cancellation-rollback-gateway',
   'terms.json': 'policy-terms',
   'cup-receipt.json': 'cup-publication-receipt',
+  'parity-receipt.json': 'graph-parity-receipt',
   'lk.conf': 'nginx-candidate',
   'lk-guard.conf': 'nginx-guard',
 });
@@ -135,6 +136,7 @@ export function buildReleasePackage({ root, now = Date.now(), state = 'DISABLED'
   require_(find('nodered-rollback-graph').length === 1, 'ROLLBACK_GRAPH_MISSING');
   require_(find('policy-terms').length === 1, 'TERMS_MISSING');
   require_(find('cup-publication-receipt').length === 1, 'CUP_RECEIPT_MISSING');
+  require_(find('graph-parity-receipt').length === 1, 'PARITY_RECEIPT_MISSING');
   require_(find('nginx-candidate').length === 1, 'NGINX_MISSING');
   require_(find('storefront-manifest').length === 1, 'STOREFRONT_MANIFEST_MISSING');
 
@@ -157,6 +159,17 @@ export function buildReleasePackage({ root, now = Date.now(), state = 'DISABLED'
   require_(typeof receipt.publicationId === 'string' && receipt.publicationId.length >= 8, 'CUP_RECEIPT_ID_INVALID');
 
   require_(find('nginx-guard').length === 1, 'NGINX_GUARD_MISSING');
+  // The entitlement evidence must describe THIS graph and cover both writers, the plan
+  // rule and the price router; a receipt for another candidate is refused.
+  const parity = JSON.parse(fs.readFileSync(path.join(root, 'parity-receipt.json'), 'utf8'));
+  require_(parity.schemaVersion === 1, 'PARITY_RECEIPT_SCHEMA_INVALID');
+  require_(SHA256.test(parity.reviewedSourceSha256 || ''), 'PARITY_REVIEWED_SOURCE_INVALID');
+  require_(parity.candidateSha256 === graph.final.graphSha256, 'PARITY_RECEIPT_CANDIDATE_MISMATCH');
+  require_(Number.isSafeInteger(parity.writers) && parity.writers >= 2, 'PARITY_WRITERS_INVALID');
+  require_(parity.planRule === true, 'PARITY_PLAN_RULE_MISSING');
+  require_(parity.priceRouter === true, 'PARITY_PRICE_ROUTER_MISSING');
+  require_(typeof parity.checkedAt === 'string' && !Number.isNaN(Date.parse(parity.checkedAt)), 'PARITY_CHECKED_AT_INVALID');
+
   const ingress = checkIngress(
     fs.readFileSync(path.join(root, 'lk.conf')),
     fs.readFileSync(path.join(root, 'lk-guard.conf')),
@@ -187,6 +200,14 @@ export function buildReleasePackage({ root, now = Date.now(), state = 'DISABLED'
       state: receipt.state, verifiedProductId: receipt.verifiedProductId,
     },
     nginx: ingress,
+    parity: {
+      reviewedSourceSha256: parity.reviewedSourceSha256,
+      candidateSha256: parity.candidateSha256,
+      writers: parity.writers,
+      planRule: parity.planRule,
+      priceRouter: parity.priceRouter,
+      checkedAt: parity.checkedAt,
+    },
     storefront,
     bindings: graph.bindings,
     warnings: graph.warnings,
@@ -232,6 +253,11 @@ export function verifyReleasePackage({ root }) {
   if (manifest.graph?.finalSha256 === manifest.graph?.rollbackSha256) problems.push('GRAPH_NOT_DISTINCT');
   if (manifest.nginx?.locations !== 2) problems.push('NGINX_LOCATIONS_INVALID');
   if (manifest.cup?.digest !== manifest.policy?.termsSha256) problems.push('CUP_POLICY_MISMATCH');
+  if (manifest.parity?.candidateSha256 !== manifest.graph?.finalSha256) problems.push('PARITY_CANDIDATE_MISMATCH');
+  if (manifest.parity?.planRule !== true || manifest.parity?.priceRouter !== true
+    || !Number.isSafeInteger(manifest.parity?.writers) || manifest.parity.writers < 2) {
+    problems.push('PARITY_EVIDENCE_INCOMPLETE');
+  }
   if (!COMMIT.test(manifest.storefront?.sourceCommit || '')) problems.push('STOREFRONT_COMMIT_INVALID');
   return { ok: problems.length === 0, problems, manifest };
 }
