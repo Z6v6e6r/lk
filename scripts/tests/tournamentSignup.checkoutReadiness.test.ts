@@ -8,6 +8,26 @@ const pageSource = fs.readFileSync(
   "utf8",
 );
 
+test("Resident Day resumes only the exact selected one-time product after login", () => {
+  const source = ts.createSourceFile("page.tsx", pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const declarations = ["getTournamentCheckoutProducts", "findMatchingTournamentPaymentProduct"].map((name) => {
+    const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    assert.ok(declaration);
+    return declaration.getText(source);
+  });
+  const code = ts.transpileModule(declarations.join("\n"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const match = new Function(`${code}\nreturn findMatchingTournamentPaymentProduct;`)();
+  const ticket = { id: "ticket", source: "one-time", name: "День резидента" };
+  const owned = { ...ticket, source: "client-subscription" };
+  const checkout = { oneTimes: [ticket], clientSubscriptions: [owned], subscriptions: [] };
+  assert.equal(match(checkout, { ...ticket }, true), ticket);
+  assert.equal(match({ ...checkout, oneTimes: [] }, ticket, true), null);
+  assert.equal(match({ ...checkout, oneTimes: [{ ...ticket, id: "different-tariff" }] }, ticket, true), null);
+  assert.equal(match({ ...checkout, oneTimes: [] }, ticket, false), owned);
+});
+
 test("pilot card loads without the list and returning to the list does not reopen the card", () => {
   const source = ts.createSourceFile("page.tsx", pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let shouldLoadList: ts.Expression | undefined;
@@ -123,7 +143,7 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
       setCheckout: (value: null) => { state.checkout = value; },
       setActionLoading: (value: boolean) => { state.actionLoading = value; },
       setError: (value: string | null) => { state.error = value; },
-      setCheckoutResolvedFor: () => {}, checkoutRequestIdRef: { current: 0 }, detail: null, selectedTournament: null,
+      setCheckoutResolvedFor: () => {}, checkoutRequestIdRef: { current: 0 }, checkoutTournament: null,
       discountPrefetchRef: { current: null },
       getLkPilotAssetBase: () => null,
       findTournamentSkinPriceLabel: () => null,
@@ -133,6 +153,7 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
         return result;
       },
       apiFetchTournamentVivaPublicCheckout: async () => { throw new Error("Unexpected guest checkout"); },
+      isResidentDayTournament: () => false,
     };
     const loadCheckout = (mode: string) => {
       const promise = compile(loadBody!, { ...common, ...state })(mode);

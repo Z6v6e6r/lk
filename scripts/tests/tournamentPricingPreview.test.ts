@@ -4,9 +4,20 @@ import {
   buildTournamentPromoOnlyOfferFromProducts,
   buildTournamentPricingPreviewFromProducts,
   hasPromoOnlyTournamentProducts,
+  isResidentDayTournament,
   normalizeTournamentPricingPreviewSnapshot,
   normalizeTournamentPromoOnlyOfferSnapshot,
 } from "../../src/utils/tournamentPricingPreview.ts";
+
+test("recognizes Resident Day by Viva direction with a title fallback for older snapshots", () => {
+  assert.equal(isResidentDayTournament({ direction: { id: 7291 }, title: "Американо D+" }), true);
+  assert.equal(isResidentDayTournament({}, { directionId: "7291" }), true);
+  assert.equal(isResidentDayTournament({ direction: "Турнир Резидент", directionId: 7291 }), true);
+  assert.equal(isResidentDayTournament(null, { sourceTournamentSnapshot: { direction: { id: 7291 } } }), true);
+  assert.equal(isResidentDayTournament({}, { title: "«ДЕНЬ  РЕЗИДЕНТА»" }), true);
+  assert.equal(isResidentDayTournament({ direction: { id: 5278 } }, { title: "День резидента" }), false);
+  assert.equal(isResidentDayTournament({ title: "Резидентство ПадлхАБ" }), false);
+});
 
 test("builds full trigger label for multi-visit energy product", () => {
   const preview = buildTournamentPricingPreviewFromProducts([
