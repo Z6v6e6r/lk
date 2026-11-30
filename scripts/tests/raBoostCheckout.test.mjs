@@ -235,6 +235,7 @@ class Harness {
     const row = {
       _id: lockId, kind: 'RA_BOOST_CHECKOUT_V1', tenantKey: tenant, actorClientId: actorId,
       productId, state, attemptKey: sha('operation-0001'), amountMinor,
+      attemptNonce: crypto.randomUUID(),
       createdAt: iso(-120_000), updatedAt: iso(-120_000), ...over,
     };
     this.rows.set(lockId, row);
@@ -661,6 +662,143 @@ test('the composer adds the lock tab, insert node and duplicate-key recovery wir
   assert.ok(catcher.scope.includes('lk_ra_boost_checkout_insert_20261129'));
   assert.deepEqual(catcher.wires, [['lk_ra_boost_checkout_router_20261129']]);
   assert.throws(() => composeRaBoostCheckout(Buffer.from(JSON.stringify(candidate)), 'ra-boost-fixture'));
+});
+
+
+test('the composer wires admission into the router before any transport', () => {
+  const source = [
+    { id: 'lk1tab', type: 'tab' },
+    { id: 'lk1mongo', type: 'mongodb4-client' },
+    {
+      id: 'lk_subscription_booking_find_20260804', z: 'lk1tab', type: 'mongodb4',
+      collection: 'lk_subscription_daily_booking_ops', operation: 'find', clientNode: 'lk1mongo',
+    },
+  ];
+  const { candidate } = composeRaBoostCheckout(Buffer.from(JSON.stringify(source)), 'ra-boost-fixture');
+  const byId = new Map(candidate.map((node) => [node.id, node]));
+  const prepare = byId.get('lk_ra_boost_checkout_prepare_20261129');
+  assert.deepEqual(prepare.wires, [
+    ['lk_ra_boost_checkout_router_20261129'],
+    ['lk_ra_boost_checkout_response_20261129'],
+  ]);
+  // The transport node has no configured URL, so the router must be its only entry.
+  const http = byId.get('lk_ra_boost_checkout_http_20261129');
+  assert.equal(http.url, '');
+  assert.deepEqual(candidate.filter((node) => (node.wires ?? []).flat().includes(http.id))
+    .map((node) => node.id), ['lk_ra_boost_checkout_router_20261129']);
+});
+
+test('a purchase that is already paid records PAID on its first insert', async () => {
+  const h = new Harness();
+  h.payments.set(orderId, transaction({ status: 'PAID', paymentDate: iso(-1_000) }));
+  const result = await h.run('PURCHASE');
+  assert.equal(h.posts.length, 1);
+  const row = h.rows.get(lockId);
+  assert.equal(row.state, 'PAID');
+  assert.equal(row.orderId, orderId);
+  assert.equal(row.paymentUrl, undefined);
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.payload.status, 'PAID');
+  assert.equal(result.payload.paymentUrl, undefined);
+});
+
+test('a paid order recovered from reconciliation keeps its order id for status', async () => {
+  const h = new Harness();
+  h.createStatus = 500;
+  const paidTransaction = transaction({ status: 'PAID', paymentDate: iso(-5_000) });
+  h.setTransaction(paidTransaction);
+  h.clientTransactions = [paidTransaction];
+  const lost = await h.run('PURCHASE');
+  assert.equal(lost.statusCode, 202);
+  assert.equal(stateOf(h), 'UNRESOLVED');
+
+  const recovered = await h.run('PURCHASE');
+  assert.equal(h.posts.length, 1);
+  const row = h.rows.get(lockId);
+  assert.equal(row.state, 'PAID');
+  assert.equal(row.orderId, orderId);
+  assert.equal(recovered.payload.status, 'PAID');
+
+  // Without the durable order id this status call answers 404 and the paid order is lost.
+  const status = await h.run('STATUS');
+  assert.equal(status.statusCode, 200);
+  assert.equal(status.payload.status, 'PAID');
+  assert.equal(status.payload.orderId, orderId);
+});
+
+test('a delayed close cannot overwrite a replacement purchase generation', async () => {
+  const h = new Harness();
+  h.seedLock('ACTIVE', { orderId, paidAt: iso(-120_000), activatedAt: iso(-100_000), expiresAt: iso(6 * 86_400_000) });
+  h.setTransaction(transaction({ status: 'REFUND', paymentDate: iso(-120_000), refundSum: amountMinor }));
+  let fired = false;
+  h.updateHook = (phase, rows) => {
+    if (phase !== 'closedSaved' || fired) return;
+    fired = true;
+    // A replacement purchase reached ACTIVE while the delayed answer for the old order
+    // was still in flight. Its generation must not be reachable by the old filter.
+    Object.assign(rows().get(lockId), {
+      state: 'ACTIVE', orderId: secondOrderId, attemptKey: sha('operation-0002'),
+      attemptNonce: crypto.randomUUID(), createdAt: iso(-1_000),
+      paidAt: iso(-900), activatedAt: iso(-800), expiresAt: iso(6 * 86_400_000),
+    });
+  };
+  await h.run('STATUS');
+  assert.equal(fired, true);
+  const row = h.rows.get(lockId);
+  assert.equal(row.state, 'ACTIVE');
+  assert.equal(row.orderId, secondOrderId);
+});
+
+test('expired evidence on an earlier subscription page still releases the purchase', async () => {
+  const expired = instance({ expirationDate: iso(-1_000) });
+  const filler = Array.from({ length: 240 }, (_, index) => baseSubscription({
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(index).padStart(12, '0'),
+  }));
+  const h = new Harness();
+  h.seedLock('ACTIVE', { orderId, paidAt: iso(-120_000), activatedAt: iso(-100_000), expiresAt: iso(86_400_000) });
+  h.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-120_000) }));
+  h.instances = [expired, ...filler];
+  const status = await h.run('STATUS');
+  assert.equal(status.statusCode, 200);
+  assert.equal(status.payload.status, 'CLOSED');
+  assert.equal(stateOf(h), 'CLOSED');
+
+  // The same evidence must release the lock for the next week instead of blocking it.
+  const renew = new Harness();
+  renew.seedLock('ACTIVE', { orderId, paidAt: iso(-120_000), activatedAt: iso(-100_000), expiresAt: iso(86_400_000) });
+  renew.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-120_000) }));
+  renew.instances = [expired, ...filler];
+  renew.setOrderIds([secondOrderId]);
+  const purchase = await renew.run('PURCHASE', { key: 'operation-0002' });
+  assert.equal(purchase.statusCode, 200);
+  assert.equal(purchase.payload.status, 'AWAITING_PAYMENT');
+  assert.equal(purchase.payload.orderId, secondOrderId);
+  assert.equal(renew.posts.length, 1);
+});
+
+test('a terminal refund with refund evidence closes the attempt instead of stalling it', async () => {
+  const h = new Harness();
+  h.seedLock('ACTIVE', { orderId, paidAt: iso(-120_000), activatedAt: iso(-100_000), expiresAt: iso(6 * 86_400_000) });
+  h.setTransaction(transaction({
+    status: 'REFUND', paymentDate: iso(-120_000), refundSum: amountMinor,
+    transactionRefunds: [{ id: 'ffffffff-ffff-4fff-8fff-ffffffffffff' }],
+  }));
+  const status = await h.run('STATUS');
+  assert.equal(status.statusCode, 200);
+  assert.equal(status.payload.status, 'CLOSED');
+  assert.equal(stateOf(h), 'CLOSED');
+});
+
+test('an instance without a transaction link is not activation evidence', async () => {
+  const h = new Harness();
+  h.seedLock('PAID', { orderId, paidAt: iso(-30_000) });
+  h.setTransaction(transaction({ status: 'PAID', paymentDate: iso(-30_000) }));
+  const { transactionId, ...unlinked } = instance();
+  assert.equal(transactionId, orderId);
+  h.instances = [unlinked];
+  const status = await h.run('STATUS');
+  assert.equal(status.payload.status, 'PAID');
+  assert.equal(stateOf(h), 'PAID');
 });
 
 const mongoUri = process.env.RA_BOOST_MONGO_URI;

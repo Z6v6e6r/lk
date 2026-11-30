@@ -153,12 +153,16 @@ const raBoostTransactionMatches = (transaction, actorClientId, orderId) => {
     || transaction.sum !== line.cost
     || ![transaction.discount, line.discount].every((value) => value === null || value === undefined || value === 0)
     || transaction.toPay !== raBoostAmountMinor || line.cost !== raBoostAmountMinor
-    || (transaction.currency !== null && transaction.currency !== undefined && transaction.currency !== 'RUB')
-    || raBoostRefunded(transaction, line)) return null;
+    || (transaction.currency !== null && transaction.currency !== undefined && transaction.currency !== 'RUB')) return null;
   const state = raBoostTransactionState(transaction);
   if (!state) return null;
+  // Identity and amounts are verified before the state. A terminal refund or cancellation
+  // closes the attempt even when refund evidence is present: the evidence explains the
+  // terminal state instead of contradicting it. Refund evidence on a non-terminal
+  // transaction still means the provider answer is inconsistent.
   if (['REFUND', 'REFUNDED', 'CANCELLED', 'CANCELED', 'FAILED', 'REJECTED', 'EXPIRED'].includes(state))
     return { state: 'CLOSED' };
+  if (raBoostRefunded(transaction, line)) return null;
   const paidAt = raBoostInstant(transaction.paymentDate);
   if (state === 'PAID' && Number.isFinite(paidAt) && paidAt > 0 && paidAt <= Date.now()) {
     return [transaction.paidAmountMinor, transaction.amountPaidMinor]
@@ -167,13 +171,16 @@ const raBoostTransactionMatches = (transaction, actorClientId, orderId) => {
   }
   return state === 'UNPAID' && !transaction.paymentDate ? { state: 'PENDING' } : null;
 };
+const raBoostInstanceLinks = (row) => [row?.transactionId, row?.transactionUuid, row?.transaction?.id,
+  row?.transaction?.uuid, row?.transaction?.transactionId].filter((value) => value !== null && value !== undefined);
 const raBoostInstance = (row, actorClientId, orderId, paidAt) => {
+  const links = raBoostInstanceLinks(row);
   if (!raBoostObj(row) || raBoostProductIds(row)[0] !== raBoostProductId
     || [row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId]
       .some((value) => value !== null && value !== undefined && value !== actorClientId)
-    || [row.transactionId, row.transactionUuid, row.transaction?.id, row.transaction?.uuid,
-      row.transaction?.transactionId].filter((value) => value !== null && value !== undefined)
-      .some((value) => value !== orderId)
+    // An instance without a transaction alias is not evidence for this order: an unrelated
+    // active instance of the same product must never be reported as this purchase.
+    || !links.length || links.some((value) => value !== orderId)
     || row.isFrozen === true || row.frozenUntil || row.holdUntil || row.status !== 'ACTIVE') return null;
   const activatedAt = raBoostInstant(row.activationDate);
   const expiresAt = raBoostInstant(row.expirationDate);

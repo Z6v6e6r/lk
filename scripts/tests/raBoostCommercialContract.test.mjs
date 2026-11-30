@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   parseRaBoostPurchaseResponse,
   parseRaBoostStatusResponse,
+  raBoostPaidVerdict,
   RA_BOOST_AMOUNT_MINOR,
   RA_BOOST_PRODUCT_ID,
 } from '../../src/components/subscription-storefront/raBoostCommercialContract.ts';
@@ -60,6 +61,61 @@ test('status requires server activation evidence and rejects a foreign order', (
     amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt: past, expiresAt: past,
   }));
 });
+
+test('server activation instants are accepted in the numeric wire format', () => {
+  const activatedAt = Date.now() - 1000;
+  const expiresAt = Date.now() + 7 * 86400000;
+  const purchase = parseRaBoostPurchaseResponse(200, {
+    contractVersion: 1, action: 'PURCHASE', status: 'ACTIVE', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt, expiresAt,
+  });
+  assert.equal(purchase.status, 'ACTIVE');
+  assert.equal(purchase.activatedAt, activatedAt);
+  assert.equal(purchase.expiresAt, expiresAt);
+
+  const status = parseRaBoostStatusResponse(200, {
+    contractVersion: 1, action: 'STATUS', status: 'ACTIVE', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt, expiresAt,
+  });
+  assert.equal(status.activatedAt, activatedAt);
+
+  // A non-instant activation date is ignored, but a non-instant expiry is not evidence.
+  assert.equal(parseRaBoostPurchaseResponse(200, {
+    contractVersion: 1, action: 'PURCHASE', status: 'ACTIVE', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt: 'yesterday', expiresAt,
+  }).activatedAt, undefined);
+  assert.throws(() => parseRaBoostPurchaseResponse(200, {
+    contractVersion: 1, action: 'PURCHASE', status: 'ACTIVE', orderId,
+    amountMinor: RA_BOOST_AMOUNT_MINOR, currency: 'RUB', activatedAt, expiresAt: 'yesterday',
+  }));
+});
+
+test('a local paid marker is released only by a verified closed status', () => {
+  const activatedAt = Date.now() - 1000;
+  const expiresAt = Date.now() + 7 * 86400000;
+  assert.equal(raBoostPaidVerdict(null), 'unverified');
+  assert.equal(raBoostPaidVerdict({ status: 'ACTIVE', orderId, activatedAt, expiresAt }), 'active');
+  assert.equal(raBoostPaidVerdict({ status: 'CLOSED', orderId }), 'closed');
+  assert.equal(raBoostPaidVerdict({ status: 'PAID', orderId }), 'pending');
+  assert.equal(raBoostPaidVerdict({ status: 'UNKNOWN', code: 'RA_BOOST_RIGHTS_LOCKED' }), 'pending');
+});
+
+test('a saved attempt without a transaction id is reconciled instead of ignored', async () => {
+  const fs = await import('node:fs');
+  const source = fs.readFileSync(new URL('../../src/components/subscription-storefront/zeroCheckoutPayment.ts', import.meta.url), 'utf8');
+  const confirm = source.slice(source.indexOf('async function confirmRaBoostPayment'), source.indexOf('async function resumeRaBoostPayment'));
+  const resume = source.slice(source.indexOf('async function resumeRaBoostPayment'), source.indexOf('export async function confirmZeroPayment'));
+  for (const [name, block] of [['confirm', confirm], ['resume', resume]]) {
+    assert.match(block, /if \(!attempt\.transactionId\) \{/, name + ' must reconcile a saved key without an order id');
+    assert.match(block, /createRaBoostOrder\(attempt\.paymentRef\)/, name + ' must resume the server-owned lock');
+    assert.match(block, /transactionId: resumed\.orderId/, name + ' must persist the recovered order id');
+    assert.doesNotMatch(block, /if \(!attempt\.transactionId\) return pending;/, name + ' must not stop at a no-op');
+  }
+  // An expired or refunded week releases the marker so the next week can be bought.
+  assert.match(source, /raBoostRevalidatedPaid\(existing\)/);
+  assert.match(source, /clearAttempt\(key\);/);
+});
+
 test('the storefront RA Boost path is the only writer and never falls through to direct Viva', async () => {
   const fs = await import('node:fs');
   const source = fs.readFileSync(new URL('../../src/components/subscription-storefront/zeroCheckoutPayment.ts', import.meta.url), 'utf8');

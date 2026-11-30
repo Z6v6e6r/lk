@@ -67,7 +67,10 @@ const find = (phase, filter, limit = 2) => {
 const update = (phase, fromState, change, options = {}) => {
   clean();
   op.phase = phase;
-  const filter = fromState === null ? { _id: op.key } : { _id: op.key, state: fromState };
+  // Every write is bound to the observed purchase generation, not only to the state
+  // name: a delayed answer from a closed purchase must never mutate its replacement.
+  const filter = { _id: op.key, ...(fromState === null ? {} : { state: fromState }),
+    ...(op.gen?.attemptNonce ? { attemptNonce: op.gen.attemptNonce } : {}) };
   msg.payload = [filter, change, { ...options, writeConcern: { w: 'majority' } }];
   return out(2);
 };
@@ -77,17 +80,43 @@ const insert = (phase, document) => {
   msg.payload = document;
   return out(3);
 };
-const newLock = (state) => ({
-  _id: op.key, kind: raBoostKind, tenantKey: tenant, actorClientId: actor.clientId,
-  productId: raBoostProductId, state, attemptKey: keyHash(), amountMinor: raBoostAmountMinor,
-  createdAt: nowIso(), updatedAt: nowIso(),
-});
-const resetLock = (state) => ({
-  $set: {
-    state, attemptKey: keyHash(), amountMinor: raBoostAmountMinor, createdAt: nowIso(), updatedAt: nowIso(),
-  },
-  $unset: { orderId: '', paymentUrl: '', paidAt: '', activatedAt: '', expiresAt: '', evidenceSha256: '', closedReason: '' },
-});
+// Each purchase generation carries its own nonce. It is written with the lock and
+// repeated in every compare-and-set filter, so a response from a previous purchase
+// cannot reach the current one.
+const newGeneration = () => ({ attemptKey: keyHash(), attemptNonce: nodeCrypto.randomUUID() });
+const adoptGeneration = (state) => {
+  if (!op.nextGeneration) return;
+  op.gen = { ...op.nextGeneration };
+  op.lock = { state, attemptKey: op.nextGeneration.attemptKey,
+    attemptNonce: op.nextGeneration.attemptNonce, createdAt: op.nextCreatedAt };
+  op.nextGeneration = null;
+  op.nextCreatedAt = null;
+};
+const newLock = (state) => {
+  const generation = newGeneration();
+  const createdAt = nowIso();
+  op.nextGeneration = generation;
+  op.nextCreatedAt = createdAt;
+  return {
+    _id: op.key, kind: raBoostKind, tenantKey: tenant, actorClientId: actor.clientId,
+    productId: raBoostProductId, state, attemptKey: generation.attemptKey,
+    attemptNonce: generation.attemptNonce, amountMinor: raBoostAmountMinor,
+    createdAt, updatedAt: createdAt,
+  };
+};
+const resetLock = (state) => {
+  const generation = newGeneration();
+  const createdAt = nowIso();
+  op.nextGeneration = generation;
+  op.nextCreatedAt = createdAt;
+  return {
+    $set: {
+      state, attemptKey: generation.attemptKey, attemptNonce: generation.attemptNonce,
+      amountMinor: raBoostAmountMinor, createdAt, updatedAt: createdAt,
+    },
+    $unset: { orderId: '', paymentUrl: '', paidAt: '', activatedAt: '', expiresAt: '', evidenceSha256: '', closedReason: '' },
+  };
+};
 const lockExact = (row) => raBoostObj(row) && row._id === op.key && row.kind === raBoostKind
   && row.tenantKey === tenant && row.actorClientId === actor?.clientId && row.productId === raBoostProductId;
 const purchaseReply = (row) => reply(200, {
@@ -140,7 +169,10 @@ const releaseAndContinue = (fromState, reason) => {
   return releaseToClosed(fromState, reason);
 };
 const savePaid = (fromState, paidAt) => update('paidSaved', fromState, {
-  $set: { state: 'PAID', paidAt, updatedAt: nowIso() },
+  // The recovered order ID is durable evidence. Without it the next status request
+  // answers 404 and a paid purchase can never be resumed or activated.
+  $set: { state: 'PAID', paidAt, orderId: op.orderId, updatedAt: nowIso() },
+  $unset: { paymentUrl: '' },
 });
 const saveHeld = (fromState, orderId, paymentUrlValue) => update('createdSaved', fromState, {
   $set: { state: 'HELD', orderId, paymentUrl: paymentUrlValue, amountMinor: raBoostAmountMinor, updatedAt: nowIso() },
@@ -211,6 +243,7 @@ if (op.phase === 'lock' || op.phase === 'lockRace') {
   }
   const row = msg.payload[0];
   if (!lockExact(row)) return conflict('RA_BOOST_ATTEMPT_CONFLICT');
+  op.gen = { attemptKey: row.attemptKey, attemptNonce: row.attemptNonce };
   if (op.action === 'STATUS') {
     op.lock = row;
     op.orderId = row.orderId;
@@ -248,6 +281,7 @@ if (op.phase === 'subscriptions') {
 }
 if (op.phase === 'claimed') {
   if (!ack() || msg.payload.matchedCount !== 1 || msg.payload.modifiedCount !== 1) return find('lockRace', { _id: op.key }, 1);
+  adoptGeneration('DISPATCHING');
   return http('dispatched', 'POST', raBoostUser + '/transactions', false, {
     clientPhone: actor.phone,
     failUrl: config.returnUrl, failRedirectUrl: config.returnUrl, failureRedirectUrl: config.returnUrl,
@@ -260,6 +294,9 @@ if (op.phase === 'claimed') {
 }
 if (op.phase === 'inserted') {
   if (!ack()) return find('lockRace', { _id: op.key }, 1);
+  // A first purchase has no loaded lock. Adopt the inserted generation before any
+  // later phase can read op.lock or write with the wrong generation.
+  adoptGeneration('DISPATCHING');
   return http('dispatched', 'POST', raBoostUser + '/transactions', false, {
     clientPhone: actor.phone,
     failUrl: config.returnUrl, failRedirectUrl: config.returnUrl, failureRedirectUrl: config.returnUrl,
@@ -325,7 +362,11 @@ if (op.phase === 'closedSaved') {
 }
 if (op.phase === 'paidSaved') {
   if (!ack() || msg.payload.matchedCount !== 1) return find('lockRace', { _id: op.key }, 1);
+  // The acked write is the current view: activation scanning below must see PAID even
+  // when this purchase started from DISPATCHING, UNRESOLVED or a fresh insert.
+  op.lock = { ...op.lock, state: 'PAID' };
   op.page = 0;
+  op.evidence = null;
   return readInstances('instances', 0);
 }
 if (op.phase === 'reconcile') {
@@ -375,6 +416,13 @@ if (op.phase === 'instances') {
     });
   }
   const rows = msg.payload.content;
+  // Link, freeze and expiry evidence is accumulated across every page. A linked
+  // instance on an earlier page must not be forgotten when the scan advances.
+  op.evidence = op.evidence || { frozen: false, expired: false };
+  for (const row of rows) {
+    op.evidence.frozen ||= instanceFrozen(row);
+    op.evidence.expired ||= instanceExpired(row);
+  }
   const matched = rows.map((row) => ({ row, verdict: instanceLinked(row, op.lock.paidAt) }))
     .find((entry) => entry.verdict);
   if (matched) {
@@ -386,14 +434,12 @@ if (op.phase === 'instances') {
     op.page = msg.payload.number + 1;
     return readInstances('instances', op.page);
   }
-  const frozen = rows.some((row) => instanceFrozen(row));
-  if (frozen) {
+  if (op.evidence.frozen) {
     return op.action === 'STATUS'
       ? reply(200, statusBody('UNKNOWN', { code: 'RA_BOOST_RIGHTS_LOCKED' }))
       : reply(409, { code: 'RA_BOOST_RIGHTS_LOCKED' });
   }
-  const expired = rows.some((row) => instanceExpired(row));
-  if (expired) return op.action === 'PURCHASE'
+  if (op.evidence.expired) return op.action === 'PURCHASE'
     ? releaseAndContinue('ACTIVE', 'EXPIRED') : releaseToClosed('ACTIVE', 'EXPIRED');
   if (op.lock.state === 'PAID') {
     return op.action === 'STATUS'
@@ -428,6 +474,7 @@ if (op.phase === 'transaction') {
     return savePaid(op.lock.state, state.paidAt);
   }
   op.page = 0;
+  op.evidence = null;
   return readInstances('instances', 0);
 }
 if (op.phase === 'verifyActive') {
@@ -438,11 +485,17 @@ if (op.phase === 'verifyActive') {
   if (state.state !== 'PAID') return conflict('RA_BOOST_RIGHTS_UNVERIFIED');
   op.lock.paidAt = state.paidAt;
   op.page = 0;
+  op.evidence = null;
   return readInstances('verifyActiveInstances', 0);
 }
 if (op.phase === 'verifyActiveInstances') {
   if (!readOk() || !pageBound(msg.payload, op.page)) return conflict('RA_BOOST_RIGHTS_UNVERIFIED');
   const rows = msg.payload.content;
+  op.evidence = op.evidence || { frozen: false, expired: false };
+  for (const row of rows) {
+    op.evidence.frozen ||= instanceFrozen(row);
+    op.evidence.expired ||= instanceExpired(row);
+  }
   const matched = rows.map((row) => ({ row, verdict: instanceLinked(row, op.lock.paidAt) }))
     .find((entry) => entry.verdict);
   if (matched) {
@@ -456,8 +509,8 @@ if (op.phase === 'verifyActiveInstances') {
     op.page = msg.payload.number + 1;
     return readInstances('verifyActiveInstances', op.page);
   }
-  if (rows.some((row) => instanceFrozen(row))) return conflict('RA_BOOST_RIGHTS_LOCKED');
-  if (rows.some((row) => instanceExpired(row))) return releaseAndContinue('ACTIVE', 'EXPIRED');
+  if (op.evidence.frozen) return conflict('RA_BOOST_RIGHTS_LOCKED');
+  if (op.evidence.expired) return releaseAndContinue('ACTIVE', 'EXPIRED');
   return conflict('RA_BOOST_RIGHTS_UNAVAILABLE');
 }
 return unavailable();

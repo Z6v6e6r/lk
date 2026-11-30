@@ -147,7 +147,10 @@ export function composeRaBoostCheckout(liveBytes, deploymentId) {
       upload: false,
       wires: [[ids.options]],
     }),
-    fn('prepare', ['http', 'response']),
+    // prepare admits the request and sets the initial _raBoost phase. The router's start
+    // branch owns the first provider URL, method and authorization, while the HTTP node
+    // has no configured URL, so prepare must enter the router before any transport.
+    fn('prepare', ['router', 'response']),
     fn('options', ['optionsResponse']),
     fn('router', ['http', 'find', 'update', 'insert', 'response']),
     mongo('find', 'find'),

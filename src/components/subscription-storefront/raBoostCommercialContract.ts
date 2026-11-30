@@ -37,7 +37,13 @@ function readOrderId(value: unknown): string | null {
   return typeof value === 'string' && UUID.test(value) ? value : null;
 }
 
+/**
+ * The Node-RED route emits activation instants as numeric epoch milliseconds
+ * (`Date.parse` results). Strings are still accepted for compatibility, but the
+ * server format must never be rejected as an unconfirmed activation.
+ */
 function readInstant(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : null;
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
 }
 
@@ -79,6 +85,21 @@ export function parseRaBoostPurchaseResponse(status: number, payload: unknown): 
     return { status: 'CLOSED', ...(orderId ? { orderId } : {}), amountMinor: RA_BOOST_AMOUNT_MINOR };
   }
   throw new RaBoostContractError('Не удалось подтвердить результат покупки. Проверьте статус перед новой попыткой.');
+}
+
+/**
+ * What a saved paid marker still means. The browser marker is UX state; the server
+ * answer decides whether the attempt stays active, is still pending, or was closed by
+ * expiry/refund and is therefore free for a later purchase. A missing answer keeps the
+ * marker so a network error can never cause a second charge.
+ */
+export type RaBoostPaidVerdict = 'active' | 'pending' | 'closed' | 'unverified';
+
+export function raBoostPaidVerdict(status: RaBoostStatus | null): RaBoostPaidVerdict {
+  if (!status) return 'unverified';
+  if (status.status === 'ACTIVE') return 'active';
+  if (status.status === 'CLOSED') return 'closed';
+  return 'pending';
 }
 
 export function parseRaBoostStatusResponse(status: number, payload: unknown): RaBoostStatus {
