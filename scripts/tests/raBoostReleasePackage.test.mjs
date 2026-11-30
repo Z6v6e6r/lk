@@ -12,11 +12,14 @@ import test from 'node:test';
 import { buildReleasePackage, verifyReleasePackage } from '../ra_boost/package_release.mjs';
 import { publishPolicy } from '../ra_boost/publish_policy.mjs';
 import { buildRaBoostNginxCandidate, raBoostGuard } from '../nginx/prepare_ra_boost_checkout.mjs';
-import { composeStandGraph, productId, startStand, termsFor } from './support/raBoostStand.mjs';
+import {
+  composeStandGraph, nodeRedAvailable, productId, startStand, termsFor,
+} from './support/raBoostStand.mjs';
 import { startIsolatedCup } from './support/isolatedCup.mjs';
 
 const uri = process.env.RA_BOOST_MONGO_URI;
-const skip = !uri;
+// The install rehearsal needs a live node-red; CI without it must skip, not hang.
+const skip = !uri || !nodeRedAvailable;
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 async function artifacts(t) {

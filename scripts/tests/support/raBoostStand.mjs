@@ -16,9 +16,12 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { composeRaBoostCheckout } from '../../patch_nodered_ra_boost_checkout.mjs';
+
+/** A stand needs a real node-red binary; without it the suite skips rather than hangs. */
+export const nodeRedAvailable = spawnSync('node-red', ['--version'], { stdio: 'ignore' }).status === 0;
 
 export const tenant = 'iSkq6G';
 export const productId = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
@@ -409,7 +412,16 @@ export async function startStand({
     }
     child = null;
   };
-  await boot();
+  try {
+    await boot();
+  } catch (error) {
+    // A failed boot must not leave the synthetic provider listening: an open handle
+    // keeps the test process alive and turns a failure into a hang.
+    await stop();
+    await viva.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 
   const post = async (route, payload, { key = 'stand-operation-0001', token = actorToken } = {}) => {
     const headers = { 'content-type': 'application/json', 'x-correlation-id': crypto.randomUUID() };
