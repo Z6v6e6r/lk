@@ -524,6 +524,8 @@ jobs:
           scripts/tests/raBoostTermsBuild.test.mjs
           scripts/tests/raBoostCommercialContract.test.mjs
           scripts/tests/raBoostCheckoutIngress.test.mjs
+          scripts/tests/raBoostCupPublication.test.mjs
+          scripts/tests/raBoostReleasePackage.test.mjs
           scripts/tests/subscriptionRejoin.test.ts
           scripts/tests/subscriptionRejoinGateway.test.mjs
           scripts/tests/subscriptionRejoinPatch.test.mjs

@@ -287,14 +287,19 @@ function writeStand(dir) {
   if (!fs.existsSync(driver)) fs.symlinkSync(source, driver, 'dir');
 }
 
-function buildFlow(mode) {
+/** The exact production composition of the RA Boost checkout onto a live graph. */
+export function composeStandGraph(mode = 'STANDALONE') {
   const base = [
     { id: 'stand_tab', type: 'tab', label: 'stand base' },
     { id: 'stand_mongo_client', type: 'mongodb4-client' },
     { id: 'lk_subscription_booking_find_20260804', z: 'stand_tab', type: 'mongodb4',
       collection: 'lk_subscription_daily_booking_ops', operation: 'find', clientNode: 'stand_mongo_client' },
   ];
-  const { candidate } = composeRaBoostCheckout(Buffer.from(JSON.stringify(base)), 'stand-' + mode.toLowerCase());
+  return composeRaBoostCheckout(Buffer.from(JSON.stringify(base)), 'stand-' + mode.toLowerCase());
+}
+
+/** Replace only the two I/O leaves; every business node keeps its production type and body. */
+export function standFlow(candidate) {
   const operations = { find: 'stand-find', insertOne: 'stand-insert', updateOne: 'stand-update' };
   const nodes = candidate.map((node) => {
     if (node.collection === 'lk_ra_boost_checkout_ops') {
@@ -305,7 +310,9 @@ function buildFlow(mode) {
     if (node.type === 'mongodb4' || node.type === 'mongodb4-client') return { ...node, type: 'stand-inert' };
     return node;
   });
-  const tabId = nodes.find((node) => node.id === 'lk_ra_boost_checkout_tab_20261129').id;
+  const tabId = nodes.find((node) => node.id === 'lk_ra_boost_checkout_tab_20261129')?.id
+    ?? nodes.find((node) => node.type === 'tab')?.id;
+  if (!tabId) throw new Error('STAND_TAB_MISSING');
   // Diagnostics: persist every caught node error so a stand failure is explainable.
   const catcher = nodes.find((node) => node.type === 'catch');
   if (catcher) catcher.wires.push(['stand_error_fn']);
@@ -346,11 +353,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function startStand({
   mode = 'STANDALONE', mongoUri, dbName = 'ra_boost_stand',
   newOrders = true, terms: termsOverride = null, orderIds = null,
+  flowNodes = null, enabled = true,
 } = {}) {
   if (!mongoUri) throw new Error('STAND_MONGO_URI_REQUIRED');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-boost-stand-'));
   writeStand(dir);
-  const flow = buildFlow(mode);
+  const flow = standFlow(flowNodes ?? composeStandGraph(mode).candidate);
   fs.writeFileSync(path.join(dir, 'flows.json'), JSON.stringify(flow));
   const state = vivaState();
   if (orderIds) { state.orderIds = orderIds; state.transactions.set(orderIds[0], transaction({ id: orderIds[0] })); }
@@ -363,7 +371,7 @@ export async function startStand({
     STAND_DB: dbName,
     STAND_VIVA_BASE: 'http://127.0.0.1:' + viva.port,
     STAND_SERVICE_TOKEN: serviceToken,
-    LK1_RA_BOOST_CHECKOUT_ENABLED: 'true',
+    LK1_RA_BOOST_CHECKOUT_ENABLED: enabled ? 'true' : 'false',
     LK1_RA_BOOST_CHECKOUT_NEW_ORDERS_ENABLED: newOrders ? 'true' : 'false',
     LK1_RA_BOOST_CHECKOUT_TERMS: JSON.stringify(terms),
     LK1_RA_BOOST_CHECKOUT_RETURN_URL: returnUrl,

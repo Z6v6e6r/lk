@@ -93,16 +93,25 @@ direction/type drift, empty scopes and a past validity. The snapshot carries
 and the Node-RED contract reject a mismatched digest. `baseProducts` contains the
 confirmed IDs for РА, Резидентство and Дружба.
 
-Isolated stand rehearsal: a synthetic exact card plus synthetic station/service
-scopes builds a valid snapshot, and the checkout harness runs purchase, HELD, PAID,
-ACTIVE, refund, freeze and status against a synthetic Viva. This proves the
-procedure, not a ЦУП publication.
+Publication contract: `scripts/ra_boost/publish_policy.mjs` publishes only into an
+isolated ЦУП origin (loopback, RFC1918 or `.test`), refuses an unvalidated snapshot,
+an inferred/empty scope and a target that is not isolated, and verifies the read-back
+digest before returning a receipt. `scripts/tests/support/isolatedCup.mjs` implements
+the contract the production adapter must provide: an allowlisted VERIFIED SKU mapping,
+digest recomputation, versioning, idempotent republication, suspend/restore and
+read-back.
 
-**Blockers:** there is no approved station/service scope file in the repository; the
-available ЦУП adapter is preview/advisory-only and no isolated ЦУП credentials exist.
-No publication was attempted. `LK1_RA_BOOST_CHECKOUT_TERMS` stays empty and
-`NEW_ORDERS_ENABLED=false` until the owner supplies the scope file and a working
-adapter.
+Evidence (LOCAL/stand): a validated snapshot publishes with a stable digest,
+republication is idempotent and a changed policy is versioned, an unverified SKU, a
+drifted digest, empty coverage and inconsistent provider evidence are refused, a
+non-isolated target is refused, and suspension stops new sales without deleting a
+publication. This proves the procedure; it is not a production ЦУП publication.
+
+**Blockers:** there is no approved station/service scope file in the repository, and
+the production ЦУП adapter/instance is still external (the #157 adapter remains
+preview-only). No publication was attempted against a real ЦУП.
+`LK1_RA_BOOST_CHECKOUT_TERMS` stays empty and `NEW_ORDERS_ENABLED=false` until the
+owner supplies the scope file and the isolated ЦУП instance.
 
 ## 4. P0.3 — booking entitlement
 
@@ -207,9 +216,12 @@ the currently stopped cancellation service.
 
 | Evidence | Result |
 | --- | --- |
-| `test:ra-boost-checkout` + real MongoDB 7.0.24 on 127.0.0.1:27018 | 28/28 |
-| `test:ra-boost-terms` (validator + builder) | 5 tests, pass |
-| `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 6 tests, pass |
+| `test:ra-boost-checkout` + real MongoDB 7.0.24 on 127.0.0.1:27018 | 36/36 |
+| `test:ra-boost-terms` (validator + builder) | 7 tests, pass |
+| `test:ra-boost-commercial` (contract + single-writer guard + ingress) | 10 tests, pass |
+| `test:ra-boost-cup` (isolated ЦУП publication contract) | 6 tests, pass |
+| `test:ra-boost-stand` (real Node-RED + isolated Mongo + synthetic Viva) | 15 scenarios, pass |
+| `test:ra-boost-release` (package, install and rollback) | 4 tests, pass |
 | `tsc -b` | clean |
 | ESLint on changed files | clean |
 | `test:subscription-critical-matrix` | 138/138 on this head (includes all new checkout/terms/contract/ingress tests) |
@@ -316,6 +328,8 @@ Rollback:
 - [ ] Verify the PR head and CI on that exact head.
 - [ ] Re-run `test:ra-boost-checkout` against a disposable MongoDB.
 - [ ] Re-run `test:ra-boost-terms` and `test:ra-boost-commercial`.
+- [ ] Re-run `test:ra-boost-stand` and `test:ra-boost-release` with node-red on PATH.
+- [ ] Re-run `test:ra-boost-cup` against the isolated ЦУП stand.
 - [ ] Obtain the approved scope file and the current preimage; rebuild terms and the
       final graph.
 - [ ] Verify the final graph SHA and update #541/#542 parameters.
