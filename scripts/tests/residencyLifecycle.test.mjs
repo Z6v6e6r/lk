@@ -1984,3 +1984,62 @@ test("a settled external operation in the window does not withhold the link", as
     idempotencyKey: KEY, mode: "NEW" });
   assert.equal(created.order.payment.paymentUrl, "https://bank.example/pay/1");
 });
+
+test("payment link hold survives reconcile and restart until the exact external attempt settles", async () => {
+  const legacy = { transactionId: "legacy-race-hold", state: "OPEN", status: "UNPAID", createdAt: "2026-11-18T09:00:01.000Z" };
+  let competing = [legacy];
+  const external = raceExternal(() => ({ transactions: competing }));
+  const { lifecycle, store, calls } = build({ external, config: GUARD });
+  const created = await lifecycle.createOrder({ expectedTotalMinor: 79000, tenantId: TENANT, userId: USER,
+    idempotencyKey: KEY, mode: "NEW" });
+  assert.equal(created.order.payment.paymentUrl, null);
+  const query = { tenantId: TENANT, userId: USER, orderId: created.order.orderId };
+  const restarted = build({ store, external, config: GUARD });
+  const reconcile = () => restarted.lifecycle.reconcile({ ...query, idempotencyKey: KEY2 });
+  for (const unproven of [[legacy], [{ ...legacy, state: "UNKNOWN" }], [],
+    [{ ...legacy, transactionId: "other-legacy", state: "SETTLED" }]]) {
+    competing = unproven;
+    assert.equal((await reconcile()).order.payment.paymentUrl, null);
+    assert.equal((await restarted.lifecycle.getPayment(query)).paymentUrl, null);
+    assert.equal((await restarted.lifecycle.getOrder(query)).order.payment.paymentUrl, null);
+  }
+
+  competing = [{ ...legacy, state: "SETTLED", status: "CANCELLED" }];
+  assert.equal((await reconcile()).order.payment.paymentUrl, "https://bank.example/pay/1");
+  assert.equal((await restarted.lifecycle.getPayment(query)).paymentUrl, "https://bank.example/pay/1");
+  assert.equal((await store.getOrder(TENANT, USER, query.orderId)).payment.providerTransactionId, "txn-1");
+  assert.equal(calls.create + restarted.calls.create, 1);
+  assert.equal(calls.activate + restarted.calls.activate, 0);
+});
+
+test("a competing paid transaction moves a held link to review", async () => {
+  const legacy = { transactionId: "legacy-race-paid", state: "OPEN", status: "UNPAID", createdAt: "2026-11-18T08:00:00.000Z" };
+  const external = raceExternal(() => ({ transactions: [legacy] }));
+  const { lifecycle, calls } = build({ external, config: GUARD });
+  const created = await lifecycle.createOrder({ expectedTotalMinor: 79000, tenantId: TENANT, userId: USER,
+    idempotencyKey: KEY, mode: "NEW" });
+  assert.equal(created.order.payment.paymentUrl, null);
+  legacy.state = legacy.status = "PAID";
+  const result = await lifecycle.reconcile({ tenantId: TENANT, userId: USER, orderId: created.order.orderId, idempotencyKey: KEY2 });
+  assert.equal(result.order.state, ORDER_STATES.PAID_REQUIRES_REVIEW);
+  assert.equal(result.order.payment.paymentUrl, null);
+  assert.equal(calls.create, 1);
+  assert.equal(calls.activate, 0);
+});
+
+test("an older row with an already republished link is held using the surviving collision marker", async () => {
+  const { lifecycle, store, calls, setNow } = build({ external: externalPort([]), config: GUARD });
+  const created = await lifecycle.createOrder({ expectedTotalMinor: 79000, tenantId: TENANT, userId: USER,
+    idempotencyKey: KEY, mode: "NEW" });
+  const orderId = created.order.orderId;
+  store.orders.get(orderId).activation.lastErrorCode = "EXTERNAL_PURCHASE_DETECTED";
+  const query = { tenantId: TENANT, userId: USER, orderId };
+  assert.equal((await lifecycle.getPayment(query)).paymentUrl, null);
+  assert.equal((await lifecycle.reconcile({ ...query, idempotencyKey: KEY2 })).order.payment.paymentUrl, null);
+  const reads = calls.read;
+  setNow(Date.parse("2026-11-18T09:25:00.000Z"));
+  await lifecycle.sweepExpired({ tenantId: TENANT });
+  assert.equal(calls.read, reads);
+  assert.equal(calls.activate, 0);
+  assert.equal((await lifecycle.getPayment(query)).paymentUrl, null);
+});

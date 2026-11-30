@@ -96,6 +96,18 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
         refundSum: 0, transactionRefunds: [], cardPaymentInfo: { paymentUrl: "https://bank.example/pay/1" },
         paymentDueDate: "2026-11-18T09:20:00.000Z" });
     }
+    if (url.includes("/api/v1/clients/") && url.includes("/subscriptions?")) {
+      const content = state.subscription ? [{ ...state.subscription, transactionId: TXN }] : [];
+      return response({ content, number: 0, numberOfElements: content.length, totalElements: content.length,
+        size: 200, totalPages: Math.ceil(content.length / 200), last: true });
+    }
+    if (url.includes("/residency-activate-paid-order")) {
+      state.cupCalls += 1;
+      state.activationCalls += 1;
+      return response({ state: "ACTIVE", clientSubscriptionId: SUB, providerTransactionId: TXN,
+        activeFrom: "2026-11-18T09:05:00.000Z", activeTo: "2026-12-18T09:05:00.000Z",
+        observedAt: new Date(state.now).toISOString(), validUntil: new Date(state.now + 20000).toISOString() });
+    }
     if (url.includes("/subscriptions?")) return response(state.subscription ? [state.subscription] : []);
     if (url.includes("/residency-booking-refresh") || url.includes("/residency-booking-context")) {
       state.cupCalls += 1;
@@ -170,6 +182,7 @@ test("full user journey: catalog -> checkout -> payment -> CUP activation -> sta
   assert.equal(state.activationCalls, 0);
 
   state.paid = true;
+  state.now = Date.parse("2026-11-18T09:05:01.000Z");
   state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
   const paid = await api.handle(req("POST", "/lk/residency/orders/" + created.body.order.orderId + "/reconcile", { eventId: "evt-2" }, { "Idempotency-Key": KEY2 }));
@@ -213,6 +226,7 @@ test("order, unresolved and payment GETs are read-only and never activate", asyn
   const orderId = created.body.order.orderId;
   const before = structuredClone(store.orders.get(orderId));
   state.paid = true;
+  state.now = Date.parse("2026-11-18T09:05:01.000Z");
   state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
   state.now = Date.parse("2026-11-18T09:30:00.000Z");
@@ -292,6 +306,7 @@ test("stopping the pilot keeps existing order reads, reconcile and activation av
   assert.equal(payment.body.paymentUrl, "https://bank.example/pay/1");
 
   state.paid = true;
+  state.now = Date.parse("2026-11-18T09:05:01.000Z");
   state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
   const activated = await api.handle(req("POST", "/lk/residency/orders/" + orderId + "/reconcile", { eventId: "evt-after-stop" },
