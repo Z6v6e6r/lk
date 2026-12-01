@@ -25,13 +25,15 @@ const actualApi = compile(functions.map(name => {
   const fn = api.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name);
   assert.ok(fn, name); return fn.getText(api).replace(/^export\s+/, '');
 }).join('\n'));
-function client({ statuses = [404], networkError = false, fallback = false } = {}) {
+function client({ statuses = [404], networkError = false, fallback = false, pendingCashReturn = false } = {}) {
   const calls = [], delays = [];
   const context = vm.createContext({
     CLUB_ON_SITE_BOOKING: false,
     Headers, Response, FormData, URL, URLSearchParams, performance,
     API_BASE:'https://fixture.invalid',SERV2:'https://fixture.invalid',SERV2_FALLBACK:'https://fallback.invalid',
     getServ2Origin:()=>'https://fixture.invalid',
+    getLk1CashReturnPin:()=>pendingCashReturn ? { reconcilePath: '/lk/cash-return/prod/reconcile' } : null,
+    window: { location: { origin: 'https://fixture.invalid', search: '?phPaymentRef=fixture-original' } },
     resolveLkApiBaseUrlCandidates:()=>fallback ? ['https://fixture.invalid','https://fallback.invalid'] : ['https://fixture.invalid'],
     resolveLkApiFallbackTimeoutMs:()=>25,
     resolveRequestCacheConfig:()=>null, readAuthToken:()=>'fixture-session', requestChangesSubscriptions:()=>false,
@@ -72,6 +74,22 @@ test('successful 200/304 reads and generic writes retain their prior retry polic
 test('transient primary failure still permits a fallback read',async()=>{
   const h=client({statuses:[503,503,200],fallback:true});const result=await h.game('fixture-game');
   assert.equal(result.status,200);assert.equal(h.calls.length,3);assert.match(h.calls[2].url,/fallback\.invalid/);
+});
+
+test('a pinned pending cash return allows only the same-origin recovery write', async () => {
+  const h = client({ statuses: [200], pendingCashReturn: true });
+  const options = { method: 'POST', baseUrl: 'https://fixture.invalid' };
+  for (const [path, requestOptions] of [
+    ['/lk/venue-bookings', options],
+    ['/viva/payments', options],
+    ['/lk/games/split/join/reconcile', options],
+    ['/lk/cash-return/prod/reconcile', { ...options, baseUrl: 'https://fallback.invalid' }],
+  ]) {
+    assert.equal((await h.request(path, requestOptions)).status, 409);
+  }
+  assert.equal(h.calls.length, 0);
+  assert.equal((await h.request('/lk/cash-return/prod/reconcile', options)).status, 200);
+  assert.equal(h.calls.length, 1);
 });
 
 const flush = async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
