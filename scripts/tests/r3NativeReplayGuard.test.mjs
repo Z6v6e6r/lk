@@ -10,9 +10,12 @@ import { composeHistoryProof } from '../patch_r3_native_replay_guard.mjs';
 
 const ids = {
   router: '9878400d518ebcbd',
+  authorize: '7c280001a0c1e015',
   start: 'lk_split_leave_operation_start_build_20260801',
   confirmed: 'lk_split_leave_operation_viva_build_20260801',
   resume: 'lk_split_leave_operation_route_20260801',
+  claim: 'lk_split_leave_operation_claim_build_20260801',
+  claimAck: 'lk_split_leave_operation_claim_ack_20260801',
   retry: 'lk_split_leave_retry_select_20260801',
   roster: 'lk_split_leave_game_update_build_20260801',
   hydrate: 'lk_split_leave_retry_hydrate_20260801',
@@ -149,6 +152,116 @@ if (process.argv[2] === '--invoke') {
       statusCode: 200, payload: { content: [], last: false } });
     assert.ok(activeIncomplete.some(out => out?.statusCode === 422));
   });
+
+  test('unbound roster learns the booking from active Viva, then recovers cancellation from the durable binding',
+    { skip: !graphPath || !mongoUrl }, async () => {
+      const { MongoClient } = createRequire(path.join(process.env.R3_TEST_DEPS, 'package.json'))('mongodb');
+      const client = new MongoClient(mongoUrl, { serverSelectionTimeoutMS: 5000 });
+      const db = client.db('ecp13_' + randomUUID().replaceAll('-', ''));
+      const ops = db.collection('lk_game_leave_operations');
+      const games = db.collection('lk_games');
+      try {
+        const { after } = readGraph();
+        const { game } = fixture();
+        game.metadata.splitPayment = { vivaExerciseId: exercise, payments: [] };
+        game.organizer = { id: 'synthetic-organizer' };
+        const request = key => ({ _splitLeaveCtx: {
+          mode: 'SELF', gameId, actorClientId: actor, actorPhoneNorm: phone,
+          actorAuthHeader: 'Bearer fixture', operationId: key, claimToken: key,
+          requestedRefundMethod: 'NONE', foregroundRequest: true, step: 'authorize_leave',
+        }, payload: [game] });
+        const actualRequest = run(after, 'authorize', request('original-http-key'))[4];
+        assert.equal(actualRequest._splitLeaveCtx.step, 'find_native_history_binding');
+        assert.deepEqual(actualRequest._splitLeaveCtx.initialBookingIds, []);
+        assert.deepEqual(actualRequest.payload[1].readConcern, { level: 'majority' });
+        const empty = await ops.find(...actualRequest.payload).toArray();
+        const discovery = run(after, 'resume', { ...actualRequest, payload: empty })[0];
+        const active = run(after, 'router', discovery)[0];
+        assert.equal(active.method, 'GET');
+        const found = run(after, 'router', { ...active, statusCode: 200, payload: [historyRow({ status: 'ACTIVE' })] })[4];
+        assert.equal(found._splitLeaveCtx.nativeHistoryBinding.bookingId, booking);
+        const start = run(after, 'start', found)[0];
+        assert.deepEqual(start.payload[2], { upsert: true, writeConcern: { w: 'majority', j: true } });
+        await ops.updateOne(...start.payload);
+        const op = await ops.findOne({ _id: start._splitLeaveCtx.operationKey });
+        assert.equal(op.nativeHistoryBinding.actorClientId, actor);
+        assert.equal(op.nativeHistoryBinding.exerciseId, exercise);
+        assert.equal(op.nativeHistoryBinding.membershipVersion, op.membershipVersion);
+        assert.ok(op.operationId.endsWith(':' + op.membershipVersion));
+
+        const lookup = freshProcess('authorize', request('new-http-key'))[4];
+        assert.deepEqual(lookup.payload[0], { _id: op._id });
+        const pending = freshProcess('resume', { ...lookup, payload: [op] });
+        assert.equal(pending[2].statusCode, 202, 'live claim cannot be stolen after lost ACK');
+        assert.equal(pending[2].payload.state, 'IN_PROGRESS');
+        const badOps = [
+          [op, op],
+          [{ ...op, actorClientId: 'other-actor' }],
+          [{ ...op, exerciseId: 'other-exercise' }],
+          [{ ...op, bookingIds: [successor] }],
+          [{ ...op, nativeHistoryBinding: { ...op.nativeHistoryBinding, membershipVersion: 'other-generation' } }],
+          [{ ...op, nativeHistoryBinding: null }],
+        ];
+        for (const payload of badOps) {
+          const refused = run(after, 'resume', { ...structuredClone(lookup), payload });
+          assert.equal(refused[2].statusCode, 202);
+          assert.equal(refused[0], null);
+        }
+        const legacy = structuredClone(op);
+        delete legacy.nativeHistoryBinding;
+        const legacyResume = run(after, 'resume', { ...structuredClone(lookup), payload: [legacy] })[0];
+        const legacyActive = run(after, 'router', legacyResume)[0];
+        const legacyMissing = run(after, 'router', { ...legacyActive, statusCode: 200, payload: [] });
+        assert.equal(legacyMissing[1].statusCode, 202);
+        assert.equal(legacyMissing[0], null);
+
+        // A stopped process has lost its STARTED ACK; advance only the test lease.
+        const expiredLease = new Date(Date.now() - 60_000).toISOString();
+        await ops.updateOne({ _id: op._id }, { $set: { claimLeaseUntil: expiredLease } });
+        const persisted = await ops.findOne({ _id: op._id });
+        const originalLookup = freshProcess('authorize', request('original-http-key'))[4];
+        assert.deepEqual(originalLookup.payload[0], lookup.payload[0]);
+        const resume = freshProcess('resume', { ...lookup, payload: [persisted] });
+        const claimed = resume[3];
+        assert.ok(claimed, JSON.stringify(resume[2]?.payload));
+        const claim = run(after, 'claim', claimed)[0];
+        const claimAck = await ops.updateOne(...claim.payload);
+        assert.equal(claimAck.matchedCount, 1);
+        const restored = freshProcess('claimAck', { ...claim, payload: claimAck })[0];
+        const getActive = run(after, 'router', restored)[0];
+        const history = run(after, 'router', { ...getActive, statusCode: 200, payload: [] })[0];
+        assert.equal(history.method, 'GET');
+        for (const payload of [[], [historyRow({ clientId: 'wrong' })], [historyRow({ exerciseId: 'wrong' })],
+          [historyRow({ id: successor })], [historyRow(), historyRow()], [historyRow({ isCancelled: false })],
+          { content: [historyRow()], hasNext: true }, [historyRow(), historyRow({ id: successor, status: 'ACTIVE' })]]) {
+          const refused = run(after, 'router', { ...structuredClone(history), statusCode: 200, payload });
+          assert.ok([202, 422].includes(refused[1].statusCode), JSON.stringify(refused[1].payload));
+          assert.notEqual(refused[1].payload.state, 'DONE');
+          assert.equal(refused[3], null);
+        }
+        const accepted = freshProcess('router', { ...history, statusCode: 200, payload: [historyRow()] });
+        assert.equal(accepted[0], null, 'confirmed history cannot dispatch a second cancellation');
+        const save = run(after, 'confirmed', accepted[3])[0];
+        assert.deepEqual(save.payload[0].nativeHistoryBinding, op.nativeHistoryBinding);
+        assert.equal((await ops.updateOne(...save.payload)).matchedCount, 1);
+        const retry = freshProcess('retry', { payload: [await ops.findOne({ _id: op._id })] })[0];
+        assert.deepEqual(retry._splitLeaveCtx.nativeHistoryBinding, op.nativeHistoryBinding);
+        assert.deepEqual(retry._splitLeaveCtx.initialBookingIds, [booking]);
+        const fenced = { ...game, membershipMutation: { operationKey: op._id, kind: 'LEAVE', targetId: actor } };
+        await games.insertOne(structuredClone(fenced));
+        const roster = freshProcess('roster', { _splitLeaveCtx: {
+          ...accepted[3]._splitLeaveCtx, ...retry._splitLeaveCtx, game: fenced,
+        } })[0];
+        assert.equal((await games.updateOne(...roster.payload)).matchedCount, 1);
+        assert.equal((await games.updateOne(...roster.payload)).matchedCount, 0);
+        const closed = await games.findOne({ id: gameId });
+        assert.deepEqual(closed.participants, []);
+        assert.deepEqual(closed.canonicalRosterClosedBookingIds, [booking]);
+      } finally {
+        await db.dropDatabase();
+        await client.close();
+      }
+    });
 
   test('bound booking proof survives process restart and lost roster ACK, fences stale JOIN and preserves successor',
     { skip: !graphPath || !mongoUrl }, async () => {
