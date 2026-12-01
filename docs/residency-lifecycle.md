@@ -25,8 +25,10 @@ discounts), #321 (live refresh), #327 (direct checkout), #294/#306 (resident pas
 From the verified Viva product and the published CUP policy:
 
 - price **79 000 minor units (790 ₽)**, term **30 days**, **30 visits**, activationDays=0,
-  category 2572 (Резидентство), GROUP/BY_VISITS/BOOKING, all stations, no
-  direction/type/day/time restrictions;
+  categories 2572 (Резидентство) and 839 (Падел Турнир), direction 7291 (Турнир
+  Резидент), GROUP/BY_VISITS/BOOKING, all stations, no day/time restrictions. This is
+  the owner-approved cover of 2026-12-01 (variant B): the single checkout entry is
+  `/sub_hab`, and the catalog read fails closed on any other type/direction set;
 - benefits: **30% off games**, **50% off group training and tournaments**, all stations,
   for the paid 30-day window; no free visits or free game minutes;
 - the CUP window starts at the confirmed financial issuance (paymentDate of the PAID
