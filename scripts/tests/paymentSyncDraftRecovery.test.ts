@@ -190,10 +190,20 @@ test("lookup records must carry the exact queued paymentRef", () => {
     ...pendingRecord,
     metadata: {
       splitPayment: {
-        payments: [{ paymentRef: "pay-split" }],
+        payments: [{ role: "ORGANIZER", paymentRef: "pay-split" }],
       },
     },
   }, "pay-split"), true);
+});
+
+test("an organizer's PAID game cannot resolve a participant's nested bank reference", () => {
+  const game = { ...pendingRecord, status: "PAID", metadata: { paymentRef: "pay-1",
+    splitPayment: { payments: [{ role: "PARTICIPANT", paymentRef: "pay-participant", status: "PAYMENT_PENDING" }] } } };
+  assert.equal(isPaymentSyncRecordBoundToPaymentRef(game, "pay-participant"), false);
+  assert.equal(isPaymentSyncRecordBoundToPaymentRef(game, "pay-1"), true);
+  assert.equal(isConfirmedPaymentReadbackBound(game, {
+    paymentRef: "pay-participant", gameId: game.id, bookingIds: ["booking-1"],
+  }), false);
 });
 
 test("concurrent callback recovery resolves the canonical payload gameId", () => {

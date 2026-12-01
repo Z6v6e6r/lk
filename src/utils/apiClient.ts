@@ -3978,11 +3978,13 @@ export interface PadelSplitPaymentModeOption {
 export interface PadelSplitPaymentResult {
   paymentRef: string | null;
   checkoutStored?: true;
+  rosterStored?: true;
   operationId?: string | null;
   gameId?: string | null;
   settlementState?: string | null;
   paymentUrl: string | null;
   toPay: number;
+  paidAmountMinor?: number;
   toPayMinor: number | null;
   shareAmount: number | null;
   shareAmountMinor: number | null;
@@ -8959,6 +8961,11 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
 
   const data = isRecord(payload.data) ? payload.data : payload;
   const toPayMinor = pickNumeric(data, ["toPayMinor", "amountMinor"]);
+  const paidAmountMinor = data.paidAmountMinor;
+  if (paidAmountMinor !== undefined
+    && (typeof paidAmountMinor !== "number" || !Number.isSafeInteger(paidAmountMinor) || paidAmountMinor < 0
+      || data.paid !== true || data.settlementState !== "CONFIRMED" || toPayMinor !== 0
+      || !pickSplitPaymentTransactionId(data) || extractPaymentUrl(data))) return null;
   const toPayRaw = pickNumeric(data, ["toPay", "amount"]) ?? 0;
   const toPay = toPayMinor != null
     ? toPayMinor / 100
@@ -8979,11 +8986,13 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
   return {
     paymentRef: pickString(data, ["paymentRef", "ref"]) ?? null,
     ...(data.checkoutStored === true ? { checkoutStored: true as const } : {}),
+    ...(data.rosterStored === true ? { rosterStored: true as const } : {}),
     operationId: pickString(data, ["operationId"]) ?? null,
     gameId: pickString(data, ["gameId"]) ?? null,
     settlementState: pickString(data, ["settlementState"]) ?? null,
     paymentUrl: extractPaymentUrl(data),
     toPay,
+    ...(typeof paidAmountMinor === "number" ? { paidAmountMinor } : {}),
     toPayMinor,
     shareAmount: pickNumeric(data, ["shareAmount"]) ?? null,
     shareAmountMinor: pickNumeric(data, ["shareAmountMinor"]) ?? null,
@@ -9371,7 +9380,7 @@ async function requestPadelSplitCreateWithPendingPoll(
 
 export async function apiCreatePadelSplitGamePayment(
   params: PadelSplitPaymentParams,
-  options: PadelSplitPendingPollOptions = {},
+  options: PadelSplitPendingPollOptions & { resumeCash?: boolean } = {},
 ) {
   const baseUrl = getServ2Origin() || "";
   const studioId = params.studioId?.trim() || null;
@@ -9394,7 +9403,7 @@ export async function apiCreatePadelSplitGamePayment(
   }
 
   const splitRequest = buildPadelSplitRequest(
-    "/lk/games/split/create",
+    options.resumeCash ? "/lk/games/split/create/resume" : "/lk/games/split/create",
     "create",
     params,
   );
@@ -9501,6 +9510,13 @@ export async function apiCreatePadelSplitParticipantPayment(
     };
   }
 
+  if (response.status === 200 && isRecord(response.data) && response.data.state === "RELEASED"
+    && response.data.code === "SPLIT_CASH_JOIN_RELEASED" && response.data.paymentRef === paymentRef
+    && response.data.gameId === normalizedGameId) {
+    return { data: null, error: { status: 409 as ApiStatus, message: "Срок резерва истёк. Подайте новую заявку на участие.",
+      raw: response.data }, status: 409 as ApiStatus };
+  }
+
   const pendingError = resolvePadelSplitPendingError(response.data, response.status);
   if (pendingError) {
     return {
@@ -9548,6 +9564,45 @@ export async function apiCreatePadelSplitParticipantPayment(
     error: null,
     status: response.status,
   };
+}
+
+export type SplitCashBankReturnResult =
+  | { kind: "not_join" }
+  | { kind: "confirmed"; gameId: string }
+  | { kind: "payment_required"; paymentUrl: string }
+  | { kind: "released"; gameId: string }
+  | { kind: "pending"; message: string };
+
+export async function apiResolveSplitCashBankReturn(
+  paymentRef: string,
+  gameId: string | null,
+): Promise<SplitCashBankReturnResult> {
+  const response = await request<unknown>("/lk/games/split/join/reconcile", {
+    method: "POST",
+    auth: true,
+    baseUrl: getServ2Origin() || "",
+    retries: 0,
+    body: JSON.stringify({ paymentRef, ...(gameId ? { gameId } : {}) }),
+  });
+  const payload = response.data;
+  if (!response.error && response.status === 200 && isRecord(payload)) {
+    if (!gameId && payload.state === "NOT_JOIN") return { kind: "not_join" };
+    if (payload.state === "RELEASED" && payload.code === "SPLIT_CASH_JOIN_RELEASED"
+      && payload.paymentRef === paymentRef && typeof payload.gameId === "string" && payload.gameId.trim()
+      && (!gameId || payload.gameId === gameId)) return { kind: "released", gameId: payload.gameId };
+  }
+  if (!response.error && response.status === 201) {
+    const result = normalizePadelSplitPaymentResult(payload);
+    if (result?.rosterStored && result.gameId && (!gameId || result.gameId === gameId)
+      && result.paymentRef === paymentRef && result.bookingId && result.transactionId && result.selectedPaymentMode === "one_time") {
+      if (result.settlementState === "CONFIRMED" && result.toPayMinor === 0 && result.paidAmountMinor !== undefined) {
+        return { kind: "confirmed", gameId: result.gameId };
+      }
+      if (result.settlementState === "PAYMENT_REQUIRED" && result.paymentUrl?.startsWith("https://")
+        && result.toPayMinor !== null && result.toPayMinor > 0) return { kind: "payment_required", paymentUrl: result.paymentUrl };
+    }
+  }
+  return { kind: "pending", message: "Оплата участия пока не подтверждена. Обновите страницу для повторной проверки." };
 }
 
 export async function apiCancelPadelSplitParticipantBookings(

@@ -407,6 +407,30 @@ jobs:
         id: check_residency_lifecycle
         run: npm run test:residency-lifecycle
 
+      # C1: the variant B legacy entry, purchase page and booking contract tests are new
+      # gate evidence, so the exact head must execute them instead of relying on local runs.
+      - name: Run residency booking, purchase page and R3 commercial regressions
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+        id: check_residency_booking_surface
+        run: >-
+          node --test
+          scripts/tests/residencyBooking.test.mjs
+          scripts/tests/r3ResidencyTournamentScope.test.mjs
+          scripts/tests/residencyLegacyEntryHandover.test.mjs
+          scripts/tests/residencyPurchasePage.test.mjs
+          scripts/tests/r3TrainingPaymentReplay.test.mjs
+          scripts/tests/r3CombinedOrderContract.test.mjs
+          scripts/tests/r3CommercialClient.test.mjs
+
+      - name: Validate CASH provenance, LK1 JOIN roster and bank return recovery
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+        id: check_r3_cash_join_roster
+        run: node --test scripts/tests/r3CashCheckout.test.mjs
+
       - name: Validate Codex main worktree guard
         id: check_worktree_guard
         run: npm run test:codex-main-worktree-guard
@@ -417,6 +441,15 @@ jobs:
           DELIVERY_CATEGORY: app
         id: check_leave_generations
         run: npm run test:leave-generation-regressions
+
+      - name: Validate native LK1 terminal fence recovery
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+          R3_TEST_MONGO: mongodb://127.0.0.1:27017/?directConnection=true
+          R3_TEST_MONGO_REQUIRED: "1"
+        id: check_native_fence_recovery
+        run: node --test scripts/tests/r3NativeFenceRecovery.test.mjs
 
       - name: Rehearse daily guard repair on isolated Mongo replica set
         if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''

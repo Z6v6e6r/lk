@@ -63,12 +63,6 @@ export function isConfirmedPaymentReadbackBound(
   const payment = record.payment && typeof record.payment === "object"
     ? record.payment as Record<string, unknown>
     : {};
-  const paymentRefs = parseStringList([
-    metadata.paymentRef,
-    splitPayment.paymentRef,
-    payment.paymentRef,
-    ...payments.map((item) => item?.paymentRef),
-  ]);
   const recordBookingIds = parseStringList([
     record.booking?.bookingId,
     ...(record.booking?.bookingIds ?? []),
@@ -79,7 +73,7 @@ export function isConfirmedPaymentReadbackBound(
   const expectedBookingIds = parseStringList(expected.bookingIds);
   return (
     record.id === expected.gameId
-    && paymentRefs.includes(expected.paymentRef)
+    && isPaymentSyncRecordBoundToPaymentRef(record, expected.paymentRef)
     && expectedBookingIds.length > 0
     && expectedBookingIds.every((bookingId) => recordBookingIds.includes(bookingId))
   );
@@ -115,11 +109,14 @@ export function isPaymentSyncRecordBoundToPaymentRef(
   const payment = record.payment && typeof record.payment === "object"
     ? record.payment as Record<string, unknown>
     : {};
+  // The participant's checkout is reconciled by the JOIN owner. A paid organizer
+  // record can also be found by a nested participant ref and proves nothing about it.
+  if (payments.some(item => toStringSafe(item?.paymentRef) === paymentRef && item.role !== "ORGANIZER")) return false;
   return parseStringList([
     metadata.paymentRef,
     splitPayment.paymentRef,
     payment.paymentRef,
-    ...payments.map((item) => item?.paymentRef),
+    ...payments.filter(item => item?.role === "ORGANIZER").map(item => item.paymentRef),
   ]).includes(paymentRef);
 }
 

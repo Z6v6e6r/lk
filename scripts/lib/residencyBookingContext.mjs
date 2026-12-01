@@ -30,6 +30,17 @@ export function residencyTransportConfig(read, mode='booking') {
 export const RESIDENCY_TOURNAMENT_COMPATIBILITY = Object.freeze({adapterId:'LK1_RESIDENCY_BOOKING',contractVersion:2,
   capabilityDigest:'sha256:63be8d476b73583c8b80f55cf7016abe571a2b8159dbb7e8db2f07010f614104'});
 
+// Keep this predicate self-contained: it is embedded in the private R3 graph.
+export function residencyTournamentScope(selectors, version) {
+  if (!Array.isArray(selectors)) return false;
+  if (selectors.length === 1) {
+    return selectors[0] === 'viva:direction:7291:type:839'
+      || ([1, 2].includes(version) && ['viva:direction:5278:type:839', 'viva:direction:5280:type:1013'].includes(selectors[0]));
+  }
+  return selectors.length === 2 && selectors.includes('viva:direction:5278:type:839')
+    && selectors.includes('viva:direction:5280:type:1013');
+}
+
 // Durable operation identity survives a lost response, entitlement expiry and flag-off.
 // This is not an admission check; new provider writes still require the fresh context.
 export function residencyStoredBinding(quote, clientSubscriptionId) {
@@ -52,10 +63,13 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
   const id = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$/.test(v);
   const instant = v => typeof v === 'string' && new Date(Date.parse(v)).toISOString() === v ? Date.parse(v) : NaN;
   const same = (a,b) => Array.isArray(a) && a.length === b.length && [...a].sort().every((v,i)=>v === [...b].sort()[i]);
+  const selector = v => typeof v === 'string' && /^viva:direction:\d{1,10}:type:\d{1,10}$/.test(v);
   try {
     const c=value.context, p=c.policy, i=c.instance, e=c.evidence, compatibility=value.runtimeCompatibility;
     const rules=p.benefitRules.filter(r=>r.enabled);
     const tournament=rules.find(r=>r.category==='TOURNAMENT');
+    if ((p.policyVersion===3 && !tournament)
+      || (tournament && !residencyTournamentScope(tournament.externalEventTypeIds,p.policyVersion))) fail();
     const expectedCompatibility=tournament ? RESIDENCY_TOURNAMENT_COMPATIBILITY : RESIDENCY_BOOKING_COMPATIBILITY;
     const observed=instant(value.observedAt), until=instant(value.validUntil), purchase=instant(value.purchasedAt);
     const expiry=purchase+30*86400000;
@@ -102,7 +116,7 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
       const starts=instant(target.startsAt), ends=starts+target.durationMinutes*60000;
       const rule=rules.find(r=>r.category===category && r.actions.includes(action));
       if (target.resolutionSource!=='SERVER' || target.category!==category || !rule
-        || !id(target.stationId) || !rule.externalEventTypeIds.includes(target.externalEventTypeId)
+        || !id(target.stationId) || !selector(target.externalEventTypeId) || !rule.externalEventTypeIds.includes(target.externalEventTypeId)
         || !rule.durationMinutes.includes(target.durationMinutes) || !Number.isFinite(starts) || starts<=now
         || starts<instant(i.activeFrom) || ends>instant(i.activeTo)) fail();
     }

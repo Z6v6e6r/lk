@@ -191,13 +191,13 @@ for (const [index, source] of pages.entries()) {
   }
 }
 
-// Exercise every actual invite-page post-PATCH continuation (payment confirmation,
-// split payment persistence, ordinary join) up to its error return. Success-only
-// notifications, redirects and follow-up requests deliberately have no fixtures.
+// Exercise the invite-page PATCH continuations for legacy split payment persistence
+// and ordinary join. Bank returns now use the server reconciliation endpoint.
+// Success-only notifications, redirects and follow-up requests have no fixtures.
 const inviteContinuations = matches(pages[1], (node) => ts.isBlock(node) && node.statements.some((statement) =>
   ts.isVariableStatement(statement) && statement.declarationList.declarations.some((declaration) =>
     declaration.name.getText(pages[1]) === "updateResult" && declaration.initializer?.getText(pages[1]).startsWith("await apiUpdatePadelGameRecord("))));
-assert.equal(inviteContinuations.length, 3);
+assert.equal(inviteContinuations.length, 2);
 for (const [index, block] of inviteContinuations.entries()) {
   for (const navigate of [false, true]) {
     test(`invite continuation ${index + 1} reports conflict without success effects; navigation=${navigate}`, async () => {
@@ -211,7 +211,6 @@ for (const [index, block] of inviteContinuations.entries()) {
       const scope = {
         updateResult, actualGame: stale, setGame: (update) => { current = update(current); },
         setDecisionError: (value) => errors.push(value), setSubmitting: (value) => busy.push(value),
-        setConfirmingSplitPaymentRef: (value) => busy.push(value),
       };
       const code = compile(`return (async () => { ${block.statements.slice(start + 1).map((node) => node.getText(pages[1])).join("\n")} });`);
       await new Function(...Object.keys(scope), code)(...Object.values(scope))();
