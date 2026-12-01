@@ -30,11 +30,16 @@ export function residencyTransportConfig(read, mode='booking') {
 export const RESIDENCY_TOURNAMENT_COMPATIBILITY = Object.freeze({adapterId:'LK1_RESIDENCY_BOOKING',contractVersion:2,
   capabilityDigest:'sha256:63be8d476b73583c8b80f55cf7016abe571a2b8159dbb7e8db2f07010f614104'});
 
-// A benefit rule carries one publication scope. The only accepted multi-selector shape is
-// the already published "Time for Friends" FPR tournament pair; a rule that mixes it with
-// another selector (for example the Resident Day selector 7291) is ambiguous and fails closed.
-export const RESIDENCY_LEGACY_FPR_EVENT_TYPES = Object.freeze(['viva:direction:5278:type:839',
-  'viva:direction:5280:type:1013']);
+// Keep this predicate self-contained: it is embedded in the private R3 graph.
+export function residencyTournamentScope(selectors, version) {
+  if (!Array.isArray(selectors)) return false;
+  if (selectors.length === 1) {
+    return selectors[0] === 'viva:direction:7291:type:839'
+      || ([1, 2].includes(version) && ['viva:direction:5278:type:839', 'viva:direction:5280:type:1013'].includes(selectors[0]));
+  }
+  return selectors.length === 2 && selectors.includes('viva:direction:5278:type:839')
+    && selectors.includes('viva:direction:5280:type:1013');
+}
 
 // Durable operation identity survives a lost response, entitlement expiry and flag-off.
 // This is not an admission check; new provider writes still require the fresh context.
@@ -59,15 +64,12 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
   const instant = v => typeof v === 'string' && new Date(Date.parse(v)).toISOString() === v ? Date.parse(v) : NaN;
   const same = (a,b) => Array.isArray(a) && a.length === b.length && [...a].sort().every((v,i)=>v === [...b].sort()[i]);
   const selector = v => typeof v === 'string' && /^viva:direction:\d{1,10}:type:\d{1,10}$/.test(v);
-  // A tournament benefit belongs to one publication scope: a single Resident Day selector,
-  // or exactly the legacy FPR pair. Mixing both is ambiguous and fails closed.
-  const scopedTournament = rule => { const s = rule.externalEventTypeIds;
-    return Array.isArray(s) && s.length > 0 && s.every(selector) && new Set(s).size === s.length
-      && (s.length === 1 || same(s, RESIDENCY_LEGACY_FPR_EVENT_TYPES)); };
   try {
     const c=value.context, p=c.policy, i=c.instance, e=c.evidence, compatibility=value.runtimeCompatibility;
     const rules=p.benefitRules.filter(r=>r.enabled);
     const tournament=rules.find(r=>r.category==='TOURNAMENT');
+    if ((p.policyVersion===3 && !tournament)
+      || (tournament && !residencyTournamentScope(tournament.externalEventTypeIds,p.policyVersion))) fail();
     const expectedCompatibility=tournament ? RESIDENCY_TOURNAMENT_COMPATIBILITY : RESIDENCY_BOOKING_COMPATIBILITY;
     const observed=instant(value.observedAt), until=instant(value.validUntil), purchase=instant(value.purchasedAt);
     const expiry=purchase+30*86400000;
@@ -108,8 +110,7 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
       || !same(training.actions,['BOOK_GROUP_TRAINING']) || game.percentage!==30 || training.percentage!==50
       || game.allStations!==true || training.allStations!==true || game.stationIds.length || training.stationIds.length
       || rules.some(r=>r.kind!=='PERCENT_DISCOUNT' || r.valueMinor!==null || r.partialPrice!==null
-        || r.productTypeIds.length || !same(r.durationMinutes,[60,90,120]) || !r.externalEventTypeIds.length
-        || (r.category === 'TOURNAMENT' && !scopedTournament(r)))) fail();
+        || r.productTypeIds.length || !same(r.durationMinutes,[60,90,120]) || !r.externalEventTypeIds.length)) fail();
     if (target) {
       const category={CREATE_GAME:'GAME',JOIN_GAME:'GAME',BOOK_GROUP_TRAINING:'GROUP_TRAINING',BOOK_TOURNAMENT:'TOURNAMENT'}[action];
       const starts=instant(target.startsAt), ends=starts+target.durationMinutes*60000;

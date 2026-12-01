@@ -417,6 +417,7 @@ jobs:
         run: >-
           node --test
           scripts/tests/residencyBooking.test.mjs
+          scripts/tests/r3ResidencyTournamentScope.test.mjs
           scripts/tests/residencyLegacyEntryHandover.test.mjs
           scripts/tests/residencyPurchasePage.test.mjs
 

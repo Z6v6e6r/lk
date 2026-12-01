@@ -1,7 +1,7 @@
 // Preparation only. Preserve the installed owner, historical pins and every graph edge.
 import crypto from 'node:crypto';
 import ts from 'typescript';
-import { validateResidencyBookingContext, RESIDENCY_TOURNAMENT_COMPATIBILITY } from './lib/residencyBookingContext.mjs';
+import { residencyTournamentScope, validateResidencyBookingContext, RESIDENCY_TOURNAMENT_COMPATIBILITY } from './lib/residencyBookingContext.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -74,7 +74,7 @@ export function patchResidencyTournamentContext(source) {
   const declaration = declarations[0];
   return source.slice(0, declaration.getStart(file))
     + `const RESIDENCY_TOURNAMENT_COMPATIBILITY = Object.freeze(${JSON.stringify(RESIDENCY_TOURNAMENT_COMPATIBILITY)});\n`
-    + validateResidencyBookingContext.toString() + source.slice(declaration.end);
+    + residencyTournamentScope.toString() + '\n' + validateResidencyBookingContext.toString() + source.slice(declaration.end);
 }
 export function composeFriendshipSpecialArtifacts(liveBytes, options = {}) {
   if (hash(liveBytes) !== (options.expectedSourceSha256 ?? FRIENDSHIP_SPECIAL_SOURCE_SHA256)) throw new Error('Friendship special whole-flow preimage drift');
