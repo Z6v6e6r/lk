@@ -3283,7 +3283,15 @@ async function apiCreateTournamentVivaBookingFromSubscription(
 
   const payment = normalizeConfirmedSubscriptionBookingPayment(response.data);
   const expectedDiscount = params.product.tournamentDiscountQuote || params.product.groupDiscountQuote;
-  if (!payment || (expectedDiscount && (!isRecord(response.data)
+  const expectedGroupAmount = params.product.groupDiscountQuote?.amountMinor;
+  const settledGroup = typeof expectedGroupAmount === "number" && expectedGroupAmount > 0
+    && !params.product.tournamentDiscountQuote
+    && payment?.paid === true && payment.toPay === 0 && !payment.paymentUrl
+    && isRecord(response.data) && response.data.settlementState === "CONFIRMED"
+    && response.data.exerciseId === params.exerciseId && response.data.paidAmountMinor === expectedGroupAmount
+    && response.data.subscriptionVisitCount === 0 && response.data.paymentUrl === null
+    && typeof response.data.transactionId === "string" && response.data.transactionId.trim().length > 0;
+  if (!payment || (expectedDiscount && !settledGroup && (!isRecord(response.data)
     || response.data.toPayMinor !== expectedDiscount.amountMinor || payment.toPay !== expectedDiscount.amountMinor))) {
     const quote = params.product.tournamentDiscountQuote;
     if (params.preservePendingTournamentPayment && quote?.durationMinutes === 120 && (quote.amountMinor ?? 0) > 0) {

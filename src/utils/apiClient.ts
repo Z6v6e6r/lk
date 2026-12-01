@@ -3983,6 +3983,7 @@ export interface PadelSplitPaymentResult {
   settlementState?: string | null;
   paymentUrl: string | null;
   toPay: number;
+  paidAmountMinor?: number;
   toPayMinor: number | null;
   shareAmount: number | null;
   shareAmountMinor: number | null;
@@ -8959,6 +8960,11 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
 
   const data = isRecord(payload.data) ? payload.data : payload;
   const toPayMinor = pickNumeric(data, ["toPayMinor", "amountMinor"]);
+  const paidAmountMinor = data.paidAmountMinor;
+  if (paidAmountMinor !== undefined
+    && (typeof paidAmountMinor !== "number" || !Number.isSafeInteger(paidAmountMinor) || paidAmountMinor < 0
+      || data.paid !== true || data.settlementState !== "CONFIRMED" || toPayMinor !== 0
+      || !pickSplitPaymentTransactionId(data) || extractPaymentUrl(data))) return null;
   const toPayRaw = pickNumeric(data, ["toPay", "amount"]) ?? 0;
   const toPay = toPayMinor != null
     ? toPayMinor / 100
@@ -8984,6 +8990,7 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
     settlementState: pickString(data, ["settlementState"]) ?? null,
     paymentUrl: extractPaymentUrl(data),
     toPay,
+    ...(typeof paidAmountMinor === "number" ? { paidAmountMinor } : {}),
     toPayMinor,
     shareAmount: pickNumeric(data, ["shareAmount"]) ?? null,
     shareAmountMinor: pickNumeric(data, ["shareAmountMinor"]) ?? null,
@@ -9371,7 +9378,7 @@ async function requestPadelSplitCreateWithPendingPoll(
 
 export async function apiCreatePadelSplitGamePayment(
   params: PadelSplitPaymentParams,
-  options: PadelSplitPendingPollOptions = {},
+  options: PadelSplitPendingPollOptions & { resumeCash?: boolean } = {},
 ) {
   const baseUrl = getServ2Origin() || "";
   const studioId = params.studioId?.trim() || null;
@@ -9394,7 +9401,7 @@ export async function apiCreatePadelSplitGamePayment(
   }
 
   const splitRequest = buildPadelSplitRequest(
-    "/lk/games/split/create",
+    options.resumeCash ? "/lk/games/split/create/resume" : "/lk/games/split/create",
     "create",
     params,
   );

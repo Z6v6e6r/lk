@@ -1,3 +1,4 @@
+import { resolveSplitCashAttempt } from "../../utils/splitCashAttempt";
 import { createJoinSubscriptionPriceTarget } from "./subscriptionPricePreview";
 import { useSubscriptionPricePreview } from "./useSubscriptionPricePreview";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
@@ -1473,11 +1474,6 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           storedShareAmount: getSplitShareAmount(actualGame),
           storedIsCanonical: hasCanonicalSplitSharePrice(splitPaymentMeta),
         }) ?? (shareCount === 2 ? 5000 : 2500);
-        const paymentRef = generatePaymentRef();
-        const successUrl = buildCurrentJoinUrl({
-          [PAYMENT_REF_QUERY_KEY]: paymentRef,
-          [SPLIT_JOIN_QUERY_KEY]: "paid",
-        });
         const splitPaymentTotalAmount = (() => {
           const value = splitPaymentMeta.totalAmount;
           if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -1512,6 +1508,15 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           }
         }
         const resolvedPaymentMode = explicitSplitPaymentMode ?? preferredSplitPaymentMode ?? "one_time";
+        const createAttempt = () => {
+          const paymentRef = generatePaymentRef();
+          return { paymentRef, returnUrl: buildCurrentJoinUrl({
+            [PAYMENT_REF_QUERY_KEY]: paymentRef, [SPLIT_JOIN_QUERY_KEY]: "paid",
+          }) };
+        };
+        const { paymentRef, returnUrl: successUrl } = resolvedPaymentMode === "one_time" && profile.id
+          ? resolveSplitCashAttempt(["join", profile.id, actualGame.id], createAttempt)
+          : createAttempt();
 
         if (
           !bookingDate
@@ -1768,8 +1773,9 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               productId: paymentResult.data.productId,
               transactionId: paymentResult.data.transactionId,
               paymentUrl: paymentResult.data.paymentUrl,
-              amount: paymentResult.data.toPay,
-              amountMinor: paymentResult.data.toPayMinor,
+              amount: paymentResult.data.paidAmountMinor === undefined
+                ? paymentResult.data.toPay : paymentResult.data.paidAmountMinor / 100,
+              amountMinor: paymentResult.data.paidAmountMinor ?? paymentResult.data.toPayMinor,
               spot: paymentResult.data.spot ?? nextSpot,
               deadlineAt: resolvedPaymentDeadlineAt,
               expiresAt: resolvedPaymentDeadlineAt,
