@@ -200,6 +200,18 @@ export function isSubHabDirectCheckout(key: string): boolean {
   return isSubHabCatalogue(url.pathname, url.search);
 }
 
+/** Residency is sold only from the /sub_hab catalogue. A bank return that lands on a
+ *  legacy route must re-read the product with that same scope; without the return marker
+ *  the strict legacy residency coverage still applies.
+ */
+export function isSubHabProductScope(key: string): boolean {
+  if (isSubHabDirectCheckout(key)) return true;
+  if (key !== 'residency') return false;
+  const params = new URLSearchParams(new URL(window.location.href).search);
+  const returns = params.getAll(ZERO_CHECKOUT_RETURN);
+  return returns.length === 1 && returns[0] === key && !params.has('buyResidency');
+}
+
 export function canOpenZeroOffer(key: string): boolean {
   return key === 'ra-boost'
     ? isSubHabDirectCheckout(key) && (RA_BOOST_SALE_ENABLED || hasRecordedZeroAttempt(key))
@@ -218,7 +230,7 @@ export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Pro
   );
   try {
     if (product.error) throw new Error('Product unavailable');
-    const catalogue = isSubHabDirectCheckout(key) ? 'sub_hab' : undefined;
+    const catalogue = isSubHabProductScope(key) ? 'sub_hab' : undefined;
     const quote = parseZeroLiveProductQuote(product.data, key, catalogue);
     if (key === 'friendship-two-hours') {
       const status = await request<unknown>('/lk/tournaments/summer-subscription/status?counterKey=friendship_two_hours',

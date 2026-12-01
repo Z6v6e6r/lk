@@ -686,6 +686,56 @@ test('only sub_hab checkout accepts the exact Residency plus resident-tournament
   assert.equal(f.writes[0][0], RESIDENCY_PRODUCT_ID);
 });
 
+test('a residency bank return keeps the single /sub_hab product scope without widening anything else', async () => {
+  const scope = { hasDirectionLimitation: true, availableDirections: [{ id: 7291 }],
+    availableTypes: [{ id: 839 }, { id: 2572 }], validityMonths: null, freezingDays: 0 };
+  const f = zeroFixture();
+  f.setLiveProduct('residency', scope);
+  for (const page of ['/lk_new', '/', '/spb2']) {
+    f.globals.window.location.href = 'https://padlhub.ru' + page + '?phCheckoutReturn=residency';
+    assert.equal(f.adapter.isSubHabProductScope('residency'), true);
+    const quote = await f.adapter.loadZeroOfferQuote('residency');
+    assert.equal(quote.priceMinor, 79_000);
+    assert.equal(quote.activationDays, 0);
+  }
+  // Without the return marker, every legacy route keeps the strict residency coverage.
+  for (const search of ['', '?buyResidency=1', '?phCheckoutReturn=friendship',
+    '?phCheckoutReturn=residency&phCheckoutReturn=residency', '?phCheckoutReturn=residency&buyResidency=1',
+    '?phCheckoutReturn=']) {
+    f.globals.window.location.href = 'https://padlhub.ru/lk_new' + search;
+    assert.equal(f.adapter.isSubHabProductScope('residency'), false);
+    await assert.rejects(f.adapter.loadZeroOfferPrice('residency'));
+  }
+  // The return scope never widens another offer: RA Boost still requires its catalogue.
+  f.globals.window.location.href = 'https://padlhub.ru/lk_new?phCheckoutReturn=residency';
+  assert.equal(f.adapter.isSubHabProductScope('ra-boost'), false);
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  assert.equal(f.adapter.isSubHabProductScope('ra-boost'), true);
+  // The return re-reads the product with every variant B guard still enforced.
+  for (const invalid of [
+    { availableDirections: [{ id: 7291 }, { id: 5278 }] }, { availableDirections: [{ id: 5278 }] },
+    { availableTypes: [{ id: 839 }] }, { availableTypes: [{ id: 839 }, { id: 839 }] },
+    { hasDayLimitation: true }, { hasTimeRangeLimitation: true }, { hasDayTimeLimitation: true },
+    { validityMonths: 1 }, { freezingDays: 1 }, { activationDays: 1 }, { onlyInternalSale: true },
+    { hasStudioLimitation: true },
+  ]) {
+    const guarded = zeroFixture();
+    guarded.setLiveProduct('residency', { ...scope, ...invalid });
+    guarded.globals.window.location.href = 'https://padlhub.ru/lk_new?phCheckoutReturn=residency';
+    await assert.rejects(guarded.adapter.loadZeroOfferPrice('residency'));
+    assert.equal(guarded.writes.length, 0);
+    assert.equal(guarded.stored.size, 0);
+  }
+  // The legacy-scope control product still resolves on the same bank return.
+  const control = zeroFixture();
+  control.globals.window.location.href = 'https://padlhub.ru/lk_new?phCheckoutReturn=residency';
+  assert.equal((await control.adapter.loadZeroOfferQuote('residency')).priceMinor, 79_000);
+  assert.equal(control.writes.length, 0);
+  assert.equal(control.stored.size, 0);
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.stored.size, 0);
+});
+
 test('an unverified sub_hab Residency invoice cannot be opened, resumed or recreated', async () => {
   for (const response of [
     { transactionId: 'fixture-residency', toPay: 1 },
