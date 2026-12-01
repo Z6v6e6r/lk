@@ -24,6 +24,7 @@ import {
 import { invalidateSubscriptionSnapshot, readSubscriptionSnapshot, requestChangesSubscriptions } from "./subscriptionSessionCache";
 import { sanitizeSubscriptionSnapshot, sanitizeSubscriptionName } from "./subscriptionSnapshotData";
 import { readAuthToken } from "./authTokenStorage";
+import { getLk1CashReturnPin } from "./lk1CashReturnPin";
 import { trackClientError } from "./analytics";
 import { captureSplitLeaveInitiator } from "./splitLeaveDiagnostics";
 import { UUID } from "./errorDiagnosticsCore.mjs";
@@ -4341,6 +4342,15 @@ export async function request<T>(
   url: string,
   options: RequestOptions = {},
 ): Promise<ApiResult<T>> {
+  const cashReturn = getLk1CashReturnPin();
+  const method = String(options.method || "GET").toUpperCase();
+  if (cashReturn && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const ref = new URLSearchParams(window.location.search).get("phPaymentRef")?.trim();
+    const reconcile = method === "POST" && url === cashReturn.reconcilePath && options.baseUrl === window.location.origin;
+    if (ref && !reconcile) {
+      return { status: 409, data: null, error: { status: 409, message: "Сначала дождитесь сверки исходного платежа." } };
+    }
+  }
   let diagnosticContext: RequestOptions["diagnosticContext"];
   try {
     const supplied = options.diagnosticContext;
@@ -9577,16 +9587,24 @@ export async function apiResolveSplitCashBankReturn(
   paymentRef: string,
   gameId: string | null,
 ): Promise<SplitCashBankReturnResult> {
-  const response = await request<unknown>("/lk/games/split/join/reconcile", {
+  const cashReturn = getLk1CashReturnPin();
+  if (cashReturn && new URLSearchParams(window.location.search).get("phPaymentRef")?.trim() !== paymentRef) {
+    return { kind: "pending", message: "Откройте исходную ссылку для сверки оплаты." };
+  }
+  const response = await request<unknown>(cashReturn?.reconcilePath ?? "/lk/games/split/join/reconcile", {
     method: "POST",
     auth: true,
-    baseUrl: getServ2Origin() || "",
+    baseUrl: cashReturn ? window.location.origin : getServ2Origin() || "",
+    ...(cashReturn ? {
+      headers: { "X-LK-Cash-Return-Pair": cashReturn.key, "X-LK-Cash-Return-Generation": cashReturn.generation },
+      redirect: "error", fallbackBaseUrls: [],
+    } : {}),
     retries: 0,
     body: JSON.stringify({ paymentRef, ...(gameId ? { gameId } : {}) }),
   });
   const payload = response.data;
   if (!response.error && response.status === 200 && isRecord(payload)) {
-    if (!gameId && payload.state === "NOT_JOIN") return { kind: "not_join" };
+    if (!cashReturn && !gameId && payload.state === "NOT_JOIN") return { kind: "not_join" };
     if (payload.state === "RELEASED" && payload.code === "SPLIT_CASH_JOIN_RELEASED"
       && payload.paymentRef === paymentRef && typeof payload.gameId === "string" && payload.gameId.trim()
       && (!gameId || payload.gameId === gameId)) return { kind: "released", gameId: payload.gameId };

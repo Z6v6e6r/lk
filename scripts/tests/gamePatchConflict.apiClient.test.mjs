@@ -34,6 +34,7 @@ function client({ patchStatus = 409, readStatus = 200, readBody = fresh, throwRe
     Headers, Response, FormData, URL, performance,
     API_BASE: "https://fixture.invalid", SERV2: "https://fixture.invalid", SERV2_FALLBACK: "https://fixture.invalid",
     getServ2Origin: () => "https://fixture.invalid", resolveLkApiBaseUrlCandidates: () => ["https://fixture.invalid"],
+    getLk1CashReturnPin: () => null,
     readAuthToken: () => "fixture-session", requestChangesSubscriptions: () => false, invalidateSubscriptionSnapshot: () => {},
     isLkIdleRequestPausedError: () => false, resolveRequestCacheConfig: () => null,
     diagnosticId: () => { if (diagnosticUnavailable) throw Error("fixture crypto unavailable"); return randomUUID(); },
