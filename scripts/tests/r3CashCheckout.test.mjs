@@ -19,7 +19,7 @@ const run = new Function('msg', 'splitCreateTimingCrypto', 'fixture', `
 `);
 const call = msg => run(msg, crypto);
 const actor = 'fixture-actor';
-const phone = '+70000000001';
+const phone = 'fixture-phone';
 const key = 'fixture-operation';
 const deadline = '2099-12-01T10:00:00Z';
 

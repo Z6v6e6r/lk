@@ -1,5 +1,7 @@
 name: Residency booking safety
-on: [pull_request]
+on:
+  pull_request:
+    paths: ['scripts/lib/residencyBooking*', 'scripts/nodered_residency_booking_nodes/**', 'scripts/patch_nodered_residency*.mjs', 'scripts/tests/residencyBooking*', 'scripts/tests/fixtures/residency-booking-context.mjs', 'scripts/tests/lk1PlanRulesPreview.test.mjs', '.github/workflows/residency-booking.yml']
 permissions:
   contents: read
 jobs:
@@ -14,5 +16,3 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node --test scripts/tests/residencyBooking.test.mjs scripts/tests/lk1PlanRulesPreview.test.mjs scripts/tests/lk1PlanRulesResolver.test.mjs scripts/tests/lk1PatriotsFriendship.test.mjs scripts/tests/eventPaymentReadback.test.mjs
-      - name: R3 commercial checkout regressions
-        run: node --test scripts/tests/r3CashCheckout.test.mjs scripts/tests/r3TrainingPaymentReplay.test.mjs scripts/tests/r3CombinedOrderContract.test.mjs scripts/tests/r3CommercialClient.test.mjs

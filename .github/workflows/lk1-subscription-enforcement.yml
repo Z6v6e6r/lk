@@ -409,7 +409,7 @@ jobs:
 
       # C1: the variant B legacy entry, purchase page and booking contract tests are new
       # gate evidence, so the exact head must execute them instead of relying on local runs.
-      - name: Run residency booking, legacy entry and purchase page regressions
+      - name: Run residency booking, purchase page and R3 commercial regressions
         if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
         env:
           DELIVERY_CATEGORY: app
@@ -420,6 +420,10 @@ jobs:
           scripts/tests/r3ResidencyTournamentScope.test.mjs
           scripts/tests/residencyLegacyEntryHandover.test.mjs
           scripts/tests/residencyPurchasePage.test.mjs
+          scripts/tests/r3CashCheckout.test.mjs
+          scripts/tests/r3TrainingPaymentReplay.test.mjs
+          scripts/tests/r3CombinedOrderContract.test.mjs
+          scripts/tests/r3CommercialClient.test.mjs
 
       - name: Validate Codex main worktree guard
         id: check_worktree_guard
