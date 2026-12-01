@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { residencyTournamentScope } from './lib/residencyBookingContext.mjs';
 import { residencyReplace } from './lib/residencyBookingSources.mjs';
+import { assertHubOutputPath } from './patch_live_lk1_hub.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 export const residencyScopeGraphPreimage = '248d1800a4926867c8fe885f98d0d3d5c7c8921e652afff785377136607429d7';
@@ -57,7 +58,8 @@ export function composeR3ResidencyTournamentScope(bytes) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [input, output] = process.argv.slice(2);
   assert.ok(input && output, 'Pass the exact private R3 graph and a new private output path');
+  const privateOutput = assertHubOutputPath(output);
   const { result, ...evidence } = composeR3ResidencyTournamentScope(readFileSync(input));
-  writeFileSync(output, result, { flag: 'wx', mode: 0o600 });
+  writeFileSync(privateOutput, result, { flag: 'wx', mode: 0o600 });
   console.log(JSON.stringify({ kind: 'R3_RESIDENCY_TOURNAMENT_SCOPE_REHEARSAL', installable: false, ...evidence }, null, 2));
 }
