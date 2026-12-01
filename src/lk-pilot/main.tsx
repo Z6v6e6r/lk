@@ -7,7 +7,10 @@ import GamesPage from "../components/games/GamesPage";
 import FindGamePage from "../components/games/FindGamePage";
 import GroupSchedulePage from "../components/group-schedule/GroupSchedulePage";
 import TournamentSignupPage from "../components/tournament-signup/TournamentSignupPage";
-import { navigateWithinPilot, pilotHref, pilotScreens, readPilotScreen, resolvePilotNavigation, type PilotScreen } from "./routes";
+import {
+  legacyBookingHref, legacyCabinetHref, legacyResidencyStorefrontHref, navigateWithinPilot,
+  pilotHref, pilotScreens, readPilotScreen, resolvePilotNavigation, type PilotScreen,
+} from "./routes";
 import "../index.css";
 import "../MyApp.css";
 import "./matrix.css";
@@ -17,7 +20,10 @@ import "./shell.css";
 const root = document.getElementById("root");
 if (!root || !Object.hasOwn(window, "__LK_PILOT_ASSET_BASE__")) throw new Error("LK pilot bootstrap is required");
 
-const { screen, date, eventId } = readPilotScreen(new URLSearchParams(location.search));
+const selection = readPilotScreen(new URLSearchParams(location.search));
+const { screen, date, eventId } = selection;
+const bookingHref = legacyBookingHref(selection);
+const pilotExitLinks = new Set([legacyCabinetHref, bookingHref ?? legacyResidencyStorefrontHref]);
 const go = (next: PilotScreen) => navigateWithinPilot(pilotHref(next));
 const listForDetail = {
   "game-join": "game-list",
@@ -68,7 +74,7 @@ document.documentElement.dataset.previewSkin = "lk2";
 document.addEventListener("click", (event) => {
   const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
   if (!link || link.getAttribute("href")?.startsWith("#")
-    || (link.hasAttribute("data-pilot-exit") && link.href === "https://padlhub.ru/lk_new")) return;
+    || (link.hasAttribute("data-pilot-exit") && pilotExitLinks.has(link.href))) return;
   const href = resolvePilotNavigation(link.href, location.href);
   if (href) link.setAttribute("href", href);
   else {
@@ -82,9 +88,12 @@ createRoot(root).render(
     <PilotSession>
       <div className="lk-pilot">
         <header className="lk-pilot-head">
-          <p>Тестовый ЛК · запись и оплата отключены</p>
-          <a data-pilot-exit href="https://padlhub.ru/lk_new" target="_blank" rel="noopener noreferrer">Обычный ЛК</a>
-          <nav aria-label="Окна тестового ЛК">
+          <p>Просмотр записи. Бронирование и оплата проходят в обычном ЛК.</p>
+          {bookingHref
+            ? <a data-pilot-exit href={bookingHref} target="_blank" rel="noopener noreferrer">Перейти к записи</a>
+            : <a data-pilot-exit href={legacyResidencyStorefrontHref} target="_blank" rel="noopener noreferrer">Купить резидентство</a>}
+          <a data-pilot-exit href={legacyCabinetHref} target="_blank" rel="noopener noreferrer">Обычный ЛК</a>
+          <nav aria-label="Экраны записи">
             {Object.entries(pilotScreens).map(([key, label]) => (
               <a key={key} href={pilotHref(key as PilotScreen)} aria-current={key === screen ? "page" : undefined}>{label}</a>
             ))}

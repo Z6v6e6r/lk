@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pilotScreens, readPilotScreen, resolvePilotNavigation } from "../../src/lk-pilot/routes.ts";
+import { legacyBookingHref, pilotScreens, readPilotScreen, resolvePilotNavigation } from "../../src/lk-pilot/routes.ts";
 
 const page = "https://padlhub.ru/lk-test";
 
@@ -27,4 +27,35 @@ test("navigation preserves selected public event and date without accepting exte
   assert.match(resolvePilotNavigation("/tournaments?tournamentId=tour-1", page) ?? "", /tournament-join/);
   assert.equal(resolvePilotNavigation("https://bank.example/invoice", page), null);
   assert.equal(resolvePilotNavigation("/payment_return", page), null);
+});
+
+test("booking links open the existing pages and carry only the selected event", () => {
+  const expected = {
+    "game-booking": "/game_create",
+    "game-list": "/finde_game",
+    "game-join": "/game_join?joinGame=event-1",
+    "training-booking": "/group",
+    "training-join": "/group?exerciseId=event-1&date=2026-12-02",
+    "tournament-booking": "/tournaments",
+    "tournament-join": "/tournaments?tournamentId=event-1",
+    matrix: null,
+  };
+  for (const [screen, path] of Object.entries(expected)) {
+    const query = new URLSearchParams({
+      screen, eventId: "event-1", date: "2026-12-02", paymentRef: "old-invoice",
+      next: "https://example.test", studioId: "other-studio",
+    });
+    assert.equal(legacyBookingHref(readPilotScreen(query)), path && `https://padlhub.ru${path}`, screen);
+  }
+});
+
+test("missing and fixture event IDs fall back to the existing list", () => {
+  for (const [screen, path] of Object.entries({
+    "game-join": "/finde_game", "training-join": "/group", "tournament-join": "/tournaments",
+  })) {
+    for (const eventId of ["", "demo-event", "https://example.test"]) {
+      const query = new URLSearchParams({ screen, eventId });
+      assert.equal(legacyBookingHref(readPilotScreen(query)), `https://padlhub.ru${path}`);
+    }
+  }
 });
