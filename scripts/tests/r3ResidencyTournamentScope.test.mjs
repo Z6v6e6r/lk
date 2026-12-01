@@ -6,7 +6,7 @@ import ts from 'typescript';
 import {
   composeR3ResidencyTournamentScope, patchResidencyTournamentScope, residencyScopeGraphPreimage,
 } from '../patch_r3_residency_tournament_scope.mjs';
-import { RESIDENCY_PRODUCT_ID, RESIDENCY_BOOKING_COMPATIBILITY, validateResidencyBookingContext } from '../lib/residencyBookingContext.mjs';
+import { RESIDENCY_PRODUCT_ID, RESIDENCY_BOOKING_COMPATIBILITY, RESIDENCY_TOURNAMENT_COMPATIBILITY, validateResidencyBookingContext } from '../lib/residencyBookingContext.mjs';
 import { patchResidencyTournamentContext } from '../patch_live_friendship_special_residency_preview.mjs';
 import { residencyFixture } from './fixtures/residency-booking-context.mjs';
 
@@ -20,10 +20,11 @@ const canonical = value => Array.isArray(value) ? value.map(canonical)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const sha = value => createHash('sha256').update(value).digest('hex');
 
-function evidence(selectors, version = 3, historical = false) {
+function evidence(selectors, version = 3, historical = false, effectiveOffset = 0) {
   const value = residencyFixture({ now, tournaments: selectors !== null });
   const { policy, instance } = value.context;
   policy.policyVersion = instance.policyVersion = version;
+  policy.effectiveAt = new Date(Date.parse(value.purchasedAt) + effectiveOffset).toISOString();
   if (selectors !== null) policy.benefitRules.find(rule => rule.category === 'TOURNAMENT').externalEventTypeIds = selectors;
   value.context.policyDigest = 'sha256:' + sha(JSON.stringify(canonical(policy)));
   if (historical) {
@@ -45,8 +46,8 @@ function target(externalEventTypeId) {
 }
 
 function checkScope(validate) {
-  const run = (selectors, selected, version = 3, historical = false) =>
-    validate(evidence(selectors, version, historical), 'instance:fixture', now,
+  const run = (selectors, selected, version = 3, historical = false, effectiveOffset = 0) =>
+    validate(evidence(selectors, version, historical, effectiveOffset), 'instance:fixture', now,
       selected ? target(selected) : null, selected ? action : null);
   for (const [selectors, selected] of [[[b], b], [fpr, fpr[0]], [[...fpr].reverse(), fpr[1]]]) {
     assert.equal(run(selectors, selected).rule.tournamentDiscountPercent, 50);
@@ -55,6 +56,11 @@ function checkScope(validate) {
     [[b, ...fpr], b], [[b, fpr[0]], b], [[foreign], foreign], [[b, b], b], [[b], fpr[0]],
     [fpr, b], [null, null], [[], b], [[fpr[1]], fpr[1]],
   ]) assert.throws(() => run(selectors, selected), /RESIDENCY_BOOKING_CONTEXT_INVALID/);
+  for (const version of [1, 2, 4]) {
+    assert.throws(() => run([b], b, version), /RESIDENCY_BOOKING_CONTEXT_INVALID/);
+  }
+  assert.throws(() => run([b], b, 3, false, 1), /RESIDENCY_BOOKING_CONTEXT_INVALID/);
+  assert.equal(run([b], b, 3, false, -1).rule.tournamentDiscountPercent, 50);
   assert.throws(() => run([b, ...fpr], null, 2), /RESIDENCY_BOOKING_CONTEXT_INVALID/);
   assert.equal(run([fpr[1]], fpr[1], 2).rule.tournamentDiscountPercent, 50);
   assert.equal(run(null, null, 2).rule.tournamentDiscountPercent, 0);
@@ -73,10 +79,24 @@ test('both embedded consumer shapes are patched once and drift is rejected', () 
     const source = 'function validateResidencyBookingContext() {\n' + anchor + oldGuard + '}\n';
     const patched = patchResidencyTournamentScope(source, Boolean(oldGuard));
     assert.match(patched, /tournament && !residencyTournamentScope/);
+    assert.ok(patched.includes('instant(p.effectiveAt),instant(value.purchasedAt)'));
     assert.ok(!patched.includes(fprOnly));
   }
   assert.throws(() => patchResidencyTournamentScope(anchor, false), /anchor drift/);
   assert.throws(() => composeR3ResidencyTournamentScope('[]'), /preimage drift/);
+});
+
+test('both generated scope guards apply the cutoff inside embedded validators', () => {
+  const current = validateResidencyBookingContext.toString();
+  const guard = current.indexOf('    if ((p.policyVersion===3 && !tournament)');
+  const compatibility = current.indexOf('    const expectedCompatibility=', guard);
+  assert.ok(guard >= 0 && compatibility > guard);
+  const bindings = { RESIDENCY_PRODUCT_ID, RESIDENCY_BOOKING_COMPATIBILITY, RESIDENCY_TOURNAMENT_COMPATIBILITY };
+  const declarations = Object.entries(bindings).map(([name, value]) => `const ${name} = ${JSON.stringify(value)};`);
+  for (const oldGuard of ['', "    if (p.policyVersion===3 && (!tournament || !same(tournament.externalEventTypeIds,residencyFprEventTypes))) fail();\n"]) {
+    const source = declarations.join('\n') + '\n' + current.slice(0, guard) + oldGuard + current.slice(compatibility);
+    checkScope(embeddedValidators(patchResidencyTournamentScope(source, Boolean(oldGuard))).booking);
+  }
 });
 
 test('legacy Friendship patch embeds a working tournament validator and its scope predicate', () => {

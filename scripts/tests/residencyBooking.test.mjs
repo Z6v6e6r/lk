@@ -59,8 +59,9 @@ test('a benefit rule never mixes the legacy FPR pair with another selector scope
   };
   const target=(externalEventTypeId)=>({resolutionSource:'SERVER',category:'TOURNAMENT',stationId:'station:fixture',
     externalEventTypeId,durationMinutes:60,startsAt:new Date(now+3600000).toISOString()});
-  // The deployed variant B publication uses exactly one Resident Day selector.
+  // The Variant B candidate uses exactly one Resident Day selector in publication v3.
   const variantB=residencyFixture({now,tournaments:true});
+  variantB.context.policy.policyVersion=variantB.context.instance.policyVersion=3;
   tournament(variantB).externalEventTypeIds=['viva:direction:7291:type:839'];
   assert.equal(validateResidencyBookingContext(variantB,'instance:fixture',now,target('viva:direction:7291:type:839'),'BOOK_TOURNAMENT')
     .rule.tournamentDiscountPercent,50);

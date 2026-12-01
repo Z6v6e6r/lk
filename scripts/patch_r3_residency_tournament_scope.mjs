@@ -20,7 +20,8 @@ const consumers = new Map([
 const tournament = "    const tournament=rules.find(r=>r.category==='TOURNAMENT');\n";
 const fprOnly = "    if (p.policyVersion===3 && (!tournament || !same(tournament.externalEventTypeIds,residencyFprEventTypes))) fail();\n";
 const scopeGuard = "    if ((p.policyVersion===3 && !tournament)\n"
-  + "      || (tournament && !residencyTournamentScope(tournament.externalEventTypeIds,p.policyVersion))) fail();\n";
+  + "      || (tournament && !residencyTournamentScope(tournament.externalEventTypeIds,p.policyVersion,\n"
+  + "        instant(p.effectiveAt),instant(value.purchasedAt)))) fail();\n";
 
 export function patchResidencyTournamentScope(source, hadFprOnlyGuard) {
   const declaration = 'function validateResidencyBookingContext(';
