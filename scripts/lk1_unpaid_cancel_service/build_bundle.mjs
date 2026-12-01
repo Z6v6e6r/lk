@@ -16,6 +16,7 @@ const sources = new Map([
   ['lib/lk1LiveGatewayGuard.mjs', 'scripts/lib/lk1LiveGatewayGuard.mjs'],
   ['lib/lk1FlowReadTokenAuth.cjs', 'scripts/lib/lk1FlowReadTokenAuth.cjs'],
   ['lib/lk1UnpaidScanCursor.mjs', 'scripts/lib/lk1UnpaidScanCursor.mjs'],
+  ['lib/lk1UnpaidMongoFailure.mjs', 'scripts/lib/lk1UnpaidMongoFailure.mjs'],
   ['lib/lk1FreeCancellation.mjs', 'scripts/lib/lk1FreeCancellation.mjs'],
   ['lib/lk1FreeCancellationWorker.mjs', 'scripts/lib/lk1FreeCancellationWorker.mjs'],
   ['package.json', 'scripts/lk1_unpaid_cancel_service/package.json'],
@@ -24,7 +25,7 @@ const sources = new Map([
   ['verify_bundle.mjs', 'scripts/lk1_unpaid_cancel_service/verify_bundle.mjs'],
 ]);
 
-function main(folder) {
+function main(folder, profile) {
   const relative = path.relative(root, folder);
   if (!folder || !path.isAbsolute(folder) || fs.existsSync(folder)
     || !(relative === '..' || relative.startsWith(`..${path.sep}`))) {
@@ -42,11 +43,24 @@ function main(folder) {
   const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
     cwd: root, encoding: 'utf8', timeout: 10000,
   }).trim();
+  let deployedFreeCancellation;
+  if (profile === '--deployed-147') {
+    // Keep the installed free-cancellation contract for this worker-only recovery.
+    deployedFreeCancellation = execFileSync('git', ['show',
+      'f0de6ab9d6e3689ac9c964b81477df4416668a9e:scripts/lib/lk1FreeCancellation.mjs'], {
+      cwd: root, timeout: 10000,
+    });
+    if (crypto.createHash('sha256').update(deployedFreeCancellation).digest('hex')
+      !== '8dc9e79554cf7efb6e46ebf418600311c8a638931ea839fdf453fa9c15a7ae70') {
+      throw new Error('DEPLOYED_147_FREE_CANCELLATION_DRIFT');
+    }
+  }
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   const files = {};
   for (const file of BUNDLE_FILES) {
-    const bytes = fs.readFileSync(path.join(root, sources.get(file)));
+    const bytes = deployedFreeCancellation && file === 'lib/lk1FreeCancellation.mjs'
+      ? deployedFreeCancellation : fs.readFileSync(path.join(root, sources.get(file)));
     fs.writeFileSync(path.join(folder, file), bytes, { mode: 0o600, flag: 'wx' });
     files[file] = crypto.createHash('sha256').update(bytes).digest('hex');
   }
@@ -56,6 +70,9 @@ function main(folder) {
 }
 
 try {
-  if (process.argv.length !== 3) throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR');
-  main(process.argv[2]);
+  const [folder, profile, ...extra] = process.argv.slice(2);
+  if (!folder || (profile && profile !== '--deployed-147') || extra.length) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147]');
+  }
+  main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
