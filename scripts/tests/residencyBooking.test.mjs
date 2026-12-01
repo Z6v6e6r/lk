@@ -51,6 +51,29 @@ test('invalid, expired, foreign or changed policy evidence always refuses',()=>{
     const i=input();Object.assign(i.target,change);assert.equal(decide(i).eligible,false);
   }
 });
+test('a benefit rule never mixes the legacy FPR pair with another selector scope',()=>{
+  const now=Date.now(),tournament=evidence=>evidence.context.policy.benefitRules.find(r=>r.category==='TOURNAMENT');
+  const rejects=(selectors,target=null)=>{
+    const evidence=residencyFixture({now,tournaments:true});tournament(evidence).externalEventTypeIds=selectors;
+    assert.throws(()=>validateResidencyBookingContext(evidence,'instance:fixture',now,target,target?'BOOK_TOURNAMENT':null),/RESIDENCY_BOOKING_CONTEXT_INVALID/);
+  };
+  const target=(externalEventTypeId)=>({resolutionSource:'SERVER',category:'TOURNAMENT',stationId:'station:fixture',
+    externalEventTypeId,durationMinutes:60,startsAt:new Date(now+3600000).toISOString()});
+  // The deployed variant B publication uses exactly one Resident Day selector.
+  const variantB=residencyFixture({now,tournaments:true});
+  tournament(variantB).externalEventTypeIds=['viva:direction:7291:type:839'];
+  assert.equal(validateResidencyBookingContext(variantB,'instance:fixture',now,target('viva:direction:7291:type:839'),'BOOK_TOURNAMENT')
+    .rule.tournamentDiscountPercent,50);
+  // The legacy FPR pair remains accepted exactly as published.
+  assert.equal(validateResidencyBookingContext(residencyFixture({now,tournaments:true}),'instance:fixture',now,
+    target('viva:direction:5280:type:1013'),'BOOK_TOURNAMENT').rule.tournamentDiscountPercent,50);
+  // FPR + Resident Day, an unknown third selector, a duplicate and a malformed selector fail closed.
+  rejects(['viva:direction:5278:type:839','viva:direction:5280:type:1013','viva:direction:7291:type:839']);
+  rejects(['viva:direction:5278:type:839','viva:direction:7291:type:839'],target('viva:direction:7291:type:839'));
+  rejects(['viva:direction:9988:type:1613','viva:direction:7291:type:839']);
+  rejects(['viva:direction:7291:type:839','viva:direction:7291:type:839']);
+  rejects(['viva:direction:7291']);
+});
 test('transport is default-off and cannot redirect the integration credential to another origin',()=>{
   assert.equal(residencyTransportConfig(()=>undefined),null);
   const config={subscriptions_residency_booking_enabled:true,subscriptions_runtime_environment:'PROD',subscriptions_runtime_api_base_url:'https://padlhub.su/api',subscriptions_runtime_context_integration_token:'fixture-token-'.repeat(4)};

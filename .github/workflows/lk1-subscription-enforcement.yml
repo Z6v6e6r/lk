@@ -407,6 +407,19 @@ jobs:
         id: check_residency_lifecycle
         run: npm run test:residency-lifecycle
 
+      # C1: the variant B legacy entry, purchase page and booking contract tests are new
+      # gate evidence, so the exact head must execute them instead of relying on local runs.
+      - name: Run residency booking, legacy entry and purchase page regressions
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+        id: check_residency_booking_surface
+        run: >-
+          node --test
+          scripts/tests/residencyBooking.test.mjs
+          scripts/tests/residencyLegacyEntryHandover.test.mjs
+          scripts/tests/residencyPurchasePage.test.mjs
+
       - name: Validate Codex main worktree guard
         id: check_worktree_guard
         run: npm run test:codex-main-worktree-guard
