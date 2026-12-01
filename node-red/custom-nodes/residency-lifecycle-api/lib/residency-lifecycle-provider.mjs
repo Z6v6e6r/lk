@@ -10,6 +10,13 @@ import { RESIDENCY_PRODUCT_ID } from "./residency-lifecycle.mjs";
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_TTL_MS = 20 * 60 * 1000;
 
+// Approved residency cover (owner decision 2026-12-01, variant B): the membership
+// grants the base category and the tournament category and is sold for the single
+// Resident Day direction. A product with another scope is not the approved offer.
+const RESIDENCY_TYPE_ID = 2572;
+const RESIDENCY_TOURNAMENT_TYPE_ID = 839;
+const RESIDENCY_TOURNAMENT_DIRECTION_ID = 7291;
+
 function assertConfig(config) {
   const url = (value, name) => {
     if (typeof value !== "string") throw new Error("RESIDENCY_CONFIG_INVALID:" + name);
@@ -136,10 +143,13 @@ function validateProduct(body, productId) {
   if (!Number.isSafeInteger(product.cost) || product.cost <= 0 || !Number.isSafeInteger(price) || price <= 0 || price > product.cost
     || product.validityDays !== 30 || product.visits !== 30 || product.activationDays !== 0
     || product.type !== "GROUP" || product.variant !== "BY_VISITS" || product.appliesTo !== "BOOKING"
-    || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== false
+    || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true
     || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false
-    || product.hasTypeLimitation !== true || !Array.isArray(product.availableTypes) || product.availableTypes.length !== 1
-    || product.availableTypes[0]?.id !== 2572) {
+    || !Array.isArray(product.availableDirections) || product.availableDirections.length !== 1
+    || product.availableDirections[0]?.id !== RESIDENCY_TOURNAMENT_DIRECTION_ID
+    || product.hasTypeLimitation !== true || !Array.isArray(product.availableTypes) || product.availableTypes.length !== 2
+    || !product.availableTypes.some((row) => row?.id === RESIDENCY_TYPE_ID)
+    || !product.availableTypes.some((row) => row?.id === RESIDENCY_TOURNAMENT_TYPE_ID)) {
     throw providerError("RESIDENCY_PRODUCT_TERMS_MISMATCH");
   }
   return { productId, title: text(product.title, 160) ? product.title : "Резидентство ПадлхАБ", priceMinor: price,
