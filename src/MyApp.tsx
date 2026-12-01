@@ -38,6 +38,8 @@ import { loadWidget, type WidgetGlobalName, type WidgetModule } from "./utils/wi
 import { createOverlayLifecycle, type OverlaySession } from "./utils/overlayLifecycle";
 import { trackAnalyticsEvent, trackClientError } from "./utils/analytics";
 import { PAYMENT_REF_QUERY_KEY, processPendingPaymentSyncQueue } from "./utils/paymentSync";
+import { clearSplitCashBankReturn, resolveSplitCashBankReturn, SPLIT_CASH_PENDING_MESSAGE, SPLIT_CASH_RELEASED_MESSAGE } from "./utils/splitCashBankReturn";
+import { SPLIT_CASH_JOIN_GAME_QUERY_KEY } from "./utils/splitCashAttempt";
 import { syncGamesCommunityAutopublish } from "./utils/gameCommunityAutopublish";
 import { resolveCommunityJoinRouteData } from "./utils/communityJoinRoute";
 import { appendCurrentAuthModeToNavigableUrl } from "./utils/authMode";
@@ -179,6 +181,7 @@ function AppContent() {
   const isAndroidTournamentMode = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
   const [view, setView] = useState<"auth" | "cabinet" | "tournaments">("auth");
   const [autoOpenFromPaymentHandled, setAutoOpenFromPaymentHandled] = useState(false);
+  const [bankReturnMessage, setBankReturnMessage] = useState<string | null>(null);
   const postAuthReturnUrl = useMemo(() => (
     typeof window === "undefined" ? null : readPostAuthReturnUrl(window.location.href)
   ), []);
@@ -709,34 +712,38 @@ function AppContent() {
   }, [isAndroidTournamentMode, isAuthenticated, isRestoringSession]);
 
   useEffect(() => {
-    if (view !== "cabinet" || autoOpenFromPaymentHandled) return;
+    if (view !== "cabinet" || autoOpenFromPaymentHandled || joinRouteData.enabled || createRouteData.enabled) return;
     if (typeof window === "undefined") return;
 
     const search = new URLSearchParams(window.location.search);
-    const paymentRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
+    const paymentRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim();
     if (!paymentRef) return;
+    const gameHint = search.get(SPLIT_CASH_JOIN_GAME_QUERY_KEY)?.trim() || null;
 
     setAutoOpenFromPaymentHandled(true);
-    void processPendingPaymentSyncQueue({
-      forcePaymentRef: paymentRef,
-      source: "app_payment_callback",
-      keepalive: true,
-      maxItems: 1,
-    }).then(async (result) => {
-      const resolvedRecords = result.resolved.map((item) => item.record);
-      notifyGamesUpdated(resolvedRecords, "app_payment_callback");
-      await syncGamesCommunityAutopublish(resolvedRecords);
-      const currentUrl = new URL(window.location.href);
-      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
-      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
-      window.history.replaceState({}, "", nextUrl);
-    }).catch(() => {
-      const currentUrl = new URL(window.location.href);
-      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
-      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
-      window.history.replaceState({}, "", nextUrl);
-    });
-  }, [view, autoOpenFromPaymentHandled, openOverlayModule]);
+    void resolveSplitCashBankReturn(paymentRef, gameHint).then(async (bankReturn) => {
+      if (bankReturn.kind === "confirmed") {
+        clearSplitCashBankReturn(paymentRef);
+        await openOverlayModule("games", GAMES_BUNDLE_URL, "LKWidgetGames", { openGameId: bankReturn.gameId });
+      } else if (bankReturn.kind === "released") {
+        clearSplitCashBankReturn(paymentRef);
+        setBankReturnMessage(SPLIT_CASH_RELEASED_MESSAGE);
+      } else if (bankReturn.kind === "pending" || bankReturn.kind === "payment_required") {
+        setBankReturnMessage(bankReturn.kind === "pending" ? bankReturn.message : SPLIT_CASH_PENDING_MESSAGE);
+      } else {
+        const result = await processPendingPaymentSyncQueue({ forcePaymentRef: paymentRef,
+          source: "app_payment_callback", keepalive: true, maxItems: 1 });
+        const resolved = result.resolved.filter(item => item.paymentRef === paymentRef).map(item => item.record);
+        notifyGamesUpdated(resolved, "app_payment_callback");
+        await syncGamesCommunityAutopublish(resolved);
+        if (resolved.length || result.failed.some(item => item.paymentRef === paymentRef && item.terminal)) {
+          clearSplitCashBankReturn(paymentRef);
+        } else {
+          setBankReturnMessage("Оплата пока не подтверждена. Обновите страницу для повторной проверки.");
+        }
+      }
+    }).catch(() => setBankReturnMessage("Не удалось проверить оплату. Обновите страницу для повторной проверки."));
+  }, [view, autoOpenFromPaymentHandled, createRouteData.enabled, joinRouteData.enabled, openOverlayModule]);
 
   useEffect(() => {
     if (view !== "cabinet") return;
@@ -954,6 +961,8 @@ function AppContent() {
 
   if (view === "cabinet") {
     return (
+      <>
+        {bankReturnMessage && <div className="load-error-text" role="status">{bankReturnMessage}</div>}
         <Cabinet
         onOpenGames={(options?: OpenGamesOptions) => {
           const directGameId = (options?.gameId || options?.joinGameId || "").trim();
@@ -1031,7 +1040,8 @@ function AppContent() {
             "LKWidgetOnboarding",
             data,
           )}
-      />
+        />
+      </>
     );
   }
 

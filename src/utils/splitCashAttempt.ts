@@ -32,3 +32,12 @@ export function resolveSplitCashAttempt(
   }
   return attempt;
 }
+
+export function forgetSplitCashAttempt(scope: readonly (string | null)[], paymentRef: string): void {
+  if (findSplitCashAttempt(scope)?.paymentRef !== paymentRef) return;
+  const key = keyForScope(scope);
+  memory.delete(key);
+  if (typeof window !== "undefined") {
+    try { window.localStorage.removeItem(key); } catch { /* Storage is optional. */ }
+  }
+}

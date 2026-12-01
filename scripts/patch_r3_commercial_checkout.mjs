@@ -11,6 +11,8 @@ import {
 const checkoutNode = name => readFileSync(new URL('./nodered_r3_cash_checkout_nodes/' + name + '.js', import.meta.url), 'utf8');
 const journal = checkoutNode('journal');
 const joinRoster = checkoutNode('join_roster');
+const joinRelease = checkoutNode('join_release');
+const joinReturn = checkoutNode('join_return');
 const genericPatchFence = checkoutNode('generic_patch_fence');
 const publicGameNodes = new Set(['0485dea01865b2dd', 'd44d0fcf9250927f', 'e25b0c4fe29e60e3', '6dae8dedc6817798']);
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -25,9 +27,9 @@ const ids = {
   finalize: 'lk_subscription_booking_finalize_20260804',
   gamePatch: 'e0d7883bc1a9fa8c',
 };
-const additions = ['entry_create', 'entry_join', 'journal', 'http', 'replay', 'catch', 'resume_route', 'entry_resume', 'join_roster', 'join_reconcile_route', 'entry_join_reconcile']
+const additions = ['entry_create', 'entry_join', 'journal', 'http', 'replay', 'catch', 'resume_route', 'entry_resume', 'join_roster', 'join_reconcile_route', 'entry_join_reconcile', 'join_return_route', 'entry_join_return']
   .map(name => 'lk_r3_cash_' + name + '_20261201');
-const [createEntry, joinEntry, dbId, httpId, replayId, catchId, resumeRoute, resumeEntry, rosterDb, reconcileRoute, reconcileEntry] = additions;
+const [createEntry, joinEntry, dbId, httpId, replayId, catchId, resumeRoute, resumeEntry, rosterDb, reconcileRoute, reconcileEntry, returnRoute, returnEntry] = additions;
 
 function replace(source, anchor, next, count = 1) {
   assert.equal(source.split(anchor).length, count + 1, 'R3 commercial source drift');
@@ -36,7 +38,7 @@ function replace(source, anchor, next, count = 1) {
 
 export function composeR3CashRouter(source) {
   source = replace(source, 'const adminRequest = (ctx, method, path, payload) => {',
-    journal + '\n' + joinRoster + '\nconst r3CashRawAdmin = (ctx, method, path, payload) => {');
+    journal + '\n' + joinRoster + '\n' + joinRelease + '\n' + joinReturn + '\nconst r3CashRawAdmin = (ctx, method, path, payload) => {');
   source = replace(source, 'const endUserRequest = (ctx, path) => {',
     `const adminRequest = (ctx, method, path, payload) =>
   r3CashStage(ctx, method, path, payload) || r3CashRawAdmin(ctx, method, path, payload);
@@ -102,6 +104,9 @@ export function patchR3CommercialCheckout(raw) {
       wires: [[resumeEntry]] },
     { ...join, id: reconcileRoute, url: '/lk/games/:gameId/split/join/reconcile', name: 'Reconcile existing split cash JOIN',
       wires: [[reconcileEntry]] },
+    { ...join, id: returnRoute, url: '/lk/games/split/join/reconcile', name: 'Resolve split cash bank return',
+      wires: [[returnEntry]] },
+    fn(returnEntry, 'Resolve cash JOIN by bank reference', 'msg._r3CashIngress = "return_join"; return msg;', 3760),
     fn(reconcileEntry, 'Read existing split cash JOIN', 'msg._r3CashIngress = "reconcile_join"; return msg;', 3720),
     fn(resumeEntry, 'Check existing split cash CREATE', 'msg._r3CashIngress = "resume_create"; return msg;', 3600),
     fn(createEntry, 'Start guarded split cash CREATE', 'msg._r3CashIngress = "create"; return msg;', 3640),

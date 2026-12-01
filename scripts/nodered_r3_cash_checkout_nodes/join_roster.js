@@ -43,6 +43,7 @@ const r3JoinCapacity = game => {
   return Math.min(shareCount, maxPlayers);
 };
 const r3JoinHolds = game => r3JoinList(game.r3CashJoinHolds);
+const r3JoinActiveHolds = game => r3JoinHolds(game).filter(row => row?.state !== "RELEASED");
 const r3JoinGameFilter = game => ({
   _id: game._id, id: game.id, updatedAt: game.updatedAt, status: game.status,
   tenantKey: game.tenantKey ?? null, archived: { $ne: true }, membershipMutation: null,
@@ -59,7 +60,7 @@ const r3JoinOccupancy = (op, game, payments, spot = null) => {
   const others = [...game.participants, ...payments.filter(row => !r3JoinInactive(row))]
     .filter(row => !r3JoinMatchesActor(op, row));
   if (game.metadata.organizerInMatch !== false) others.push(game.organizer);
-  const holds = r3JoinHolds(game).filter(row => row.id !== op.id);
+  const holds = r3JoinActiveHolds(game).filter(row => row.id !== op.id);
   if (holds.some(row => row.actor === op.actor || row.spot === spot)) return false;
   if (spot !== null && (spot === 1 && game.metadata.organizerInMatch !== false
     || others.some(row => Number(row.spot) === spot))) return false;
@@ -87,6 +88,11 @@ const r3JoinStageAdmission = (ctx, rows) => {
   const holds = r3JoinHolds(game);
   if (holds.some(row => !r3CashText(row?.id) || !r3CashText(row?.actor) || !Number.isSafeInteger(row?.spot))) return r3CashPending();
   const previous = holds.find(row => row.id === op.id);
+  if (previous?.state === "RELEASED") return r3JoinReleaseResponse();
+  const stale = r3JoinActiveHolds(game).find(row => !(op.inspectedHolds ?? []).includes(row.id)
+    && (row.heldAt == null || Date.parse(row.heldAt) + r3JoinHoldLifetimeMs <= Date.now()));
+  const cleanup = stale && r3JoinReleaseRead(ctx, game, stale);
+  if (cleanup) return cleanup;
   const requested = op.stage.intent.spot;
   const available = Array.from({ length: r3JoinCapacity(game) ?? 0 }, (_, index) => index + 1)
     .filter(spot => r3JoinOccupancy(op, game, payments, spot));
@@ -102,7 +108,7 @@ const r3JoinStageAdmission = (ctx, rows) => {
   op.stage.intent = { ...intent, spot };
   if (previous) return r3CashReserve();
   return r3JoinDb("join_hold_ack", "updateOne", [r3JoinGameFilter(game), { $set: {
-    r3CashJoinHolds: [...holds, { id: op.id, actor: op.actor, fingerprint: op.fingerprint, exerciseId: intent.exerciseId, spot }],
+    r3CashJoinHolds: [...holds, { id: op.id, actor: op.actor, fingerprint: op.fingerprint, exerciseId: intent.exerciseId, spot, heldAt: new Date().toISOString() }],
     updatedAt: r3JoinTimestamp(game),
   }, ...(game.revision === undefined ? {} : { $inc: { revision: 1 } }) }, r3CashDbOptions]);
 };
@@ -147,7 +153,7 @@ const r3JoinProjectRoster = (op, game) => {
     && r3JoinList(metadata.bookingIds).includes(checkout.bookingId) && r3JoinList(split.bookingIds).includes(checkout.bookingId)
     && prior.paymentUrl === checkout.paymentUrl && (!isPaid || prior.paidAt)) return { existing: true };
   const holds = r3JoinHolds(game);
-  const held = holds.find(row => row.id === op.id);
+  const held = r3JoinActiveHolds(game).find(row => row.id === op.id);
   if (!prior && (!held || held.actor !== op.actor || held.fingerprint !== op.row.fingerprint
     || held.spot !== spot || held.exerciseId !== checkout.exerciseId)) return null;
   const nowIso = r3JoinTimestamp(game);

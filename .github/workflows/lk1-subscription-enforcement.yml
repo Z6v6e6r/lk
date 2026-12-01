@@ -424,7 +424,7 @@ jobs:
           scripts/tests/r3CombinedOrderContract.test.mjs
           scripts/tests/r3CommercialClient.test.mjs
 
-      - name: Validate CASH provider provenance and canonical LK1 JOIN roster
+      - name: Validate CASH provenance, LK1 JOIN roster and bank return recovery
         if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
         env:
           DELIVERY_CATEGORY: app

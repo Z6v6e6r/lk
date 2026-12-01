@@ -13,7 +13,7 @@ const cashRosterPatchConflict = () => {
   msg.payload = { code: "R3_CASH_ROSTER_SERVER_OWNED", error: "Обновите состав игры перед редактированием." };
   return [null, msg, null, null];
 };
-const cashHeldSeats = asArray(privateGame?.r3CashJoinHolds);
+const cashHeldSeats = asArray(privateGame?.r3CashJoinHolds).filter(hold => hold?.state !== "RELEASED");
 if (cashHeldSeats.some(hold => [...asArray(body.participants), ...asArray(body.waitlist), ...cashIncomingPayments]
   .some(row => cashRosterId(row) === hold.actor || Number(row?.spot) === hold.spot))) return cashRosterPatchConflict();
 if (cashIncomingPayments.some(row => row?.r3CashRoster === true

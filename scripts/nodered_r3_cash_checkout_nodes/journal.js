@@ -49,7 +49,8 @@ const r3CashForward = () => {
 };
 const r3CashStart = ingress => {
   const resumeOnly = ingress === "resume_create";
-  const reconcileOnly = ingress === "reconcile_join";
+  const returnOnly = ingress === "return_join";
+  const reconcileOnly = returnOnly || ingress === "reconcile_join";
   const action = resumeOnly ? "create" : reconcileOnly ? "join" : ingress;
   delete msg._r3CashIngress;
   const body = msg.payload;
@@ -73,9 +74,13 @@ const r3CashStart = ingress => {
   if (typeof auth !== "string" || !/^Bearer \S+$/i.test(auth)) {
     return r3CashResponse(401, { code: "SPLIT_CASH_AUTH_REQUIRED" });
   }
-  const gameId = action === "join" ? r3CashText(msg.req?.params?.gameId) : null;
-  if (action === "join" && !gameId) return r3CashResponse(400, { code: "SPLIT_CASH_GAME_REQUIRED" });
-  msg._r3Cash = { action, gameId, key, resumeOnly, reconcileOnly, id: "operation:" + r3CashDigest(key),
+  const gameHint = returnOnly ? body.gameId : msg.req?.params?.gameId;
+  const gameId = action === "join" ? r3CashText(gameHint) : null;
+  if (returnOnly && gameHint != null && (!gameId || !/^[A-Za-z0-9._:-]{1,200}$/.test(gameId))) {
+    return r3CashResponse(400, { code: "SPLIT_CASH_REQUEST_INVALID" });
+  }
+  if (action === "join" && !gameId && !returnOnly) return r3CashResponse(400, { code: "SPLIT_CASH_GAME_REQUIRED" });
+  msg._r3Cash = { action, gameId, key, resumeOnly, reconcileOnly, returnOnly, id: "operation:" + r3CashDigest(key),
     paymentRef: body.paymentRef ?? key, body: { ...body, paymentRef: body.paymentRef ?? key },
     step: "profile" };
   const [request] = endUserRequest({ action, userAuthHeader: auth }, "/profile");
@@ -102,6 +107,9 @@ const r3CashAfterProfile = () => {
   const { operationId, ...intent } = body;
   op.body = body;
   op.fingerprint = r3CashDigest(r3CashCanonical([op.action, op.gameId, intent]));
+  if (op.returnOnly) return r3CashDb("join_return_by_reference", "find", [{ $or: [{ _id: op.id },
+    { paymentRef: op.paymentRef }, { "result.paymentRef": op.paymentRef }] },
+    { limit: 2, maxTimeMS: 1500, readConcern: { level: "majority" } }]);
   return r3CashDb("operation_read", "findOne", [{ _id: op.id }, { readConcern: { level: "majority" } }]);
 };
 const r3CashMatch = (row, op) => row?._id === op.id && row.actor === op.actor && row.fingerprint === op.fingerprint;
@@ -334,16 +342,7 @@ const r3CashHandle = ctx => {
   if (step === "profile") return r3CashAfterProfile();
   if (msg.error) return r3CashPending();
   if (step === "operation_read") {
-    if (op.reconcileOnly) {
-      if (value?._id !== op.id || value.actor !== op.actor || value.gameId !== op.gameId
-        || value.action !== "join" || value.paymentRef !== op.paymentRef) {
-        return r3CashResponse(404, { code: "SPLIT_CASH_RESUME_NOT_FOUND" });
-      }
-      if (!r3CashTrustedHistory(value) || !value.result || value.inFlight) return r3CashPending();
-      op.row = value;
-      op.step = "legacy";
-      return startVivaAuthorization({ action: "join", r3CashReadResult: true });
-    }
+    if (op.reconcileOnly) return r3JoinReturnRow(value, true);
     if (value !== null && !r3CashMatch(value, op)) return r3CashConflict();
     if (op.resumeOnly && !(value?.result || value?.inFlight || value?.checkpoints?.create_exercise)) {
       return r3CashResponse(404, { code: "SPLIT_CASH_RESUME_NOT_FOUND" });
@@ -356,6 +355,7 @@ const r3CashHandle = ctx => {
     }
     if (!r3CashTrustedHistory(value)) return r3CashPending();
     op.row = value;
+    if (op.action === "join" && r3JoinReleased(value)) return r3JoinReadGame("join_release_return_game");
     if (value.result) {
       op.step = "legacy";
       return startVivaAuthorization({ action: op.action, r3CashReadResult: true });
@@ -368,14 +368,40 @@ const r3CashHandle = ctx => {
     op.step = "legacy";
     return r3CashForward();
   }
+  if (step === "join_return_by_reference") {
+    if (!Array.isArray(value) || value.length > 1) return r3CashPending();
+    return r3JoinReturnRow(value[0] ?? null, false);
+  }
+  if (step === "join_return_legacy") {
+    if (!Array.isArray(value) || value.length || op.gameId) return r3CashPending();
+    return r3JoinNotJoin();
+  }
+  if (step.startsWith("join_release_")) return r3JoinHandleRelease(ctx, step, value);
   const stage = op.stage;
   if (step === "join_hold_ack") return r3CashMatched() ? r3CashReserve() : r3CashPending();
   if (step === "join_admission") return r3JoinStageAdmission(ctx, value);
   if (step === "join_roster_read" || step === "join_roster_ack") return r3JoinHandleRoster(step, value);
   if (step === "scope_read") {
-    if (value !== null && (value?._id !== op.scope || value.owner !== op.id)) return r3CashConflict();
+    if (value !== null && (value?._id !== op.scope || value.owner !== op.id)) {
+      if (op.action !== "join" || stage.phase !== "create_booking" || value?._id !== op.scope
+        || !/^operation:[a-f0-9]{64}$/.test(value.owner ?? "")) return r3CashConflict();
+      op.previousScopeOwner = value.owner;
+      return r3CashDb("join_scope_predecessor", "findOne", [{ _id: value.owner }, { readConcern: { level: "majority" } }]);
+    }
     op.scopeExists = value !== null;
     return r3CashStageRead(ctx, stage, "baseline");
+  }
+  if (step === "join_scope_predecessor") {
+    if (value?._id !== op.previousScopeOwner || value.action !== "join" || value.actor !== op.actor
+      || value.gameId !== op.gameId || !r3JoinReleased(value) || value.inFlight.exerciseId !== stage.intent.exerciseId
+      || value.inFlight.id !== value._id || value.inFlight.actor !== value.actor
+      || value.inFlight.fingerprint !== value.fingerprint) return r3CashConflict();
+    op.scopeReplacement = value._id;
+    return r3CashStageRead(ctx, stage, "baseline");
+  }
+  if (step === "join_scope_transfer_ack") {
+    if (!r3CashMatched()) return r3CashPending();
+    return r3CashAfterScope();
   }
   if (step === "scope_insert") {
     if (value?.acknowledged !== true || value.insertedId !== op.scope) return r3CashPending();
@@ -384,6 +410,8 @@ const r3CashHandle = ctx => {
   if (step === "baseline") {
     const rows = r3CashPage();
     if (!rows || !r3CashBaselineClear(stage.phase, rows, stage.intent)) return r3CashPending();
+    if (op.scopeReplacement) return r3CashDb("join_scope_transfer_ack", "updateOne", [
+      { _id: op.scope, owner: op.scopeReplacement }, { $set: { owner: op.id } }, r3CashDbOptions]);
     return op.scopeExists ? r3CashAfterScope() : r3CashDb("scope_insert", "insertOne",
       [{ _id: op.scope, owner: op.id }, r3CashDbOptions]);
   }

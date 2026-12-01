@@ -5,7 +5,7 @@ import test from 'node:test';
 import { composeR3CashRouter } from '../patch_r3_commercial_checkout.mjs';
 
 const nodeSource = name => readFileSync(new URL('../nodered_r3_cash_checkout_nodes/' + name + '.js', import.meta.url), 'utf8');
-const source = nodeSource('journal') + '\n' + nodeSource('join_roster');
+const source = ['journal', 'join_roster', 'join_release', 'join_return'].map(nodeSource).join('\n');
 const run = new Function('msg', 'splitCreateTimingCrypto', 'fixture', `
   const r3CashUrl = { URL };
   const ADMIN_API = "https://provider.test/api/v1";
@@ -308,7 +308,7 @@ test('native JOIN reconcile admits only the original actor, game and paid checko
     resume.msg.payload = historical;
     assert.equal(resume.handlers.handle(null)[1].statusCode, 404);
   }
-  resume.msg.payload = { ...op.row, result: null };
+  resume.msg.payload = { ...op.row, result: null, inFlight: { phase: "create_booking" } };
   const pending = resume.handlers.handle(null);
   assert.equal(pending[1].statusCode, 202);
   assert.equal(pending[5], undefined);
@@ -346,4 +346,137 @@ test('native JOIN generates its bank return on the server and preserves cached c
   assert.equal(result.successUrl, result.failureRedirectUrl);
   assert.equal(handlers.redirects(op, result).successUrl, result.successUrl);
   assert.equal(handlers.redirects(op, { successUrl: 'file:///local' }), null);
+});
+
+function openBankReturn(gameId = undefined) {
+  const current = ingress('return_join', gameId === undefined ? {} : { gameId });
+  const query = current.handlers.handle(null)[5];
+  assert.equal(query.operation, 'find');
+  assert.equal(query.payload[0].$or[1].paymentRef, key);
+  return current;
+}
+
+test('bank return recognizes unmarked historical JOIN without trusting its prior payment status', () => {
+  const known = openBankReturn();
+  const op = known.msg._r3Cash;
+  known.msg.payload = [{ _id: op.id, actor, checkpoints: { create_booking: { data: { id: 'legacy' } } },
+    result: { mode: 'join', gameId: 'fixture-game', paymentRef: key, paid: true } }];
+  const result = known.handlers.handle(null);
+  assert.equal(result[1].statusCode, 202);
+  assert.equal(result[5], undefined);
+  assert.equal(result[9], undefined);
+});
+
+test('bank return fails closed on foreign, ambiguous and mismatched marked references', () => {
+  for (const [hint, rows, status] of [
+    ['different-game', [{ actor }], 404], [undefined, [{ actor: 'someone-else' }], 404], [undefined, [{ actor }, { actor }], 202],
+  ]) {
+    const current = openBankReturn(hint);
+    current.msg.payload = rows.map(row => ({ _id: current.msg._r3Cash.id,
+      action: 'join', gameId: 'fixture-game', paymentRef: key, ...row }));
+    const result = current.handlers.handle(null);
+    assert.equal(result[1].statusCode, status);
+    assert.equal(result[9], undefined);
+  }
+  const missing = openBankReturn();
+  missing.msg.payload = [];
+  assert.equal(missing.handlers.handle(null)[10].operation, 'find');
+  assert.equal(missing.msg.payload[0]['metadata.splitPayment.payments'].$elemMatch.paymentRef, key);
+  missing.msg.payload = [{ _id: 'legacy-game' }];
+  assert.equal(missing.handlers.handle(null)[1].statusCode, 202);
+  missing.msg.payload = [];
+  assert.deepEqual(missing.handlers.handle(null)[1].payload, { state: 'NOT_JOIN' });
+});
+
+function releaseReturn({ ageMs = 16 * 60 * 1000, rowUpdate = {} } = {}) {
+  const current = openBankReturn();
+  const { msg, handlers } = current;
+  const op = msg._r3Cash;
+  const row = { _id: op.id, actor, fingerprint: 'fixture-durable-fingerprint', action: 'join',
+    gameId: 'fixture-game', paymentRef: key, checkpoints: {}, createdAt: new Date(Date.now() - ageMs).toISOString(), ...rowUpdate };
+  const hold = { id: op.id, actor, fingerprint: row.fingerprint, exerciseId: booked.exerciseId, spot: 2 };
+  const game = nativeGame();
+  game.r3CashJoinHolds = [hold, { id: 'other-hold', actor: 'other-actor', fingerprint: 'other', exerciseId: booked.exerciseId, spot: 3 }];
+  msg.payload = [row];
+  return { op, game, hold, row, msg, handlers };
+}
+
+test('expired JOIN release seals the existing dispatch latch before its exact game CAS', () => {
+  const { msg, handlers, row, game, hold } = releaseReturn();
+  assert.equal(handlers.handle(null)[10].operation, 'find');
+  msg.payload = [game];
+  assert.equal(handlers.handle(null)[5].operation, 'findOne');
+  msg.payload = row;
+  const scopeQuery = handlers.handle(null)[5].payload[0];
+  msg.payload = { ...scopeQuery, owner: row._id };
+  const [filter, update, options] = handlers.handle(null)[5].payload;
+  assert.deepEqual(filter, { _id: row._id, actor, fingerprint: row.fingerprint, action: 'join', gameId: row.gameId,
+    checkpoints: { $eq: {} }, inFlight: { $exists: false }, result: { $exists: false } });
+  assert.deepEqual(options, { writeConcern: { w: 'majority', j: true } });
+  assert.equal(update.$set.inFlight.phase, 'join_hold_released');
+  msg.payload = { ...mongoAck, matchedCount: 0, modifiedCount: 0 };
+  const lost = handlers.handle(null);
+  assert.equal(lost[1].statusCode, 202);
+  assert.equal(lost[10], undefined);
+  msg.payload = mongoAck;
+  const [gameFilter, gameUpdate] = handlers.handle(null)[10].payload;
+  assert.deepEqual(gameFilter.r3CashJoinHolds, game.r3CashJoinHolds);
+  assert.deepEqual(gameUpdate.$set.r3CashJoinHolds, [
+    { ...hold, state: 'RELEASED', releasedAt: update.$set.inFlight.releasedAt }, game.r3CashJoinHolds[1],
+  ]);
+  assert.equal(gameUpdate.$set.metadata, undefined);
+  msg.payload = mongoAck;
+  assert.equal(handlers.handle(null)[1].payload.state, 'RELEASED');
+});
+
+test('JOIN cleanup does not release a young, dispatched or checkpointed checkout', () => {
+  const young = releaseReturn({ ageMs: 2000 });
+  for (const current of [young, releaseReturn({ rowUpdate: { result: { transactionId: 'old' } } }),
+    releaseReturn({ rowUpdate: { inFlight: { phase: 'create_booking' } } }),
+    releaseReturn({ rowUpdate: { checkpoints: { create_booking: { binding, data: { id: 'booked' } } } } }),
+  ]) {
+    const { msg, handlers, game, row } = current;
+    const first = handlers.handle(null);
+    if (!first[10]) {
+      assert.equal(first[1].statusCode, 202);
+      continue;
+    }
+    msg.payload = [game]; handlers.handle(null);
+    msg.payload = row;
+    const held = handlers.handle(null);
+    assert.equal(held[1].statusCode, 202);
+    assert.equal(held[5], undefined);
+    assert.equal(held[9], undefined);
+  }
+});
+
+test('JOIN release resumes after a lost game CAS acknowledgement and preserves the tombstone', () => {
+  const { msg, row, handlers, game, hold } = releaseReturn();
+  row.inFlight = { ...hold, phase: 'join_hold_released', documentId: game._id, releasedAt: '2026-01-01T10:00:00Z' };
+  handlers.handle(null);
+  msg.payload = [game]; handlers.handle(null);
+  msg.payload = row;
+  assert.equal(handlers.handle(null)[10].operation, 'updateOne');
+  msg.payload = { ...mongoAck, matchedCount: 0, modifiedCount: 0 };
+  assert.equal(handlers.handle(null)[1].statusCode, 202);
+  const restart = releaseReturn();
+  restart.msg.payload = [row]; restart.handlers.handle(null);
+  restart.game.r3CashJoinHolds[0] = { ...hold, state: 'RELEASED', releasedAt: row.inFlight.releasedAt };
+  restart.msg.payload = [restart.game]; restart.handlers.handle(null);
+  restart.msg.payload = row;
+  const result = restart.handlers.handle(null);
+  assert.equal(result[1].payload.state, 'RELEASED');
+  assert.equal(result[9], undefined);
+  assert.equal(result[10], undefined);
+});
+
+test('legacy JOIN hold uses the newer game timestamp and does not expire from an old journal alone', () => {
+  const { msg, handlers, row, game } = releaseReturn();
+  game.updatedAt = new Date().toISOString();
+  handlers.handle(null);
+  msg.payload = [game]; handlers.handle(null);
+  msg.payload = row;
+  const result = handlers.handle(null);
+  assert.equal(result[1].statusCode, 202);
+  assert.equal(result[5], undefined);
 });
