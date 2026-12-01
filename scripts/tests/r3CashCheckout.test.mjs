@@ -337,12 +337,13 @@ test('generic game PATCH cannot forge, promote or remove a native JOIN payment',
 test('native JOIN generates its bank return on the server and preserves cached callback parameters', () => {
   const { op, handlers } = nativeOperation();
   const original = 'https://cabinet.test/return?keep=1&paymentRef=fixture-operation';
-  const result = handlers.redirects(op, { successUrl: original, failUrl: original });
+  const result = handlers.redirects(op, { successUrl: original, failUrl: original, failureRedirectUrl: original });
   const enriched = new URL(result.successUrl);
   assert.equal(enriched.searchParams.get('splitCashJoinGame'), op.gameId);
   assert.equal(enriched.searchParams.get('paymentRef'), op.paymentRef);
   assert.equal(enriched.searchParams.get('keep'), '1');
   assert.equal(result.successUrl, result.failUrl);
+  assert.equal(result.successUrl, result.failureRedirectUrl);
   assert.equal(handlers.redirects(op, result).successUrl, result.successUrl);
   assert.equal(handlers.redirects(op, { successUrl: 'file:///local' }), null);
 });

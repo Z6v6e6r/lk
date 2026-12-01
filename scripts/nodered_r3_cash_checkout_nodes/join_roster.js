@@ -1,6 +1,6 @@
 const r3JoinRedirects = (op, body) => {
   const payload = { ...body };
-  for (const field of ["successUrl", "baseRedirectUrl", "redirectUrl", "returnUrl", "successRedirectUrl", "failUrl", "failRedirectUrl"]) {
+  for (const field of ["successUrl", "baseRedirectUrl", "redirectUrl", "returnUrl", "successRedirectUrl", "failUrl", "failRedirectUrl", "failureRedirectUrl"]) {
     if (!payload[field]) continue;
     try {
       const target = new r3CashUrl.URL(payload[field]);
