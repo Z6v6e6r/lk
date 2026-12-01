@@ -25,8 +25,8 @@ discounts), #321 (live refresh), #327 (direct checkout), #294/#306 (resident pas
 From the verified Viva product and the published CUP policy:
 
 - price **79 000 minor units (790 ₽)**, term **30 days**, **30 visits**, activationDays=0,
-  category 2572 (Резидентство), GROUP/BY_VISITS/BOOKING, all stations, no
-  direction/type/day/time restrictions;
+  category 2572 (Резидентство), GROUP/BY_VISITS/BOOKING, all stations,
+  without direction/day/time restrictions in the checkout contract;
 - benefits: **30% off games**, **50% off group training and tournaments**, all stations,
   for the paid 30-day window; no free visits or free game minutes;
 - the CUP window starts at the confirmed financial issuance (paymentDate of the PAID
@@ -107,6 +107,17 @@ will get; the owner never promises remaining days on top of it.
 The price is read from the exact public Viva product and validated against every term
 above. A changed product, term, category, scope or activation mode returns 503
 RESIDENCY_PRODUCT_TERMS_MISMATCH; the catalog is never cached into a local tariff.
+
+The personal read-only preview also accepts the observed Viva carrier scope on the
+same product: direction 7291 (Турнир Резидент), and exactly types 839 and 2572.
+This scope is accepted only when `PREVIEW_ONLY=true` and `CREATE_ENABLED=false`.
+It does not grant any CUP benefit and does not qualify the card for checkout.
+
+During the read-only preview, the authenticated Viva profile may return its
+phone as an E.164 string or as exactly 11 digits beginning with 7. The latter is
+normalized by adding the plus prefix. The provider profile ID remains the
+subject of subscription ownership and previous purchase checks. The checkout
+profile still requires E.164, and the preview provider refuses payment creation.
 
 ### Current status
 
