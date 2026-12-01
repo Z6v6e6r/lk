@@ -1,7 +1,7 @@
 import { lk1FreeBegin, lk1FreeStep } from './lk1FreeCancellation.mjs';
 
 export async function runLk1FreeCancellationJob({ job, operations, provider,
-  shouldStop = () => false, now = () => new Date().toISOString() }) {
+  shouldStop = () => false, now = () => new Date().toISOString(), isDatabaseFailure = () => false }) {
   if (shouldStop()) return { state: 'STOPPED' };
   if (job?.kind !== 'LK1_FREE_CANCEL_JOB_V1' || !job.binding) return { state: 'INVALID_JOB' };
   const begun = lk1FreeBegin({ tenantKey: job.tenantKey, actorClientId: job.binding.actorClientId,
@@ -16,7 +16,10 @@ export async function runLk1FreeCancellationJob({ job, operations, provider,
       else if (effect.kind === 'update') input = { payload: await operations.updateOne(effect.query, effect.change, effect.options) };
       else if (effect.kind === 'http') input = await provider.request(effect, shouldStop);
       else return { state: 'INVALID_EFFECT' };
-    } catch { input = { error: true }; }
+    } catch (error) {
+      if (['find', 'update'].includes(effect.kind) && isDatabaseFailure(error)) throw error;
+      input = { error: true };
+    }
     if (shouldStop()) return { state: 'STOPPED' };
     effect = lk1FreeStep(begun.state, input, now());
   }
