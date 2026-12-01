@@ -19,6 +19,7 @@ import {
   saveResidencyLifecycleAttempt,
 } from "../../src/residency/residencyLifecycleAttempt.ts";
 import {
+  describeActiveResidency,
   formatResidencyMoney,
   resolveResidencyLifecycleDecision,
 } from "../../src/residency/residencyLifecyclePurchase.ts";
@@ -126,6 +127,23 @@ test("the decision is derived from server status and never invents a renewal", (
   const unavailable = resolveResidencyLifecycleDecision({ catalog: parseLifecycleCatalog(catalog)!,
     status: parseLifecycleStatus({ ...statusNone, state: "UNAVAILABLE" })!, unresolved: null, oldCheckoutPending: false });
   assert.equal(unavailable?.kind, "BLOCKED");
+});
+
+test("the read-only status shows the paid period even when old attempts block a new checkout", () => {
+  const active = parseLifecycleStatus({ ...statusNone, state: "ACTIVE", source: "CUP_RESIDENCY_POLICY",
+    validUntil: "2026-12-09T22:00:00.000Z" })!;
+  assert.equal(describeActiveResidency(active), "Действует до 10 декабря");
+
+  const input = { catalog: parseLifecycleCatalog(catalog)!, status: active, unresolved: null };
+  const legacy = resolveResidencyLifecycleDecision({ ...input, oldCheckoutPending: true });
+  assert.equal(legacy?.kind === "BLOCKED" && legacy.code, "LEGACY_CHECKOUT_PENDING");
+  const external = resolveResidencyLifecycleDecision({ ...input, oldCheckoutPending: false, externalReview: true });
+  assert.equal(external?.kind === "BLOCKED" && external.code, "EXTERNAL_CHECKOUT_PENDING");
+
+  for (const state of ["NONE", "EXPIRED", "UNAVAILABLE"]) {
+    assert.equal(describeActiveResidency(parseLifecycleStatus({ ...statusNone, state })), null);
+  }
+  assert.equal(describeActiveResidency({ ...active, validUntil: null }), "Резидентство активно");
 });
 
 test("the local attempt keeps one key for one confirmed operation and is namespaced", () => {
