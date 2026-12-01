@@ -424,6 +424,8 @@ jobs:
           scripts/tests/r3TrainingPaymentReplay.test.mjs
           scripts/tests/r3CombinedOrderContract.test.mjs
           scripts/tests/r3CommercialClient.test.mjs
+          scripts/tests/r3NativeCashJoin.test.mjs
+          scripts/tests/r3CombinedVivaReadback.test.mjs
 
       - name: Validate Codex main worktree guard
         id: check_worktree_guard
