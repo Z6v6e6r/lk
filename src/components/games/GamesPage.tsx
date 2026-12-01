@@ -10944,11 +10944,12 @@ export default function GamesPage({
     const fromTime = time;
     const toTime = addMinutesToTime(fromTime, duration);
     const subServiceIds = resolvedSelectedSubServiceIds;
-    const resolvedPaymentMode = preferredPaymentMode ?? (splitHasEligibleSubscriptions ? "subscription" : "one_time");
+    const canUseSplitSubscription = splitHasEligibleSubscriptions;
+    const resolvedPaymentMode = preferredPaymentMode ?? (canUseSplitSubscription ? "subscription" : "one_time");
     const cashScope = (clientId: string) => ["create", clientId, courtId, fromDate, fromTime, toTime];
     let resumeCash = false;
     const profile = await prepareGamePayment(
-      actor => resolvedPaymentMode === "subscription"
+      actor => preferredPaymentMode === "subscription"
         && hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
           clientId: actor.clientId, clientPhone: actor.clientPhone,
           clientSubscriptionId: preferredClientSubscriptionId, spot: 1 }),
