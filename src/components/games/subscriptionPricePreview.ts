@@ -1,3 +1,5 @@
+import { RESIDENCY_CARRIER_PRODUCT_ID } from "../../residency/residencyCandidate.ts";
+
 export interface NewGameSubscriptionPriceTarget {
   targetKind: "NEW_GAME";
   slotId: string;
@@ -138,7 +140,9 @@ export function subscriptionPricePreview(input: PreviewInput): SubscriptionPrice
   const amountMinor = best.amountMinor!;
   return {
     state: "available", label: `По подписке от ${money(amountMinor)} ₽`,
-    detail: best.paidMinutes > 0 ? `Доплата за ${best.paidMinutes} мин` : null,
+    detail: best.appliedSubscriptionProductId === RESIDENCY_CARRIER_PRODUCT_ID
+      ? "Скидка резидента без списания визитов"
+      : best.paidMinutes > 0 ? `Доплата за ${best.paidMinutes} мин` : null,
     basePriceMinor: best.basePriceMinor, amountMinor, paidMinutes: best.paidMinutes,
     discounted: amountMinor < best.basePriceMinor,
     confirmedSubscriptionId: best.subscriptionId,

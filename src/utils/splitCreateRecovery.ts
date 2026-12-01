@@ -127,6 +127,8 @@ interface AttemptStorage { getItem(key: string): string | null; setItem(key: str
 // survives reload until the LK card is saved; it never authorizes another CREATE.
 export class SplitCreateAttempts {
   private readonly refs = new Map<string, string>();
+  private readonly operationsByScope = new Map<string, string>();
+  private readonly scopeKey = 'lk_split_create_attempt_scope_v1:';
   private readonly storage: AttemptStorage | null;
   private readonly key = 'lk_split_create_attempt_refs_v1:';
   private storageWritable = true;
@@ -135,7 +137,7 @@ export class SplitCreateAttempts {
     if (!this.storage || !this.storageWritable) return;
     let raw: string | null;
     try { raw = this.storage.getItem(this.key + operationId); } catch { this.storageWritable = false; return; }
-    if (!raw) return;
+    if (!raw) { this.refs.delete(operationId); return; }
     if (raw.length > 512) throw new Error('SPLIT_CREATE_JOURNAL_INVALID');
     let value: unknown;
     try { value = JSON.parse(raw); } catch { throw new Error('SPLIT_CREATE_JOURNAL_INVALID'); }
@@ -154,16 +156,53 @@ export class SplitCreateAttempts {
     }
     catch { this.storageWritable = false; /* Never replace newer memory with stale persisted refs. */ }
   }
-  begin(operationId: string, paymentRef: string): { paymentRef: string; recoveryOnly: boolean } {
+  pendingOperation(scope: string): string | undefined {
+    let operationId = this.operationsByScope.get(scope);
+    if (this.storage && this.storageWritable) {
+      try { operationId = this.storage.getItem(this.scopeKey + scope) || undefined; }
+      catch { this.storageWritable = false; }
+    }
+    if (!operationId) return undefined;
+    if (!/^lk-split-create-[a-z0-9]{2,64}$/.test(operationId)) throw new Error('SPLIT_CREATE_JOURNAL_INVALID');
+    if (!this.has(operationId)) {
+      this.operationsByScope.delete(scope);
+      return undefined;
+    }
+    this.operationsByScope.set(scope, operationId);
+    return operationId;
+  }
+  begin(operationId: string, paymentRef: string, scope?: string): { paymentRef: string; recoveryOnly: boolean } {
+    if (scope) {
+      const pending = this.pendingOperation(scope);
+      if (pending && pending !== operationId) throw new Error('SPLIT_CREATE_OTHER_ATTEMPT_PENDING');
+    }
     this.sync(operationId);
     const existing = this.refs.get(operationId);
-    if (existing) return { paymentRef: existing, recoveryOnly: true };
-    if (this.refs.size >= 64) throw new Error('SPLIT_CREATE_PENDING_LIMIT');
-    this.refs.set(operationId, paymentRef);
-    this.persist(operationId);
-    return { paymentRef, recoveryOnly: false };
+    if (!existing) {
+      if (this.refs.size >= 64) throw new Error('SPLIT_CREATE_PENDING_LIMIT');
+      this.refs.set(operationId, paymentRef);
+      this.persist(operationId);
+    }
+    if (scope) {
+      this.operationsByScope.set(scope, operationId);
+      try { if (this.storageWritable) this.storage?.setItem(this.scopeKey + scope, operationId); }
+      catch { this.storageWritable = false; }
+    }
+    return { paymentRef: existing ?? paymentRef, recoveryOnly: Boolean(existing) };
   }
-  complete(operationId: string): void { this.refs.delete(operationId); this.persist(operationId); }
+  complete(operationId: string): void {
+    this.refs.delete(operationId);
+    this.persist(operationId);
+    for (const [scope, pending] of this.operationsByScope) {
+      if (pending !== operationId) continue;
+      this.operationsByScope.delete(scope);
+      try {
+        const key = this.scopeKey + scope;
+        if (this.storageWritable && this.storage?.getItem(key) === operationId) this.storage.removeItem?.(key);
+      }
+      catch { this.storageWritable = false; }
+    }
+  }
   adopt(operationId: string, paymentRef: string): void { this.refs.set(operationId, paymentRef); this.persist(operationId); }
   has(operationId: string): boolean { this.sync(operationId); return this.refs.has(operationId); }
   paymentRef(operationId: string): string | undefined { this.sync(operationId); return this.refs.get(operationId); }

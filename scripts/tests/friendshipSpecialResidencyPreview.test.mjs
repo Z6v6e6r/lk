@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process';
 import test from 'node:test';
 import {composeResidencyPreview} from '../lib/residencyBookingSources.mjs';
 import {RESIDENCY_PRODUCT_ID,residencyTransportConfig,validateResidencyBookingContext,RESIDENCY_BOOKING_COMPATIBILITY,RESIDENCY_TOURNAMENT_COMPATIBILITY} from '../lib/residencyBookingContext.mjs';
-import {residencyFixture} from './fixtures/residency-booking-context.mjs';
+import {existingFprFixture,residencyFixture} from './fixtures/residency-booking-context.mjs';
 import {extractSubscriptionPricePreviewSource} from '../lib/subscriptionPricePreviewSources.mjs';
 import {patchDailyVisitUsage,patchDailyVisitEvaluator} from '../patch_live_lk1_daily_visit.mjs';
 import {assertHubOutputPath} from '../patch_live_lk1_hub.mjs';
@@ -162,8 +162,10 @@ test('two residency instances cannot retry one another or erase another benefit'
   assert.equal(reads,2);assert.equal(ctx.statusCode,200,ctx.error);assert.equal(ctx.quotes.length,3);
   assert.deepEqual(ctx.quotes.map(q=>q.status),['AVAILABLE','UNAVAILABLE','UNAVAILABLE']);
 });
-function assertTournamentDiscount(order=[resident]) {
-  const evidence=residencyFixture({clientSubscriptionId:resident,tournaments:true});
+function assertTournamentDiscount(order=[resident], existingFpr=false) {
+  const now=Date.now();
+  const evidence=residencyFixture({now,clientSubscriptionId:resident,tournaments:!existingFpr});
+  if (existingFpr) evidence.existingFprBenefit=existingFprFixture(evidence,now);
   const ctx=context(order);for(const id of order)ctx.subscriptions[id].productId=ctx.metadata[id].productId;
   // Match production exercise resolution: the service day is expressed in Moscow time.
   const localStart=new Date(Date.parse(evidence.startsAt)+180*60000).toISOString().slice(0,23)+'+03:00';
@@ -178,6 +180,7 @@ function assertTournamentDiscount(order=[resident]) {
   if(order.includes(friend))assert.equal(ctx.quotes.find(q=>q.subscriptionId===friend).amountMinor,0);
 }
 for(const order of [[resident],[friend,resident],[resident,friend]]) test('V2 tournament50 and Friendship0: '+order.join(','),()=>assertTournamentDiscount(order));
+test('existing resident sees FPR50 through the ordinary quote route',()=>assertTournamentDiscount([resident],true));
 test('legacy and V2 residency proofs cannot exchange capability digests or widen event scope',()=>{
   for(const tournaments of [false,true]){
     const evidence=residencyFixture({clientSubscriptionId:resident,tournaments});

@@ -48,6 +48,8 @@ import { BookingHistory } from "./BookingHistory";
 import { SubscriptionsContainer } from "./SubscriptionsContainer";
 import { ResidencySection } from "../../residency/ResidencySection";
 import { SubscriptionInformation } from "./SubscriptionInformation";
+import { useActiveResidencies } from "../../residency/useActiveResidencies";
+import { residencyDisplaySubscription } from "../../residency/residencyActiveStatus";
 import { Advertisement } from "./Advertisement";
 import { CommunitiesSectionLoader } from "./CommunitiesSectionLoader";
 import { SupportChatWidget } from "./SupportChatWidget";
@@ -1636,6 +1638,12 @@ export function Cabinet({
   const [activeBookings, setActiveBookings] = useState<BookingsResponse | null>(null);
   const [loadingHistoryBookings, setLoadingHistoryBookings] = useState(false);
   const [userSubscriptions, setUserSubscriptions] = useState<SubscriptionResponse | null>(null);
+  const activeResidencies = useActiveResidencies(profile?.id, CLUB_ON_SITE_BOOKING ? null : userSubscriptions);
+  const displaySubscriptions = useMemo(() => {
+    if (!userSubscriptions || !Object.keys(activeResidencies).length) return userSubscriptions;
+    return { ...userSubscriptions, content: userSubscriptions.content.map(subscription =>
+      residencyDisplaySubscription(subscription, activeResidencies[subscription.subscriptionId])) };
+  }, [userSubscriptions, activeResidencies]);
   const [subscriptionListState, setSubscriptionListState] = useState<"loading" | "ready" | "error">("loading");
   const [referralUserSubscriptions, setReferralUserSubscriptions] = useState<SubscriptionResponse | null>();
   const [subscriptionNamesById, setSubscriptionNamesById] = useState<Record<string, string>>({});
@@ -4077,11 +4085,13 @@ export function Cabinet({
       {/* Абонементы */}
       {!CLUB_ON_SITE_BOOKING && (
         <SubscriptionsContainer
-          UserSubscriptions={userSubscriptions}
+          UserSubscriptions={displaySubscriptions}
           listState={subscriptionListState}
           onRetry={() => { void loadUserSubscriptions(); }}
           namesById={subscriptionDisplayNames}
-          openSubInfo={openSubInfo}
+          openSubInfo={(sub, name) => openSubInfo(
+            userSubscriptions?.content.find(item => item.subscriptionId === sub.subscriptionId) ?? sub, name,
+          )}
         />
       )}
 
@@ -4190,8 +4200,8 @@ export function Cabinet({
       <SubscriptionInformation
         isOpen={isSubscriptionInfoOpen}
         onClose={() => SetSubscriptionInfoOpen(false)}
-        sub={currenSub}
-        subName={currenSubName}
+        sub={currenSub && residencyDisplaySubscription(currenSub, activeResidencies[currenSub.subscriptionId])}
+        subName={currenSub && activeResidencies[currenSub.subscriptionId] ? "Резидентство ПадлхАБ" : currenSubName}
       />
       {!CLUB_ON_SITE_BOOKING && <SupportChatWidget profile={profile} />}
     </div>

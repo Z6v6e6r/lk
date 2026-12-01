@@ -122,3 +122,42 @@ For acceptance, enable preview with booking OFF, use the genuine authenticated L
 price-preview route for game/group quotes, then enable booking only after PASS.
 Stopping admission via the native environment file requires a guarded PM2 restart
 and effective-child readback; no automatic recovery may restore an ON flag.
+
+## Commercial purchase and paid NEW carrier
+
+The optional `POST /lk/subscriptions/residency-status` (and its CORS
+`OPTIONS`) is part of the ordinary LK, separate from `/lk/residency/*`.
+It takes one owned provider instance ID and returns the financial window from
+a fresh authenticated CUP refresh. It forwards the user's Bearer to the
+pinned CUP origin with the configured integration credential, and returns
+only the matching ID, dates and freshness timestamps with `no-store`.
+The cabinet uses it only on its subscription card and detail view. No Viva
+status, checkout attempt, activation date or visit counter is written.
+
+Both ACTIVE and NEW carriers may be suggested for a quote. A recognized
+Viva card is only a hint for a cold check. The price preview and the booking
+gateway require independently verified CUP evidence of the exact paid
+owned instance, publication and event. A failed optional lookup leaves
+other subscriptions available. In the split game flow the monetary rule
+uses a verified per-player tariff, including a current CUP pricing
+campaign. The prospective CREATE allows the pinned refresh call, then
+requires the same durable create-intent acknowledgement before the first
+Viva write. CREATE and JOIN check the paid window before booking and use
+an ordinary monetary booking with zero visit debit. Existing persisted
+booking and transaction identities remain eligible for recovery when new
+admission is disabled.
+
+The serving-graph composer is
+`scripts/patch_live_residency_existing_fpr.mjs`. It changes four existing
+function bodies and appends the isolated status route including OPTIONS,
+HTTP transport and error handling. Other node fields and existing routes
+are preserved. Use the composed candidate only with the reviewed disk
+preimage and a fresh active-revision check before release. The existing
+preview and booking flags retain their separate default-off behavior.
+The public CUP supplement for older FPR purchases still requires #158
+and an effective published v3 policy.
+
+Before publishing the new cabinet bundle, prepare the exact status location for
+both primary and reserve using `scripts/nginx/prepare_residency_status.mjs`.
+It follows the existing subscription-price-preview ingress contract, reuses
+its installed rate-limit zone and limits the status body to 1 KiB.

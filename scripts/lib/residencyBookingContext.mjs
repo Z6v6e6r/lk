@@ -30,20 +30,66 @@ export function residencyTransportConfig(read, mode='booking') {
 export const RESIDENCY_TOURNAMENT_COMPATIBILITY = Object.freeze({adapterId:'LK1_RESIDENCY_BOOKING',contractVersion:2,
   capabilityDigest:'sha256:63be8d476b73583c8b80f55cf7016abe571a2b8159dbb7e8db2f07010f614104'});
 
+const residencyFprEventTypes = ['viva:direction:5278:type:839', 'viva:direction:5280:type:1013'];
+const residencyFprDurations = [60, 90, 120];
+const residencyProofId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$/.test(value);
+const residencyDigest = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
+const residencyInstant = value => {
+  const time = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(time) && new Date(time).toISOString() === value ? time : NaN;
+};
+const exactResidencyFields = (object, keys) => object && typeof object === 'object' && !Array.isArray(object)
+  && Object.keys(object).sort().join() === [...keys].sort().join();
+const exactResidencyList = (actual, expected) => Array.isArray(actual) && actual.length === expected.length
+  && expected.every((value, index) => actual[index] === value);
+const fprBindingFields = ['publicationId','policyVersion','policyDigest','dictionaryRevision','effectiveAt','ruleId','externalEventTypeId'];
+
+function residencyFprBindingValid(value, target, purchaseVersion) {
+  return exactResidencyFields(value, fprBindingFields) && [1,2].includes(purchaseVersion)
+    && value.policyVersion === 3 && residencyProofId(value.publicationId) && residencyDigest(value.policyDigest)
+    && residencyProofId(value.dictionaryRevision) && residencyProofId(value.ruleId)
+    && target?.category === 'TOURNAMENT' && value.externalEventTypeId === target.externalEventTypeId
+    && residencyFprEventTypes.includes(value.externalEventTypeId) && residencyFprDurations.includes(target.durationMinutes)
+    && Number.isFinite(residencyInstant(value.effectiveAt))
+    && residencyInstant(target.startsAt) >= residencyInstant(value.effectiveAt);
+}
+
+function residencyExistingFprBinding(value, context, purchasedAt, now, target) {
+  const fields = ['schemaVersion','subscriptionInstanceId','sourcePublicationId','sourcePolicyDigest','publicationId',
+    'policyVersion','policyDigest','mappingId','dictionaryRevision','effectiveAt','ruleId','externalEventTypeIds',
+    'durationMinutes','percentage'];
+  if (!exactResidencyFields(value, fields) || value.schemaVersion !== 1
+    || value.subscriptionInstanceId !== context.subscriptionInstanceId
+    || value.sourcePublicationId !== context.evidence.publicationId || value.sourcePolicyDigest !== context.policyDigest
+    || value.publicationId === value.sourcePublicationId || value.mappingId !== context.evidence.mappingId
+    || !exactResidencyList(value.externalEventTypeIds, residencyFprEventTypes)
+    || !exactResidencyList(value.durationMinutes, residencyFprDurations) || value.percentage !== 50) return null;
+  const effectiveAt = residencyInstant(value.effectiveAt);
+  if (!Number.isFinite(effectiveAt) || effectiveAt > now || purchasedAt >= effectiveAt) return null;
+  const binding = Object.fromEntries(fprBindingFields.map(key => [key,
+    key === 'externalEventTypeId' ? target.externalEventTypeId : value[key]]));
+  return residencyFprBindingValid(binding, target, context.policy.policyVersion) ? binding : null;
+}
+
 // Durable operation identity survives a lost response, entitlement expiry and flag-off.
 // This is not an admission check; new provider writes still require the fresh context.
 export function residencyStoredBinding(quote, clientSubscriptionId) {
   const keys=['providerProductId','subscriptionInstanceId','clientSubscriptionId','policyVersion','policyDigest','mappingId','publicationId','activeFrom','activeTo'];
   const b=quote?.residencyBinding;
+  if (b && Object.prototype.hasOwnProperty.call(b,'existingFpr')) keys.push('existingFpr');
   if (!b || typeof b!=='object' || Array.isArray(b) || Object.keys(b).sort().join()!==[...keys].sort().join()
     || b.providerProductId!==RESIDENCY_PRODUCT_ID || b.clientSubscriptionId!==clientSubscriptionId
     || !Number.isSafeInteger(b.policyVersion) || b.policyVersion<1
     || !/^sha256:[a-f0-9]{64}$/.test(b.policyDigest)
-    || ['subscriptionInstanceId','clientSubscriptionId','mappingId','publicationId'].some(k=>typeof b[k]!=='string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$/.test(b[k]))) return null;
+    || ['subscriptionInstanceId','clientSubscriptionId','mappingId','publicationId'].some(k=>!residencyProofId(b[k]))) return null;
   const from=Date.parse(b.activeFrom),to=Date.parse(b.activeTo);
   if (!Number.isFinite(from) || !Number.isFinite(to) || new Date(from).toISOString()!==b.activeFrom
     || new Date(to).toISOString()!==b.activeTo || ![30*86400000,30*86400000-1].includes(to-from)) return null;
-  return Object.fromEntries(keys.map(k=>[k,b[k]]));
+  if (keys.includes('existingFpr') && (!residencyFprBindingValid(b.existingFpr,quote.target,b.policyVersion)
+    || quote.rule?.tournamentDiscountPercent!==50 || b.existingFpr.publicationId===b.publicationId
+    || from>=residencyInstant(b.existingFpr.effectiveAt) || residencyInstant(quote.target.startsAt)+quote.target.durationMinutes*60000>to)) return null;
+  return Object.fromEntries(keys.map(k=>[k,k==='existingFpr'
+    ? Object.fromEntries(fprBindingFields.map(field=>[field,b[k][field]])) : b[k]]));
 }
 
 export function validateResidencyBookingContext(value, clientSubscriptionId, now, target = null, action = null) {
@@ -112,4 +158,24 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
         clientSubscriptionId,policyVersion:p.policyVersion,policyDigest:c.policyDigest,mappingId:e.mappingId,
         publicationId:e.publicationId,activeFrom:i.activeFrom,activeTo:i.activeTo},validUntil:until};
   } catch { fail(); }
+}
+
+export function validateResidencyQuoteContext(value, clientSubscriptionId, now, target = null, action = null) {
+  if (action !== 'BOOK_TOURNAMENT' || !target || !value?.existingFprBenefit) {
+    return validateResidencyBookingContext(value,clientSubscriptionId,now,target,action);
+  }
+  const proof=validateResidencyBookingContext(value,clientSubscriptionId,now);
+  if (proof.rule.tournamentDiscountPercent) {
+    return validateResidencyBookingContext(value,clientSubscriptionId,now,target,action);
+  }
+  const existingFpr=residencyExistingFprBinding(value.existingFprBenefit,value.context,
+    residencyInstant(value.purchasedAt),now,target);
+  const startsAt=residencyInstant(target.startsAt);
+  if (!existingFpr || target.resolutionSource!=='SERVER' || !residencyProofId(target.stationId)
+    || startsAt<=now || startsAt<residencyInstant(proof.binding.activeFrom)
+    || startsAt+target.durationMinutes*60000>residencyInstant(proof.binding.activeTo)) {
+    throw new Error('RESIDENCY_BOOKING_CONTEXT_INVALID');
+  }
+  return {...proof,rule:{...proof.rule,tournamentDiscountPercent:50},
+    binding:{...proof.binding,existingFpr}};
 }

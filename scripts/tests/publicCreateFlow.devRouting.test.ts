@@ -149,7 +149,7 @@ test("public game create flow uses dedicated summary and split checkout selectio
   assert.match(gamesPageSource, /!usePublicCreateWizard && \(\s*<div className="game-section">\s*<div className="team-card game-selected-params-card">/);
   assert.match(gamesPageSource, /className="game-time-chip-reset"/);
   assert.match(gamesPageSource, /className="game-court-option-reset"/);
-  assert.match(gamesPageSource, /const splitHasEligibleSubscriptions = splitSubscriptions\.length > 0;/);
+  assert.match(gamesPageSource, /const splitHasEligibleSubscriptions = splitHasSubscriptionPaymentOptions;/);
   assert.doesNotMatch(gamesPageSource, /duration < 120/);
   assert.doesNotMatch(gamesPageSource, /splitSubscriptionsAllowedForDuration/);
   assert.doesNotMatch(
@@ -158,7 +158,7 @@ test("public game create flow uses dedicated summary and split checkout selectio
   );
   assert.match(
     gamesPageSource,
-    /const resolvedPaymentMode = preferredPaymentMode \?\? \(canUseSplitSubscription \? "subscription" : "one_time"\);/,
+    /const resolvedPaymentMode = pendingSubscriptionId \? "subscription"\s*: preferredPaymentMode \?\? \(canUseSplitSubscription \? "subscription" : "one_time"\);/,
   );
   assert.match(
     gamesPageSource,
