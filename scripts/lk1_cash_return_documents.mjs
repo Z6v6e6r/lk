@@ -21,23 +21,26 @@ export function cashReturnEntry(url) {
   if (path === '/game_join' && !query.getAll('splitJoin').includes('paid') && !query.has('splitCashJoinGame')) return null;
   const refs = query.getAll('phPaymentRef');
   const explicit = query.getAll('channel');
-  const games = query.getAll('splitCashJoinGame');
-  const invites = query.getAll('joinGame');
-  if (refs.length !== 1 || !refs[0].trim() || explicit.length > 1 || query.getAll('splitJoin').length > 1
-    || games.length > 1 || invites.length > 1 || (games[0] && invites[0] && games[0] !== invites[0])) return 'hold';
+  const gameKeys = ['splitCashJoinGame', 'joinGame', 'gameId', 'id'];
+  const singletonKeys = ['channel', 'splitJoin', 'cabinetUrl', 'returnUrl', ...gameKeys];
+  if (refs.length !== 1 || !refs[0].trim() || singletonKeys.some(key => query.getAll(key).length > 1)) return 'hold';
+  const gameIds = new Set(gameKeys.map(key => query.get(key)?.trim()).filter(Boolean));
+  if (gameIds.size > 1) return 'hold';
   const channel = explicit[0]?.trim().toLowerCase();
-  if (channel) return Object.hasOwn(channels, channel) ? channel : 'hold';
-  if (path === '/lk_dev') return 'dev';
+  if (channel && !Object.hasOwn(channels, channel)) return 'hold';
+  let dev = path === '/lk_dev';
   if (path === '/game_join') {
     for (const key of ['cabinetUrl', 'returnUrl']) {
       try {
-        if (new URL(query.get(key) || '/', url.origin).pathname.includes('/lk_dev')) return 'dev';
+        const hintedPath = new URL(query.get(key) || '/', url.origin).pathname;
+        if (hintedPath === '/lk_dev' || hintedPath === '/lk_dev/') dev = true;
       } catch {
         return 'hold';
       }
     }
   }
-  return 'prod';
+  if (dev && channel === 'prod') return 'hold';
+  return channel || (dev ? 'dev' : 'prod');
 }
 
 export function createCashReturnPair({ origin, assetCommit, graphDigest, files, allowLoopback = false }) {
@@ -61,8 +64,8 @@ const head = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="v
   + '<meta name="referrer" content="no-referrer"><title>Проверка оплаты участия</title>';
 const hold = head + '<main><p role="status">Сверка оплаты приостановлена. Ссылка сохранена. Обновите страницу для проверки.</p></main>';
 
-function pairIsOpen(pair, readback) {
-  return Boolean(pair && readback?.status === 'OPEN'
+function pairIsOpen(pair, readback, channel) {
+  return Boolean(pair && readback?.status === 'OPEN' && readback.channel === channel
     && typeof readback.generation === 'string' && generation.test(readback.generation)
     && readback.assetKey === pair.key && readback.activeGraphDigest === pair.graphDigest);
 }
@@ -70,7 +73,7 @@ function pairIsOpen(pair, readback) {
 export function admitCashReturn(url, method, token, pair, readback) {
   const channel = /^\/lk\/cash-return\/(prod|dev)\/reconcile$/.exec(url.pathname)?.[1];
   if (method !== 'POST' || !channel || url.search || token?.key !== pair?.key || token?.generation !== readback?.generation
-    || url.origin !== pair?.origin || !pairIsOpen(pair, readback)) return null;
+    || url.origin !== pair?.origin || !pairIsOpen(pair, readback, channel)) return null;
   return channel;
 }
 
@@ -83,7 +86,7 @@ export function renderCashReturnDocument(url, pair, readback, unmarkedCabinetKin
     && !url.searchParams.has('splitCashJoinGame');
   if (channel !== 'hold' && unmarkedCabinet && unmarkedCabinetKind === 'OTHER') return null;
   if (channel === 'hold' || (unmarkedCabinet && unmarkedCabinetKind !== 'JOIN')
-    || !pairIsOpen(pair, readback) || url.origin !== pair.origin) {
+    || !pairIsOpen(pair, readback, channel) || url.origin !== pair.origin) {
     return { html: hold, headers: cashReturnHeaders, track: 'hold' };
   }
   const assetBase = pair.origin + '/lk/cash-return-assets/' + pair.key;

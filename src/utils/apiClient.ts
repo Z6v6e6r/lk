@@ -4343,10 +4343,11 @@ export async function request<T>(
   options: RequestOptions = {},
 ): Promise<ApiResult<T>> {
   const cashReturn = getLk1CashReturnPin();
-  if (cashReturn && !["GET", "HEAD", "OPTIONS"].includes(String(options.method || "GET").toUpperCase())) {
+  const method = String(options.method || "GET").toUpperCase();
+  if (cashReturn && !["GET", "HEAD", "OPTIONS"].includes(method)) {
     const ref = new URLSearchParams(window.location.search).get("phPaymentRef")?.trim();
-    const path = url.split(/[?#]/, 1)[0];
-    if (ref && /(?:^|\/)lk\/games(?:\/|$)/.test(path)) {
+    const reconcile = method === "POST" && url === cashReturn.reconcilePath && options.baseUrl === window.location.origin;
+    if (ref && !reconcile) {
       return { status: 409, data: null, error: { status: 409, message: "Сначала дождитесь сверки исходного платежа." } };
     }
   }

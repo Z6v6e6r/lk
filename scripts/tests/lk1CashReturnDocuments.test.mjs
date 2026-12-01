@@ -8,7 +8,7 @@ const pair = createCashReturnPair({
   origin, assetCommit: 'a'.repeat(40), graphDigest: 'b'.repeat(64),
   files: Object.fromEntries(['bundle.js', 'bundle-dev.js', 'games.js', 'games-dev.js'].map(name => [name, Buffer.from(name)])),
 });
-const readback = { status: 'OPEN', assetKey: pair.key, activeGraphDigest: pair.graphDigest, generation: 'c'.repeat(32) };
+const readback = { status: 'OPEN', assetKey: pair.key, activeGraphDigest: pair.graphDigest, generation: 'c'.repeat(32), channel: 'prod' };
 
 test('cash return documents select only cabinet and marked invite entries', () => {
   assert.equal(cashReturnEntry(url('/lk_new?phPaymentRef=fixture-a')), 'prod');
@@ -29,6 +29,8 @@ test('hold leaves the visible URL and saved operation untouched and runs no scri
     ['/lk_new?phPaymentRef=fixture-a&phPaymentRef=fixture-b', readback],
     ['/lk_new?phPaymentRef=fixture-a&channel=prod&channel=dev', readback],
     ['/lk_new?phPaymentRef=fixture-a&channel=unknown', readback],
+    ['/lk_dev?phPaymentRef=fixture-a&channel=prod', readback],
+    ['/game_join?phPaymentRef=fixture-a&splitJoin=paid&joinGame=fixture-b&id=fixture-c', readback],
   ]) {
     const request = url(path);
     const result = renderCashReturnDocument(request, pair, receipt, 'JOIN');
@@ -44,7 +46,7 @@ test('hold leaves the visible URL and saved operation untouched and runs no scri
 
 test('ready documents pin both scripts to one exact pair and do not render payment parameters', () => {
   const request = url('/game_join?joinGame=fixture-game&phPaymentRef=fixture-ref&splitJoin=paid&channel=dev#return');
-  const result = renderCashReturnDocument(request, pair, readback);
+  const result = renderCashReturnDocument(request, pair, { ...readback, channel: 'dev' });
   assert.equal(result.track, 'dev');
   assert.equal(result.headers['Referrer-Policy'], 'no-referrer');
   assert.equal(result.headers['Cache-Control'], 'private, no-store');
@@ -61,9 +63,10 @@ test('ready documents pin both scripts to one exact pair and do not render payme
 });
 
 test('callback admission rejects stale generation even when the asset pair is unchanged', () => {
-  const path = url('/lk/cash-return/dev/reconcile');
+  const path = url('/lk/cash-return/prod/reconcile');
   const token = { key: pair.key, generation: readback.generation };
-  assert.equal(admitCashReturn(path, 'POST', token, pair, readback), 'dev');
+  assert.equal(admitCashReturn(path, 'POST', token, pair, readback), 'prod');
+  assert.equal(admitCashReturn(url('/lk/cash-return/dev/reconcile'), 'POST', token, pair, readback), null);
   assert.equal(admitCashReturn(path, 'POST', token, pair, { ...readback, generation: 'd'.repeat(32) }), null);
   assert.equal(admitCashReturn(path, 'POST', token, pair, { ...readback, status: 'HOLD' }), null);
   assert.equal(admitCashReturn(url('/lk/games/split/join/reconcile'), 'POST', token, pair, readback), null);
