@@ -3978,6 +3978,7 @@ export interface PadelSplitPaymentModeOption {
 export interface PadelSplitPaymentResult {
   paymentRef: string | null;
   checkoutStored?: true;
+  rosterStored?: true;
   operationId?: string | null;
   gameId?: string | null;
   settlementState?: string | null;
@@ -8985,6 +8986,7 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
   return {
     paymentRef: pickString(data, ["paymentRef", "ref"]) ?? null,
     ...(data.checkoutStored === true ? { checkoutStored: true as const } : {}),
+    ...(data.rosterStored === true ? { rosterStored: true as const } : {}),
     operationId: pickString(data, ["operationId"]) ?? null,
     gameId: pickString(data, ["gameId"]) ?? null,
     settlementState: pickString(data, ["settlementState"]) ?? null,
@@ -9555,6 +9557,28 @@ export async function apiCreatePadelSplitParticipantPayment(
     error: null,
     status: response.status,
   };
+}
+
+export async function apiReconcilePadelSplitCashJoin(
+  gameId: string,
+  paymentRef: string,
+): Promise<ApiResult<PadelSplitPaymentResult>> {
+  const response = await request<unknown>(`/lk/games/${encodeURIComponent(gameId)}/split/join/reconcile`, {
+    method: "POST",
+    auth: true,
+    baseUrl: getServ2Origin() || "",
+    retries: 0,
+    body: JSON.stringify({ paymentRef }),
+  });
+  const error = response.error ?? resolvePadelSplitPendingError(response.data, response.status);
+  if (error) return { data: null, error, status: response.status };
+  const result = normalizePadelSplitPaymentResult(response.data);
+  if (!result?.rosterStored || result.gameId !== gameId || result.paymentRef !== paymentRef
+    || !result.bookingId || !result.transactionId || result.selectedPaymentMode !== "one_time") {
+    return { data: null, error: { status: response.status, message: "Сервер не подтвердил запись оплаты в составе игры" },
+      status: response.status };
+  }
+  return { data: result, error: null, status: response.status };
 }
 
 export async function apiCancelPadelSplitParticipantBookings(

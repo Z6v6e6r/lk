@@ -1,10 +1,11 @@
-import { resolveSplitCashAttempt } from "../../utils/splitCashAttempt";
+import { resolveSplitCashAttempt, SPLIT_CASH_JOIN_GAME_QUERY_KEY } from "../../utils/splitCashAttempt";
 import { createJoinSubscriptionPriceTarget } from "./subscriptionPricePreview";
 import { useSubscriptionPricePreview } from "./useSubscriptionPricePreview";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   apiCreatePadelSplitParticipantPayment,
+  apiReconcilePadelSplitCashJoin,
   apiCommandPadelGameRoster,
   apiConfirmPadelGameRosterPayment,
   apiLeavePadelGameAsCurrentUser,
@@ -638,6 +639,7 @@ function cleanSplitJoinQuery(): void {
     const url = new URL(window.location.href);
     url.searchParams.delete(PAYMENT_REF_QUERY_KEY);
     url.searchParams.delete(SPLIT_JOIN_QUERY_KEY);
+    url.searchParams.delete(SPLIT_CASH_JOIN_GAME_QUERY_KEY);
     window.history.replaceState(window.history.state, "", url.toString());
   } catch {
     // ignore history cleanup failures
@@ -1106,8 +1108,9 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       && !subscriptionUsageShadowEnabled && !splitSubscriptionsError), availabilityLoading: splitSubscriptionsLoading,
   });
 
+  const attemptedCashReturn = useRef<string | null>(null);
   const confirmSplitJoinPayment = useCallback(
-    async (paymentRef: string) => {
+    async (paymentRef: string, cashGameId: string | null) => {
       if (subscriptionUsageShadowEnabled) return;
       if (!game || !profile || !isSplitPaymentGame(game)) return;
 
@@ -1119,6 +1122,31 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
 
       setConfirmingSplitPaymentRef(paymentRef);
       setDecisionError(null);
+
+      const splitPayments = resolveSplitPaymentMetadata(game)?.payments;
+      const storedCashPayment = Array.isArray(splitPayments) && splitPayments.some(row =>
+        isRecord(row) && row.r3CashRoster === true && row.paymentRef === paymentRef);
+      if (cashGameId !== null || storedCashPayment) {
+        if (attemptedCashReturn.current === paymentRef) {
+          setConfirmingSplitPaymentRef(null);
+          return;
+        }
+        attemptedCashReturn.current = paymentRef;
+        if (cashGameId !== null && cashGameId !== game.id) {
+          setConfirmingSplitPaymentRef(null);
+          setDecisionError("Ссылка относится к другой игре.");
+          return;
+        }
+        const checked = await apiReconcilePadelSplitCashJoin(game.id, paymentRef);
+        setConfirmingSplitPaymentRef(null);
+        if (checked.data?.settlementState !== "CONFIRMED") {
+          setDecisionError(checked.error?.message || "Оплата участия пока не подтверждена. Обновите страницу для повторной проверки.");
+          return;
+        }
+        cleanSplitJoinQuery();
+        window.location.href = buildCabinetGameUrl(cabinetUrl, game.id);
+        return;
+      }
 
       if (LEGACY_ROSTER_BRIDGE_ENABLED) {
         const pending = getPendingSplitRosterPaymentConfirmation(paymentRef);
@@ -1265,7 +1293,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       const splitJoin = url.searchParams.get(SPLIT_JOIN_QUERY_KEY);
       const paymentRef = url.searchParams.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
       if (splitJoin === "paid" && paymentRef) {
-        void confirmSplitJoinPayment(paymentRef);
+        void confirmSplitJoinPayment(paymentRef, url.searchParams.get(SPLIT_CASH_JOIN_GAME_QUERY_KEY));
       }
     } catch {
       // ignore malformed callback URL
@@ -1595,6 +1623,18 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             ));
           } else {
             setDecisionError(paymentResult.error?.message || "Не удалось создать оплату участия");
+          }
+          return;
+        }
+
+        if (paymentResult.data.rosterStored) {
+          setSubmitting(null);
+          if (paymentResult.data.settlementState === "CONFIRMED") {
+            window.location.href = buildCabinetGameUrl(cabinetUrl, actualGame.id);
+          } else if (paymentResult.data.paymentUrl) {
+            window.location.href = paymentResult.data.paymentUrl;
+          } else {
+            setDecisionError("Ссылка для оплаты участия пока недоступна.");
           }
           return;
         }

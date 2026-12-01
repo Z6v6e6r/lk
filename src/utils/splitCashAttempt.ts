@@ -1,3 +1,5 @@
+export const SPLIT_CASH_JOIN_GAME_QUERY_KEY = "splitCashJoinGame";
+
 type SplitCashAttempt = { paymentRef: string; returnUrl: string | null };
 const memory = new Map<string, SplitCashAttempt>();
 const paymentRefPattern = /^[A-Za-z0-9._:-]{8,200}$/;

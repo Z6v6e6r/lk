@@ -420,10 +420,16 @@ jobs:
           scripts/tests/r3ResidencyTournamentScope.test.mjs
           scripts/tests/residencyLegacyEntryHandover.test.mjs
           scripts/tests/residencyPurchasePage.test.mjs
-          scripts/tests/r3CashCheckout.test.mjs
           scripts/tests/r3TrainingPaymentReplay.test.mjs
           scripts/tests/r3CombinedOrderContract.test.mjs
           scripts/tests/r3CommercialClient.test.mjs
+
+      - name: Validate CASH provider provenance and canonical LK1 JOIN roster
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+        id: check_r3_cash_join_roster
+        run: node --test scripts/tests/r3CashCheckout.test.mjs
 
       - name: Validate Codex main worktree guard
         id: check_worktree_guard

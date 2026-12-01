@@ -1,4 +1,5 @@
 // The journal never retries a provider POST after the corresponding intent is durable.
+const r3CashPostBinding = "DIRECT_POST_ACK_V1";
 const r3CashPhases = ["create_exercise", "create_booking", "transaction"];
 const r3CashDbOptions = { writeConcern: { w: "majority", j: true } };
 const r3CashRecord = value => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -48,11 +49,12 @@ const r3CashForward = () => {
 };
 const r3CashStart = ingress => {
   const resumeOnly = ingress === "resume_create";
-  const action = resumeOnly ? "create" : ingress;
+  const reconcileOnly = ingress === "reconcile_join";
+  const action = resumeOnly ? "create" : reconcileOnly ? "join" : ingress;
   delete msg._r3CashIngress;
   const body = msg.payload;
   if (!r3CashRecord(body)) return r3CashResponse(400, { code: "SPLIT_CASH_REQUEST_INVALID" });
-  if (resolvePaymentMode(body.paymentMode || body.payMode || body.preferredPaymentMode) !== "one_time") {
+  if (!reconcileOnly && resolvePaymentMode(body.paymentMode || body.payMode || body.preferredPaymentMode) !== "one_time") {
     if (resumeOnly) return r3CashResponse(400, { code: "SPLIT_CASH_REQUEST_INVALID" });
     msg._r3Cash = { action, body };
     const outputs = r3CashForward();
@@ -73,9 +75,12 @@ const r3CashStart = ingress => {
   }
   const gameId = action === "join" ? r3CashText(msg.req?.params?.gameId) : null;
   if (action === "join" && !gameId) return r3CashResponse(400, { code: "SPLIT_CASH_GAME_REQUIRED" });
-  msg._r3Cash = { action, gameId, key, resumeOnly, id: "operation:" + r3CashDigest(key), body: { ...body, paymentRef: body.paymentRef ?? key },
+  msg._r3Cash = { action, gameId, key, resumeOnly, reconcileOnly, id: "operation:" + r3CashDigest(key),
+    paymentRef: body.paymentRef ?? key, body: { ...body, paymentRef: body.paymentRef ?? key },
     step: "profile" };
   const [request] = endUserRequest({ action, userAuthHeader: auth }, "/profile");
+  request.followRedirects = false;
+  delete request.responseUrl;
   return [null, null, null, null, null, null, null, null, null, request];
 };
 const r3CashAfterProfile = () => {
@@ -84,12 +89,15 @@ const r3CashAfterProfile = () => {
   const actor = r3CashExactId([profile?.id, profile?.clientId, profile?.client?.id]);
   const phone = normalizePhone(profile?.phone || profile?.phoneNumber || profile?.client?.phone);
   if (msg.error || !isOk(msg.statusCode) || msg.url !== END_USER_API + "/profile"
-    || (msg.responseUrl !== undefined && msg.responseUrl !== msg.url) || !actor || !phone
+    || msg.responseUrl !== msg.url || !actor || !phone
     || (op.body.clientId != null && op.body.clientId !== actor)
-    || normalizePhone(op.body.clientPhone) !== phone) {
+    || (!op.reconcileOnly && normalizePhone(op.body.clientPhone) !== phone)) {
     return r3CashResponse(403, { code: "SPLIT_CASH_ACTOR_MISMATCH" });
   }
   op.actor = actor;
+  op.phone = phone;
+  op.name = [profile?.firstName ?? profile?.client?.firstName, profile?.lastName ?? profile?.client?.lastName]
+    .filter(r3CashText).join(" ").trim().slice(0, 120);
   const body = { ...op.body, clientId: actor, clientPhone: phone };
   const { operationId, ...intent } = body;
   op.body = body;
@@ -107,7 +115,16 @@ const r3CashMatched = () => msg.payload?.acknowledged === true && msg.payload.ma
 const r3CashHttp = (ctx, step, method, path, body) => {
   msg._r3Cash.step = step;
   const [request] = r3CashRawAdmin(ctx, method, path, body);
+  request.followRedirects = false;
+  delete request.responseUrl;
+  msg._r3Cash.request = { method, url: request.url, nonce: msg._r3Cash.stage?.nonce };
   return [null, null, null, null, null, null, null, null, null, request];
+};
+const r3CashBoundResponse = (method, exactPath) => {
+  const request = msg._r3Cash.request;
+  return request?.method === method && msg.method === method && msg.url === request.url
+    && msg.responseUrl === request.url
+    && (exactPath === undefined || request.url === ADMIN_API + exactPath);
 };
 const r3CashReadScope = () => r3CashDb("scope_read", "findOne",
   [{ _id: msg._r3Cash.scope }, { readConcern: { level: "majority" } }]);
@@ -115,15 +132,17 @@ const r3CashStageRead = (ctx, stage, step) => {
   const { phase, intent } = stage;
   const path = phase === "create_exercise"
     ? "/exercises?date=" + encodeURIComponent(intent.date) + "&includeCanceled=true&page=0&size=200"
-    : phase === "create_booking"
-      ? "/exercises/" + encodeURIComponent(intent.exerciseId) + "/bookings?showCancelled=true&page=0&size=100"
-      : "/transactions?clientId=" + encodeURIComponent(intent.actor) + "&page=0&size=100";
+    : "/exercises/" + encodeURIComponent(intent.exerciseId) + "/bookings?showCancelled=true&page=0&size=100";
   return r3CashHttp(ctx, step, "GET", path);
 };
 const r3CashPage = () => {
   const body = msg.payload;
-  return !msg.error && isOk(msg.statusCode) && Array.isArray(body?.content) && body.last === true
-    && body.number === 0 && body.totalElements === body.content.length && body.content.every(r3CashRecord)
+  return !msg.error && r3CashBoundResponse("GET") && isOk(msg.statusCode) && Array.isArray(body?.content) && body.last === true
+    && body.number === 0 && body.totalElements === body.content.length
+    && (body.numberOfElements === undefined || body.numberOfElements === body.content.length)
+    && (body.totalPages === undefined || body.totalPages === 1 || (body.totalPages === 0 && !body.content.length))
+    && ![body.items, body.bookings, body.data, body.results].some(value => value !== undefined)
+    && body.content.every(r3CashRecord)
     ? body.content : null;
 };
 const r3CashExerciseId = row => r3CashExactId([row.id, row.exerciseId, row.uuid]);
@@ -142,7 +161,22 @@ const r3CashExercise = (row, intent) => r3CashExerciseId(row)
   && ![row.isCancelled, row.cancelled, row.canceled, row.cancelledAt, row.canceledAt].some(Boolean)
   && !/cancel/i.test(String(row.status ?? row.state ?? ""));
 const r3CashBookingId = row => r3CashExactId([row.id, row.uuid, row.bookingId]);
-const r3CashBookingActor = (row, intent) => [row.clientId, row.client?.id].includes(intent.actor);
+const r3CashBaselineClear = (phase, rows, intent) => {
+  if (phase === "create_exercise") {
+    return rows.every(row => r3CashExerciseId(row) && r3CashExactId([row.roomId, row.room?.id])
+      && Date.parse(row.timeFrom) < Date.parse(row.timeTo) && !r3CashSameSlot(row, intent));
+  }
+  return rows.every(row => {
+    const actor = r3CashExactId([row.clientId, row.client?.id]);
+    return r3CashBookingId(row) && actor && (actor !== intent.actor
+      || r3CashEcho([row.isCancelled, row.cancelled, row.canceled], true));
+  });
+};
+const r3CashBoundCheckpoint = checkpoint => checkpoint?.binding === r3CashPostBinding && r3CashText(checkpoint.data?.id);
+const r3CashTrustedHistory = row => Object.values(row.checkpoints ?? {}).every(r3CashBoundCheckpoint)
+  && (!row.result || (r3CashBoundCheckpoint(row.checkpoints?.create_booking)
+    && r3CashBoundCheckpoint(row.checkpoints?.transaction)));
+
 const r3CashBooking = (row, intent, tx = null) => r3CashBookingId(row)
   && r3CashEcho([row.clientId, row.client?.id], intent.actor)
   && r3CashEcho([row.exerciseId, row.exercise?.id], intent.exerciseId)
@@ -159,13 +193,15 @@ const r3CashBooking = (row, intent, tx = null) => r3CashBookingId(row)
 const r3CashCheckBooking = (ctx, step) => {
   const op = msg._r3Cash;
   const booking = op.row.checkpoints?.create_booking;
-  if (!booking?.data?.id) return r3CashPending();
+  if (!r3CashBoundCheckpoint(booking)) return r3CashPending();
   return r3CashHttp(ctx, step, "GET",
     "/clients/" + encodeURIComponent(op.actor) + "/bookings/" + encodeURIComponent(booking.data.id));
 };
 const r3CashActiveBooking = (op, row, tx) => {
   const booking = op.row.checkpoints?.create_booking;
-  return booking && isOk(msg.statusCode) && r3CashRecord(row) && r3CashBookingId(row) === booking.data.id
+  return r3CashBoundCheckpoint(booking) && r3CashBoundResponse("GET",
+    "/clients/" + encodeURIComponent(op.actor) + "/bookings/" + encodeURIComponent(booking.data.id))
+    && isOk(msg.statusCode) && r3CashRecord(row) && r3CashBookingId(row) === booking.data.id
     && r3CashBooking(row, booking.intent, tx);
 };
 const r3CashMoneyIds = value => Array.isArray(value) ? value.flatMap(r3CashMoneyIds)
@@ -221,12 +257,22 @@ const r3CashIntent = (ctx, body) => {
     bookingId: ctx.bookingId, productId: line?.id, productType: line?.type, discount: line?.discount,
     amount: ctx.shareAmountMinor };
 };
-const r3CashCheckpoint = (ctx, data) => {
+const r3CashCheckpoint = data => {
   const op = msg._r3Cash;
   const stage = op.stage;
-  op.checkpoint = { fingerprint: stage.fingerprint, data, intent: stage.intent };
-  return r3CashAdvance("checkpoint_ack", { "inFlight.nonce": stage.nonce },
+  op.checkpoint = { binding: r3CashPostBinding, fingerprint: stage.fingerprint, data, intent: stage.intent,
+    ...(stage.game ? { game: stage.game, requestFingerprint: stage.requestFingerprint } : {}) };
+  const filter = { "inFlight.nonce": stage.nonce };
+  if (stage.phase === "transaction") filter["inFlight.providerAckId"] = data.id;
+  return r3CashAdvance("checkpoint_ack", filter,
     { ["checkpoints." + stage.phase]: op.checkpoint }, { inFlight: "" });
+};
+const r3CashReadAcknowledgedTransaction = ctx => {
+  const stage = msg._r3Cash.stage;
+  const id = r3CashText(stage.providerAckId);
+  return stage.phase === "transaction" && stage.binding === r3CashPostBinding && id
+    ? r3CashHttp(ctx, "transaction_read", "GET", "/transactions/" + encodeURIComponent(id))
+    : r3CashPending();
 };
 const r3CashResume = (phase, data) => {
   msg._r3Cash.step = "legacy";
@@ -244,22 +290,26 @@ const r3CashStage = (ctx, method, path, body) => {
   ctx.operationId = op.key;
   ctx.paymentRef = op.body.paymentRef;
   const phase = ctx.step;
+  if (op.action === "join" && phase === "transaction") {
+    body = r3JoinRedirects(op, body);
+    if (!body) return r3CashPending();
+  }
   const intent = r3CashIntent(ctx, body);
   const fingerprint = r3CashDigest(r3CashCanonical([phase, path, body, intent]));
   const checkpoint = op.row.checkpoints?.[phase];
   if (checkpoint) {
-    if (checkpoint.fingerprint !== fingerprint) return r3CashPending();
+    if (!r3CashBoundCheckpoint(checkpoint) || (checkpoint.requestFingerprint ?? checkpoint.fingerprint) !== fingerprint) return r3CashPending();
     if (phase === "transaction") return r3CashHttp(ctx, "refresh_transaction", "GET",
       "/transactions/" + encodeURIComponent(checkpoint.data.id));
     return r3CashResume(phase, checkpoint.data);
   }
   const inFlight = op.row.inFlight;
   if (inFlight) {
-    if (inFlight.phase !== phase || inFlight.fingerprint !== fingerprint) return r3CashPending();
+    if (inFlight.phase !== phase || (inFlight.requestFingerprint ?? inFlight.fingerprint) !== fingerprint) return r3CashPending();
     op.stage = inFlight;
-    return r3CashStageRead(ctx, inFlight, "recovery");
+    return r3CashReadAcknowledgedTransaction(ctx);
   }
-  const stage = { phase, fingerprint, intent, nonce: splitCreateTimingCrypto.randomUUID(), startedAt: new Date().toISOString() };
+  const stage = { phase, fingerprint, intent, binding: r3CashPostBinding, nonce: splitCreateTimingCrypto.randomUUID(), startedAt: new Date().toISOString() };
   op.stage = stage;
   op.dispatch = { path, body };
   if (phase !== "transaction") {
@@ -275,22 +325,8 @@ const r3CashReserve = () => {
   return r3CashAdvance("reserve_ack", { inFlight: { $exists: false }, ["checkpoints." + stage.phase]: { $exists: false } },
     { inFlight: stage });
 };
-const r3CashMatches = (phase, rows, intent) => {
-  if (phase === "create_exercise") {
-    const overlaps = rows.filter(row => r3CashSameSlot(row, intent));
-    return overlaps.length === 1 && r3CashExercise(overlaps[0], intent) ? overlaps : [];
-  }
-  if (phase === "create_booking") {
-    const forActor = rows.filter(row => r3CashBookingActor(row, intent) && row.isCancelled !== true);
-    return forActor.length === 1 && r3CashBooking(forActor[0], intent) ? forActor : [];
-  }
-  const linked = rows.filter(row => r3CashTransactionBookings(row).includes(intent.bookingId));
-  if (linked.length !== 1) return [];
-  const verified = r3CashTransaction(linked[0], intent);
-  return verified ? [verified] : [];
-};
-const r3CashCompact = (phase, row) => phase === "create_exercise" ? { id: r3CashExerciseId(row) }
-  : phase === "create_booking" ? { id: r3CashBookingId(row), spot: row.spot ?? null } : row;
+const r3CashAfterScope = () => msg._r3Cash.action === "join" && msg._r3Cash.stage.phase === "create_booking"
+  ? r3JoinReadGame("join_admission") : r3CashReserve();
 const r3CashHandle = ctx => {
   const op = msg._r3Cash;
   const step = op.step;
@@ -298,15 +334,27 @@ const r3CashHandle = ctx => {
   if (step === "profile") return r3CashAfterProfile();
   if (msg.error) return r3CashPending();
   if (step === "operation_read") {
+    if (op.reconcileOnly) {
+      if (value?._id !== op.id || value.actor !== op.actor || value.gameId !== op.gameId
+        || value.action !== "join" || value.paymentRef !== op.paymentRef) {
+        return r3CashResponse(404, { code: "SPLIT_CASH_RESUME_NOT_FOUND" });
+      }
+      if (!r3CashTrustedHistory(value) || !value.result || value.inFlight) return r3CashPending();
+      op.row = value;
+      op.step = "legacy";
+      return startVivaAuthorization({ action: "join", r3CashReadResult: true });
+    }
     if (value !== null && !r3CashMatch(value, op)) return r3CashConflict();
     if (op.resumeOnly && !(value?.result || value?.inFlight || value?.checkpoints?.create_exercise)) {
       return r3CashResponse(404, { code: "SPLIT_CASH_RESUME_NOT_FOUND" });
     }
     if (value === null) {
-      op.row = { _id: op.id, actor: op.actor, fingerprint: op.fingerprint, checkpoints: {},
+      op.row = { _id: op.id, actor: op.actor, fingerprint: op.fingerprint, action: op.action, gameId: op.gameId,
+        paymentRef: op.paymentRef, checkpoints: {},
         createdAt: new Date().toISOString() };
       return r3CashDb("operation_insert", "insertOne", [op.row, r3CashDbOptions]);
     }
+    if (!r3CashTrustedHistory(value)) return r3CashPending();
     op.row = value;
     if (value.result) {
       op.step = "legacy";
@@ -321,6 +369,9 @@ const r3CashHandle = ctx => {
     return r3CashForward();
   }
   const stage = op.stage;
+  if (step === "join_hold_ack") return r3CashMatched() ? r3CashReserve() : r3CashPending();
+  if (step === "join_admission") return r3JoinStageAdmission(ctx, value);
+  if (step === "join_roster_read" || step === "join_roster_ack") return r3JoinHandleRoster(step, value);
   if (step === "scope_read") {
     if (value !== null && (value?._id !== op.scope || value.owner !== op.id)) return r3CashConflict();
     op.scopeExists = value !== null;
@@ -328,13 +379,12 @@ const r3CashHandle = ctx => {
   }
   if (step === "scope_insert") {
     if (value?.acknowledged !== true || value.insertedId !== op.scope) return r3CashPending();
-    return r3CashReserve();
+    return r3CashAfterScope();
   }
   if (step === "baseline") {
     const rows = r3CashPage();
-    if (!rows || rows.some(row => stage.phase === "create_exercise"
-      ? r3CashSameSlot(row, stage.intent) : r3CashBookingActor(row, stage.intent) && row.isCancelled !== true)) return r3CashPending();
-    return op.scopeExists ? r3CashReserve() : r3CashDb("scope_insert", "insertOne",
+    if (!rows || !r3CashBaselineClear(stage.phase, rows, stage.intent)) return r3CashPending();
+    return op.scopeExists ? r3CashAfterScope() : r3CashDb("scope_insert", "insertOne",
       [{ _id: op.scope, owner: op.id }, r3CashDbOptions]);
   }
   if (step === "before_transaction_booking") {
@@ -346,23 +396,29 @@ const r3CashHandle = ctx => {
     return r3CashHttp(ctx, "provider_ack", "POST", path, body);
   }
   if (step === "provider_ack") {
-    if (!isOk(msg.statusCode) || !r3CashRecord(value)) return r3CashPending();
+    if (!r3CashBoundResponse("POST", op.dispatch.path) || op.request.nonce !== stage.nonce
+      || ![200, 201].includes(Number(msg.statusCode)) || !r3CashRecord(value)) return r3CashPending();
     if (stage.phase === "transaction") {
       const id = r3CashExactId([value.id, value.transactionId]);
-      return id ? r3CashHttp(ctx, "transaction_read", "GET", "/transactions/" + encodeURIComponent(id)) : r3CashPending();
+      if (!id) return r3CashPending();
+      stage.providerAckId = id;
+      return r3CashAdvance("provider_id_saved", { "inFlight.nonce": stage.nonce,
+        "inFlight.binding": r3CashPostBinding, "inFlight.providerAckId": { $exists: false } }, { "inFlight.providerAckId": id });
     }
-    const matches = r3CashMatches(stage.phase, [value], stage.intent);
-    return matches.length === 1 ? r3CashCheckpoint(ctx, r3CashCompact(stage.phase, matches[0])) : r3CashPending();
+    if (stage.phase === "create_exercise" && r3CashExercise(value, stage.intent)) {
+      return r3CashCheckpoint({ id: r3CashExerciseId(value) });
+    }
+    if (stage.phase === "create_booking" && r3CashBooking(value, stage.intent)) {
+      return r3CashCheckpoint({ id: r3CashBookingId(value), spot: value.spot ?? null });
+    }
+    return r3CashPending();
   }
-  if (step === "recovery") {
-    const rows = r3CashPage();
-    const matches = rows ? r3CashMatches(stage.phase, rows, stage.intent) : [];
-    return matches.length === 1 ? r3CashCheckpoint(ctx, r3CashCompact(stage.phase, matches[0])) : r3CashPending();
-  }
+  if (step === "provider_id_saved") return r3CashMatched() ? r3CashReadAcknowledgedTransaction(ctx) : r3CashPending();
   if (step === "transaction_read") {
+    const id = stage.providerAckId;
+    if (!id || !r3CashBoundResponse("GET", "/transactions/" + encodeURIComponent(id))) return r3CashPending();
     const data = isOk(msg.statusCode) && r3CashRecord(value) && r3CashTransaction(value, stage.intent);
-    if (!data || msg.url !== ADMIN_API + "/transactions/" + encodeURIComponent(data.id)) return r3CashPending();
-    return r3CashCheckpoint(ctx, data);
+    return data?.id === id ? r3CashCheckpoint(data) : r3CashPending();
   }
   if (step === "checkpoint_ack") {
     if (!r3CashMatched()) return r3CashPending();
@@ -370,13 +426,15 @@ const r3CashHandle = ctx => {
     op.row.checkpoints[stage.phase] = op.checkpoint;
     return r3CashResume(stage.phase, op.checkpoint.data);
   }
-  if (step === "result_ack") return r3CashMatched() ? r3CashResponse(201, op.result) : r3CashPending();
+  if (step === "result_ack") return r3CashMatched() ? r3JoinPublishResult(op.result) : r3CashPending();
   if (step === "result_read" || step === "refresh_transaction") {
     const checkpoint = op.row.checkpoints?.transaction;
     const intent = checkpoint?.intent;
-    const tx = intent && isOk(msg.statusCode) && r3CashRecord(value) && r3CashTransaction(value, intent);
+    const tx = r3CashBoundCheckpoint(checkpoint)
+      && r3CashBoundResponse("GET", "/transactions/" + encodeURIComponent(checkpoint.data.id))
+      && isOk(msg.statusCode) && r3CashRecord(value) && r3CashTransaction(value, intent);
     if (!tx || tx.id !== checkpoint.data.id) return r3CashPending();
-    if (tx.status !== "PAID" && (checkpoint.data.status === "PAID" || tx.paymentUrl !== checkpoint.data.paymentUrl
+    if (tx.status !== "PAID" && (checkpoint.data.status === "PAID" || op.row.result?.paid === true || tx.paymentUrl !== checkpoint.data.paymentUrl
       || !(Date.parse(tx.paymentDueDate ?? op.row.result?.deadlineAt ?? ctx.deadlineAt) > Date.now()))) return r3CashPending();
     op.verifiedTransaction = tx;
     return r3CashCheckBooking(ctx, step === "result_read" ? "result_booking" : "refresh_booking");
@@ -384,8 +442,9 @@ const r3CashHandle = ctx => {
   if (step === "result_booking" || step === "refresh_booking" || step === "store_result_booking") {
     const tx = op.verifiedTransaction ?? op.row.checkpoints?.transaction?.data;
     if (!tx || !r3CashActiveBooking(op, value, tx)) return r3CashPending();
+    op.rosterBookingSpot = value.spot ?? null;
     if (step === "result_booking") {
-      return r3CashResponse(201, tx.status === "PAID"
+      return r3JoinPublishResult(tx.status === "PAID"
         ? r3CashPaidResult(op.row.result, tx.toPay) : op.row.result);
     }
     if (step === "refresh_booking") {
@@ -401,7 +460,7 @@ const r3CashPaidResult = (data, amount) => ({ ...data, paid: true, paymentUrl: n
 const r3CashResult = (ctx, data) => {
   const op = msg._r3Cash;
   const checkpoint = op.row.checkpoints?.transaction;
-  if (!checkpoint || checkpoint.data.id !== data.transactionId || checkpoint.intent.bookingId !== data.bookingId) return r3CashPending();
+  if (!r3CashBoundCheckpoint(checkpoint) || checkpoint.data.id !== data.transactionId || checkpoint.intent.bookingId !== data.bookingId) return r3CashPending();
   const payment = op.verifiedTransaction ?? checkpoint.data;
   if (payment.status !== "PAID" && !(Date.parse(payment.paymentDueDate ?? data.deadlineAt) > Date.now())) return r3CashPending();
   op.result = payment.status === "PAID" ? r3CashPaidResult(data, checkpoint.intent.amount) : { ...data, paid: false };

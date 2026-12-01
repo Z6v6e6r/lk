@@ -1,4 +1,4 @@
-import { findSplitCashAttempt, resolveSplitCashAttempt } from "../../utils/splitCashAttempt";
+import { findSplitCashAttempt, resolveSplitCashAttempt, SPLIT_CASH_JOIN_GAME_QUERY_KEY } from "../../utils/splitCashAttempt";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
@@ -47,6 +47,7 @@ import {
   hasPendingPadelSplitCreate,
   completePadelSplitCreate,
   apiCreatePadelSplitParticipantPayment,
+  apiReconcilePadelSplitCashJoin,
   apiCancelPadelSplitParticipantBookings,
   apiLeavePadelGameAsCurrentUser,
   apiCleanupPadelGameByOrganizer,
@@ -6201,6 +6202,7 @@ export default function GamesPage({
     const url = new URL(window.location.href);
     const paymentRef = url.searchParams.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
     if (!paymentRef) return;
+    const cashJoinGameId = url.searchParams.get(SPLIT_CASH_JOIN_GAME_QUERY_KEY)?.trim();
     const bookingIdsFromUrl = extractBookingIdsFromUrl(url);
     const parsedDraft: PendingPaidGameDraft | null = getPendingPaidGameDraft(paymentRef);
     const pendingSplitConfirmation = LEGACY_ROSTER_BRIDGE_ENABLED
@@ -6221,6 +6223,7 @@ export default function GamesPage({
 
     const cleanupUrl = () => {
       url.searchParams.delete(PAYMENT_REF_QUERY_KEY);
+      url.searchParams.delete(SPLIT_CASH_JOIN_GAME_QUERY_KEY);
       const search = url.searchParams.toString();
       const nextUrl = `${url.pathname}${search ? `?${search}` : ""}`;
       window.history.replaceState({}, "", nextUrl);
@@ -6345,6 +6348,25 @@ export default function GamesPage({
     };
 
     (async () => {
+      if (cashJoinGameId) {
+        const checked = await apiReconcilePadelSplitCashJoin(cashJoinGameId, paymentRef);
+        if (!alive) return;
+        if (checked.data?.settlementState === "CONFIRMED") {
+          const refreshed = await apiFetchPadelGameRecord(cashJoinGameId, { cache: "no-store" });
+          if (!alive) return;
+          if (refreshed.data) {
+            applyResolvedRecord(refreshed.data, null);
+            cleanupUrl();
+          } else {
+            setGameRecordError(refreshed.error?.message || "Не удалось обновить состав игры.");
+          }
+        } else {
+          setGameRecordError(checked.error?.message || "Оплата участия пока не подтверждена. Обновите страницу для повторной проверки.");
+        }
+        setRestoringPaidGame(false);
+        return;
+      }
+
       if (pendingSplitConfirmation) {
         const confirmation = await apiConfirmPadelGameRosterPayment(
           pendingSplitConfirmation.gameId,
@@ -14658,6 +14680,21 @@ export default function GamesPage({
       }
 
       setDetailsSplitJoinPending(null);
+
+      if (paymentResult.data.rosterStored) {
+        if (paymentResult.data.settlementState === "CONFIRMED") {
+          const refreshed = await apiFetchPadelGameRecord(gameRecordId, { cache: "no-store" });
+          if (refreshed.data) {
+            setActiveGameRecordStore(refreshed.data);
+            upsertGameRecordInStores(refreshed.data, { communityMode: "if_exists" });
+          } else {
+            setGameRosterError(refreshed.error?.message || "Не удалось обновить состав игры.");
+          }
+        } else if (!paymentResult.data.paymentUrl || !navigateToExternalUrl(paymentResult.data.paymentUrl)) {
+          setGameRosterError("Ссылка для оплаты участия пока недоступна.");
+        }
+        return;
+      }
 
       if (paymentResult.data.checkoutStored) {
         const checkout = paymentResult.data;
