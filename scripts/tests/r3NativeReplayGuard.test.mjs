@@ -15,6 +15,9 @@ const ids = {
   resume: 'lk_split_leave_operation_route_20260801',
   retry: 'lk_split_leave_retry_select_20260801',
   roster: 'lk_split_leave_game_update_build_20260801',
+  hydrate: 'lk_split_leave_retry_hydrate_20260801',
+  done: 'lk_split_leave_operation_done_build_20260801',
+  release: 'organizer_handoff_20260913_release',
   projection: 'legacy_roster_bridge_build_20260816',
   patch: 'e0d7883bc1a9fa8c',
   dailyLimit: 'lk_split_leave_daily_limit_find_build_20260811',
@@ -195,9 +198,25 @@ if (process.argv[2] === '--invoke') {
         assert.deepEqual(afterWrite.participants, []);
         assert.equal((await games.updateOne(...roster.payload)).matchedCount, 0, 'lost ACK cannot apply roster CAS twice');
 
-        // Isolate JOIN's booking fence with the existing durable LEFT protocol complete.
-        await games.updateOne({ id: gameId }, { $unset: { membershipMutation: '' } });
+        const hydrate = freshProcess('hydrate', { _splitLeaveCtx: retry._splitLeaveCtx, payload: [afterWrite] });
+        const afterLostRosterAck = hydrate.find(out => out?._splitLeaveCtx?.localAlreadyApplied);
+        assert.ok(afterLostRosterAck);
+        const done = run(after, 'done', afterLostRosterAck)[0];
+        assert.equal((await ops.updateOne(...done.payload)).matchedCount, 1);
+        assert.equal((await games.findOne({ id: gameId })).membershipMutation.operationKey, op._id);
+
+        // Lose the DONE ACK and retry the native LEFT with a fresh request key.
+        const terminal = await ops.findOne({ _id: op._id });
+        assert.equal(terminal.state, 'DONE');
+        const replay = freshProcess('resume', { _splitLeaveCtx: {
+          ...ctx, step: 'find_absent_self_leave', operationId: randomUUID(), game: afterWrite,
+        }, payload: [terminal] });
+        assert.equal(replay[4].statusCode, 200);
+        assert.equal(replay[4].payload.operationId, terminal.operationId);
+        const release = run(after, 'release', replay[4])[0];
+        assert.equal((await games.updateOne(...release.payload)).matchedCount, 1);
         const final = await games.findOne({ id: gameId });
+        assert.equal(final.membershipMutation, undefined);
         const old = freshProcess('projection', projectionMessage(final, booking, randomUUID()));
         assert.equal(old[2].payload.code, 'LEGACY_ROSTER_PROJECTION_BOOKING_CLOSED');
         const nativeOld = freshProcess('patch', patchMessage(final, booking));
