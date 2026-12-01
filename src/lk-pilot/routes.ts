@@ -31,6 +31,34 @@ export function readPilotScreen(params: URLSearchParams) {
   };
 }
 
+export const legacyCabinetHref = "https://padlhub.ru/lk_new";
+export const legacyResidencyStorefrontHref = "https://padlhub.ru/sub_hab";
+
+const legacyBookingEntries = {
+  "game-booking": { path: "/game_create" },
+  "game-list": { path: "/finde_game" },
+  "game-join": { path: "/finde_game", detailPath: "/game_join", eventKey: "joinGame" },
+  "training-booking": { path: "/group" },
+  "training-join": { path: "/group", detailPath: "/group", eventKey: "exerciseId" },
+  "tournament-booking": { path: "/tournaments" },
+  "tournament-join": { path: "/tournaments", detailPath: "/tournaments", eventKey: "tournamentId" },
+} as const;
+
+export function legacyBookingHref({ screen, eventId, date }: ReturnType<typeof readPilotScreen>): string | null {
+  if (screen === "matrix") return null;
+  const entry = legacyBookingEntries[screen];
+  const event = validEventId(eventId);
+  if ("detailPath" in entry && event) {
+    const url = new URL(entry.detailPath, legacyCabinetHref);
+    url.searchParams.set(entry.eventKey, event);
+    if (screen === "training-join" && date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      url.searchParams.set("date", date);
+    }
+    return url.href;
+  }
+  return new URL(entry.path, legacyCabinetHref).href;
+}
+
 export function resolvePilotNavigation(raw: unknown, current: string): string | null {
   if (typeof raw !== "string" && !(raw instanceof URL)) return null;
   let url: URL;
