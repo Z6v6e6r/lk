@@ -1,6 +1,7 @@
 import { trackClientError } from "./analytics";
 import { appendBundleVersion } from "./bundleVersion";
 import { buildLkAssetUrlCandidates } from "./lkAssetBaseUrls";
+import { getLk1CashReturnPin } from "./lk1CashReturnPin";
 
 export type WidgetMountOptions = {
   targetId?: string;
@@ -52,10 +53,11 @@ function buildCandidateSources(src: string): string[] {
   return candidates.map(withRuntimeCacheBust);
 }
 
-function loadWidgetScript(src: string, globalName: WidgetGlobalName): Promise<WidgetModule> {
+function loadWidgetScript(src: string, globalName: WidgetGlobalName, integrity?: string): Promise<WidgetModule> {
   return new Promise<WidgetModule>((resolve, reject) => {
     const script = document.createElement("script");
     script.src = src;
+    if (integrity) script.integrity = integrity;
     script.async = true;
     script.crossOrigin = "anonymous";
     script.onload = () => {
@@ -100,12 +102,13 @@ export function loadWidget(
   }
 
   const request = (async () => {
-    const candidates = buildCandidateSources(src);
+    const pin = globalName === "LKWidgetGames" ? getLk1CashReturnPin() : null;
+    const candidates = pin ? [pin.gamesUrl] : buildCandidateSources(src);
     const errors: string[] = [];
 
     for (const candidate of candidates) {
       try {
-        return await loadWidgetScript(candidate, globalName);
+        return await loadWidgetScript(candidate, globalName, pin?.gamesIntegrity);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         errors.push(message);

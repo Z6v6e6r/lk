@@ -88,7 +88,7 @@ const MAX_PENDING_EVENTS = 100;
 const CLICK_DEDUPE_MS = 350;
 const ANALYTICS_DISABLE_TTL_MS = 10 * 60 * 1000;
 const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 404, 405, 410, 413, 415, 422]);
-const ANALYTICS_DISABLED = import.meta.env?.VITE_LK_READ_ONLY_PILOT === "true";
+const ANALYTICS_DISABLED = import.meta.env?.VITE_LK_READ_ONLY_PILOT === "true" || Boolean(getLk1CashReturnPin());
 const ANALYTICS_ERRORS_ONLY = String(
   import.meta.env.VITE_ANALYTICS_ERRORS_ONLY ?? "true",
 ).toLowerCase() !== "false";
@@ -372,7 +372,7 @@ function disableAnalyticsTransport(reason: string) {
 async function sendEvent(
   serializedEvent: string,
 ): Promise<SendEventResult> {
-  if (isLkIdleRequestPaused()) {
+  if (ANALYTICS_DISABLED || isLkIdleRequestPaused()) {
     return {
       delivered: false,
       retryable: false,
@@ -952,3 +952,4 @@ export function useGlobalClickAnalytics() {
     };
   }, []);
 }
+import { getLk1CashReturnPin } from "./lk1CashReturnPin";
