@@ -166,7 +166,7 @@ test('request captures once synchronously before dispatch, preserves business op
   const calls = [], businessOptions = { method: 'POST', auth: true, retries: 0,
     body: JSON.stringify({ reason: 'PLAYER_LEFT', token: privateValue }), baseUrl: 'https://private.invalid' };
   const result = { data: { state: 'DONE' }, status: 200 };
-  const module = load(snippet, {}, { UUID: core.UUID, diagnosticId: randomUUID,
+  const module = load(snippet, {}, { UUID: core.UUID, diagnosticId: randomUUID, getLk1CashReturnPin: () => null,
     captureSplitLeaveInitiator: (...args) => { calls.push(['trace', ...args]); return new Promise(() => {}); },
     resolveRequestCacheConfig: () => null,
     executeRequestWithResolvedBaseUrls: async (url, options) => { calls.push(['business', url, options]); return result; },
