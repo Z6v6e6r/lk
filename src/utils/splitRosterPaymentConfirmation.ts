@@ -12,6 +12,27 @@ export interface PendingSplitRosterPaymentConfirmation {
   createdAt: string;
 }
 
+export function resolveSplitRosterPaymentLocator(
+  requestedMode: "subscription" | "one_time",
+  result: {
+    bookingId: string | null;
+    transactionId: string | null;
+    selectedPaymentMode: string | null;
+    toPayMinor: number | null;
+  },
+): Pick<PendingSplitRosterPaymentConfirmation, "bookingId" | "operationType" | "operationId"> | null {
+  const bookingId = result.bookingId?.trim();
+  if (!bookingId) return null;
+  const cashCheckout = result.selectedPaymentMode === "one_time"
+    && Number.isSafeInteger(result.toPayMinor) && (result.toPayMinor ?? 0) > 0;
+  if (requestedMode === "subscription" && !cashCheckout) {
+    return { bookingId, operationType: "SUBSCRIPTION_BOOKING", operationId: bookingId };
+  }
+  const transactionId = result.transactionId?.trim();
+  if (!transactionId || transactionId === bookingId) return null;
+  return { bookingId, operationType: "TRANSACTION", operationId: transactionId };
+}
+
 function readAll(): Record<string, PendingSplitRosterPaymentConfirmation> {
   if (typeof window === "undefined") return {};
   try {
