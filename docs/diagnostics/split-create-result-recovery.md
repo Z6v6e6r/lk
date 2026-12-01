@@ -46,6 +46,25 @@ title and participant comment. A failed card save retains the attempt; its next
 check does not create another Viva event. Unresolved recovery shows a neutral
 status and a check action, rather than a subscription refusal.
 
+## Retrying an expired surcharge after cancellation
+
+An exact paid-with-visit CREATE can advance once its booking has a completed
+`SEAT_ONLY` release and Viva still reports the bound surcharge as unpaid and
+expired. The original CREATE stays terminal with its own booking, receipt and
+transaction. The GET reader and the POST ingress check the same release job and
+transaction, then reread the unchanged operation. The old attempt returns a
+terminal `409 SPLIT_CREATE_RELEASED` with the immediate successor identifier.
+It carries neither the original payment link nor a refund confirmation.
+
+The browser stores the successor and waits for a fresh click. Each click pins
+its operation before slot validation. A check still performs only the GET for
+its original operation if another tab advances the journal. A fresh successor
+uses the normal price and slot checks, daily reservation and atomic CREATE fence.
+All tabs resolve a given predecessor to the same successor. A timeout after that
+CREATE recovers only its own checkout. For positive surcharge amounts, a one-visit
+CREATE requires an exact Viva `SUBSCRIPTION` booking on the selected instance.
+The zero-visit surcharge case still requires an `ON_PLACE` booking.
+
 ## Price, reference and deadline compatibility
 
 The normal legacy free response omits operationId. Its normalized create result
@@ -90,6 +109,11 @@ are checked; recorded timestamps are never refreshed. The composer preserves all
 existing graph identity, order and wiring, changes four function bodies/library
 bindings, and appends the six-node GET reader. Its receipt insertion uses one
 exact guarded source anchor. No stale canonical flow is substituted for live code.
+
+When the GET reader is already installed, pass `--upgrade-existing` as the third
+argument. This composes only the existing LK1 booking gateway and CREATE result
+reader function bodies. Install the backend before publishing its client. The
+existing preflight permit remains limited to exact known Mongo reads and GETs.
 
 Preparation is offline, not permission to apply. Before activation, obtain a fresh
 live preimage and active-runtime readback, confirm the reviewed delta, editor state,

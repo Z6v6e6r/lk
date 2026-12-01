@@ -59,8 +59,9 @@ import { isRequestTimeoutError, runWithAbortTimeout } from "./requestTimeout.ts"
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin.ts";
 import { nativeSubscriptionCancellationVerified, pollNativeSubscriptionCancellation, nativeCancellationRequestId } from "./nativeSubscriptionCancellation";
 import { SplitPaymentAmbiguityGuard } from "./splitPaymentAmbiguityGuard.ts";
-import { SplitCreateAttempts, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, recoverSplitCreateResult,
-  pendingSplitCreateResult, type SplitCreateResultBinding } from "./splitCreateRecovery.ts";
+import { SplitCreateAttempts, belongsToSplitCreateAttempt, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate,
+  pendingSplitCreateResult, recoverSplitCreateResult, releasedSplitCreateSuccessor,
+  type SplitCreateAttemptSelection, type SplitCreateResultBinding } from "./splitCreateRecovery.ts";
 import { createTournamentParticipantReader } from "./tournamentParticipantRead.ts";
 import {
   buildPadelAvailableGamesQuery,
@@ -9114,11 +9115,12 @@ function buildPadelSplitRequest(
   scope: "create" | "join",
   params: PadelSplitPaymentParams,
   gameId?: string | null,
+  createOperationId?: string,
 ) {
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
       ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
-      : buildPadelSplitIdempotencyKey(scope, params, gameId))
+      : createOperationId ?? buildPadelSplitIdempotencyKey(scope, params, gameId))
     : String(params.paymentRef || "").trim();
   if (params.paymentMode !== "subscription") {
     return { path, options: { auth: true as const }, operationId };
@@ -9206,6 +9208,14 @@ async function requestPadelSplitPayment(
   const ambiguityGuard = getBrowserPadelSplitAmbiguityGuard();
   const ambiguityScope = buildPadelSplitAmbiguityScope(splitRequest, params);
   const ambiguityIntent = buildPadelSplitAmbiguityIntent(splitRequest, params);
+  if (ambiguityGuard && params.paymentMode === "subscription" && splitRequest.path.startsWith("/lk/games/split/create?")) {
+    // A tab holding the old request can restore its stale ambiguity lock after release.
+    // Clear only proven predecessors of this exact CREATE, never another payment intent.
+    for (const operationId of getSplitCreateAttempts().releasedPredecessors(splitRequest.operationId)) {
+      const path = `/lk/games/split/create?operationId=${encodeURIComponent(operationId)}`;
+      ambiguityGuard.markSettled(ambiguityScope, buildPadelSplitAmbiguityIntent({ ...splitRequest, path, operationId }, params));
+    }
+  }
   if (ambiguityGuard && !ambiguityGuard.canStart(ambiguityScope, ambiguityIntent)) {
     return {
       data: null,
@@ -9275,6 +9285,7 @@ interface PadelSplitPendingPollOptions {
   wait?: (delayMs: number) => Promise<void>;
   signal?: AbortSignal;
   onRecovery?: () => void;
+  createAttempt?: SplitCreateAttemptSelection;
 }
 
 async function requestPadelSplitJoinWithPendingPoll(
@@ -9313,8 +9324,10 @@ function getSplitCreateAttempts(): SplitCreateAttempts {
 }
 type SplitCreateIdentity = Pick<PadelSplitPaymentParams, "date" | "fromTime" | "toTime" | "roomId"
   | "clientId" | "clientPhone" | "clientSubscriptionId" | "spot">;
-export function hasPendingPadelSplitCreate(params: SplitCreateIdentity): boolean {
-  return getSplitCreateAttempts().has(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams));
+export function selectPadelSplitCreateAttempt(params: SplitCreateIdentity): SplitCreateAttemptSelection {
+  const attempts = getSplitCreateAttempts();
+  const operationId = attempts.resolve(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams));
+  return { operationId, recoveryOnly: attempts.has(operationId) };
 }
 export function completePadelSplitCreate(operationId: string | null | undefined): void {
   if (operationId) getSplitCreateAttempts().complete(operationId);
@@ -9336,9 +9349,24 @@ async function requestPadelSplitCreateWithPendingPoll(
   const splitCreateAttempts = getSplitCreateAttempts();
   const attempt = splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
   params = { ...params, paymentRef: attempt.paymentRef };
+  const binding: SplitCreateResultBinding = {
+    operationId: splitRequest.operationId, paymentRef: attempt.paymentRef,
+    clientSubscriptionId: params.clientSubscriptionId || "", studioId: params.studioId, roomId: params.roomId,
+    fromTime: `${params.date}T${params.fromTime}:00+03:00`,
+    toTime: moscowBookingEndIso(params.date, params.fromTime, params.toTime),
+  };
+  const recordRelease = (result: ApiResult<unknown>): ApiResult<unknown> | null => {
+    const next = releasedSplitCreateSuccessor(result, binding);
+    if (!next) return null;
+    markPadelSplitDecisionSettled(splitRequest, params);
+    splitCreateAttempts.release(binding.operationId, next);
+    return { data: null, status: 409, error: { status: 409,
+      message: "Предыдущая запись отменена. Нажмите «Создать игру» для новой записи.",
+      raw: { code: "SPLIT_CREATE_RELEASED" } } };
+  };
   let response: ApiResult<unknown>;
   try {
-    response = attempt.recoveryOnly
+    response = attempt.recoveryOnly || options?.createAttempt?.recoveryOnly
       ? pendingSplitCreateResult(splitRequest.operationId)
       : await requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
   } catch (error) {
@@ -9346,17 +9374,13 @@ async function requestPadelSplitCreateWithPendingPoll(
     throw error;
   }
   if (readAuthToken() !== session || options?.signal?.aborted) return stopped();
+  const released = recordRelease(response);
+  if (released) return released;
   if (!isAmbiguousSplitCreate(response)) {
     if (response.error) splitCreateAttempts.complete(splitRequest.operationId);
     return response;
   }
   options?.onRecovery?.();
-  const binding: SplitCreateResultBinding = {
-    operationId: splitRequest.operationId, paymentRef: attempt.paymentRef,
-    clientSubscriptionId: params.clientSubscriptionId || "", studioId: params.studioId, roomId: params.roomId,
-    fromTime: `${params.date}T${params.fromTime}:00+03:00`,
-    toTime: moscowBookingEndIso(params.date, params.fromTime, params.toTime),
-  };
   const query = new URLSearchParams({ operationId: binding.operationId });
   const recovered = await recoverSplitCreateResult(binding, (remainingMs) => runWithAbortTimeout(remainingMs,
     (signal) => request<unknown>(`/lk/games/split/create-result?${query}`, {
@@ -9364,6 +9388,9 @@ async function requestPadelSplitCreateWithPendingPoll(
     }), options?.signal), {
     signal: options?.signal, session: readAuthToken, delaysMs: options?.delaysMs, wait: options?.wait,
   });
+  if (readAuthToken() !== session || options?.signal?.aborted) return stopped();
+  const recoveredRelease = recordRelease(recovered);
+  if (recoveredRelease) return recoveredRelease;
   if (!recovered.error && recovered.status === 200 && isRecord(recovered.data)
     && typeof recovered.data.paymentRef === "string") splitCreateAttempts.adopt(splitRequest.operationId, recovered.data.paymentRef);
   return recovered;
@@ -9393,12 +9420,19 @@ export async function apiCreatePadelSplitGamePayment(
     };
   }
 
+  const createAttempt = params.paymentMode === "subscription"
+    ? options.createAttempt ?? selectPadelSplitCreateAttempt(params) : undefined;
+  if (createAttempt && !belongsToSplitCreateAttempt(buildPadelSplitIdempotencyKey("create", params), createAttempt.operationId)) {
+    return { data: null, status: 409, error: { status: 409, message: "Параметры создания игры изменились. Проверьте выбранное время." } };
+  }
   const splitRequest = buildPadelSplitRequest(
     "/lk/games/split/create",
     "create",
     params,
+    undefined,
+    createAttempt?.operationId,
   );
-  const response = await requestPadelSplitCreateWithPendingPoll(splitRequest, baseUrl, params, options);
+  const response = await requestPadelSplitCreateWithPendingPoll(splitRequest, baseUrl, params, { ...options, createAttempt });
 
   if (response.error) {
     return {

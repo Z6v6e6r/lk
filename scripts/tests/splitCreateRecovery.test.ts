@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { SplitCreateAttempts, confirmedSplitCreateResult, recoverSplitCreateResult,
-  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
+import { SplitCreateAttempts, confirmedSplitCreateResult, recoverSplitCreateResult, belongsToSplitCreateAttempt,
+  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, pendingSplitCreateResult, releasedSplitCreateSuccessor,
+  waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
 import { SplitPaymentAmbiguityGuard } from '../../src/utils/splitPaymentAmbiguityGuard.ts';
 import type { ApiResult } from '../../src/utils/apiClient.ts';
 import { moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
@@ -81,7 +82,8 @@ function harness(splitCreateAttempts = new SplitCreateAttempts()) {
     URLSearchParams, AbortController, readAuthToken: () => session, splitCreateAttempts,
     isRecord: (value: unknown) => !!value && typeof value === 'object',
     getSplitCreateAttempts: () => context.splitCreateAttempts,
-    isAmbiguousSplitCreate, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
+    isAmbiguousSplitCreate, recoverSplitCreateResult, pendingSplitCreateResult, releasedSplitCreateSuccessor, moscowBookingEndIso,
+    markPadelSplitDecisionSettled: () => {},
     runWithAbortTimeout: async (_ms: number, run: (signal: AbortSignal) => unknown) => run(new AbortController().signal),
     requestPadelSplitPayment: async (_request: unknown, _base: string, params: { paymentRef: string }) => {
       calls.push({ method: 'POST', ref: params.paymentRef });
@@ -97,8 +99,8 @@ function harness(splitCreateAttempts = new SplitCreateAttempts()) {
   const run = (context as unknown as { requestPadelSplitCreateWithPendingPoll: (...args: unknown[]) => Promise<{ data: unknown; error: unknown; status: number | null }> }).requestPadelSplitCreateWithPendingPoll;
   const params = { paymentMode: 'subscription', paymentRef: binding.paymentRef, clientSubscriptionId: id(2),
     studioId: id(3), roomId: id(4), date: '2035-01-02', fromTime: '07:00', toTime: '08:00' };
-  return { calls, context, params, session: (value: string) => { session = value; }, run: (options = {}, p = params) =>
-    run({ operationId: binding.operationId, path: '/lk/games/split/create?operationId=' + binding.operationId }, '', p,
+  return { calls, context, params, session: (value: string) => { session = value; }, run: (options = {}, p = params, id = binding.operationId) =>
+    run({ operationId: id, path: '/lk/games/split/create?operationId=' + id }, '', p,
       { delaysMs: [0, 0, 0], wait: async () => {}, ...options }) };
 }
 
@@ -120,7 +122,7 @@ function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, str
     },
   });
   vm.runInContext(emitApiFunctions('hashPadelSplitAmbiguityKey', 'buildPadelSplitAmbiguityScope',
-    'buildPadelSplitAmbiguityIntent', 'requestPadelSplitPayment'), h.context);
+    'buildPadelSplitAmbiguityIntent', 'markPadelSplitDecisionSettled', 'requestPadelSplitPayment'), h.context);
   return { ...h, tryCard: () => h.context.requestPadelSplitPayment({ path: '/lk/games/split/create', options: {} },
     '', { ...h.params, paymentMode: 'one_time', clientSubscriptionId: null } as typeof h.params) };
 }
@@ -128,6 +130,63 @@ function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, str
 const tokenRefresh = { error: 'Авторизация Viva временно обновляется',
   details: { code: 'VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS', retryAfterSeconds: 1 } };
 const refusal = (status: number | null, raw: unknown) => ({ data: null, status, error: { status, message: 'refusal', raw } });
+
+test('a verified cancellation ends GET polling and unlocks one later explicit paid CREATE', async () => {
+  const stored = new Map<string, string>();
+  const h = transportHarness(refusal(null, { code: 'REQUEST_TIMEOUT' }), stored);
+  const successor = `${binding.operationId}:rejoin:1`;
+  const nextRef = 'next-payment-ref';
+  const nextUrl = 'https://payments.example.test/new-checkout';
+  const request = h.context.request;
+  h.context.request = async (path, options) => {
+    if (options.method === 'POST') return request(path, options);
+    h.calls.push({ method: 'GET', path });
+    if (!decodeURIComponent(path).endsWith(successor)) return refusal(409, {
+      ...binding, schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'RELEASED',
+      code: 'SPLIT_CREATE_RELEASED', nextOperationId: successor,
+    });
+    return { data: { ...success(), operationId: successor, paymentRef: nextRef,
+      exerciseId: id(19), bookingId: id(20), transactionId: id(21), settlementState: 'PAYMENT_REQUIRED',
+      toPayMinor: 61250, toPay: 612.5, paymentUrl: nextUrl }, error: null, status: 200 };
+  };
+  const old = await h.run();
+  assert.equal(old.status, 409);
+  assert.deepEqual(h.calls.map(c => c.method), ['POST', 'GET']);
+  assert.equal(h.context.splitCreateAttempts.resolve(binding.operationId), successor);
+  const reload = new SplitCreateAttempts({ getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); } });
+  assert.equal(reload.resolve(binding.operationId), successor);
+  assert.equal(reload.has(successor), false);
+  // Another tab's earlier request times out after this tab cleared its old ambiguity lock.
+  await h.context.requestPadelSplitPayment({ path: `/lk/games/split/create?operationId=${binding.operationId}`,
+    operationId: binding.operationId, options: {} }, '', h.params);
+  assert.equal(h.calls.pop()?.method, 'POST');
+  const paid = await h.run({}, { ...h.params, paymentRef: nextRef }, successor);
+  assert.equal(paid.status, 200);
+  assert.equal((paid.data as { paymentUrl: string }).paymentUrl, nextUrl);
+  assert.deepEqual(h.calls.map(c => c.method), ['POST', 'GET', 'POST', 'GET']);
+  assert.equal(h.calls[2].ref, nextRef);
+  await h.run({}, { ...h.params, paymentRef: 'repeat' }, successor);
+  assert.deepEqual(h.calls.map(c => c.method), ['POST', 'GET', 'POST', 'GET', 'GET']);
+});
+
+test('a pinned recovery click remains GET-only when another tab advances the journal', async () => {
+  const h = harness();
+  h.context.splitCreateAttempts.release(binding.operationId, `${binding.operationId}:rejoin:1`);
+  h.context.request = async (path, options) => { h.calls.push({ method: options.method, path }); return pending(); };
+  const result = await h.run({ createAttempt: { operationId: binding.operationId, recoveryOnly: true } });
+  assert.equal(result.status, 202);
+  assert.deepEqual(h.calls.map(c => c.method), ['GET', 'GET', 'GET']);
+});
+
+test('the released response must match the exact attempt and next generation', () => {
+  const payload = { ...binding, schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'RELEASED',
+    code: 'SPLIT_CREATE_RELEASED', nextOperationId: `${binding.operationId}:rejoin:1` };
+  assert.equal(releasedSplitCreateSuccessor(refusal(409, payload), binding), payload.nextOperationId);
+  for (const change of [{ roomId: id(19) }, { clientSubscriptionId: id(19) }, { nextOperationId: `${binding.operationId}:rejoin:2` },
+    { nextOperationId: 'lk-split-create-foreign:rejoin:1' }, { state: 'PENDING_CONFIRMATION' }]) {
+    assert.equal(releasedSplitCreateSuccessor(refusal(409, { ...payload, ...change }), binding), null);
+  }
+});
 
 test('direct token-refresh refusal closes the attempt without GET and permits an explicit submission', async () => {
   const saved = new Map<string, string>();
@@ -215,6 +274,9 @@ test('an ordinary legacy success returns without reads and retains its known ope
   const h = harness();
   h.context.requestPadelSplitPayment = async () => ({ data: { ...success(), operationId: undefined, state: undefined }, error: null, status: 201 });
   Object.assign(h.context, { getServ2Origin: () => '',
+    selectPadelSplitCreateAttempt: () => ({ operationId: binding.operationId, recoveryOnly: false }),
+    buildPadelSplitIdempotencyKey: () => binding.operationId,
+    belongsToSplitCreateAttempt,
     buildPadelSplitRequest: () => ({ operationId: binding.operationId, path: '/lk/games/split/create', options: {} }),
     normalizePadelSplitPaymentResult: (data: Record<string, unknown>) => ({ ...data, raw: data, operationId: data.operationId ?? null }),
     hasDeterministicSubscriptionDecision, markPadelSplitDecisionSettled: () => {},

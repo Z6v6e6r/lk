@@ -43,7 +43,7 @@ import {
   apiFetchMasterServiceGameModes,
   apiCreatePadelGameRecord,
   apiCreatePadelSplitGamePayment,
-  hasPendingPadelSplitCreate,
+  selectPadelSplitCreateAttempt,
   completePadelSplitCreate,
   apiCreatePadelSplitParticipantPayment,
   apiCancelPadelSplitParticipantBookings,
@@ -10948,10 +10948,14 @@ export default function GamesPage({
       splitPayment: "organizer",
     });
 
-    const profile = await prepareGamePayment((actor) => preferredPaymentMode === "subscription"
-      && hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
+    let createAttempt: ReturnType<typeof selectPadelSplitCreateAttempt> | undefined;
+    const profile = await prepareGamePayment((actor) => {
+      if (preferredPaymentMode !== "subscription") return false;
+      createAttempt = selectPadelSplitCreateAttempt({ date: fromDate, fromTime, toTime, roomId: courtId,
         clientId: actor.clientId, clientPhone: actor.clientPhone,
-        clientSubscriptionId: preferredClientSubscriptionId, spot: 1 }));
+        clientSubscriptionId: preferredClientSubscriptionId, spot: 1 });
+      return createAttempt.recoveryOnly;
+    });
     if (!profile) {
       setLoadingPay(false);
       return;
@@ -11030,7 +11034,7 @@ export default function GamesPage({
             : activeSplitPaymentPromoConfig.shareAmounts.fourPlayers,
         }
         : null,
-    }, { signal: creationController.signal, onRecovery: () => {
+    }, { signal: creationController.signal, createAttempt, onRecovery: () => {
       if (isCurrentCreation()) {
         setGamePreparationStage("confirmation");
       }
@@ -11044,7 +11048,11 @@ export default function GamesPage({
       const dailyLimitMessage = resolvedPaymentMode === "subscription"
         ? resolveSubscriptionCategoryDailyLimitErrorMessage(paymentResult.error)
         : null;
-      if (pending) {
+      if (paymentResult.status === 409 && isRecordObject(paymentResult.error?.raw)
+        && paymentResult.error.raw.code === "SPLIT_CREATE_RELEASED") {
+        setGameCreationPending(false);
+        setPayError(paymentResult.error.message);
+      } else if (pending) {
         setGameCreationPending(true);
         setPayError(null);
       } else if (resolvedPaymentMode === "subscription" && isSplitCreateVivaTokenRefreshRefusal(paymentResult.error)) {

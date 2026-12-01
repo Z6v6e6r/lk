@@ -52,7 +52,7 @@ function harness(stage) {
     gamePreparationRef: { current: null }, splitSubscriptionSubmitInFlightRef: { current: false },
     gameCreationRef: { current: null }, gameCreationPending: false,
     setGameCreationPending: value => { context.gameCreationPending = value; },
-    hasPendingPadelSplitCreate: () => false,
+    selectPadelSplitCreateAttempt: () => ({ operationId: 'original-operation', recoveryOnly: false }),
     readAuthToken: () => 'synthetic-session',
     formatDateLocalIso: () => '2030-01-01', addMinutesToTime: () => '21:00', generatePaymentRef: () => 'ref',
     buildBaseRedirectUrl: () => 'synthetic-url', PAYMENT_REF_QUERY_KEY: 'ref', activeSplitPaymentPromoConfig: { enabled: false },
@@ -271,7 +271,7 @@ test('unmount or changed selection discards a late confirmation before LK public
 
 test('checking an existing pending attempt skips fresh-slot admission and remains in recovery', async () => {
   const h = harness('slot');
-  h.context.hasPendingPadelSplitCreate = () => true;
+  h.context.selectPadelSplitCreateAttempt = () => ({ operationId: 'original-operation', recoveryOnly: true });
   h.context.apiCreatePadelSplitGamePayment = async () => ({ data: null, status: 202,
     error: { status: 202, raw: { state: 'PENDING_CONFIRMATION' } } });
   await h.submit();
