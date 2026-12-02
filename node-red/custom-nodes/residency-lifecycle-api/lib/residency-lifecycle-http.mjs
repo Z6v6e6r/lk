@@ -176,7 +176,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       if (route.name === "status") return respond(200, await lifecycle.status({ tenantId: actor.tenantId, userId: actor.userId }), correlation, origin);
       if (route.name === "create") {
         const body = parseBody(request.body, headers);
-        if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId"].includes(key))) {
+        if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId", "selection"].includes(key))) {
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Unknown request fields");
         }
         if (headers["x-residency-return-target"] === "lk1game" && !sequentialGames) {
@@ -192,6 +192,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
           expectedTotalMinor: body.expectedTotalMinor,
           expectedProductId: body.expectedProductId,
           returnTarget: headers["x-residency-return-target"] || undefined,
+          selection: body.selection,
         });
         return respond(200, { schemaVersion: 1, order: result.order, idempotentReplay: result.idempotentReplay === true,
           recoveryRequired: result.order.recovery.required === true, recovery: result.order.recovery }, correlation, origin);
@@ -221,6 +222,10 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         return respond(200, result, correlation, origin);
       }
       if (route.name === "order") {
+        if (headers["x-residency-return-target"] === "lk1training") {
+          return respond(200, await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,
+            orderId: params.orderId, returnTarget: headers["x-residency-return-target"] }), correlation, origin);
+        }
         const result = await lifecycle.getOrder({ tenantId: actor.tenantId, userId: actor.userId, orderId: params.orderId });
         return respond(200, result.order, correlation, origin);
       }

@@ -27,7 +27,7 @@ import {
   resolveResidencyLifecycleDecision,
 } from "./residencyLifecyclePurchase.ts";
 import { ResidencyTrainingPurchase } from "./ResidencyTrainingPurchase";
-import { GAME_BANK_RETURN, RESIDENCY_GAME_RETURN, RESIDENCY_TRAINING_RETURN, TRAINING_BANK_RETURN } from "./residencyTrainingSequence";
+import { GAME_BANK_RETURN, RESIDENCY_GAME_RETURN, RESIDENCY_ORDER_RETURN_PARAM, RESIDENCY_TRAINING_RETURN, TRAINING_BANK_RETURN, validOrderReturnReference } from "./residencyTrainingSequence";
 import "./residency-purchase.css";
 import "./residency-lifecycle-purchase.css";
 
@@ -75,9 +75,13 @@ export function ResidencyLifecyclePurchasePage() {
   const gameReturnMarkers = params.getAll(GAME_BANK_RETURN);
   const returnMarkers = [...params.getAll(TRAINING_BANK_RETURN), ...gameReturnMarkers];
   const bankReturn = route === "return" && !references.length && returnMarkers.length === 1 && returnMarkers[0] === "1";
-  if (references.length || returnMarkers.length) {
+  const orderReferences = params.getAll(RESIDENCY_ORDER_RETURN_PARAM);
+  const orderReference = bankReturn && !gameReturnMarkers.length && orderReferences.length === 1
+    && validOrderReturnReference(orderReferences[0]) ? orderReferences[0] : null;
+  if (references.length || returnMarkers.length || orderReferences.length) {
     return <ResidencyTrainingPurchase key={auth.phone} gamePurchase={gameReferences.length === 1 || gameReturnMarkers.length === 1}
-      reference={route === "purchase" && !returnMarkers.length && references.length === 1 ? references[0] : null} bankReturn={bankReturn} />;
+      reference={route === "purchase" && !returnMarkers.length && !orderReferences.length && references.length === 1 ? references[0] : null}
+      bankReturn={bankReturn && (!orderReferences.length || orderReference !== null)} orderReference={orderReference} />;
   }
   return <ResidencyLifecycleSession key={auth.phone} />;
 }
