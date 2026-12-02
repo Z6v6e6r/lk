@@ -32,10 +32,14 @@ const transformed = pipeline.map(stage => {
     throw new Error('AUTO_FINISH_UNSUPPORTED_CREATE_STAGE');
   }
   const next = historical ? expression : { $cond: [
-    { $eq: [{ $type: '$_id' }, 'missing'] },
-    { $let: { vars: { created: expression }, in: { $mergeObjects: ['$$created', {
-      params: { $mergeObjects: ['$$created.params', { $literal: { autoFinish: timing } }] },
-    }] } } }, expression,
+    { $or: [{ $eq: [{ $type: '$_id' }, 'missing'] }, { $eq: ['$tournamentType', 'cancelled_fpr_protocol'] }] },
+    { $let: { vars: { created: expression }, in: { $cond: [
+      { $eq: ['$$created.tournamentType', 'cancelled_fpr_protocol'] },
+      '$$created',
+      { $mergeObjects: ['$$created', {
+        params: { $mergeObjects: ['$$created.params', { $literal: { autoFinish: timing } }] },
+      }] },
+    ] } } }, expression,
   ] };
   return { $replaceRoot: { newRoot: { $cond: [protectedDocument, '$$ROOT', next] } } };
 });

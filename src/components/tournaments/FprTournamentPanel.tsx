@@ -6,7 +6,8 @@ import { tournamentEventId } from "../../utils/tournamentEventIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../UI/Modal";
 import {
-  apiCreateAmericanoTournament, apiFetchTournamentHistory, apiUpdateAmericanoResults, apiFetchFprStartRatings,
+  apiCreateAmericanoTournament, apiFetchTournamentHistory, apiUpdateAmericanoResults, apiFetchFprStartRatings, apiCancelFprProtocol,
+  apiFetchFprCancelledGeneration,
   type AmericanoTournamentPayload,
 } from "../../utils/apiClient";
 import {
@@ -139,10 +140,12 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
   const save = async () => {
     if (busy || ratingSaveInProgress) return;
     setError(null);
+    setBusy(true);
     try {
       let payload = pending;
       if (!payload) {
         if (!league || leagueLoading || bindingLoading || bindingError || selectionError) throw new Error("Дождитесь загрузки рейтинга сообщества");
+        const cancellation = sourceExerciseId ? await apiFetchFprCancelledGeneration(sourceExerciseId) : null;
         const now = new Date().toISOString();
         const publication = binding?.publishedCommunities.find(p => p.communityId === communityId);
         const state = createFprState({ tournamentId: id, players: presentPlayers.map(p => ({
@@ -160,6 +163,7 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
           sourceExerciseId: sourceExerciseId ?? null, stationName: context.stationName ?? null,
           stationId: context.stationId ?? null, organizerName: context.organizer.name ?? null,
           fprCanonicalStart: league.canonicalStart,
+          ...(cancellation?.data?.generation ? { fprCancelledGeneration: cancellation.data.generation } : {}),
         });
         payload = {
           tournamentId: id, tournamentType: "fpr_6x25", tenantKey: context.tenantKey, createdAt: now,
@@ -169,7 +173,6 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
         };
         setPending(payload);
       }
-      setBusy(true);
       const response = await apiCreateAmericanoTournament(payload);
       const readback = await apiFetchTournamentHistory(payload.tournamentId, { forceRefresh: true });
       if (readback.error) {
@@ -318,11 +321,13 @@ function MatchEditor({ match, state, closed, disabled, onSave, autoCloseRound = 
   </section>;
 }
 
-export function FprTournamentManager({ data, onClose, onDataChange, onEditSettings }: {
+export function FprTournamentManager({ data, onClose, onDataChange, onEditSettings, onCancelled }: {
   data: AmericanoTournamentPayload; onClose: () => void; onDataChange: (payload: AmericanoTournamentPayload) => void;
   onEditSettings?: () => void;
+  onCancelled?: (generation: string) => void;
 }) {
-  const pendingKey = `padlhub:fpr-command:${data.tournamentId}`;
+  const generation = typeof data.params?.fprProtocolGeneration === "string" ? data.params.fprProtocolGeneration : null;
+  const pendingKey = `padlhub:fpr-command:${data.tournamentId}${generation ? ":" + generation : ""}`;
   const reviewKey = `${pendingKey}:review`;
   const [lateCommands, setLateCommands] = useState<FprCommand[]>(() => {
     try { return JSON.parse(localStorage.getItem(reviewKey) || "[]") as FprCommand[]; } catch { return []; }
@@ -366,6 +371,7 @@ export function FprTournamentManager({ data, onClose, onDataChange, onEditSettin
   const [reason, setReason] = useState("");
   const [withdrawId, setWithdrawId] = useState("");
   const [finishConfirmation, setFinishConfirmation] = useState(false);
+  const [cancelConfirmation, setCancelConfirmation] = useState(false);
   const [broadcastSelectionOpen, setBroadcastSelectionOpen] = useState(false);
   const [now, setNow] = useState(() => new Date().toISOString());
   useEffect(() => { const timer = window.setInterval(() => setNow(new Date().toISOString()), 10_000); return () => window.clearInterval(timer); }, []);
@@ -385,7 +391,8 @@ export function FprTournamentManager({ data, onClose, onDataChange, onEditSettin
     busyRef.current = true; setBusy(true); setError(null);
     try {
       localStorage.setItem(pendingKey, JSON.stringify(command)); setPending(command);
-      const response = await apiUpdateAmericanoResults({ tournamentId: data.tournamentId, results: [], params: { fprCommand: command } });
+      const response = await apiUpdateAmericanoResults({ tournamentId: data.tournamentId, results: [],
+        params: { fprCommand: command, ...(generation ? { fprProtocolGeneration: generation } : {}) } });
       if (tournamentResultNeedsReview(response.error)) preserveLateCommand(command);
       if (isRejectedFprCommand(response)) clearPending();
       if (response.status == null || response.status < 200 || response.status >= 300) throw new Error(response.error?.message || "Сохранение не подтверждено. Повторите эту команду или проверьте сервер.");
@@ -412,16 +419,19 @@ export function FprTournamentManager({ data, onClose, onDataChange, onEditSettin
     if (busyRef.current || reloadControllerRef.current) return;
     const controller = new AbortController();
     reloadControllerRef.current = controller;
-    const generation = commandGenerationRef.current;
+    const requestGeneration = commandGenerationRef.current;
     setReloading(true);
     const timer = window.setTimeout(() => controller.abort(), 15_000);
     const isCurrent = () => mountedRef.current && !controller.signal.aborted
-      && generation === commandGenerationRef.current && !busyRef.current;
+      && requestGeneration === commandGenerationRef.current && !busyRef.current;
     try {
       const response = await apiFetchTournamentHistory(data.tournamentId, { forceRefresh: true, signal: controller.signal });
       if (!isCurrent()) return;
       if (response.error) throw new Error(response.error.message);
       const record = response.data?.find(p => p.tournamentId === data.tournamentId);
+      if ((record?.params?.fprProtocolGeneration ?? null) !== generation) {
+        throw new Error("Протокол изменился. Закройте его и откройте турнир заново.");
+      }
       const next = record?.params?.fpr6x25;
       validateFprState(next);
       if (next.tournamentId !== data.tournamentId || next.revision < (stateRef.current?.revision ?? 0)) return;
@@ -455,6 +465,37 @@ export function FprTournamentManager({ data, onClose, onDataChange, onEditSettin
   const threshold = state ? fprReserveThreshold(state, now) : null;
   const name = (id: string) => state?.players.find(p => p.id === id)?.name ?? id;
   const disabled = busy || Boolean(pending);
+  const canCancel = Boolean(onCancelled && generation && state?.status === "ready" && state.revision === 0
+    && !pending && lateCommands.length === 0 && Object.keys(scoreDrafts).length === 0);
+  const cancel = async () => {
+    if (!canCancel || !generation || !onCancelled || busyRef.current) return;
+    commandGenerationRef.current += 1;
+    reloadControllerRef.current?.abort();
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await apiCancelFprProtocol(data.tournamentId, generation);
+      const uncertain = response.status === null || response.status === 409 || (response.status ?? 0) >= 500;
+      if (!response.data?.ok && !uncertain) throw new Error(response.error?.message || "Не удалось отменить протокол.");
+      const readback = await apiFetchTournamentHistory(data.tournamentId, { forceRefresh: true });
+      if (readback.error) throw new Error(readback.error.message);
+      if (readback.data?.length !== 0) throw new Error(response.error?.message || "На сервере уже есть протокол. Откройте турнир заново.");
+      const cancellation = await apiFetchFprCancelledGeneration(data.tournamentId);
+      if (cancellation.data?.generation !== generation) throw new Error("Сервер не подтвердил отмену этого протокола. Обновите турнир.");
+      if (mountedRef.current) onCancelled(generation);
+    } catch (e) {
+      if (mountedRef.current) setError(message(e));
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+  const cancelControl = canCancel && (cancelConfirmation ? <div role="group" aria-label="Подтверждение отмены протокола">
+      <p>Сбросить ФПР 6×25 и вернуться к выбору формата для этой записи?</p>
+      <button type="button" disabled={busy} onClick={() => setCancelConfirmation(false)}>Оставить протокол</button>
+      <button type="button" disabled={busy} onClick={() => void cancel()}>{busy ? "Проверяем отмену…" : "Подтвердить отмену"}</button>
+    </div> : <button type="button" disabled={disabled || reloading} onClick={() => setCancelConfirmation(true)}>Отменить протокол</button>);
   const supplementaryControls = <>
     {state && <button type="button" onClick={() => download({ kind: "fpr6x25-protocol", state, pendingCommand: pending, lateCommands, scoreDrafts, standings: fprStandings(state) }, `${data.tournamentId}-protocol.json`)}>Скачать протокол и таблицу JSON</button>}
     <button type="button" disabled={busy || reloading} onClick={() => void reload()}>{reloading ? "Обновляем протокол…" : "Прочитать актуальный протокол с сервера"}</button>
@@ -470,6 +511,7 @@ export function FprTournamentManager({ data, onClose, onDataChange, onEditSettin
     <div className="tournament-manager fpr-panel">
       {!state ? <p role="alert">Протокол ФПР повреждён или имеет другую версию. Загрузите его с сервера.</p> : <>
         <div className="tournament-manager-meta"><span className="tournament-manager-chip strong">ФПР 6×25</span><span className="tournament-manager-chip">25 очков на матч</span><span className="tournament-manager-chip">{state.players.length} игроков</span><span className="tournament-manager-chip">Кортов: {state.courts.length}</span></div>
+        {cancelControl}
         {lateCommands.length > 0 && <p role="alert">Поздняя команда сохранена на устройстве и включена в экспорт протокола. Требуется проверка организатором.</p>}
         {tournamentAutoFinishNotice(data.params) && <p role="status">{tournamentAutoFinishNotice(data.params)}</p>}
         {!finished && Date.parse(now) >= Date.parse(state.endsAt) - 180_000 && <p role="alert" className="fpr-error">Время турнира закончилось. Сохраните сыгранные результаты и завершите турнир.</p>}

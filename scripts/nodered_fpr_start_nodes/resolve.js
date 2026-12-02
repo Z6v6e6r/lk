@@ -37,6 +37,7 @@ if (ctx.create) {
       || ctx.body.params.fpr6x25.players.find(p => p.id === r.clientId)?.level !== r.ratingNumeric)) return fail(409, 'FPR_CANONICAL_START_CHANGED');
   msg.payload = { ...ctx.body, params: { ...ctx.body.params, fprCanonicalStart: snapshot },
     participants: (ctx.body.participants || []).map(p => ({ ...p, rating: String(rows.find(r => r.clientId === p.id)?.ratingNumeric ?? '') })) };
+  msg._verifiedFprOrganizerId = ctx.actorId;
   delete msg.statusCode;
   return [msg, null];
 }

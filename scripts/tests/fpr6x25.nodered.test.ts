@@ -7,6 +7,7 @@ import { patchFprFlow, fprSha256 } from "../patch_live_fpr6x25.mjs";
 import { createFprState, fprProjection } from "../../src/components/tournaments/fpr6x25.ts";
 import { isTournamentFinalized } from "../lib/tournamentFinalization.mjs";
 import { planCommunityTournamentClose } from "../lib/communityMonthlyFinalization.mjs";
+import { buildAutoFinishNode } from "../lib/tournamentAutoFinishNodes.mjs";
 
 const legacyPrepare = fs.readFileSync("scripts/nodered_games_nodes/fn_tournament_prepare.js", "utf8");
 const legacyRecalculate = fs.readFileSync("scripts/nodered_games_nodes/fn_tournament_recalculate.js", "utf8");
@@ -374,4 +375,132 @@ test("generated backend persists final score, closed round, standings and next d
   assert.equal(run(doc, { ...command, autoCloseRound: false }).statusCode, 409);
   const invalid = run(before, { ...command, score2: 12 });
   assert.equal(invalid.statusCode, 422); assert.equal(invalid.mongoUpdate, undefined);
+});
+
+const cancelSource = (name: string) => fs.readFileSync(`scripts/nodered_fpr_cancel_nodes/${name}.js`, "utf8");
+const cancelRequest = new Function("msg", cancelSource("request"));
+const cancelPrepare = new Function("msg", cancelSource("cancel"));
+const cancelAck = new Function("msg", "flow", cancelSource("ack"));
+const hostProfile = (id: string) => ({
+  id,
+  customFields: [{ id: "e17a32f3-65f7-47c5-bda1-33d79932c884", value: ["проводит турниры"] }],
+});
+
+test("cancel requires validated IDs, bearer and verified host; acknowledgement clears only the event history cache", () => {
+  const generation = "2026-12-02T17:00:00.000Z:0000000000000001";
+  const request = (tournamentId: unknown, authorization?: string) =>
+    cancelRequest({ payload: { tournamentId, generation }, req: { headers: { authorization } } });
+  assert.equal(request({ $ne: null }, "Bearer fixture")[1].statusCode, 400);
+  assert.equal(request("event-1")[1].statusCode, 401);
+  const [verified] = request("event-1", "Bearer fixture");
+  assert.equal(verified.method, "GET");
+  const [invalid, denied] = cancelPrepare({ ...verified, statusCode: 200, payload: { id: "fake-host", organizer: true } });
+  assert.equal(invalid, null);
+  assert.equal(denied.statusCode, 403);
+  const cache = { "id:event-1": [], "id:event-2": [] };
+  const flow = { get: () => cache, set: () => {} };
+  const ack = (modifiedCount: number) => cancelAck({ _fprCancellation: verified._fprCancellation,
+    payload: { acknowledged: true, modifiedCount } }, flow);
+  assert.equal(ack(0).statusCode, 409);
+  assert.ok("id:event-1" in cache);
+  assert.equal(ack(1).statusCode, 200);
+  assert.deepEqual(Object.keys(cache), ["id:event-2"]);
+});
+
+test("real Mongo: cancellation and format restart are generation-scoped and leave scored or other tournaments untouched", {
+  skip: !process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI,
+}, async t => {
+  const { MongoClient } = await import("mongodb");
+  const uri = process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI!;
+  assert.match(uri, /^mongodb:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/);
+  const client = await MongoClient.connect(uri);
+  const db = client.db(`fpr_cancel_test_${crypto.randomBytes(8).toString("hex")}`);
+  t.after(async () => { await db.dropDatabase(); await client.close(); });
+  const collection = db.collection("tournaments");
+  const inputFor = (id: string, cancelledGeneration?: string) => {
+    const input = fixture();
+    const seed = input.params.fpr6x25;
+    const state = createFprState({ tournamentId: id, players: seed.players, courts: seed.courts,
+      leagueSource: seed.leagueSource, now: seed.leagueSnapshotAt, endsAt: seed.endsAt,
+      reserveAllowed: seed.reserveAllowed, testMode: false,
+      communityRating: { policy: "community-tournament-v1", communityId: "test",
+        communityName: "Test", period: "all", snapshotUpdatedAt: null, sourceExerciseId: id, publicationId: "existing-post" },
+    });
+    input.tournamentId = id;
+    input.params = { ...fprProjection(state).params, sourceExerciseId: id, fprProtocolGeneration: "forged",
+      ...(cancelledGeneration ? { fprCancelledGeneration: cancelledGeneration } : {}) };
+    input.organizer.id = "forged";
+    return input;
+  };
+  const create = (input: ReturnType<typeof inputFor>, organizerId = "actual-host") => {
+    const [msg, error] = prepare({ _verifiedFprOrganizerId: organizerId,
+      _msgid: crypto.randomBytes(8).toString("hex"), payload: structuredClone(input) });
+    assert.equal(error, null, JSON.stringify(error?.payload));
+    return collection.updateOne(msg.query, msg.payload[1], { upsert: true });
+  };
+  const find = (id: string) => collection.findOne({ tournamentId: id });
+  const cancel = (tournamentId: string, generation: string, organizerId = "actual-host") => {
+    const [msg] = cancelPrepare({ _fprCancellation: { tournamentId, generation }, payload: hostProfile(organizerId), statusCode: 200 });
+    return collection.updateOne(...msg.payload as Parameters<typeof collection.updateOne>);
+  };
+  const command = (doc: Awaited<ReturnType<typeof find>>, generation?: string) => recalculate({ payload: doc, req: { body: { params: {
+    fprProtocolGeneration: generation, fprCommand: { id: "start-round", expectedRevision: 0, action: "start_round" },
+  } } } });
+
+  const originalInput = inputFor("event-1");
+  assert.equal((await create(originalInput)).upsertedCount, 1);
+  assert.equal((await create(inputFor("event-2"))).upsertedCount, 1);
+  const original = await find("event-1"), other = await find("event-2");
+  assert.ok(original && other);
+  assert.equal(original.organizer.id, "actual-host");
+  const generation = original.params.fprProtocolGeneration;
+  assert.notEqual(generation, "forged");
+  assert.equal((await cancel("event-1", generation, "other-host")).modifiedCount, 0);
+  assert.equal((await cancel("event-1", "stale")).modifiedCount, 0);
+  const beforeCancelCommand = command(original, generation);
+  assert.equal(beforeCancelCommand.statusCode, 200);
+
+  // The actual result fields and a broadcast claim each veto cancellation, even at rev 0.
+  for (const [field, value] of [["params.fpr6x25.attempts.0.matches.0.score1", 0], ["params.broadcast.active", true]] as const) {
+    await collection.updateOne({ _id: original._id }, { $set: { [field]: value } });
+    assert.equal((await cancel("event-1", generation)).modifiedCount, 0);
+    await collection.replaceOne({ _id: original._id }, original);
+  }
+  assert.equal((await cancel("event-1", generation)).modifiedCount, 1);
+  assert.equal(await find("event-1"), null);
+  const cancelled = await collection.findOne({ _id: original._id });
+  assert.deepEqual(Object.keys(cancelled!).sort(), ["_id", "protocolCancellation", "tournamentType"]);
+  assert.equal(cancelled?.protocolCancellation.generation, generation);
+  assert.equal((await create(originalInput)).modifiedCount, 0, "delayed original FPR create");
+  assert.equal((await create(inputFor("event-1", generation), "other-host")).modifiedCount, 0);
+  assert.equal((await create(inputFor("event-1", generation))).modifiedCount, 1);
+  const replacement = await find("event-1");
+  assert.ok(replacement);
+  const nextGeneration = replacement.params.fprProtocolGeneration;
+  assert.notEqual(nextGeneration, generation);
+  assert.equal(command(replacement, generation).statusCode, 409);
+  assert.equal(command(replacement).statusCode, 409, "old client without generation");
+  assert.equal((await collection.updateOne(beforeCancelCommand.mongoQuery, beforeCancelCommand.mongoUpdate)).modifiedCount, 0);
+  assert.equal((await cancel("event-1", generation)).modifiedCount, 0);
+  assert.equal((await cancel("event-1", nextGeneration)).modifiedCount, 1);
+
+  const managedPrepare = new Function("msg", buildAutoFinishNode(buildFprNodeFunction(legacyPrepare, "prepare"), "prepare"));
+  const startPaired = (witness?: string) => {
+    const [paired] = managedPrepare({ payload: { tournamentId: "event-1", tournamentType: "paired_americano", participants: [], rounds: [],
+      params: { pairAssignments: [], ...(witness ? { fprCancelledGeneration: witness } : {}) } } });
+    return collection.updateOne(paired.query, paired.payload[1], { upsert: true });
+  };
+  assert.equal((await startPaired()).modifiedCount, 0, "delayed pre-cancellation generic create");
+  assert.equal((await startPaired(generation)).modifiedCount, 0, "wrong cancelled generation");
+  assert.equal((await startPaired(nextGeneration)).modifiedCount, 1);
+  const paired = await find("event-1");
+  assert.equal(paired?.tournamentType, "paired_americano");
+  assert.equal(paired?.params?.autoFinish?.version, 1);
+  assert.equal(paired?.params?.fprCancelledGeneration, undefined);
+  assert.equal((await startPaired(nextGeneration)).modifiedCount, 0, "replay of the transition cannot update the new format");
+  assert.equal((await create(inputFor("event-1", nextGeneration))).modifiedCount, 0);
+  assert.deepEqual(await find("event-2"), other);
+  const otherCommand = command(other, other.params.fprProtocolGeneration);
+  assert.equal((await collection.updateOne(otherCommand.mongoQuery, otherCommand.mongoUpdate)).modifiedCount, 1);
+  assert.equal((await cancel("event-2", other.params.fprProtocolGeneration)).modifiedCount, 0, "first-round start wins the race");
 });
