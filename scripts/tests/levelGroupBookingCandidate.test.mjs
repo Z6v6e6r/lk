@@ -77,6 +77,134 @@ function prepareOrdinaryDecision(sourceName, promoCode, fields, writer = ordinar
   return msg;
 }
 
+test('P0.3 causal ordinary rebook binds a cancelled predecessor and keeps its replay isolated', () => {
+  const context = { ...env, LK_TRAINING_LEVEL_REBOOK_FIXTURE_ENABLED: 'true' };
+  const writer = run(candidateOrdinary, context);
+  const target = { ...exercise, availableClientOneTimes: [] };
+  const offer = { id: 'synthetic-product', name: 'Synthetic offer', type: 'SERVICE' };
+  const old = { _id: `trial-group-target-v2:${JSON.stringify(['synthetic', actor.id, exercise.id])}`,
+    schemaVersion: 2, tenantKey: 'synthetic', actorClientId: actor.id, exerciseId: exercise.id,
+    operationId: 'original-attempt', transactionId: 'original-payment', state: 'CREATED', generation: 1, revision: 2,
+    fingerprint: JSON.stringify([exercise.id, offer.id, 'one-time', null]) };
+  const cancelled = { id: 'cancelled-booking', exerciseId: exercise.id, clientId: actor.id, status: 'CANCELLED' };
+  const evidence = { tenantKey: old.tenantKey, actorClientId: actor.id, exerciseId: exercise.id,
+    transactionId: old.transactionId, bookingIds: [cancelled.id], transactionState: 'REFUNDED', observedAt: Date.now() };
+  const upsertAck = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
+  const start = (operationId, saved = old) => {
+    const msg = command();
+    msg.req.query.operationId = operationId;
+    assert.ok(writer(msg)[0]);
+    assert.ok(reply(writer, msg, actor)[1]);
+    const out = reply(writer, msg, [saved]);
+    assert.ok(out[0]);
+    return msg;
+  };
+  const request = (operationId, code = 'ELIGIBLE') => {
+    const msg = start(operationId);
+    assert.match(msg.url, /synthetic\/level-group-rebook\/original-payment$/);
+    assert.equal(msg.method, 'GET');
+    assert.ok(reply(writer, msg, evidence)[0]);
+    assert.match(msg.url, /bookings\?size=1000$/);
+    assert.ok(reply(writer, msg, { last: true, totalElements: 1, content: [cancelled] })[0]);
+    assert.ok(reply(writer, msg, target)[0]);
+    assert.ok(reply(writer, msg, [offer])[0]);
+    assert.ok(reply(writer, msg, target)[0]);
+    assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+    const out = reply(writer, msg, decision(msg, { code, decision: code === 'ELIGIBLE' ? 'ALLOW' : 'DENY' }));
+    return { msg, out };
+  };
+
+  const allowed = request('new-attempt');
+  assert.ok(allowed.out[3]);
+  const [filter, change, options] = structuredClone(allowed.msg.payload);
+  assert.deepEqual(filter, old);
+  assert.deepEqual(options, { writeConcern: { w: 'majority', j: true } });
+  assert.deepEqual(change.$push.rebookHistory, { operationId: old.operationId, transactionId: old.transactionId,
+    fingerprint: old.fingerprint, generation: 1, revision: 2, bookingId: cancelled.id,
+    transactionState: 'REFUNDED', observedAt: evidence.observedAt });
+  const saved = { ...old, ...change.$set, rebookHistory: [change.$push.rebookHistory] };
+  assert.equal(saved.generation, 2);
+  assert.equal(saved.revision, 3);
+  assert.ok(reply(writer, allowed.msg, upsertAck)[0]);
+  assert.equal(allowed.msg.method, 'POST');
+  assert.match(allowed.msg.url, /\/transactions$/);
+  assert.ok(reply(writer, allowed.msg, { id: 'new-payment' })[3]);
+  assert.deepEqual(allowed.msg.payload[0], { _id: old._id, state: 'ATTEMPTING', fingerprint: old.fingerprint,
+    operationId: 'new-attempt', generation: 2, revision: 3 });
+  assert.equal(allowed.msg.payload[1].$set.revision, 4);
+  const save = structuredClone(allowed.msg.payload);
+  assert.ok(reply(writer, allowed.msg, upsertAck)[0]);
+  assert.match(allowed.msg.url, /new-payment\/status$/);
+  assert.ok(reply(writer, allowed.msg, { id: 'new-payment', clientId: actor.id, state: 'PAID' })[4]);
+  assert.equal(allowed.msg.payload.id, 'new-payment');
+
+  for (const [retryRow, label] of [[saved, 'winning generation'], [old, 'stale predecessor'], [null, 'missing row']]) {
+    const lost = request('concurrent-attempt');
+    assert.ok(lost.out[3]);
+    assert.ok(reply(writer, lost.msg, { ...upsertAck, matchedCount: 0, modifiedCount: 0 })[1]);
+    const out = reply(writer, lost.msg, retryRow ? [retryRow] : []);
+    assert.ok(out[4], label);
+    assert.equal(out[0], null, label);
+    assert.equal(lost.msg.statusCode, 202, label);
+  }
+  const replay = start(old.operationId, saved);
+  assert.match(replay.url, /original-payment\/status$/);
+  assert.equal(replay.method, 'GET');
+  assert.ok(reply(writer, replay, { id: old.transactionId, clientId: actor.id, state: 'REFUNDED' })[4]);
+  assert.equal(replay.payload.id, old.transactionId);
+
+  const denied = request('now-outside-range', 'OUT_OF_RANGE');
+  assert.ok(denied.out[4]);
+  assert.equal(denied.out[3], null);
+  assert.equal(denied.msg.statusCode, 409);
+  for (const change of [{ LK_TRAINING_LEVEL_MODE: 'off' }, { LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN: 'http://127.0.0.1:21003' }]) {
+    const attempt = request('changed-before-ack');
+    assert.ok(attempt.out[3]);
+    const switched = run(candidateOrdinary, { ...context, ...change });
+    const out = reply(switched, attempt.msg, upsertAck);
+    assert.ok(out[4]);
+    assert.equal(out[0], null);
+    assert.equal(attempt.msg.statusCode, 202);
+  }
+  for (const transaction of [{ id: old.transactionId }, { id: 'new-payment', transactionId: 'conflicting-payment' }]) {
+    const attempt = request('ambiguous-payment');
+    assert.ok(attempt.out[3]);
+    assert.ok(reply(writer, attempt.msg, upsertAck)[0]);
+    const out = reply(writer, attempt.msg, transaction);
+    assert.ok(out[4]);
+    assert.equal(out[3], null);
+    assert.equal(attempt.msg.statusCode, 202);
+  }
+  const wrong = start('wrong-predecessor');
+  const refused = reply(writer, wrong, { ...evidence, transactionId: 'other-payment' });
+  assert.ok(refused[4]);
+  assert.equal(wrong.statusCode, 202);
+  assert.equal(refused[0], null);
+  for (const listing of [
+    { content: [{ ...cancelled, status: 'CONFIRMED' }] },
+    { content: [{ ...cancelled, state: 'ACTIVE' }] },
+    { content: [{ ...cancelled, client: { id: 'foreign-actor' } }] },
+    { content: [cancelled, { ...cancelled, id: 'other', exercise: { id: 'other-exercise' }, status: 'CONFIRMED' }] },
+    { content: [cancelled], totalPages: 2 },
+  ]) {
+    const active = start('still-booked');
+    assert.ok(reply(writer, active, evidence)[0]);
+    const out = reply(writer, active, { last: true, totalElements: listing.content.length, ...listing });
+    assert.ok(out[4]);
+    assert.equal(out[0], null);
+    assert.equal(active.statusCode, 202);
+  }
+  const rightPurchase = command({ source: 'subscription' });
+  assert.ok(writer(rightPurchase)[0]);
+  assert.ok(reply(writer, rightPurchase, actor)[1]);
+  const rightPurchaseResult = reply(writer, rightPurchase, [old]);
+  assert.ok(rightPurchaseResult[4]);
+  assert.equal(rightPurchaseResult[0], null);
+  assert.equal(rightPurchase.statusCode, 202);
+  const evidenceFile = process.env.LEVEL_FIXTURE_REBOOK_COMMANDS;
+  if (evidenceFile) fs.writeFileSync(evidenceFile, JSON.stringify({ old, reserve: [filter, change, options], save }, null, 2) + '\n');
+});
+
 test('LEVEL graph pins existing owners and adds its own route with shared operation store', () => {
   assert.deepEqual(graph.filter(node => node.url === LEVEL_GROUP_ROUTE).map(node => node.method), ['post', 'options']);
   assert.throws(() => composeLevelGroupBookingCandidate(graph, pins), /pinned/);

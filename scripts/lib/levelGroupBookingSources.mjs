@@ -5,6 +5,7 @@ const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const eligibility = () => read('../nodered_level_group_nodes/eligibility.js');
 const managed = () => read('../nodered_level_group_nodes/managed.js');
 const checkout = () => read('../nodered_level_group_nodes/checkout.js');
+const rebook = () => read('../nodered_level_group_nodes/rebook.js');
 
 function replace(source, anchor, replacement) {
   if (source.split(anchor).length !== 2) throw new Error('LEVEL group booking source anchor drift: ' + anchor);
@@ -15,6 +16,7 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
   if (original.includes('levelGroupBegin(')) throw new Error('LEVEL group checkout already composed');
   let source = original;
   let categorySource = '';
+  let checkoutSource = checkout();
   if (managedSource !== null) {
     const category = extractSubscriptionPricePreviewSource({ source: managedSource,
       label: 'LEVEL group checkout owner classification', roots: ['resolveCategory'] });
@@ -56,6 +58,35 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
     "  return levelGroupReadExistingBookings(ctx);\n}\n"
       + "if (ctx.step === 'level_group_existing_bookings') return levelGroupExistingBookingResult(ctx);\n"
       + "if (ctx.step === 'checkout_exercise') {");
+    source = replace(source, '    if (saved.fingerprint !== ctx.fingerprint)',
+      '    const rebook = levelGroupReplayOrRebook(ctx, saved);\n'
+      + '    if (rebook) return rebook;\n'
+      + '    if (saved.fingerprint !== ctx.fingerprint)');
+    source = replace(source, "if (ctx.step === 'checkout_find_legacy') {",
+      "if (ctx.step === 'level_group_rebook_evidence') return levelGroupRebookEvidence(ctx);\n"
+      + "if (ctx.step === 'checkout_find_legacy') {");
+    source = replace(source, "  return trialCheckoutMongo(ctx, 'checkout_find_legacy', 1,",
+      "  if (ctx.levelGroupRebook) return trialCheckoutPending();\n"
+      + "  return trialCheckoutMongo(ctx, 'checkout_find_legacy', 1,");
+    source = replace(source, "if (ctx.step === 'checkout_insert') {\n  if (msg.error",
+      "if (['checkout_insert', 'level_group_rebook_cas'].includes(ctx.step)) {\n"
+      + "  if (ctx.step === 'level_group_rebook_cas') {\n"
+      + "    if (msg.error || !levelGroupRebookAck()) return trialCheckoutFind(ctx);\n"
+      + "    if (!levelGroupRebookMayDispatch(ctx)) return trialCheckoutPending();\n"
+      + "  } else if (msg.error");
+    source = replace(source, '  const transactionId = msg.payload?.id ?? msg.payload?.transactionId;\n',
+      '  const transactionId = msg.payload?.id ?? msg.payload?.transactionId;\n'
+      + '  if (ctx.levelGroupRebook && msg.statusCode >= 200 && msg.statusCode < 300\n'
+      + '    && !levelGroupRebookTransactionIsNew(ctx, transactionId)) return trialCheckoutPending();\n');
+    source = replace(source, "generation: 1, revision: 1 }, { $set: { state: ctx.postOutcome, transactionId: ctx.transactionId,\n"
+      + "      revision: 2, updatedAt:",
+      "operationId: ctx.operationId, generation: ctx.levelGroupRebook?.newGeneration ?? 1,\n"
+      + "    revision: ctx.levelGroupRebook?.newRevision ?? 1 }, { $set: { state: ctx.postOutcome, transactionId: ctx.transactionId,\n"
+      + "      revision: (ctx.levelGroupRebook?.newRevision ?? 1) + 1, updatedAt:");
+    checkoutSource = replace(checkoutSource,
+      '  if (response.content.some(row => trialId(row.exercise?.id ?? row.exerciseId) === ctx.exerciseId)) {',
+      '  if (ctx.levelGroupRebook ? !levelGroupCancelledBookingMatches(ctx, response)\n'
+      + '    : response.content.some(row => trialId(row.exercise?.id ?? row.exerciseId) === ctx.exerciseId)) {');
   }
   source = replace(source, "'checkout_exercise_recheck') {",
     "'checkout_exercise_recheck') {\n"
@@ -71,7 +102,9 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
     + '  // _id uniqueness is the concurrency boundary. No lease can reopen an attempt.');
   source = replace(source, "state: 'ATTEMPTING', evidence:",
     "state: 'ATTEMPTING', ...(ctx.levelGroupAdmission ? { levelAdmission: ctx.levelGroupAdmission } : {}), evidence:");
-  return [eligibility(), ...(categorySource ? [categorySource] : []), checkout(), source].join('\n');
+  if (managedSource !== null) source = replace(source, 'function levelGroupCheckoutInsert(ctx) {',
+    'function levelGroupCheckoutInsert(ctx) {\n  if (ctx.levelGroupRebook) return levelGroupRebookCas(ctx);');
+  return [eligibility(), ...(categorySource ? [categorySource, rebook()] : []), checkoutSource, source].join('\n');
 }
 
 export function patchLevelManagedBookingSource(original) {
