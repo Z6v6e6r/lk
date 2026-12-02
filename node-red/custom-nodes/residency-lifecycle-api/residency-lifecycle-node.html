@@ -46,3 +46,25 @@
   <p>Authenticates the LK bearer, then applies the residency lifecycle contract: catalog, status, checkout, payment link, reconciliation and cancellation.</p>
   <p>Every mutation requires Idempotency-Key. Activation is accepted only from CUP's verified residency evidence.</p>
 </script>
+
+<script type="text/javascript">
+  RED.nodes.registerType("padlhub-residency-group-quote", {
+    category: "PadlHub",
+    color: "#ffd08a",
+    defaults: {
+      name: { value: "Residency GROUP quote" },
+      stage: { value: "prepare", required: true },
+      store: { value: "", type: "padlhub-residency-lifecycle-store", required: true }
+    },
+    inputs: 1,
+    outputs: 2,
+    label: function () { return this.name || "Residency GROUP quote"; }
+  });
+</script>
+<script type="text/html" data-template-name="padlhub-residency-group-quote">
+  <div class="form-row"><label for="node-input-name">Name</label><input type="text" id="node-input-name"></div>
+  <div class="form-row"><label for="node-input-stage">Stage</label>
+    <select id="node-input-stage"><option value="prepare">Prepare</option><option value="finish">Finish</option></select>
+  </div>
+  <div class="form-row"><label for="node-input-store">Store</label><input type="text" id="node-input-store"></div>
+</script>
