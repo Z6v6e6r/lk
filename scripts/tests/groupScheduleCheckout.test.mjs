@@ -2,6 +2,7 @@ import { isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, PADE
 import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
+import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -84,6 +85,7 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     pickNestedRecord: () => null,
     pickString: () => null,
     resolveTournamentCustomPricing, isChildTournamentExercise, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
+    isExactResidentDayTournament,
     RESIDENCY_PRODUCT_ID, confirmsNoOwnedResidency, isResidentDayMembershipOffer,
     readAuthToken: () => "fixture-session",
     apiFetchSubscriptions: async options => { ownedReads.push(options); return ownership; },
@@ -485,6 +487,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
       return { data, error: null, status: 200 };
     },
     resolveTournamentCustomPricing: () => null, isChildTournamentExercise, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
+    isExactResidentDayTournament,
     needsPadelKidsIdentity, resolvePadelKidsVisits,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     resolveClientSubscriptionProductNames: async items => items.map(item => ({
