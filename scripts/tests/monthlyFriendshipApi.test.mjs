@@ -96,6 +96,46 @@ test('parallel same-key admission has one insert winner and one provider POST',(
   assert.equal(r.msg.payload.state,'PAYMENT_PENDING',JSON.stringify(r.msg.payload));assert.equal(h.requests.filter(r=>r.method==='POST').length,1);
   assert.equal(h.requests.filter(r=>r.method==='GET' && r.url.endsWith('/transactions/fixture-transaction')).length,1);
 });
+for (const observed of [false, true]) {
+  test(`lost Viva response without transaction ID remains held after restart (observed=${observed})`, () => {
+    const before = harness();
+    const quote = before.advance(message('quote')).msg.payload;
+    const purchase = bodyFor('purchase', quote);
+    const providerCalls = [];
+    const fakeViva = msg => {
+      if (msg.method !== 'POST') return before.provider(msg);
+      providerCalls.push(msg.url);
+      return {};
+    };
+    if (observed) {
+      const result = before.advance(message('purchase', purchase), { respond: fakeViva }).msg;
+      assert.equal(result.payload.state, 'PROVIDER_UNKNOWN');
+    } else {
+      const edge = before.advance(message('purchase', purchase), {
+        stop: e => e.port === 4 && e.msg.method === 'POST',
+      });
+      fakeViva(edge.msg);
+    }
+
+    const restarted = harness({ rows: before.store });
+    restarted.setNow(at + 86400000);
+    const fresh = { nowMs: at + 86400000 };
+    for (const [mode, body] of [['read', bodyFor('read')], ['reconcile', bodyFor('reconcile')], ['purchase', purchase]]) {
+      const result = restarted.advance(message(mode, body, fresh), { respond: fakeViva }).msg;
+      assert.equal(result.statusCode, 200);
+      assert.equal(result.payload.operationId, quote.operationId);
+      assert.equal(result.payload.state, 'PROVIDER_UNKNOWN');
+      assert.equal(result.payload.providerTransactionId, null);
+      assert.equal(result.payload.paymentUrl, null);
+    }
+    assert.deepEqual(restarted.writes, []);
+    const other = { ...fresh, claims: { idempotency_key_sha256: api.hash('fixture-fresh-key') } };
+    const otherQuote = restarted.advance(message('quote', bodyFor('quote'), other)).msg.payload;
+    const freshPurchase = restarted.advance(message('purchase', bodyFor('purchase', otherQuote), other), { respond: fakeViva }).msg;
+    assert.ok(freshPurchase.statusCode >= 400);
+    assert.equal(providerCalls.length, 1);
+  });
+}
 test('delegation expiry after returned provider response retains observation and original transaction for recovery',()=>{
   const h=harness(),q=h.advance(message('quote')).msg.payload;
   const edge=h.advance(message('purchase',bodyFor('purchase',q)),{stop:e=>e.port===4 && e.msg.method==='POST'});

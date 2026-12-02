@@ -122,7 +122,6 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
           if (ctx.clientId !== existing.request.clientId || ctx.productId !== existing.request.productId) return reply('MONTHLY_FRIENDSHIP_BINDING_CONFLICT', 409);
           ctx.monthlyRequest = existing.request;
           if (!existing.transactionId) {
-            ctx.monthlyReturnOnly = true;
             return find('monthly_observation_read', { _id: ledger._id + ':provider:' + encodeURIComponent(ctx.paymentRef), tenant_id: scope.tenant_id });
           }
           return http('monthly_transaction', 'GET', '/transactions/' + encodeURIComponent(existing.transactionId));
@@ -167,6 +166,12 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
     if (ctx.step === 'monthly_observation_ack') return find('monthly_observation_read', {
       _id: ctx.monthlyExpectedObservation._id, tenant_id: scope.tenant_id });
     if (ctx.step === 'monthly_observation_read') {
+      if (!msg.error && Array.isArray(msg.payload) && msg.payload.length === 0 && !ctx.monthlyExpectedObservation) {
+        const held = c.lookup(ctx.monthlyLedger, ctx.paymentRef);
+        if (held?.generation === 1 && !held.transactionId) {
+          return reply('MONTHLY_FRIENDSHIP_PROVIDER_UNCORRELATED', 202, held);
+        }
+      }
       if (msg.error || !Array.isArray(msg.payload) || msg.payload.length !== 1
         || !c.observationMatches(msg.payload[0], ctx.monthlyLedger, ctx.monthlyRequest)
         || (ctx.monthlyExpectedObservation && c.stable(msg.payload[0]) !== c.stable(ctx.monthlyExpectedObservation))) {
@@ -200,7 +205,7 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
     }
     if (ctx.step === 'monthly_result_ack' || ctx.step === 'monthly_confirm_ack') {
       // Never expose a result based only on the in-memory provider response.
-      ctx.monthlyReturnOnly = true; return find('monthly_result_readback');
+      return find('monthly_result_readback');
     }
     if (ctx.step === 'monthly_result_readback') {
       if (msg.error || !Array.isArray(msg.payload)) return reply('MONTHLY_FRIENDSHIP_STORAGE_UNAVAILABLE', 503);
@@ -209,7 +214,12 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
       ctx.monthlyLedger = ledgers[0];
       const saved = c.lookup(ledgers[0], ctx.paymentRef);
       if (!saved || c.stable(saved.request) !== c.stable(ctx.monthlyRequest)) return reply('MONTHLY_FRIENDSHIP_BINDING_CONFLICT', 409);
+      if (saved.state === 'PROVIDER_UNKNOWN' && !saved.transactionId && ctx.monthlyObservation
+        && !ctx.monthlyObservation.response.transactionId && !ctx.monthlyExpectedObservation) {
+        return reply('MONTHLY_FRIENDSHIP_PROVIDER_UNCORRELATED', 202, saved);
+      }
       if (ctx.monthlyObservation && ['DISPATCHING','PROVIDER_UNKNOWN'].includes(saved.state)
+        && (saved.state === 'DISPATCHING' || ctx.monthlyObservation.response.transactionId !== saved.transactionId)
         && ctx.monthlyResultRetries < 3 && c.observationMatches(ctx.monthlyObservation, ledgers[0], ctx.monthlyRequest)) {
         ctx.monthlyResultRetries++;
         return cas('monthly_result_ack', c.result(ledgers[0], ctx.monthlyRequest, ctx.monthlyObservation.response, now()));

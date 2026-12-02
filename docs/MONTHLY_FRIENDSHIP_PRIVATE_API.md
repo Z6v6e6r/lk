@@ -110,4 +110,16 @@ For rollout, qualify quote first, qualify original-operation recovery, and admit
 purchase only after verifying the provider and fencing all writers. Keep the held
 ledger and recovery path available during rollback. If a provider response has no
 proven transaction ID, the operation remains held for reconciliation and never
-authorizes a second POST. Provider-correlated discovery for this case remains open.
+authorizes a second POST. A restarted owner returns the original `PROVIDER_UNKNOWN`
+receipt with no payment link, even when it stopped before saving a response. Repeated
+reconciliation of an already held operation does not rewrite it.
+
+Viva's read-only transaction list supports filtering by client, product and date.
+The annual flow uses these filters, a required studio and exact transaction readback
+to investigate an open checkout. Monthly may lack a studio. A lone row with the
+same client, product, amount and creation window can belong to a different sale.
+Treat the list as an operator investigation aid and keep the original hold until
+Viva can tie an exact transaction to the original dispatch. A `summerPaymentRef`
+in the return URL, a missing list row, or an echoed HTTP correlation header alone
+cannot make that binding or authorize retry. See `REGIONAL_SUBSCRIPTION_RUNTIME_BINDINGS.md`
+and `PARTNER_GAME_MEMBERSHIP_API.md` for the established lookup and header limits.
