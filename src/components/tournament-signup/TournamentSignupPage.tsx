@@ -1662,9 +1662,12 @@ export default function TournamentSignupPage({
           paymentUrl,
           paymentExpiresAt: paymentUrl
             ? result.data.paymentExpiresAt ?? new Date(Date.now() + PAYMENT_HOLD_MS).toISOString() : null,
+          ...(product.residentDayQuote ? { residentDayCheckout: true as const } : {}),
         };
         setRegistrationSessionIdentity(tournamentPaymentSessionIdentity(paymentToken));
-        setRegistration(nextRegistration);
+        setRegistration(product.residentDayQuote
+          ? { ...nextRegistration, paymentUrl: null, paymentExpiresAt: null }
+          : nextRegistration);
         setCheckout(null);
         if (!paymentUrl) return;
         if (product.tournamentDiscountQuote) {
