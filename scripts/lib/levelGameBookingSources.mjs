@@ -66,12 +66,19 @@ if (isObj(body.settings)) {
 export function patchLevelSplitCreatePrepare(source) {
   source = replace(source, 'const body = msg.payload && typeof msg.payload === "object" ? msg.payload : {};', `
 const body = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
+const levelHeaderOperation = toStr(msg.req?.headers?.["idempotency-key"] || msg.req?.headers?.["Idempotency-Key"]);
+const levelQueryOperation = toStr(msg.req?.query?.operationId);
+if (levelHeaderOperation && levelQueryOperation && levelHeaderOperation !== levelQueryOperation) {
+  return fail(400, "Идентификаторы операции не совпадают.", { code: "LEVEL_OPERATION_MISMATCH" });
+}
 const levelGameRange = levelGameReadRule(body.settings);
-if (Object.hasOwn(body.settings || {}, "levelRestriction") && !levelGameRange) {
+if (!levelGameRange) {
   return fail(400, "Укажите обе границы уровня от 1 до 7.", { code: "LEVEL_RULE_INVALID" });
 }`);
   source = replace(source, '  action: "create",\n  step: "token",',
     '  action: "create",\n  levelGameRange, levelGameTenant: readEnv("VIVA_TENANT_KEY"),\n  step: "token",');
+  source = replace(source, '  operationId: toStr(msg.req?.query?.operationId) || paymentRef,',
+    '  operationId: levelHeaderOperation || levelQueryOperation || paymentRef,');
   return read('rule') + '\n' + source;
 }
 
@@ -87,10 +94,17 @@ export function patchLevelSplitRouter(source) {
   source = replace(source, 'const buildBookingRequest = (ctx) => {',
     'const buildBookingRequest = (ctx) => {\n  if (ctx.action === "join") {'
     + '\n    const level = levelGameSplitGate(ctx, "join");\n    if (level) return level;\n  }');
-  source = replace(source, 'const continueSplitAfterVerifiedPrice = (ctx) => {\n  if (ctx.action === "create") {',
-    'const continueSplitAfterVerifiedPrice = (ctx) => {\n  if (ctx.action === "create") {'
-    + '\n    if (!ctx.managedCreateReservation) {\n      const level = levelGameSplitGate(ctx, "create");'
-    + '\n      if (level) return level;\n    }');
+  source = replace(source, '    const preflight = ctx.managedCreateBinding',
+    '    if (!ctx.managedCreateReservation && !(ctx.lk1CreateBinding && typeof lk1CreateDispatchBound === "function")) {'
+    + '\n      const level = levelGameSplitGate(ctx, "create");'
+    + '\n      if (level) return level;\n    }\n    const preflight = ctx.managedCreateBinding');
+  const hubAck = '      if (!lk1CreateDispatchBound(ctx)) return fail(409, "HUB CREATE requires durable confirmation");';
+  if (source.includes('const lk1CreateDispatchBound =')) {
+    source = replace(source, hubAck, hubAck
+      + '\n      if (!levelGameCreateProofFresh(ctx, levelGameCreateTarget(ctx))) {'
+      + '\n        return fail(202, "Допуск к созданию игры требует сверки.", { code: "HUB_CREATE_LEVEL_CONFIRMATION_PENDING" });'
+      + '\n      }');
+  }
   const next = 'const ctx = msg._splitCtx && typeof msg._splitCtx === "object" ? msg._splitCtx : null;';
   source = replace(source, next, next + '\nif (ctx && ["level_game_profile", "level_game_evaluate"].includes(ctx.step))'
     + ' return levelGameSplitRead(ctx);');

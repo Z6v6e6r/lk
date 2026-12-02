@@ -60,10 +60,15 @@ test('direct CREATE accepts canonical v1, rejects malformed before Mongo, and wr
 
 test('split CREATE rejects malformed range before pricing reads', () => {
   const create = testRuntime(patchLevelSplitCreatePrepare(source('fn_split_create_prepare')));
-  const msg = { payload: { settings: { levelRestriction: { ...rule, minLevel: 7.1 } } } };
-  const result = create(msg);
-  assert.equal(result[0], null);
-  assert.equal(result[1].payload.details.code, 'LEVEL_RULE_INVALID');
+  for (const settings of [{ levelRestriction: { ...rule, minLevel: 7.1 } }, { minRating: 'C' }]) {
+    const result = create({ payload: { settings } });
+    assert.equal(result[0], null);
+    assert.equal(result[1].payload.details.code, 'LEVEL_RULE_INVALID');
+  }
+  const mismatched = create({ req: { query: { operationId: 'original-operation' },
+    headers: { 'idempotency-key': 'different-operation' } }, payload: {} });
+  assert.equal(mismatched[0], null);
+  assert.equal(mismatched[1].payload.details.code, 'LEVEL_OPERATION_MISMATCH');
 });
 
 function splitContext(action, paymentMode) {
@@ -104,8 +109,8 @@ function splitDecision(fn, msg, code, patch = {}) {
     ...(input.policyContract ? {
       policyContract: input.policyContract, policySource: 'SETTINGS', policyRevision: 4, mode: 'ENFORCE',
       gameContextRevision: input.gameContext.revision, clientId: input.clientId,
-      anchor: input.gameContext.anchor && { ...input.gameContext.anchor, organizerClientId: input.gameContext.organizerClientId,
-        source: 'CUP_CANONICAL' }, evaluatedAt: new Date().toISOString(),
+      anchor: { ...(input.gameContext.anchor ?? { ...anchor, capturedAt: new Date().toISOString() }),
+        organizerClientId: input.gameContext.organizerClientId, source: 'CUP_CANONICAL' }, evaluatedAt: new Date().toISOString(),
       individualRuleState: input.gameContext.individualRuleState,
       individualRange: input.minLevel === null ? null : { minLevel: input.minLevel, maxLevel: input.maxLevel },
       corridorApplied: true, networkRange: { minLevel: 5.75, maxLevel: 6.25 }, rule: { minLevel: 5.75, maxLevel: 6.25 },
@@ -183,6 +188,70 @@ test('D04 split JOIN obtains the CUP mode even without an individual range and b
     const out = splitDecision(writer, msg, 'ELIGIBLE', patch);
     assert.equal(out[0], null);
     assert.equal(out[1].statusCode, 503);
+  }
+});
+
+test('D04 split CREATE uses persisted CUP mode and the verified operation and slot before starting payment', () => {
+  const body = patchLevelSplitRouter(source('fn_split_router'));
+  const writer = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'off' });
+  const nr = { levelGameRange: { rule: null } };
+  const stopped = splitFixture(writer, 'create', 'one_time', nr);
+  assert.equal(splitDecision(writer, stopped, 'OUT_OF_RANGE')[1].statusCode, 409);
+
+  const off = splitFixture(testRuntime(body), 'create', 'one_time', nr);
+  const continued = splitDecision(testRuntime(body), off, 'GUARD_DISABLED', { decision: 'ALLOW', enforced: false,
+    mode: 'OFF', rule: null, corridorApplied: false, anchor: null, networkRange: null });
+  assert.ok(continued[0]);
+  assert.equal(off.method, 'POST');
+  assert.match(off.url, /\/exercises$/);
+
+  for (const mutator of [
+    msg => { msg._splitCtx.operationId = 'different-operation'; },
+    msg => { msg._splitCtx.verifiedRoomId = 'different-room'; },
+    msg => { msg._splitCtx.fromTime = '11:00'; },
+    msg => { msg._splitCtx.levelGameRange = { rule }; },
+  ]) {
+    const msg = splitFixture(writer, 'create', 'one_time', nr);
+    mutator(msg);
+    msg.statusCode = 200;
+    msg.responseUrl = msg.url;
+    msg.payload = { id: 'synthetic-actor', phone: '79990000000' };
+    assert.equal(writer(msg)[1].payload.details.code, 'PARTICIPATION_LEVEL_UNAVAILABLE');
+  }
+  const wrongRevision = splitFixture(writer, 'create', 'one_time', nr);
+  assert.equal(splitDecision(writer, wrongRevision, 'ELIGIBLE', { gameContextRevision: 'other-operation' })[1].statusCode, 503);
+  const wrongProfile = splitFixture(writer, 'create', 'one_time', nr);
+  wrongProfile.payload = { id: 'different-actor', phone: '79990000000' };
+  wrongProfile.statusCode = 200;
+  assert.equal(writer(wrongProfile)[1].payload.details.code, 'LEVEL_PLAYER_IDENTITY_UNVERIFIED');
+});
+
+test('a delayed first HUB dispatch ACK cannot use an expired split CREATE verdict', () => {
+  const withHubAck = 'const lk1CreateDispatchBound = () => msg.payload.state === "LK1_CREATE_ATTEMPT_BOUND";\n'
+    + source('fn_split_router').replace('    ctx.step = "create_exercise";', `
+    if (ctx.lk1ReadOnlyApproval) {
+      if (!ctx.lk1CreateBinding) return [null, msg, null];
+      if (!lk1CreateDispatchBound(ctx)) return fail(409, "HUB CREATE requires durable confirmation");
+    }
+    ctx.step = "create_exercise";`);
+  const writer = testRuntime(patchLevelSplitRouter(withHubAck));
+  for (const expired of [false, true]) {
+    const msg = splitFixture(writer, 'create', 'one_time', { lk1ReadOnlyApproval: true });
+    assert.equal(splitDecision(writer, msg, 'ELIGIBLE')[0], null);
+    const ctx = msg._splitCtx;
+    if (expired) ctx.levelGameProof.evaluatedAt -= 11_000;
+    Object.assign(ctx, { lk1CreateBinding: { synthetic: true }, step: 'managed_create_preflight_complete',
+      managedCreatePreflightDone: true });
+    const ack = { ...msg, statusCode: 200, payload: { state: 'LK1_CREATE_ATTEMPT_BOUND' } };
+    const outputs = writer(ack);
+    if (expired) {
+      assert.equal(outputs[0], null);
+      assert.equal(outputs[1].statusCode, 202);
+      assert.equal(outputs[1].payload.details.code, 'HUB_CREATE_LEVEL_CONFIRMATION_PENDING');
+    } else {
+      assert.equal(outputs[0].method, 'POST');
+      assert.match(outputs[0].url, /\/exercises$/);
+    }
   }
 });
 

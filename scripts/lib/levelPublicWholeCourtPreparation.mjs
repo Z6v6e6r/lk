@@ -17,14 +17,27 @@ const json = (status, body) => Response.json(body, { status, headers: { 'cache-c
 const denied = (status, code) => json(status, { code });
 const unavailable = () => denied(503, 'WHOLE_COURT_PREPARATION_UNAVAILABLE');
 
-function wholeCourtPaymentResponse(payment, actor, body) {
+function activeWholeCourtCheckout(payment, now) {
+  const checkout = payment.checkout;
+  if (payment.state !== 'PENDING' || checkout?.provider !== 'VIVA'
+    || !id(payment.providerTransactionId) || checkout.transactionId !== payment.providerTransactionId
+    || !Number.isSafeInteger(checkout.expiresAt) || checkout.expiresAt <= now
+    || typeof checkout.url !== 'string' || checkout.url.length > 2048
+    || !/^https:\/\/[^\s\\#]+$/u.test(checkout.url) || !URL.canParse(checkout.url)) return null;
+  const url = new URL(checkout.url);
+  if (url.origin !== 'https://pay.vivacrm.ru' || url.username || url.password) return null;
+  return { url: checkout.url, expiresAt: checkout.expiresAt };
+}
+
+function wholeCourtPaymentResponse(payment, actor, body, readAt) {
   if (!exactFields(payment, actor, actorFields) || payment.draftId !== body.draftId) return unavailable();
   if (payment.operationId !== body.operationId || payment.amountMinor !== body.acceptedAmountMinor)
     return denied(409, 'WHOLE_COURT_PAYMENT_CONFLICT');
   if (payment.currency !== 'RUB' || !['QUEUED', 'PENDING', 'UNKNOWN', 'PAID'].includes(payment.state)
     || (payment.state === 'PAID' && !id(payment.settlementId))) return unavailable();
+  const checkout = readAt === undefined ? null : activeWholeCourtCheckout(payment, readAt);
   return json(payment.state === 'PAID' ? 200 : 202, { state: payment.state, draftId: payment.draftId,
-    operationId: payment.operationId, amountMinor: payment.amountMinor, currency: 'RUB' });
+    operationId: payment.operationId, amountMinor: payment.amountMinor, currency: 'RUB', ...(checkout ? { checkout } : {}) });
 }
 
 export function createLevelPublicWholeCourtPreparation(readers) {
@@ -80,7 +93,7 @@ function createWholeCourtRoute({ authenticate, readDraft, readQuote, readAdmissi
 
       if (paymentOwner) {
         const existing = await paymentOwner.read(actor, body.draftId, request.signal);
-        if (existing !== null) return wholeCourtPaymentResponse(existing, actor, body);
+        if (existing !== null) return wholeCourtPaymentResponse(existing, actor, body, now());
       }
 
       const draft = await readDraft(actor, body.draftId, request.signal);

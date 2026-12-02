@@ -223,6 +223,33 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
     assert.deepEqual(await response.json(), { state, draftId: draft.draftId, operationId: draft.operationId,
       amountMinor: 400000, currency: 'RUB' });
   }
+
+  const checkout = { provider: 'VIVA', transactionId: 'original-transaction',
+    url: 'https://pay.vivacrm.ru/isolated-fixture', expiresAt: clock + 15_000 };
+  const original = { ...read(actor, draft.draftId), state: 'PENDING', providerTransactionId: checkout.transactionId };
+  const updatePayment = record =>
+    ledger.prepare('UPDATE payment SET binding = ? WHERE draft_id = ?').run(JSON.stringify(record), draft.draftId);
+  updatePayment({ ...original, checkout });
+  const replay = await payCall();
+  assert.equal(replay.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await replay.json()).checkout, { url: checkout.url, expiresAt: checkout.expiresAt });
+  assert.equal((await payCall({ checkout })).status, 400);
+  const withUserInfo = new URL(checkout.url);
+  withUserInfo.username = 'synthetic';
+  for (const stored of [
+    { ...original, checkout: { ...checkout, transactionId: 'different-transaction' } },
+    { ...original, checkout: { ...checkout, url: 'https://different.example/isolated-fixture' } },
+    { ...original, checkout: { ...checkout, url: withUserInfo.href } },
+    { ...original, checkout: { ...checkout, expiresAt: clock } },
+    { ...original, checkout, state: 'UNKNOWN' },
+  ]) {
+    updatePayment(stored);
+    const response = await payCall();
+    assert.equal(response.status, 202);
+    assert.equal((await response.json()).checkout, undefined);
+  }
+  updatePayment({ ...original, checkout, actorId: randomUUID() });
+  assert.equal((await payCall()).status, 503);
   assert.deepEqual(events, []);
   assert.equal(paymentCount(), 1);
 });
