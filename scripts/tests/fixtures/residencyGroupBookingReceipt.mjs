@@ -19,13 +19,13 @@ function sort(value) {
 }
 export const receiptDigest = value => sha(JSON.stringify(sort(value)));
 
-export function groupReceiptOrder(n, now = Date.now()) {
+export function groupReceiptOrder(n, now = Date.now(), startsInMs = -120_000) {
   const iso = offset => new Date(now + offset).toISOString();
   const orderId = receiptId(n);
   const started = iso(-2 * 3600000);
   const paidAt = iso(-3600000);
   const validUntil = iso(29 * 86400000);
-  const selection = { kind: "GROUP_TRAINING", exerciseId: receiptExercise, startsAt: iso(-120_000) };
+  const selection = { kind: "GROUP_TRAINING", exerciseId: receiptExercise, startsAt: iso(startsInMs) };
   const order = {
     orderId, ...receiptActor, mode: "NEW", state: "ACTIVE", returnTarget: "lk1training",
     originalTarget: { ...selection, stationId: receiptId(17), roomId: receiptId(18), directionId: 6233, typeId: 605,
