@@ -57,6 +57,7 @@ const CONFIRMED_TERMINAL_PAYMENT = ["FAILED"];
 export const RESIDENCY_ORDER_RETURN_PARAM = "phResidencyOrder";
 const TRAINING_RETURN_TARGET = "lk1training";
 const GAME_RETURN_TARGET = "lk1game";
+const GROUP_ORDER_READ = Object.freeze({ readConcern: { level: "majority" }, maxTimeMS: 2000 });
 
 const hasControls = (value) => Array.from(value).some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
 const text = (value, max = 256) => typeof value === "string" && value.length > 0 && value.length <= max
@@ -95,11 +96,12 @@ const fail = (statusCode, code, message, details) => { throw new ResidencyLifecy
  * @param {object} deps.activation
  * @param {object} deps.discounts
  * @param {object} deps.status
+ * @param {{readForClaim:(scope:object)=>Promise<object>}} [deps.groupBookingQuote] Trusted receiving-owner quote reader.
  * @param {object} [deps.config]
  */
 export function createResidencyLifecycle(deps) {
   if (!deps || typeof deps !== "object") throw new Error("RESIDENCY_LIFECYCLE_DEPS_REQUIRED");
-  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external, targets } = deps;
+  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external, targets, groupBookingQuote } = deps;
   for (const [name, value] of Object.entries({ clock, ids, sha256, store, catalog, payments, activation, discounts, status })) {
     if (!value || typeof value !== "object" && typeof value !== "function") throw new Error("RESIDENCY_LIFECYCLE_DEP_INVALID:" + name);
   }
@@ -952,9 +954,65 @@ export function createResidencyLifecycle(deps) {
     return { order: publicOrder(order) };
   }
 
+  async function claimGroupBooking(query) {
+    const { operationId, quoteSha256 } = query ?? {};
+    if (!validGroupOperationId(operationId) || typeof quoteSha256 !== "string"
+      || !/^[a-f0-9]{64}$/.test(quoteSha256)) {
+      fail(400, "RESIDENCY_GROUP_CLAIM_INVALID", "Invalid group claim");
+    }
+    const order = await requireOrder(query, GROUP_ORDER_READ);
+    if (order.returnTarget !== TRAINING_RETURN_TARGET || !validOriginalTarget(order.originalTarget)) {
+      fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    }
+    const digest = value => sha256(stable(value));
+    const pending = row => ({
+      schemaVersion: 1, state: "UNKNOWN", orderId: order.orderId,
+      operationId: row ? readGroupBookingBinding(row, clock.now(), digest)?.binding.operationId ?? null : null,
+    });
+    if (Object.hasOwn(order, "groupC06")) return pending(order);
+    if (typeof groupBookingQuote?.readForClaim !== "function" || typeof store.claimGroupBooking !== "function") {
+      fail(503, "RESIDENCY_GROUP_CLAIM_UNAVAILABLE", "Group claim authority is unavailable");
+    }
+
+    const activity = await readActivityReturn(order, { returnTarget: TRAINING_RETURN_TARGET });
+    if (!activity.activeSubscriptionId) fail(409, "RESIDENCY_GROUP_RIGHT_UNCONFIRMED", "The original training right is unavailable");
+    const scope = {
+      tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
+      orderRequestHash: order.requestHash, providerClientId: order.originalTarget.providerClientId,
+      target: order.originalTarget, clientSubscriptionId: activity.activeSubscriptionId,
+      purchaseTransactionId: order.payment.providerTransactionId,
+    };
+    let proof;
+    try { proof = await groupBookingQuote.readForClaim(structuredClone(scope)); }
+    catch { /* Missing authoritative evidence cannot create a claim. */ }
+    const quote = proof?.quote;
+    const now = clock.now();
+    const binding = { schemaVersion: 1, ...scope, quote, operationId, claimedAt: new Date(now).toISOString() };
+    if (proof?.noPriorOperation !== true || !proof.scope || digest(proof.scope) !== digest(scope)
+      || !iso(proof.cupValidUntil) || !iso(proof.cutoffAt)
+      || !readGroupBookingBinding({ ...order, groupC06: { binding } }, now, digest)
+      || digest({ scope, quote }) !== quoteSha256
+      || Date.parse(quote.expiresAt) > Date.parse(proof.cupValidUntil)
+      || Date.parse(proof.cutoffAt) > Date.parse(scope.target.startsAt)
+      || Date.parse(quote.expiresAt) > Date.parse(proof.cutoffAt)) {
+      fail(409, "RESIDENCY_GROUP_QUOTE_UNCONFIRMED", "The confirmed group quote is unavailable or changed");
+    }
+
+    // A CAS miss or an uncertain write ACK can only produce an owned durable locator.
+    // No dispatch grant and no retry of the mutation are returned by this seam.
+    try { await store.claimGroupBooking(order, binding); } catch { /* Read back ambiguous custody. */ }
+    try {
+      const current = await store.getOrder(order.tenantId, order.userId, order.orderId, GROUP_ORDER_READ);
+      if (!current || current.requestHash !== order.requestHash
+        || digest(current.originalTarget ?? null) !== digest(order.originalTarget)) return pending(null);
+      assertOrderShape(current);
+      return pending(current);
+    } catch { return pending(null); }
+  }
+
   async function getGroupBookingResult(query) {
     if (!validGroupOperationId(query?.operationId)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
-    const findOptions = { readConcern: { level: "majority" }, maxTimeMS: 2000 };
+    const findOptions = GROUP_ORDER_READ;
     const pending = { schemaVersion: 1, state: "UNKNOWN", orderId: query.orderId, operationId: query.operationId };
     const order = await requireOrder(query, findOptions);
     if (order.returnTarget !== TRAINING_RETURN_TARGET || !validOriginalTarget(order.originalTarget)) {
@@ -982,6 +1040,10 @@ export function createResidencyLifecycle(deps) {
 
   async function getActivityReturn(query) {
     const order = await requireOrder(query);
+    return readActivityReturn(order, query);
+  }
+
+  async function readActivityReturn(order, query) {
     const original = order.originalTarget;
     if (!original || order.returnTarget !== query.returnTarget) {
       fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
@@ -1816,6 +1878,7 @@ export function createResidencyLifecycle(deps) {
     readPurchaseAttempt,
     getActivityReturn,
     getGroupBookingResult,
+    claimGroupBooking,
     getPayment,
     reconcile,
     cancel,

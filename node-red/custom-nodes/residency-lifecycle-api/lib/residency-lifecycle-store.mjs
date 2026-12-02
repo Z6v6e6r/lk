@@ -76,6 +76,24 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     return { ok: result?.acknowledged === true && result.matchedCount === 1 };
   }
 
+  async function claimGroupBooking(order, binding) {
+    const result = await collection.updateOne({
+      tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
+      revision: order.revision, requestHash: order.requestHash, returnTarget: "lk1training",
+      state: "ACTIVE", "payment.status": "PAID",
+      "payment.providerTransactionId": binding.purchaseTransactionId,
+      "activation.state": "ACTIVE", "activation.clientSubscriptionId": binding.clientSubscriptionId,
+      groupC06: { $exists: false },
+      $expr: { $and: [
+        { $gte: ["$$NOW", new Date(binding.claimedAt)] },
+        { $lt: ["$$NOW", new Date(binding.quote.expiresAt)] },
+      ] },
+    }, { $set: { "groupC06.binding": clone(binding) }, $inc: { revision: 1 } }, {
+      writeConcern: { w: "majority", j: true, wtimeoutMS: 5000 },
+    });
+    return result?.acknowledged === true && result.modifiedCount === 1;
+  }
+
   async function findUnresolvedOrder(tenantId, userId) {
     const row = await collection.findOne({ tenantId, userId, state: { $in: UNRESOLVED_STATES } });
     return clone(withoutMongoId(row));
@@ -122,7 +140,7 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     return rows.map((row) => clone(withoutMongoId(row)));
   }
 
-  return { findOrderByKey, getOrder, insertOrder, updateOrder, findUnresolvedOrder, listUnresolvedOrders,
+  return { findOrderByKey, getOrder, insertOrder, updateOrder, claimGroupBooking, findUnresolvedOrder, listUnresolvedOrders,
     listRecentOrders, findOrdersByTransactionIds, listExpiredPending };
 }
 
