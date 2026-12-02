@@ -84,6 +84,10 @@ export function patchLevelManagedBookingSource(original) {
     'const levelContinuation = levelGroupManagedContinue(ctx);\n'
     + 'if (levelContinuation) return levelContinuation;\n\n'
     + 'if (ctx.managedCreateBinding !== undefined) {');
+  const recheck = '  const nextStudioId = toStr(exercise?.studio?.id || exercise?.studioId);\n'
+    + '  const managedIdentityMatches = previousManagedEnforcement.enabled !== true || (';
+  source = replace(source, recheck, '  const categoryChange = levelGroupPreacceptedCategoryChange(ctx, nextCategory);\n'
+    + '  if (categoryChange) return categoryChange;\n' + recheck);
   if (source.includes('const trainingOutput = (ctx, index) => {')) {
     source = replace(source, "    const userPrefix = VIVA_API_BASE + '/end-user/api/';",
       "    if (levelGroupPrivateReadAllowed(ctx) && trainingLease(ctx)) return null;\n"

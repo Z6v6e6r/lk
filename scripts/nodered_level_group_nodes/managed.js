@@ -15,6 +15,17 @@ function levelGroupManagedCapture(ctx) {
 function levelGroupOtherCategory(target) {
   return target && ['open_game', 'tournament', 'court_rental'].includes(target.category);
 }
+function levelGroupPreacceptedCategoryChange(ctx, nextCategory) {
+  const dispatch = ctx.levelGroupDispatch;
+  if (ctx.action !== 'book' || ctx.category !== 'group_training' || nextCategory === ctx.category
+    || !dispatch || dispatch.exerciseId !== ctx.exerciseId || dispatch.operationId !== ctx.operationId
+    || dispatch.tenantKey !== ctx.tenantKey || dispatch.actorClientId !== ctx.actorClientId) return null;
+  const target = levelGroupManagedCapture(ctx);
+  if (target?.category !== nextCategory || !levelGroupOtherCategory(target)) return null;
+  return finishPending(ctx, 'Категория занятия изменилась после резерва. Требуется сверка исходной операции', {
+    code: 'SUBSCRIPTION_ELIGIBILITY_CHANGED_BEFORE_WRITE',
+  });
+}
 function levelGroupProofMatches(ctx, target, proof, config, maxAge) {
   return target && proof && config && proof.typeId === target.typeId && proof.directionId === target.directionId
     && proof.tenantKey === ctx.tenantKey && proof.actorClientId === ctx.actorClientId

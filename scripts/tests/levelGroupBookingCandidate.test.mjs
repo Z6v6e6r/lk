@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { hubGatewaySource } from '../lib/eventPaymentSources.mjs';
 import { patchLevelManagedBookingSource } from '../lib/levelGroupBookingSources.mjs';
+import { extractSubscriptionPricePreviewSource } from '../lib/subscriptionPricePreviewSources.mjs';
 import { trainingOwnerRouterSource } from '../patch_nodered_training_registration_owner.mjs';
 import { Harness } from './helpers/trainingRegistrationOwnerHarness.mjs';
 import { trialGroupNodes, TRIAL_BOOKING_ID } from '../prepare_trial_group_eligibility_candidate.mjs';
@@ -356,20 +357,61 @@ test('fresh HUB daily reservation, takeover and retry pause before the existing 
   }
 });
 
-test('a change to a non-training category after preaccept leaves the original attempt pending', () => {
-  const anchor = 'if (ctx.managedCreateBinding !== undefined) {';
-  const fixture = managedSource.replace(anchor, 'if (ctx.step === "fixture_before_provider_post") {\n'
-    + '  ctx.step = "booking_create";\n  return emit(OUTPUT_HTTP);\n}\n' + anchor);
-  const writer = run(patchLevelManagedBookingSource(fixture), { ...env, LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '605,2349' });
-  const msg = { payload: {}, _subscriptionBooking: { step: 'fixture_before_provider_post', caller: 'http', action: 'book',
-    tenantKey: 'synthetic', actorClientId: actor.id, exerciseId: exercise.id, category: 'group_training',
-    levelGroupTarget: { typeId: 2349, directionId: 6306, category: 'tournament' } } };
-  const out = writer(msg);
-  assert.equal(out[0], null);
-  assert.ok(out[4]);
-  assert.equal(msg.statusCode, 202);
-  assert.equal(msg.payload.state, 'PENDING_CONFIRMATION');
-  assert.equal(msg.payload.details.code, 'PARTICIPATION_LEVEL_UNAVAILABLE');
+test('TR-PREACCEPT-01 preserves the stored attempt after a category change and dispatches the unchanged control', () => {
+  const { source: resolverSource } = extractSubscriptionPricePreviewSource({ source: managedSource,
+    label: 'TR-PREACCEPT-01 owner', roots: ['resolveManagedEnforcementDecision', 'resolvePlanKey', 'eventDate'] });
+  const resolver = new Function('global', resolverSource
+    + '\nreturn { resolveManagedEnforcementDecision, resolvePlanKey, eventDate };')({ get() {} });
+  const owner = new Function('msg', 'global', 'flow', 'node', 'env',
+    patchLevelManagedBookingSource(trainingOwnerRouterSource()));
+  const localEnv = { ...env, LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '605,2349' };
+  const writer = msg => owner(msg, { get: key => key === 'vivacrm_access_token' ? 'fixture-admin' : undefined },
+    { get() {} }, { warn() {} }, { get: key => localEnv[key] });
+  const subscriptionId = 'synthetic-subscription';
+  const owned = [{ id: subscriptionId, productId: 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',
+    name: 'Friendship', purchaseDate: '2026-10-01' }];
+  const fresh = directionId => ({ ...exercise, type: { id: 2349 }, direction: { id: directionId },
+    availableClientSubscriptions: owned });
+  const outputs = out => out.flatMap((message, index) => message ? [index] : []);
+  const initialContext = { step: 'operation_find', caller: 'http', action: 'book', tenantKey: 'synthetic',
+    actorClientId: actor.id, actorPhone: actor.phone, authHeader: 'Bearer fixture', operationId: 'managed-attempt',
+    operationKey: 'managed-key', clientSubscriptionId: subscriptionId, exerciseId: exercise.id,
+    serviceDate: resolver.eventDate(fresh(6307)), studioId: exercise.studio.id, category: 'group_training',
+    managedEnforcement: resolver.resolveManagedEnforcementDecision(owned, subscriptionId),
+    planKey: resolver.resolvePlanKey(owned), dailyLimitBookings: [], cancelledSubscriptionBookings: [] };
+
+  for (const directionId of [6307, 6306]) {
+    const msg = { payload: [], _subscriptionBooking: structuredClone(initialContext) };
+    assert.ok(writer(msg)[0]);
+    assert.ok(reply(writer, msg, fresh(6307))[0]);
+    assert.ok(reply(writer, msg, decision(msg, { typeId: 2349, directionId: 6307 }))[2]);
+    const prepared = structuredClone(msg.payload);
+    assert.ok(reply(writer, msg, { acknowledged: true, insertedId: 'managed-key' })[3]);
+    const [query, update] = msg.payload;
+    assert.equal(query.state, 'PREPARED');
+    assert.equal(query.operationId, prepared.operationId);
+    assert.equal(update.$set.state, 'PENDING_CONFIRMATION');
+    const stored = { ...prepared, ...update.$set };
+    assert.ok(reply(writer, msg, { acknowledged: true, matchedCount: 1, modifiedCount: 1,
+      upsertedCount: 0, upsertedId: null })[0]);
+    assert.equal(msg._subscriptionBooking.step, 'exercise_recheck');
+
+    const out = reply(writer, msg, fresh(directionId));
+    if (directionId === 6307) {
+      assert.deepEqual(outputs(out), [0]);
+      assert.equal(msg._subscriptionBooking.step, 'booking_create');
+      assert.equal(msg.method, 'POST');
+      continue;
+    }
+    assert.deepEqual(outputs(out), [4]);
+    assert.equal(msg.statusCode, 202);
+    assert.equal(msg.payload.state, 'PENDING_CONFIRMATION');
+    assert.equal(msg.payload.details.code, 'SUBSCRIPTION_ELIGIBILITY_CHANGED_BEFORE_WRITE');
+    const replay = { payload: [stored], _subscriptionBooking: structuredClone(initialContext) };
+    assert.deepEqual(outputs(writer(replay)), [4]);
+    assert.equal(replay.statusCode, 202);
+    assert.equal(replay.payload.operationId, stored.operationId);
+  }
 });
 
 test('legacy managed preaccept is bound to the same decision before the first provider dispatch', () => {
