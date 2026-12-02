@@ -8772,6 +8772,21 @@ export default function GamesPage({
     enabled: step === "details" && canCurrentUserCheckSplitSubscriptionsInDetails && !subscriptionUsageShadowEnabled && !detailsSplitSubscriptionsError,
     availabilityLoading: detailsSplitSubscriptionsLoading,
   });
+  const shouldShowCurrentUserLeaveActionInDetails = !isCurrentUserOrganizerOfActiveGame
+    && !isCurrentUserOrganizerByDetails;
+  const canCurrentUserLeaveGameInDetails = Boolean(
+    gameRecordId
+    && (!isReadOnlySyntheticGame || isSelfLeavePreviewMode)
+    && shouldShowCurrentUserLeaveActionInDetails
+    && !updatingGameRoster
+    && !updatingGameMeta
+    && !joiningSplitPayment
+    && (
+      isCurrentUserConfirmedParticipant
+      || detailsWaitlist.some((player) => isCurrentUserPlayer(player))
+      || Boolean(detailsCurrentUserLeavePayment)
+    ),
+  );
   const returnedCreateSlot = returnedGamePurchase?.intent.game.targetKind === "NEW_GAME" ? returnedGamePurchase.intent.game : null;
   useEffect(() => {
     if (!returnedCreateSlot || restoredResidencySlot.current || step !== "place" || loadingStudios) return;
@@ -8832,21 +8847,6 @@ export default function GamesPage({
     const result = await apiFetchMasterServicePrice({ ...joinResidencyPrice, requireExactSubServicePrice: true });
     return result.error ? null : gameShareMinor(result.data, joinResidencyPrice.shareCount);
   }
-  const shouldShowCurrentUserLeaveActionInDetails = !isCurrentUserOrganizerOfActiveGame
-    && !isCurrentUserOrganizerByDetails;
-  const canCurrentUserLeaveGameInDetails = Boolean(
-    gameRecordId
-    && (!isReadOnlySyntheticGame || isSelfLeavePreviewMode)
-    && shouldShowCurrentUserLeaveActionInDetails
-    && !updatingGameRoster
-    && !updatingGameMeta
-    && !joiningSplitPayment
-    && (
-      isCurrentUserConfirmedParticipant
-      || detailsWaitlist.some((player) => isCurrentUserPlayer(player))
-      || Boolean(detailsCurrentUserLeavePayment)
-    ),
-  );
   const detailsTeamSlotKeys = useMemo(
     () => detailsTeamSlots.map((player) => getPadelPlayerIdentityKey(player) || null),
     [detailsTeamSlots],
