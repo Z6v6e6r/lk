@@ -92,7 +92,7 @@ function cryptoRandomId() {
  * @param {function} [deps.createPolicy] Authorization for a new lifecycle order.
  * @param {function} [deps.pilotPolicy] Authorization for entry to the pilot screen.
  */
-export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false }) {
+export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, readRaBoostContext }) {
   if (typeof createLifecycle !== "function") throw new Error("RESIDENCY_CREATE_LIFECYCLE_REQUIRED");
   if (typeof allowOrigin !== "string" || !allowOrigin) throw new Error("RESIDENCY_ORIGIN_INVALID");
   // Missing policy is a closed gate, never "allow everyone". Only the Node-RED transport
@@ -138,6 +138,15 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
     if (!actor || typeof actor !== "object" || typeof actor.tenantId !== "string" || typeof actor.userId !== "string"
       || !actor.tenantId || !actor.userId) {
       return respond(401, { code: "RESIDENCY_AUTH_REQUIRED", message: "Authentication required" }, correlation, origin);
+    }
+    if (route.name === "order" && query.getAll("state").includes("ra-boost")) {
+      if (!readRaBoostContext || query.size !== 1) {
+        return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+      }
+      try {
+        const [, purchaseKey] = route.pattern.exec(path);
+        return respond(200, await readRaBoostContext({ actor, purchaseKey }), correlation, origin);
+      } catch (error) { return errorResponse(error, correlation, origin); }
     }
     if (previewOnly && !["pilotAccess", "catalog", "status", "orders"].includes(route.name)) {
       return route.name === "create"
