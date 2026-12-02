@@ -334,6 +334,41 @@ export function createVivaCupResidencyPorts({
     return trainingTarget(data, selection, holder.clientId, now().getTime());
   }
 
+  async function readGroupBooking({ providerClientId, exerciseId, startsAt, bookingId }) {
+    if ((await profile()).clientId !== providerClientId) return false;
+    const token = getAdminToken();
+    if (!text(token, 8192)) return false;
+    const raw = await requestJson(fetchImpl,
+      c.vivaBaseUrl + "/api/v1/clients/" + encodeURIComponent(providerClientId) + "/bookings/" + encodeURIComponent(bookingId),
+      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + token } }, c);
+    const row = unwrap(raw);
+    if (!row || Array.isArray(row)) return false;
+    const facts = row === raw ? [row] : [row, raw];
+    const present = (value, names) => names.filter(name => Object.hasOwn(value, name)).map(name => value[name]);
+    const nested = (value, key, names) => !Object.hasOwn(value, key) ? []
+      : value[key] && typeof value[key] === "object" && !Array.isArray(value[key]) ? present(value[key], names) : [null];
+    const exact = (values, id) => values.length > 0 && values.every(value => value === id);
+    const bookingIds = facts.flatMap(value => present(value, ["id", "bookingId", "clientBookingId", "uuid"]));
+    const actors = facts.flatMap(value => [...present(value, ["clientId", "playerId", "userId", "actorClientId", "profileId"]),
+      ...nested(value, "client", ["id", "uuid", "clientId"])]);
+    const exercises = facts.flatMap(value => [...present(value, ["exerciseId", "vivaExerciseId", "eventId"]),
+      ...nested(value, "exercise", ["id", "uuid", "exerciseId"])]);
+    const starts = facts.flatMap(value => [...present(value, ["startsAt", "timeFrom"]),
+      ...nested(value, "exercise", ["startsAt", "timeFrom", "startAt"])]);
+    const statuses = facts.flatMap(value => present(value, ["status", "bookingStatus", "state"]));
+    const paymentTypes = facts.flatMap(value => present(value, ["paymentType", "paymentMethod"]));
+    return exact(bookingIds, bookingId) && exact(actors, providerClientId) && exact(exercises, exerciseId)
+      && starts.every(value => isoMillis(value) === startsAt)
+      && exact(paymentTypes, "ON_PLACE") && ["ACTIVE", "BOOKED", "CONFIRMED"].some(status => exact(statuses, status))
+      && facts.every(value => [...present(value, ["isCancelled", "isCanceled", "cancelled", "canceled", "archived"]),
+        ...nested(value, "exercise", ["isCancelled", "isCanceled", "cancelled", "canceled", "archived"])]
+        .every(flag => flag === false)
+        && ![value.exercise?.status, value.exercise?.state].some(state => /CANCEL|ARCHIV|DELET|FINISH/.test(String(state ?? "").toUpperCase()))
+        && ["clientSubscriptionId", "clientSubscription", "subscriptionId", "clientSubId", "subscription"]
+          .every(key => value[key] == null) && value.transactionStatus == null
+        && (!Object.hasOwn(value, "pendingPayments") || (Array.isArray(value.pendingPayments) && value.pendingPayments.length === 0)));
+  }
+
   async function catalogRead() {
     const product = validateProduct(await requestJson(fetchImpl,
       c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/products/subscriptions/" + encodeURIComponent(c.productId),
@@ -605,7 +640,7 @@ export function createVivaCupResidencyPorts({
 
   return {
     catalog: { read: catalogRead },
-    targets: { resolveTraining, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
+    targets: { resolveTraining, readGroupBooking, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
     activation: { findInstance, activate, read: readContext },
     discounts: { quote: discountsQuote },

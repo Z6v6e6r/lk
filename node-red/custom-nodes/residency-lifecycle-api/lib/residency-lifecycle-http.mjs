@@ -235,6 +235,16 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         return respond(200, result, correlation, origin);
       }
       if (route.name === "order") {
+        const states = query.getAll("state");
+        if (states.includes("group-booking-result")) {
+          const operationIds = query.getAll("operationId");
+          if (returnTarget !== "lk1training" || query.size !== 2 || states.length !== 1 || operationIds.length !== 1) {
+            return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+          }
+          const result = await lifecycle.getGroupBookingResult({ tenantId: actor.tenantId, userId: actor.userId,
+            orderId: params.orderId, operationId: operationIds[0] });
+          return respond(result.state === "UNKNOWN" ? 202 : 200, result, correlation, origin);
+        }
         if (returnTarget === "lk1training" || returnTarget === "lk1game") {
           const createReturn = returnTarget === "lk1game";
           const activity = await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,

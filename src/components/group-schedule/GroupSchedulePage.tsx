@@ -75,6 +75,7 @@ import {
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { RESIDENCY_TRAINING_RETURN } from "../../residency/residencyTrainingSequence";
 import { ReturnedResidencyTraining, StartResidencyForTraining } from "./ResidencyTrainingSequence";
+import { groupReceiptReference, ResidencyGroupReceipt } from "./ResidencyGroupReceipt";
 import "./GroupSchedulePage.css";
 
 interface GroupSchedulePageProps {
@@ -345,7 +346,12 @@ function buildPaymentReturnUrls(training: GroupTrainingSummary) {
   };
 }
 
-export default function GroupSchedulePage({
+export default function GroupSchedulePage(props: GroupSchedulePageProps) {
+  const receipt = !props.scope && typeof window !== "undefined" ? groupReceiptReference(window.location) : null;
+  return receipt ? <ResidencyGroupReceipt reference={receipt} /> : <GroupScheduleDetails {...props} />;
+}
+
+function GroupScheduleDetails({
   onOpenTraining,
   onBack,
   initialExerciseId,

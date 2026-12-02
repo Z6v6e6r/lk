@@ -9,6 +9,7 @@ import {
   createResidencyLifecycle,
 } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle.mjs";
 import { createResidencyLifecycleApi } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle-http.mjs";
+import { createMongoResidencyLifecycleStore } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle-store.mjs";
 import { createVivaCupResidencyPorts } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle-provider.mjs";
 
 const TENANT = "iSkq6G";
@@ -657,4 +658,84 @@ test("CREATE bank return reads the owned original slot, fails closed, and never 
   assert.equal((await read(optedIn, 1)).body.activeSubscriptionId, fixtureOrderId(51));
   assert.equal(optedIn.effects.rightReads, 4);
   assert.equal(baseline.effects.writes + noResolver.effects.writes + invalidOptIn.effects.writes + optedIn.effects.writes, 0);
+});
+
+test("GROUP result GET restores only the owner's original durable receipt without writes", async () => {
+  const { groupReceiptOrder, receiptActor, receiptOperation, receiptExercise, receiptHolder, receiptBooking, receiptId, sha } =
+    await import("./fixtures/residencyGroupBookingReceipt.mjs");
+  const now = Date.parse("2032-03-03T11:00:00.000Z");
+  const { order, binding, receipt } = groupReceiptOrder(1, now);
+  const url = "/lk/residency/orders/" + order.orderId;
+  const query = "?state=group-booking-result&operationId=" + receiptOperation;
+  const headers = { "X-Residency-Return-Target": "lk1training" };
+  const calls = [];
+  let provider = { id: receiptBooking, clientId: receiptHolder, exerciseId: receiptExercise, status: "ACTIVE", paymentType: "ON_PLACE" };
+  let duringProviderRead;
+  const config = { ...CONFIG, tenantKey: receiptActor.tenantId };
+  const api = createResidencyLifecycleApi({
+    createLifecycle: actor => {
+      const ports = createVivaCupResidencyPorts({
+        fetch: async (target, options) => {
+          assert.equal(options.method, "GET");
+          calls.push(new URL(target).pathname);
+          if (target.endsWith("/profile")) return response({ id: actor.foreignViva ? receiptId(98) : receiptHolder, phone: "+15550000000" });
+          assert.equal(target, config.vivaBaseUrl + "/api/v1/clients/" + receiptHolder + "/bookings/" + receiptBooking);
+          duringProviderRead?.();
+          return response(provider);
+        },
+        config, clock: { now: () => now }, actorToken: "fixture-user", getAdminToken: () => "fixture-admin",
+      });
+      const collection = {
+        async findOne(filter, options) {
+          if (filter.orderId !== order.orderId || filter.userId !== order.userId || filter.tenantId !== order.tenantId) return null;
+          if (options) assert.deepEqual(options, { readConcern: { level: "majority" }, maxTimeMS: 2000 });
+          return structuredClone(order);
+        },
+        insertOne() { assert.fail("reader attempted an insert"); },
+        updateOne() { assert.fail("reader attempted an update"); },
+        find() { assert.fail("reader attempted a collection scan"); },
+      };
+      return createResidencyLifecycle({ clock: { now: () => now }, ids: {}, sha256: sha,
+        store: createMongoResidencyLifecycleStore({ collection }), catalog: ports.catalog,
+        payments: ports.payments, activation: ports.activation, discounts: ports.discounts, status: ports.status, targets: ports.targets });
+    },
+  });
+  const read = (who = receiptActor, suffix = query, h = headers) => api.handle(req("GET", url + suffix, undefined, h, who));
+  assert.equal((await read(null)).statusCode, 401);
+  assert.equal((await read({ ...receiptActor, userId: "foreign" })).statusCode, 404);
+  assert.equal((await read({ ...receiptActor, foreignViva: true })).statusCode, 404);
+  assert.equal((await read(receiptActor, query + "&operationId=" + receiptOperation)).statusCode, 404);
+  assert.equal((await read(receiptActor, query + "&state=ra-boost")).statusCode, 404);
+  assert.equal((await read(receiptActor, query, {})).statusCode, 404);
+  const unknown = await read();
+  assert.equal(unknown.statusCode, 202);
+  assert.deepEqual(unknown.body, { schemaVersion: 1, state: "UNKNOWN", orderId: order.orderId, operationId: receiptOperation });
+  assert.equal(unknown.headers["Cache-Control"], "no-store");
+  assert.ok(calls.every(path => path.endsWith("/profile")));
+  order.groupC06 = { binding };
+  assert.equal((await read()).statusCode, 202);
+  assert.equal((await read(receiptActor, query.replace(receiptOperation, "lk-subscription-mismatch"))).statusCode, 404);
+
+  order.groupC06.receipt = receipt;
+  assert.equal((await read()).statusCode, 200);
+  assert.deepEqual((await read()).body, { ...unknown.body, state: "BOOKING_CONFIRMED", bookingId: receiptBooking });
+  const valid = provider;
+  for (const change of [{ clientId: receiptId(98) }, { exercise: { id: receiptId(98) } }, { bookingId: receiptId(98) },
+    { playerId: receiptId(97) }, { profileId: receiptId(97) }, { startsAt: "2032-03-03T11:00:00.000Z" }, { userId: null }, { client: null }, { isCancelled: "true" },
+    { isCancelled: true }, { transactionStatus: "PENDING" }, { pendingPayments: [{}] }, { paymentType: "SUBSCRIPTION" }, { status: "UNKNOWN" }]) {
+    const readsBefore = calls.length;
+    provider = { ...valid, ...change };
+    const refused = await read();
+    assert.equal(refused.statusCode, 202);
+    assert.deepEqual(refused.body, unknown.body);
+    assert.equal(calls.length, readsBefore + 2);
+  }
+  provider = valid;
+  duringProviderRead = () => { order.groupC06.receipt = null; };
+  assert.equal((await read()).statusCode, 202);
+  duringProviderRead = undefined;
+  order.groupC06 = { binding: { ...binding, clientSubscriptionId: receiptId(99) }, receipt };
+  const count = calls.length;
+  assert.equal((await read()).statusCode, 202);
+  assert.equal(calls.length, count + 1);
 });

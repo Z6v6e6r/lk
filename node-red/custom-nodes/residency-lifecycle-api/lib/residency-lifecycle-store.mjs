@@ -37,8 +37,8 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     return clone(withoutMongoId(row));
   }
 
-  async function getOrder(tenantId, userId, orderId) {
-    const row = await collection.findOne({ tenantId, userId, orderId });
+  async function getOrder(tenantId, userId, orderId, options) {
+    const row = await collection.findOne({ tenantId, userId, orderId }, options);
     return clone(withoutMongoId(row));
   }
 
@@ -61,6 +61,8 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     delete fields.createdAt;
     delete fields._id;
     delete fields.originalTarget;
+    // GROUP custody is owned by the receiving writer, outside lifecycle transitions.
+    delete fields.groupC06;
     delete fields.returnTarget;
     delete fields.requestHash;
     delete fields.idempotencyKeyHash;

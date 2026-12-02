@@ -12,6 +12,7 @@
 // refused before any provider POST instead of failing after the money is taken.
 
 import { residencyCreateSelection } from "./residency-create-target.mjs";
+import { readGroupBookingAck, readGroupBookingBinding, validGroupOperationId } from "./residency-group-booking-receipt.mjs";
 
 export const RESIDENCY_LIFECYCLE_VERSION = 1;
 export const RESIDENCY_LIFECYCLE_CONTRACT = "residency-lifecycle.v2";
@@ -935,11 +936,11 @@ export function createResidencyLifecycle(deps) {
    * Only reconcile may move an order. `sweepExpired` is an explicit helper for a caller
    * or timer that invokes it; it is not wired to any GET route.
    */
-  async function requireOrder(query) {
+  async function requireOrder(query, findOptions) {
     if (!query || !text(query.tenantId, 128) || !text(query.userId, 128) || !uuid(query.orderId)) {
       fail(400, "RESIDENCY_REQUEST_INVALID", "Invalid order request");
     }
-    const order = await store.getOrder(query.tenantId, query.userId, query.orderId);
+    const order = await store.getOrder(query.tenantId, query.userId, query.orderId, findOptions);
     if (!order) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     assertOrderShape(order);
     if (!await ownsOriginalTarget(order)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
@@ -949,6 +950,34 @@ export function createResidencyLifecycle(deps) {
   async function getOrder(query) {
     const order = await requireOrder(query);
     return { order: publicOrder(order) };
+  }
+
+  async function getGroupBookingResult(query) {
+    if (!validGroupOperationId(query?.operationId)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    const findOptions = { readConcern: { level: "majority" }, maxTimeMS: 2000 };
+    const pending = { schemaVersion: 1, state: "UNKNOWN", orderId: query.orderId, operationId: query.operationId };
+    const order = await requireOrder(query, findOptions);
+    if (order.returnTarget !== TRAINING_RETURN_TARGET || !validOriginalTarget(order.originalTarget)) {
+      fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    }
+    const digest = value => sha256(stable(value));
+    const bound = readGroupBookingBinding(order, clock.now(), digest);
+    if (!bound) return pending;
+    if (bound.binding.operationId !== query.operationId) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    const receipt = readGroupBookingAck(order, bound, clock.now());
+    if (!receipt || typeof targets?.readGroupBooking !== "function") return pending;
+
+    try {
+      const confirmed = await targets.readGroupBooking({
+        providerClientId: bound.binding.providerClientId,
+        exerciseId: bound.binding.target.exerciseId, startsAt: bound.binding.target.startsAt,
+        bookingId: receipt.bookingId,
+      });
+      if (confirmed !== true) return pending;
+      const latest = await store.getOrder(query.tenantId, query.userId, query.orderId, findOptions);
+      if (!latest || digest(latest) !== digest(order)) return pending;
+    } catch { return pending; }
+    return { ...pending, state: "BOOKING_CONFIRMED", bookingId: receipt.bookingId };
   }
 
   async function getActivityReturn(query) {
@@ -1786,6 +1815,7 @@ export function createResidencyLifecycle(deps) {
     listOrders,
     readPurchaseAttempt,
     getActivityReturn,
+    getGroupBookingResult,
     getPayment,
     reconcile,
     cancel,
