@@ -1,4 +1,13 @@
 function levelGroupManagedFailure(ctx, outcome = levelGroupUnavailable()) {
+  const saved = ctx.levelGroupSavedEffect;
+  if (outcome.status === 409 && saved?.index === OUTPUT_MONGO_INSERT && saved.step === 'operation_insert'
+    && ctx.caller === 'http' && ctx.category === 'group_training' && !ctx.trainingRegistration && !ctx.lk1Rejoin
+    && !ctx.managedEntitlementOperationId && !ctx.precreatedEntitlementReserved
+    && !ctx.lk1?.bookingAttemptedAt && !ctx.lk1?.transactionAttemptedAt) {
+    // No operation was inserted. The transient quote must not turn a refusal
+    // into the owner's 202 response for an operation that needs reconciliation.
+    delete ctx.lk1;
+  }
   delete ctx.levelGroupSavedEffect;
   delete ctx.levelGroupRead;
   return finishError(ctx, outcome.status, outcome.message, { code: outcome.code, range: outcome.range ?? null });
@@ -61,8 +70,13 @@ function levelGroupManagedEffect(index, value) {
   if (ctx.step === 'booking_create') {
     // Preaccept already established the attempt. A later inconclusive check must
     // not turn a pending operation into a new attempt or a terminal level denial.
-    return !outsideTraining && levelGroupProofMatches(ctx, target, ctx.levelGroupDispatch, config, 30000) ? null
-      : finishPending(ctx, "Требуется сверка возможности отправки брони", { code: 'PARTICIPATION_LEVEL_UNAVAILABLE' });
+    if (outsideTraining || !levelGroupProofMatches(ctx, target, ctx.levelGroupDispatch, config, 30000)) {
+      return levelGroupManagedDispatchPending(ctx);
+    }
+    if (ctx.caller !== 'http' || ctx.trainingRegistration || ctx.lk1?.target?.category !== 'GROUP_TRAINING'
+      || levelGroupProofMatches(ctx, target, ctx.levelGroupDispatchApproval, config, 10000)) return null;
+    levelGroupManagedSaveEffect(ctx, index, value);
+    return levelGroupManagedEvaluate(ctx, target, 'dispatch');
   }
   if (outsideTraining) return levelGroupManagedFailure(ctx);
   if (levelGroupProofMatches(ctx, target, ctx.levelGroupProof, config, 10000)) {
@@ -71,19 +85,33 @@ function levelGroupManagedEffect(index, value) {
   }
   if (target && (!config || config.tenantKey !== ctx.tenantKey)) return levelGroupManagedFailure(ctx);
 
-  ctx.levelGroupSavedEffect = { index, step: ctx.step,
-    fields: Object.fromEntries(['payload', 'headers', 'url', 'method', 'statusCode', 'error', 'responseUrl',
-      'followRedirects', 'maxRedirects', 'requestTimeout'].map(key => [key, value[key]])) };
+  levelGroupManagedSaveEffect(ctx, index, value);
   if (!target) {
     return prepareUserGet(ctx, 'level_group_managed_target',
       `/end-user/api/v1/${ctx.tenantKey}/exercises/${encodeURIComponent(ctx.exerciseId)}`);
   }
   return levelGroupManagedEvaluate(ctx, target);
 }
-function levelGroupManagedEvaluate(ctx, target) {
-  return levelGroupBegin(ctx, target, ctx.operationId, 'managed', (url, payload, headers) =>
-    prepareManagedHttp(ctx, 'level_group_managed_evaluate', 'POST', url, payload, headers))
-    || levelGroupManagedFailure(ctx);
+function levelGroupManagedSaveEffect(ctx, index, value) {
+  ctx.levelGroupSavedEffect = { index, step: ctx.step,
+    fields: Object.fromEntries(['payload', 'headers', 'url', 'method', 'statusCode', 'error', 'responseUrl',
+      'followRedirects', 'maxRedirects', 'requestTimeout'].map(key => [key, value[key]])) };
+}
+function levelGroupManagedDispatchPending(ctx) {
+  delete ctx.levelGroupSavedEffect;
+  delete ctx.levelGroupRead;
+  return finishPending(ctx, "Требуется сверка возможности отправки брони", { code: 'PARTICIPATION_LEVEL_UNAVAILABLE' });
+}
+function levelGroupManagedEvaluate(ctx, target, resume = 'managed') {
+  const dispatch = resume === 'dispatch';
+  const requestId = dispatch
+    ? (typeof msg._msgid === 'string' && /^[A-Za-z0-9._:-]{1,71}$/.test(msg._msgid) ? 'dispatch:' + msg._msgid : null)
+    : ctx.operationId;
+  return levelGroupBegin(ctx, target, requestId, resume, (url, payload, headers) => {
+    if (dispatch) ctx.levelGroupRead.startedAt = Date.now();
+    return prepareManagedHttp(ctx, 'level_group_managed_evaluate', 'POST', url, payload, headers);
+  })
+    || (resume === 'dispatch' ? levelGroupManagedDispatchPending(ctx) : levelGroupManagedFailure(ctx));
 }
 function levelGroupManagedResume(ctx) {
   const saved = ctx.levelGroupSavedEffect;
@@ -110,6 +138,15 @@ function levelGroupManagedContinue(ctx) {
     const read = ctx.levelGroupRead;
     delete ctx.levelGroupRead;
     if (outcome.code && read?.mode === 'shadow') node.warn({ code: outcome.code, mode: 'shadow' });
+    if (read?.resume === 'dispatch') {
+      const stamp = msg.payload?.evaluatedAt;
+      const evaluatedAt = typeof stamp === 'string' ? Date.parse(stamp) : NaN;
+      const age = Date.now() - evaluatedAt;
+      if (read.mode !== 'shadow' && (outcome.status !== 200 || evaluatedAt < read.startedAt - 1000
+        || !(age >= -1000 && age < 10000))) return levelGroupManagedDispatchPending(ctx);
+      ctx.levelGroupDispatchApproval = { ...read, operationId: ctx.operationId, readAt: Date.now() };
+      return levelGroupManagedResume(ctx);
+    }
     if (read?.resume !== 'managed' || (outcome.status !== 200 && read.mode !== 'shadow')) {
       return levelGroupManagedFailure(ctx, outcome.status === 200 ? levelGroupUnavailable() : outcome);
     }
@@ -127,7 +164,11 @@ function levelGroupManagedContinue(ctx) {
     ctx.levelGroupProof = { ...read, operationId: ctx.operationId, readAt: Date.now() };
     return levelGroupManagedResume(ctx);
   }
-  if (ctx.action === 'book' && levelGroupConfig()?.mode !== 'off'
-    && ['exercise', 'exercise_recheck'].includes(ctx.step)) ctx.levelGroupTarget = levelGroupManagedCapture(ctx);
   return null;
+}
+function levelGroupManagedObserveTarget(ctx) {
+  // The owner reuses the exercise step after some tariff/ownership reads. Only
+  // the original incoming provider response can establish or invalidate its target.
+  if (ctx?.action === 'book' && levelGroupConfig()?.mode !== 'off'
+    && ['exercise', 'exercise_recheck'].includes(ctx.step)) ctx.levelGroupTarget = levelGroupManagedCapture(ctx);
 }

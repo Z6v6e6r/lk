@@ -113,6 +113,8 @@ export function patchLevelManagedBookingSource(original) {
     eligibility() + '\n' + managed() + '\nconst emit = (index, value = msg) => {\n'
     + '  const levelGate = levelGroupManagedEffect(index, value);\n'
     + '  if (levelGate) return levelGate;');
+  const context = 'const ctx = isObj(msg._subscriptionBooking) ? msg._subscriptionBooking : null;';
+  source = replace(source, context, context + '\nlevelGroupManagedObserveTarget(ctx);');
   source = replace(source, 'if (ctx.managedCreateBinding !== undefined) {',
     'const levelContinuation = levelGroupManagedContinue(ctx);\n'
     + 'if (levelContinuation) return levelContinuation;\n\n'
