@@ -75,8 +75,9 @@ if (Object.hasOwn(body.settings || {}, "levelRestriction") && !levelGameRange) {
 export function patchLevelSplitJoinPrepare(source) {
   source = replace(source, '  action: "join",\n  step: "token",',
     '  action: "join",\n  levelGameRange: rows.length === 1 ? levelGameReadRule(game.settings) : null,'
+    + '\n  levelGameJoinContext: rows.length === 1 ? levelGameStoredJoinContext(game) : null,'
     + '\n  levelGameTenant: toStr(game.tenantKey),\n  step: "token",');
-  return read('rule') + '\n' + source;
+  return [read('rule'), read('d04'), source].join('\n');
 }
 
 export function patchLevelSplitRouter(source) {
@@ -94,8 +95,11 @@ export function patchLevelSplitRouter(source) {
     source = replace(source, '    if (!paidJoinGameValid(ctx, game)) return paidJoinPending();',
       '    if (!paidJoinGameValid(ctx, game)) return paidJoinPending();'
       + '\n    ctx.levelGameRange = levelGameReadRule(game.settings);'
+      + '\n    ctx.levelGameJoinContext = levelGameStoredJoinContext(game);'
       + '\n    ctx.levelGameTenant = toStr(game.tenantKey);'
       + '\n    delete ctx.levelGameProof;');
+    source = replace(source, '    if (!claimed) return paidJoinPending();\n    ctx.step = "create_booking";',
+      '    if (!claimed || !levelGameJoinProofFresh(ctx)) return paidJoinPending();\n    ctx.step = "create_booking";');
   }
-  return read('rule') + '\n' + read('split') + '\n' + source;
+  return [read('rule'), read('d04'), read('split'), source].join('\n');
 }

@@ -20,6 +20,8 @@ const testRuntime = (body, config = gameEnv) => {
   return msg => fn(msg, { get() {}, set() {} }, { get() {} }, { warn() {} }, { get: key => config[key] });
 };
 const rule = { schemaVersion: 1, minLevel: 5.5, maxLevel: 7 };
+const anchor = { ratingNumeric: 6, scale: 'padel-rating-grade-v1', capturedAt: '2026-01-01T10:00:00.000Z' };
+const gameContext = { revision: '2', organizerClientId: 'synthetic-organizer', anchor, individualRuleState: 'RESOLVED' };
 const future = new Date(Date.now() + 86400000 * 10).toISOString().slice(0, 10);
 
 test('the v1.1 parser handles explicit null, historical exact numeric and inclusive coarse bounds', () => {
@@ -69,6 +71,7 @@ function splitContext(action, paymentMode) {
     action, step: 'verify_room_studio', clientId: 'synthetic-actor', clientPhone: '79990000000',
     userAuthHeader: 'Bearer fixture', tenantKey: 'synthetic', levelGameTenant: 'synthetic',
     levelGameRange: { rule }, operationId: 'synthetic-operation', gameId: 'synthetic-game',
+    ...(action === 'join' ? { levelGameJoinContext: gameContext } : {}),
     studioId: 'synthetic-studio', roomId: 'synthetic-court', date: future, fromTime: '12:00', toTime: '13:00',
     exerciseId: 'synthetic-exercise', token: 'fixture-admin', shareCount: 4, maxClientsCount: 4, shareAmount: 100,
     exactCourtPriceVerified: true, paymentMode,
@@ -77,7 +80,7 @@ function splitContext(action, paymentMode) {
 }
 function splitFixture(fn, action, paymentMode, patch = {}) {
   const ctx = { ...splitContext(action, paymentMode), ...patch };
-  const msg = { _splitCtx: ctx, statusCode: 200, payload: { id: ctx.roomId, studioId: ctx.studioId },
+  const msg = { _msgid: 'synthetic-request', _splitCtx: ctx, statusCode: 200, payload: { id: ctx.roomId, studioId: ctx.studioId },
     req: { headers: { authorization: 'Bearer fixture' }, query: { operationId: ctx.operationId } } };
   assert.ok(fn(msg)[0]);
   assert.match(msg.url, /^http:\/\/127\.0\.0\.1:21002\/.*\/profile$/);
@@ -97,7 +100,18 @@ function splitDecision(fn, msg, code, patch = {}) {
   msg.payload = { schemaVersion: 1, activityId: input.activityId, action: input.action, requestId: input.requestId,
     tenantId: input.tenantId, enforced: true, shadow: false,
     decision: code === 'ELIGIBLE' ? 'ALLOW' : 'DENY', code, retryable: code === 'SOURCE_UNAVAILABLE',
-    rule: { minLevel: input.minLevel, maxLevel: input.maxLevel }, ...patch };
+    rule: { minLevel: input.minLevel, maxLevel: input.maxLevel },
+    ...(input.policyContract ? {
+      policyContract: input.policyContract, policySource: 'SETTINGS', policyRevision: 4, mode: 'ENFORCE',
+      gameContextRevision: input.gameContext.revision, clientId: input.clientId,
+      anchor: input.gameContext.anchor && { ...input.gameContext.anchor, organizerClientId: input.gameContext.organizerClientId,
+        source: 'CUP_CANONICAL' }, evaluatedAt: new Date().toISOString(),
+      individualRuleState: input.gameContext.individualRuleState,
+      individualRange: input.minLevel === null ? null : { minLevel: input.minLevel, maxLevel: input.maxLevel },
+      corridorApplied: true, networkRange: { minLevel: 5.75, maxLevel: 6.25 }, rule: { minLevel: 5.75, maxLevel: 6.25 },
+      player: { level: 6, grade: 'A' },
+    } : {}),
+    ...patch };
   return fn(msg);
 }
 
@@ -124,13 +138,106 @@ test('split checks new organizer and new JOIN ahead of the provider or subscript
   }
 });
 
-test('unrestricted split preserves the original writer without consulting the level source', () => {
-  const fn = testRuntime(patchLevelSplitRouter(source('fn_split_router')));
-  const msg = { _splitCtx: { ...splitContext('join', 'one_time'), levelGameRange: { rule: null } },
-    payload: { id: 'synthetic-court', studioId: 'synthetic-studio' }, statusCode: 200 };
-  assert.ok(fn(msg)[0]);
-  assert.equal(msg.method, 'POST');
-  assert.match(msg.url, /exercises\/synthetic-exercise\/bookings$/);
+test('D04 split JOIN obtains the CUP mode even without an individual range and binds the verdict', () => {
+  const body = patchLevelSplitRouter(source('fn_split_router'));
+  const writer = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'off' });
+  const historical = { levelGameRange: { rule: null }, levelGameJoinContext: { ...gameContext, anchor: null } };
+  const enforce = splitFixture(writer, 'join', 'one_time', historical);
+  const denied = splitDecision(writer, enforce, 'SOURCE_UNAVAILABLE', { reason: 'GAME_ANCHOR_UNRESOLVED',
+    corridorApplied: false, anchor: null, networkRange: null, rule: null });
+  assert.equal(denied[0], null);
+  assert.equal(denied[1].statusCode, 503);
+
+  const locallyEnforced = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'enforce' });
+  const off = splitFixture(locallyEnforced, 'join', 'one_time', historical);
+  const continued = splitDecision(locallyEnforced, off, 'GUARD_DISABLED', { decision: 'ALLOW', enforced: false, mode: 'OFF',
+    rule: null, corridorApplied: false, anchor: null, networkRange: null });
+  assert.ok(continued[0]);
+  assert.equal(off.method, 'POST');
+  assert.match(off.url, /exercises\/synthetic-exercise\/bookings$/);
+
+  const unresolved = { levelGameRange: null, levelGameJoinContext: { revision: '3', anchor: null,
+    organizerClientId: null, individualRuleState: 'UNRESOLVED' } };
+  const offUnresolved = splitFixture(locallyEnforced, 'join', 'one_time', unresolved);
+  assert.ok(splitDecision(locallyEnforced, offUnresolved, 'GUARD_DISABLED', { decision: 'ALLOW', enforced: false, mode: 'OFF',
+    rule: null, corridorApplied: false, anchor: null, networkRange: null })[0]);
+  const heldUnresolved = splitFixture(writer, 'join', 'one_time', unresolved);
+  const held = splitDecision(writer, heldUnresolved, 'SOURCE_UNAVAILABLE', { reason: 'GAME_CONTEXT_UNRESOLVED',
+    corridorApplied: false, anchor: null, networkRange: null, rule: null });
+  assert.equal(held[0], null);
+  assert.equal(held[1].statusCode, 503);
+
+  const shadow = splitFixture(writer, 'join', 'one_time', historical);
+  assert.ok(splitDecision(writer, shadow, 'SOURCE_UNAVAILABLE', { enforced: false, shadow: true, mode: 'SHADOW',
+    corridorApplied: false, anchor: null, networkRange: null, rule: null })[0]);
+
+  for (const patch of [
+    { policyContract: undefined }, { policySource: 'SETTINGS_CACHED' }, { policyRevision: -1 },
+    { evaluatedAt: '2026-01-01T00:00:00.000Z' }, { requestId: 'other-request' },
+    { gameContextRevision: '3' }, { clientId: 'other-player' }, { corridorApplied: false },
+    { anchor: { ...anchor, ratingNumeric: 7 } }, { rule: { minLevel: 5, maxLevel: 7 } },
+    { rule: { minLevel: 5.8, maxLevel: 6 } }, { individualRuleState: 'UNRESOLVED' },
+    { player: null }, { player: { level: 7, grade: 'A' } },
+  ]) {
+    const msg = splitFixture(writer, 'join', 'one_time');
+    const out = splitDecision(writer, msg, 'ELIGIBLE', patch);
+    assert.equal(out[0], null);
+    assert.equal(out[1].statusCode, 503);
+  }
+});
+
+test('D04 split context accepts only the organizer-bound canonical snapshot from the game row', () => {
+  const resolve = new Function(read('nodered_level_game_nodes/rule.js') + '\n'
+    + read('nodered_level_game_nodes/d04.js') + '\nreturn levelGameStoredJoinContext;')();
+  const stored = { schemaVersion: 1, source: 'CUP_CANONICAL', organizerClientId: gameContext.organizerClientId, ...anchor };
+  const game = { revision: 2, organizer: { id: gameContext.organizerClientId },
+    settings: { levelAnchor: stored } };
+  assert.deepEqual(resolve(game), gameContext);
+  assert.deepEqual(resolve({ ...game, organizer: { id: 'later-owner' } }), gameContext);
+  assert.deepEqual(resolve({ revision: 3, settings: { levelRestriction: { minLevel: 4 } } }),
+    { revision: '3', organizerClientId: null, anchor: null, individualRuleState: 'UNRESOLVED' });
+  for (const patch of [
+    { source: 'VIVA' }, { organizerClientId: null }, { ratingNumeric: 7.000001 }, { capturedAt: '2026-02-31T10:00:00Z' },
+  ]) {
+    assert.deepEqual(resolve({ ...game, settings: { levelAnchor: { ...stored, ...patch } } }), { ...gameContext, anchor: null });
+  }
+});
+
+test('D04 split JOIN resumes the original lost-ACK reconciliation with CUP unavailable', () => {
+  const writer = testRuntime(patchLevelSplitRouter(composePaidJoinRouter(source('fn_split_router'), 5)),
+    { ...gameEnv, LK_GAME_LEVEL_CUP_ORIGIN: undefined, LK_GAME_LEVEL_CUP_TOKEN: undefined });
+  const ctx = { ...splitContext('join', 'one_time'), step: 'paid_join_journal', paidJoin: true,
+    paidJoinTenant: 'synthetic', levelGameJoinContext: null };
+  const msg = { _splitCtx: ctx, payload: { _id: JSON.stringify(['synthetic', ctx.gameId, ctx.exerciseId, ctx.clientId]),
+    tenant: 'synthetic', gameId: ctx.gameId, exerciseId: ctx.exerciseId, clientId: ctx.clientId,
+    attempt: 'accepted-payment-ref', state: 'TRANSACTION_REQUESTED', bookingId: 'original-booking',
+    expectedProductId: 'original-product', expectedDiscountMinor: 125, expectedAmountMinor: 250 } };
+  assert.ok(writer(msg)[0]);
+  assert.equal(msg.method, 'GET');
+  assert.match(msg.url, /\/clients\/synthetic-actor\/transactions\?size=100&page=0$/);
+  assert.equal(ctx.paidJoinAttempt, 'accepted-payment-ref');
+});
+
+test('D04 split JOIN holds a durable paid claim if admission expired or the binding changed before dispatch', () => {
+  const writer = testRuntime(patchLevelSplitRouter(composePaidJoinRouter(source('fn_split_router'), 5)));
+  for (const patch of [{ evaluatedAt: Date.now() - 10001 }, { revision: 'later-revision' }, {}]) {
+    const ctx = { ...splitContext('join', 'one_time'), step: 'paid_join_claim_insert', paidJoin: true,
+      paidJoinTenant: 'synthetic', paidJoinBookingPayload: { synthetic: true } };
+    ctx.levelGameProof = { resume: 'join', evaluatedAt: Date.now(), tenantId: 'synthetic',
+      clientId: ctx.clientId, gameId: ctx.gameId, revision: ctx.levelGameJoinContext.revision, operationId: ctx.operationId,
+      ...patch };
+    const msg = { _splitCtx: ctx, payload: { acknowledged: true,
+      insertedId: JSON.stringify(['synthetic', ctx.gameId, ctx.exerciseId, ctx.clientId]) } };
+    const out = writer(msg);
+    if (Object.keys(patch).length) {
+      assert.equal(out[0], null);
+      assert.equal(out[1].payload.details.code, 'SPLIT_JOIN_CHECKOUT_PENDING');
+    } else {
+      assert.ok(out[0]);
+      assert.equal(msg.method, 'POST');
+      assert.match(msg.url, /\/exercises\/synthetic-exercise\/bookings$/);
+    }
+  }
 });
 
 test('the combined candidate pins game, group and paid recovery source without using an R3 preimage', () => {

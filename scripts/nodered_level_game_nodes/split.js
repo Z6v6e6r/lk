@@ -16,22 +16,38 @@ function levelGameSplitUnavailable(ctx, resume, mode) {
   return levelGameSplitResume(ctx, resume);
 }
 function levelGameSplitResume(ctx, resume) {
-  ctx.levelGameProof = { resume, mode: levelGameMode(), evaluatedAt: Date.now() };
+  if (resume === 'create') ctx.levelGameProof = { resume, mode: levelGameMode(), evaluatedAt: Date.now() };
   return resume === 'create' ? continueSplitAfterVerifiedPrice(ctx) : buildBookingRequest(ctx);
 }
+function levelGameJoinProofFresh(ctx) {
+  const proof = ctx.levelGameProof;
+  const age = Date.now() - proof?.evaluatedAt;
+  return proof?.resume === 'join' && age >= -1000 && age < 10000
+    && proof.tenantId === ctx.levelGameTenant && proof.clientId === ctx.clientId && proof.gameId === ctx.gameId
+    && proof.revision === ctx.levelGameJoinContext?.revision && proof.operationId === ctx.operationId;
+}
 function levelGameSplitGate(ctx, resume) {
-  const mode = levelGameMode();
+  const d04 = resume === 'join';
+  const mode = d04 ? null : levelGameMode();
   if (mode === 'off') return null;
   const proof = ctx.levelGameProof;
-  if (proof?.mode === mode && proof.resume === resume && Date.now() - proof.evaluatedAt < 10000) return null;
-  if (mode === 'invalid' || !ctx.levelGameRange) return levelGameSplitUnavailable(ctx, resume, mode);
-  if (!ctx.levelGameRange.rule) return null;
+  const proofAge = Date.now() - proof?.evaluatedAt;
+  if (d04 ? levelGameJoinProofFresh(ctx)
+    : proof?.mode === mode && proof.resume === resume && proofAge >= 0 && proofAge < 10000) return null;
+  if (mode === 'invalid' || (d04 ? !ctx.levelGameJoinContext : !ctx.levelGameRange)) {
+    return levelGameSplitUnavailable(ctx, resume, mode);
+  }
+  if (!d04 && !ctx.levelGameRange.rule) return null;
   const tenantId = readEnv('LK_GAME_LEVEL_VIVA_TENANT');
   const cupOrigin = readEnv('LK_GAME_LEVEL_CUP_ORIGIN');
   const adapterToken = readEnv('LK_GAME_LEVEL_CUP_TOKEN');
   const profileOrigin = readEnv('LK_GAME_LEVEL_VIVA_FIXTURE_ORIGIN');
-  const requestId = toStr(ctx.operationId);
-  const activityId = resume === 'create' ? requestId : toStr(ctx.gameId);
+  let requestId = toStr(ctx.operationId);
+  if (d04) {
+    ctx.levelGameRequestSequence = (ctx.levelGameRequestSequence ?? 0) + 1;
+    requestId = levelGameBindingId(msg._msgid) ? msg._msgid + ':' + ctx.levelGameRequestSequence : null;
+  }
+  const activityId = d04 ? toStr(ctx.gameId) : requestId;
   if (!tenantId || tenantId !== ctx.levelGameTenant || !/^Bearer\s+\S+$/i.test(ctx.userAuthHeader || '')
     || !/^[A-Za-z0-9._:-]{1,200}$/.test(requestId || '') || !/^[A-Za-z0-9._:-]{1,200}$/.test(activityId || '')
     || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cupOrigin || '') || !adapterToken || adapterToken.length < 24
@@ -42,7 +58,7 @@ function levelGameSplitGate(ctx, resume) {
     action: resume === 'create' ? 'CREATE_GAME' : 'JOIN_GAME',
     profileUrl: `${profileOrigin}/end-user/api/v1/${tenantId}/profile`,
     cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate',
-    rule: ctx.levelGameRange.rule };
+    rule: ctx.levelGameRange?.rule ?? null, ...(d04 ? { gameContext: ctx.levelGameJoinContext } : {}) };
   return levelGameSplitHttp(ctx, 'level_game_profile', 'GET', ctx.levelGameRead.profileUrl, { Authorization: ctx.userAuthHeader });
 }
 function levelGameSplitHttp(ctx, step, method, url, headers, payload) {
@@ -61,7 +77,7 @@ function levelGameSplitHttp(ctx, step, method, url, headers, payload) {
 }
 function levelGameSplitRead(ctx) {
   const read = ctx.levelGameRead;
-  if (!read || levelGameMode() !== read.mode) return levelGameSplitFailure();
+  if (!read || (read.resume === 'create' && levelGameMode() !== read.mode)) return levelGameSplitFailure();
   const response = msg.payload;
   const profileStep = ctx.step === 'level_game_profile';
   const expected = profileStep ? read.profileUrl : read.cupUrl;
@@ -84,12 +100,33 @@ function levelGameSplitRead(ctx) {
     ctx.clientId = clientId;
     const token = readEnv('LK_GAME_LEVEL_CUP_TOKEN');
     if (!token || token.length < 24) return levelGameSplitUnavailable(ctx, read.resume, read.mode);
+    const request = { tenantId: read.tenantId, activityId: read.activityId, action: read.action, requestId: read.requestId,
+      clientId, phone, minLevel: read.rule?.minLevel ?? null, maxLevel: read.rule?.maxLevel ?? null };
+    if (read.gameContext) {
+      request.policyContract = levelGamePolicyContract;
+      request.gameContext = read.gameContext;
+      read.request = request;
+      read.startedAt = Date.now();
+    }
     return levelGameSplitHttp(ctx, 'level_game_evaluate', 'POST', read.cupUrl,
-      { 'Content-Type': 'application/json', 'x-cup-game-eligibility-token': token },
-      { tenantId: read.tenantId, activityId: read.activityId, action: read.action, requestId: read.requestId,
-        clientId, phone, minLevel: read.rule.minLevel, maxLevel: read.rule.maxLevel });
+      { 'Content-Type': 'application/json', 'x-cup-game-eligibility-token': token }, request);
   }
   delete ctx.levelGameRead;
+  const code = {
+    OUT_OF_RANGE: 'LEVEL_NOT_ALLOWED',
+    LEVEL_UNKNOWN: 'PLAYER_LEVEL_REQUIRED',
+    LEVEL_IDENTITY_CONFLICT: 'LEVEL_IDENTITY_CONFLICT',
+  }[response.code];
+  if (read.gameContext) {
+    const verdict = levelGameD04JoinResult(response, read.request, read.startedAt, Date.now());
+    if (!verdict) return levelGameSplitFailure();
+    if (!verdict.allow) return levelGameSplitFailure(code);
+    if (verdict.code) node.warn({ code: verdict.code, mode: 'shadow' });
+    ctx.levelGameProof = { resume: 'join', evaluatedAt: Date.parse(response.evaluatedAt),
+      tenantId: read.tenantId, clientId: read.request.clientId, gameId: read.activityId,
+      revision: read.gameContext.revision, operationId: ctx.operationId };
+    return levelGameSplitResume(ctx, read.resume);
+  }
   if (response.schemaVersion !== 1 || response.action !== read.action || response.activityId !== read.activityId
     || response.requestId !== read.requestId || response.tenantId !== read.tenantId
     || response.rule?.minLevel !== read.rule.minLevel || response.rule?.maxLevel !== read.rule.maxLevel
@@ -99,11 +136,6 @@ function levelGameSplitRead(ctx) {
   if (response.decision === 'ALLOW' && response.code === 'ELIGIBLE' && response.retryable === false) {
     return levelGameSplitResume(ctx, read.resume);
   }
-  const code = {
-    OUT_OF_RANGE: 'LEVEL_NOT_ALLOWED',
-    LEVEL_UNKNOWN: 'PLAYER_LEVEL_REQUIRED',
-    LEVEL_IDENTITY_CONFLICT: 'LEVEL_IDENTITY_CONFLICT',
-  }[response.code];
   if (response.decision !== 'DENY' || typeof code !== 'string' || response.retryable !== false) {
     return levelGameSplitUnavailable(ctx, read.resume, read.mode);
   }
