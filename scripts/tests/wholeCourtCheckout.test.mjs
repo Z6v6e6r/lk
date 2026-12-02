@@ -600,7 +600,12 @@ test('composer uses the approved Mongo anchor and adds only private graph nodes'
   );
   assert.throws(() => composeWholeCourtCheckout(Buffer.from('[]'), 'whole-court-fixture'));
   const levelGraph = composeWholeCourtCheckout(bytes, 'level-whole-court-fixture', { level: true }).candidate;
-  assert.deepEqual(levelGraph.map(({ func, ...node }) => node), candidate.map(({ func, ...node }) => node));
+  const topology = graph => graph.map(node => {
+    const copy = { ...node };
+    delete copy.func;
+    return copy;
+  });
+  assert.deepEqual(topology(levelGraph), topology(candidate));
   assert.equal(levelGraph.filter((node, index) => node.func !== candidate[index].func).length, 2);
 });
 
