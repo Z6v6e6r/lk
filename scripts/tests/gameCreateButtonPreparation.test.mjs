@@ -5,7 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { bookingEndIso, moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
 import { isRequestTimeoutError, runWithAbortTimeout } from '../../src/utils/requestTimeout.ts';
-import { isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
+import { isLegacyDailySplitCreateResult, isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
 
 const source = fs.readFileSync('src/components/games/GamesPage.tsx', 'utf8');
 const file = ts.createSourceFile('GamesPage.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -62,7 +62,7 @@ function harness(stage) {
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     resolveSubscriptionCategoryDailyLimitErrorMessage: () => null,
-    isSplitCreateVivaTokenRefreshRefusal,
+    isSplitCreateVivaTokenRefreshRefusal, isLegacyDailySplitCreateResult,
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
@@ -348,4 +348,48 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   owner.abort();
   read.resolve({ data: [] });
   await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('late legacy subscription restores a private 90-minute game with an exact quote and no community write', async () => {
+  const h = harness('slot');
+  Object.assign(h.context, { time: '16:00', duration: 90, addMinutesToTime: () => '17:30',
+    studioMasterServiceId: 'original-service', resolvedSelectedSubServiceIds: ['original-subservice'] });
+  h.context.apiCreatePadelSplitGamePayment = async (_params, options) => {
+    h.state.writes++; options.onRecovery();
+    return { data: { paymentRef: 'original-legacy-ref', operationId: 'legacy-op', exerciseId: 'exercise', bookingId: 'booking',
+      toPay: 0, toPayMinor: 0, paymentUrl: null, transactionId: null, selectedPaymentMode: 'subscription',
+      raw: { recovery: 'SPLIT_CREATE_RESULT_V1', referenceSource: 'LEGACY_DAILY_RECEIPT', existingCardOnly: false } } };
+  };
+  h.context.apiFetchMasterServicePrice = async params => {
+    assert.equal(params.exact, true);
+    assert.equal(params.fromTime, '16:00');
+    assert.equal(params.toTime, '17:30');
+    return { data: 4150, error: null };
+  };
+  h.context.apiFetchPadelSplitPaymentPromoConfig = async params => {
+    assert.equal(params.date, '2030-01-01');
+    return { data: { enabled: false }, error: null };
+  };
+  h.context.buildCommunityAutopublishMetadataFields = () => assert.fail('private recovery must not prepare community metadata');
+  h.context.runPaidGameCommunityMembershipAndPublication = () => assert.fail('private recovery must not publish to communities');
+  h.context.persistRecoveredSubscriptionGame = async (card, existingCardOnly, isCurrent) => {
+    assert.equal(existingCardOnly, false);
+    assert.equal(isCurrent(), true);
+    h.state.cardPayloads.push(card);
+    return { record: { id: 'legacy-card', status: 'PAID' }, error: null };
+  };
+  const submit = h.submit(); await flush(); h.read.resolve({ data: [] }); await submit;
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.cardPayloads.length, 1);
+  const card = h.state.cardPayloads[0];
+  assert.equal(card.paymentRef, 'original-legacy-ref');
+  assert.equal(card.settings.isPrivate, true);
+  assert.equal(card.payment.amount, 0);
+  assert.equal(card.payment.paymentUrl, null);
+  assert.equal(card.booking.durationMinutes, 90);
+  assert.equal(card.booking.exerciseId, 'exercise');
+  assert.equal(card.booking.bookingIds[0], 'booking');
+  assert.equal(card.metadata.splitPayment.shareAmountMinor, 103750);
+  assert.equal(card.metadata.splitPayment.payments[0].transactionId, null);
+  assert.equal(h.state.step, 'details');
 });

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createSplitCreateResultProtocol } from '../lib/splitCreateResult.mjs';
-import { composeSplitCreateResultFlow, splitCreateResultNode, SPLIT_CREATE_RESULT_IDS } from '../lib/splitCreateResultFlow.mjs';
+import { legacyFixture, legacyNow, legacyProofRouterAnchors, uid } from './fixtures/legacySplitCreateFixture.mjs';
+import { legacySplitCreateProof } from '../lib/splitCreateLegacyProof.mjs';
+import { FUTURE_VISIBILITY_CONTRACT as writer, FUTURE_VISIBILITY_NODE_IDS as writers } from '../patch_live_game_future_visibility.mjs';
+import { addExactGameMatchCount, includeArchivedRecoveryMatches, buildSplitCreateResultNodes, composeSplitCreateResultFlow, updateSplitCreateResultReader, splitCreateResultNode, SPLIT_CREATE_RESULT_IDS } from '../lib/splitCreateResultFlow.mjs';
 import { splitCreateTiming, SPLIT_CREATE_TIMING_TARGETS, SPLIT_CREATE_RECEIPT_ANCHOR, SPLIT_CREATE_RECEIPT_FIELD } from '../lib/splitCreateTiming.mjs';
 
 const id = n => `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
@@ -161,7 +165,7 @@ test('candidate adds isolated GET reader and timing wrappers while preserving or
     { id: 'lk_subscription_booking_find_20260804', type: 'mongodb4', clientNode: 'db', wires: [[]] },
     { id: 'db', type: 'mongodb4-client', dbName: 'games' },
     ...SPLIT_CREATE_TIMING_TARGETS.map(id => ({ id, type: 'function', z: 'tab',
-      func: (id === 'lk_subscription_booking_router_20260804' ? `if (false) { const record = {\n${SPLIT_CREATE_RECEIPT_ANCHOR}\n}; }\n` : '')
+      func: (id === 'lk_subscription_booking_router_20260804' ? `${legacyProofRouterAnchors}\nif (false) { const record = {\n${SPLIT_CREATE_RECEIPT_ANCHOR}\n}; }\n` : '')
         + 'msg.payload = { business: true }; return msg;', outputs: 1, wires: [[]] }))];
   const bytes = Buffer.from(JSON.stringify(flow)), sha = createHash('sha256').update(bytes).digest('hex');
   const r = composeSplitCreateResultFlow(bytes, sha), result = JSON.parse(r.candidateBytes);
@@ -169,13 +173,23 @@ test('candidate adds isolated GET reader and timing wrappers while preserving or
   for (const n of flow) {
     const next = result.find(x => x.id === n.id);
     if (SPLIT_CREATE_TIMING_TARGETS.includes(n.id)) {
-      assert.ok(next.func.replace(SPLIT_CREATE_RECEIPT_FIELD, '').includes(n.func));
+      assert.ok(next.func.replace(SPLIT_CREATE_RECEIPT_FIELD, '').includes('msg.payload = { business: true }; return msg;'));
+      if (n.id === 'lk_subscription_booking_router_20260804') assert.match(next.func, /legacySplitCreateProof/);
       assert.deepEqual(new Function('msg', 'global', 'node', next.func)({}, {}, {}), { payload: { business: true } });
     } else assert.deepEqual(next, n);
   }
   assert.throws(() => composeSplitCreateResultFlow(bytes, '0'.repeat(64)), /preimage/);
   assert.throws(() => composeSplitCreateResultFlow(r.candidateBytes, createHash('sha256').update(r.candidateBytes).digest('hex')), /collision/);
   const reader = result.find(n => n.id === SPLIT_CREATE_RESULT_IDS.handler);
+  const oldReader = { ...reader, func: 'return [null, null, msg];' };
+  const oldInstalled = result.map(n => n.id === 'lk_subscription_booking_router_20260804'
+    ? flow.find(item => item.id === n.id) : n.id === oldReader.id ? oldReader : n);
+  const installedBytes = Buffer.from(JSON.stringify(oldInstalled));
+  const digest = data => createHash('sha256').update(data).digest('hex');
+  const routerSha = digest(oldInstalled.find(n => n.id === 'lk_subscription_booking_router_20260804').func);
+  assert.throws(() => updateSplitCreateResultReader(installedBytes, digest(installedBytes), digest(oldReader.func), '0'.repeat(64)), /router preimage/);
+  const updated = updateSplitCreateResultReader(installedBytes, digest(installedBytes), digest(oldReader.func), routerSha);
+  assert.match(JSON.parse(updated.candidateBytes).find(n => n.id === 'lk_subscription_booking_router_20260804').func, /legacySplitCreateProof/);
   assert.equal(new Function('msg', 'global', reader.func)({ req: { method: 'OPTIONS' } }, {})[2].statusCode, 204);
 });
 
@@ -186,4 +200,158 @@ test('legacy free rows keep no invented payment deadline; legacy paid rows remai
   assert.equal(r.body.referenceSource, 'LEGACY_OPERATION'); assert.equal(r.body.deadlineAt, null);
   const paid = fixture(10000); delete paid.op.createReceipt;
   assert.equal(run(paid).status, 202);
+});
+
+function runLegacy(f, mutate = () => {}, allowLegacyPublication = true) {
+  const protocol = createSplitCreateResultProtocol({ allowLegacyLookup: true, allowLegacyPublication }), effects = [];
+  let next = protocol.begin({ operationId: f.op.operationId }, legacyNow + 4000);
+  for (let turn = 0; turn < 12; turn++) {
+    effects.push(next.effect);
+    if (next.effect.kind === 'reply') return { ...next.effect, effects };
+    const fixtures = { profile: { id: uid(1) }, operation: [], legacy_self_bookings: f.self,
+      legacy_operation: [f.op], exercise: f.exercise, bookings: f.list([f.booking]), legacy_recheck: [f.op] };
+    const event = { status: 200, body: structuredClone(fixtures[next.state.stage]) };
+    mutate(next.state.stage, event);
+    next = protocol.step(next.state, event, legacyNow + 4000 + turn);
+  }
+  assert.fail('unbounded legacy recovery');
+}
+
+test('90-minute old-format CREATE confirms after lost response and returns the original zero-charge receipt', () => {
+  const f = legacyFixture();
+  const result = runLegacy(f);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.referenceSource, 'LEGACY_DAILY_RECEIPT');
+  assert.equal(result.body.existingCardOnly, false);
+  assert.equal(result.body.paymentRef, f.msg._splitCtx.paymentRef);
+  assert.equal(result.body.bookingId, f.booking.id);
+  assert.equal(result.body.toPayMinor, 0);
+  assert.equal(result.body.transactionId, null);
+  assert.equal(result.body.paymentUrl, null);
+  assert.equal(result.body.subscriptionVisitCount, 2);
+  assert.equal(result.body.assembleDeadlineAt, '2035-01-03T13:00:00.000Z');
+  assert.ok(result.effects.filter(effect => effect.kind === 'http').every(effect => effect.method === 'GET'));
+  assert.ok(result.effects.filter(effect => effect.kind === 'find').slice(1)
+    .every(effect => effect.query._id.$in.includes(f.op._id) && effect.query.actorClientId === uid(1)));
+  const historical = runLegacy(legacyFixture({ receipt: false }));
+  assert.equal(historical.status, 200);
+  assert.equal(historical.body.existingCardOnly, true);
+  assert.equal(historical.body.paymentRef, null);
+  const unqualified = runLegacy(f, undefined, false);
+  assert.equal(unqualified.status, 200);
+  assert.equal(unqualified.body.existingCardOnly, true);
+  assert.equal(unqualified.body.paymentRef, f.msg._splitCtx.paymentRef);
+});
+
+test('legacy proof is minted by internal owned split CREATE and is absent on external booking, JOIN or reused exercise', () => {
+  const f = legacyFixture();
+  assert.ok(f.op.legacySplitCreate);
+  for (const [ctx, msg] of [
+    [{ ...f.ctx, caller: 'external' }, f.msg],
+    [{ ...f.ctx, managedAction: 'JOIN_GAME' }, f.msg],
+    [f.ctx, { ...f.msg, _splitCtx: { ...f.msg._splitCtx, ownsExercise: false } }],
+    [f.ctx, { ...f.msg, req: { method: 'POST', originalUrl: '/lk/subscriptions/book' } }],
+    [{ ...f.ctx, managedEnforcement: { enabled: true } }, f.msg],
+  ]) assert.deepEqual(legacySplitCreateProof(ctx, msg), {});
+});
+
+for (const [name, stage, mutate] of [
+  ['foreign actor', 'legacy_operation', e => { e.body[0].actorClientId = uid(9); }],
+  ['duplicate operation', 'legacy_operation', e => { e.body.push(e.body[0]); }],
+  ['incomplete owner bookings', 'legacy_self_bookings', e => { e.body.last = false; }],
+  ['conflicting exercise alias', 'exercise', e => { e.body.roomId = uid(9); }],
+  ['wrong appointment type', 'exercise', e => { e.body.type.id = 1; }],
+  ['canceled appointment', 'exercise', e => { e.body.canceled = true; }],
+  ['untrusted receipt', 'legacy_operation', e => { e.body[0].legacySplitCreate.fromTime = 'other'; }],
+  ['additional active seat', 'bookings', e => { e.body.content.push({ ...e.body.content[0], id: uid(9) }); e.body.totalElements++; }],
+  ['foreign organizer booking', 'bookings', e => { e.body.content[0].client.id = uid(9); }],
+  ['canceled organizer booking', 'bookings', e => { e.body.content[0].isCancelled = true; }],
+  ['surcharge', 'bookings', e => { e.body.content[0].amountDue.surchargeKopecks = 100; }],
+  ['unproved amount', 'bookings', e => { delete e.body.content[0].amountDue; }],
+  ['released before response', 'legacy_recheck', e => { e.body[0].state = 'RELEASED'; }],
+]) test(`legacy CREATE rejects ${name}`, () => {
+  assert.equal(runLegacy(legacyFixture(), (current, event) => { if (current === stage) mutate(event); }).status, 202);
+});
+
+test('exact lookup reports both physical rows even if their public ids are identical', () => {
+  const source = readFileSync(new URL('../nodered_games_nodes/fn_list_normalize.js', import.meta.url), 'utf8');
+  const list = new Function('msg', 'global', addExactGameMatchCount(source));
+  const result = list({
+    _lkPaymentRef: 'synthetic-legacy-ref', _lkIncludePast: true, _lkRecoveryExact: true,
+    payload: ['row-one', 'row-two'].map(_id => ({ _id, id: 'same-public-game', status: 'PAID',
+      metadata: { paymentRef: 'synthetic-legacy-ref' } })),
+  }, { get: () => undefined, set() {} })[0].payload;
+  assert.equal(result.exactDocumentCount, 2);
+  assert.equal(result.total, 2);
+  assert.equal(result.games.length, 1);
+});
+
+test('installed legacy publication is enabled only with the canonical writer and exact Mongo read chain', () => {
+  const tab = 'tab';
+  const clientNode = 'synthetic-mongo';
+  const fileSource = file => readFileSync(new URL('../nodered_games_nodes/' + file, import.meta.url), 'utf8');
+  const fn = (id, file, wires) => ({ id, z: tab, type: 'function', func: fileSource(file), wires });
+  const mongo = (id, wires) => ({ id, z: tab, type: 'mongodb4', collection: 'lk_games', clientNode, wires });
+  const source = [
+    { id: tab, type: 'tab', label: 'Synthetic canonical graph' },
+    ...buildSplitCreateResultNodes(tab, clientNode).map(n => n.id === SPLIT_CREATE_RESULT_IDS.handler
+      ? { ...n, func: 'return [null, null, msg];' } : n),
+    mongo('lk_subscription_booking_find_20260804', []),
+    { id: 'lk_subscription_booking_router_20260804', z: tab, type: 'function', func: legacyProofRouterAnchors, wires: [] },
+    ...['/lk/games', '/lk/games/records', '/lk/games/drafts', '/lk/games/draft'].map((url, i) =>
+      ({ id: 'ordinary-' + i, z: tab, type: 'http in', method: 'post', url, wires: [[writers.authPrepare]] })),
+    fn(writers.authPrepare, 'fn_future_game_auth_prepare.js', [[writers.authRequest]]),
+    { id: writers.authRequest, z: tab, type: 'http request', wires: [[writers.authResolve]] },
+    fn(writers.authResolve, 'fn_future_game_auth_resolve.js', [[], [writer.createNodeId]]),
+    { id: writer.createNodeId, z: tab, type: 'function', wires: [[writers.identityFind]],
+      func: 'const persistenceIdentityKind = "dedupe"; const persistentId = "lk_game_v1:"; return msg;' },
+    mongo(writers.identityFind, [[writers.identityResolve]]),
+    fn(writers.identityResolve, 'fn_future_game_identity_resolve.js', [[writer.upsertArgsNodeId]]),
+    fn(writer.upsertArgsNodeId, 'fn_future_game_upsert_args.js', [[writer.mongoWriteNodeId]]),
+    mongo(writer.mongoWriteNodeId, [[writers.writeAck]]),
+    fn(writers.writeAck, 'fn_future_game_write_ack.js', [[writers.writeReadback], [writer.responseNodeId]]),
+    mongo(writers.writeReadback, [[writers.writeAck]]),
+    { id: writer.responseNodeId, z: tab, type: 'http response', wires: [] },
+    fn('25a807ca124cd83e', 'fn_list_query.js', [['77859abc9f190e6b']]),
+    mongo('77859abc9f190e6b', [['0485dea01865b2dd']]),
+    fn('0485dea01865b2dd', 'fn_list_normalize.js', [['7b8f8065271f5b4c']]),
+    { id: '7b8f8065271f5b4c', z: tab, type: 'http response', wires: [] },
+  ];
+  const digest = data => createHash('sha256').update(data).digest('hex');
+  const pin = id => digest(source.find(n => n.id === id).func);
+  const generate = (flow, writerPin) => {
+    const bytes = Buffer.from(JSON.stringify(flow));
+    return updateSplitCreateResultReader(bytes, digest(bytes), pin(SPLIT_CREATE_RESULT_IDS.handler),
+      pin('lk_subscription_booking_router_20260804'), writerPin);
+  };
+  const enabled = generate(source, pin(writer.createNodeId));
+  const graph = JSON.parse(enabled.candidateBytes);
+  assert.match(graph.find(n => n.id === SPLIT_CREATE_RESULT_IDS.handler).func, /"allowLegacyPublication":true/);
+  assert.match(graph.find(n => n.id === '0485dea01865b2dd').func, /exactDocumentCount: total/);
+  const readOnly = JSON.parse(generate(source).candidateBytes);
+  assert.match(readOnly.find(n => n.id === SPLIT_CREATE_RESULT_IDS.handler).func, /"allowLegacyLookup":true,"allowLegacyPublication":false/);
+  assert.match(readOnly.find(n => n.id === '0485dea01865b2dd').func, /exactDocumentCount: total/);
+  assert.throws(() => generate(source, '0'.repeat(64)), /not verified/);
+  const rerouted = structuredClone(source);
+  rerouted.find(n => n.id === 'ordinary-0').wires = [[writer.createNodeId]];
+  assert.throws(() => generate(rerouted, pin(writer.createNodeId)), /not verified/);
+});
+
+test('recovery exact lookup counts an archived booking alias without returning its data', () => {
+  const querySource = readFileSync(new URL('../nodered_games_nodes/fn_list_query.js', import.meta.url), 'utf8');
+  const listSource = readFileSync(new URL('../nodered_games_nodes/fn_list_normalize.js', import.meta.url), 'utf8');
+  const query = new Function('msg', includeArchivedRecoveryMatches(querySource));
+  const list = new Function('msg', 'global', addExactGameMatchCount(listSource));
+  const req = { query: { bookingIds: 'synthetic-legacy-booking', includePast: 'true', recoveryExact: 'true' } };
+  const lookup = query({ req })[0];
+  assert.equal(lookup._lkRecoveryExact, true);
+  assert.equal(lookup.payload.archived, undefined);
+  const ordinary = query({ req: { query: { ...req.query, recoveryExact: undefined } } })[0];
+  assert.deepEqual(ordinary.payload.archived, { $ne: true });
+  lookup.payload = [{ _id: 'archived-row', id: 'archived-card', archived: true,
+    payment: { paymentRef: 'different-old-ref' }, booking: { bookingIds: ['synthetic-legacy-booking'] } }];
+  const output = list(lookup, { get: () => undefined, set() {} })[0].payload;
+  assert.equal(output.exactDocumentCount, 1);
+  assert.deepEqual(output.games, []);
+  assert.doesNotMatch(JSON.stringify(output), /archived-row|archived-card|different-old-ref/);
 });

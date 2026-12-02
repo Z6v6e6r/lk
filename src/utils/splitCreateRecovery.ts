@@ -8,6 +8,7 @@ export interface SplitCreateResultBinding {
   roomId: string;
   fromTime: string;
   toTime: string;
+  maxClientsCount?: number;
 }
 type Result = ApiResult<unknown>;
 export const SPLIT_CREATE_RECOVERY_DELAYS_MS = [0, 1200, 2200, 3500, 5000] as const;
@@ -55,18 +56,39 @@ export function isAmbiguousSplitCreate(result: Result): boolean {
     || !['subscription', 'one_time'].includes(String(data.selectedPaymentMode))
     || typeof data.toPayMinor !== 'number' || !Number.isSafeInteger(data.toPayMinor) || data.toPayMinor < 0;
 }
+export function isLegacyDailySplitCreateResult(value: unknown): boolean {
+  return record(value) && value.recovery === 'SPLIT_CREATE_RESULT_V1'
+    && ['LEGACY_DAILY_RECEIPT', 'LEGACY_DAILY_OPERATION'].includes(String(value.referenceSource));
+}
+
+const validReference = (value: unknown): value is string => typeof value === 'string'
+  && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+
 export function confirmedSplitCreateResult(value: unknown, binding: SplitCreateResultBinding): boolean {
   if (!record(value) || value.schemaVersion !== 1 || value.recovery !== 'SPLIT_CREATE_RESULT_V1'
     || value.state !== 'CONFIRMED' || value.mode !== 'create' || value.selectedPaymentMode !== 'subscription'
-    || !Object.entries(binding).filter(([key]) => key !== 'paymentRef').every(([key, expected]) => value[key] === expected)
-    || !(value.referenceSource === 'STORED_RECEIPT' && typeof value.paymentRef === 'string'
-        && /^[A-Za-z0-9._:-]{1,200}$/.test(value.paymentRef)
-      || value.referenceSource === 'LEGACY_OPERATION' && value.paymentRef === null && value.toPayMinor === 0)
+    || !Object.entries(binding).filter(([key]) => !['paymentRef', 'maxClientsCount'].includes(key))
+      .every(([key, expected]) => value[key] === expected)
     || !uuid(value.exerciseId) || !uuid(value.bookingId)
     || typeof value.toPayMinor !== 'number' || !Number.isSafeInteger(value.toPayMinor)
-    || typeof value.shareAmountMinor !== 'number' || !Number.isSafeInteger(value.shareAmountMinor)
-    || value.shareAmountMinor < 0 || value.shareAmountMinor > 1_000_000 || value.shareAmount !== value.shareAmountMinor / 100
     || value.toPayMinor < 0 || value.toPayMinor > 1_000_000 || value.toPay !== value.toPayMinor / 100) return false;
+
+  if (isLegacyDailySplitCreateResult(value)) {
+    const receipt = value.referenceSource === 'LEGACY_DAILY_RECEIPT';
+    return [2, 4].includes(binding.maxClientsCount ?? 0) && value.maxClientsCount === binding.maxClientsCount
+      && typeof value.existingCardOnly === 'boolean' && (receipt || value.existingCardOnly) && validReference(binding.paymentRef)
+      && (receipt ? validReference(value.paymentRef) && (value.subscriptionVisitCount === 1 || value.subscriptionVisitCount === 2) : value.paymentRef === null)
+      && value.spot === 1 && value.directionId === 4588 && value.exerciseTypeId === 1613
+      && value.shareAmountMinor === null && value.shareAmount === null
+      && value.deadlineAt === null && Date.parse(String(value.assembleDeadlineAt)) === Date.parse(binding.fromTime) - 24 * 60 * 60_000
+      && value.toPayMinor === 0 && value.settlementState === 'CONFIRMED'
+      && value.paymentUrl === null && value.transactionId === null;
+  }
+
+  if (!(value.referenceSource === 'STORED_RECEIPT' && validReference(value.paymentRef)
+      || value.referenceSource === 'LEGACY_OPERATION' && value.paymentRef === null && value.toPayMinor === 0)
+    || typeof value.shareAmountMinor !== 'number' || !Number.isSafeInteger(value.shareAmountMinor)
+    || value.shareAmountMinor < 0 || value.shareAmountMinor > 1_000_000 || value.shareAmount !== value.shareAmountMinor / 100) return false;
   if (value.toPayMinor === 0) return value.settlementState === 'CONFIRMED' && !value.paymentUrl && !value.transactionId;
   try {
     const url = new URL(String(value.paymentUrl));
@@ -114,7 +136,7 @@ export async function recoverSplitCreateResult(
     if (result.status === 401 || result.status === 403) return result;
     if (!result.error && result.status === 200 && confirmedSplitCreateResult(result.data, binding)) {
       const data = result.data as Record<string, unknown>;
-      return { ...result, data: { ...data, paymentRef: data.referenceSource === 'STORED_RECEIPT' ? data.paymentRef : binding.paymentRef } };
+      return { ...result, data: { ...data, paymentRef: data.paymentRef ?? binding.paymentRef } };
     }
     // A missing/newer backend never falls through to POST. Keep the attempt unresolved.
     if (result.status === 404 || result.status === 405) break;

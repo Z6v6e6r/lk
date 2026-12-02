@@ -6,7 +6,8 @@ import path from 'node:path';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { composeSplitCreateResultFlow, SPLIT_CREATE_RESULT_IDS as ids } from '../lib/splitCreateResultFlow.mjs';
+import { composeSplitCreateResultFlow, splitCreateResultFunctionSource, SPLIT_CREATE_RESULT_IDS as ids } from '../lib/splitCreateResultFlow.mjs';
+import { legacyFixture, legacyProofRouterAnchors, uid as legacyUid } from './fixtures/legacySplitCreateFixture.mjs';
 import { SPLIT_CREATE_RECEIPT_ANCHOR, SPLIT_CREATE_TIMING_TARGETS as targets } from '../lib/splitCreateTiming.mjs';
 
 const runtimeRoot = process.env.NODERED_RUNTIME_ROOT;
@@ -32,6 +33,8 @@ test('real Node-RED GET recovery, CORS, crypto libs, receipt guards and inverse;
       state: 'CONFIRMED', exerciseId: uid(5), bookingId: uid(6), lk1: q,
       confirmedAt: '2035-01-01T09:00:00Z', updatedAt: '2035-01-01T09:00:00Z',
       createReceipt: { schemaVersion: 1, paymentRef: 'original-ref', deadlineAt: '2035-01-01T09:25:00Z', assembleDeadlineAt: '2035-01-01T04:00:00Z' } };
+    const legacy = legacyFixture({ anchor: Date.now() - 15000 });
+    let legacyMode = false;
     let cancelled = false, failTransport = false, providerReads = 0, providerWrites = 0, dbReads = 0;
     const logs = [];
     const provider = http.createServer((req, res) => {
@@ -41,6 +44,12 @@ test('real Node-RED GET recovery, CORS, crypto libs, receipt guards and inverse;
       const body = req.url.endsWith('/profile') ? { id: req.headers.authorization === 'Bearer synthetic-foreign' ? uid(9) : uid(1) }
         : req.url.includes('/bookings?') ? { content: [{ id: uid(6), client: { id: uid(1) }, clientSubscriptionId: uid(2), paymentType: 'SUBSCRIPTION', isCancelled: cancelled, spot: 1 }], number: 0, last: true, totalElements: 1 }
           : { id: uid(5), studio: { id: uid(3) }, room: { id: uid(4) }, canceled: false, timeFrom: createPayload.timeFrom, timeTo: createPayload.timeTo };
+      if (legacyMode) {
+        const legacyBody = req.url.endsWith('/profile') ? { id: legacyUid(1) }
+          : req.url.includes('/api/v2/') ? legacy.self
+            : req.url.includes('/bookings?') ? legacy.list([legacy.booking]) : legacy.exercise;
+        res.end(JSON.stringify(legacyBody)); return;
+      }
       res.end(JSON.stringify(body));
     });
     const app = express(), server = http.createServer(app);
@@ -77,14 +86,17 @@ test('real Node-RED GET recovery, CORS, crypto libs, receipt guards and inverse;
         this.on('input', (msg, send, done) => {
           dbReads++;
           assert.equal(msg.payload[1].readConcern.level, 'majority'); assert.equal(msg.payload[1].limit, 2);
-          msg.payload = msg.payload[0].actorClientId === uid(1) ? [structuredClone(op)] : [];
+          const filter = msg.payload[0];
+          msg.payload = legacyMode
+            ? (filter.actorClientId === legacyUid(1) && filter._id.$in?.includes(legacy.op._id) ? [structuredClone(legacy.op)] : [])
+            : filter.actorClientId === uid(1) ? [structuredClone(op)] : [];
           send(msg); done();
         });
       });
       const funcs = [
         `msg._splitCtx = { action: msg.req.params.action, step: 'pricing_policy', paymentRef: 'synthetic-ref', deadlineAt: '2035-01-01T09:25:00Z', assembleDeadlineAt: '2035-01-01T04:00:00Z' }; return msg;`,
         `msg._subscriptionBooking = { step: 'profile' }; return msg;`,
-        `const ctx = { managedAction: msg._splitCtx.action === 'create' ? 'CREATE_GAME' : 'JOIN_GAME', lk1: {} }; const record = {\n${SPLIT_CREATE_RECEIPT_ANCHOR}\n}; msg.payload = record; return msg;`,
+        `${legacyProofRouterAnchors}\nconst ctx = { managedAction: msg._splitCtx.action === 'create' ? 'CREATE_GAME' : 'JOIN_GAME', lk1: {} }; const record = {\n${SPLIT_CREATE_RECEIPT_ANCHOR}\n}; msg.payload = record; return msg;`,
         `return msg;`,
       ];
       const source = [{ id: 'tab', type: 'tab', label: 'synthetic recovery fixture' },
@@ -127,6 +139,23 @@ test('real Node-RED GET recovery, CORS, crypto libs, receipt guards and inverse;
       const failed = await fetchLocal(endpoint, { headers: auth }); assert.equal(failed.status, 202);
       assert.doesNotMatch(JSON.stringify(await failed.json()), /ECONN|synthetic-user|synthetic-service|http:/);
       failTransport = false;
+      legacyMode = true;
+      const unqualified = await fetchLocal('/lk/games/split/create-result?operationId=' + legacy.op.operationId, { headers: auth });
+      assert.equal(unqualified.status, 202);
+      assert.equal((await unqualified.json()).code, 'SPLIT_CREATE_RESULT_CARD_LOOKUP_UNAVAILABLE');
+      // The loopback fixture has no game writer. Explicitly enable the verified
+      // writer bit only for this reader protocol test.
+      candidate.find(n => n.id === ids.handler).func = splitCreateResultFunctionSource({ allowLegacyLookup: true, allowLegacyPublication: true });
+      await admin('POST', { rev: (await admin('GET')).rev, flows: candidate });
+      const legacyResult = await fetchLocal('/lk/games/split/create-result?operationId=' + legacy.op.operationId, { headers: auth });
+      assert.equal(legacyResult.status, 200);
+      const recovered = await legacyResult.json();
+      assert.equal(recovered.referenceSource, 'LEGACY_DAILY_RECEIPT');
+      assert.equal(recovered.existingCardOnly, false);
+      assert.equal(recovered.toPayMinor, 0);
+      assert.equal(recovered.transactionId, null);
+      assert.equal(providerWrites, 0);
+      legacyMode = false;
       const create = await (await fetchLocal('/timing/create')).json(); assert.equal(create.createReceipt.schemaVersion, 1);
       const join = await (await fetchLocal('/timing/join')).json(); assert.equal(join.createReceipt, undefined);
       const timings = logs.map(e => e.msg).filter(x => typeof x === 'string' && x.includes('SPLIT_CREATE_STAGE_TIMING_V1'));

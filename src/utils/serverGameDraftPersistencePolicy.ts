@@ -119,3 +119,69 @@ export async function persistServerGameDraftWithReadback(
     error: lastLookupError || writeError || "Сервер не подтвердил сохранение черновика игры",
   };
 }
+
+export async function persistRecoveredSubscriptionGameWithReadback(
+  payload: PadelGameRecordPayload,
+  existingCardOnly: boolean,
+  isCurrent: () => boolean,
+  dependencies: Pick<ServerGameDraftPersistenceDependencies, "wait" | "readbackDelaysMs"> & {
+    lookup: (paymentRef: string, bookingIds: string[]) => Promise<ServerGameDraftApiResult & { missing: boolean }>;
+    createGame: ServerGameDraftPersistenceDependencies["createDraft"];
+  },
+): Promise<ServerGameDraftPersistenceResult & { reused?: boolean }> {
+  const ref = payload.paymentRef;
+  const bookingIds = payload.booking.bookingIds ?? [];
+  const exerciseId = payload.booking.exerciseId;
+  if (!ref || bookingIds.length !== 1 || !exerciseId || !payload.organizer.id) {
+    return { record: null, error: "Не удалось связать игру с подтверждённой бронью" };
+  }
+  const lookup = () => dependencies.lookup(ref, bookingIds);
+  const matches = (game: PadelGameRecord | null): game is PadelGameRecord => {
+    const booking = game?.booking;
+    const split = game?.metadata?.splitPayment as Record<string, unknown> | undefined;
+    const exerciseAliases = [booking?.exerciseId, booking?.vivaExerciseId, split?.vivaExerciseId]
+      .filter(id => id != null);
+    return !!game?.id && game.archived !== true && (game.status === "PAID" || game.status === "PAYED")
+      && game.payment?.paid === true && game.payment.amount === 0 && !game.payment.paymentUrl
+      && game.settings?.isPrivate === true && game.settings.payMode === "split" && split?.selectedPaymentMode === "subscription"
+      && split.organizerBookingId === bookingIds[0] && game.organizer?.id === payload.organizer.id
+      && exerciseAliases.length > 0 && exerciseAliases.every(id => id === exerciseId)
+      && recordBookingIds(game).includes(bookingIds[0])
+      && booking?.studioId === payload.booking.studioId && booking?.roomId === payload.booking.roomId
+      && Date.parse(booking.timeFromIso ?? "") === Date.parse(payload.booking.timeFromIso)
+      && Date.parse(booking.timeToIso ?? "") === Date.parse(payload.booking.timeToIso)
+      && game.invite?.maxPlayers === payload.invite?.maxPlayers;
+  };
+  const existing = await lookup();
+  const complete = !existing.error && existing.status === 200;
+  if (complete && matches(existing.data) && isCurrent()) {
+    return { record: existing.data, error: null, reused: true };
+  }
+  if (existingCardOnly || !complete || !existing.missing || existing.data || !isCurrent()) {
+    return { record: null, error: existing.error?.message
+      || (existingCardOnly && existing.missing
+        ? "Бронь подтверждена. Обратитесь в поддержку для восстановления карточки."
+        : "Не удалось подтвердить карточку по исходной брони") };
+  }
+
+  // Both attempts use the original server receipt's paymentRef. An ambiguous
+  // write is followed by reads only; it never replays split CREATE.
+  let writeError: string | null = null;
+  try {
+    const result = await dependencies.createGame(payload, { retries: 0, keepalive: true });
+    writeError = result.error?.message ?? null;
+  } catch {
+    // The card may have been committed before the response was lost.
+  }
+  const wait = dependencies.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  for (const delay of dependencies.readbackDelaysMs ?? DEFAULT_READBACK_DELAYS_MS) {
+    if (delay > 0) await wait(delay);
+    if (!isCurrent()) break;
+    const saved = await lookup();
+    if (!saved.error && saved.status === 200 && matches(saved.data) && recordPaymentRefs(saved.data).includes(ref)) {
+      return { record: saved.data, error: null };
+    }
+    if (!saved.missing) break;
+  }
+  return { record: null, error: writeError || "Сохранение карточки пока не подтверждено" };
+}
