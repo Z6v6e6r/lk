@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { gameCreateSlotId, readGameCreateSchedule } from './gameCreateScheduleRead.mjs';
+import { readLevelGamePolicyContract } from './levelGameBookingSources.mjs';
 import { createLevelPublicWholeCourtPreparation } from './levelPublicWholeCourtPreparation.mjs';
 
 const tenantKey = 'iSkq6G';
 const admissionPath = '/api/internal/game-eligibility/evaluate';
 const maxAdmissionAge = 10_000;
 const maxAdmissionBytes = 8192;
-const deniedCodes = ['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'];
+const { levelGamePolicyContract, levelGameD04Result } = readLevelGamePolicyContract();
 
 const scope = (actor, draft) => ({
   tenantId: actor.tenantId, tenantKey: actor.tenantKey, actorId: actor.actorId,
@@ -66,25 +67,22 @@ async function readCupAdmission(actor, draft, levelRestriction, { fetchImpl, ori
     requestId: randomUUID(), activityId: draft.draftId, action: 'CREATE_GAME',
     tenantId: actor.tenantKey, clientId: actor.providerClientId, ...(phone ? { phone } : {}),
     minLevel: levelRestriction?.minLevel ?? null, maxLevel: levelRestriction?.maxLevel ?? null,
+    policyContract: levelGamePolicyContract,
+    gameContext: { revision: draft.revision, organizerClientId: actor.providerClientId,
+      anchor: null, individualRuleState: 'RESOLVED' },
   };
   const url = origin + admissionPath;
+  const startedAt = now();
   const response = await fetchImpl(url, {
     method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
     headers: { 'content-type': 'application/json', 'x-cup-game-eligibility-token': token },
     body: JSON.stringify(body),
   });
   const result = await readAdmissionBody(response, url);
-  const evaluatedAt = Date.parse(result?.evaluatedAt);
-  const age = now() - evaluatedAt;
-  if (result?.schemaVersion !== 1 || result.requestId !== body.requestId || result.activityId !== body.activityId
-    || result.action !== body.action || result.tenantId !== body.tenantId || result.shadow !== false
-    || result.enforced !== true || result.retryable !== false || !(age >= 0 && age < maxAdmissionAge)
-    || (levelRestriction ? (result.rule?.minLevel !== body.minLevel || result.rule?.maxLevel !== body.maxLevel)
-      : result.rule !== null)) return null;
-  if (result.decision === 'ALLOW' && result.code !== (levelRestriction ? 'ELIGIBLE' : 'UNRESTRICTED')) return null;
-  if (result.decision === 'DENY' && (!levelRestriction || !deniedCodes.includes(result.code))) return null;
-  if (!['ALLOW', 'DENY'].includes(result.decision)) return null;
-  return { ...scope(actor, draft), levelRestriction, decision: result.decision, expiresAt: evaluatedAt + maxAdmissionAge };
+  const verdict = levelGameD04Result(result, body, startedAt, now());
+  if (!verdict || (!verdict.allow && verdict.code === 'SOURCE_UNAVAILABLE')) return null;
+  return { ...scope(actor, draft), levelRestriction, decision: verdict.allow ? 'ALLOW' : 'DENY',
+    expiresAt: Date.parse(result.evaluatedAt) + maxAdmissionAge };
 }
 
 // The auth owner must verify the exact incoming Viva bearer against Viva's profile for

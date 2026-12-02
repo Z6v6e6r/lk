@@ -6,7 +6,7 @@ import test from 'node:test';
 import { gameCreateSlotId } from '../lib/gameCreateScheduleRead.mjs';
 import { createLevelPublicWholeCourtOwnerPreparation } from '../lib/levelPublicWholeCourtOwners.mjs';
 
-test('whole-court preparation reads the exact LK1 quote and the bound CUP verdict', async t => {
+test('whole-court preparation reads the exact LK1 quote and the authoritative D04 verdict', async t => {
   const day = '2026-12-06';
   const clock = Date.parse(day + 'T05:00:00+03:00');
   const startsAt = new Date(Date.parse(day + 'T07:00:00+03:00')).toISOString();
@@ -19,6 +19,9 @@ test('whole-court preparation reads the exact LK1 quote and the bound CUP verdic
   const bearer = 'Bearer ' + randomUUID();
   const cupToken = randomUUID();
   const events = [];
+  const evaluatedAt = new Date(clock).toISOString();
+  const anchor = { organizerClientId: actor.providerClientId, ratingNumeric: 4, scale: 'padel-rating-grade-v1',
+    capturedAt: evaluatedAt, source: 'CUP_CANONICAL' };
   let activeDraft = draft;
   let resultOverrides = {};
   let priceStatus = 200;
@@ -39,14 +42,22 @@ test('whole-court preparation reads the exact LK1 quote and the bound CUP verdic
       assert.deepEqual(command, {
         requestId, activityId: draft.draftId, tenantId: actor.tenantKey,
         action: 'CREATE_GAME', clientId: actor.providerClientId, phone: actor.providerPhone, minLevel: 3, maxLevel: 5.5,
+        policyContract: 'level-game-corridor-v1',
+        gameContext: { revision: draft.revision, organizerClientId: actor.providerClientId, anchor: null,
+          individualRuleState: 'RESOLVED' },
       });
       events.push('admission');
       res.writeHead(200, { 'content-type': 'application/json' });
       const oldRequestId = previousRequestId;
       previousRequestId = requestId;
       res.end(JSON.stringify({ schemaVersion: 1, requestId, activityId, tenantId, action,
-        evaluatedAt: new Date(clock).toISOString(), decision: 'ALLOW', code: 'ELIGIBLE', retryable: false,
-        enforced: true, shadow: false, rule: { minLevel: 3, maxLevel: 5.5 }, ...resultOverrides, ...(resultOverrides.requestId === 'previous' ? { requestId: oldRequestId } : {}) }));
+        evaluatedAt, decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, clientId: actor.providerClientId,
+        policyContract: command.policyContract, policySource: 'SETTINGS', mode: 'ENFORCE', policyRevision: 3,
+        gameContextRevision: command.gameContext.revision, individualRuleState: 'RESOLVED',
+        enforced: true, shadow: false, anchor, player: { level: 4, grade: 'B' },
+        individualRange: { minLevel: 3, maxLevel: 5.5 }, networkRange: { minLevel: 3.5, maxLevel: 4.5 },
+        corridorApplied: true, rule: { minLevel: 3.5, maxLevel: 4.5 }, ...resultOverrides,
+        ...(resultOverrides.requestId === 'previous' ? { requestId: oldRequestId } : {}) }));
     } catch (error) {
       res.writeHead(500).end();
       t.diagnostic(error.message);
@@ -107,8 +118,17 @@ test('whole-court preparation reads the exact LK1 quote and the bound CUP verdic
     [{ requestId: 'previous' }, 503],
     [{ evaluatedAt: new Date(clock - 10000).toISOString() }, 503],
     [{ enforced: false, shadow: true }, 503],
+    [{ policyContract: undefined }, 503],
+    [{ gameContextRevision: 'old-revision' }, 503],
+    [{ anchor: { ...anchor, organizerClientId: 'other-organizer' } }, 503],
+    [{ anchor: { ...anchor, capturedAt: new Date(clock - 2000).toISOString() } }, 503],
+    [{ anchor: { ...anchor, ratingNumeric: 4.25 } }, 503],
     [{ code: 'SOURCE_UNAVAILABLE', decision: 'DENY', retryable: true }, 503],
     [{ code: 'OUT_OF_RANGE', decision: 'DENY' }, 409],
+    [{ mode: 'SHADOW', enforced: false, shadow: true, code: 'SOURCE_UNAVAILABLE', decision: 'DENY',
+      retryable: true, anchor: null, player: null, corridorApplied: false, networkRange: null, rule: null }, 200],
+    [{ mode: 'OFF', enforced: false, code: 'GUARD_DISABLED', anchor: null, player: null,
+      corridorApplied: false, networkRange: null, rule: null }, 200],
     [{}, 200],
   ]) {
     resultOverrides = overrides;

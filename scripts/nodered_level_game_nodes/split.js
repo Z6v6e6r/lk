@@ -118,7 +118,7 @@ function levelGameSplitRead(ctx) {
     LEVEL_IDENTITY_CONFLICT: 'LEVEL_IDENTITY_CONFLICT',
   }[response.code];
   if (read.gameContext) {
-    const verdict = levelGameD04JoinResult(response, read.request, read.startedAt, Date.now());
+    const verdict = levelGameD04Result(response, read.request, read.startedAt, Date.now());
     if (!verdict) return levelGameSplitFailure();
     if (!verdict.allow) return levelGameSplitFailure(code);
     if (verdict.code) node.warn({ code: verdict.code, mode: 'shadow' });

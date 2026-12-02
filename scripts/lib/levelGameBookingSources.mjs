@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 
 const read = name => fs.readFileSync(new URL('../nodered_level_game_nodes/' + name + '.js', import.meta.url), 'utf8');
+export function readLevelGamePolicyContract() {
+  return new Function(read('rule') + '\n' + read('d04') + '\nreturn { levelGamePolicyContract, levelGameD04Result };')();
+}
 const replace = (source, anchor, replacement) => {
   if (source.split(anchor).length !== 2) throw new Error('LEVEL game source anchor drift: ' + anchor);
   return source.replace(anchor, () => replacement);

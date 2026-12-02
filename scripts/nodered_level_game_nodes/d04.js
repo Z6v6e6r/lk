@@ -35,7 +35,7 @@ function levelGameD04ConsistentAllowed(result, individual) {
     && levelGameNumber(level) && level >= rule.minLevel && level <= rule.maxLevel;
 }
 
-function levelGameD04JoinResult(result, request, startedAt, now) {
+function levelGameD04Result(result, request, startedAt, now) {
   const elapsed = now - Date.parse(result?.evaluatedAt);
   if (result?.schemaVersion !== 1 || result.policyContract !== levelGamePolicyContract
     || result.policySource !== 'SETTINGS' || !Number.isSafeInteger(result.policyRevision) || result.policyRevision < 0
@@ -55,10 +55,16 @@ function levelGameD04JoinResult(result, request, startedAt, now) {
   const individual = result.individualRange;
   if (request.minLevel === null ? individual !== null
     : !levelGameD04Range(individual) || individual.minLevel !== request.minLevel || individual.maxLevel !== request.maxLevel) return null;
-  const anchor = request.gameContext.anchor;
-  const matchingAnchor = Boolean(anchor && result.anchor && result.anchor.ratingNumeric === anchor.ratingNumeric
-    && result.anchor.scale === anchor.scale && result.anchor.capturedAt === anchor.capturedAt
-    && result.anchor.source === 'CUP_CANONICAL' && result.anchor.organizerClientId === request.gameContext.organizerClientId);
+  const saved = request.gameContext.anchor;
+  const anchor = result.anchor;
+  const canonicalAnchor = anchor?.source === 'CUP_CANONICAL' && anchor.scale === levelGameScale
+    && anchor.organizerClientId === request.gameContext.organizerClientId
+    && levelGameNumber(anchor.ratingNumeric) && levelGameTimestamp(anchor.capturedAt);
+  const matchingAnchor = canonicalAnchor && (saved
+    ? anchor.ratingNumeric === saved.ratingNumeric && anchor.capturedAt === saved.capturedAt
+    : request.action === 'CREATE_GAME' && Date.parse(anchor.capturedAt) >= startedAt - 1000
+      && Date.parse(anchor.capturedAt) <= Date.parse(result.evaluatedAt)
+      && anchor.ratingNumeric === result.player?.level);
   const unavailable = result.decision === 'DENY' && result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true;
   const denied = result.decision === 'DENY' && ['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code)
     && result.retryable === false;
