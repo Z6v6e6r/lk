@@ -42,6 +42,19 @@ const bridgeMetadata = isObj(metadata.canonicalRosterProjection)
   ? { ...metadata.canonicalRosterProjection }
   : {};
 const commandIds = uniq(asArray(bridgeMetadata.commandIds).map(toStr));
+const phoneNorm = normPhone(projection.player.phoneE164);
+const samePlayer = (member) => {
+  if (!isObj(member)) return false;
+  const memberCanonicalId = toStr(member.canonicalUserId);
+  if (memberCanonicalId) return memberCanonicalId === projection.player.userId;
+  const memberUserId = toStr(member.userId || member.id || member.clientId);
+  const memberPhone = normPhone(member.phoneNorm || member.phone);
+  return memberUserId === projection.player.userId
+    || Boolean(projection.player.legacyClientId && memberUserId === projection.player.legacyClientId)
+    || Boolean(phoneNorm && memberPhone === phoneNorm);
+};
+const playerRevisions = isObj(bridgeMetadata.playerRevisions) ? { ...bridgeMetadata.playerRevisions } : {};
+const previousRevision = playerRevisions[projection.player.userId];
 if (ctx.command === "CONFIRM_PAYMENT") {
   const subscriptionEvidenceValid = paymentEvidence?.operationType !== "SUBSCRIPTION_BOOKING" || (
     toStr(paymentEvidence.clientSubscriptionId) !== null
@@ -137,21 +150,31 @@ const response = () => {
   delete output.error;
   return output;
 };
+if (ctx.command === "READ_OWN_PROMOTION") {
+  const sameGame = !bridgeMetadata.canonicalGameId || bridgeMetadata.canonicalGameId === projection.canonicalGameId;
+  const waiting = asArray(game.waitlist).some(samePlayer);
+  if (sameGame && !waiting && asArray(game.participants).some(samePlayer)
+    && commandIds.includes(projection.commandId) && previousRevision === projection.aggregateRevision) {
+    return [null, response(), null];
+  }
+  if (!sameGame || !waiting
+    || (Number.isSafeInteger(previousRevision) && previousRevision >= projection.aggregateRevision)) {
+    msg.statusCode = 204;
+    msg.headers = { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
+    msg.payload = "";
+    return [null, msg, null];
+  }
+}
 if (commandIds.includes(projection.commandId)) return [null, response(), null];
-
-const phoneNorm = normPhone(projection.player.phoneE164);
-const samePlayer = (member) => {
-  if (!isObj(member)) return false;
-  const memberUserId = toStr(member.canonicalUserId || member.userId || member.id || member.clientId);
-  const memberPhone = normPhone(member.phoneNorm || member.phone);
-  return memberUserId === projection.player.userId || Boolean(phoneNorm && memberPhone === phoneNorm);
-};
+if (Number.isSafeInteger(previousRevision) && previousRevision >= projection.aggregateRevision) {
+  return [null, response(), null];
+}
 const withoutPlayer = (members) => asArray(members).filter((member) => !samePlayer(member));
 const status = projection.relation === "PARTICIPANT"
   ? "CONFIRMED"
   : projection.relation === "WAITLISTED" ? "WAITLIST" : "PENDING";
 const player = {
-  id: projection.player.userId,
+  id: projection.player.legacyClientId || projection.player.userId,
   userId: projection.player.userId,
   canonicalUserId: projection.player.userId,
   name: projection.player.displayName,
@@ -181,7 +204,8 @@ metadata.canonicalRosterProjection = {
   commandIds: nextCommandIds,
   lastCommandId: projection.commandId,
   canonicalGameId: projection.canonicalGameId,
-  aggregateRevision: projection.aggregateRevision,
+  aggregateRevision: Math.max(Number(bridgeMetadata.aggregateRevision) || 0, projection.aggregateRevision),
+  playerRevisions: { ...playerRevisions, [projection.player.userId]: projection.aggregateRevision },
   relation: projection.relation,
   reservations,
   projectedAt: nowIso,

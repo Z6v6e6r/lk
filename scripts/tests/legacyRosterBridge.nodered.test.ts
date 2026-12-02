@@ -56,7 +56,7 @@ test("legacy roster bridge forwards only signed identity and server credential",
           "idempotency-key": "legacy-roster:1234567890",
         },
       },
-      payload: { command: "JOIN_WAITLIST" },
+      payload: { command: "JOIN_WAITLIST", invitationId: "238df6f5-fec4-44dd-ad8c-39e98ade8366" },
     },
     enabledEnv,
   ) as any[];
@@ -70,7 +70,10 @@ test("legacy roster bridge forwards only signed identity and server credential",
     result[0].headers["X-Phub-Legacy-Roster-Token"],
     "server-only-token-at-least-32-chars",
   );
-  assert.deepEqual(result[0].payload, { command: "JOIN_WAITLIST" });
+  assert.deepEqual(result[0].payload, {
+    command: "JOIN_WAITLIST",
+    invitationId: "238df6f5-fec4-44dd-ad8c-39e98ade8366",
+  });
 });
 
 test("payment confirmation accepts locators only and never accepts a browser paid flag", () => {
@@ -146,6 +149,73 @@ function projectionContext(relation: "PARTICIPANT" | "WAITLISTED" | "SEAT_RESERV
   };
   return { bridge, projection };
 }
+
+test("promotion bridge forwards the actor-only read and accepts an empty result", () => {
+  const source = "scripts/nodered_games_nodes/fn_legacy_roster_bridge_prepare.js";
+  const req = {
+    params: { gameId: "pay_game" },
+    headers: { authorization: "Bearer signed-token", "idempotency-key": "legacy-roster:1234567890" },
+  };
+  const [prepared] = run(source, { req, payload: { command: "READ_OWN_PROMOTION" } }, enabledEnv);
+  assert.deepEqual(prepared.payload, { command: "READ_OWN_PROMOTION" });
+  const [, rejected] = run(source, {
+    req, payload: { command: "READ_OWN_PROMOTION", playerId: "another-player" },
+  }, enabledEnv);
+  assert.equal(rejected.statusCode, 400);
+  const [, empty] = run("scripts/nodered_games_nodes/fn_legacy_roster_bridge_response.js", {
+    ...prepared, statusCode: 204,
+  });
+  assert.equal(empty.statusCode, 204);
+  assert.equal(empty.payload, "");
+});
+
+test("promotion moves one waitlisted actor and a delayed waitlist result cannot reverse it", () => {
+  const { bridge, projection } = projectionContext("PARTICIPANT");
+  const game = {
+    id: bridge.gameId,
+    revision: 7,
+    participants: [],
+    waitlist: [{ canonicalUserId: projection.player.userId, phone: "79000000001" }],
+    metadata: {
+      canonicalRosterProjection: {
+        canonicalGameId: projection.canonicalGameId,
+        aggregateRevision: 8,
+        playerRevisions: { [projection.player.userId]: 4 },
+      },
+    },
+  };
+  const source = "scripts/nodered_games_nodes/fn_legacy_roster_projection_build.js";
+  const message = {
+    _legacyRosterBridge: { ...bridge, command: "READ_OWN_PROMOTION" },
+    _legacyRosterProjection: projection,
+  };
+  const [prepared] = run(source, { ...message, payload: [game] });
+  const [query, update] = prepared.payload;
+  assert.equal(query.revision, 7);
+  assert.equal(update.$set.participants[0].canonicalUserId, projection.player.userId);
+  assert.deepEqual(update.$set.waitlist, []);
+  const metadata = update.$set.metadata.canonicalRosterProjection;
+  assert.equal(metadata.aggregateRevision, 8);
+  assert.equal(metadata.playerRevisions[projection.player.userId], projection.aggregateRevision);
+  const after = { ...game, ...update.$set };
+  const [replayWrite, replay] = run(source, { ...message, payload: [after] });
+  assert.equal(replayWrite, null);
+  assert.equal(replay.statusCode, 200);
+  assert.equal(replay.payload.replayed, true);
+  const [lateWrite] = run(source, {
+    _legacyRosterBridge: { ...bridge, command: "JOIN_WAITLIST" },
+    _legacyRosterProjection: { ...projectionContext("WAITLISTED").projection,
+      commandId: "048fa9ef-7790-4320-a473-ecf3f7093660", aggregateRevision: 4 },
+    payload: [after],
+  });
+  assert.equal(lateWrite, null);
+  const [otherWrite, unchanged] = run(source, {
+    ...message,
+    payload: [{ ...game, waitlist: [{ canonicalUserId: "another-player", phone: "79000000001" }] }],
+  });
+  assert.equal(otherWrite, null);
+  assert.equal(unchanged.statusCode, 204);
+});
 
 test("canonical projection uses a guarded CAS and rebuilds the result roster snapshot", () => {
   const { bridge, projection } = projectionContext("PARTICIPANT");

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { composeLevelGameAnchorPublication } from '../lib/levelGameAnchorPublication.mjs';
@@ -119,7 +119,8 @@ const publicationPreimage = [
 const publicationPins = { operationInsertId: 'op-insert', gameWriteArgsId: 'game-args' };
 const nodes = composeLevelGameAnchorPublication(publicationPreimage, 'create', publicationPins);
 const prepare = new Function('msg', nodes.find(node => node.id.endsWith('v1_prepare')).func);
-const attach = new Function('msg', nodes.find(node => node.id.endsWith('v1_attach')).func);
+const attachNode = nodes.find(node => node.id.endsWith('v1_attach'));
+const attach = msg => new Function('msg', 'anchorBindingCrypto', attachNode.func)(msg, { createHash });
 
 test('publication retains the actual unified payment ACK and rejects a different branch', () => {
   const stable = nodes.find(node => node.id === 'game-revision-ack');
@@ -164,6 +165,13 @@ test('only an exact server-verified payment may project the original anchor befo
   const projected = attach({ ...wrapped, payload: [op] });
   assert.deepEqual(projected.query, write.query);
   assert.deepEqual(projected.payload.$set['settings.levelAnchor'], op.levelCreateAdmission.anchor);
+  assert.equal(projected.payload.$set['settings.levelAnchorOrigin'], 'LK1_HUB_VERIFIED_PAYMENT_V1');
+  const { minLevel, maxLevel } = rule;
+  const binding = createHash('sha256').update(JSON.stringify([
+    op.tenantKey, op.actorClientId, op.levelCreateAdmission.paymentRef, op.exerciseId, op.bookingId,
+    op.lk1.transactionId, slot.studioId, slot.roomId, start, end, minLevel, maxLevel,
+  ])).digest('hex');
+  assert.equal(projected.payload.$set['settings.levelAnchorBinding'], binding);
   assert.equal(projected._recordForResponse.settings.levelAnchor.ratingNumeric, 4);
   for (const rows of [[{ ...op, actorClientId: 'foreign' }], [{ ...op, lk1: { ...op.lk1, transactionId: 'foreign' } }],
     [{ ...op, levelCreateAdmission: { ...op.levelCreateAdmission, roomId: 'foreign' } }], [op, op], []]) {
@@ -190,8 +198,14 @@ test('a later verified PAID confirmation repairs a missing anchor with an anchor
   assert.equal(resolved.query.status, 'PAID');
   assert.equal(resolved.query.revision, 2);
   assert.deepEqual(resolved.query['settings.levelAnchor'], { $exists: false });
-  assert.deepEqual(resolved.payload, { $set: { 'settings.levelAnchor': op.levelCreateAdmission.anchor },
-    $inc: { revision: 1 } });
+  assert.deepEqual(resolved.payload, {
+    $set: {
+      'settings.levelAnchor': op.levelCreateAdmission.anchor,
+      'settings.levelAnchorOrigin': 'LK1_HUB_VERIFIED_PAYMENT_V1',
+      'settings.levelAnchorBinding': resolved._recordForResponse.settings.levelAnchorBinding,
+    },
+    $inc: { revision: 1 },
+  });
 });
 
 const mongoUri = process.env.LEVEL_WHOLE_COURT_REPLICA_TEST_URI;

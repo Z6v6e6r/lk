@@ -28,15 +28,26 @@ msg.payload = write.payload;
 delete msg._levelAnchorWrite;
 delete msg.error;
 if (anchor) {
+  const origin = 'LK1_HUB_VERIFIED_PAYMENT_V1';
+  const { tenantKey, actorClientId, paymentRef, exerciseId, bookingId, transactionId,
+    stationId, roomId, startsAt, endsAt, levelRestriction } = write.binding;
+  const bindingHash = anchorBindingCrypto.createHash('sha256').update(JSON.stringify([
+    tenantKey, actorClientId, paymentRef, exerciseId, bookingId, transactionId,
+    stationId, roomId, startsAt, endsAt, levelRestriction.minLevel, levelRestriction.maxLevel,
+  ])).digest('hex');
+  const projection = { 'settings.levelAnchor': anchor, 'settings.levelAnchorOrigin': origin,
+    'settings.levelAnchorBinding': bindingHash };
   if (write.binding.storedPaidStatus) {
     // Repair a prior verified confirmation without rewriting payment data.
     msg.query.status = write.binding.storedPaidStatus;
     msg.query['settings.levelAnchor'] = { $exists: false };
-    msg.payload = { $set: { 'settings.levelAnchor': anchor }, $inc: { revision: 1 } };
+    msg.payload = { $set: projection, $inc: { revision: 1 } };
   } else {
-    msg.payload.$set['settings.levelAnchor'] = anchor;
+    Object.assign(msg.payload.$set, projection);
   }
   msg._recordForResponse.settings.levelAnchor = anchor;
+  msg._recordForResponse.settings.levelAnchorOrigin = origin;
+  msg._recordForResponse.settings.levelAnchorBinding = bindingHash;
 }
 return msg;`;
 
@@ -79,11 +90,12 @@ export function composeLevelGameAnchorPublication(flow, createId, { operationIns
       clientNode: operationInsert.clientNode, mode: 'collection', collection: operationInsert.collection,
       operation: 'find', output: 'toArray', maxTimeMS: '2000', handleDocId: false, wires: [[ids.attach]] },
     { id: ids.attach, z: tab, type: 'function', name: 'Attach immutable CREATE anchor', func: attach,
+      libs: [{ var: 'anchorBindingCrypto', module: 'crypto' }],
       outputs: 1, wires: [[gameWriteArgsId]] },
     { id: ids.catch, z: tab, type: 'catch', name: 'Preserve confirmed payment on anchor lookup error',
       scope: [ids.find], uncaught: false, wires: [[ids.attach]] },
   ];
   new Function('msg', prepare);
-  new Function('msg', attach);
+  new Function('msg', 'anchorBindingCrypto', attach);
   return flow.map(node => node === create ? { ...node, wires: [[ids.prepare], ...node.wires.slice(1)] } : node).concat(nodes);
 }

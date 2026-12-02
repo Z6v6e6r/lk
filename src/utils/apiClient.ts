@@ -3134,6 +3134,7 @@ export interface AmericanoResultsResponse {
 
 export interface PadelGamePlayer {
   memberKey?: string | null;
+  canonicalUserId?: string | null;
   membershipId?: string | null;
   vivaBookingId?: string | null;
   membershipGeneration?: number | null;
@@ -3143,7 +3144,7 @@ export interface PadelGamePlayer {
   photo?: string | null;
   rating?: string | null;
   ratingNumeric?: number | null;
-  source?: "ORGANIZER" | "INVITE_LINK" | "MANUAL_LIST" | "MANUAL_PHONE" | "ADMIN" | "PARTNER_API";
+  source?: "ORGANIZER" | "INVITE_LINK" | "MANUAL_LIST" | "MANUAL_PHONE" | "ADMIN" | "PARTNER_API" | "CANONICAL_ROSTER";
   status?: "CONFIRMED" | "WAITLIST" | "PENDING";
 }
 
@@ -6377,6 +6378,7 @@ function normalizePadelGamePlayer(item: unknown): PadelGamePlayer | null {
 
   return {
     memberKey: memberKey ?? null,
+    canonicalUserId: pickString(item, ["canonicalUserId"]),
     membershipId: membershipId ?? null,
     vivaBookingId: pickString(item, ["vivaBookingId", "bookingId"]) ?? null,
     membershipGeneration: pickNumeric(item, ["membershipGeneration"]) ?? null,
@@ -8157,6 +8159,13 @@ async function hydratePadelGameRecordAfterWrite(
 
 export type PadelGameRosterCommand = "JOIN_GAME" | "JOIN_WAITLIST";
 
+export function readPadelGameInvitationId(value: string | null | undefined): string | null {
+  const id = value?.trim() || "";
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+    ? id.toLowerCase()
+    : null;
+}
+
 export interface PadelGameRosterCommandResult {
   commandId: string;
   replayed: boolean;
@@ -8233,6 +8242,27 @@ export async function apiCommandPadelGameRoster(
       status: 503,
     };
   }
+  return executePadelGameRosterCommand(gameId, {
+    command,
+    ...(options.invitationId?.trim() ? { invitationId: options.invitationId.trim() } : {}),
+  }, options.idempotencyKey);
+}
+
+export async function apiReadPadelGameRosterPromotion(
+  gameIdRaw: string,
+): Promise<ApiResult<PadelGameRosterCommandResult>> {
+  const gameId = gameIdRaw.trim();
+  if (!gameId || !LEGACY_ROSTER_BRIDGE_ENABLED) {
+    return { data: null, error: null, status: 204 };
+  }
+  return executePadelGameRosterCommand(gameId, { command: "READ_OWN_PROMOTION" });
+}
+
+async function executePadelGameRosterCommand(
+  gameId: string,
+  body: { command: PadelGameRosterCommand | "READ_OWN_PROMOTION"; invitationId?: string },
+  idempotencyKey?: string,
+): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const response = await request<unknown>(
     `/lk/games/${encodeURIComponent(gameId)}/roster-command`,
     {
@@ -8241,14 +8271,14 @@ export async function apiCommandPadelGameRoster(
       baseUrl: getServ2Origin() || "",
       retries: 0,
       headers: {
-        "Idempotency-Key": options.idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
+        "Idempotency-Key": idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
       },
-      body: JSON.stringify({
-        command,
-        ...(options.invitationId?.trim() ? { invitationId: options.invitationId.trim() } : {}),
-      }),
+      body: JSON.stringify(body),
     },
   );
+  if (body.command === "READ_OWN_PROMOTION" && response.status === 204) {
+    return { data: null, error: null, status: 204 };
+  }
   return parsePadelGameRosterCommandResult(response, gameId);
 }
 

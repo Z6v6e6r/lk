@@ -197,6 +197,7 @@ function AppContent() {
       return {
         enabled: false,
         gameId: null as string | null,
+        invitationId: null as string | null,
         cabinetUrl: DEFAULT_CABINET_URL,
         openChat: false,
       };
@@ -249,6 +250,7 @@ function AppContent() {
     return {
       enabled,
       gameId: gameId || null,
+      invitationId: current.searchParams.get("invitationId"),
       cabinetUrl,
       openChat,
     };
@@ -848,6 +850,7 @@ function AppContent() {
           ).toString();
         }}
         openGameId={joinRouteData.gameId}
+        openGameInvitationId={joinRouteData.invitationId}
         openChat={joinRouteData.openChat}
         createFromBooking={null}
         publicCreateEntry={false}

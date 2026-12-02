@@ -35,6 +35,8 @@ import type {
 import {
   apiCheckMasterServicePromoCode,
   apiCommandPadelGameRoster,
+  apiReadPadelGameRosterPromotion,
+  readPadelGameInvitationId,
   apiConfirmPadelGameRosterPayment,
   apiFetchMasterServicePromoDiscounts,
   apiFetchBookings,
@@ -203,6 +205,7 @@ interface GamesPageProps {
   onBack: () => void;
   openChat?: boolean;
   openGameId?: string | null;
+  openGameInvitationId?: string | null;
   createFromBooking?: GamesCreateFromBookingData | null;
   initialGameRecord?: PadelGameRecord | null;
   publicCreateEntry?: boolean;
@@ -4887,6 +4890,7 @@ function getGeoErrorMessage(error: GeolocationPositionError): string {
 export default function GamesPage({
   onBack,
   openGameId = null,
+  openGameInvitationId = null,
   openChat = false,
   createFromBooking = null,
   initialGameRecord = null,
@@ -4983,6 +4987,9 @@ export default function GamesPage({
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>({});
   const [chatUnreadByGame, setChatUnreadByGame] = useState<Record<string, number>>({});
   const [gameRecordId, setGameRecordId] = useState<string | null>(null);
+  const rosterInvitationId = gameRecordId && gameRecordId === openGameId?.trim()
+    ? readPadelGameInvitationId(openGameInvitationId)
+    : null;
   const [gameRecordStatus, setGameRecordStatus] = useState<string | null>(null);
   const [gamePaymentUrl, setGamePaymentUrl] = useState<string | null>(null);
   const [gamePaid, setGamePaid] = useState<boolean | null>(null);
@@ -8358,6 +8365,43 @@ export default function GamesPage({
     () => detailsWaitlist.some((player) => isCurrentUserPlayer(player)),
     [detailsWaitlist, isCurrentUserPlayer],
   );
+  const hasUnlinkedCanonicalWaitlist = detailsWaitlist.some((player) => (
+    player.source === "CANONICAL_ROSTER" && !player.phone && player.id === player.canonicalUserId
+  ));
+  useEffect(() => {
+    if (!LEGACY_ROSTER_BRIDGE_ENABLED || step !== "details" || !gameRecordId
+      || (!isCurrentUserInWaitlist && !hasUnlinkedCanonicalWaitlist)
+      || isCurrentUserConfirmedParticipant || !profileId) return;
+    const observedGameId = gameRecordId;
+    let active = true;
+    let checking = false;
+    const refresh = async () => {
+      if (document.hidden || checking) return;
+      checking = true;
+      try {
+        const promotion = await apiReadPadelGameRosterPromotion(observedGameId);
+        if (!active || promotion.data?.relation !== "PARTICIPANT") return;
+        const refreshed = await apiFetchPadelGameRecord(observedGameId, { cache: "no-store" });
+        if (!active || refreshed.data?.id !== observedGameId) return;
+        upsertGameRecordInStores(refreshed.data, { activeMode: "if_exists" });
+        setParticipants(refreshed.data.participants ?? []);
+        setWaitlistPlayers(refreshed.data.waitlist ?? []);
+      } catch {
+        // A transient read failure leaves the displayed roster intact.
+      } finally {
+        checking = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [gameRecordId, hasUnlinkedCanonicalWaitlist, isCurrentUserConfirmedParticipant,
+    isCurrentUserInWaitlist, profileId, step, upsertGameRecordInStores]);
   const hasCurrentUserIdentityInDetails = Boolean((profileId || "").trim() || profilePhoneNorm);
   const detailsSplitPaymentMetadata = useMemo<Record<string, unknown> | null>(() => (
     isRecordObject(detailsMetadata.splitPayment) ? detailsMetadata.splitPayment : null
@@ -14566,7 +14610,9 @@ export default function GamesPage({
           )
         : null;
       if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
-        const reservation = await apiCommandPadelGameRoster(gameRecordId, "JOIN_GAME");
+        const reservation = await apiCommandPadelGameRoster(gameRecordId, "JOIN_GAME", {
+          invitationId: rosterInvitationId,
+        });
         canonicalReservationId = reservation.data?.reservationId ?? null;
         if (
           reservation.error
@@ -15072,6 +15118,7 @@ export default function GamesPage({
     gameRecordId,
     activeGameRecord,
     joiningSplitPayment,
+    rosterInvitationId,
     profileId,
     profilePhoneNorm,
     profilePhone,
@@ -15142,6 +15189,7 @@ export default function GamesPage({
         const commandResult = await apiCommandPadelGameRoster(
           gameRecordId,
           detailsHasFreeSlots ? "JOIN_GAME" : "JOIN_WAITLIST",
+          { invitationId: rosterInvitationId },
         );
         if (commandResult.error) {
           setGameRosterError(
@@ -15221,6 +15269,7 @@ export default function GamesPage({
   }, [
     canCurrentUserJoinGameInDetails,
     gameRecordId,
+    rosterInvitationId,
     profileId,
     profilePhoneNorm,
     profilePhone,
