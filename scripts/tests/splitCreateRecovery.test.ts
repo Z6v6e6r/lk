@@ -265,3 +265,53 @@ test('attempt references remain bounded and are cleared only after LK persistenc
   for (let i = 0; i < 63; i++) store.begin(`extra-${i}`, 'ref');
   assert.throws(() => store.begin('overflow', 'ref'), /LIMIT/);
 });
+
+test('actual CREATE adapter recovers a legacy subscription after 499 and retries with the original receipt only', async () => {
+  const h = harness();
+  const publishedRef = 'server-original-legacy-ref';
+  let reads = 0;
+  h.context.request = async (path, options) => {
+    h.calls.push({ method: options.method, path });
+    if (++reads === 1) return pending();
+    return { status: 200, error: null, data: {
+      ...success(), referenceSource: 'LEGACY_DAILY_RECEIPT', paymentRef: publishedRef, existingCardOnly: false,
+      maxClientsCount: 4, spot: 1, subscriptionVisitCount: 2, directionId: 4588, exerciseTypeId: 1613,
+      toTime: '2035-01-02T08:30:00+03:00', shareAmount: null, shareAmountMinor: null, deadlineAt: null,
+      assembleDeadlineAt: '2035-01-01T04:00:00.000Z',
+    } };
+  };
+  const params = { ...h.params, toTime: '08:30', maxClientsCount: 4 };
+  const result = await h.run({}, params);
+  assert.equal(result.status, 200);
+  assert.equal((result.data as { paymentRef: string }).paymentRef, publishedRef);
+  assert.equal(h.context.splitCreateAttempts.paymentRef(binding.operationId), publishedRef);
+  assert.equal((await h.run({}, { ...params, paymentRef: 'different-local-ref' })).status, 200);
+  assert.deepEqual(h.calls.map(call => call.method), ['POST', 'GET', 'GET', 'GET']);
+});
+
+test('the strict browser lookup does not merge different physical documents sharing a public game id', async () => {
+  const h = harness();
+  const raw = (physicalId: string) => ({ _id: physicalId, id: 'public-game' });
+  let secondPhysicalId = 'different-row';
+  Object.assign(h.context, {
+    IS_DEV_RELEASE_CHANNEL: false, getServ2Origin: () => '',
+    extractPadelGameRecordList: (data: { games: { id: string }[] }) => data.games.map(row => ({ id: row.id })),
+    extractPadelGameRecordListTotal: (data: { total: number }) => data.total,
+    extractPadelGameRecordListHasMore: () => false,
+    mergePadelGameRecord: () => assert.fail('strict recovery never merges alias records'),
+    request: async (path: string) => {
+      const query = new URL(path, 'https://example.test').searchParams;
+      assert.equal(query.get('recoveryExact'), 'true');
+      const games = [raw(query.has('bookingIds') ? 'original-row' : secondPhysicalId)];
+      return { data: { games, total: games.length, exactDocumentCount: games.length }, error: null, status: 200 };
+    },
+  });
+  vm.runInContext(emitApiFunctions('apiFetchPadelGamesByBookingReferences').replace(/^export /, ''), h.context);
+  const lookup = (h.context as unknown as {
+    apiFetchPadelGamesByBookingReferences: (ref: string, ids: string[], options: { requirePhysicalMatchCount: boolean }) =>
+      Promise<{ data: { complete: boolean } }>;
+  }).apiFetchPadelGamesByBookingReferences;
+  assert.equal((await lookup('original-ref', [id(6)], { requirePhysicalMatchCount: true })).data.complete, false);
+  secondPhysicalId = 'original-row';
+  assert.equal((await lookup('original-ref', [id(6)], { requirePhysicalMatchCount: true })).data.complete, true);
+});

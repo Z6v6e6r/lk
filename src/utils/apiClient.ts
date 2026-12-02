@@ -8382,6 +8382,7 @@ export async function apiConfirmPadelGamePayment(
 export async function apiFetchPadelGamesByBookingReferences(
   paymentRefRaw: string | string[],
   bookingIdsRaw: string[] = [],
+  options: { requirePhysicalMatchCount?: boolean } = {},
 ) {
   const paymentRefs = Array.from(new Set(
     (Array.isArray(paymentRefRaw) ? paymentRefRaw : [paymentRefRaw])
@@ -8422,6 +8423,7 @@ export async function apiFetchPadelGamesByBookingReferences(
   });
 
   const recordsById = new Map<string, PadelGameRecord>();
+  const physicalIds = new Map<string, string>();
   let firstError: ApiError | null = null;
   let firstErrorStatus: ApiStatus = null;
   let firstSuccessStatus: ApiStatus = null;
@@ -8430,6 +8432,7 @@ export async function apiFetchPadelGamesByBookingReferences(
 
   for (const query of queryVariants) {
     if (!IS_DEV_RELEASE_CHANNEL) query.set("_ts", String(Date.now()));
+    if (options.requirePhysicalMatchCount) query.set("recoveryExact", "true");
     const response = await request<unknown>(`/lk/games?${query.toString()}`, {
       method: "GET",
       baseUrl,
@@ -8450,16 +8453,32 @@ export async function apiFetchPadelGamesByBookingReferences(
     const endpointHasMore = extractPadelGameRecordListHasMore(response.data);
     reportedTotal = Math.max(reportedTotal, endpointTotal ?? records.length);
     if (
-      endpointHasMore === true
+      (options.requirePhysicalMatchCount && (!isRecord(response.data) || response.data.exactDocumentCount !== records.length))
+      || endpointHasMore === true
       || (endpointTotal !== null && endpointTotal > records.length)
       || (endpointTotal === null && endpointHasMore === null)
     ) {
       complete = false;
     }
-    records.forEach((record) => {
-      if (!record.id) return;
-      recordsById.set(record.id, mergePadelGameRecord(recordsById.get(record.id), record));
-    });
+    if (options.requirePhysicalMatchCount) {
+      const rawGames = isRecord(response.data) && Array.isArray(response.data.games) ? response.data.games : [];
+      if (rawGames.length !== records.length) complete = false;
+      records.forEach(record => {
+        const rawRows = rawGames.filter(row => isRecord(row) && row.id === record.id);
+        const physicalId = rawRows.length === 1 ? rawRows[0]._id : null;
+        const previous = physicalIds.get(record.id);
+        if (!record.id || typeof physicalId !== "string" || !physicalId || (previous && previous !== physicalId)) {
+          complete = false;
+          return;
+        }
+        physicalIds.set(record.id, physicalId);
+        recordsById.set(record.id, record);
+      });
+    } else {
+      records.forEach(record => {
+        if (record.id) recordsById.set(record.id, mergePadelGameRecord(recordsById.get(record.id), record));
+      });
+    }
   }
 
   const games = Array.from(recordsById.values());
@@ -9356,6 +9375,7 @@ async function requestPadelSplitCreateWithPendingPoll(
     clientSubscriptionId: params.clientSubscriptionId || "", studioId: params.studioId, roomId: params.roomId,
     fromTime: `${params.date}T${params.fromTime}:00+03:00`,
     toTime: moscowBookingEndIso(params.date, params.fromTime, params.toTime),
+    maxClientsCount: params.maxClientsCount ?? undefined,
   };
   const query = new URLSearchParams({ operationId: binding.operationId });
   const recovered = await recoverSplitCreateResult(binding, (remainingMs) => runWithAbortTimeout(remainingMs,
@@ -9867,7 +9887,7 @@ interface MasterServicePromoDiscountParams extends MasterServicePromoCheckParams
   clientId: string;
 }
 
-export async function apiFetchMasterServicePrice(params: MasterServicePriceParams) {
+export async function apiFetchMasterServicePrice(params: MasterServicePriceParams & { exact?: boolean }) {
   const studioId = params.studioId?.trim() || null;
   const roomId = params.roomId?.trim() || null;
   const fromDate = params.date?.trim() || null;
@@ -9896,7 +9916,7 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
     resolvedByStudio ??
     fallbackMasterServiceId;
 
-  if (!masterServiceId) {
+  if (!masterServiceId || (params.exact && !explicitMasterServiceId)) {
     return {
       data: null as number | null,
       error: {
@@ -9922,7 +9942,7 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
   const subServiceIds =
     requestSubServiceIds.length > 0 ? requestSubServiceIds : fallbackSubServiceIds;
 
-  if (subServiceIds.length === 0) {
+  if (subServiceIds.length === 0 || (params.exact && requestSubServiceIds.length === 0)) {
     return {
       data: null as number | null,
       error: {
@@ -9961,7 +9981,7 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
 
   const price =
     extractPriceAmountForSubServices(result.data, subServiceIds) ??
-    extractPriceAmount(result.data);
+    (params.exact ? null : extractPriceAmount(result.data));
   if (price === null) {
     return {
       data: null as number | null,
@@ -11772,17 +11792,24 @@ export async function apiGetCabinetHomeAdvertisingSettings() {
   } satisfies ApiResult<CabinetHomeAdvertisingSettings>;
 }
 
-export async function apiFetchPadelSplitPaymentPromoConfig() {
+export async function apiFetchPadelSplitPaymentPromoConfig(
+  exactSlot?: { date: string; studioId: string; roomId: string },
+) {
   const query = new URLSearchParams({
     force_ts: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
   });
+  if (exactSlot) {
+    query.set("forDate", exactSlot.date);
+    query.set("stationId", exactSlot.studioId);
+    query.set("roomId", exactSlot.roomId);
+  }
   const supportResponse = await requestSupportWithFallback<unknown>(
     `/advertising/split-payment-promo?${query.toString()}`,
     {
       method: "GET",
       retries: 1,
       cache: "no-store",
-      cacheTtlMs: DEV_SPLIT_PAYMENT_PROMO_CACHE_TTL_MS,
+      cacheTtlMs: exactSlot ? 0 : DEV_SPLIT_PAYMENT_PROMO_CACHE_TTL_MS,
       dedupe: true,
     },
   );
@@ -11793,6 +11820,18 @@ export async function apiFetchPadelSplitPaymentPromoConfig() {
       error: supportResponse.error,
       status: supportResponse.status,
     } satisfies ApiResult<PadelSplitPaymentPromoConfig>;
+  }
+
+  if (exactSlot) {
+    const raw = isRecord(supportResponse.data) && isRecord(supportResponse.data.data)
+      ? supportResponse.data.data : supportResponse.data;
+    if (supportResponse.status !== 200 || !isRecord(raw) || typeof raw.enabled !== "boolean"
+      || (raw.enabled === false && raw.selectedPromoId)) {
+      return {
+        data: null, status: supportResponse.status,
+        error: supportResponse.error || { status: supportResponse.status, message: "Тариф раздельной оплаты не подтверждён" },
+      } satisfies ApiResult<PadelSplitPaymentPromoConfig>;
+    }
   }
 
   return {

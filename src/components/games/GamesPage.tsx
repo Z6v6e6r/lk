@@ -1,7 +1,7 @@
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
-import { isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
+import { isLegacyDailySplitCreateResult, isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { isRequestTimeoutError, runWithAbortTimeout } from "../../utils/requestTimeout";
 import { BOOKING_CONVERSION_UNVERIFIED, evaluateBookingConversionEvidence } from "./bookingConversionEvidence";
@@ -100,7 +100,7 @@ import {
   savePendingPaidGameDraft,
   type PendingPaidGameDraft,
 } from "../../utils/paymentSync";
-import { persistServerGameDraftBeforeRedirect } from "../../utils/serverGameDraftPersistence";
+import { persistRecoveredSubscriptionGame, persistServerGameDraftBeforeRedirect } from "../../utils/serverGameDraftPersistence";
 import {
   getPendingSplitRosterPaymentConfirmation,
   removePendingSplitRosterPaymentConfirmation,
@@ -11110,17 +11110,49 @@ export default function GamesPage({
     const organizerPaymentStatus = paymentResult.data.paymentUrl ? "PAYMENT_PENDING" : "PAID";
     const recoveredCreate = isRecordObject(paymentResult.data.raw)
       && paymentResult.data.raw.recovery === "SPLIT_CREATE_RESULT_V1";
+    const legacyRecovery = isLegacyDailySplitCreateResult(paymentResult.data.raw);
+    const existingCardOnly = legacyRecovery && isRecordObject(paymentResult.data.raw)
+      && paymentResult.data.raw.existingCardOnly === true;
+    let legacyShare: number | null = null;
+    if (legacyRecovery && !existingCardOnly) {
+      if (!studioMasterServiceId || subServiceIds.length !== 1) {
+        setGameCreationPending(true);
+        setPayError("Не удалось однозначно определить тариф исходной брони. Карточка пока не создана.");
+        setLoadingPay(false);
+        return;
+      }
+      const [exactQuote, pricingPolicy] = await Promise.all([
+        apiFetchMasterServicePrice({
+          date: fromDate, fromTime, toTime, studioId, roomId: courtId, subServiceIds,
+          masterServiceId: studioMasterServiceId, exact: true,
+        }),
+        apiFetchPadelSplitPaymentPromoConfig({ date: fromDate, studioId, roomId: courtId }),
+      ]);
+      if (!isCurrentCreation()) { setLoadingPay(false); return; }
+      const shareMinor = Math.round((exactQuote.data ?? 0) * 100 / splitShareCount);
+      if (pricingPolicy.error || pricingPolicy.data?.enabled !== false || exactQuote.error || !Number.isSafeInteger(shareMinor) || shareMinor <= 0 || shareMinor > 1_000_000) {
+        setGameCreationPending(true);
+        setPayError("Не удалось подтвердить стоимость исходной брони. Карточка пока не создана.");
+        setLoadingPay(false);
+        return;
+      }
+      legacyShare = shareMinor / 100;
+    }
     const splitDeadlineAt = paymentResult.data.deadlineAt
       ?? (recoveredCreate ? null : new Date(Date.now() + SPLIT_PAYMENT_DEADLINE_MINUTES * 60 * 1000).toISOString());
     const resolvedDirectionId = paymentResult.data.directionId ?? SPLIT_OPEN_GAME_DIRECTION_ID;
     const resolvedExerciseTypeId = paymentResult.data.exerciseTypeId ?? SPLIT_OPEN_GAME_EXERCISE_TYPE_ID;
-    const resolvedSplitShareAmount = paymentResult.data.shareAmount ?? shareAmount;
+    const resolvedSplitShareAmount = legacyShare ?? paymentResult.data.shareAmount ?? shareAmount;
     const resolvedSplitShareAmountMinor = paymentResult.data.shareAmountMinor ?? Math.round(resolvedSplitShareAmount * 100);
-    const resolvedBaseShareAmount = paymentResult.data.baseShareAmount ?? baseShareAmount;
+    const resolvedBaseShareAmount = legacyShare === null
+      ? paymentResult.data.baseShareAmount ?? baseShareAmount
+      : DEFAULT_PADEL_SPLIT_PAYMENT_PROMO_CONFIG.baseShareAmount / splitShareCount;
     const resolvedBaseShareAmountMinor = paymentResult.data.baseShareAmountMinor ?? Math.round(resolvedBaseShareAmount * 100);
-    const resolvedDiscountAmount = paymentResult.data.discountAmount ?? discountAmount;
+    const resolvedDiscountAmount = legacyShare === null ? paymentResult.data.discountAmount ?? discountAmount : 0;
     const resolvedDiscountAmountMinor = paymentResult.data.discountAmountMinor ?? Math.round(resolvedDiscountAmount * 100);
-    const resolvedSplitTotalAmount = paymentResult.data.totalAmount ?? resolvedTotalAmount;
+    const resolvedSplitTotalAmount = legacyShare === null
+      ? paymentResult.data.totalAmount ?? resolvedTotalAmount
+      : Math.round(legacyShare * splitShareCount * 100) / 100;
     const resolvedOneTimeBaseAmount = paymentResult.data.oneTimeBaseAmount
       ?? DEFAULT_PADEL_SPLIT_PAYMENT_PROMO_CONFIG.baseShareAmount;
     const splitMetadata = {
@@ -11171,8 +11203,10 @@ export default function GamesPage({
     };
     const allRelatedPhones = buildGameAllRelatedPhones({
       organizerPhone: clientPhone ?? organizerPlayer.phone ?? null,
-      participants: normalizedParticipants.slice(0, splitShareCount),
-      waitlist: waitlistPlayers,
+      participants: legacyRecovery
+        ? [{ ...organizerPlayer, id: clientId, phone: clientPhone, source: "ORGANIZER", status: "CONFIRMED" }]
+        : normalizedParticipants.slice(0, splitShareCount),
+      waitlist: legacyRecovery ? [] : waitlistPlayers,
       splitPaymentPhones: [clientPhone ?? organizerPlayer.phone ?? null],
     });
 
@@ -11220,7 +11254,7 @@ export default function GamesPage({
         ratingGame: effectiveRatingGame,
         minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
         maxRating: effectiveRatingGame ? (RATING_LABELS[maxRating] ?? null) : null,
-        isPrivate,
+        isPrivate: legacyRecovery || isPrivate,
         payMode: "split",
       },
       invite: {
@@ -11228,8 +11262,10 @@ export default function GamesPage({
         waitlistEnabled: true,
         maxPlayers: splitShareCount,
       },
-      participants: normalizedParticipants.slice(0, splitShareCount),
-      waitlist: waitlistPlayers,
+      participants: legacyRecovery
+        ? [{ ...organizerPlayer, id: clientId, phone: clientPhone, source: "ORGANIZER", status: "CONFIRMED" }]
+        : normalizedParticipants.slice(0, splitShareCount),
+      waitlist: legacyRecovery ? [] : waitlistPlayers,
       metadata: {
         paymentRef,
         bookingIds: resolvedBookingIds,
@@ -11240,18 +11276,18 @@ export default function GamesPage({
         ...buildGameOptionalMetadataFields({
           gameTitle: gameTitleDraft,
           participantComment: gameParticipantCommentDraft,
-          joinPrice: gameJoinPriceDraft,
+          joinPrice: legacyRecovery ? "" : gameJoinPriceDraft,
         }),
         sourceMode: "create",
-        allRelatedPhones,
+        allRelatedPhones: legacyRecovery ? buildGameAllRelatedPhones({ organizerPhone: clientPhone }) : allRelatedPhones,
         splitPayment: splitMetadata,
         ...publicCreatePreciseRatingMetadata,
-        ...buildCommunityAutopublishMetadataFields(buildCommunityAutopublishMetadata()),
+        ...(!legacyRecovery ? buildCommunityAutopublishMetadataFields(buildCommunityAutopublishMetadata()) : {}),
       },
     };
 
     if (!paymentResult.data.paymentUrl && resolvedPaymentAmount <= 0) {
-      const directCreateResult = await apiCreatePadelGameRecord({
+      const paidPayload: PadelGameRecordPayload = {
         ...payload,
         status: "PAID",
         payment: {
@@ -11259,10 +11295,15 @@ export default function GamesPage({
           paid: true,
           paidAt,
         },
-      });
+      };
+      const directCreateResult = legacyRecovery
+        ? await persistRecoveredSubscriptionGame(paidPayload, existingCardOnly, isCurrentCreation)
+          .then(result => ({ data: result.record, error: result.error ? { message: result.error } : null }))
+        : await apiCreatePadelGameRecord(paidPayload);
       if (!isCurrentCreation()) { setLoadingPay(false); return; }
 
       if (!directCreateResult.data?.id) {
+        if (legacyRecovery && !existingCardOnly) setGameCreationPending(true);
         setPayError(directCreateResult.error?.message || "Не удалось создать split-игру");
         setLoadingPay(false);
         return;
@@ -11272,7 +11313,7 @@ export default function GamesPage({
       completePadelSplitCreate(paymentResult.data.operationId);
       const fallbackInviteUrl = buildInviteFallbackUrl(createdRecord.id);
       upsertGameRecordInStores(createdRecord, { communityMode: "upsert" });
-      void runPaidGameCommunityMembershipAndPublication(createdRecord, "direct_create");
+      if (!legacyRecovery) void runPaidGameCommunityMembershipAndPublication(createdRecord, "direct_create");
       setGameRecordId(createdRecord.id);
       setGameRecordStatus(createdRecord.status ?? "PAID");
       setInviteLink(resolveGameInviteUrl(createdRecord) ?? fallbackInviteUrl);

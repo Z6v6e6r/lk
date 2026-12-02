@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { PadelGameRecordPayload } from "../../src/utils/apiClient.ts";
 import {
   isExactServerGameDraftReadback,
   persistServerGameDraftWithReadback,
+  persistRecoveredSubscriptionGameWithReadback,
   type ServerGameDraftApiResult,
 } from "../../src/utils/serverGameDraftPersistencePolicy.ts";
 
@@ -167,4 +169,63 @@ test("draft persistence fails closed when readback never matches", async () => {
 
   assert.equal(result.record, null);
   assert.match(result.error ?? "", /не подтвердил сохранение/i);
+});
+
+test("late 90-minute legacy result creates one private card and reads it back after the LK response is lost", async () => {
+  const b = { ...payload.booking, exerciseId: "exercise-1", vivaExerciseId: "exercise-1" };
+  const recoveredPayload = {
+    ...payload, paymentRef: "original-legacy-fixture", status: "PAID" as const, booking: b,
+    settings: { isPrivate: true, payMode: "split" as const }, invite: { maxPlayers: 4 },
+    payment: { ...payload.payment, amount: 0, paid: true, paymentUrl: null },
+    metadata: { ...payload.metadata, paymentRef: "original-legacy-fixture", splitPayment: {
+      selectedPaymentMode: "subscription", organizerBookingId: bookingId, vivaExerciseId: b.exerciseId,
+    } },
+  };
+  const expected = { ...record, ...recoveredPayload, id: record.id };
+  let saved: ServerGameDraftApiResult["data"] = null;
+  let writes = 0;
+  const dependencies = {
+    lookup: async (ref: string, ids: string[]) => {
+      assert.equal(ref, recoveredPayload.paymentRef);
+      assert.deepEqual(ids, [bookingId]);
+      return { data: saved, status: 200, error: null, missing: saved === null };
+    },
+    createGame: async (request: PadelGameRecordPayload, options: { retries: number; keepalive: boolean }) => {
+      writes++;
+      assert.equal(request.settings?.isPrivate, true);
+      assert.equal(request.booking.exerciseId, b.exerciseId);
+      assert.equal(request.payment?.amount, 0);
+      assert.equal(request.payment?.paymentUrl, null);
+      assert.deepEqual(options, { retries: 0, keepalive: true });
+      saved = expected;
+      throw new Error("response lost after LK card write");
+    },
+    readbackDelaysMs: [0],
+  };
+  const blocked = await persistRecoveredSubscriptionGameWithReadback(recoveredPayload, true, () => true, dependencies);
+  assert.equal(blocked.record, null);
+  assert.equal(writes, 0, "a historical row without the original organizer receipt can only read");
+  const restored = await persistRecoveredSubscriptionGameWithReadback(recoveredPayload, false, () => true, dependencies);
+  assert.equal(restored.record?.id, expected.id);
+  const retry = await persistRecoveredSubscriptionGameWithReadback(recoveredPayload, false, () => true, dependencies);
+  assert.equal(retry.record?.id, expected.id);
+  assert.equal(retry.reused, true);
+  assert.equal(writes, 1);
+  saved = { ...expected, settings: { ...expected.settings, isPrivate: false } };
+  const publicCard = await persistRecoveredSubscriptionGameWithReadback(recoveredPayload, false, () => true, dependencies);
+  assert.equal(publicCard.record, null);
+  assert.equal(writes, 1, "an exact public card must not be shared or overwritten");
+});
+
+test("legacy recovery stops on incomplete or conflicting reads and when the session changes", async () => {
+  const request = { ...payload, booking: { ...payload.booking, exerciseId: "exercise-1" } };
+  for (const [data, missing, current] of [
+    [null, false, true], [record, false, true], [null, true, false],
+  ] as const) {
+    const result = await persistRecoveredSubscriptionGameWithReadback(request, false, () => current, {
+      lookup: async () => ({ ...ok(data), missing }),
+      createGame: async () => assert.fail("no write without complete absence and a current session"),
+    });
+    assert.equal(result.record, null);
+  }
 });

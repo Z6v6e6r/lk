@@ -66,6 +66,26 @@ other binding fields. Their payment deadline remains null. The assembly deadline
 is the original target start minus 24 hours. Legacy paid rows lacking a canonical
 receipt remain unknown: no new payment window or checkout is invented.
 
+For older daily and per-event operation keys, the reader derives indexed keys
+from the authenticated player's complete Viva booking list. It accepts a
+single active first seat on the exact exercise only after checking owner,
+subscription, court, time and explicit zero paid, due and surcharge amounts.
+The legacy CREATE gateway records the original reference in the operation at
+insert and reclaim. Only an internal initial CREATE with a newly owned exercise
+can mint this receipt. JOIN, slot reuse and direct booking cannot mint it.
+
+An older row written before the receipt was introduced can reopen a matching
+private card. If the card is missing, it still requires support. An unproved
+historical row cannot establish that its first participant was the organizer.
+
+Recovery with an original receipt can write one private LK card. It suppresses
+community publication, uses the verified single-service ordinary court quote
+and leaves the original booking and subscription consumption untouched. Unknown,
+multi-service or promo prices require resolution before a card can be saved.
+The browser checks both original aliases for conflicting rows. Archived matches
+count as conflicts without returning archived details. A lost card-write response
+is resolved by reading the card back with the original reference.
+
 ## Timing diagnostics
 
 The incident's historic logs did not contain per-stage CREATE timing. Current
@@ -88,8 +108,15 @@ against a verified live-source snapshot. Raw flow, candidate and exact-graph
 contract stay outside Git in private directories. The source SHA and provenance
 are checked; recorded timestamps are never refreshed. The composer preserves all
 existing graph identity, order and wiring, changes four function bodies/library
-bindings, and appends the six-node GET reader. Its receipt insertion uses one
-exact guarded source anchor. No stale canonical flow is substituted for live code.
+bindings, and appends the six-node GET reader. Receipt insertion uses guarded source anchors. No stale canonical flow is substituted for live code.
+
+For an installed reader, pass `--update-reader <reader SHA256> <booking router
+SHA256> [canonical writer SHA256]` after the two paths. The optional writer pin
+enables new legacy card publication only when the graph uses the authenticated
+Viva-identity writer, revision and persistence readback, and the exact list
+reports physical matches. With verified exact lookup and no writer pin, legacy recovery
+can reopen an existing private card. Without exact lookup, recovery stays pending. The reader and the writer
+must be qualified together on the fresh candidate graph.
 
 Preparation is offline, not permission to apply. Before activation, obtain a fresh
 live preimage and active-runtime readback, confirm the reviewed delta, editor state,
