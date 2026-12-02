@@ -45,18 +45,27 @@ function levelGroupSubscriptionFields(row, source) {
     ...(row.subscriptionId ? { subscriptionId: row.subscriptionId } : {}),
   };
 }
+function levelGroupExistingBookingsUrl(ctx) {
+  const origin = ctx.levelGroupRebook?.origin ?? levelGroupVivaOrigin();
+  return `${origin}/end-user/api/v2/${ctx.tenantKey}/bookings?size=1000`;
+}
 function levelGroupReadExistingBookings(ctx) {
-  return trialHttp(ctx, 'level_group_existing_bookings',
-    `${levelGroupVivaOrigin()}/end-user/api/v2/${ctx.tenantKey}/bookings?size=1000`);
+  return trialHttp(ctx, 'level_group_existing_bookings', levelGroupExistingBookingsUrl(ctx));
 }
 function levelGroupExistingBookingResult(ctx) {
   const response = msg.payload;
   // Until provider pagination and the old writer are qualified, an incomplete list
   // cannot establish that this player is free to initiate a new checkout.
-  const url = levelGroupVivaOrigin() + '/end-user/api/v2/' + ctx.tenantKey + '/bookings?size=1000';
-  if (!trialCheckoutHttpVerified() || msg.url !== url || !levelGroupRecord(response) || response.last !== true
+  const url = levelGroupExistingBookingsUrl(ctx);
+  const rebookPage = ctx.levelGroupRebook ? trialHistoryPage(response, 0) : null;
+  if (!trialCheckoutHttpVerified() || msg.url !== url
+    || (rebookPage && (msg.statusCode !== 200 || !rebookPage.last))
+    || !levelGroupRecord(response) || response.last !== true
     || !Array.isArray(response.content) || response.totalElements !== response.content.length
-    || response.content.some(row => !levelGroupRecord(row) || !trialId(row.exercise?.id ?? row.exerciseId))) {
+    || response.content.some(row => !levelGroupRecord(row) || !trialId(row.exercise?.id ?? row.exerciseId)
+      || (ctx.levelGroupRebook && (!trialOwnerMatches(row, ctx.actorClientId)
+        || (row.exercise?.id !== undefined && row.exerciseId !== undefined
+          && trialId(row.exercise.id) !== trialId(row.exerciseId)))))) {
     return levelGroupCheckoutFailure(levelGroupUnavailable());
   }
   if (response.content.some(row => trialId(row.exercise?.id ?? row.exerciseId) === ctx.exerciseId)) {

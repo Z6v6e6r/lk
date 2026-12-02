@@ -16,7 +16,7 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
   if (original.includes('levelGroupBegin(')) throw new Error('LEVEL group checkout already composed');
   let source = original;
   let categorySource = '';
-  let checkoutSource = checkout();
+  const checkoutSource = checkout();
   if (managedSource !== null) {
     const category = extractSubscriptionPricePreviewSource({ source: managedSource,
       label: 'LEVEL group checkout owner classification', roots: ['resolveCategory'] });
@@ -64,6 +64,7 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
       + '    if (saved.fingerprint !== ctx.fingerprint)');
     source = replace(source, "if (ctx.step === 'checkout_find_legacy') {",
       "if (ctx.step === 'level_group_rebook_evidence') return levelGroupRebookEvidence(ctx);\n"
+      + "if (ctx.step === 'level_group_rebook_history') return levelGroupReadRebookHistory(ctx);\n"
       + "if (ctx.step === 'checkout_find_legacy') {");
     source = replace(source, "  return trialCheckoutMongo(ctx, 'checkout_find_legacy', 1,",
       "  if (ctx.levelGroupRebook) return trialCheckoutPending();\n"
@@ -83,10 +84,6 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
       "operationId: ctx.operationId, generation: ctx.levelGroupRebook?.newGeneration ?? 1,\n"
       + "    revision: ctx.levelGroupRebook?.newRevision ?? 1 }, { $set: { state: ctx.postOutcome, transactionId: ctx.transactionId,\n"
       + "      revision: (ctx.levelGroupRebook?.newRevision ?? 1) + 1, updatedAt:");
-    checkoutSource = replace(checkoutSource,
-      '  if (response.content.some(row => trialId(row.exercise?.id ?? row.exerciseId) === ctx.exerciseId)) {',
-      '  if (ctx.levelGroupRebook ? !levelGroupCancelledBookingMatches(ctx, response)\n'
-      + '    : response.content.some(row => trialId(row.exercise?.id ?? row.exerciseId) === ctx.exerciseId)) {');
   }
   source = replace(source, "'checkout_exercise_recheck') {",
     "'checkout_exercise_recheck') {\n"

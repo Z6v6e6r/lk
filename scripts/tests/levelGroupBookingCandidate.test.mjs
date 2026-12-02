@@ -77,7 +77,7 @@ function prepareOrdinaryDecision(sourceName, promoCode, fields, writer = ordinar
   return msg;
 }
 
-test('P0.3 causal ordinary rebook binds a cancelled predecessor and keeps its replay isolated', () => {
+test('ordinary rebook binds a terminal transaction to a cancelled booking through provider readback', () => {
   const context = { ...env, LK_TRAINING_LEVEL_REBOOK_FIXTURE_ENABLED: 'true' };
   const writer = run(candidateOrdinary, context);
   const target = { ...exercise, availableClientOneTimes: [] };
@@ -86,9 +86,12 @@ test('P0.3 causal ordinary rebook binds a cancelled predecessor and keeps its re
     schemaVersion: 2, tenantKey: 'synthetic', actorClientId: actor.id, exerciseId: exercise.id,
     operationId: 'original-attempt', transactionId: 'original-payment', state: 'CREATED', generation: 1, revision: 2,
     fingerprint: JSON.stringify([exercise.id, offer.id, 'one-time', null]) };
-  const cancelled = { id: 'cancelled-booking', exerciseId: exercise.id, clientId: actor.id, status: 'CANCELLED' };
-  const evidence = { tenantKey: old.tenantKey, actorClientId: actor.id, exerciseId: exercise.id,
-    transactionId: old.transactionId, bookingIds: [cancelled.id], transactionState: 'REFUNDED', observedAt: Date.now() };
+  const cancelled = { id: 'cancelled-booking', exerciseId: exercise.id, clientId: actor.id, status: 'CANCELLED',
+    transactionStatus: { transactionId: old.transactionId } };
+  const evidence = { tenantKey: old.tenantKey, clientId: actor.id, exerciseId: exercise.id,
+    transactionId: old.transactionId, transactionStatus: 'REFUNDED' };
+  const bookingHistory = { number: 0, totalPages: 1, last: true, totalElements: 1, content: [cancelled] };
+  const emptyActive = { number: 0, totalPages: 0, last: true, totalElements: 0, content: [] };
   const upsertAck = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
   const start = (operationId, saved = old) => {
     const msg = command();
@@ -101,17 +104,20 @@ test('P0.3 causal ordinary rebook binds a cancelled predecessor and keeps its re
   };
   const request = (operationId, code = 'ELIGIBLE') => {
     const msg = start(operationId);
-    assert.match(msg.url, /synthetic\/level-group-rebook\/original-payment$/);
+    assert.match(msg.url, /transactions\/original-payment\/status$/);
     assert.equal(msg.method, 'GET');
+    const observedAt = msg._subscriptionBooking.levelGroupRebook.observedAt;
     assert.ok(reply(writer, msg, evidence)[0]);
-    assert.match(msg.url, /bookings\?size=1000$/);
-    assert.ok(reply(writer, msg, { last: true, totalElements: 1, content: [cancelled] })[0]);
+    assert.match(msg.url, /bookings\/history\?includeCanceled=true&size=1000&page=0$/);
+    assert.ok(reply(writer, msg, bookingHistory)[0]);
+    assert.match(msg.url, /\/bookings\?size=1000$/);
+    assert.ok(reply(writer, msg, emptyActive)[0]);
     assert.ok(reply(writer, msg, target)[0]);
     assert.ok(reply(writer, msg, [offer])[0]);
     assert.ok(reply(writer, msg, target)[0]);
     assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
     const out = reply(writer, msg, decision(msg, { code, decision: code === 'ELIGIBLE' ? 'ALLOW' : 'DENY' }));
-    return { msg, out };
+    return { msg, out, observedAt };
   };
 
   const allowed = request('new-attempt');
@@ -121,7 +127,7 @@ test('P0.3 causal ordinary rebook binds a cancelled predecessor and keeps its re
   assert.deepEqual(options, { writeConcern: { w: 'majority', j: true } });
   assert.deepEqual(change.$push.rebookHistory, { operationId: old.operationId, transactionId: old.transactionId,
     fingerprint: old.fingerprint, generation: 1, revision: 2, bookingId: cancelled.id,
-    transactionState: 'REFUNDED', observedAt: evidence.observedAt });
+    transactionState: 'REFUNDED', observedAt: allowed.observedAt });
   const saved = { ...old, ...change.$set, rebookHistory: [change.$push.rebookHistory] };
   assert.equal(saved.generation, 2);
   assert.equal(saved.revision, 3);
@@ -175,24 +181,59 @@ test('P0.3 causal ordinary rebook binds a cancelled predecessor and keeps its re
     assert.equal(out[3], null);
     assert.equal(attempt.msg.statusCode, 202);
   }
-  const wrong = start('wrong-predecessor');
-  const refused = reply(writer, wrong, { ...evidence, transactionId: 'other-payment' });
-  assert.ok(refused[4]);
-  assert.equal(wrong.statusCode, 202);
-  assert.equal(refused[0], null);
+  for (const patch of [
+    { transactionId: 'other-payment' },
+    { transactionId: undefined },
+    { clientId: undefined },
+    { playerId: 'foreign-actor' },
+    { state: 'PAID' },
+    { transactionStatus: 'REFUND' },
+  ]) {
+    const wrong = start('wrong-predecessor');
+    const refused = reply(writer, wrong, { ...evidence, ...patch });
+    assert.ok(refused[4]);
+    assert.equal(wrong.statusCode, 202);
+    assert.equal(refused[0], null);
+  }
   for (const listing of [
     { content: [{ ...cancelled, status: 'CONFIRMED' }] },
     { content: [{ ...cancelled, state: 'ACTIVE' }] },
     { content: [{ ...cancelled, client: { id: 'foreign-actor' } }] },
+    { content: [{ ...cancelled, client: { clientId: 'foreign-actor' } }] },
+    { content: [{ ...cancelled, bookingStatus: 'ACTIVE' }] },
+    { content: [{ ...cancelled, canceled: false }] },
+    { content: [{ ...cancelled, transactionStatus: undefined }] },
+    { content: [{ ...cancelled, transactionId: 'other-payment' }] },
+    { content: [cancelled, { ...cancelled, id: 'duplicate-predecessor' }] },
     { content: [cancelled, { ...cancelled, id: 'other', exercise: { id: 'other-exercise' }, status: 'CONFIRMED' }] },
     { content: [cancelled], totalPages: 2 },
+    { content: [cancelled], number: undefined },
   ]) {
     const active = start('still-booked');
     assert.ok(reply(writer, active, evidence)[0]);
-    const out = reply(writer, active, { last: true, totalElements: listing.content.length, ...listing });
+    const out = reply(writer, active, { ...bookingHistory, totalElements: listing.content.length, ...listing });
     assert.ok(out[4]);
     assert.equal(out[0], null);
     assert.equal(active.statusCode, 202);
+  }
+  const active = start('booking-absent-from-history');
+  assert.ok(reply(writer, active, evidence)[0]);
+  assert.ok(reply(writer, active, bookingHistory)[0]);
+  const retry = reply(writer, active, { ...emptyActive, totalPages: 1, totalElements: 1,
+    content: [{ id: 'active-booking', exerciseId: exercise.id, state: 'ACTIVE' }] });
+  assert.ok(retry[4]);
+  assert.equal(retry[3], null);
+  assert.equal(active.statusCode, 202);
+  for (const [label, reads] of [
+    ['status', []], ['history', [evidence]], ['active', [evidence, bookingHistory]],
+  ]) {
+    const partial = start('partial-' + label);
+    for (const outcome of reads) assert.ok(reply(writer, partial, outcome)[0]);
+    const payload = { status: evidence, history: bookingHistory, active: emptyActive }[label];
+    const out = reply(writer, partial, payload, 206);
+    assert.ok(out[4]);
+    assert.equal(out[0], null);
+    assert.equal(out[3], null);
   }
   const rightPurchase = command({ source: 'subscription' });
   assert.ok(writer(rightPurchase)[0]);
