@@ -8,6 +8,7 @@ import { createFprState, fprProjection } from "../../src/components/tournaments/
 import { isTournamentFinalized } from "../lib/tournamentFinalization.mjs";
 import { planCommunityTournamentClose } from "../lib/communityMonthlyFinalization.mjs";
 import { buildAutoFinishNode } from "../lib/tournamentAutoFinishNodes.mjs";
+import { guardFprBroadcast } from "../nodered_fpr_cancel_broadcast.mjs";
 
 const legacyPrepare = fs.readFileSync("scripts/nodered_games_nodes/fn_tournament_prepare.js", "utf8");
 const legacyRecalculate = fs.readFileSync("scripts/nodered_games_nodes/fn_tournament_recalculate.js", "utf8");
@@ -457,6 +458,27 @@ test("real Mongo: cancellation and format restart are generation-scoped and leav
   assert.notEqual(generation, "forged");
   assert.equal((await cancel("event-1", generation, "other-host")).modifiedCount, 0);
   assert.equal((await cancel("event-1", "stale")).modifiedCount, 0);
+  const dispatchSource = fs.readFileSync("scripts/nodered_tournament_broadcast_nodes/fn_tournament_broadcast_dispatch.js", "utf8");
+  const dispatch = new Function("msg", guardFprBroadcast(dispatchSource, "dispatch"));
+  const [broadcastClaim] = dispatch({ _tournamentBroadcast: {
+    action: "start", selectionRequired: false, tournamentId: "event-1", tournamentMongoId: original._id,
+    fprProtocolGeneration: generation, commandTargets: [{ key: "default", boxId: "test-box" }],
+  } });
+  const beforeBroadcast = { ...broadcastClaim };
+  assert.equal((await collection.updateOne(...broadcastClaim.payload as Parameters<typeof collection.updateOne>)).modifiedCount, 1);
+  assert.equal((await cancel("event-1", generation)).modifiedCount, 0, "starting broadcast wins before any device reply");
+  const active = { ...broadcastClaim.payload[1].$set["params.broadcast"], status: "active" };
+  await collection.updateOne({ _id: original._id }, { $set: { "params.broadcast": active } });
+  const [broadcastStop] = dispatch({ _tournamentBroadcast: {
+    action: "stop", selectionRequired: false, tournamentId: "event-1", tournamentMongoId: original._id,
+    fprProtocolGeneration: generation, commandTargets: [{ key: "default", boxId: "test-box" }],
+    persistenceFilter: { "params.broadcast.active": true, "params.broadcast.status": "active",
+      "params.broadcast.operationId": active.operationId, "params.broadcast.updatedAt": active.updatedAt },
+  } });
+  assert.equal((await collection.updateOne(...broadcastStop.payload as Parameters<typeof collection.updateOne>)).modifiedCount, 1);
+  assert.equal((await collection.updateOne(...broadcastStop.payload as Parameters<typeof collection.updateOne>)).matchedCount, 0);
+  assert.equal((await cancel("event-1", generation)).modifiedCount, 0, "stopping broadcast still blocks cancellation");
+  await collection.replaceOne({ _id: original._id }, original);
   const beforeCancelCommand = command(original, generation);
   assert.equal(beforeCancelCommand.statusCode, 200);
 
@@ -467,6 +489,12 @@ test("real Mongo: cancellation and format restart are generation-scoped and leav
     await collection.replaceOne({ _id: original._id }, original);
   }
   assert.equal((await cancel("event-1", generation)).modifiedCount, 1);
+  const lostClaim = await collection.updateOne(...beforeBroadcast.payload as Parameters<typeof collection.updateOne>);
+  assert.equal(lostClaim.matchedCount, 0);
+  assert.equal(dispatch({ ...beforeBroadcast, payload: lostClaim })[1], null, "cancel wins before a device request");
+  const lostStop = await collection.updateOne(...broadcastStop.payload as Parameters<typeof collection.updateOne>);
+  assert.equal(lostStop.matchedCount, 0);
+  assert.equal(dispatch({ ...broadcastStop, payload: lostStop })[1], null, "cancel fences delayed stops too");
   assert.equal(await find("event-1"), null);
   const cancelled = await collection.findOne({ _id: original._id });
   assert.deepEqual(Object.keys(cancelled!).sort(), ["_id", "protocolCancellation", "tournamentType"]);
