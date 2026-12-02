@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createLevelPublicWholeCourtPreparation, LEVEL_PUBLIC_WHOLE_COURT_PREPARE } from '../lib/levelPublicWholeCourtPreparation.mjs';
 
-const authorization = 'Bearer synthetic-public-session-01';
+const authorization = `Bearer ${randomUUID()}`;
 const actor = { tenantId: 'organization-1', tenantKey: 'synthetic', actorId: 'actor-1', providerClientId: 'client-1' };
 const levelRestriction = { schemaVersion: 1, minLevel: 3.12501, maxLevel: 5.5 };
 const bindings = { ...actor, draftId: 'draft-1', operationId: 'attempt-1' };
