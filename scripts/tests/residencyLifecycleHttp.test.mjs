@@ -77,7 +77,7 @@ function response(body, status = 200) {
 
 function harness(engineConfig, createPolicy = () => ({ allowed: true }), options = {}) {
   const state = { paid: false, failed: false, subscription: null, createCalls: 0, activationCalls: 0, cupCalls: 0,
-    now: NOW.getTime(), lastCreateBody: null };
+    now: NOW.getTime(), lastCreateBody: null, paymentDate: "2026-11-18T09:05:00.000Z", providerAmount: 79000, createReply: null };
   const fetchImpl = async (url) => {
     if (url.endsWith("/profile")) return response({ id: CLIENT, phone: "+15550000000" });
     if (url.includes("/products/subscriptions/")) return response({ id: RESIDENCY_PRODUCT_ID, title: "Резидентство ПадлхАБ",
@@ -87,16 +87,17 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true }), options
     if (url.endsWith("/transactions") && !url.includes("/api/v1/transactions/")) {
       state.createCalls += 1;
       state.lastCreateBody = JSON.parse(arguments[1]?.body || "null");
-      return response({ id: TXN, paymentUrl: "https://bank.example/pay/1", toPay: 79000, paymentDueDate: "2026-11-18T09:20:00.000Z" });
+      return response(state.createReply ?? { id: TXN, paymentUrl: "https://bank.example/pay/1", toPay: 79000, paymentDueDate: "2026-11-18T09:20:00.000Z" });
     }
     if (url.includes("/api/v1/transactions/")) {
-      return response({ id: TXN, status: state.failed ? "CANCELLED" : state.paid ? "PAID" : "UNPAID", toPay: 79000,
-        paymentDate: "2026-11-18T09:05:00.000Z", client: { id: CLIENT },
+      return response({ id: TXN, status: state.failed ? "CANCELLED" : state.paid ? "PAID" : "UNPAID", toPay: state.providerAmount,
+        paymentDate: state.paymentDate, client: { id: CLIENT },
         products: [{ id: RESIDENCY_PRODUCT_ID, type: "SUBSCRIPTION", count: 1 }],
         refundSum: 0, transactionRefunds: [], cardPaymentInfo: { paymentUrl: "https://bank.example/pay/1" },
         paymentDueDate: "2026-11-18T09:20:00.000Z" });
     }
-    if (url.includes("/subscriptions?")) return response(state.subscription ? [state.subscription] : []);
+    if (url.includes("/subscriptions?")) return response(Array.isArray(state.subscription) ? state.subscription
+      : state.subscription ? [state.subscription] : []);
     if (url.includes("/residency-booking-refresh") || url.includes("/residency-booking-context")) {
       state.cupCalls += 1;
       if (url.includes("refresh")) state.activationCalls += 1;
@@ -124,7 +125,7 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true }), options
     });
   };
   const api = createResidencyLifecycleApi({ createLifecycle, createPolicy, ...options });
-  return { api, state, store };
+  return { api, state, store, createLifecycle };
 }
 
 const actor = { tenantId: TENANT, userId: USER, actorToken: "u".repeat(32) };
@@ -480,7 +481,7 @@ test("game sequence HTTP only admits the configured pilot and recovers the origi
   const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
   const config = { returnTargets: { widget: target, lk1training: target, lk1game: target } };
   const allow = () => ({ allowed: true, canCreate: true });
-  const { api, state } = harness(config, allow, { pilotPolicy: allow, sequentialTraining: true, sequentialGames: true });
+  const { api, state, createLifecycle } = harness(config, allow, { pilotPolicy: allow, sequentialTraining: true, sequentialGames: true });
   const closed = harness(config, allow, { pilotPolicy: allow });
   const consent = { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID };
   const headers = { "Idempotency-Key": KEY, "X-Residency-Return-Target": "lk1game" };
@@ -505,21 +506,80 @@ test("game sequence HTTP only admits the configured pilot and recovers the origi
   assert.equal(state.createCalls, 1);
 
   state.paid = true;
-  state.now = Date.parse("2026-11-18T09:06:00.000Z");
+  state.now = Date.parse("2026-11-18T09:21:00.000Z");
   const reconcile = eventId => api.handle(req("POST", `/lk/residency/orders/${orderId}/reconcile`,
     { eventId }, { "Idempotency-Key": KEY2 + eventId }));
+  state.paymentDate = "2026-11-18T08:00:00.000Z";
+  await createLifecycle(actor).sweepExpired({ tenantId: actor.tenantId });
+  await reconcile("game-predates");
+  assert.equal((await read()).body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(state.activationCalls, 0);
+  state.paymentDate = "2026-11-18T09:05:00.000Z";
+  state.providerAmount = 0;
+  await reconcile("game-zero-receipt");
+  assert.equal((await read()).body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(state.activationCalls, 0);
+  state.providerAmount = 79000;
   await reconcile("game-paid");
   const activating = await read();
   assert.equal(activating.body.state, ORDER_STATES.ACTIVATION_PENDING);
   assert.equal(activating.body.activeSubscriptionId, null);
   state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
     purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
+  await reconcile("game-unbound-instance");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription.transactionId = TXN;
+  state.subscription.transaction = { id: "another-transaction" };
+  await reconcile("game-conflicting-instance");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription.transaction = { id: TXN };
+  state.subscription.client = { id: "another-client" };
+  await reconcile("game-foreign-instance");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  delete state.subscription.client;
+  const issued = state.subscription;
+  state.subscription = { ...issued, subscriptionProductId: "another-product" };
+  await reconcile("game-conflicting-product-alias");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription = [issued, { ...issued, productId: "another-product", subscriptionId: "another-instance" }];
+  await reconcile("game-shared-transaction");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription = issued;
   await reconcile("game-active");
   const active = await read();
   assert.equal(active.body.state, ORDER_STATES.ACTIVE);
   assert.equal(active.body.orderId, orderId);
   assert.equal(active.body.activeSubscriptionId, SUB);
   assert.equal(state.createCalls, 1);
+});
+
+test("C06 split purchase without an original transaction ID stays unknown despite a matching issued instance", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const allow = () => ({ allowed: true, canCreate: true });
+  const { api, state } = harness({ returnTargets: { widget: target, lk1game: target } },
+    allow, { pilotPolicy: allow, sequentialGames: true });
+  state.createReply = { paid: true, toPay: 0 };
+  const headers = { "Idempotency-Key": KEY, "X-Residency-Return-Target": "lk1game" };
+  const create = () => api.handle(req("POST", "/lk/residency/orders",
+    { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID }, headers));
+  const { statusCode, body } = await create();
+  assert.equal(statusCode, 200);
+  const orderId = body.order.orderId;
+  assert.equal(body.order.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(body.order.payment.status, "UNKNOWN");
+  state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
+    purchaseDate: "2026-11-18T09:05:00.000Z", transactionId: TXN };
+  const replay = await api.handle(req("POST", `/lk/residency/orders/${orderId}/reconcile`, {}, { "Idempotency-Key": KEY2 }));
+  assert.equal(replay.body.order.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(replay.body.order.payment.status, "UNKNOWN");
+  assert.equal((await create()).body.order.orderId, orderId);
+  assert.equal(state.createCalls, 1);
+  assert.equal(state.activationCalls, 0);
 });
 
 test("game sequence concurrent replay cannot adopt a training order created on the same key", async () => {

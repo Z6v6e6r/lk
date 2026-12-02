@@ -122,6 +122,11 @@ export function createResidencyLifecycle(deps) {
 
   const nowIso = () => new Date(clock.now()).toISOString();
 
+  function hasGamePaymentBinding(order, receipt) {
+    return text(receipt?.providerTransactionId, 128) && iso(receipt.paidAt)
+      && Date.parse(receipt.paidAt) >= Date.parse(order.createdAt);
+  }
+
   function validateIdempotencyKey(key) {
     if (!text(key, 128) || key.length < 16 || /\s/.test(key)) {
       fail(400, "RESIDENCY_IDEMPOTENCY_KEY_REQUIRED", "A 16-128 character Idempotency-Key is required");
@@ -677,6 +682,7 @@ export function createResidencyLifecycle(deps) {
         tenantId, userId, orderId: order.orderId, mode,
         productId: product.productId, amountMinor: pricing.totalMinor, currency: product.currency,
         successUrl: returnTargets?.[returnTarget]?.successUrl, failUrl: returnTargets?.[returnTarget]?.failUrl,
+        ...(returnTarget === "lk1game" ? { requireCausalPayment: true } : {}),
       });
     } catch (error) {
       const rejected = error?.outcome === "REJECTED";
@@ -705,7 +711,8 @@ export function createResidencyLifecycle(deps) {
       });
       return { order: publicOrder(unresolved), idempotentReplay: false, recoveryRequired: true };
     }
-    if (payment.status === "UNCONFIRMED") {
+    if (payment.status === "UNCONFIRMED"
+      || (returnTarget === "lk1game" && payment.status === "PAID" && !hasGamePaymentBinding(order, payment))) {
       // The provider accepted the request but the result could not be verified. Keep the
       // transaction id that is already known so a later read recovers the late result.
       const transactionId = text(payment.providerTransactionId, 128) ? payment.providerTransactionId : null;
@@ -798,9 +805,13 @@ export function createResidencyLifecycle(deps) {
       read = await payments.read({
         tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
         amountMinor: order.pricing.totalMinor, providerTransactionId: order.payment.providerTransactionId,
+        ...(order.returnTarget === "lk1game" ? { requireCausalPayment: true } : {}),
       });
     } catch { return order; }
     if (read?.status === "PAID") {
+      if (order.returnTarget === "lk1game" && (!hasGamePaymentBinding(order, read)
+        || read.providerTransactionId !== order.payment.providerTransactionId
+        || read.amountMinor !== order.pricing.totalMinor)) return order;
       const paid = await transition(order, ORDER_STATES.PAID, {
         payment: { ...order.payment, status: "PAID", paymentUrl: null,
           paidAt: iso(read.paidAt) ? read.paidAt : nowIso(), lastCheckedAt: nowIso(), lastErrorCode: null },
@@ -1204,6 +1215,8 @@ export function createResidencyLifecycle(deps) {
       || (order.state === ORDER_STATES.PENDING_PAYMENT && ["DISPATCHING", "UNKNOWN"].includes(order.payment.status));
     if (!eligible) return order;
     if (order.state === ORDER_STATES.ACTIVE) return order;
+    if (order.returnTarget === "lk1game"
+      && (order.payment.status !== "PAID" || !hasGamePaymentBinding(order, order.payment))) return order;
     // Only a confirmed PAID payment (or a paid phase already reached through provider/CUP
     // evidence) may be presented as paid. A dispatch whose outcome is unknown is not proof
     // that money was received.
@@ -1248,6 +1261,7 @@ export function createResidencyLifecycle(deps) {
         tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
         productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
         paidAt: order.payment.paidAt,
+        ...(order.returnTarget === "lk1game" ? { requireCausalBinding: true } : {}),
       });
     } catch {
       return retryActivation(order, paymentConfirmed,
@@ -1367,6 +1381,10 @@ export function createResidencyLifecycle(deps) {
     if (eventId && order.events.some((event) => event.eventId === eventId)) {
       return { order: publicOrder(order), idempotentReplay: true };
     }
+    if (order.returnTarget === "lk1game" && !text(order.payment.providerTransactionId, 128)
+      && [ORDER_STATES.PENDING_PAYMENT, ORDER_STATES.PAID, ORDER_STATES.ACTIVATION_PENDING].includes(order.state)) {
+      return { order: publicOrder(order), idempotentReplay: false, retryable: true };
+    }
     if (external && ![ORDER_STATES.ACTIVE, ORDER_STATES.CANCELLED, ORDER_STATES.PAID_REQUIRES_REVIEW].includes(order.state)) {
       const externalView = await readExternalAttempts({ tenantId: command.tenantId, userId: command.userId });
       if (externalView.state !== "OK" && externalGuardRequired) {
@@ -1444,11 +1462,14 @@ export function createResidencyLifecycle(deps) {
         tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
         amountMinor: order.pricing.totalMinor,
         providerTransactionId: order.payment.providerTransactionId,
+        ...(order.returnTarget === "lk1game" ? { requireCausalPayment: true } : {}),
       });
     } catch { return failClosedRead(); }
     if (!read || !["PAID", "PENDING", "FAILED", "UNKNOWN"].includes(read.status)) return failClosedRead();
 
     if (read.status === "PAID") {
+      if (order.returnTarget === "lk1game" && (!hasGamePaymentBinding(order, read)
+        || read.providerTransactionId !== order.payment.providerTransactionId)) return failClosedRead();
       if (!money(read.amountMinor) || read.amountMinor !== order.pricing.totalMinor) {
         const review = await transition(order, ORDER_STATES.PAID_REQUIRES_REVIEW, {
           payment: { ...order.payment, status: "PAID", paymentUrl: null,

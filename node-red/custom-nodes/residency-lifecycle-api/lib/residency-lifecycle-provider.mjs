@@ -300,7 +300,7 @@ export function createVivaCupResidencyPorts({
     return { ...product, benefits: [], renewalEligible: false, checkedAt: now().toISOString() };
   }
 
-  async function createPayment({ amountMinor, successUrl, failUrl }) {
+  async function createPayment({ amountMinor, successUrl, failUrl, requireCausalPayment = false }) {
     const returnSuccess = httpsUrl(successUrl || c.successUrl);
     const returnFail = httpsUrl(failUrl || c.failUrl);
     if (!returnSuccess || !returnFail) throw providerError("RESIDENCY_RETURN_TARGET_INVALID", 400);
@@ -348,14 +348,14 @@ export function createVivaCupResidencyPorts({
       const paid = response.paid === true;
       if (paid) {
         if (toPay !== null && toPay !== 0 && toPay !== amountMinor) throw providerError("RESIDENCY_PAYMENT_INVALID");
-        if (toPay === 0 || toPay === null) {
+        if (!requireCausalPayment && (toPay === 0 || toPay === null)) {
           return { status: "PAID", providerTransactionId: transactionId, paymentUrl: null, amountMinor,
             paidAt: iso(response.paymentDate) ? isoMillis(response.paymentDate) : now().toISOString() };
         }
         // A paid response with the full amount is not trusted on its own: read the
         // Admin transaction and require the same terminal evidence as a callback.
         if (!transactionId) throw providerError("RESIDENCY_PAYMENT_INVALID");
-        const verified = await readPayment({ amountMinor, providerTransactionId: transactionId });
+        const verified = await readPayment({ amountMinor, providerTransactionId: transactionId, requireCausalPayment });
         if (verified?.status !== "PAID") throw providerError("RESIDENCY_PAYMENT_INVALID");
         return verified;
       }
@@ -370,7 +370,7 @@ export function createVivaCupResidencyPorts({
     }
   }
 
-  async function readPayment({ amountMinor, providerTransactionId }) {
+  async function readPayment({ amountMinor, providerTransactionId, requireCausalPayment = false }) {
     if (!text(providerTransactionId, 128)) return { status: "UNKNOWN" };
     const adminToken = getAdminToken();
     if (!text(adminToken, 8192)) throw providerError("RESIDENCY_ADMIN_TOKEN_UNAVAILABLE");
@@ -380,6 +380,14 @@ export function createVivaCupResidencyPorts({
     if (!transaction || transaction.id !== providerTransactionId) throw providerError("RESIDENCY_PAYMENT_INVALID");
     const holder = await profile();
     if (transaction.client?.id !== holder.clientId) throw providerError("RESIDENCY_PAYMENT_OWNERSHIP_MISMATCH", 403);
+    if (requireCausalPayment) {
+      const clients = [transaction.clientId, transaction.client?.id, transaction.client?.uuid, transaction.client?.clientId]
+        .filter(value => value != null);
+      if (!clients.every(id => id === holder.clientId)) throw providerError("RESIDENCY_PAYMENT_OWNERSHIP_MISMATCH", 403);
+      const transactionIds = [transaction.id, transaction.transactionId, transaction.uuid, transaction.transactionUuid]
+        .filter(value => value != null);
+      if (!transactionIds.every(id => id === providerTransactionId)) throw providerError("RESIDENCY_PAYMENT_INVALID");
+    }
     if (!Array.isArray(transaction.products) || transaction.products.length !== 1
       || transaction.products[0]?.id !== c.productId || transaction.products[0]?.type !== "SUBSCRIPTION"
       || transaction.products[0]?.count !== 1) throw providerError("RESIDENCY_PAYMENT_PRODUCT_MISMATCH");
@@ -389,7 +397,8 @@ export function createVivaCupResidencyPorts({
     if (["PAID", "COMPLETED"].includes(status)) {
       // A PAID card transaction can carry the charged amount in toPay; a fully
       // discounted/zero issuance carries 0. Anything else is not this order.
-      if (!Number.isSafeInteger(transaction.toPay) || (transaction.toPay !== 0 && transaction.toPay !== amountMinor)) {
+      if (!Number.isSafeInteger(transaction.toPay)
+        || (transaction.toPay !== amountMinor && (requireCausalPayment || transaction.toPay !== 0))) {
         throw providerError("RESIDENCY_PAYMENT_AMOUNT_MISMATCH");
       }
       if (!iso(transaction.paymentDate)) return { status: "UNKNOWN" };
@@ -405,7 +414,8 @@ export function createVivaCupResidencyPorts({
     return { status: "UNKNOWN" };
   }
 
-  async function findInstance({ productId, providerTransactionId, paidAt }) {
+  async function findInstance({ productId, providerTransactionId, paidAt, requireCausalBinding = false }) {
+    if (requireCausalBinding && (!text(providerTransactionId, 128) || !iso(paidAt))) return null;
     const holder = await profile();
     const rows = [];
     let total = null;
@@ -427,6 +437,7 @@ export function createVivaCupResidencyPorts({
     if (total !== null && rows.length !== total) throw providerError("RESIDENCY_SUBSCRIPTIONS_PARTIAL");
     const seen = new Set();
     const matches = [];
+    let linked = 0;
     for (const row of rows) {
       if (!row || typeof row !== "object") throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
       const id = row.subscriptionId ?? row.clientSubscriptionId ?? row.id;
@@ -435,6 +446,23 @@ export function createVivaCupResidencyPorts({
       seen.add(id);
       const rowProduct = row.productId ?? row.product?.id;
       const rowClient = row.clientId ?? row.client?.id ?? row.clientSubscription?.clientId;
+      if (requireCausalBinding) {
+        const clients = [row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId, row.clientSubscription?.clientId]
+          .filter(value => value != null);
+        if (rowProduct === productId && !clients.every(id => id === holder.clientId)) {
+          throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
+        }
+        const bindings = [row.transactionId, row.transactionUuid, row.transaction?.id, row.transaction?.uuid]
+          .filter(value => value != null);
+        if (!bindings.includes(providerTransactionId)) continue;
+        const products = [row.productId, row.subscriptionProductId, row.product?.id, row.product?.uuid]
+          .filter(value => value != null);
+        const ids = [row.subscriptionId, row.clientSubscriptionId, row.id, row.uuid].filter(value => value != null);
+        if (rowProduct !== productId || !products.every(value => value === productId)
+          || !ids.every(value => value === id) || !bindings.every(value => value === providerTransactionId) || ++linked > 1) {
+          throw providerError("RESIDENCY_SUBSCRIPTION_BINDING_CONFLICT");
+        }
+      }
       if (rowProduct !== productId) continue;
       if (rowClient !== holder.clientId) throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
       const state = String(row.status || "").toUpperCase();
@@ -442,7 +470,8 @@ export function createVivaCupResidencyPorts({
       const frozen = row.holdUntil && iso(row.holdUntil) && Date.parse(row.holdUntil) > now().getTime();
       if (state !== "ACTIVE" && state !== "NEW") continue;
       if (frozen) continue;
-      const purchasedAt = iso(row.purchaseDate) ? isoMillis(row.purchaseDate) : iso(row.activationDate) ? isoMillis(row.activationDate) : null;
+      const purchasedAt = iso(row.purchaseDate) ? isoMillis(row.purchaseDate)
+        : !requireCausalBinding && iso(row.activationDate) ? isoMillis(row.activationDate) : null;
       if (!purchasedAt) continue;
       matches.push({ clientSubscriptionId: id, purchasedAt });
     }
