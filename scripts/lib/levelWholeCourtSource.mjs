@@ -28,6 +28,7 @@ export function levelWholeCourtSource(name, source) {
     + "  return find('admitted', admissionKey);");
   source = replace(source, "  return cas(\n    'admissionWrite',", "  return wholeCourtLevelGate('admission');\n}\nfunction wholeCourtLevelWriteAdmission() {\n  return cas(\n    'admissionWrite',");
   source = replace(source, "  return cas(\n    'claimed',", "  return wholeCourtLevelGate('claim');\n}\nfunction wholeCourtLevelClaim() {\n  return cas(\n    'claimed',");
-  source = replace(source, "  // Even an ACK explicitly lost", "  if (!wholeCourtLevelProofFresh()) return pending();\n  // Even an ACK explicitly lost");
+  source = replace(source, "  const returnUrl = wholeCourtOrigin",
+    "  if (!wholeCourtLevelMayDispatch()) return pending();\n  const returnUrl = wholeCourtOrigin");
   return read('rule') + '\n' + source;
 }

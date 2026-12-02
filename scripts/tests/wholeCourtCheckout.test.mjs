@@ -26,7 +26,7 @@ const router = new Function(
 );
 const levelVerify = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
   wholeCourtCheckoutSource('verify', { level: true }));
-const levelRouter = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
+const levelRouter = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl', 'node',
   wholeCourtCheckoutSource('router', { level: true }));
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const actorToken = 'synthetic-user-bearer';
@@ -150,6 +150,8 @@ class Harness {
   profileId = providerClientId;
   profile = {};
   levelResult = {};
+  levelStatusCode = 200;
+  levelWarnings = [];
 
   constructor(extra = {}, level = false) {
     this.verify = level ? levelVerify : verify;
@@ -186,7 +188,7 @@ class Harness {
   }
 
   route(msg) {
-    return this.router(msg, this.env, this.global, crypto, url);
+    return this.router(msg, this.env, this.global, crypto, url, { warn: value => this.levelWarnings.push(value) });
   }
 
   advance(output) {
@@ -254,7 +256,10 @@ class Harness {
     } else assert.fail('unexpected HTTP target: ' + http.url);
     return this.route({
       ...http,
-      statusCode: http.method === 'POST' ? this.payStatusCode : 200,
+      statusCode: http.url.endsWith('/internal/game-eligibility/evaluate') ? this.levelStatusCode
+        : http.method === 'POST' ? this.payStatusCode : 200,
+      ...(http.url.endsWith('/internal/game-eligibility/evaluate') && this.levelStatusCode === null
+        ? { error: { message: 'synthetic HTTP timeout' } } : {}),
       responseUrl: http.url,
       payload,
     });
@@ -276,7 +281,8 @@ class Harness {
   }
 }
 
-const levelConfig = { LK_GAME_LEVEL_CUP_ORIGIN: 'http://127.0.0.1:21003', LK_GAME_LEVEL_CUP_TOKEN: 'synthetic-game-level-token' };
+const levelConfig = { LK_GAME_LEVEL_MODE: 'enforce', LK_GAME_LEVEL_CUP_ORIGIN: 'http://127.0.0.1:21003',
+  LK_GAME_LEVEL_CUP_TOKEN: 'synthetic-game-level-token' };
 const levelRule = { schemaVersion: 1, minLevel: 3.125, maxLevel: 4.7 };
 const syntheticPhone = ['999', '000', '00', '01'];
 const managed = (levelRestriction = levelRule) => ({ changeBody: { levelRestriction } });
@@ -291,7 +297,8 @@ test('LEVEL whole-court denies missing, malformed, mismatched and unavailable ad
     [managed(), { tenantId: 'other-tenant' }, levelConfig, 503],
     [managed(), { enforced: false, shadow: true }, levelConfig, 503],
     [managed(), { evaluatedAt: new Date(Date.now() - 30000).toISOString() }, levelConfig, 503],
-    [managed(), {}, {}, 503],
+    [managed(), {}, { LK_GAME_LEVEL_MODE: 'enforce' }, 503],
+    [managed(), {}, { ...levelConfig, LK_GAME_LEVEL_MODE: 'invalid' }, 503],
   ]) {
     const h = new Harness(config, true);
     h.levelResult = result;
@@ -305,6 +312,40 @@ test('LEVEL whole-court denies missing, malformed, mismatched and unavailable ad
   assert.equal(evaluations(h).length, 0);
   assert.equal(h.rows.size, 0);
   assert.equal(h.posts().length, 0);
+});
+
+test('LEVEL whole-court OFF keeps the signed writer and uses no CUP with or without configuration', () => {
+  for (const [config, options] of [[{}, managed()], [{ ...levelConfig, LK_GAME_LEVEL_MODE: 'off' }, managed()],
+    [{ LK_GAME_LEVEL_MODE: 'off' }, undefined]]) {
+    const h = new Harness({ ...config, LK_TRAINING_LEVEL_MODE: 'enforce' }, true);
+    h.levelResult = { enforced: false, code: 'GUARD_DISABLED' };
+    assert.equal(h.run('reserve', options).payload.status, 'AWAITING_PAYMENT');
+    assert.equal(evaluations(h).length, 0);
+    assert.equal(h.posts().length, 1);
+  }
+  const h = new Harness({ LK_GAME_LEVEL_MODE: 'off' }, true);
+  h.profileId = 'foreign-actor';
+  assert.equal(h.run('reserve', managed()).statusCode, 403);
+  assert.equal(h.rows.size, 0);
+  assert.equal(h.posts().length, 0);
+});
+
+test('LEVEL whole-court SHADOW observes denies and CUP outages without vetoing the signed writer', () => {
+  for (const [config, response, status, expectedReads, warning] of [
+    [{ LK_GAME_LEVEL_MODE: 'shadow' }, {}, 200, 0, 'PARTICIPATION_LEVEL_UNAVAILABLE'],
+    [{ ...levelConfig, LK_GAME_LEVEL_MODE: 'shadow' },
+      { decision: 'DENY', code: 'OUT_OF_RANGE', enforced: false, shadow: true }, 200, 1, 'OUT_OF_RANGE'],
+    [{ ...levelConfig, LK_GAME_LEVEL_MODE: 'shadow' }, {}, 503, 1, 'PARTICIPATION_LEVEL_UNAVAILABLE'],
+    [{ ...levelConfig, LK_GAME_LEVEL_MODE: 'shadow' }, {}, null, 1, 'PARTICIPATION_LEVEL_UNAVAILABLE'],
+  ]) {
+    const h = new Harness({ ...config, LK_TRAINING_LEVEL_MODE: 'off' }, true);
+    h.levelResult = response;
+    h.levelStatusCode = status;
+    assert.equal(h.run('reserve', managed()).payload.status, 'AWAITING_PAYMENT');
+    assert.equal(evaluations(h).length, expectedReads);
+    assert.equal(h.posts().length, 1);
+    assert.deepEqual(h.levelWarnings, [{ code: warning, mode: 'shadow' }]);
+  }
 });
 
 test('LEVEL whole-court uses exact signed rule and verified actor before dispatch and preserves paid replay', () => {
@@ -360,6 +401,40 @@ test('LEVEL whole-court stops an expired approval at the slot ACK and never resu
   assert.equal(h.finish(output).payload.status, 'UNKNOWN');
   assert.equal(h.run('reserve', managed()).payload.status, 'UNKNOWN');
   assert.equal(h.posts().length, 0);
+});
+
+test('LEVEL whole-court fences a mode change at claim ACK and preserves an already dispatched checkout', () => {
+  const config = { ...levelConfig, LK_GAME_LEVEL_MODE: 'off' };
+  const interrupted = new Harness(config, true);
+  let output = interrupted.start('reserve', managed());
+  while (output[1]?._wholeCourt.phase !== 'claimed') output = interrupted.advance(output);
+  config.LK_GAME_LEVEL_MODE = 'enforce';
+  assert.equal(interrupted.finish(output).payload.status, 'UNKNOWN');
+  assert.equal(interrupted.run('reserve', managed()).payload.status, 'UNKNOWN');
+  assert.equal(interrupted.posts().length, 0);
+
+  for (const [before, after] of [['shadow', 'off'], ['off', 'shadow'], ['enforce', 'off']]) {
+    config.LK_GAME_LEVEL_MODE = before;
+    const nonEnforcing = new Harness(config, true);
+    if (before === 'shadow') nonEnforcing.levelResult = { enforced: false, shadow: true };
+    let authorized = nonEnforcing.start('reserve', managed());
+    while (authorized[1]?._wholeCourt.phase !== 'claimed') authorized = nonEnforcing.advance(authorized);
+    config.LK_GAME_LEVEL_MODE = after;
+    assert.equal(nonEnforcing.finish(authorized).payload.status, 'AWAITING_PAYMENT');
+    assert.equal(nonEnforcing.posts().length, 1);
+  }
+
+  config.LK_GAME_LEVEL_MODE = 'off';
+  const dispatched = new Harness(config, true);
+  assert.equal(dispatched.run('reserve', managed()).payload.status, 'AWAITING_PAYMENT');
+  config.LK_GAME_LEVEL_MODE = 'enforce';
+  dispatched.levelResult = { decision: 'DENY', code: 'OUT_OF_RANGE' };
+  dispatched.status = 'PAID';
+  const confirmed = dispatched.run('confirm', managed());
+  assert.equal(confirmed.payload.receipt.transactionId, payment.transactionId);
+  assert.deepEqual(dispatched.run('reserve', managed()).payload, confirmed.payload);
+  assert.equal(dispatched.posts().length, 1);
+  assert.equal(evaluations(dispatched).length, 0);
 });
 
 test('concurrent reserve, same checkout, exact paid receipt, no second Viva POST', () => {
