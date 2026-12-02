@@ -50,7 +50,7 @@ import {
   type TournamentVivaCheckout,
   type TournamentVivaProduct,
 } from "../../utils/tournamentSignupApi";
-import { isResidentDayQuoteChanged } from "../../utils/tournamentResidentDay";
+import { isExactResidentDayTournament, isResidentDayQuoteChanged } from "../../utils/tournamentResidentDay";
 import {
   buildTournamentSubscriptionDiscountProduct,
   isChildTournamentExercise,
@@ -1034,6 +1034,8 @@ export default function TournamentSignupPage({
   const checkout = checkoutResolvedFor === checkoutContextKey ? checkoutSnapshot : null;
   const checkoutTournament = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
   const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
+  const exactResidentDay = isExactResidentDayTournament(checkout?.exercise)
+    || isExactResidentDayTournament(detail?.id === selectedId ? detail?.raw : selectedListTournament?.raw);
   const discountContextKey = `${checkoutContextKey}:${checkout?.profile?.id}`;
   const childTournament = isChildTournamentExercise(checkout?.exercise);
   const discountPending = Boolean(!childTournament && isAuthenticated && checkout?.profile && !checkout.customPricing
@@ -2618,10 +2620,17 @@ export default function TournamentSignupPage({
                     {selectedTournament.levelLabel && <div><span>Допустимый уровень</span><strong>{selectedTournament.levelLabel}</strong></div>}
                     {selectedTournament.priceLabel && <div><span>Стоимость</span><strong>{selectedTournament.priceLabel}</strong></div>}
                   </div>
+                  {exactResidentDay && (
+                    <p className="tournament-signup-copy">
+                      В каждом 30-дневном сроке резидентства включено одно посещение турнира «День резидента».
+                      На следующие турниры этого типа действует скидка 50% до конца этого срока.
+                      Условия распространяются и на уже действующее резидентство.
+                    </p>
+                  )}
                   {detail?.description && <p className="tournament-signup-copy">{detail.description}</p>}
                   {detail?.rules ? (
                     <p className="tournament-signup-copy">{detail.rules}</p>
-                  ) : (
+                  ) : !exactResidentDay && (
                     <div className="game-empty">Регламент пока не опубликован</div>
                   )}
                 </div>
