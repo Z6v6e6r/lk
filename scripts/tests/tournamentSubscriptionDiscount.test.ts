@@ -13,6 +13,7 @@ import {
   matchTournamentSubscriptionDiscount,
   type TournamentSubscriptionDiscountQuote,
 } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
 import {
   buildGroupScheduleSubscriptionDiscountProduct,
   isGroupScheduleSubscriptionQuote,
@@ -332,6 +333,7 @@ test("a structurally valid displayed quote reaches stable-operation replay after
 function bookingGateway(response: unknown, requests: { url: string; body: unknown }[], pendingFirst = false, releaseFirst = false) {
   const tracker = new SubscriptionRejoinTracker(null);
   return loadFunction("apiCreateTournamentVivaBookingFromSubscription", {
+    isExactResidentDayTournament,
     getTournamentSubscriptionRejoinTracker: () => tracker,
     ...identityDependencies,
     resolveSubscriptionCategoryDailyLimitDateFromEvent: () => "2026-09-20",

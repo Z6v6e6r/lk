@@ -1,0 +1,194 @@
+/** The browser's confirmation constrains the receiver's own quote in integer kopecks. */
+export function splitSequentialPriceFence(expected, ctx, decision, split) {
+  const target = ctx.lk1?.target;
+  const amount = decision?.benefit?.finalPriceMinor;
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected)
+    || Object.keys(expected).sort().join(',') !== 'amountMinor,basePriceMinor,durationMinutes,startsAt'
+    || !target || ctx.caller !== 'split' || !['CREATE_GAME', 'JOIN_GAME'].includes(ctx.managedAction)
+    || ctx.clientSubscriptionId !== split?.clientSubscriptionId || ctx.operationId !== split?.operationId
+    || !['create', 'join'].includes(split?.action) || target.category !== 'GAME' || target.currency !== 'RUB'
+    || decision?.eligible !== true || !Number.isSafeInteger(amount) || amount < 0 || amount > 1_000_000
+    || !Number.isSafeInteger(expected.amountMinor) || !Number.isSafeInteger(expected.basePriceMinor)
+    || expected.basePriceMinor <= 0 || expected.basePriceMinor > 1_000_000
+    || expected.amountMinor !== amount || expected.basePriceMinor !== target.basePriceMinor
+    || ![60, 90, 120].includes(expected.durationMinutes) || expected.durationMinutes !== target.durationMinutes
+    || typeof expected.startsAt !== 'string' || !Number.isFinite(Date.parse(expected.startsAt))
+    || Date.parse(expected.startsAt) !== Date.parse(target.startsAt)
+    || ctx.studioId !== target.stationId || split.studioId !== target.stationId
+    || split.roomId !== target.roomId
+    || (ctx.managedAction === 'CREATE_GAME'
+      ? split.action !== 'create' || ctx.lk1BeforeCreate !== true || target.eventId !== `preflight:${ctx.operationId}`
+      : split.action !== 'join' || !split.gameId || !split.exerciseId || target.eventId !== split.exerciseId)) return null;
+  return { amountMinor: amount, basePriceMinor: target.basePriceMinor, durationMinutes: target.durationMinutes, startsAt: target.startsAt };
+}
+
+export function splitSequentialJoinReceipt(ctx, split) {
+  if (ctx.managedAction !== 'JOIN_GAME' || split?.action !== 'join'
+    || ![split.gameId, split.paymentRef].every(value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value))
+    || !Number.isFinite(Date.parse(split.deadlineAt))) return null;
+  return { schemaVersion: 1, gameId: split.gameId, paymentRef: split.paymentRef, deadlineAt: split.deadlineAt };
+}
+
+/** A read-only recovery state machine. A missing causal booking or payment ID stays pending. */
+export function createSplitSequentialJoinResultProtocol() {
+  const tenant = 'iSkq6G';
+  const safeId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+  const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
+  const opId = value => typeof value === 'string' && /^lk-split-join-[a-z0-9]{1,100}(?::rejoin:[1-9]\d{0,3})?$/.test(value);
+  const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
+  const same = (values, target) => {
+    const known = values.filter(value => value != null);
+    return known.length > 0 && known.every(value => value === target);
+  };
+  const time = value => typeof value === 'string' ? Date.parse(value) : NaN;
+  const url = value => typeof value === 'string' && value.length <= 2048
+    && /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:[/?#][^\s]*)?$/i.test(value);
+  const cancelled = row => [row?.isCancelled, row?.cancelled, row?.canceled, row?.archived].some(v => v === true)
+    || /CANCEL|FAIL|REFUND|REJECT|VOID|EXPIRE|ARCHIVE/i.test(String(row?.status || ''));
+  const reply = (s, status, code) => ({ state: null, effect: { kind: 'reply', status,
+    body: { schemaVersion: 1, recovery: 'SPLIT_JOIN_RESULT_V1', operationId: s?.operationId || null,
+      state: status === 202 ? 'PENDING_CONFIRMATION' : 'REFUSED', code } } });
+  const pending = (s, code = 'SPLIT_JOIN_RECONCILIATION_REQUIRED') => reply(s, 202, code);
+  const http = (s, stage, path, auth = 'service') => ({ state: { ...s, stage },
+    effect: { kind: 'http', method: 'GET', path, auth } });
+  const key = s => `lk1-product:${JSON.stringify([tenant, s.actor, s.operationId])}`;
+  const find = (s, stage) => ({ state: { ...s, stage }, effect: { kind: 'find',
+    query: { _id: key(s), tenantKey: tenant, actorClientId: s.actor, operationId: s.operationId },
+    options: { limit: 2, readConcern: { level: 'majority' }, maxTimeMS: 2000 } } });
+  const bookings = s => http(s, 'bookings', `/api/v1/exercises/${encodeURIComponent(s.op.exerciseId)}/bookings?showCancelled=true&page=${s.page}&size=200`);
+  function validOperation(s, op) {
+    const q = op?.lk1, target = q?.target, receipt = op?.joinReceipt;
+    const d = q?.decision, intent = q?.transactionIntent, charge = d?.benefit?.finalPriceMinor;
+    if (!record(op) || op._id !== key(s) || op.tenantKey !== tenant || op.actorClientId !== s.actor
+      || op.operationId !== s.operationId || op.category !== 'open_game' || op.state !== 'CONFIRMED'
+      || !uuid(op.exerciseId) || !uuid(op.bookingId) || (op.upstreamBookingId && op.upstreamBookingId !== op.bookingId)
+      || !uuid(op.clientSubscriptionId) || !Number.isFinite(time(op.updatedAt)) || !Number.isFinite(time(op.confirmedAt))
+      || !record(q?.rule) || target?.category !== 'GAME' || target.eventId !== op.exerciseId
+      || !uuid(target.stationId) || !uuid(target.roomId) || !Number.isFinite(time(target.startsAt))
+      || ![60, 90, 120].includes(target.durationMinutes) || !Number.isSafeInteger(target.basePriceMinor)
+      || !record(receipt) || receipt.schemaVersion !== 1 || !safeId(receipt.gameId) || !safeId(receipt.paymentRef)
+      || !Number.isFinite(time(receipt.deadlineAt)) || !record(op.sequentialQuote)
+      || op.sequentialQuote.basePriceMinor !== target.basePriceMinor || op.sequentialQuote.amountMinor !== charge
+      || op.sequentialQuote.durationMinutes !== target.durationMinutes
+      || time(op.sequentialQuote.startsAt) !== time(target.startsAt)
+      || d.eligible !== true || ![0, 1].includes(d.subscriptionVisitCount)
+      || !Number.isSafeInteger(charge) || charge < 0 || charge > 1_000_000
+      || q.cancelledAllowanceRelease || q.unpaidCancellation || q.freeCancellationReturn || op.releasedAt || op.releaseSource
+      || q.fingerprint !== JSON.stringify({ tenantKey: tenant, actorClientId: s.actor,
+        clientSubscriptionId: op.clientSubscriptionId, action: 'JOIN_GAME', rule: q.rule,
+        purchaseDate: q.purchaseDate, target })) return false;
+    if (charge === 0) return !q.checkout && !q.transactionAttemptedAt && !q.transactionId;
+    return uuid(q.transactionId) && Number.isFinite(time(q.transactionAttemptedAt)) && record(intent)
+      && uuid(intent.productId) && intent.bookingId === op.bookingId && intent.actorClientId === s.actor
+      && intent.studioId === target.stationId && intent.chargeMinor === charge
+      && intent.discountMinor === 1_000_000 - charge;
+  }
+  // Every echoed binding must agree. Nested booking IDs follow the same alias
+  // family as the receiving gateway's transaction readback.
+  function bookingEchoAgrees(value, bookingId) {
+    if (value == null) return true;
+    if (Array.isArray(value)) return value.every(item => bookingEchoAgrees(item, bookingId));
+    if (!record(value)) return value === bookingId;
+    return same([value.id, value.uuid, value.bookingId, value.clientBookingId], bookingId);
+  }
+  function transaction(s, row) {
+    const q = s.op.lk1, intent = q.transactionIntent;
+    const total = intent.chargeMinor;
+    const rows = row?.products;
+    const service = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    if (!record(row) || cancelled(row)
+      || !same([row.id, row.transactionId], q.transactionId)
+      || !same([row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId], s.actor)
+      || !same([row.studioId, row.studio?.id, row.studio?.uuid], intent.studioId)
+      || !same([row.toPay, row.toPayMinor], total)
+      || (row.currency != null && row.currency !== 'RUB')
+      || !record(service) || service.id !== intent.productId || service.type !== 'SERVICE'
+      || !same([service.id, service.productId, service.product?.id], intent.productId)
+      || !same([service.type, service.productType], 'SERVICE')
+      || service.count !== 1 || service.discount !== intent.discountMinor
+      || !Array.isArray(service.bookingIds) || service.bookingIds.length !== 1 || service.bookingIds[0] !== s.op.bookingId
+      || (service.pricingDetails != null && !Array.isArray(service.pricingDetails))) return null;
+    const bookingFields = ['bookingId', 'bookingIds', 'paymentBookingIds', 'clientBookingId'];
+    const bookingBindings = [row, service, ...(service.pricingDetails || [])];
+    if (!bookingBindings.every(binding => record(binding)
+      && bookingFields.every(name => bookingEchoAgrees(binding[name], s.op.bookingId)))) return null;
+    // Only an explicitly unpaid transaction can return a checkout link.
+    if (!same([row.status, row.paymentStatus], 'UNPAID') || time(s.op.joinReceipt.deadlineAt) <= s.readAt) return null;
+    const links = [row.paymentUrl, row.paymentLink, row.cardPaymentInfo?.paymentUrl,
+      row.cardPaymentInfo?.paymentLink, row.cardPaymentStatus?.paymentUrl, row.cardPaymentStatus?.paymentLink]
+      .filter(value => value != null);
+    if (!links.length || !url(links[0]) || !same(links, links[0])
+      || (q.checkout && (q.checkout.paymentUrl !== links[0] || q.checkout.toPayMinor !== total
+        || q.checkout.transactionId !== q.transactionId))) return null;
+    return { paymentUrl: links[0], transactionId: q.transactionId };
+  }
+  function begin(input, now) {
+    const s = { operationId: opId(input?.operationId) ? input.operationId : null, deadline: now + 8000, readAt: now };
+    if (!Number.isSafeInteger(now) || !record(input) || Object.keys(input).join(',') !== 'operationId'
+      || !s.operationId) return reply(s, 400, 'SPLIT_JOIN_RESULT_REQUEST_INVALID');
+    return http(s, 'profile', `/end-user/api/v1/${tenant}/profile`, 'actor');
+  }
+  function step(s, event, now) {
+    if (!record(s) || !opId(s.operationId) || !Number.isSafeInteger(now) || now >= s.deadline || event.error) return pending(s);
+    if (s.stage === 'profile') {
+      if ([401, 403].includes(event.status)) return reply(s, event.status, 'SPLIT_JOIN_RESULT_AUTH_REQUIRED');
+      if (event.status !== 200 || !uuid(event.body?.id)) return pending(s);
+      return find({ ...s, actor: event.body.id }, 'operation');
+    }
+    if (s.stage === 'operation') {
+      if (!Array.isArray(event.body) || event.body.length !== 1 || !validOperation(s, event.body[0])) return pending(s);
+      return bookings({ ...s, op: event.body[0], page: 0, rows: [] });
+    }
+    if (s.stage === 'bookings') {
+      const body = event.body;
+      const rows = Array.isArray(body) ? body : body?.content;
+      if (event.status !== 200 || !Array.isArray(rows) || rows.length > 200) return pending(s);
+      const combined = [...s.rows, ...rows];
+      const last = Array.isArray(body) ? rows.length < 200 : body.last;
+      if (typeof last !== 'boolean' || (!Array.isArray(body) && (body.number !== s.page
+        || !Number.isSafeInteger(body.totalElements) || body.totalElements < combined.length
+        || (last && body.totalElements !== combined.length)))) return pending(s);
+      if (!last) return s.page < 4 ? bookings({ ...s, page: s.page + 1, rows: combined }) : pending(s);
+      const exact = combined.filter(row => row?.id === s.op.bookingId || row?.bookingId === s.op.bookingId);
+      const booking = exact[0];
+      const lk1 = s.op.lk1;
+      const paid = lk1.decision.benefit.finalPriceMinor > 0;
+      if (exact.length !== 1 || cancelled(booking) || booking.isCancelled !== false
+        || !same([booking.id, booking.bookingId], s.op.bookingId)
+        || !same([booking.clientId, booking.client?.id, booking.client?.clientId], s.actor)
+        || (booking.exerciseId != null && booking.exerciseId !== s.op.exerciseId)
+        || (booking.exercise?.id != null && booking.exercise.id !== s.op.exerciseId)
+        || (paid && (booking.clientSubscriptionId || booking.paymentType !== 'ON_PLACE'))
+        || (!paid && lk1.decision.subscriptionVisitCount === 1
+          && (booking.clientSubscriptionId !== s.op.clientSubscriptionId || booking.paymentType !== 'SUBSCRIPTION'))
+        || (booking.clientSubscriptionId && booking.clientSubscriptionId !== s.op.clientSubscriptionId)) return pending(s);
+      const bound = { ...s, rows: undefined, spot: Number.isSafeInteger(booking.spot) ? booking.spot : null };
+      return paid ? http(bound, 'transaction', `/api/v1/transactions/${encodeURIComponent(lk1.transactionId)}`)
+        : find(bound, 'recheck');
+    }
+    if (s.stage === 'transaction') {
+      const checkout = event.status === 200 && transaction({ ...s, readAt: now }, event.body);
+      return checkout ? find({ ...s, checkout }, 'recheck') : pending(s);
+    }
+    if (s.stage === 'recheck') {
+      const op = event.body?.[0];
+      if (!Array.isArray(event.body) || event.body.length !== 1 || !validOperation(s, op)
+        || JSON.stringify(op) !== JSON.stringify(s.op)) return pending(s);
+      const amount = op.lk1.decision.benefit.finalPriceMinor;
+      if (amount > 0 && !(time(op.joinReceipt.deadlineAt) > now)) return pending(s);
+      return { state: null, effect: { kind: 'reply', status: 200, body: {
+        schemaVersion: 1, recovery: 'SPLIT_JOIN_RESULT_V1', state: 'CONFIRMED', mode: 'join',
+        operationId: s.operationId, gameId: op.joinReceipt.gameId, paymentRef: op.joinReceipt.paymentRef,
+        deadlineAt: op.joinReceipt.deadlineAt, exerciseId: op.exerciseId, bookingId: op.bookingId, spot: s.spot,
+        clientSubscriptionId: op.clientSubscriptionId,
+        selectedPaymentMode: amount ? 'one_time' : 'subscription', settlementState: amount ? 'PAYMENT_REQUIRED' : 'CONFIRMED',
+        toPayMinor: amount, toPay: amount / 100, shareAmountMinor: op.lk1.target.basePriceMinor,
+        shareAmount: op.lk1.target.basePriceMinor / 100,
+        transactionId: s.checkout?.transactionId ?? null, paymentUrl: s.checkout?.paymentUrl ?? null,
+        subscriptionVisitCount: op.lk1.decision.subscriptionVisitCount,
+      } } };
+    }
+    return pending(s);
+  }
+  return { begin, step };
+}

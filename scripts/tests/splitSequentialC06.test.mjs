@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { createSplitSequentialJoinResultProtocol, splitSequentialPriceFence } from '../lib/splitSequentialC06.mjs';
+import { composeSplitSequentialC06, JOIN_RESULT_PATH } from '../lib/splitSequentialC06Flow.mjs';
+
+const id = n => `12345678-2222-4444-8111-${String(n).padStart(12, '0')}`;
+const tenantKey = 'iSkq6G', actorClientId = id(1), clientSubscriptionId = id(2);
+const stationId = id(3), roomId = id(4), exerciseId = id(5), bookingId = id(6), transactionId = id(7), productId = id(8);
+const operationId = 'lk-split-join-c06synthetic';
+const now = Date.parse('2035-01-02T00:00:00Z');
+const at = new Date(now).toISOString();
+const startsAt = '2035-01-02T08:00:00.000Z';
+const deadlineAt = '2035-01-02T00:25:00.000Z';
+const amountMinor = 96261, basePriceMinor = 137515, durationMinutes = 60;
+const quote = { amountMinor, basePriceMinor, durationMinutes, startsAt };
+const target = { category: 'GAME', eventId: exerciseId, stationId, roomId, durationMinutes, startsAt, basePriceMinor, currency: 'RUB' };
+const decision = { eligible: true, benefit: { finalPriceMinor: amountMinor }, subscriptionVisitCount: 0 };
+const split = { action: 'join', operationId, clientSubscriptionId, studioId: stationId, roomId, exerciseId, gameId: 'original-game', paymentRef: 'original-ref', deadlineAt };
+const ctx = { caller: 'split', tenantKey, actorClientId, clientSubscriptionId, operationId,
+  exerciseId, studioId: stationId, managedAction: 'JOIN_GAME', lk1: { target }, sequentialQuote: quote };
+
+function op({ charge = amountMinor, known = true, checkout = false } = {}) {
+  const rule = { productId }, purchaseDate = '2035-01-01';
+  const fingerprint = JSON.stringify({ tenantKey, actorClientId, clientSubscriptionId, action: 'JOIN_GAME', rule, purchaseDate, target });
+  return { _id: `lk1-product:${JSON.stringify([tenantKey, actorClientId, operationId])}`,
+    state: 'CONFIRMED', category: 'open_game', operationId, tenantKey, actorClientId, clientSubscriptionId,
+    exerciseId, bookingId, updatedAt: at, confirmedAt: at, sequentialQuote: { ...quote, amountMinor: charge },
+    joinReceipt: { schemaVersion: 1, gameId: split.gameId, paymentRef: split.paymentRef, deadlineAt },
+    lk1: { target, rule, purchaseDate, fingerprint,
+      decision: { eligible: true, benefit: { finalPriceMinor: charge }, subscriptionVisitCount: charge === 0 ? 1 : 0 },
+      ...(charge > 0 ? { transactionAttemptedAt: at,
+        transactionIntent: { productId, bookingId, actorClientId, studioId: stationId, chargeMinor: charge, discountMinor: 1_000_000 - charge },
+        ...(known ? { transactionId } : {}),
+        ...(checkout ? { checkout: { transactionId, toPayMinor: charge, paymentUrl: 'https://pay.example.test/original' } } : {}),
+      } : {}),
+    } };
+}
+const booking = { id: bookingId, clientId: actorClientId, exerciseId, isCancelled: false, paymentType: 'ON_PLACE' };
+const transaction = { id: transactionId, clientId: actorClientId, studioId: stationId, toPay: amountMinor,
+  status: 'UNPAID', paymentUrl: 'https://pay.example.test/original', paymentBookingIds: [bookingId],
+  products: [{ id: productId, type: 'SERVICE', count: 1, bookingIds: [bookingId], discount: 1_000_000 - amountMinor }] };
+const event = body => ({ status: 200, body });
+
+function readOperation(row = op(), actor = actorClientId) {
+  const p = createSplitSequentialJoinResultProtocol();
+  const profile = p.begin({ operationId }, now);
+  assert.equal(profile.effect.method, 'GET');
+  assert.equal(profile.effect.auth, 'actor');
+  const read = p.step(profile.state, event({ id: actor }), now + 1);
+  assert.equal(read.effect.kind, 'find');
+  assert.equal(read.effect.query.actorClientId, actor);
+  assert.equal(read.effect.options.readConcern.level, 'majority');
+  return { p, found: p.step(read.state, event(row ? [row] : []), now + 2) };
+}
+
+test('CREATE and JOIN fence the exact eligible server amount and target before claiming', () => {
+  assert.deepEqual(splitSequentialPriceFence(quote, ctx, decision, split), quote);
+  for (const mismatch of [{ amountMinor: amountMinor + 1 }, { amountMinor: amountMinor - 1 },
+    { basePriceMinor: basePriceMinor + 1 }, { startsAt: '2035-01-02T08:01:00Z' },
+    { durationMinutes: 90 }, { extra: 'unexpected' }]) {
+    assert.equal(splitSequentialPriceFence({ ...quote, ...mismatch }, ctx, decision, split), null);
+  }
+  assert.equal(splitSequentialPriceFence(quote, ctx, decision, { ...split, clientSubscriptionId: id(90) }), null);
+  assert.equal(splitSequentialPriceFence(quote, ctx, decision, { ...split, roomId: id(90) }), null);
+  const create = { ...ctx, managedAction: 'CREATE_GAME', lk1BeforeCreate: true,
+    lk1: { target: { ...target, eventId: `preflight:${operationId}` } } };
+  assert.deepEqual(splitSequentialPriceFence(quote, create, decision, { ...split, action: 'create' }), quote);
+  assert.equal(splitSequentialPriceFence(quote, { ...create, lk1BeforeCreate: false }, decision, { ...split, action: 'create' }), null);
+});
+
+test('owner recovers the original JOIN payment reference using only GET and majority reads', () => {
+  const row = op();
+  const { p, found } = readOperation(row);
+  assert.match(found.effect.path, /\/bookings\?showCancelled=true&page=0&size=200$/);
+  const toTx = p.step(found.state, event([booking]), now + 3);
+  assert.equal(toTx.effect.method, 'GET');
+  assert.equal(toTx.effect.path, `/api/v1/transactions/${transactionId}`);
+  const reload = p.step(toTx.state, event(transaction), now + 4);
+  assert.equal(reload.effect.kind, 'find');
+  const result = p.step(reload.state, event([row]), now + 5);
+  assert.equal(result.effect.status, 200);
+  assert.deepEqual({ paymentRef: result.effect.body.paymentRef, transactionId: result.effect.body.transactionId,
+    bookingId: result.effect.body.bookingId, toPayMinor: result.effect.body.toPayMinor,
+    gameId: result.effect.body.gameId }, { paymentRef: 'original-ref', transactionId, bookingId, toPayMinor: amountMinor, gameId: 'original-game' });
+});
+
+test('unproven or conflicting provider evidence stays pending without a write effect', () => {
+  for (const row of [null, op({ known: false }), { ...op(), joinReceipt: undefined },
+    { ...op(), state: 'PENDING_CONFIRMATION', bookingId: null }]) {
+    assert.equal(readOperation(row).found.effect.status, 202);
+  }
+  assert.equal(readOperation(op(), id(90)).found.effect.status, 202);
+  const { p, found } = readOperation(op());
+  const deniedBooking = p.step(found.state, event([{ ...booking, isCancelled: true }]), now + 3);
+  assert.equal(deniedBooking.effect.status, 202);
+  assert.equal(p.step(found.state, event([booking, booking]), now + 3).effect.status, 202);
+  const toTx = p.step(found.state, event([booking]), now + 3);
+  for (const body of [
+    { ...transaction, status: 'PAID' }, { ...transaction, clientId: id(90) }, { ...transaction, toPay: 1 },
+    { ...transaction, paymentBookingIds: [id(90)] }, { ...transaction, toPayMinor: 1 },
+    { ...transaction, currency: 'USD' }, { ...transaction, bookingId: id(90) },
+    { ...transaction, client: { id: actorClientId, uuid: id(90) } },
+    { ...transaction, products: [{ ...transaction.products[0], bookingIds: [id(90)] }] },
+    { ...transaction, products: [{ ...transaction.products[0], pricingDetails: [{clientBookingId: id(90)}] }] },
+    { ...transaction, products: [{ ...transaction.products[0], productId: id(90) }] },
+  ]) assert.equal(p.step(toTx.state, event(body), now + 4).effect.status, 202);
+  const reread = p.step(toTx.state, event(transaction), now + 4);
+  assert.equal(p.step(reread.state, event([{ ...op(), releasedAt: at }]), now + 5).effect.status, 202);
+});
+
+test('zero-cost JOIN verifies the original subscription booking and uses no transaction read', () => {
+  const row = op({ charge: 0 });
+  const { p, found } = readOperation(row);
+  const visit = { ...booking, paymentType: 'SUBSCRIPTION', clientSubscriptionId };
+  const reread = p.step(found.state, event([visit]), now + 3);
+  assert.equal(reread.effect.kind, 'find');
+  const result = p.step(reread.state, event([row]), now + 4);
+  assert.equal(result.effect.status, 200);
+  assert.equal(result.effect.body.toPayMinor, 0);
+  assert.equal(result.effect.body.transactionId, null);
+  assert.equal(result.effect.body.subscriptionVisitCount, 1);
+});
+
+const graphPath = process.env.C06_TEST_GRAPH;
+test('exact composed graph routes new clients only to the gated writer and GET-only JOIN recovery',
+  { skip: !graphPath && 'Set C06_TEST_GRAPH to the private exact #60 graph' }, () => {
+    const source = readFileSync(graphPath);
+    const { candidateBytes, contract, nodes } = composeSplitSequentialC06(source);
+    assert.throws(() => composeSplitSequentialC06(Buffer.concat([source, Buffer.from(' ')])), /preimage/);
+    const flow = JSON.parse(candidateBytes);
+    assert.equal(contract.allowedChanges.length, 5);
+    for (const path of ['/lk/games/split/sequential-create', '/lk/games/:gameId/split/sequential-join', JOIN_RESULT_PATH]) {
+      assert.equal(nodes.filter(n => n.url === path).length, 1);
+    }
+    const nodeById = id => flow.find(n => n.id === id);
+    const global = { get: () => undefined, set: () => {} }, node = { warn() {}, error() {}, status() {} };
+    for (const [action, prepareId, path] of [
+      ['create', 'f3f9a60354d394da', '/lk/games/split/sequential-create'],
+      ['join', 'e92e68bf3f08a70c', '/lk/games/original-game/split/sequential-join'],
+    ]) {
+      const prepare = new Function('msg', 'global', 'node', 'env', nodeById(prepareId).func);
+      const mark = new Function('msg', nodeById(`lk_c06_sequential_split_${action}_20261202_marker`).func);
+      for (const [url, body, enabled, dedicated] of [
+        [path, { sequentialQuote: quote, paymentMode: 'subscription' }, undefined, true],
+        [path, { paymentMode: 'subscription' }, 'true', true],
+        [path + '/', { paymentMode: 'subscription' }, undefined, true],
+        [path.toUpperCase(), { paymentMode: 'subscription' }, 'true', true],
+        [path.replace('sequential-', ''), { sequentialQuote: quote, paymentMode: 'subscription' }, 'true', false],
+      ]) {
+        const msg = { payload: action === 'join' ? [{ id: 'original-game' }] : body, _splitJoinBody: body,
+          req: { method: 'POST', url } };
+        if (dedicated) mark(msg);
+        prepare(msg, global, node, { get: () => enabled });
+        assert.equal(msg.statusCode, 409);
+        assert.equal(msg.payload.details.code, 'SPLIT_SEQUENCE_CLOSED');
+        assert.equal(msg.method, undefined);
+      }
+    }
+    const handler = new Function('msg', 'global', nodeById('lk_c06_join_result_handler_20261202').func);
+    for (const tokenExpires of [undefined, Date.now() + 1000]) {
+      const fixtureGlobal = { get: key => key === 'vivacrm_access_token' && tokenExpires ? 'synthetic-only-token' : tokenExpires };
+      const msg = { req: { method: 'GET', url: JOIN_RESULT_PATH, query: { operationId },
+        headers: { authorization: 'Bearer fixture-only' } } };
+      assert.equal(handler(msg, fixtureGlobal)[0].method, 'GET');
+      msg.payload = { id: actorClientId }; msg.statusCode = 200;
+      assert.equal(handler(msg, fixtureGlobal)[1].payload[0].actorClientId, actorClientId);
+      msg.payload = [op()]; msg.statusCode = 200;
+      const outputs = handler(msg, fixtureGlobal);
+      assert.equal(outputs[0], null);
+      assert.equal(outputs[1], null);
+      assert.equal(outputs[2].statusCode, 202);
+      assert.equal(outputs[2].payload.code, 'SPLIT_JOIN_RESULT_SERVICE_UNAVAILABLE');
+      assert.equal(outputs[2].payload.operationId, operationId);
+    }
+    const gateway = new Function('msg', 'global', 'node', 'env', nodeById('lk_subscription_booking_router_20260804').func);
+    const finalize = new Function('msg', 'global', 'node', 'env', nodeById('lk_subscription_booking_finalize_20260804').func);
+    const begin = expected => ({ _splitCtx: split, _managedSubscriptionPolicyDecision: decision,
+      _subscriptionBooking: { ...structuredClone(ctx), action: 'book', category: 'open_game',
+        step: 'lk1_policy_decision', operationKey: 'fixture-key', sequentialQuote: expected } });
+    const good = begin(quote);
+    gateway(good, global, node, { get: () => undefined });
+    assert.equal(good._subscriptionBooking.step, 'operation_insert');
+    assert.equal(good.payload[0].joinReceipt.paymentRef, 'original-ref');
+    assert.deepEqual(good.payload[0].sequentialQuote, quote);
+    const changed = begin({ ...quote, amountMinor: amountMinor + 1 });
+    gateway(changed, global, node, { get: () => undefined });
+    assert.equal(changed.statusCode, 409);
+    assert.equal(changed.payload.details.code, 'SPLIT_SEQUENCE_QUOTE_CHANGED');
+    assert.deepEqual(changed.payload.details.quote, quote);
+    assert.equal(changed._subscriptionBooking.step, 'lk1_policy_decision');
+    assert.equal(changed.method, undefined);
+    assert.equal(finalize(changed, global, node, { get: () => undefined })[1].statusCode, 409);
+  });
