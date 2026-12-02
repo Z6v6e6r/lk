@@ -4,19 +4,27 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildCandidate } from '../patch_live_confirm_operation_receipts.mjs';
 
-const run = new Function('msg', 'crypto', readFileSync(new URL('../nodered_games_nodes/fn_confirm_operation_receipt.js', import.meta.url), 'utf8'));
-const call = (msg) => run(msg, crypto);
+const run = new Function('msg', 'crypto', 'fs', 'env', 'global', readFileSync(new URL('../nodered_games_nodes/fn_confirm_operation_receipt.js', import.meta.url), 'utf8'));
+let mode = 'run';
+const memory = new Map();
+const fs = { constants: { O_RDONLY: 0, O_NOFOLLOW: 1, O_NONBLOCK: 2 }, openSync: () => 1,
+  fstatSync: () => ({ isFile: () => true, nlink: 1, uid: 0, mode: 0o600, size: 6 }),
+  readFileSync: () => `${mode}\n`, closeSync: () => {} };
+const call = (msg) => run(msg, crypto, fs, { get: (name) => name.endsWith('_FILE') ? '/fixture/control' : undefined }, {
+  get: (key) => memory.get(key), set: (key, value) => memory.set(key, value),
+});
 const major = { w: 'majority', j: true, wtimeoutMS: 5000 };
 const ack = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
 const match = { acknowledged: true, matchedCount: 1, upsertedCount: 0 };
-function plan(family, { noWrite = false, lookupKey = 'synthetic-key', fields = { slot: 'one', roster: ['a'] } } = {}) {
+function plan(family, { noWrite = false, lookupKey = 'synthetic-key', fields = { slot: 'one', roster: ['a'] }, namespace = 'padlhub', recoveryOnly = false } = {}) {
   const composite = family === 'composite';
   const kind = composite ? 'compositeId' : 'paymentRef';
   return {
     query: { id: 'target' }, payload: { $set: { status: 'fixture', 'audit.lastEvent': { id: 'synthetic-audit' } } },
-    _confirmReceiptPlan: { family, lookupKind: kind, lookupKey, operationKind: kind, operationKey: 'key-001',
+    _confirmReceiptPlan: { family, namespace, recoveryOnly, lookupKind: kind, lookupKey, operationKind: kind, operationKey: 'key-001',
       intent: composite ? ['target', 'synthetic-id'] : ['confirm', fields, lookupKey], targetId: 'target', noWrite,
       noWriteExpected: { _id: 'synthetic-id', id: 'target', status: 'NOT_READY_FOR_PAYMENT' },
+      recoveryFilter: { _id: 'synthetic-id', id: 'target' },
       game: composite ? undefined : { id: 'target', tenantKey: 'fixture', paymentRef: 'key-001' },
       response: { statusCode: 200, headers: {}, payload: { id: 'target' } } },
   };
@@ -57,7 +65,8 @@ test('game records stable hashes and a correlation marker before business and AC
   assert.equal(business.payload[0]['payment.paymentRef'], 'key-001');
   business.payload = ack;
   const terminal = call(business)[3];
-  assert.deepEqual(terminal.payload[0], { _id: id, state: 'ACCEPTED' });
+  assert.deepEqual(terminal.payload[0], { _id: id, state: 'ACCEPTED', intentHash: terminal._confirmReceipt.intentHash,
+    targetHash: terminal._confirmReceipt.targetHash, auditEventId: 'synthetic-audit' });
   assert.equal(terminal.payload[1].$set.ackKind, 'majority_write');
   terminal.payload = ack;
   assert.deepEqual(call(terminal)[5], { req: undefined, res: undefined, statusCode: 200,
@@ -136,4 +145,45 @@ test('game refuses missing, ambiguous or mismatched rows before durable acceptan
     assert.equal(out[1], null);
     assert.equal(out[5].payload.code, 'LK_CONFIRM_TARGET_UNVERIFIED');
   }
+});
+
+
+test('lost write ACK is recovered using the accepted audit marker and the exact target', () => {
+  const msg = start(plan('game'));
+  const context = msg._confirmReceipt;
+  msg.payload = match;
+  assert.ok(call(msg)[4]);
+  msg.payload = { _id: context.id, intentHash: context.intentHash, targetHash: context.targetHash,
+    operation: 'write', state: 'ACCEPTED', auditEventId: 'original-accepted-audit' };
+  const recoveredRead = call(msg);
+  assert.equal(recoveredRead[1], null);
+  assert.equal(recoveredRead[2].payload[0]['audit.events.id'], 'original-accepted-audit');
+  msg.payload = [{ _id: 'bound-row' }];
+  const finish = call(msg)[3];
+  assert.equal(finish.payload[0].auditEventId, 'original-accepted-audit');
+  assert.equal(finish.payload[1].$set.ackKind, 'recovered_majority_readback');
+  msg.payload = ack;
+  assert.equal(call(msg)[5].payload.code, 'LK_CONFIRM_RECEIPT_ACKED');
+});
+
+test('closed gate and explicit recovery only look up an existing receipt and cannot create it', () => {
+  for (const [currentMode, recoveryOnly] of [['drain', false], ['run', true]]) {
+    mode = currentMode;
+    try {
+      const msg = plan('composite', { recoveryOnly });
+      const outputs = call(msg);
+      assert.equal(outputs[0], null);
+      assert.equal(outputs[1], null);
+      assert.ok(outputs[4]);
+      msg.payload = null;
+      assert.equal(call(msg)[5].payload.code, 'LK_CONFIRM_DRAINING');
+    } finally { mode = 'run'; }
+  }
+});
+
+test('same source key is independent across exact project scopes', () => {
+  const main = start(plan('composite'));
+  const prime = start(plan('composite', { namespace: 'pade-prime' }));
+  assert.notEqual(main._confirmReceipt.id, prime._confirmReceipt.id);
+  assert.equal(prime.payload[1].$setOnInsert.namespace, 'pade-prime');
 });

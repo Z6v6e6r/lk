@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import type { GameTimeSlot, Studio } from "../../../utils/apiClient";
 import {
@@ -119,6 +119,9 @@ export default function CompositeGameCreatePage({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedRecord, setSubmittedRecord] = useState<CompositeBookingRecord | null>(null);
   const [submittedMessage, setSubmittedMessage] = useState<string | null>(null);
+  const [pendingCompositeId, setPendingCompositeId] = useState<string | null>(null);
+  const pendingDraft = useRef<string | null>(null);
+  const submitInFlight = useRef(false);
 
   const dateOptions = useMemo(() => buildDateOptions(), []);
 
@@ -306,51 +309,63 @@ export default function CompositeGameCreatePage({
   }, [filteredCandidates, selectedCandidateId]);
 
   useEffect(() => {
+    if (pendingDraft.current || submitInFlight.current) return;
     setSubmitError(null);
     setSubmittedRecord(null);
     setSubmittedMessage(null);
   }, [selectedCandidateId, selectedDateKey, selectedDuration, selectedStudioId]);
 
   async function handleCompositeSubmit() {
-    if (!selectedStudio || !selectedCandidate) return;
+    if (!selectedStudio || !selectedCandidate || pendingDraft.current || submitInFlight.current) return;
 
+    submitInFlight.current = true;
     setSubmittingSelection(true);
     setSubmitError(null);
     setSubmittedRecord(null);
-    setSubmittedMessage("Создаём isolated draft...");
+    setSubmittedMessage("Создаём составную запись…");
 
-    const createResult = await apiCreateCompositeBooking({
-      stationId: selectedStudio.id,
-      studioId: selectedStudio.id,
-      date: selectedDateKey,
-      clientPhone: phone || null,
-      clientName: null,
-      segments: selectedCandidate.segments,
-    });
+    try {
+      const createResult = await apiCreateCompositeBooking({
+        stationId: selectedStudio.id,
+        studioId: selectedStudio.id,
+        date: selectedDateKey,
+        clientPhone: phone || null,
+        clientName: null,
+        segments: selectedCandidate.segments,
+      });
 
-    if (createResult.error || !createResult.data?.id) {
-      setSubmitError(createResult.error?.message || "Не удалось создать составную запись");
-      setSubmittedMessage(null);
-      setSubmittingSelection(false);
-      return;
-    }
+      if (createResult.error || !createResult.data?.id) {
+        setSubmitError(createResult.error?.message || "Не удалось создать составную запись");
+        setSubmittedMessage(null);
+        return;
+      }
 
-    setSubmittedRecord(createResult.data);
-    setSubmittedMessage("Draft создан, подтверждаем isolated state...");
+      const compositeId = createResult.data.id;
+      pendingDraft.current = compositeId;
+      setPendingCompositeId(compositeId);
+      setSubmittedMessage("Проверяем сохранение составной записи…");
 
-    const confirmResult = await apiConfirmCompositeBooking(createResult.data.id);
-    if (confirmResult.error) {
-      setSubmitError(`Draft создан, но confirm не выполнен: ${confirmResult.error.message}`);
-      setSubmittedMessage("Черновик создан, confirm не завершён");
-      setSubmittingSelection(false);
-      return;
-    }
+      const confirmResult = await apiConfirmCompositeBooking(compositeId);
+      if (confirmResult.error || !confirmResult.data) {
+        setSubmittedMessage("Составная запись ожидает сверки");
+        return;
+      }
 
-    if (confirmResult.data) {
+      pendingDraft.current = null;
+      setPendingCompositeId(null);
       setSubmittedRecord(confirmResult.data);
+      setSubmittedMessage("Составная запись сохранена");
+    } catch {
+      if (pendingDraft.current) {
+        setSubmittedMessage("Составная запись ожидает сверки");
+      } else {
+        setSubmitError("Не удалось создать составную запись");
+        setSubmittedMessage(null);
+      }
+    } finally {
+      submitInFlight.current = false;
+      setSubmittingSelection(false);
     }
-    setSubmittedMessage("Composite scenario сохранён в isolated namespace");
-    setSubmittingSelection(false);
   }
 
   return (
@@ -528,6 +543,11 @@ export default function CompositeGameCreatePage({
                 Текущий isolated flow создаёт draft через `/lk/games/composite/create`, затем подтверждает его через
                 `/lk/games/composite/confirm`. Оплата специально не трогает legacy namespace и пока не реализована.
               </p>
+              {pendingCompositeId && (
+                <div className="composite-create__status" role="status">
+                  {submittedMessage} · ID записи: {pendingCompositeId}
+                </div>
+              )}
               {!selectedStudio && (
                 <div className="composite-create__placeholder">
                   Сводка появится после выбора станции и подходящей цепочки.
@@ -569,7 +589,7 @@ export default function CompositeGameCreatePage({
                   <button
                     type="button"
                     className="composite-create__cta"
-                    disabled={submittingSelection}
+                    disabled={submittingSelection || pendingCompositeId !== null}
                     onClick={() => void handleCompositeSubmit()}
                   >
                     {submittingSelection ? (submittedMessage || "Сохраняем isolated scenario...") : "Сохранить isolated composite scenario"}

@@ -8061,9 +8061,11 @@ async function writePadelGameRecord(
     retries?: number;
     keepalive?: boolean;
     diagnosticContext?: RequestOptions["diagnosticContext"];
+    baseUrl?: string;
+    redirect?: RequestRedirect;
   } = {},
 ): Promise<ApiResult<PadelGameRecord>> {
-  const baseUrl = getServ2Origin() || "";
+  const baseUrl = requestOptions.baseUrl ?? (getServ2Origin() || "");
   let firstError: ApiError | null = null;
   let firstStatus: ApiStatus = null;
   let firstSuccessStatus: ApiStatus = null;
@@ -8080,6 +8082,7 @@ async function writePadelGameRecord(
       baseUrl,
       retries,
       keepalive,
+      redirect: requestOptions.redirect,
       diagnosticContext: requestOptions.diagnosticContext,
       body: JSON.stringify(payload),
     });
@@ -8359,6 +8362,15 @@ export async function apiCreatePadelGameDraft(
   return hydratePadelGameRecordAfterWrite(writeResult);
 }
 
+export function allowsConfirmReceiptReadback(result: Pick<ApiResult<unknown>, "status" | "error">): boolean {
+  const raw = result.error?.raw;
+  const code = isRecord(raw) ? raw.code : undefined;
+  return (result.status === 409
+    && (code === "LK_CONFIRM_RECEIPT_PENDING" || code === "LK_CONFIRM_RECEIPT_ACKED"))
+    || (result.status === 503
+      && (code === "LK_CONFIRM_OUTCOME_UNVERIFIED" || code === "LK_CONFIRM_DRAINING"));
+}
+
 export async function apiConfirmPadelGamePayment(
   payload: PadelGameRecordPayload,
   requestOptions: {
@@ -8368,15 +8380,33 @@ export async function apiConfirmPadelGamePayment(
 ) {
   const fallbackId = payload.gameId?.trim() || null;
   const fallbackInviteUrl = payload.invite?.inviteUrl?.trim() || null;
+  const url = "/lk/games/payment/confirm";
+  const baseUrl = getServ2Origin() || "";
 
   const writeResult = await writePadelGameRecord(
-    [{ url: "/lk/games/payment/confirm", method: "POST" }],
+    [{ url, method: "POST" }],
     payload as unknown as Record<string, unknown>,
     fallbackId,
     fallbackInviteUrl,
-    requestOptions,
+    { ...requestOptions, baseUrl, redirect: "error" },
   );
-  return hydratePadelGameRecordAfterWrite(writeResult);
+  if (!allowsConfirmReceiptReadback(writeResult)) {
+    return hydratePadelGameRecordAfterWrite(writeResult);
+  }
+
+  const readback = await request<unknown>(url, {
+    method: "POST",
+    auth: true,
+    baseUrl,
+    retries: 0,
+    redirect: "error",
+    keepalive: requestOptions.keepalive,
+    body: JSON.stringify({ ...payload, receiptRecovery: "readback" }),
+  });
+  // Payment sync verifies the bound terminal game with a separate GET.
+  return allowsConfirmReceiptReadback(readback)
+    ? { data: null, error: readback.error, status: readback.status }
+    : writeResult;
 }
 
 export async function apiFetchPadelGamesByBookingReferences(
