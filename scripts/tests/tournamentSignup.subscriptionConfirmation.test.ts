@@ -8,9 +8,16 @@ import ts from "typescript";
 import { isTrialGroupTraining } from "../../src/utils/trialGroupTraining.ts";
 import { isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
 import {
+  hasExactResidentDayProduct,
+  isExactResidentDayTournament,
+  matchesResidentDayConfirmation,
+  normalizeResidentDayQuote,
+} from "../../src/utils/tournamentResidentDay.ts";
+import {
   isSubscriptionBookingPending,
   pollSubscriptionBookingConfirmation,
 } from "../../src/utils/subscriptionBookingConfirmation.ts";
+import { selectTournamentVivaOwnBooking } from "../../src/utils/tournamentVivaBookingIdentity.ts";
 
 type GatewayResult = {
   data: unknown | null;
@@ -19,7 +26,11 @@ type GatewayResult = {
 };
 
 function loadCheckoutFunction(name: string, dependencies: Record<string, unknown>) {
-  dependencies = { isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
+  dependencies = {
+    hasExactResidentDayProduct, isExactResidentDayTournament, matchesResidentDayConfirmation, normalizeResidentDayQuote,
+    isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isSpanishTrainingExercise,
+    isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies,
+  };
   const source = ts.createSourceFile("tournamentSignupApi.ts",
     fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
@@ -76,6 +87,162 @@ test("raw-backend rollout interlock neither adds money-only GT/T candidates nor 
       assert.equal(requests.length, 4, "only the existing read-only checkout requests remain");
     }
   }
+});
+
+test("Resident Day quote checks ownership through CUP without exposing the subscription ID in the URI", async () => {
+  let token = "current";
+  const quote = loadCheckoutFunction("apiFetchResidentDayQuote", {
+    readAuthToken: () => token,
+    buildTournamentApiRequestOptions: () => ({ baseUrl: "https://cup.example/api" }),
+    phabHeaders: () => ({}),
+    request: async (url: string, options: { method: string; auth: boolean; retries: number; body: string }) => {
+      assert.equal(url, "/tournaments/exercise/residency-7291/quote");
+      assert.equal(options.method, "POST");
+      assert.equal(options.auth, true);
+      assert.equal(options.retries, 0);
+      assert.deepEqual(JSON.parse(options.body), { clientSubscriptionId: "private-instance" });
+      if (token === "changing") token = "new-session";
+      return { data: { state: "READY", amountMinor: 79000, included: false }, error: null, status: 201 };
+    },
+  });
+  assert.deepEqual(await quote("exercise", "private-instance"), { state: "READY", amountMinor: 79000, included: false });
+  token = "changing";
+  assert.deepEqual(await quote("exercise", "private-instance"), { state: "PENDING_CONFIRMATION" });
+});
+
+test("a stale Resident Day price stops after one attempt and a paid replay opens no new payment", async () => {
+  const exercise = { id: "exercise", direction: { id: 7291 }, type: { id: 839 } };
+  const isRecord = (value: unknown) => value !== null && typeof value === "object";
+  const normalize = loadCheckoutFunction("normalizeConfirmedSubscriptionBookingPayment", {});
+  const amounts: number[] = [];
+  const book = loadCheckoutFunction("apiCreateTournamentVivaBookingFromSubscription", {
+    isRecord,
+    normalizeConfirmedSubscriptionBookingPayment: normalize,
+    pickSubscriptionLookupId: () => "instance",
+    resolveSubscriptionCategoryDailyLimitDateFromEvent: () => null,
+    resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => null,
+    getTournamentSubscriptionRejoinTracker: () => ({ resolve: () => "operation", rememberReleased: () => {} }),
+    getServ2Origin: () => "https://gateway.example",
+    pollSubscriptionBookingConfirmation,
+    pickString: (row: Record<string, string>, keys: string[]) => row[keys[0]] ?? null,
+    request: async (url: string, options: { body: string }) => {
+      assert.equal(url, "/lk/subscription-bookings?operationId=operation");
+      const { expectedResidency7291AmountMinor } = JSON.parse(options.body);
+      amounts.push(expectedResidency7291AmountMinor);
+      if (expectedResidency7291AmountMinor === 0) {
+        return { data: null, error: { status: 409, raw: { code: "RESIDENCY_7291_QUOTE_CHANGED" } }, status: 409 };
+      }
+      return { error: null, status: 200, data: { state: "CONFIRMED", exerciseId: "exercise", clientSubscriptionId: "instance",
+        operationId: "operation", bookingId: "booking", transactionId: "transaction", toPayMinor: 79000,
+        paid: true, paymentUrl: null, subscriptionVisitCount: 0, residency7291Settlement: true } };
+    },
+  });
+  const params = { exercise, exerciseId: "exercise", clientId: "actor", product: { id: "instance" } };
+  assert.equal((await book({ ...params, product: { ...params.product,
+    residentDayQuote: { state: "PENDING_CONFIRMATION" } } })).status, 409);
+  assert.deepEqual(amounts, []);
+  assert.equal((await book({ ...params, product: { ...params.product,
+    residentDayQuote: { state: "READY", amountMinor: 0, included: true } } })).status, 409);
+  assert.deepEqual(amounts, [0]);
+  const settled = await book({ ...params, product: { ...params.product,
+    residentDayQuote: { state: "READY", amountMinor: 79000, included: false } } });
+  assert.equal(settled.data.paid, true);
+  assert.equal(settled.data.toPay, 79000);
+  assert.equal(settled.data.paymentUrl, null);
+  assert.deepEqual(amounts, [0, 79000]);
+});
+
+test("the normal 90-minute paid return reconciles one own Resident Day booking through CUP", async () => {
+  const isRecord = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const pickString = (value: Record<string, unknown> | null, keys: string[]) =>
+    keys.map(key => value?.[key]).find(item => typeof item === "string") ?? null;
+  const pickNestedRecord = (value: Record<string, unknown> | null, keys: string[]) =>
+    keys.map(key => value?.[key]).find(isRecord) ?? null;
+  const hasPendingPaymentStatus = loadCheckoutFunction("hasPendingPaymentStatus", { isRecord });
+  let direction = 7291;
+  let paid = true;
+  let returnedBookingId = "booking";
+  let cupState = "COMPLETED";
+  let scoped = true;
+  let friendshipReads = 0;
+  const calls: string[] = [];
+  const readBooking = loadCheckoutFunction("fetchTournamentVivaMyBooking", {
+    TENANT_KEY: "tenant", isRecord, pickString, pickNestedRecord, hasPendingPaymentStatus,
+    selectTournamentVivaOwnBooking, extractItems: (value: unknown) => value,
+    request: async (url: string, options: { method: string }) => {
+      assert.equal(options.method, "GET");
+      const data = url.endsWith("/profile") ? { id: "actor" }
+        : url.endsWith("/exercises/exercise") ? { id: "exercise", direction: { id: direction }, type: { id: 839 } }
+          : url.includes("/api/v2/") ? [{ id: "booking", exerciseId: "exercise",
+            transactionStatus: { transactionStatus: paid ? "PAID" : "WAITING" } }]
+            : [];
+      return { data, error: null, status: 200 };
+    },
+  });
+  const readRegistration = loadCheckoutFunction("apiFetchTournamentVivaMyRegistration", {
+    fetchTournamentVivaMyBooking: readBooking,
+    normalizeVivaOwnBookingRegistration: (booking: { id: string }) => ({
+      bookingId: booking.id, status: paid ? "REGISTERED" : "PAYMENT_PENDING",
+    }),
+    readTournamentPaymentStatus: async (_exercise: string, registration: object) => {
+      friendshipReads += 1;
+      return registration;
+    },
+  });
+  const reconcile = loadCheckoutFunction("apiReconcileResidentDayPayment", {
+    isRecord, pickString,
+    readAuthToken: () => "same-session",
+    buildTournamentApiRequestOptions: () => ({ baseUrl: "https://cup.example/api" }),
+    phabHeaders: () => ({}),
+    request: async (url: string, options: { method: string; auth: boolean; retries: number; body: string }) => {
+      assert.equal(url, "/tournaments/exercise/checkout/reconcile");
+      assert.equal(options.method, "POST");
+      assert.equal(options.auth, true);
+      assert.equal(options.retries, 0);
+      assert.deepEqual(JSON.parse(options.body), { residency7291BookingId: "booking" });
+      calls.push(url);
+      return { data: { state: cupState, bookingId: returnedBookingId, transactionId: "transaction",
+        requestOperationId: "operation", ...(scoped ? { residency7291: true } : {}) }, error: null, status: 201 };
+    },
+  });
+  const pendingOwner = { bookingId: "booking", status: "PAYMENT_PENDING", paymentUrl: "https://pay.example/old" };
+  const resident = (await readRegistration("exercise", { checkTwoHourTournamentPayment: false })).data;
+  const reconciled = await reconcile("exercise", pendingOwner, resident);
+  assert.equal(reconciled.status, "REGISTERED");
+  assert.equal(reconciled.paymentStatusVerified, true);
+  assert.equal(reconciled.paymentUrl, null);
+  assert.equal(calls.length, 1);
+  assert.equal(friendshipReads, 0);
+
+  returnedBookingId = "other";
+  const unresolved = await reconcile("exercise", pendingOwner, resident);
+  assert.equal(unresolved.status, "PAYMENT_PENDING");
+  assert.equal(unresolved.paymentStatusVerified, undefined);
+  assert.equal(unresolved.paymentUrl, null);
+  assert.equal(calls.length, 2);
+
+  paid = false;
+  const unpaid = (await readRegistration("exercise", { checkTwoHourTournamentPayment: false })).data;
+  assert.deepEqual(await reconcile("exercise", pendingOwner, unpaid), pendingOwner);
+  paid = true;
+  assert.equal(await reconcile("exercise", pendingOwner, { ...resident, bookingId: "other-owned-booking" }), null);
+  assert.equal(await reconcile("exercise", { ...pendingOwner, status: "REGISTERED" }, resident), null);
+  direction = 5278;
+  const friendship = (await readRegistration("exercise", { checkTwoHourTournamentPayment: true })).data;
+  assert.equal(friendshipReads, 1);
+  assert.equal(await reconcile("exercise", pendingOwner, friendship), null);
+  assert.equal(calls.length, 2);
+
+  const zeroOwner = { bookingId: null, status: "NONE" };
+  returnedBookingId = "booking";
+  const zero = await reconcile("exercise", zeroOwner, resident);
+  assert.equal(zero.status, "REGISTERED");
+  assert.equal(zero.paymentStatusVerified, true);
+  cupState = "PAYMENT_PENDING";
+  assert.equal((await reconcile("exercise", zeroOwner, resident)).status, "PAYMENT_PENDING");
+  scoped = false;
+  assert.equal(await reconcile("exercise", zeroOwner, resident), null);
+  assert.equal(calls.length, 5);
 });
 
 test("a stale money-discount selection is rejected before booking, custom checkout or payment dispatch", async () => {
