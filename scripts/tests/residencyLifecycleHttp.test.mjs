@@ -600,3 +600,61 @@ test("game sequence concurrent replay cannot adopt a training order created on t
   assert.equal((await create("lk1game")).body.code, "RESIDENCY_IDEMPOTENCY_CONFLICT");
   assert.equal(state.createCalls, 1);
 });
+
+test("CREATE bank return reads the owned original slot, fails closed, and never opens checkout", async () => {
+  const { createBankReturnFixture, fixtureBuyer, fixtureCreateSelection, fixtureOrderId } = await import("./fixtures/residencyCreateBankReturn.mjs");
+  const read = ({ api }, n, who = fixtureBuyer, suffix = "", target = "lk1game") =>
+    api.handle(req("GET", "/lk/residency/orders/" + fixtureOrderId(n) + suffix, undefined,
+      target ? { "X-Residency-Return-Target": target } : {}, who));
+  const baseline = createBankReturnFixture({ withReadAuthorities: true });
+  const result = await read(baseline, 1);
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.headers["Cache-Control"], "no-store");
+  assert.equal(result.body.orderId, fixtureOrderId(1));
+  assert.equal(result.body.state, "ACTIVE");
+  assert.deepEqual(result.body.originalTarget, fixtureCreateSelection);
+  assert.equal(result.body.activeSubscriptionId, null);
+  assert.equal(baseline.effects.rightReads, 0);
+  assert.equal((await read(baseline, 1, null)).statusCode, 401);
+
+  const missing = await read(baseline, 9);
+  assert.equal(missing.statusCode, 404);
+  assert.equal(missing.body.code, "RESIDENCY_ORDER_NOT_FOUND");
+  for (const other of [
+    await read(baseline, 2),
+    await read(baseline, 5),
+    await read(baseline, 1, { ...fixtureBuyer, tenantId: "another-tenant" }),
+    await read(baseline, 1, { ...fixtureBuyer, userId: "another-user" }),
+    await read(baseline, 1, { ...fixtureBuyer, providerClientId: fixtureOrderId(21) }),
+  ]) {
+    assert.equal(other.statusCode, 404);
+    assert.deepEqual(other.body, missing.body);
+  }
+
+  const pending = (await read(baseline, 4)).body;
+  assert.equal(pending.payment.status, "PENDING");
+  assert.equal(pending.payment.paymentUrl, null);
+  assert.equal(pending.payment.instruction, null);
+  assert.equal((await read(baseline, 1, fixtureBuyer, "?state=ra-boost")).statusCode, 404);
+  assert.equal(baseline.effects.raReads, 0);
+  assert.equal((await read(baseline, 1, fixtureBuyer, "?state=ra-boost", null)).statusCode, 200);
+  assert.equal(baseline.effects.raReads, 1);
+  assert.equal((await read(baseline, 2, fixtureBuyer, "", null)).body.originalTarget, undefined);
+  assert.equal((await read(baseline, 2, fixtureBuyer, "", "lk1training")).body.originalTarget.kind, "GROUP_TRAINING");
+
+  const noResolver = createBankReturnFixture({ sequentialCreateReturn: true });
+  assert.equal((await read(noResolver, 1)).body.activeSubscriptionId, null);
+  assert.equal(noResolver.effects.rightReads, 0);
+  const invalidOptIn = createBankReturnFixture({ sequentialCreateReturn: "false", withReadAuthorities: true });
+  assert.equal((await read(invalidOptIn, 1)).body.activeSubscriptionId, null);
+  assert.equal(invalidOptIn.effects.rightReads, 0);
+  const optedIn = createBankReturnFixture({ sequentialCreateReturn: true, withReadAuthorities: true });
+  const unknown = (await read(optedIn, 3)).body;
+  assert.equal(unknown.payment.status, "UNKNOWN");
+  assert.equal(unknown.recovery.required, true);
+  assert.equal(unknown.activeSubscriptionId, null);
+  assert.equal(optedIn.effects.rightReads, 0);
+  assert.equal((await read(optedIn, 1)).body.activeSubscriptionId, fixtureOrderId(51));
+  assert.equal(optedIn.effects.rightReads, 4);
+  assert.equal(baseline.effects.writes + noResolver.effects.writes + invalidOptIn.effects.writes + optedIn.effects.writes, 0);
+});

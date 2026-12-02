@@ -139,6 +139,10 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       || !actor.tenantId || !actor.userId) {
       return respond(401, { code: "RESIDENCY_AUTH_REQUIRED", message: "Authentication required" }, correlation, origin);
     }
+    const returnTarget = headers["x-residency-return-target"];
+    if (route.name === "order" && returnTarget === "lk1game" && rawPath.includes("?")) {
+      return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+    }
     if (route.name === "order" && query.getAll("state").includes("ra-boost")) {
       if (!readRaBoostContext || query.size !== 1) {
         return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
@@ -231,10 +235,13 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         return respond(200, result, correlation, origin);
       }
       if (route.name === "order") {
-        const returnTarget = headers["x-residency-return-target"];
-        if (returnTarget === "lk1training" || (returnTarget === "lk1game" && sequentialCreateReturn)) {
-          return respond(200, await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,
-            orderId: params.orderId, returnTarget }), correlation, origin);
+        if (returnTarget === "lk1training" || returnTarget === "lk1game") {
+          const createReturn = returnTarget === "lk1game";
+          const activity = await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,
+            orderId: params.orderId, returnTarget, ...(createReturn ? { verifyCreateRight: sequentialCreateReturn === true } : {}) });
+          // The CREATE bank return is a status view and must not hand out checkout links.
+          const view = createReturn ? { ...activity, payment: { ...activity.payment, paymentUrl: null, instruction: null } } : activity;
+          return respond(200, view, correlation, origin);
         }
         const result = await lifecycle.getOrder({ tenantId: actor.tenantId, userId: actor.userId, orderId: params.orderId });
         return respond(200, result.order, correlation, origin);

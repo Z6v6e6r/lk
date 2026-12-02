@@ -962,7 +962,8 @@ export function createResidencyLifecycle(deps) {
     const create = order.returnTarget === GAME_RETURN_TARGET;
     const resolveTarget = create ? targets?.resolveGameCreate : targets?.resolveTraining;
     let activeSubscriptionId = null;
-    if (Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
+    if ((!create || query.verifyCreateRight !== false)
+      && Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
       && view.payment.status === "PAID" && !view.recovery.required && uuid(order.activation.clientSubscriptionId)
       && hasCausalPaymentBinding(order, order.payment)
       && typeof resolveTarget === "function" && typeof activation.read === "function") {
