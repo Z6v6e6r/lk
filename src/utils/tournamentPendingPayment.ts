@@ -66,6 +66,9 @@ export async function mergeTournamentPendingPayment(token: string | null, exerci
   // v1 had no account/booking binding and must never be consumed.
   try { storage()?.removeItem(`${PREFIX}${exerciseId}`); } catch { /* no-op */ }
   if (!registration || registration.status !== "PAYMENT_PENDING") return registration;
+  if (registration.residentDayPayment === "paid-candidate") {
+    return { ...registration, paymentUrl: null, paymentExpiresAt: null };
+  }
   // A fresh server verdict can revoke a previously usable checkout.
   if (registration.paymentStatusVerified) {
     return { ...registration, paymentUrl: canPayTournamentPending(registration) ? registration.paymentUrl : null };

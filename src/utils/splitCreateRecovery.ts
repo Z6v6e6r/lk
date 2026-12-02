@@ -128,9 +128,12 @@ interface AttemptStorage { getItem(key: string): string | null; setItem(key: str
 export class SplitCreateAttempts {
   private readonly refs = new Map<string, string>();
   private readonly storage: AttemptStorage | null;
-  private readonly key = 'lk_split_create_attempt_refs_v1:';
+  private readonly key: string;
   private storageWritable = true;
-  constructor(storage: AttemptStorage | null = null) { this.storage = storage; }
+  constructor(storage: AttemptStorage | null = null, key = 'lk_split_create_attempt_refs_v1:') {
+    this.storage = storage;
+    this.key = key;
+  }
   private sync(operationId: string): void {
     if (!this.storage || !this.storageWritable) return;
     let raw: string | null;
