@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { composeLevelGroupBookingCandidate } from './prepare_level_group_booking_candidate.mjs';
 import { patchLevelGameCreate, patchLevelGamePatch, patchLevelSplitCreatePrepare,
-  patchLevelSplitJoinPrepare, patchLevelSplitRouter } from './lib/levelGameBookingSources.mjs';
+  patchLevelSplitJoinPrepare, patchLevelSplitRouter, patchLevelHubCreateAnchor } from './lib/levelGameBookingSources.mjs';
+import { TRIAL_BOOKING_ID } from './prepare_trial_group_eligibility_candidate.mjs';
+import { composeLevelGameAnchorPublication } from './lib/levelGameAnchorPublication.mjs';
 
 const gamePatches = {
   create: patchLevelGameCreate,
@@ -27,6 +29,15 @@ export function composeLevelIntegrationCandidate(flow, expected) {
     new Function('msg', 'global', 'flow', 'node', 'env', func);
     originalGameNodes.set(node.id, func);
   }
-  return composeLevelGroupBookingCandidate(flow, expected.training).map(node =>
-    originalGameNodes.has(node.id) ? { ...node, func: originalGameNodes.get(node.id) } : node);
+  const candidate = composeLevelGroupBookingCandidate(flow, expected.training).map(node => {
+    if (originalGameNodes.has(node.id)) return { ...node, func: originalGameNodes.get(node.id) };
+    if (node.id !== TRIAL_BOOKING_ID) return node;
+    const func = patchLevelHubCreateAnchor(node.func);
+    if (func === node.func) return node;
+    new Function('msg', 'global', 'flow', 'node', 'env', func);
+    return { ...node, func };
+  });
+  return expected.games.anchorPublication
+    ? composeLevelGameAnchorPublication(candidate, expected.games.create.id, expected.games.anchorPublication)
+    : candidate;
 }

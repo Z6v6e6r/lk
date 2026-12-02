@@ -47,7 +47,32 @@ const dbMsg = Object.assign({}, msg, {`);
       ...(levelRange && expectedRevision === null ? { "settings.levelRestriction": levelRange.rule } : {}),
     },
     $push:`);
+  source = replace(source, 'const responseMsg = Object.assign({}, msg, {', `
+// Only a server-verified payment confirmation can resolve an anchor from storage.
+const verifiedActor = toStr(msg._gamePaymentConfirmCtx?.clientId);
+const storedGame = msg._gamePaymentConfirmCtx?.record;
+const storedPaidStatus = storedGame?.tenantKey === tenantKey && storedGame.id === gameId
+  && storedGame.revision === expectedRevision && storedGame.payment?.paid === true
+  && ["PAID", "PAYED"].includes(storedGame.status) ? storedGame.status : null;
+const originalRule = levelGameReadRule(settings);
+if (mode === "confirm" && expectedRevision !== null && paymentVerification?.verified === true
+  && paymentVerification.source === "viva_transaction_readback"
+  && verifiedActor && verifiedActor === organizerNorm.id && originalRule
+  && !hasOwn(settings, "levelAnchor") && Number.isFinite(startTs) && Number.isFinite(endTs)
+  && vivaExerciseId === toStr(paymentVerification.exerciseId)
+  && bookingIds.includes(toStr(paymentVerification.bookingId))) {
+  dbMsg._levelCreatePublish = { tenantKey, actorClientId: verifiedActor, paymentRef,
+    transactionId: toStr(paymentVerification.transactionId), exerciseId: vivaExerciseId,
+    bookingId: toStr(paymentVerification.bookingId), stationId: studioId, roomId,
+    startsAt: new Date(startTs).toISOString(), endsAt: new Date(endTs).toISOString(),
+    levelRestriction: originalRule.rule, storedPaidStatus };
+}
+const responseMsg = Object.assign({}, msg, {`);
   return read('rule') + '\n' + source;
+}
+
+export function levelGameAnchorSecuritySource() {
+  return [read('rule'), read('d04'), read('createAnchor')].join('\n');
 }
 
 export function patchLevelGamePatch(source) {
@@ -118,5 +143,33 @@ export function patchLevelSplitRouter(source) {
     source = replace(source, '    if (!claimed) return paidJoinPending();\n    ctx.step = "create_booking";',
       '    if (!claimed || !levelGameJoinProofFresh(ctx)) return paidJoinPending();\n    ctx.step = "create_booking";');
   }
-  return [read('rule'), read('d04'), read('split'), source].join('\n');
+  return [read('rule'), read('d04'), read('createAnchor'), read('split'), source].join('\n');
+}
+
+export function patchLevelHubCreateAnchor(source) {
+  if (!source.includes('if (ctx.step === "lk1_create_attempt_saved")')) return source;
+  const insert = '  const record = { _id: ctx.operationKey, tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,';
+  source = replace(source, insert,
+    '  if (ctx.lk1BeforeCreate === true) {\n'
+    + '    ctx.levelCreateAdmission = levelGameHubCreateAdmission(ctx, msg._splitCtx);\n'
+    + '    if (!ctx.levelCreateAdmission) return lk1Stop(ctx, "LK1_CREATE_LEVEL_ADMISSION_UNAVAILABLE");\n'
+    + '  }\n' + insert);
+  const fields = '    state: "PREPARED", attempts: 0, lk1: JSON.parse(JSON.stringify(ctx.lk1)),';
+  source = replace(source, fields, fields
+    + '\n    ...(ctx.lk1BeforeCreate === true ? { levelCreateAdmission: ctx.levelCreateAdmission } : {}),');
+  const claim = 'if (ctx.lk1 && ctx.lk1BeforeCreate === true) {\n    ctx.lk1.createAttemptedAt = now.toISOString();';
+  source = replace(source, claim, 'if (ctx.lk1 && ctx.lk1BeforeCreate === true) {\n'
+    + '    if (!levelGameCreateAdmissionFresh(ctx.levelCreateAdmission)) return lk1Stop(ctx, "LK1_CREATE_LEVEL_ADMISSION_NOT_OWNED");\n'
+    + '    ctx.lk1.createAttemptedAt = now.toISOString();');
+  const prepared = '    if (operation.state === "PREPARED") return preparePreaccept(ctx);';
+  source = replace(source, prepared, '    if (operation.state === "PREPARED") {\n'
+    + '      if (ctx.lk1BeforeCreate === true) {\n'
+    + '        ctx.levelCreateAdmission = levelGameRecoverHubCreateAdmission(ctx, msg._splitCtx, operation.levelCreateAdmission);\n'
+    + '        if (!ctx.levelCreateAdmission) return lk1Stop(ctx, "LK1_CREATE_LEVEL_ADMISSION_NOT_OWNED");\n'
+    + '      }\n'
+    + '      return preparePreaccept(ctx);\n'
+    + '    }');
+  const claimQuery = '      "lk1.createAttemptedAt": { $exists: false },';
+  source = replace(source, claimQuery, claimQuery + '\n      levelCreateAdmission: ctx.levelCreateAdmission,');
+  return [read('rule'), read('d04'), read('createAnchor'), source].join('\n');
 }

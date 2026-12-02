@@ -10,19 +10,6 @@ function levelGameSplitFailure(code = 'PARTICIPATION_LEVEL_UNAVAILABLE') {
   msg.payload = { error: message, details: { code } };
   return [null, msg, null];
 }
-function levelGameCreateTarget(ctx) {
-  if (!ctx.levelGameRange || ![ctx.operationId, ctx.verifiedStudioId, ctx.verifiedRoomId].every(levelGameBindingId)
-    || !/^\d{4}-\d{2}-\d{2}$/.test(ctx.date || '')
-    || ![ctx.fromTime, ctx.toTime].every(time => /^\d{2}:\d{2}(?::00)?$/.test(time || ''))) return null;
-  return JSON.stringify([ctx.verifiedStudioId, ctx.verifiedRoomId, ctx.date, ctx.fromTime, ctx.toTime, ctx.levelGameRange.rule]);
-}
-function levelGameCreateProofFresh(ctx, target) {
-  const proof = ctx.levelGameProof;
-  const age = Date.now() - proof?.evaluatedAt;
-  return target !== null && proof?.resume === 'create' && age >= -1000 && age < 10000
-    && proof.tenantId === ctx.levelGameTenant && proof.clientId === ctx.clientId
-    && proof.operationId === ctx.operationId && proof.createTarget === target;
-}
 function levelGameJoinProofFresh(ctx) {
   const proof = ctx.levelGameProof;
   const age = Date.now() - proof?.evaluatedAt;
@@ -120,7 +107,8 @@ function levelGameSplitRead(ctx) {
   if (verdict.code) node.warn({ code: verdict.code, mode: 'shadow' });
   ctx.levelGameProof = { resume: read.resume, evaluatedAt: Date.parse(response.evaluatedAt),
     tenantId: read.tenantId, clientId: read.request.clientId, operationId: read.operationId,
-    ...(read.resume === 'create' ? { createTarget: read.createTarget }
+    ...(read.resume === 'create' ? { createTarget: read.createTarget, mode: response.mode,
+      policyRevision: response.policyRevision, anchor: verdict.anchor ? { schemaVersion: 1, ...verdict.anchor } : null }
       : { gameId: read.activityId, revision: read.request.gameContext.revision }) };
   if (read.resume !== 'create') return buildBookingRequest(ctx);
   ctx.step = read.previousStep;
