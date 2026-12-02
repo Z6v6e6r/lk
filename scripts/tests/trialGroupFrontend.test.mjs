@@ -47,14 +47,14 @@ test('frontend and backend recognize the same catalogue aliases', () => {
     assert.equal(helpers.isTrialGroupTraining(value), isTrialGroupExercise(value));
   }
 });
-test('unprovisioned trial checkout preserves the existing one-time route', async () => {
+test('a trial target classified as a group has no direct Viva fallback when the trial route is disabled', async () => {
   const { calls, result, closed } = await invoke(params(), { error: { status: 400, message: 'Fixture validation' }, status: 400 }, false);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://viva.example.test/end-user/api/v2/fixture/transactions');
-  assert.equal(calls[0].options.baseUrl, undefined);
-  assert.deepEqual(JSON.parse(calls[0].options.body), { fixtureTransaction: true });
+  assert.match(calls[0].url, /^\/lk\/level-group-bookings\?operationId=trial-/);
+  assert.equal(calls[0].options.baseUrl, 'https://lk.example.test');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { exerciseId: 'fixture-event', productId: 'fixture-product', source: 'one-time', promoCode: null });
   assert.equal(calls[0].options.retries, 0);
-  assert.equal(result.status, 400); assert.equal(closed, true);
+  assert.equal(result.status, 400); assert.equal(closed, false);
 });
 test('trial route and eligibility copy require the same explicit build flag', () => {
   const config = ts.createSourceFile('config.tsx', read('../../src/consts/api_config.tsx'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -88,6 +88,17 @@ test('LEVEL local group checkout makes one managed request with no direct Viva f
   assert.equal(trial.calls.length, 1);
   assert.match(trial.calls[0].url, /^\/lk\/trial-group-bookings\?operationId=trial-/);
   assert.equal(trial.calls[0].options.baseUrl, local);
+});
+
+test('ordinary managed group uses the configured LK server without a loopback override', async () => {
+  for (const target of [params(false), { ...params(false), groupLevelCheckout: true }]) {
+    const checkout = await invoke(target);
+    assert.equal(checkout.calls.length, 1);
+    assert.match(checkout.calls[0].url, /^\/lk\/level-group-bookings\?operationId=trial-/);
+    assert.equal(checkout.calls[0].options.baseUrl, 'https://lk.example.test');
+    assert.equal(checkout.calls[0].options.retries, 0);
+    assert.equal(checkout.closed, false);
+  }
 });
 
 test('the trial schedule direction routes through the gate without a type or name marker', async () => {

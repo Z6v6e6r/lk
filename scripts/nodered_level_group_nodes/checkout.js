@@ -2,7 +2,12 @@ const levelGroupVivaOrigin = () => env.get('LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGI
 const envTenantForLevel = () => trialId(env.get('VIVA_TENANT_KEY'));
 function levelGroupLocalReady(tenantKey) {
   return typeof tenantKey === 'string' && /^[A-Za-z0-9_-]+$/.test(tenantKey)
-    && env.get('LK_TRAINING_LEVEL_VIVA_TENANT') === tenantKey && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(levelGroupVivaOrigin() || '');
+    && env.get('LK_TRAINING_LEVEL_VIVA_TENANT') === tenantKey && levelGroupTypes().length > 0
+    && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(levelGroupVivaOrigin() || '');
+}
+function levelGroupOrdinaryTarget(exercise, exerciseId) {
+  const target = levelGroupTarget(exercise, exerciseId);
+  return Boolean(target && levelGroupTypes().includes(target.typeId));
 }
 function levelGroupOrdinaryPolicy() {
   const tenantKey = envTenantForLevel();
@@ -59,6 +64,7 @@ function levelGroupExistingBookingResult(ctx) {
     `${levelGroupVivaOrigin()}/end-user/api/v1/${ctx.tenantKey}/exercises/${encodeURIComponent(ctx.exerciseId)}`);
 }
 function levelGroupCheckoutCheck(ctx, exercise) {
+  if (levelGroupConfig()?.mode === 'off') return trialCheckoutResponse({ range: null, allowed: true });
   return levelGroupCheckoutEvaluate(ctx, exercise, 'check');
 }
 function levelGroupCheckoutEvaluate(ctx, exercise, resume) {

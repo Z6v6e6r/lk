@@ -3422,7 +3422,8 @@ export async function apiFetchTournamentSubscriptionDiscounts(
 export async function apiCreateTournamentVivaTransaction(
   params: CreateTournamentVivaTransactionParams,
 ): Promise<ApiResult<TournamentVivaTransactionResult>> {
-  if ((isSpanishTrainingExercise(params.exercise) || isSpanishTrainingExercise(params.tournament))
+  const spanishTraining = isSpanishTrainingExercise(params.exercise) || isSpanishTrainingExercise(params.tournament);
+  if (spanishTraining
     && (params.product.source === "subscription" || params.product.source === "client-subscription"
       || params.product.groupDiscountQuote || params.product.tournamentDiscountQuote
       || params.product.lk1MoneyDiscountCandidate === true)) {
@@ -3497,8 +3498,8 @@ export async function apiCreateTournamentVivaTransaction(
       status: 503,
     };
   }
-  if ((params.product.source === "subscription" || params.product.isCustomTournamentEnergy === true)
-    && isChildTournamentExercise(params.exercise)) {
+  const childTournament = isChildTournamentExercise(params.exercise);
+  if ((params.product.source === "subscription" || params.product.isCustomTournamentEnergy === true) && childTournament) {
     return { data: null, error: { status: 409,
       message: "На детский турнир можно записаться только с разовой оплатой." }, status: 409 };
   }
@@ -3527,11 +3528,12 @@ export async function apiCreateTournamentVivaTransaction(
     purchaseProduct = offer;
   }
 
-  const levelOrigin = params.groupLevelCheckout || trialGroupTarget
-    || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise) === "group_training"
-    || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.tournament) === "group_training"
-    ? groupTrainingLevelOrigin : null;
-  const paymentWatcher = residentDayPurchase || levelOrigin ? null : await createVivaPaymentWatcher(params.clientId);
+  const groupManaged = !trialGroupTarget && !spanishTraining && !childTournament && !residentDayPurchase
+    && (params.groupLevelCheckout === true
+      || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise) === "group_training"
+      || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.tournament) === "group_training");
+  const levelOrigin = groupManaged || trialGroupTarget ? groupTrainingLevelOrigin : null;
+  const paymentWatcher = residentDayPurchase || groupManaged || levelOrigin ? null : await createVivaPaymentWatcher(params.clientId);
   if (purchaseSession && purchaseSession !== readAuthToken()) {
     paymentWatcher?.close();
     return residentDayMembershipUnavailable();
@@ -3541,7 +3543,7 @@ export async function apiCreateTournamentVivaTransaction(
   const successUrl = params.successUrl?.trim() || returnUrls.successUrl;
   const failUrl = params.failUrl?.trim() || returnUrls.failUrl;
   const payload = buildTournamentVivaTransactionPayload({ ...params, product: purchaseProduct }, successUrl, failUrl);
-  const managedOperationId = trialGroupTarget || levelOrigin
+  const managedOperationId = trialGroupTarget || groupManaged
     ? trialGroupCheckoutOperationId(params.exerciseId, params.clientId || params.profile?.id || "", params.product.id, params.promoCode ?? null, params.product.source)
     : null;
   const managedPath = trialGroupTarget ? "/lk/trial-group-bookings" : groupTrainingLevelPath;

@@ -1,4 +1,4 @@
-// Temporary transport adapter for CUP #184 (387141b6). The LK does not evaluate levels.
+// Transport adapter for the CUP LEVEL v1.1 endpoint. CUP evaluates the level.
 const levelGroupUnavailable = () => ({
   status: 503, code: 'PARTICIPATION_LEVEL_UNAVAILABLE',
   message: 'Не удалось проверить допуск к тренировке. Повторите попытку позже.',
@@ -17,6 +17,11 @@ function levelGroupTarget(exercise, exerciseId) {
     || new Set(typeIds).size !== 1 || new Set(directionIds).size > 1) return null;
   return { typeId: typeIds[0], directionId: directionIds[0] ?? null };
 }
+function levelGroupTypes() {
+  const rawIds = env.get('LK_TRAINING_LEVEL_GROUP_TYPE_IDS');
+  const typeIds = typeof rawIds === 'string' ? rawIds.split(',').map(levelGroupNumber) : [];
+  return typeIds.length && !typeIds.includes(null) && new Set(typeIds).size === typeIds.length ? typeIds : [];
+}
 function levelGroupConfig() {
   const mode = env.get('LK_TRAINING_LEVEL_MODE') || 'off';
   if (mode === 'off') return { mode };
@@ -24,12 +29,11 @@ function levelGroupConfig() {
   const origin = env.get('LK_TRAINING_LEVEL_CUP_ORIGIN');
   const token = env.get('LK_TRAINING_LEVEL_CUP_TOKEN');
   const tenantKey = env.get('LK_TRAINING_LEVEL_VIVA_TENANT');
-  const rawIds = env.get('LK_TRAINING_LEVEL_GROUP_TYPE_IDS');
-  const typeIds = typeof rawIds === 'string' ? rawIds.split(',').map(levelGroupNumber) : [];
-  // The pending #65/#68 DTO is available solely through the trusted local rehearsal.
+  const typeIds = levelGroupTypes();
+  // The graph rehearsal limits the endpoint to loopback.
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin || '') || typeof token !== 'string'
     || token.length < 24 || !/^[A-Za-z0-9_-]+$/.test(tenantKey || '')
-    || !typeIds.length || typeIds.includes(null) || new Set(typeIds).size !== typeIds.length) return null;
+    || !typeIds.length) return null;
   return { mode, url: origin + '/api/internal/training-eligibility/evaluate', tenantKey, typeIds, token };
 }
 function levelGroupBegin(ctx, target, requestId, resume, send) {

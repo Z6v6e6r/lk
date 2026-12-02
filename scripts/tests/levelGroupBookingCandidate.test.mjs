@@ -48,22 +48,27 @@ const command = (fields = {}) => ({ _msgid: 'synthetic-preview',
   req: { headers: { authorization: 'Bearer fixture' }, query: { operationId: 'synthetic-operation' } },
   payload: { exerciseId: exercise.id, productId: 'synthetic-product', source: 'one-time', ...fields } });
 
-function prepareOrdinary(sourceName = 'one-time', promoCode = null, fields = {}) {
+function prepareOrdinary(sourceName = 'one-time', promoCode = null, fields = {}, writer = ordinary) {
   const msg = command({ source: sourceName, promoCode });
-  assert.ok(ordinary(msg)[0]);
+  assert.ok(writer(msg)[0]);
   assert.match(msg.url, /^http:\/\/127\.0\.0\.1:21002\/.*\/profile$/);
-  assert.ok(reply(ordinary, msg, actor)[1]);
-  assert.ok(reply(ordinary, msg, [])[1]);
-  assert.ok(reply(ordinary, msg, [])[0]);
+  assert.ok(reply(writer, msg, actor)[1]);
+  assert.ok(reply(writer, msg, [])[1]);
+  assert.ok(reply(writer, msg, [])[0]);
   assert.match(msg.url, /\/bookings\?size=1000$/);
-  assert.ok(reply(ordinary, msg, { last: true, content: [], totalElements: 0 })[0]);
+  assert.ok(reply(writer, msg, { last: true, content: [], totalElements: 0 })[0]);
   const product = { id: 'synthetic-product', name: 'Synthetic product',
     type: sourceName === 'subscription' ? 'SUBSCRIPTION' : 'SERVICE', ...fields };
   const target = { ...exercise, availableClientOneTimes: [product] };
-  assert.ok(reply(ordinary, msg, target)[0]);
+  assert.ok(reply(writer, msg, target)[0]);
   assert.match(msg.url, sourceName === 'subscription' ? /products\/subscriptions/ : /products\/one-times/);
-  assert.ok(reply(ordinary, msg, [product])[0]);
-  assert.ok(reply(ordinary, msg, target)[0]);
+  assert.ok(reply(writer, msg, [product])[0]);
+  return { msg, target };
+}
+
+function prepareOrdinaryDecision(sourceName, promoCode, fields, writer = ordinary) {
+  const { msg, target } = prepareOrdinary(sourceName, promoCode, fields, writer);
+  assert.ok(reply(writer, msg, target)[0]);
   assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
   assert.equal(msg.payload.clientId, actor.id);
   assert.equal(msg.payload.vivaTypeId, 605);
@@ -94,7 +99,7 @@ test('preview returns the range and refusal without a booking or transaction bra
 
 test('ordinary purchase, owned visit, pack and promo dispatch only after exact ALLOW and insert ACK', () => {
   for (const [sourceName, promo] of [['one-time', null], ['client-one-time', null], ['subscription', null], ['one-time', 'synthetic-promo']]) {
-    const msg = prepareOrdinary(sourceName, promo, sourceName === 'subscription'
+    const msg = prepareOrdinaryDecision(sourceName, promo, sourceName === 'subscription'
       ? { productId: 'synthetic-product', id: undefined, subscriptionId: 'synthetic-subscription' } : {});
     const insert = reply(ordinary, msg, decision(msg));
     assert.ok(insert[2]);
@@ -125,12 +130,54 @@ test('new provider writes are zero for missing level, malformed response, wrong 
     [{ requestId: 'unrelated' }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
     [{ code: 'GUARD_DISABLED', enforced: false }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
   ]) {
-    const msg = prepareOrdinary();
+    const msg = prepareOrdinaryDecision();
     const response = reply(ordinary, msg, decision(msg, patch));
     assert.equal(response[0], null);
     assert.equal(response[2], null);
     assert.equal(msg.statusCode, http);
     assert.equal(msg.payload.details.code, code);
+  }
+});
+
+test('ordinary LEVEL off keeps guarded checkout available without consulting CUP', () => {
+  const writer = run(candidateOrdinary, { ...env, LK_TRAINING_LEVEL_MODE: 'off',
+    LK_TRAINING_LEVEL_CUP_ORIGIN: undefined, LK_TRAINING_LEVEL_CUP_TOKEN: undefined });
+  const { msg, target } = prepareOrdinary('one-time', null, {}, writer);
+  const insert = reply(writer, msg, target);
+  assert.ok(insert[2]);
+  assert.equal(insert[0], null);
+  const row = msg.payload[0];
+  assert.equal(Object.hasOwn(row, 'levelAdmission'), false);
+  assert.ok(reply(writer, msg, { acknowledged: true, insertedId: row._id })[0]);
+  assert.equal(msg.method, 'POST');
+  assert.match(msg.url, /\/transactions$/);
+
+  const preview = command({ action: 'check' });
+  assert.ok(writer(preview)[0]);
+  assert.ok(reply(writer, preview, actor)[0]);
+  assert.ok(reply(writer, preview, exercise)[4]);
+  assert.deepEqual(preview.payload, { range: null, allowed: true });
+
+  const other = command({ action: 'check' });
+  assert.ok(writer(other)[0]);
+  assert.ok(reply(writer, other, actor)[0]);
+  const result = reply(writer, other, { ...exercise, type: { id: 840 } });
+  assert.ok(result[4]);
+  assert.equal(result[2], null);
+  assert.notEqual(other.statusCode, 200);
+});
+
+test('ordinary shadow allows the existing transaction path after CUP outages and target errors', () => {
+  const writer = run(candidateOrdinary, { ...env, LK_TRAINING_LEVEL_MODE: 'shadow' });
+  for (const [status, patch] of [[503, {}], [200, { decision: 'DENY', code: 'SOURCE_UNAVAILABLE', retryable: true }]]) {
+    const msg = prepareOrdinaryDecision('one-time', null, {}, writer);
+    const output = reply(writer, msg, decision(msg, { enforced: false, shadow: true, ...patch }), status);
+    assert.ok(output[2]);
+    assert.equal(output[0], null);
+    const row = msg.payload[0];
+    assert.equal(row.levelAdmission.mode, 'shadow');
+    assert.ok(reply(writer, msg, { acknowledged: true, insertedId: row._id })[0]);
+    assert.match(msg.url, /\/transactions$/);
   }
 });
 

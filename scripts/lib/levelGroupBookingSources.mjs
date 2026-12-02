@@ -22,7 +22,7 @@ export function levelGroupCheckoutSource(original, ordinary) {
       + "  if (Object.keys(body).some(key => !['action', 'exerciseId', 'productId', 'source', 'promoCode'].includes(key)))"
       + " return trialFinish(400, 'LEVEL_GROUP_CHECKOUT_REQUEST_INVALID');");
     source = replace(source, '&& exercise.id === ctx.exerciseId && isTrialGroupExercise(exercise)',
-      '&& exercise.id === ctx.exerciseId && Boolean(levelGroupTarget(exercise, ctx.exerciseId))');
+      '&& exercise.id === ctx.exerciseId && levelGroupOrdinaryTarget(exercise, ctx.exerciseId)');
     source = replace(source, 'ctx.checkoutPolicy = trialReadPolicy();\n  const gated = trialBeginGate(ctx, exercise, \'checkout\');\n  return gated || trialCheckoutContinue(ctx);',
       "if (ctx.action === 'check') return levelGroupCheckoutCheck(ctx, exercise);\n"
       + "  if (isTrialGroupExercise(exercise)) return trialFinish(409, 'LEVEL_GROUP_USE_TRIAL_WRITER');\n"
@@ -59,14 +59,14 @@ export function levelGroupCheckoutSource(original, ordinary) {
     + "function levelGroupCheckoutRecheck(ctx) {");
   source = replace(source, '  // _id uniqueness is the concurrency boundary. No lease can reopen an attempt.',
     "  const config = levelGroupConfig();\n"
-    + "  if (!config || (LEVEL_GROUP_ORDINARY && config.mode === 'off')) return levelGroupCheckoutFailure(levelGroupUnavailable());\n"
+    + "  if (!config) return levelGroupCheckoutFailure(levelGroupUnavailable());\n"
     + "  if (config.mode === 'off') return levelGroupCheckoutInsert(ctx);\n"
     + "  return levelGroupCheckoutEvaluate(ctx, msg.payload, 'checkout');\n}\n"
     + "function levelGroupCheckoutInsert(ctx) {\n"
     + '  // _id uniqueness is the concurrency boundary. No lease can reopen an attempt.');
   source = replace(source, "state: 'ATTEMPTING', evidence:",
     "state: 'ATTEMPTING', ...(ctx.levelGroupAdmission ? { levelAdmission: ctx.levelGroupAdmission } : {}), evidence:");
-  return ['const LEVEL_GROUP_ORDINARY = ' + JSON.stringify(ordinary) + ';', eligibility(), checkout(), source].join('\n');
+  return [eligibility(), checkout(), source].join('\n');
 }
 
 export function patchLevelManagedBookingSource(original) {
