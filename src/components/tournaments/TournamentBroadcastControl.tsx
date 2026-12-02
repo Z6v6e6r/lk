@@ -4,8 +4,9 @@ import { apiFetchTournamentBroadcastState, apiSetTournamentBroadcastState, type 
 import { formatTournamentBroadcastTargets, getTournamentBroadcastTargetOptions, resolveTournamentBroadcastStationId } from "./tournamentBroadcast";
 import { createTournamentBroadcastController, type TournamentBroadcastSnapshot } from "./tournamentBroadcastController";
 
-export function TournamentBroadcastControl({ tournamentId, stationId, initialState, onDialogChange }: {
+export function TournamentBroadcastControl({ tournamentId, stationId, initialState, onDialogChange, fprGeneration }: {
   tournamentId: string; stationId?: unknown; initialState?: unknown; onDialogChange?: (open: boolean) => void;
+  fprGeneration?: string | null;
 }) {
   const controllerRef = useRef<ReturnType<typeof createTournamentBroadcastController> | null>(null);
   const initialRef = useRef(initialState);
@@ -17,7 +18,7 @@ export function TournamentBroadcastControl({ tournamentId, stationId, initialSta
   useEffect(() => { onDialogChange?.(selectionOpen); }, [onDialogChange, selectionOpen]);
   useEffect(() => {
     const controller = createTournamentBroadcastController({
-      tournamentId, stationId: payloadStation, initialState: initialRef.current,
+      tournamentId, stationId: payloadStation, initialState: initialRef.current, fprGeneration,
       online: navigator.onLine, read: apiFetchTournamentBroadcastState, write: apiSetTournamentBroadcastState,
     });
     controllerRef.current = controller;
@@ -31,7 +32,7 @@ export function TournamentBroadcastControl({ tournamentId, stationId, initialSta
       if (controllerRef.current === controller) controllerRef.current = null;
       window.removeEventListener("online", online); window.removeEventListener("offline", online);
     };
-  }, [tournamentId, payloadStation]);
+  }, [tournamentId, payloadStation, fprGeneration]);
   const state = snapshot?.tournamentId === tournamentId ? snapshot : null;
   useEffect(() => {
     if (!state?.operationInProgress || !state.operationLeaseUntil) return;
@@ -43,7 +44,7 @@ export function TournamentBroadcastControl({ tournamentId, stationId, initialSta
   const targets = getTournamentBroadcastTargetOptions(resolvedStation);
   const activeLabel = formatTournamentBroadcastTargets(state?.activeTargets, resolvedStation);
   const blocked = !state || state.loading || state.checking || state.operationInProgress || !state.online;
-  const startBlocked = blocked || (!state?.needsStop && !state?.verified);
+  const startBlocked = blocked || !state?.protocolReady || (!state.needsStop && !state.verified);
   const toggle = () => {
     if (state?.needsStop) { void controllerRef.current?.stop(); return; }
     if (targets.length > 0) { setSelectedTarget(null); setSelectionOpen(true); return; }

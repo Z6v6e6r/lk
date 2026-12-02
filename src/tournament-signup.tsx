@@ -19,6 +19,7 @@ type TournamentSignupMountData = {
   tournamentId?: string | null;
   tournamentSlug?: string | null;
   date?: string | null;
+  onOpenTournament?: (id: string, date: string | null) => void;
 };
 type MountOptions = {
   targetId?: string;
@@ -61,6 +62,7 @@ function TournamentSignupContent({ data, onClose }: { data?: TournamentSignupMou
   return (
     <TournamentSignupPage
       onBack={() => onClose?.()}
+      onOpenTournament={data?.onOpenTournament}
       initialTournamentId={data?.tournamentId ?? locationData.tournamentId ?? null}
       initialTournamentSlug={data?.tournamentSlug ?? locationData.tournamentSlug ?? null}
       initialDate={data?.date ?? locationData.date ?? null}

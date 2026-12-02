@@ -89,6 +89,7 @@ import americanoRulesImage from "../../assets/americano-info.png?inline";
 
 interface TournamentSignupPageProps {
   onBack: () => void;
+  onOpenTournament?: (id: string, date: string | null) => void;
   initialTournamentId?: string | null;
   initialTournamentSlug?: string | null;
   initialDate?: string | null;
@@ -946,6 +947,7 @@ function buildStoredTournamentPricingState(items: TournamentSignupSummary[]) {
 }
 
 export default function TournamentSignupPage({
+  onOpenTournament,
   onBack,
   initialTournamentId,
   initialTournamentSlug,
@@ -2124,6 +2126,10 @@ export default function TournamentSignupPage({
                   publicRosterByExerciseId[tournament.exerciseId] ?? null,
                 )}
                 onOpen={() => {
+                  if (onOpenTournament) {
+                    onOpenTournament(tournament.id, tournament.date);
+                    return;
+                  }
                   setCheckout(null);
                   setSelectedId(tournament.id);
                 }}

@@ -1,3 +1,4 @@
+import { readExactSelectedServicePrice } from "../components/games/gameResidencyReturn";
 import { moscowBookingEndIso } from "./bookingEndTime";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
@@ -3052,9 +3053,12 @@ export type TournamentBroadcastActiveTarget = Exclude<TournamentBroadcastTarget,
 
 export type TournamentBroadcastStatus = "active" | "inactive" | "partial" | "starting" | "stopping";
 
+export type TournamentBroadcastProtocol = { kind: "fpr_6x25"; generation: string };
+
 export type TournamentBroadcastStateRequest = {
   tournamentId: string;
   stationId?: string | null;
+  protocol?: TournamentBroadcastProtocol;
 } & (
   | {
     action: "start";
@@ -3068,6 +3072,7 @@ export type TournamentBroadcastStateRequest = {
 
 export interface TournamentBroadcastState {
   tournamentId: string;
+  protocol?: TournamentBroadcastProtocol;
   stationId: string | null;
   active: boolean;
   activeTargets?: TournamentBroadcastActiveTarget[] | null;
@@ -3938,6 +3943,13 @@ export interface ReferralSubscriptionConfirmResult {
   issuedExpirationDate?: string | null;
 }
 
+export interface SplitSequentialQuote {
+  amountMinor: number;
+  basePriceMinor: number;
+  durationMinutes: number;
+  startsAt: string;
+}
+
 export interface PadelSplitPaymentParams {
   date: string;
   fromTime: string;
@@ -3971,6 +3983,7 @@ export interface PadelSplitPaymentParams {
   vivaExerciseTypeId?: number | null;
   paymentDeadlineMinutes?: number | null;
   expectedPricingPolicy?: Record<string, unknown> | null;
+  sequentialQuote?: SplitSequentialQuote;
 }
 
 export interface PadelSplitPaymentModeOption {
@@ -6147,12 +6160,17 @@ export function apiFetchFprCancelledGeneration(tournamentId: string) {
 export async function apiFetchTournamentBroadcastState(
   tournamentId: string,
   stationId?: string | null,
+  protocol?: TournamentBroadcastProtocol,
 ) {
   const base = getServ2Origin();
   const normalizedTournamentId = String(tournamentId || "").trim();
   const normalizedStationId = String(stationId || "").trim();
   const query = new URLSearchParams({ tournamentId: normalizedTournamentId });
   if (normalizedStationId) query.set("stationId", normalizedStationId);
+  if (protocol) {
+    query.set("protocolKind", protocol.kind);
+    query.set("protocolGeneration", protocol.generation);
+  }
   return request<TournamentBroadcastState>(
     `${base}/lk/tournaments/broadcast/status?${query.toString()}`,
     {
@@ -6169,6 +6187,7 @@ export async function apiSetTournamentBroadcastState(payload: TournamentBroadcas
     tournamentId: String(payload.tournamentId || "").trim(),
     stationId: String(payload.stationId || "").trim() || null,
     ...(payload.action === "start" && payload.target ? { target: payload.target } : {}),
+    ...(payload.protocol ? { protocol: payload.protocol } : {}),
   };
   return request<TournamentBroadcastState>(
     `${base}/lk/tournaments/broadcast/${payload.action}`,
@@ -9061,12 +9080,13 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
     vivaExerciseTypeId: params.vivaExerciseTypeId ?? null,
     paymentDeadlineMinutes: params.paymentDeadlineMinutes ?? null,
     expectedPricingPolicy: params.expectedPricingPolicy ?? null,
+    ...(params.sequentialQuote ? { sequentialQuote: params.sequentialQuote } : {}),
   };
 }
 
 function buildPadelSplitIdempotencyKey(
   scope: "create" | "join",
-  params: PadelSplitPaymentParams,
+  params: PadelSplitJoinRecoveryIdentity,
   gameId?: string | null,
 ) {
   const seed = [
@@ -9233,7 +9253,7 @@ async function requestPadelSplitPayment(
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
     );
-    const ambiguous = splitRequest.path.startsWith("/lk/games/split/create?")
+    const ambiguous = /^\/lk\/games\/split\/(?:sequential-)?create\?/.test(splitRequest.path)
       ? isAmbiguousSplitCreate(response)
       : hasPadelSplitAmbiguousState(response.data)
         || hasPadelSplitAmbiguousState(response.error?.raw)
@@ -9294,6 +9314,108 @@ async function requestPadelSplitJoinWithPendingPoll(
     response = await requestPadelSplitPayment(splitRequest, baseUrl, params);
   }
   return response;
+}
+
+let browserSplitJoinAttempts: SplitCreateAttempts | null = null;
+function getSplitJoinAttempts(): SplitCreateAttempts {
+  if (!browserSplitJoinAttempts) {
+    let storage: Storage | null = null;
+    try { if (typeof window !== "undefined") storage = window.localStorage; } catch { /* active-tab memory fallback */ }
+    browserSplitJoinAttempts = new SplitCreateAttempts(storage, "lk_split_join_attempt_refs_v1:");
+  }
+  return browserSplitJoinAttempts;
+}
+
+async function requestPadelSplitSequentialJoin(
+  splitRequest: ReturnType<typeof buildPadelSplitRequest>,
+  baseUrl: string,
+  params: PadelSplitPaymentParams,
+  gameId: string,
+): Promise<ApiResult<unknown>> {
+  const operationId = splitRequest.operationId;
+  const session = readAuthToken();
+  if (!session) return padelSplitJoinAuthChanged();
+  const attempts = getSplitJoinAttempts();
+  const attempt = attempts.begin(operationId, params.paymentRef || "");
+  if (!attempt.recoveryOnly) {
+    let first: ApiResult<unknown> | null = null;
+    try {
+      first = await requestPadelSplitPayment(splitRequest, baseUrl, { ...params, paymentRef: attempt.paymentRef });
+    } catch { /* The POST outcome is unknown. Continue only through the authenticated reader. */ }
+    if (readAuthToken() !== session) return padelSplitJoinAuthChanged();
+    const raw = first?.error?.raw;
+    const code = isRecord(raw) ? raw.code ?? (isRecord(raw.details) ? raw.details.code : null) : null;
+    if (first?.status === 409 && (code === "SPLIT_SEQUENCE_QUOTE_CHANGED" || code === "SPLIT_SEQUENCE_CLOSED"
+      || code === "SPLIT_SEQUENCE_RECEIPT_INVALID")) {
+      attempts.complete(operationId);
+      return first;
+    }
+    const result = normalizePadelSplitPaymentResult(first?.data);
+    if (first && !first.error && result && result.paymentRef === attempt.paymentRef && result.operationId === operationId
+      && result.gameId === gameId && result.exerciseId === params.exerciseId
+      && result.toPayMinor === params.sequentialQuote?.amountMinor
+      && hasDeterministicSubscriptionDecision(result, "subscription", {
+        action: "join", paymentRef: attempt.paymentRef, operationId, gameId, exerciseId: params.exerciseId,
+      })) return first;
+  }
+  return readPadelSplitSequentialJoin(operationId, baseUrl, params, gameId, session);
+}
+
+type PadelSplitJoinRecoveryIdentity = Pick<PadelSplitPaymentParams,
+  "date" | "fromTime" | "toTime" | "roomId" | "clientId" | "clientPhone" | "clientSubscriptionId" | "exerciseId" | "spot">;
+
+function padelSplitJoinAuthChanged(): ApiResult<unknown> {
+  return { data: null, status: 409, error: {
+    status: 409, message: "Аккаунт изменился. Откройте исходную запись.", raw: { code: "SPLIT_JOIN_RESULT_AUTH_CHANGED" },
+  } };
+}
+
+async function readPadelSplitSequentialJoin(
+  operationId: string,
+  baseUrl: string,
+  params: Pick<PadelSplitPaymentParams, "exerciseId" | "clientSubscriptionId">,
+  gameId: string,
+  session: string,
+): Promise<ApiResult<unknown>> {
+  const pending = (): ApiResult<unknown> => ({ data: { state: "PENDING_CONFIRMATION", operationId,
+    code: "SPLIT_JOIN_RECONCILIATION_REQUIRED" }, status: 202, error: null });
+  const query = new URLSearchParams({ operationId });
+  let read: ApiResult<unknown>;
+  try {
+    read = await runWithAbortTimeout(PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS, signal => request<unknown>(
+      `/lk/games/split/join-result?${query}`, { method: "GET", baseUrl, auth: true, retries: 0, cache: "no-store", signal },
+    ));
+  } catch {
+    return readAuthToken() === session ? pending() : padelSplitJoinAuthChanged();
+  }
+  if (readAuthToken() !== session) return padelSplitJoinAuthChanged();
+  const row = read.data;
+  if (read.error || read.status !== 200 || !isRecord(row) || row.schemaVersion !== 1 || row.recovery !== "SPLIT_JOIN_RESULT_V1"
+    || row.operationId !== operationId || row.gameId !== gameId || row.exerciseId !== params.exerciseId
+    || row.clientSubscriptionId !== params.clientSubscriptionId
+    || typeof row.paymentRef !== "string" || !/^[A-Za-z0-9._:-]{1,200}$/.test(row.paymentRef)) return pending();
+  const result = normalizePadelSplitPaymentResult(row);
+  if (!result || !hasDeterministicSubscriptionDecision(result, "subscription", {
+    action: "join", paymentRef: row.paymentRef, operationId, gameId, exerciseId: params.exerciseId,
+  })) return pending();
+  getSplitJoinAttempts().adopt(operationId, row.paymentRef);
+  return read;
+}
+
+export function hasPadelSplitSequentialJoinAttempt(gameId: string, params: PadelSplitJoinRecoveryIdentity): boolean {
+  const operationId = getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey("join", params, gameId));
+  try { return getSplitJoinAttempts().has(operationId); } catch { return false; }
+}
+
+export async function apiReadPadelSplitSequentialJoin(gameId: string, params: PadelSplitJoinRecoveryIdentity): Promise<ApiResult<PadelSplitPaymentResult>> {
+  const session = readAuthToken();
+  if (!session) return { ...padelSplitJoinAuthChanged(), data: null };
+  const operationId = getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey("join", params, gameId));
+  if (!getSplitJoinAttempts().has(operationId)) {
+    return { data: null, status: 404, error: { status: 404, message: "Исходная попытка не найдена в этом браузере" } };
+  }
+  const response = await readPadelSplitSequentialJoin(operationId, getServ2Origin() || "", params, gameId, session);
+  return { ...response, data: response.status === 200 ? normalizePadelSplitPaymentResult(response.data) : null };
 }
 
 let browserSplitCreateAttempts: SplitCreateAttempts | null = null;
@@ -9388,7 +9510,7 @@ export async function apiCreatePadelSplitGamePayment(
   }
 
   const splitRequest = buildPadelSplitRequest(
-    "/lk/games/split/create",
+    params.sequentialQuote ? "/lk/games/split/sequential-create" : "/lk/games/split/create",
     "create",
     params,
   );
@@ -9475,12 +9597,14 @@ export async function apiCreatePadelSplitParticipantPayment(
   }
 
   const splitRequest = buildPadelSplitRequest(
-    `/lk/games/${encodeURIComponent(normalizedGameId)}/split/join`,
+    `/lk/games/${encodeURIComponent(normalizedGameId)}/split/${params.sequentialQuote ? "sequential-join" : "join"}`,
     "join",
     params,
     normalizedGameId,
   );
-  const response = await requestPadelSplitJoinWithPendingPoll(splitRequest, baseUrl, params);
+  const response = params.sequentialQuote
+    ? await requestPadelSplitSequentialJoin(splitRequest, baseUrl, params, normalizedGameId)
+    : await requestPadelSplitJoinWithPendingPoll(splitRequest, baseUrl, params);
 
   if (response.error) {
     if (params.paymentMode === "subscription") {
@@ -9518,7 +9642,7 @@ export async function apiCreatePadelSplitParticipantPayment(
   }
   if (!hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {
     action: "join",
-    paymentRef,
+    paymentRef: params.sequentialQuote ? getSplitJoinAttempts().paymentRef(splitRequest.operationId) ?? paymentRef : paymentRef,
     operationId: splitRequest.operationId,
     exerciseId,
     gameId: normalizedGameId,
@@ -9832,6 +9956,7 @@ interface MasterServicePriceParams {
   roomId: string;
   subServiceIds: string[];
   masterServiceId?: string | null;
+  requireExactSubServicePrice?: boolean;
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
@@ -9941,9 +10066,11 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
     };
   }
 
-  const price =
-    extractPriceAmountForSubServices(result.data, subServiceIds) ??
-    extractPriceAmount(result.data);
+  // The sequence needs the price tied to the requested service before offering a
+  // separate purchase. The general UI may still use the legacy display fallback.
+  const price = params.requireExactSubServicePrice
+    ? readExactSelectedServicePrice(result.data, requestSubServiceIds)
+    : extractPriceAmountForSubServices(result.data, subServiceIds) ?? extractPriceAmount(result.data);
   if (price === null) {
     return {
       data: null as number | null,

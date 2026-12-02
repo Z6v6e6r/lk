@@ -28,6 +28,7 @@ on:
       - scripts/rating_worker.mjs
       - src/utils/communityApi.ts
       - src/components/cabinet/CommunitiesSection.tsx
+      - scripts/tests/communityRatingPeriodUi.test.ts
       - scripts/lib/stationMembership*.mjs
       - scripts/lib/communityRosterWrites.mjs
       - scripts/lib/communityPolicyProjection.mjs
@@ -110,6 +111,7 @@ on:
       - scripts/rating_worker.mjs
       - src/utils/communityApi.ts
       - src/components/cabinet/CommunitiesSection.tsx
+      - scripts/tests/communityRatingPeriodUi.test.ts
       - scripts/lib/stationMembership*.mjs
       - scripts/lib/communityRosterWrites.mjs
       - scripts/lib/communityPolicyProjection.mjs

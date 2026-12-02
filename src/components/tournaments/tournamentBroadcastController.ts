@@ -1,12 +1,12 @@
-import type { TournamentBroadcastState, TournamentBroadcastStateRequest, TournamentBroadcastTarget } from "../../utils/apiClient";
+import type { TournamentBroadcastProtocol, TournamentBroadcastState, TournamentBroadcastStateRequest, TournamentBroadcastTarget } from "../../utils/apiClient";
 import { getTournamentBroadcastTargetOptions, isTournamentBroadcastTarget, normalizeTournamentBroadcastTargets, resolveTournamentBroadcastStationId } from "./tournamentBroadcast.ts";
 
-type Reply = { data?: TournamentBroadcastState | null; error?: { message?: string } | null };
+type Reply = { data?: TournamentBroadcastState | null; error?: { message?: string; status?: number | null } | null };
 type NormalizedState = TournamentBroadcastState & {
   operationInProgress: boolean; recoveryRequired: boolean; needsStop: boolean;
 };
 export type TournamentBroadcastSnapshot = NormalizedState & {
-  loading: boolean; checking: boolean; verified: boolean; online: boolean; error: string | null;
+  loading: boolean; checking: boolean; verified: boolean; protocolReady: boolean; online: boolean; error: string | null;
 };
 
 function normalize(input: unknown, tournamentId: string, now: number): NormalizedState {
@@ -34,16 +34,22 @@ function normalize(input: unknown, tournamentId: string, now: number): Normalize
 
 export function createTournamentBroadcastController(options: {
   tournamentId: string; stationId?: unknown; initialState?: unknown; online?: boolean; now?: () => number;
-  read: (tournamentId: string, stationId: string | null) => Promise<Reply>;
+  fprGeneration?: string | null;
+  read: (tournamentId: string, stationId: string | null, protocol?: TournamentBroadcastProtocol) => Promise<Reply>;
   write: (request: TournamentBroadcastStateRequest) => Promise<Reply>;
 }) {
   const tournamentId = options.tournamentId.trim();
   const now = options.now ?? Date.now;
+  const protocol: TournamentBroadcastProtocol | undefined = options.fprGeneration
+    ? { kind: "fpr_6x25", generation: options.fprGeneration } : undefined;
+  const ordinary = options.fprGeneration === undefined;
+  const refreshProtocol = "Обновите страницу и откройте актуальный протокол турнира.";
   let disposed = false, generation = 0;
   const listeners = new Set<(state: TournamentBroadcastSnapshot) => void>();
   let state: TournamentBroadcastSnapshot = {
     ...normalize(options.initialState, tournamentId, now()),
-    loading: false, checking: false, verified: false, online: options.online !== false, error: null,
+    loading: false, checking: false, verified: false, protocolReady: ordinary, online: options.online !== false,
+    error: !ordinary && !protocol ? refreshProtocol : null,
   };
   const emit = (change: Partial<TournamentBroadcastSnapshot>) => {
     if (disposed) return;
@@ -52,9 +58,12 @@ export function createTournamentBroadcastController(options: {
   };
   const current = (version: number) => !disposed && version === generation;
   const station = () => resolveTournamentBroadcastStationId(state.stationId, options.stationId, state.verified || state.needsStop) || null;
-  const apply = (reply: Reply) => {
+  const read = () => protocol ? options.read(tournamentId, station(), protocol) : options.read(tournamentId, station());
+  const apply = (reply: Reply, readback = false) => {
     if (reply.error || !reply.data) throw new Error(reply.error?.message || "Не удалось получить состояние трансляции");
     if (reply.data.tournamentId !== tournamentId) throw new Error("Сервер вернул состояние другого турнира");
+    if (readback && protocol && (reply.data.protocol?.kind !== protocol.kind
+        || reply.data.protocol?.generation !== protocol.generation)) throw new Error(refreshProtocol);
     if (typeof reply.data.active !== "boolean" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(String(reply.data.stationId ?? ""))) {
       throw new Error("Сервер не подтвердил клуб и состояние трансляции");
     }
@@ -65,21 +74,23 @@ export function createTournamentBroadcastController(options: {
         && !(Date.parse(reply.data.operationLeaseUntil ?? "") > now()))) {
       throw new Error("Сервер вернул несогласованное состояние трансляции");
     }
-    emit({ ...normalize(reply.data, tournamentId, now()), verified: true });
+    emit({ ...normalize(reply.data, tournamentId, now()), verified: true,
+      protocolReady: readback || state.protocolReady });
   };
   const refresh = async () => {
-    if (disposed || state.loading || state.checking || !state.online) return;
+    if (disposed || state.loading || state.checking || !state.online || (!ordinary && !protocol)) return;
     const version = ++generation;
     emit({ checking: true, error: null });
     try {
-      const reply = await options.read(tournamentId, station());
-      if (current(version)) apply(reply);
+      const reply = await read();
+      if (current(version)) apply(reply, true);
     } catch (error) {
-      if (current(version)) emit({ verified: false, error: error instanceof Error ? error.message : "Не удалось проверить трансляцию" });
+      if (current(version)) emit({ verified: false, protocolReady: ordinary,
+        error: error instanceof Error ? error.message : "Не удалось проверить трансляцию" });
     } finally { if (current(version)) emit({ checking: false }); }
   };
   const command = async (action: "start" | "stop", target?: TournamentBroadcastTarget): Promise<boolean> => {
-    if (disposed || state.loading || state.checking || !state.online) return false;
+    if (disposed || state.loading || state.checking || !state.online || !state.protocolReady) return false;
     emit(normalize(state, tournamentId, now()));
     if (state.operationInProgress || (action === "start" ? !state.verified || state.needsStop : !state.needsStop)) return false;
     if (action === "start") {
@@ -91,8 +102,14 @@ export function createTournamentBroadcastController(options: {
     const version = ++generation;
     emit({ loading: true, error: null });
     try {
-      const reply = await options.write({ tournamentId, stationId: station(), action, ...(action === "start" && target ? { target } : {}) } as TournamentBroadcastStateRequest);
+      const targetFields = action === "start" && target ? { target } : {};
+      const reply = await options.write({ tournamentId, stationId: station(), action,
+        ...(protocol ? { protocol } : {}), ...targetFields } as TournamentBroadcastStateRequest);
       if (!current(version)) return false;
+      if (protocol && [400, 401, 403, 404, 409].some(status => status === reply.error?.status)) {
+        emit({ verified: false, protocolReady: false, error: reply.error?.message || refreshProtocol });
+        return false;
+      }
       apply(reply);
       const confirmed = action === "start" ? state.needsStop : !state.needsStop;
       if (!confirmed) emit({ error: state.message || "Изменение трансляции не подтверждено" });
@@ -100,13 +117,13 @@ export function createTournamentBroadcastController(options: {
     } catch (error) {
       if (!current(version)) return false;
       try {
-        const reply = await options.read(tournamentId, station());
+        const reply = await read();
         if (!current(version)) return false;
-        apply(reply);
+        apply(reply, true);
       } catch {
         if (current(version)) emit({
           ...normalize({ ...state, active: true, status: action === "start" ? "starting" : "stopping", operationInProgress: false, recoveryRequired: true }, tournamentId, now()),
-          verified: false,
+          verified: false, protocolReady: ordinary,
         });
       }
       if (current(version)) emit({ error: error instanceof Error ? error.message : "Не удалось переключить трансляцию" });

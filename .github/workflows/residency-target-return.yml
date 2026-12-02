@@ -1,0 +1,56 @@
+name: Residency original target and RA Boost return
+
+on:
+  pull_request:
+    paths:
+      - 'node-red/custom-nodes/residency-lifecycle-api/**'
+      - 'src/residency/**'
+      - 'src/components/group-schedule/**'
+      - 'scripts/tests/residencyOriginalTarget.test.mjs'
+      - 'scripts/tests/residencyCreateOriginalTarget.test.mjs'
+      - 'scripts/tests/raBoostReturnContext.test.mjs'
+      - '.github/workflows/residency-target-return.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  changed-routes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.1'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx tsc -p tsconfig.app.json --noEmit --pretty false
+      - run: node --test scripts/tests/residencyOriginalTarget.test.mjs scripts/tests/raBoostReturnContext.test.mjs
+
+  create-purchase-custody:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      mongo:
+        image: mongo:8.0.5
+        ports: ['127.0.0.1:27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.1'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test scripts/tests/residencyCreateOriginalTarget.test.mjs
+        env:
+          LK_C06_TEST_MONGO_URI: mongodb://127.0.0.1:27017/

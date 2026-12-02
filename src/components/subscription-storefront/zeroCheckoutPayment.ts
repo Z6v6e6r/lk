@@ -9,7 +9,7 @@ import { API_BASE, TENANT_KEY } from '../../consts/api_config';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID, storefrontStatusProductId } from './catalog';
 
 export const ZERO_CHECKOUT_RETURN = 'phCheckoutReturn';
 const ATTEMPT_PREFIX = 'padlhub_zero_checkout_attempt_v1:';
@@ -65,7 +65,7 @@ export interface ZeroOffer {
 const liveProductIds: Record<string, string> = {
   vsk: VSK_PRODUCT_ID,
   residency: '4037a3a3-e551-4f9a-a9db-1410e46b8635',
-  'friendship-two-hours': '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e',
+  'friendship-two-hours': FRIENDSHIP_TWO_HOURS_PRODUCT_ID,
 };
 
 export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
@@ -209,7 +209,7 @@ export async function loadZeroOfferPrice(key: string, signal?: AbortSignal): Pro
     { method: 'GET', cache: 'no-store', baseUrl: getServ2Origin() || '', signal, retries: 0 });
   try {
     if (result.error) throw new Error('Status unavailable');
-    return parseZeroPrice(result.data, offer.target.counterKey);
+    return parseZeroPrice(result.data, offer.target.counterKey, storefrontStatusProductId(offer.target.counterKey));
   } catch { throw new StorefrontPaymentError('Не удалось подтвердить доступность подписки. Обновите данные или попробуйте позже.'); }
 }
 

@@ -55,6 +55,18 @@ export interface LifecycleRecovery {
   since: string | null;
 }
 
+export interface LifecycleTrainingSelection {
+  kind: "GROUP_TRAINING";
+  exerciseId: string;
+  startsAt: string;
+}
+
+export interface LifecycleActivityReturn {
+  order: LifecycleOrder;
+  originalTarget: LifecycleTrainingSelection;
+  activeSubscriptionId: string | null;
+}
+
 export interface LifecycleOrder {
   schemaVersion: number;
   orderId: string;
@@ -152,6 +164,14 @@ function iso(value: unknown): string | null {
   if (typeof value !== "string" || !value) return null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? value : null;
+}
+
+function parseLifecycleTrainingSelection(value: unknown): LifecycleTrainingSelection | null {
+  const row = record(value);
+  if (!row || row.kind !== "GROUP_TRAINING" || typeof row.exerciseId !== "string"
+    || !/^[A-Za-z0-9_-]{1,128}$/.test(row.exerciseId) || row.exerciseId.startsWith("demo-")
+    || typeof row.startsAt !== "string" || !iso(row.startsAt) || new Date(row.startsAt).toISOString() !== row.startsAt) return null;
+  return { kind: row.kind, exerciseId: row.exerciseId, startsAt: row.startsAt };
 }
 
 function money(value: unknown): value is number {
@@ -355,12 +375,12 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
   }
 
   const client = {
-    async readPilotAccess(signal?: AbortSignal): Promise<LifecycleResult<{ canCreate: boolean }>> {
+    async readPilotAccess(signal?: AbortSignal): Promise<LifecycleResult<{ canCreate: boolean; sequentialTraining?: true; sequentialGames?: true }>> {
       const result = await call("/lk/residency/pilot-access", { method: "GET", signal });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const body = record(result.data);
       return body?.schemaVersion === 1 && typeof body.canCreate === "boolean"
-        ? { ok: true, value: { canCreate: body.canCreate } } : invalid(result);
+        ? { ok: true, value: { canCreate: body.canCreate, ...(body.sequentialTraining === true ? { sequentialTraining: true as const } : {}), ...(body.sequentialGames === true ? { sequentialGames: true as const } : {}) } } : invalid(result);
     },
 
     async readCatalog(signal?: AbortSignal): Promise<LifecycleResult<LifecycleCatalog>> {
@@ -400,11 +420,35 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       return detailed.ok ? { ok: true, value: detailed.value.orders } : detailed;
     },
 
+    async readPurchaseAttempt(idempotencyKey: string, signal?: AbortSignal, returnTarget?: string): Promise<LifecycleResult<{
+      order: LifecycleOrder; activeSubscriptionId: string | null; originalTarget: LifecycleTrainingSelection | null;
+    }>> {
+      const result = await call("/lk/residency/orders?state=attempt", { method: "GET", idempotencyKey, signal, returnTarget });
+      if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
+      const order = parseLifecycleOrder(result.data);
+      const body = record(result.data);
+      const id = body?.activeSubscriptionId;
+      const originalTarget = parseLifecycleTrainingSelection(body?.originalTarget);
+      return order && (id === null || typeof id === "string" && UUID.test(id))
+        ? { ok: true, value: { order, activeSubscriptionId: id, originalTarget } } : invalid(result);
+    },
+
+    async readTrainingReturn(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleActivityReturn>> {
+      const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal, returnTarget: "lk1training" });
+      if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
+      const order = parseLifecycleOrder(result.data);
+      const body = record(result.data);
+      const originalTarget = parseLifecycleTrainingSelection(body?.originalTarget);
+      const id = body?.activeSubscriptionId;
+      return order?.orderId === orderId && originalTarget && (id === null || typeof id === "string" && UUID.test(id))
+        ? { ok: true, value: { order, originalTarget, activeSubscriptionId: id } } : invalid(result);
+    },
+
     async getOrder(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleOrder>> {
       const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const parsed = parseLifecycleOrder(result.data);
-      return parsed ? { ok: true, value: parsed } : invalid(result);
+      return parsed?.orderId === orderId ? { ok: true, value: parsed } : invalid(result);
     },
 
     async getPayment(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecyclePayment>> {
@@ -420,6 +464,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       expectedProductId: string;
       idempotencyKey: string;
       returnTarget?: string;
+      selection?: LifecycleTrainingSelection;
       signal?: AbortSignal;
     }): Promise<LifecycleResult<{ order: LifecycleOrder; idempotentReplay: boolean }>> {
       const result = await call("/lk/residency/orders", {
@@ -431,6 +476,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
           mode: input.mode,
           expectedTotalMinor: input.expectedTotalMinor,
           expectedProductId: input.expectedProductId,
+          ...(input.selection ? { selection: input.selection } : {}),
         },
       });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
@@ -447,7 +493,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const parsed = orderEnvelope(result.data);
-      if (!parsed) return invalid(result);
+      if (parsed?.order.orderId !== orderId) return invalid(result);
       const body = record(result.data);
       return { ok: true, value: {
         order: parsed.order,
