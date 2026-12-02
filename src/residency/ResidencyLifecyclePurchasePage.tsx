@@ -25,6 +25,8 @@ import {
   formatResidencyMoney,
   resolveResidencyLifecycleDecision,
 } from "./residencyLifecyclePurchase.ts";
+import { ResidencyTrainingPurchase } from "./ResidencyTrainingPurchase";
+import { RESIDENCY_TRAINING_RETURN, TRAINING_BANK_RETURN } from "./residencyTrainingSequence";
 import "./residency-purchase.css";
 import "./residency-lifecycle-purchase.css";
 
@@ -63,6 +65,15 @@ export function ResidencyLifecyclePurchasePage() {
         <AuthForm onLogin={() => { window.location.reload(); }} />
       </article>
     </main>;
+  }
+  const search = window.location.search;
+  const route = readResidencyLifecycleRoute(search);
+  const params = new URLSearchParams(search);
+  const references = params.getAll(RESIDENCY_TRAINING_RETURN);
+  const returnMarkers = params.getAll(TRAINING_BANK_RETURN);
+  const bankReturn = route === "return" && returnMarkers.length === 1 && returnMarkers[0] === "1";
+  if (references.length || returnMarkers.length) {
+    return <ResidencyTrainingPurchase key={auth.phone} reference={route === "purchase" && !returnMarkers.length && references.length === 1 ? references[0] : null} bankReturn={bankReturn} />;
   }
   return <ResidencyLifecycleSession key={auth.phone} />;
 }

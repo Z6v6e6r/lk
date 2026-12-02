@@ -92,7 +92,7 @@ function cryptoRandomId() {
  * @param {function} [deps.createPolicy] Authorization for a new lifecycle order.
  * @param {function} [deps.pilotPolicy] Authorization for entry to the pilot screen.
  */
-export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false }) {
+export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false }) {
   if (typeof createLifecycle !== "function") throw new Error("RESIDENCY_CREATE_LIFECYCLE_REQUIRED");
   if (typeof allowOrigin !== "string" || !allowOrigin) throw new Error("RESIDENCY_ORIGIN_INVALID");
   // Missing policy is a closed gate, never "allow everyone". Only the Node-RED transport
@@ -157,7 +157,8 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         }, correlation, origin);
       }
       if (route.name === "pilotAccess") {
-        return respond(200, { schemaVersion: 1, canCreate: !previewOnly && decision.canCreate === true }, correlation, origin);
+        return respond(200, { schemaVersion: 1, canCreate: !previewOnly && decision.canCreate === true,
+          ...(!previewOnly && sequentialTraining && decision.canCreate === true ? { sequentialTraining: true } : {}) }, correlation, origin);
       }
     }
     let lifecycle;
@@ -176,6 +177,9 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         const body = parseBody(request.body, headers);
         if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId"].includes(key))) {
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Unknown request fields");
+        }
+        if (headers["x-residency-return-target"] === "lk1training" && !sequentialTraining) {
+          throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential training is not configured");
         }
         const result = await lifecycle.createOrder({
           tenantId: actor.tenantId, userId: actor.userId,
@@ -198,6 +202,15 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         }
         if (limit !== null && limit !== "20") {
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "limit must be 20");
+        }
+        if (state === "attempt") {
+          if (previewOnly || query.getAll("state").length !== 1 || limit !== null) {
+            throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Invalid purchase attempt request");
+          }
+          const result = await lifecycle.readPurchaseAttempt({
+            tenantId: actor.tenantId, userId: actor.userId, idempotencyKey: readIdempotencyKey(headers),
+          });
+          return respond(200, result, correlation, origin);
         }
         const result = await lifecycle.listOrders({ tenantId: actor.tenantId, userId: actor.userId, state });
         return respond(200, result, correlation, origin);

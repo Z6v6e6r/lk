@@ -23,6 +23,11 @@ import {
   resolveResidencyLifecycleDecision,
 } from "../../src/residency/residencyLifecyclePurchase.ts";
 
+import {
+  activeTrainingOrder, attachTrainingOrder, claimTrainingPurchase, matchReturnedTrainingQuote,
+  ownsTrainingIntent, readTrainingIntent, sameTraining, saveTrainingTarget, trainingSequenceUrl,
+} from "../../src/residency/residencyTrainingSequence.ts";
+
 const ORDER_ID = "00000000-0000-4000-8000-000000000001";
 
 const catalog = {
@@ -284,4 +289,64 @@ test("the external purchase refusal is a non-retryable conflict with its own mes
     assert.equal(result.failure.code, "RESIDENCY_EXTERNAL_PURCHASE_PENDING");
     assert.equal(result.failure.retryable, false);
   }
+});
+
+test("the selected training survives reload and cannot be retargeted or charged again during recovery", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: memoryStorage() });
+  try {
+    const target = { exerciseId: "training-1", date: "2030-10-11", startsAt: Date.parse("2030-10-11T16:00:00Z") };
+    const account = () => "account-one";
+    const saved = await saveTrainingTarget(target, account);
+    assert.ok(saved);
+    const attempt = claimTrainingPurchase(saved);
+    assert.ok(attempt?.purchaseKey);
+    assert.deepEqual(readTrainingIntent(), attempt);
+    assert.equal(claimTrainingPurchase(saved), null);
+    const anotherTraining = { ...target, exerciseId: "training-2" };
+    assert.deepEqual(await saveTrainingTarget(anotherTraining, account), attempt);
+    assert.equal(await saveTrainingTarget(anotherTraining, () => "account-two"), null);
+    assert.equal(await ownsTrainingIntent(attempt, () => "account-two"), false);
+    const bound = attachTrainingOrder(attempt, ORDER_ID);
+    assert.ok(bound);
+    assert.equal(attachTrainingOrder(attempt, "00000000-0000-4000-8000-000000000099"), null);
+    assert.ok(sameTraining(readTrainingIntent()!, target));
+    assert.equal(trainingSequenceUrl(bound, "group"),
+      "/group?exerciseId=training-1&date=2030-10-11&phResidencyTraining=" + bound.id);
+  } finally {
+    Reflect.deleteProperty(globalThis, "sessionStorage");
+    if (descriptor) Object.defineProperty(globalThis, "sessionStorage", descriptor);
+  }
+});
+
+test("only the original active purchase and a fresh ordinary quote for its exact instance price the booking", () => {
+  const now = Date.parse("2030-10-11T15:00:00Z");
+  const startsAt = "2030-10-11T16:00:00Z";
+  const subscriptionId = "00000000-0000-4000-8000-000000000002";
+  const intent = { id: ORDER_ID, owner: "account", purchaseKey: ORDER_ID, orderId: ORDER_ID,
+    exerciseId: "training-1", date: "2030-10-11", startsAt: Date.parse(startsAt) };
+  const active = parseLifecycleOrder(order({
+    state: "ACTIVE", terminal: true, payment: { status: "PAID" },
+    recovery: { state: "TERMINAL", required: false },
+    updatedAt: new Date(now - 1000).toISOString(),
+    residency: { validFrom: "2030-10-10T09:00:00Z", validUntil: "2030-11-09T09:00:00Z" },
+  }))!;
+  const prices = [{ id: "tariff", cost: 550000, source: "one-time" }];
+  const quote = { kind: "GROUP_TRAINING_SUBSCRIPTION_DISCOUNT_V1", exerciseId: intent.exerciseId,
+    actorClientId: "owner", productId: "tariff", subscriptionId, subscriptionName: "Резидентство",
+    status: "AVAILABLE", discountPercent: 50, basePriceMinor: 550000, amountMinor: 275000,
+    startsAt, durationMinutes: 60, evaluatedAt: now, expiresAt: now + 30_000 };
+  const match = (row: typeof quote, sourceOrder = active) =>
+    matchReturnedTrainingQuote([row], intent, sourceOrder, subscriptionId, "owner", prices, now);
+  assert.equal(activeTrainingOrder(intent, { ...active, state: "PAID_ACTIVATION_PENDING" }, now), false);
+  assert.equal(match(quote)?.amountMinor, 275000);
+  assert.equal(match(quote, { ...active, payment: { ...active.payment, status: "UNKNOWN" } }), null);
+  assert.equal(match(quote, { ...active, orderId: subscriptionId }), null);
+  assert.equal(match({ ...quote, subscriptionId: ORDER_ID }), null);
+  assert.equal(match({ ...quote, exerciseId: "training-2" }), null);
+  assert.equal(match({ ...quote, actorClientId: "other" }), null);
+  assert.equal(match({ ...quote, startsAt: "2030-10-11T17:00:00Z" }), null);
+  assert.equal(match({ ...quote, evaluatedAt: now - 1001 }), null);
+  assert.equal(match({ ...quote, evaluatedAt: now - 500, expiresAt: now }), null);
+  assert.equal(match({ ...quote, basePriceMinor: 550002, amountMinor: 275001 }), null);
 });
