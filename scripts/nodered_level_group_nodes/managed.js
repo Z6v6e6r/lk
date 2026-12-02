@@ -12,10 +12,8 @@ function levelGroupManagedCapture(ctx) {
   const target = levelGroupTarget(exercise, ctx.exerciseId);
   return target && { ...target, category: resolveCategory(exercise) };
 }
-function levelGroupOtherCategory(ctx, target, config) {
-  return target && !config?.typeIds?.includes(target.typeId)
-    && ['open_game', 'tournament', 'court_rental'].includes(target.category)
-    && ctx.category !== 'group_training';
+function levelGroupOtherCategory(target) {
+  return target && ['open_game', 'tournament', 'court_rental'].includes(target.category);
 }
 function levelGroupProofMatches(ctx, target, proof, config, maxAge) {
   return target && proof && config && proof.typeId === target.typeId && proof.directionId === target.directionId
@@ -33,23 +31,29 @@ function levelGroupPrivateReadAllowed(ctx) {
     && msg.payload?.clientId === ctx.actorClientId && msg.payload?.vivaTypeId === read.typeId
     && msg.payload?.requestId === read.requestId;
 }
+const levelGroupOperationUpdates = ['operation_reclaim', 'lk1_ingress_reclaim', 'operation_preaccept',
+  'lk1_daily_visit_retry_saved'];
+const levelGroupVisitUpdates = ['lk1_daily_visit_claim', 'lk1_daily_visit_takeover'];
 function levelGroupManagedEffect(index, value) {
   const ctx = value._subscriptionBooking;
   if (!ctx || ctx.action !== 'book' || !ctx.exerciseId || ctx.exerciseId.startsWith('preflight:')) return null;
   const newEffect = index === OUTPUT_MONGO_INSERT && ctx.step === 'operation_insert'
-    || index === OUTPUT_MONGO_UPDATE && ['operation_reclaim', 'lk1_ingress_reclaim', 'operation_preaccept'].includes(ctx.step)
+    || index === OUTPUT_MONGO_UPDATE && (levelGroupOperationUpdates.includes(ctx.step)
+      || levelGroupVisitUpdates.includes(ctx.step))
     || index === OUTPUT_HTTP && ctx.step === 'booking_create';
   if (!newEffect) return null;
   const config = levelGroupConfig();
   if (config?.mode === 'off') return null;
   const target = ctx.levelGroupTarget;
-  if (levelGroupOtherCategory(ctx, target, config)) return null;
+  const outsideTraining = levelGroupOtherCategory(target);
+  if (outsideTraining && ctx.category !== 'group_training') return null;
   if (ctx.step === 'booking_create') {
     // Preaccept already established the attempt. A later inconclusive check must
     // not turn a pending operation into a new attempt or a terminal level denial.
-    return levelGroupProofMatches(ctx, target, ctx.levelGroupDispatch, config, 30000) ? null
+    return !outsideTraining && levelGroupProofMatches(ctx, target, ctx.levelGroupDispatch, config, 30000) ? null
       : finishPending(ctx, "Требуется сверка возможности отправки брони", { code: 'PARTICIPATION_LEVEL_UNAVAILABLE' });
   }
+  if (outsideTraining) return levelGroupManagedFailure(ctx);
   if (levelGroupProofMatches(ctx, target, ctx.levelGroupProof, config, 10000)) {
     if (ctx.step === 'operation_preaccept') ctx.levelGroupDispatch = { ...ctx.levelGroupProof, readAt: Date.now() };
     return null;
@@ -84,7 +88,9 @@ function levelGroupManagedContinue(ctx) {
     const config = levelGroupConfig();
     if (!target) return levelGroupManagedFailure(ctx);
     ctx.levelGroupTarget = target;
-    if (levelGroupOtherCategory(ctx, target, config)) return levelGroupManagedResume(ctx);
+    if (levelGroupOtherCategory(target)) {
+      return ctx.category === 'group_training' ? levelGroupManagedFailure(ctx) : levelGroupManagedResume(ctx);
+    }
     if (!config || config.mode === 'off' || config.tenantKey !== ctx.tenantKey) return levelGroupManagedFailure(ctx);
     return levelGroupManagedEvaluate(ctx, target);
   }
@@ -103,7 +109,8 @@ function levelGroupManagedContinue(ctx) {
       const row = Array.isArray(saved.fields.payload) ? saved.fields.payload[0] : saved.fields.payload;
       row.levelAdmission = evidence;
     }
-    if (saved?.index === OUTPUT_MONGO_UPDATE && saved.fields.payload?.[1]?.$set) {
+    if (saved?.index === OUTPUT_MONGO_UPDATE && levelGroupOperationUpdates.includes(saved.step)
+      && saved.fields.payload?.[1]?.$set) {
       saved.fields.payload[1].$set.levelAdmission = evidence;
     }
     ctx.levelGroupProof = { ...read, operationId: ctx.operationId, readAt: Date.now() };

@@ -211,6 +211,51 @@ test('ordinary rebook remains pending on a cancelled provider row without a corr
   assert.equal(msg.statusCode, 202);
 });
 
+test('ordinary LEVEL entrypoint resolves a shared GROUP type to the exact exercise category', () => {
+  for (const mode of ['off', 'enforce']) {
+    const writer = run(candidateOrdinary, { ...env, LK_TRAINING_LEVEL_MODE: mode,
+      LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '605,2349' });
+    for (const directionId of [6181, 6306, 6307]) {
+      const msg = command({ action: 'check' });
+      assert.ok(writer(msg)[0]);
+      assert.ok(reply(writer, msg, actor)[0]);
+      const out = reply(writer, msg, { ...exercise, type: { id: 2349 }, direction: { id: directionId } });
+      if (directionId === 6307 && mode === 'enforce') {
+        assert.ok(out[0]);
+        assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+      } else {
+        assert.ok(out[4]);
+        assert.equal(msg.statusCode, directionId === 6307 ? 200 : 409);
+      }
+      assert.equal(out[2], null);
+      if (directionId === 6307) continue;
+
+      const checkout = command();
+      assert.ok(writer(checkout)[0]);
+      assert.ok(reply(writer, checkout, actor)[1]);
+      assert.ok(reply(writer, checkout, [])[1]);
+      assert.ok(reply(writer, checkout, [])[0]);
+      assert.ok(reply(writer, checkout, { last: true, content: [], totalElements: 0 })[0]);
+      const blocked = reply(writer, checkout, { ...exercise, type: { id: 2349 }, direction: { id: directionId } });
+      assert.ok(blocked[4]);
+      assert.equal(checkout.statusCode, 409);
+      assert.ok(blocked.every((value, index) => index === 4 || value === null));
+    }
+  }
+});
+
+test('ordinary LEVEL OFF accepts a new training recognized by its server exercise and never calls CUP', () => {
+  const writer = run(candidateOrdinary, { ...env, LK_TRAINING_LEVEL_MODE: 'off',
+    LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '7047' });
+  const msg = command({ action: 'check' });
+  assert.ok(writer(msg)[0]);
+  assert.ok(reply(writer, msg, actor)[0]);
+  const out = reply(writer, msg, { ...exercise, type: { id: 7047 }, direction: { id: 9020, name: 'Групповая тренировка' } });
+  assert.ok(out[4]);
+  assert.equal(msg.statusCode, 200);
+  assert.equal(out[0], null);
+});
+
 test('legacy managed ingress must evaluate a fresh target before the first operation insert', () => {
   const msg = { payload: [], _subscriptionBooking: { step: 'operation_find', caller: 'http', action: 'book',
     tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone, authHeader: 'Bearer fixture',
@@ -240,6 +285,91 @@ test('training configuration failure does not stop positively identified non-tra
   assert.ok(malformed(msg)[0]);
   const out = reply(malformed, msg, { ...exercise, type: { id: 840 }, name: 'Турнир', direction: null });
   assert.ok(out[2], JSON.stringify(msg.payload));
+});
+
+test('a type shared with a group class preserves the existing tournament and game writers', () => {
+  const writer = run(candidateManaged, { ...env, LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '605,2349' });
+  for (const [directionId, category] of [[6306, 'tournament'], [6181, 'open_game'], [6307, 'group_training']]) {
+    const msg = { payload: [], _subscriptionBooking: { step: 'operation_find', caller: 'http', action: 'book',
+      tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone, authHeader: 'Bearer fixture',
+      operationId: 'managed-attempt', operationKey: 'managed-key', clientSubscriptionId: 'synthetic-subscription',
+      exerciseId: exercise.id, serviceDate: '2099-12-01', category,
+      managedEnforcement: { enabled: false }, dailyLimitBookings: [], cancelledSubscriptionBookings: [] } };
+    assert.ok(writer(msg)[0]);
+    const out = reply(writer, msg, { ...exercise, type: { id: 2349 }, direction: { id: directionId } });
+    if (category === 'group_training') {
+      assert.ok(out[0]);
+      assert.equal(out[2], null);
+      assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+      assert.equal(msg.payload.directionId, directionId);
+    } else {
+      assert.ok(out[2], category);
+      assert.equal(out[0], null);
+      assert.equal(msg.payload.category, category);
+    }
+  }
+});
+
+test('fresh HUB daily reservation, takeover and retry pause before the existing Mongo update', () => {
+  const anchor = 'if (ctx.managedCreateBinding !== undefined) {';
+  assert.equal(managedSource.split(anchor).length, 2);
+  // Inject only at the owner-emitted store boundary. The exact LEVEL composer handles the round trip.
+  const fixture = '{\n' + managedSource.replace(anchor, 'if (ctx.step === "fixture_hub_daily_emit") {\n'
+    + '  ctx.step = ctx.fixtureUpdateStep;\n  return emit(OUTPUT_MONGO_UPDATE);\n}\n' + anchor) + '\n}';
+  const writer = run(patchLevelManagedBookingSource(fixture));
+  for (const [step, update] of [
+    ['lk1_daily_visit_claim', { $setOnInsert: { ownerOperationId: 'managed-attempt' } }],
+    ['lk1_daily_visit_takeover', { $set: { ownerOperationId: 'managed-attempt' } }],
+    ['lk1_daily_visit_retry_saved', { $set: { state: 'PREPARED' } }],
+  ]) {
+    for (const outcome of ['ALLOW', 'DENY', 'outage']) {
+      const payload = [{ _id: 'managed-key' }, structuredClone(update), { writeConcern: { w: 'majority', j: true } }];
+      const msg = { payload, _subscriptionBooking: { step: 'fixture_hub_daily_emit', fixtureUpdateStep: step,
+        caller: 'http', action: 'book', tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone,
+        authHeader: 'Bearer fixture', operationId: 'managed-attempt', operationKey: 'managed-key',
+        clientSubscriptionId: 'synthetic-subscription', exerciseId: exercise.id, category: 'group_training' } };
+      const read = writer(msg);
+      assert.ok(read[0], step);
+      assert.equal(read[3], null);
+      assert.match(msg.url, /exercises\/synthetic-exercise$/);
+      assert.ok(reply(writer, msg, exercise)[0]);
+      assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+      const out = outcome === 'outage' ? reply(writer, msg, {}, 503)
+        : reply(writer, msg, decision(msg, { decision: outcome, code: outcome === 'ALLOW' ? 'ELIGIBLE' : 'OUT_OF_RANGE' }));
+      assert.equal(out[0], null);
+      if (outcome !== 'ALLOW') {
+        assert.ok(out[4]);
+        assert.equal(out[3], null);
+        assert.equal(msg.statusCode, outcome === 'DENY' ? 409 : 503);
+      } else {
+        assert.ok(out[3]);
+        assert.equal(msg._subscriptionBooking.step, step);
+        assert.deepEqual(msg.payload[0], { _id: 'managed-key' });
+        assert.deepEqual(msg.payload[2], { writeConcern: { w: 'majority', j: true } });
+        if (step === 'lk1_daily_visit_retry_saved') {
+          assert.equal(msg.payload[1].$set.levelAdmission.typeId, 605);
+        } else {
+          assert.deepEqual(msg.payload[1], update);
+        }
+      }
+    }
+  }
+});
+
+test('a change to a non-training category after preaccept leaves the original attempt pending', () => {
+  const anchor = 'if (ctx.managedCreateBinding !== undefined) {';
+  const fixture = managedSource.replace(anchor, 'if (ctx.step === "fixture_before_provider_post") {\n'
+    + '  ctx.step = "booking_create";\n  return emit(OUTPUT_HTTP);\n}\n' + anchor);
+  const writer = run(patchLevelManagedBookingSource(fixture), { ...env, LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '605,2349' });
+  const msg = { payload: {}, _subscriptionBooking: { step: 'fixture_before_provider_post', caller: 'http', action: 'book',
+    tenantKey: 'synthetic', actorClientId: actor.id, exerciseId: exercise.id, category: 'group_training',
+    levelGroupTarget: { typeId: 2349, directionId: 6306, category: 'tournament' } } };
+  const out = writer(msg);
+  assert.equal(out[0], null);
+  assert.ok(out[4]);
+  assert.equal(msg.statusCode, 202);
+  assert.equal(msg.payload.state, 'PENDING_CONFIRMATION');
+  assert.equal(msg.payload.details.code, 'PARTICIPATION_LEVEL_UNAVAILABLE');
 });
 
 test('legacy managed preaccept is bound to the same decision before the first provider dispatch', () => {

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { extractSubscriptionPricePreviewSource } from './subscriptionPricePreviewSources.mjs';
 
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const eligibility = () => read('../nodered_level_group_nodes/eligibility.js');
@@ -10,10 +11,14 @@ function replace(source, anchor, replacement) {
   return source.replace(anchor, () => replacement);
 }
 
-export function levelGroupCheckoutSource(original, ordinary) {
+export function levelGroupCheckoutSource(original, managedSource = null) {
   if (original.includes('levelGroupBegin(')) throw new Error('LEVEL group checkout already composed');
   let source = original;
-  if (ordinary) {
+  let categorySource = '';
+  if (managedSource !== null) {
+    const category = extractSubscriptionPricePreviewSource({ source: managedSource,
+      label: 'LEVEL group checkout owner classification', roots: ['resolveCategory'] });
+    categorySource = `const levelGroupResolveCategory = (() => {\n${category.source}\nreturn resolveCategory;\n})();`;
     source = replace(source, "['one-time', 'client-one-time'].includes(body.source)",
       "['one-time', 'client-one-time', 'subscription'].includes(body.source)");
     source = replace(source, "const action = body.action || 'checkout';",
@@ -66,13 +71,13 @@ export function levelGroupCheckoutSource(original, ordinary) {
     + '  // _id uniqueness is the concurrency boundary. No lease can reopen an attempt.');
   source = replace(source, "state: 'ATTEMPTING', evidence:",
     "state: 'ATTEMPTING', ...(ctx.levelGroupAdmission ? { levelAdmission: ctx.levelGroupAdmission } : {}), evidence:");
-  return [eligibility(), checkout(), source].join('\n');
+  return [eligibility(), ...(categorySource ? [categorySource] : []), checkout(), source].join('\n');
 }
 
 export function patchLevelManagedBookingSource(original) {
   if (original.includes('levelGroupBegin(')) throw new Error('LEVEL group booking already composed');
   let source = replace(original, 'const emit = (index, value = msg) => {',
-    'const emit = (index, value = msg) => {\n'
+    eligibility() + '\n' + managed() + '\nconst emit = (index, value = msg) => {\n'
     + '  const levelGate = levelGroupManagedEffect(index, value);\n'
     + '  if (levelGate) return levelGate;');
   source = replace(source, 'if (ctx.managedCreateBinding !== undefined) {',
@@ -84,5 +89,5 @@ export function patchLevelManagedBookingSource(original) {
       "    if (levelGroupPrivateReadAllowed(ctx) && trainingLease(ctx)) return null;\n"
       + "    const userPrefix = VIVA_API_BASE + '/end-user/api/';");
   }
-  return [eligibility(), managed(), source].join('\n');
+  return source;
 }

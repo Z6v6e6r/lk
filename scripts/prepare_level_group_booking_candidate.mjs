@@ -25,10 +25,10 @@ export function composeLevelGroupBookingCandidate(flow, expected) {
     wires: node.wires.map(pin => pin.map(rewrite)),
     ...(node.scope ? { scope: node.scope.map(rewrite) } : {}),
     ...(node.url === TRIAL_ROUTE ? { url: LEVEL_GROUP_ROUTE } : {}),
-    ...(node.id === trial.id ? { func: levelGroupCheckoutSource(trial.func, true) } : {}),
+    ...(node.id === trial.id ? { func: levelGroupCheckoutSource(trial.func, managed.func) } : {}),
   }));
   const managedFunc = patchLevelManagedBookingSource(managed.func);
-  const trialFunc = levelGroupCheckoutSource(trial.func, false);
+  const trialFunc = levelGroupCheckoutSource(trial.func);
   for (const source of [managedFunc, trialFunc, localNodes.find(node => node.id === levelPrefix + 'router').func]) {
     new Function('msg', 'global', 'node', 'env', source);
   }

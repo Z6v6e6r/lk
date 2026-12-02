@@ -7,7 +7,9 @@ function levelGroupLocalReady(tenantKey) {
 }
 function levelGroupOrdinaryTarget(exercise, exerciseId) {
   const target = levelGroupTarget(exercise, exerciseId);
-  return Boolean(target && levelGroupTypes().includes(target.typeId));
+  // Catalogue types can be shared by trainings, games and tournaments.
+  return Boolean(target && levelGroupTypes().includes(target.typeId)
+    && levelGroupResolveCategory(exercise) === 'group_training');
 }
 function levelGroupOrdinaryPolicy() {
   const tenantKey = envTenantForLevel();
