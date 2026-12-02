@@ -39,7 +39,7 @@ const reply = (fn, msg, payload, statusCode = 200) => {
 const exercise = { id: 'synthetic-exercise', type: { id: 605 }, direction: { id: 3700 },
   studio: { id: 'synthetic-station' }, timeFrom: new Date(Date.now() + 86400000).toISOString(),
   timeTo: new Date(Date.now() + 90000000).toISOString() };
-const actor = { id: 'synthetic-actor', phone: '+70000000000' };
+const actor = { id: 'synthetic-actor', phone: 'synthetic-profile-phone' };
 const decision = (msg, patch = {}) => ({ schemaVersion: 1, requestId: msg.payload.requestId,
   tenantId: 'synthetic', typeId: 605, directionId: 3700, enforced: true, shadow: false,
   decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, rule: { minLevel: 3, maxLevel: 5.5 },
@@ -106,7 +106,7 @@ test('ordinary purchase, owned visit, pack and promo dispatch only after exact A
     assert.equal(insert[0], null);
     const row = msg.payload[0];
     assert.equal(row.levelAdmission.typeId, 605);
-    assert.doesNotMatch(JSON.stringify(row), /Bearer|70000000000/);
+    assert.doesNotMatch(JSON.stringify(row), /Bearer|synthetic-profile-phone/);
     const send = reply(ordinary, msg, { acknowledged: true, insertedId: row._id });
     assert.ok(send[0]);
     assert.equal(msg.method, 'POST');

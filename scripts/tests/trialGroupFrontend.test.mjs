@@ -18,14 +18,17 @@ const entry = source.statements.find(node => ts.isFunctionDeclaration(node) && n
 const compiled = ts.transpileModule(entry.getText(source).replace(/^export /, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
-async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 }, enabled = true, localTrainingOrigin = null) {
+async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 },
+  enabled = true, localTrainingOrigin = null, levelWriterEnabled = Boolean(localTrainingOrigin)) {
   const calls = []; let closed = false;
   const dependencies = { ...helpers, isSpanishTrainingExercise, isChildTournamentExercise, isKidsAcademyTraining,
     TRIAL_GROUP_CHECKOUT_ENABLED: enabled, resolveSubscriptionCategoryDailyLimitCategoryFromEvent,
+    isResidentDayTournament: () => false,
     groupTrainingLevelOrigin: localTrainingOrigin, groupTrainingLevelPath: "/lk/level-group-bookings",
+    groupTrainingLevelWriterEnabled: levelWriterEnabled,
     API_BASE: 'https://viva.example.test', TENANT_KEY: 'fixture',
     getServ2Origin: () => 'https://lk.example.test',
-    apiCreateTournamentVivaBookingFromSubscription: async value => ({ routedSubscription: value }),
+    apiCreateTournamentVivaBookingFromSubscription: async (value, baseUrl) => ({ routedSubscription: value, baseUrl }),
     createVivaPaymentWatcher: async () => ({ close() { closed = true; } }),
     buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
     buildTournamentVivaTransactionPayload: input => ({ fixtureTransaction: true, ...(input.promoCode ? { promoCode: input.promoCode } : {}) }),
@@ -47,14 +50,14 @@ test('frontend and backend recognize the same catalogue aliases', () => {
     assert.equal(helpers.isTrialGroupTraining(value), isTrialGroupExercise(value));
   }
 });
-test('a trial target classified as a group has no direct Viva fallback when the trial route is disabled', async () => {
+test('with both controlled routes disabled, the trial checkout keeps its previous one-time route', async () => {
   const { calls, result, closed } = await invoke(params(), { error: { status: 400, message: 'Fixture validation' }, status: 400 }, false);
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /^\/lk\/level-group-bookings\?operationId=trial-/);
-  assert.equal(calls[0].options.baseUrl, 'https://lk.example.test');
-  assert.deepEqual(JSON.parse(calls[0].options.body), { exerciseId: 'fixture-event', productId: 'fixture-product', source: 'one-time', promoCode: null });
+  assert.equal(calls[0].url, 'https://viva.example.test/end-user/api/v2/fixture/transactions');
+  assert.equal(calls[0].options.baseUrl, undefined);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { fixtureTransaction: true });
   assert.equal(calls[0].options.retries, 0);
-  assert.equal(result.status, 400); assert.equal(closed, false);
+  assert.equal(result.status, 400); assert.equal(closed, true);
 });
 test('trial route and eligibility copy require the same explicit build flag', () => {
   const config = ts.createSourceFile('config.tsx', read('../../src/consts/api_config.tsx'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -90,15 +93,22 @@ test('LEVEL local group checkout makes one managed request with no direct Viva f
   assert.equal(trial.calls[0].options.baseUrl, local);
 });
 
-test('ordinary managed group uses the configured LK server without a loopback override', async () => {
-  for (const target of [params(false), { ...params(false), groupLevelCheckout: true }]) {
-    const checkout = await invoke(target);
-    assert.equal(checkout.calls.length, 1);
-    assert.match(checkout.calls[0].url, /^\/lk\/level-group-bookings\?operationId=trial-/);
-    assert.equal(checkout.calls[0].options.baseUrl, 'https://lk.example.test');
-    assert.equal(checkout.calls[0].options.retries, 0);
-    assert.equal(checkout.closed, false);
+test('enabled LEVEL route stops before any write if its origin is missing', async () => {
+  for (const target of [params(false), params(), { ...params(false), groupLevelCheckout: true }]) {
+    const checkout = await invoke(target, undefined, false, null, true);
+    assert.deepEqual(checkout.calls, []);
+    assert.equal(checkout.result.status, 503);
   }
+  const trial = await invoke(params(), undefined, false, 'http://127.0.0.1:21000');
+  assert.equal(trial.calls.length, 1);
+  assert.match(trial.calls[0].url, /^\/lk\/trial-group-bookings\?operationId=trial-/);
+  const owned = params(false);
+  owned.product.source = 'client-subscription';
+  const misconfigured = await invoke(owned, undefined, false, null, true);
+  assert.equal(misconfigured.result.status, 503);
+  assert.equal(misconfigured.result.routedSubscription, undefined);
+  const configured = await invoke(owned, undefined, false, 'http://127.0.0.1:21000');
+  assert.equal(configured.result.baseUrl, 'http://127.0.0.1:21000');
 });
 
 test('the trial schedule direction routes through the gate without a type or name marker', async () => {

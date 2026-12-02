@@ -3,6 +3,8 @@ import { request } from "./apiClient";
 const configuredOrigin = String(import.meta.env.VITE_LK_LEVEL_GROUP_LOCAL_ORIGIN || "");
 export const groupTrainingLevelOrigin = /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(configuredOrigin)
   ? configuredOrigin : null;
+export const groupTrainingLevelWriterEnabled = Boolean(groupTrainingLevelOrigin)
+  || import.meta.env.VITE_LK_LEVEL_GROUP_WRITER_ENABLED === "true";
 export const groupTrainingLevelPath = "/lk/level-group-bookings";
 
 type LevelRange = { minLevel: number; maxLevel: number };

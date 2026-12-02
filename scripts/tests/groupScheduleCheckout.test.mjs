@@ -206,6 +206,7 @@ test("Resident Day purchase rechecks ownership, catalog, session and the provide
       residentDayMembershipUnavailable: () => ({ status: 409, data: null }),
       residentDayMembershipPaymentUnverified: () => ({ status: 202, data: null }),
       groupTrainingLevelPath: "/lk/level-group-bookings",
+      groupTrainingLevelWriterEnabled: false,
       createVivaPaymentWatcher: async () => assert.fail("an actor-wide payment event cannot prove this purchase"),
       buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
       buildTournamentVivaTransactionPayload: ({ product: selectedProduct }) => ({ id: selectedProduct.id, name: selectedProduct.name }),
@@ -438,7 +439,7 @@ test("actual trial transaction preserves the promo and owned visit source throug
     const calls = [];
     const create = evaluate(node.getText(api).replace(/^export /, ""), {
       isSpanishTrainingExercise: () => false, isKidsAcademyTraining, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: true,
-      isChildTournamentExercise, groupTrainingLevelOrigin: null,
+      isChildTournamentExercise, groupTrainingLevelOrigin: null, groupTrainingLevelWriterEnabled: false,
       createVivaPaymentWatcher: async () => ({ close() {} }),
       buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
       buildTournamentVivaTransactionPayload: () => ({}),
@@ -662,7 +663,7 @@ test("kids training transaction rejects stale adult discounts and keeps the orig
   const create = evaluate(node.getText(api).replace(/^export /, ""), {
     isKidsAcademyTraining, isPadelKidsProduct, isChildTournamentExercise,
     isSpanishTrainingExercise: () => false, TRIAL_GROUP_CHECKOUT_ENABLED: false,
-    resolveSubscriptionCategoryDailyLimitCategoryFromEvent, groupTrainingLevelOrigin: null,
+    resolveSubscriptionCategoryDailyLimitCategoryFromEvent, groupTrainingLevelOrigin: null, groupTrainingLevelWriterEnabled: false,
     groupTrainingLevelPath: "/lk/level-group-bookings", getServ2Origin: () => "https://lk.fixture.test",
     trialGroupCheckoutOperationId,
     API_BASE: "https://fixture.invalid", TENANT_KEY: "fixture",
