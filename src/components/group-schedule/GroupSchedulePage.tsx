@@ -1448,10 +1448,11 @@ export default function GroupSchedulePage({
                       && checkout?.profile?.id && checkout.oneTimes.length > 0 && !registrationLoading && !isRegistered && (
                       <StartResidencyForTraining key={residencyTrainingTarget.exerciseId} target={residencyTrainingTarget} />
                     )}
-                    {!returningWithResidency && !subscriptionUsageShadowEnabled
+                    {!subscriptionUsageShadowEnabled
                       && !registrationLoading
                       && !isRegistered
                       && !trialBookingBlocked
+                      && !returningWithResidency
                       && checkout && (
                       <div className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (
