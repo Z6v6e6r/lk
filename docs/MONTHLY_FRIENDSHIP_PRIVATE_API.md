@@ -79,3 +79,20 @@ and compatible recovery code. Do not restore the old unjournaled monthly POST pa
 remove the custody binding while accepted/ambiguous operations remain. A disabled API
 switch intentionally denies all private access; owner admission closure instead permits
 original read/reconcile. No live rollback is executed by this source composer.
+
+## Local quote rehearsal
+
+`compose_monthly_friendship_quote.mjs` accepts a caller-pinned graph SHA-256 and
+the reviewed quota prepare/function and Mongo find topology. It preserves the
+original graph and adds only `POST /lk/integrations/v1/monthly-friendship/quote`.
+Its graph has one bounded Mongo find and a GET-only Viva transport. The quote
+handler uses the existing delegation, canonical quote and custody binding
+checks. Without that binding it returns 503. It sends no purchase, read or
+reconciliation traffic.
+
+Keep LK2's monthly purchase capability disabled during this rehearsal. The
+consumer flag covers quote, purchase, status and reconciliation together. A 200
+from the isolated quote cannot authorize that flag, establish provider parity
+or accept a debit. The full composer still requires exact deployed custody. An
+existing quote delta must be removed through its exact inverse before composing
+the full private API because they share route and node identities.

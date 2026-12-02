@@ -14,7 +14,12 @@ if (!state) {
   const verified = api.verify(msg, get);
   for (const k of ['x-subscription-actor-delegation','x-subscription-actor-token']) if (msg.req?.headers) delete msg.req.headers[k];
   if (!verified.ok) return fail(verified.status, verified.code);
+  if (monthlyFriendshipQuoteOnly && verified.mode !== 'quote') return fail(400, 'MONTHLY_API_REQUEST_INVALID');
   state = msg._monthlyFriendshipApi = { ...verified, phase: 'start' };
+}
+if (monthlyFriendshipQuoteOnly && (state.mode !== 'quote'
+  || !['start', 'profile', 'prepare', 'capacity', 'products'].includes(state.phase))) {
+  return fail(503, 'MONTHLY_API_STAGE_INVALID');
 }
 const c = state.claims;
 const fresh = () => api.config(get)?.TENANT_ID === c.tenant_id && c.exp * 1000 > Date.now()

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import './monthlyFriendshipQuoteComposition.test.mjs';
 import assert from 'node:assert/strict';
 import { composeMonthlyFriendshipApi, monthlyApiIds as ids } from '../compose_monthly_friendship_api.mjs';
 import { monthlyFriendshipIds as old } from '../compose_monthly_friendship_custody.mjs';
