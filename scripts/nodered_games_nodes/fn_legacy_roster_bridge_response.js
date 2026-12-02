@@ -3,7 +3,7 @@ const lkDiagnosticFailure = (statusCode, code) => {
   try {
     if (statusCode !== 503 || msg.req?.method !== "POST" || msg.req.path !== "/lk/subscription-bookings") return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "bc18bbb2240b5f7964b366db1bec51b32f2bae41a9e72925eb2c5e1f6b5f02d2", upstreamStatus: msg.statusCode });
+    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "74ce6c1a8569b0e80314326c888cbbba3e68c4f45de47e0d0984eed5a464d0e7", upstreamStatus: msg.statusCode });
   } catch { /* Observability cannot alter business execution. */ }
 };
 const isObj = (value) => value && typeof value === "object" && !Array.isArray(value);

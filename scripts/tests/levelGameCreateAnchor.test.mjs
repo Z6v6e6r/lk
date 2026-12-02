@@ -208,6 +208,21 @@ test('a later verified PAID confirmation repairs a missing anchor with an anchor
   });
 });
 
+test('a verified paid CREATE with no individual restriction seals explicit null bounds', () => {
+  const { op, message } = confirmed();
+  op.levelCreateAdmission.levelRestriction = null;
+  message.payload.settings.levelRestriction = null;
+  const write = runGameCreate(message);
+  const resolved = attach({ ...prepare(write)[0], payload: [op] });
+  const { tenantKey, actorClientId, exerciseId, bookingId, lk1, levelCreateAdmission } = op;
+  const digest = createHash('sha256').update(JSON.stringify([
+    tenantKey, actorClientId, levelCreateAdmission.paymentRef, exerciseId, bookingId,
+    lk1.transactionId, slot.studioId, slot.roomId, start, end, null, null,
+  ])).digest('hex');
+  assert.equal(resolved.payload.$set['settings.levelAnchorBinding'], digest);
+  assert.deepEqual(resolved.payload.$set['settings.levelAnchor'], levelCreateAdmission.anchor);
+});
+
 const mongoUri = process.env.LEVEL_WHOLE_COURT_REPLICA_TEST_URI;
 if (mongoUri && !/^mongodb:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(mongoUri)) {
   throw new Error('CREATE anchor test requires a disposable loopback Mongo replica');

@@ -3,7 +3,7 @@ const lkDiagnosticFailure = (statusCode, code) => {
   try {
     if (statusCode !== 503 || msg.req?.method !== "POST" || msg.req.path !== "/lk/subscription-bookings") return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "roster_projection_build", { code, httpStatus: statusCode, sourceHash: "a55ba88590866f93e7ebc7b432a00435acf022f463a1c8b6bd007f374e0e13b0" });
+    global.get("lkDiagnostics")?.observe(msg, "roster_projection_build", { code, httpStatus: statusCode, sourceHash: "478a42535779a81a1e67e8cc80284de647c7ee989c2924609ada699ea777a87d" });
   } catch { /* Observability cannot alter business execution. */ }
 };
 const isObj = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -153,11 +153,12 @@ const response = () => {
 if (ctx.command === "READ_OWN_PROMOTION") {
   const sameGame = !bridgeMetadata.canonicalGameId || bridgeMetadata.canonicalGameId === projection.canonicalGameId;
   const waiting = asArray(game.waitlist).some(samePlayer);
-  if (sameGame && !waiting && asArray(game.participants).some(samePlayer)
+  const active = toStr(game.status)?.toUpperCase() !== "CANCELLED";
+  if (sameGame && active && !waiting && asArray(game.participants).some(samePlayer)
     && commandIds.includes(projection.commandId) && previousRevision === projection.aggregateRevision) {
     return [null, response(), null];
   }
-  if (!sameGame || !waiting
+  if (!sameGame || !active || !waiting
     || (Number.isSafeInteger(previousRevision) && previousRevision >= projection.aggregateRevision)) {
     msg.statusCode = 204;
     msg.headers = { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };

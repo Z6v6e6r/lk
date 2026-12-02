@@ -215,6 +215,12 @@ test("promotion moves one waitlisted actor and a delayed waitlist result cannot 
   });
   assert.equal(otherWrite, null);
   assert.equal(unchanged.statusCode, 204);
+  const [cancelledWrite, cancelled] = run(source, {
+    ...message,
+    payload: [{ ...game, status: "CANCELLED" }],
+  });
+  assert.equal(cancelledWrite, null);
+  assert.equal(cancelled.statusCode, 204);
 });
 
 test("canonical projection uses a guarded CAS and rebuilds the result roster snapshot", () => {

@@ -33,7 +33,7 @@ if (anchor) {
     stationId, roomId, startsAt, endsAt, levelRestriction } = write.binding;
   const bindingHash = anchorBindingCrypto.createHash('sha256').update(JSON.stringify([
     tenantKey, actorClientId, paymentRef, exerciseId, bookingId, transactionId,
-    stationId, roomId, startsAt, endsAt, levelRestriction.minLevel, levelRestriction.maxLevel,
+    stationId, roomId, startsAt, endsAt, levelRestriction?.minLevel ?? null, levelRestriction?.maxLevel ?? null,
   ])).digest('hex');
   const projection = { 'settings.levelAnchor': anchor, 'settings.levelAnchorOrigin': origin,
     'settings.levelAnchorBinding': bindingHash };
