@@ -122,3 +122,27 @@ For acceptance, enable preview with booking OFF, use the genuine authenticated L
 price-preview route for game/group quotes, then enable booking only after PASS.
 Stopping admission via the native environment file requires a guarded PM2 restart
 and effective-child readback; no automatic recovery may restore an ON flag.
+
+## Resident Day tournament
+
+The `/tournaments` widget requests an authenticated, read-only quote from
+`POST /api/tournaments/:exerciseId/residency-7291/quote`. The client sends the
+owned subscription ID in the request body. The player selects the included
+entry at 0 ₽ or the current half-price amount before the widget submits
+`POST /lk/subscription-bookings` with that exact amount. A price-change refusal
+refreshes the quote and asks for a fresh selection.
+
+The Node-RED booking prepare and router nodes
+(`lk_subscription_booking_prepare_20260804` and
+`lk_subscription_booking_router_20260804`) preserve the operation ID and forward
+eligible requests to CUP's private `POST /api/tournaments/:exerciseId/residency-7291`.
+The router verifies the provider's exercise selector `7291:839` and the owned
+Residency product. CUP owns the included entry, booking and payments. The
+included entry uses CUP's allowance, with zero native Viva visit debits.
+
+The reviewed composer `scripts/patch_nodered_residency_day_tournament.mjs` takes
+`--workspace` and `--output-dir` like the base composer. Its candidate requires
+`SUBSCRIPTIONS_RESIDENCY_7291_CHECKOUT_ENABLED=true` to route exact booking
+requests. Keep the CUP readback available while stopping new provider dispatch.
+An unresolved quota, changed quote, or missing provider confirmation prevents
+the widget from claiming success.
