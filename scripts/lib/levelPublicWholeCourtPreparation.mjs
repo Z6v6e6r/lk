@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 export const LEVEL_PUBLIC_WHOLE_COURT_PREPARE = '/lk/level/whole-court/prepare';
+export const LEVEL_PUBLIC_WHOLE_COURT_PAY = '/lk/level/whole-court/pay';
 
 const ruleSource = readFileSync(new URL('../nodered_level_game_nodes/rule.js', import.meta.url), 'utf8');
 const readRule = new Function(ruleSource + '\nreturn levelGameExplicit;')();
@@ -16,11 +17,36 @@ const json = (status, body) => Response.json(body, { status, headers: { 'cache-c
 const denied = (status, code) => json(status, { code });
 const unavailable = () => denied(503, 'WHOLE_COURT_PREPARATION_UNAVAILABLE');
 
-// Compose with read-only adapters in the isolated LK1 candidate. The HTTP boundary
-// has no signing, claim, payment or provider-write dependency.
-export function createLevelPublicWholeCourtPreparation({ authenticate, readDraft, readQuote, readAdmission, now = Date.now }) {
+function wholeCourtPaymentResponse(payment, actor, body) {
+  if (!exactFields(payment, actor, actorFields) || payment.draftId !== body.draftId) return unavailable();
+  if (payment.operationId !== body.operationId || payment.amountMinor !== body.acceptedAmountMinor)
+    return denied(409, 'WHOLE_COURT_PAYMENT_CONFLICT');
+  if (payment.currency !== 'RUB' || !['QUEUED', 'PENDING', 'UNKNOWN', 'PAID'].includes(payment.state)
+    || (payment.state === 'PAID' && !id(payment.settlementId))) return unavailable();
+  return json(payment.state === 'PAID' ? 200 : 202, { state: payment.state, draftId: payment.draftId,
+    operationId: payment.operationId, amountMinor: payment.amountMinor, currency: 'RUB' });
+}
+
+export function createLevelPublicWholeCourtPreparation(readers) {
+  return createWholeCourtRoute(readers);
+}
+
+// The isolated payment owner must atomically compare the bound draft revision,
+// claim the court window, persist the quote/admission/anchor and enqueue once.
+// The worker rechecks freshness before first dispatch and retains the original
+// operation ID through settlement or UNKNOWN recovery.
+export function createIsolatedLevelPublicWholeCourtPayment(readers, paymentOwner) {
+  if (typeof paymentOwner?.read !== 'function' || typeof paymentOwner?.enqueue !== 'function') {
+    throw new TypeError('whole-court payment owner is unavailable');
+  }
+  return createWholeCourtRoute(readers, paymentOwner);
+}
+
+function createWholeCourtRoute({ authenticate, readDraft, readQuote, readAdmission, now = Date.now }, paymentOwner) {
+  const path = paymentOwner ? LEVEL_PUBLIC_WHOLE_COURT_PAY : LEVEL_PUBLIC_WHOLE_COURT_PREPARE;
   return async request => {
-    if (new URL(request.url).pathname !== LEVEL_PUBLIC_WHOLE_COURT_PREPARE) return denied(404, 'NOT_FOUND');
+    const url = new URL(request.url);
+    if (url.pathname !== path || (paymentOwner && url.hostname !== '127.0.0.1')) return denied(404, 'NOT_FOUND');
     if (request.method !== 'POST') return denied(405, 'METHOD_NOT_ALLOWED');
     const bearer = request.headers.get('authorization');
     if (!bearer || !/^Bearer [A-Za-z0-9._~-]{20,12000}$/.test(bearer)) return denied(401, 'ACTOR_REQUIRED');
@@ -52,6 +78,11 @@ export function createLevelPublicWholeCourtPreparation({ authenticate, readDraft
         return denied(400, 'WHOLE_COURT_REQUEST_INVALID');
       }
 
+      if (paymentOwner) {
+        const existing = await paymentOwner.read(actor, body.draftId, request.signal);
+        if (existing !== null) return wholeCourtPaymentResponse(existing, actor, body);
+      }
+
       const draft = await readDraft(actor, body.draftId, request.signal);
       if (!exactFields(draft, actor, actorFields) || draft.draftId !== body.draftId) return denied(404, 'DRAFT_NOT_FOUND');
       const restriction = readRule(draft.levelRestriction);
@@ -79,6 +110,21 @@ export function createLevelPublicWholeCourtPreparation({ authenticate, readDraft
         || Date.parse(draft.startsAt) <= now() || !quoteMatches()) return unavailable();
       if (admission.decision === 'DENY') return denied(409, 'WHOLE_COURT_LEVEL_DENIED');
       if (admission.decision !== 'ALLOW') return unavailable();
+
+      if (paymentOwner) {
+        if (!['OFF', 'SHADOW', 'ENFORCE'].includes(admission.mode) || !Number.isSafeInteger(admission.policyRevision)
+          || admission.policyRevision < 0 || !Object.hasOwn(admission, 'anchor')
+          || (admission.mode === 'ENFORCE' && !admission.anchor)) return unavailable();
+        let payment;
+        try {
+          payment = await paymentOwner.enqueue({ actor, draft, quote, admission }, request.signal);
+        } catch {
+          return wholeCourtPaymentResponse({ ...actor, draftId: body.draftId, operationId: body.operationId,
+            state: 'UNKNOWN', amountMinor: quote.amountMinor, currency: quote.currency }, actor, body);
+        }
+        if (payment === null) return denied(409, 'WHOLE_COURT_DRAFT_CONFLICT');
+        return wholeCourtPaymentResponse(payment, actor, body);
+      }
 
       return json(200, { state: 'PREPARED_FOR_PAYMENT_ADMISSION', draftId: draft.draftId, operationId: draft.operationId,
         amountMinor: quote.amountMinor, currency: quote.currency, levelRestriction: restriction.rule });

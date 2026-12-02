@@ -2,11 +2,16 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { gameCreateSlotId } from '../lib/gameCreateScheduleRead.mjs';
-import { createLevelPublicWholeCourtOwnerPreparation } from '../lib/levelPublicWholeCourtOwners.mjs';
+import { createIsolatedLevelPublicWholeCourtOwnerPayment,
+  createLevelPublicWholeCourtOwnerPreparation } from '../lib/levelPublicWholeCourtOwners.mjs';
 
-test('whole-court preparation reads the exact LK1 quote and the authoritative D04 verdict', async t => {
+test('whole-court prepare and pay bind the quote and D04 verdict, including replay after a lost enqueue ACK', async t => {
   const day = '2026-12-06';
   const clock = Date.parse(day + 'T05:00:00+03:00');
   const startsAt = new Date(Date.parse(day + 'T07:00:00+03:00')).toISOString();
@@ -26,6 +31,7 @@ test('whole-court preparation reads the exact LK1 quote and the authoritative D0
   let resultOverrides = {};
   let priceStatus = 200;
   let previousRequestId;
+  const seenRequestIds = new Set();
 
   const cup = createServer(async (req, res) => {
     try {
@@ -38,7 +44,8 @@ test('whole-court preparation reads the exact LK1 quote and the authoritative D0
       const command = JSON.parse(Buffer.concat(parts));
       const { requestId, activityId, tenantId, action } = command;
       assert.match(requestId, /^[0-9a-f-]{36}$/);
-      assert.notEqual(requestId, previousRequestId);
+      assert.equal(seenRequestIds.has(requestId), false);
+      seenRequestIds.add(requestId);
       assert.deepEqual(command, {
         requestId, activityId: draft.draftId, tenantId: actor.tenantKey,
         action: 'CREATE_GAME', clientId: actor.providerClientId, phone: actor.providerPhone, minLevel: 3, maxLevel: 5.5,
@@ -67,7 +74,7 @@ test('whole-court preparation reads the exact LK1 quote and the authoritative D0
   await once(cup, 'listening');
   t.after(() => new Promise(resolve => cup.close(resolve)));
 
-  const prepare = createLevelPublicWholeCourtOwnerPreparation({
+  const owners = {
     authenticateVivaBearer: async supplied => supplied === bearer ? actor : null,
     readDraft: async (resolved, id) => {
       assert.equal(resolved, actor);
@@ -95,7 +102,8 @@ test('whole-court preparation reads the exact LK1 quote and the authoritative D0
         calculation: { fixture: { basePrice: { valueFrom: 4000 }, impacts: [] } },
       } }, { status: priceStatus });
     },
-  });
+  };
+  const prepare = createLevelPublicWholeCourtOwnerPreparation(owners);
   const call = (acceptedAmountMinor, authorization = bearer) => prepare(new Request('http://127.0.0.1/lk/level/whole-court/prepare', {
     method: 'POST', headers: { authorization }, body: JSON.stringify({
       draftId: draft.draftId, operationId: draft.operationId, acceptedAmountMinor,
@@ -140,4 +148,81 @@ test('whole-court preparation reads the exact LK1 quote and the authoritative D0
       operationId: draft.operationId, amountMinor: 400000, currency: 'RUB', levelRestriction: draft.levelRestriction,
     });
   }
+
+  const dir = mkdtempSync(join(tmpdir(), 'level-whole-court-'));
+  const database = join(dir, 'payments.sqlite');
+  let ledger = new DatabaseSync(database);
+  t.after(() => {
+    ledger.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  ledger.exec(`CREATE TABLE payment (draft_id TEXT PRIMARY KEY, slot_id TEXT UNIQUE, binding TEXT NOT NULL)`);
+  const read = (_, draftId) => {
+    const row = ledger.prepare('SELECT binding FROM payment WHERE draft_id = ?').get(draftId);
+    return row ? JSON.parse(row.binding) : null;
+  };
+  let loseEnqueueAck = false;
+  const pay = createIsolatedLevelPublicWholeCourtOwnerPayment(owners, {
+    read,
+    enqueue: ({ actor: identity, draft: snapshot, quote, admission }) => {
+      if (snapshot.revision !== activeDraft?.revision) return null;
+      const current = read(identity, snapshot.draftId);
+      if (current) return current;
+      const record = { ...identity, draftId: snapshot.draftId, operationId: snapshot.operationId, state: 'QUEUED',
+        amountMinor: quote.amountMinor, currency: quote.currency, anchor: admission.anchor,
+        policyRevision: admission.policyRevision };
+      ledger.prepare('INSERT INTO payment VALUES (?, ?, ?)').run(snapshot.draftId, snapshot.slotId, JSON.stringify(record));
+      if (loseEnqueueAck) throw new Error('synthetic acknowledgement lost');
+      return record;
+    },
+  });
+  const paymentHttp = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const response = await pay(new Request(`http://127.0.0.1${req.url}`, {
+      method: req.method, headers: req.headers, ...(req.method === 'POST' ? { body: Buffer.concat(chunks) } : {}),
+    }));
+    res.writeHead(response.status, Object.fromEntries(response.headers)).end(await response.text());
+  });
+  paymentHttp.listen(0, '127.0.0.1');
+  await once(paymentHttp, 'listening');
+  t.after(() => new Promise(resolve => paymentHttp.close(resolve)));
+  const payCall = (fields = {}, auth = bearer) => fetch(`http://127.0.0.1:${paymentHttp.address().port}/lk/level/whole-court/pay`, {
+    method: 'POST', headers: { authorization: auth }, body: JSON.stringify({ draftId: draft.draftId, operationId: draft.operationId,
+      acceptedAmountMinor: 400000, ...fields }),
+  });
+  const paymentCount = () => ledger.prepare('SELECT count(*) AS count FROM payment').get().count;
+  assert.equal((await payCall({}, 'Bearer ' + randomUUID())).status, 401);
+  assert.equal((await payCall({ anchor })).status, 400);
+  assert.equal((await payCall({ acceptedAmountMinor: 1 })).status, 409);
+  for (const [overrides, status] of [[{ code: 'OUT_OF_RANGE', decision: 'DENY' }, 409], [{ policySource: undefined }, 503]]) {
+    resultOverrides = overrides;
+    assert.equal((await payCall()).status, status);
+    assert.equal(paymentCount(), 0);
+  }
+  resultOverrides = { anchor: { ...anchor, schemaVersion: 2, extraField: 'ignored' } };
+  loseEnqueueAck = true;
+  const simultaneous = await Promise.all([payCall(), payCall()]);
+  assert.deepEqual(simultaneous.map(result => result.status), [202, 202]);
+  const responses = await Promise.all(simultaneous.map(result => result.json()));
+  assert.deepEqual(responses.map(result => result.state).sort(), ['QUEUED', 'UNKNOWN']);
+  assert.equal(paymentCount(), 1);
+  assert.deepEqual(read(actor, draft.draftId).anchor, { schemaVersion: 1, ...anchor });
+  assert.equal(read(actor, draft.draftId).policyRevision, 3);
+
+  ledger.close();
+  ledger = new DatabaseSync(database);
+  activeDraft = null;
+  events.length = 0;
+  assert.equal((await payCall({ operationId: 'fresh-key' })).status, 409);
+  for (const state of ['UNKNOWN', 'PENDING', 'PAID']) {
+    const record = { ...read(actor, draft.draftId), state, ...(state === 'PAID' ? { settlementId: 'receipt-fixture' } : {}) };
+    ledger.prepare('UPDATE payment SET binding = ? WHERE draft_id = ?').run(JSON.stringify(record), draft.draftId);
+    const response = await payCall();
+    assert.equal(response.status, state === 'PAID' ? 200 : 202);
+    assert.deepEqual(await response.json(), { state, draftId: draft.draftId, operationId: draft.operationId,
+      amountMinor: 400000, currency: 'RUB' });
+  }
+  assert.deepEqual(events, []);
+  assert.equal(paymentCount(), 1);
 });

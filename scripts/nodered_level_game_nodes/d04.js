@@ -49,7 +49,7 @@ function levelGameD04Result(result, request, startedAt, now) {
 
   if (result.mode === 'OFF') return result.decision === 'ALLOW' && result.code === 'GUARD_DISABLED'
     && result.retryable === false && result.corridorApplied === false && result.rule === null && result.networkRange === null
-    ? { allow: true } : null;
+    ? { allow: true, anchor: null } : null;
   if (result.mode !== 'ENFORCE' && result.mode !== 'SHADOW') return null;
 
   const individual = result.individualRange;
@@ -72,5 +72,7 @@ function levelGameD04Result(result, request, startedAt, now) {
   if (!unavailable && !denied && !eligible) return null;
   if (eligible && (request.gameContext.individualRuleState !== 'RESOLVED'
     || !matchingAnchor || !levelGameD04ConsistentAllowed(result, individual))) return null;
-  return { allow: eligible || result.mode === 'SHADOW', code: eligible ? null : result.code };
+  return { allow: eligible || result.mode === 'SHADOW', code: eligible ? null : result.code,
+    anchor: matchingAnchor ? { organizerClientId: anchor.organizerClientId, ratingNumeric: anchor.ratingNumeric,
+      scale: anchor.scale, capturedAt: anchor.capturedAt, source: anchor.source } : null };
 }

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { gameCreateSlotId, readGameCreateSchedule } from './gameCreateScheduleRead.mjs';
 import { readLevelGamePolicyContract } from './levelGameBookingSources.mjs';
-import { createLevelPublicWholeCourtPreparation } from './levelPublicWholeCourtPreparation.mjs';
+import { createIsolatedLevelPublicWholeCourtPayment, createLevelPublicWholeCourtPreparation } from './levelPublicWholeCourtPreparation.mjs';
 
 const tenantKey = 'iSkq6G';
 const admissionPath = '/api/internal/game-eligibility/evaluate';
@@ -82,6 +82,8 @@ async function readCupAdmission(actor, draft, levelRestriction, { fetchImpl, ori
   const verdict = levelGameD04Result(result, body, startedAt, now());
   if (!verdict || (!verdict.allow && verdict.code === 'SOURCE_UNAVAILABLE')) return null;
   return { ...scope(actor, draft), levelRestriction, decision: verdict.allow ? 'ALLOW' : 'DENY',
+    mode: result.mode, policyRevision: result.policyRevision,
+    anchor: verdict.anchor ? { schemaVersion: 1, ...verdict.anchor } : null,
     expiresAt: Date.parse(result.evaluatedAt) + maxAdmissionAge };
 }
 
@@ -89,7 +91,7 @@ async function readCupAdmission(actor, draft, levelRestriction, { fetchImpl, ori
 // the returned providerClientId and bind the result to the PadlHub actor and tenant.
 // When the verified profile supplies a phone, the auth owner returns it normalized.
 // The quote uses that same bearer. The CUP caller uses a separate integration credential.
-export function createLevelPublicWholeCourtOwnerPreparation({
+function wholeCourtOwnerReaders({
   authenticateVivaBearer, readDraft, vivaFetch, cupFetch = fetch, cupOrigin, cupToken, now = Date.now,
 }) {
   if (typeof authenticateVivaBearer !== 'function' || typeof readDraft !== 'function' || typeof vivaFetch !== 'function'
@@ -97,11 +99,21 @@ export function createLevelPublicWholeCourtOwnerPreparation({
     || Number(cupOrigin.slice('http://127.0.0.1:'.length)) > 65535 || typeof cupToken !== 'string' || cupToken.length < 24) {
     throw new TypeError('whole-court preparation owners are unavailable');
   }
-  return request => createLevelPublicWholeCourtPreparation({
+  return request => ({
     authenticate: authenticateVivaBearer, readDraft, now,
     readQuote: (actor, draft, signal) =>
       readLk1Quote(actor, draft, request.headers.get('authorization'), { fetchImpl: vivaFetch, now, signal }),
     readAdmission: (actor, draft, restriction, signal) =>
       readCupAdmission(actor, draft, restriction, { fetchImpl: cupFetch, token: cupToken, origin: cupOrigin, now, signal }),
-  })(request);
+  });
+}
+
+export function createLevelPublicWholeCourtOwnerPreparation(owners) {
+  const readers = wholeCourtOwnerReaders(owners);
+  return request => createLevelPublicWholeCourtPreparation(readers(request))(request);
+}
+
+export function createIsolatedLevelPublicWholeCourtOwnerPayment(owners, paymentOwner) {
+  const readers = wholeCourtOwnerReaders(owners);
+  return request => createIsolatedLevelPublicWholeCourtPayment(readers(request), paymentOwner)(request);
 }
