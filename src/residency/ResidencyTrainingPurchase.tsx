@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { hasZeroAttempt } from "../components/subscription-storefront/zeroCheckoutPayment";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
-import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
+import { appendCurrentAuthModeToNavigableUrl, resolveConfiguredAuthMode } from "../utils/authMode";
 import {
   RESIDENCY_LIFECYCLE_PRODUCT_ID, type LifecycleOrder,
 } from "./residencyLifecycleClient";
@@ -9,7 +9,7 @@ import { residencyLifecycleClient as client } from "./residencyLifecycleTranspor
 import { useResidencyPilotAccess } from "./useResidencyPilotAccess";
 import {
   activeTrainingOrder, attachTrainingOrder, claimTrainingPurchase, ownsTrainingIntent,
-  readTrainingIntent, RESIDENCY_TRAINING_PRICE_MINOR, TRAINING_BANK_TARGET, trainingOrderMatches, trainingSequenceUrl, type TrainingIntent,
+  readSequentialIntent, RESIDENCY_TRAINING_PRICE_MINOR, sequentialBankTarget, sequentialPurchaseUrl, trainingOrderMatches, type SequentialIntent,
 } from "./residencyTrainingSequence";
 
 function pendingBankUrl(order: LifecycleOrder | null): URL | null {
@@ -22,8 +22,8 @@ function pendingBankUrl(order: LifecycleOrder | null): URL | null {
   } catch { return null; }
 }
 
-export function ResidencyTrainingPurchase({ reference, bankReturn }: { reference: string | null; bankReturn: boolean }) {
-  const [intent, setIntent] = useState<TrainingIntent | null>(null);
+export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase }: { reference: string | null; bankReturn: boolean; gamePurchase: boolean }) {
+  const [intent, setIntent] = useState<SequentialIntent | null>(null);
   const [order, setOrder] = useState<LifecycleOrder | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [ready, setReady] = useState(false);
@@ -32,17 +32,18 @@ export function ResidencyTrainingPurchase({ reference, bankReturn }: { reference
   const operation = useRef(false);
   const reconcileAttempt = useRef<{ orderId: string; key: string } | null>(null);
   const access = useResidencyPilotAccess(!bankReturn && !intent?.purchaseKey);
-  const canCreate = access.state === "open" && access.canCreate && access.sequentialTraining === true;
+  const canCreate = access.state === "open" && access.canCreate && (intent?.game ? access.sequentialGames === true : access.sequentialTraining === true);
 
   useEffect(() => {
-    const saved = readTrainingIntent();
-    if (!saved || (bankReturn ? !saved.purchaseKey : saved.id !== reference)) return;
+    const saved = readSequentialIntent();
+    if (!saved || Boolean(saved.game) !== gamePurchase || (bankReturn ? !saved.purchaseKey : saved.id !== reference)
+      || (saved.game && resolveConfiguredAuthMode() !== "viva")) return;
     let cancelled = false;
     void ownsTrainingIntent(saved, checkoutSessionIdentity).then(owned => {
       if (owned && !cancelled) setIntent(saved);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [bankReturn, reference]);
+  }, [bankReturn, reference, gamePurchase]);
 
   const purchaseKey = intent?.purchaseKey;
   useEffect(() => {
@@ -60,14 +61,14 @@ export function ResidencyTrainingPurchase({ reference, bankReturn }: { reference
     return () => controller.abort();
   }, [canCreate, intent, purchaseKey]);
 
-  const check = useCallback(async function readAttempt(current: TrainingIntent, reconcile: boolean, signal?: AbortSignal) {
+  const check = useCallback(async function readAttempt(current: SequentialIntent, reconcile: boolean, signal?: AbortSignal) {
     if (!current.purchaseKey || !await ownsTrainingIntent(current, checkoutSessionIdentity) || signal?.aborted) return;
-    const result = await client.readPurchaseAttempt(current.purchaseKey, signal);
+    const result = await client.readPurchaseAttempt(current.purchaseKey, signal, sequentialBankTarget(current));
     if (signal?.aborted || !await ownsTrainingIntent(current, checkoutSessionIdentity)) return;
     if (!result.ok || !trainingOrderMatches(current, result.value.order)) {
       setOrder(null);
       setConfirmed(false);
-      setMessage("Заказ пока не подтверждён. Исходная тренировка сохранена. Проверьте этот заказ позже.");
+      setMessage("Заказ пока не подтверждён. Выбранное занятие сохранено. Проверьте этот заказ позже.");
       return;
     }
     const next = result.value.order;
@@ -120,7 +121,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn }: { reference
         expectedProductId: RESIDENCY_LIFECYCLE_PRODUCT_ID,
         expectedTotalMinor: RESIDENCY_TRAINING_PRICE_MINOR,
         idempotencyKey: attempt.purchaseKey,
-        returnTarget: TRAINING_BANK_TARGET,
+        returnTarget: sequentialBankTarget(attempt),
       });
       if (!await ownsTrainingIntent(attempt, checkoutSessionIdentity)) return;
       if (result.ok && trainingOrderMatches(attempt, result.value.order)) {
@@ -147,7 +148,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn }: { reference
     setBusy(true);
     try {
       if (!await ownsTrainingIntent(intent, checkoutSessionIdentity)) return;
-      const read = await client.readPurchaseAttempt(intent.purchaseKey);
+      const read = await client.readPurchaseAttempt(intent.purchaseKey, undefined, sequentialBankTarget(intent));
       if (!read.ok || !trainingOrderMatches({ ...intent, orderId: order.orderId }, read.value.order)
         || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return;
       setOrder(read.value.order);
@@ -157,11 +158,12 @@ export function ResidencyTrainingPurchase({ reference, bankReturn }: { reference
     finally { operation.current = false; setBusy(false); }
   }
 
+  const game = Boolean(intent?.game || gamePurchase);
   return <main className="ph-residency-purchase ph-residency-pilot" aria-busy={busy}>
     <article className="ph-residency-card">
-      <h1>Резидентство для выбранной тренировки</h1>
-      {!intent && <p role="status">Откройте сохранённую тренировку в исходной вкладке и аккаунте.</p>}
-      {intent && <p>Тренировка {new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeStyle: "short", timeZone: "Europe/Moscow" }).format(intent.startsAt)}</p>}
+      <h1>{game ? "Резидентство для выбранной игры" : "Резидентство для выбранной тренировки"}</h1>
+      {!intent && <p role="status">Откройте выбранное занятие в исходной вкладке и аккаунте.</p>}
+      {intent && <p>{game ? "Игра" : "Тренировка"} {new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeStyle: "short", timeZone: "Europe/Moscow" }).format(intent.startsAt)}</p>}
       {intent && !purchaseKey && !canCreate && <p role="status">Проверяем доступ к последовательной покупке. Оформление возможно после подтверждения доступа.</p>}
       {message && <p role="status">{message}</p>}
       {intent && !purchaseKey && ready && canCreate && <button className="ph-residency-cta" type="button" onClick={() => void start()} disabled={busy}>Купить резидентство за 790 ₽</button>}
@@ -171,7 +173,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn }: { reference
       {order && ["ACTIVATION_FAILED", "PAID_REQUIRES_REVIEW", "PAYMENT_FAILED", "EXPIRED", "CANCELLED"].includes(order.state)
         && <p role="status">Заказ требует проверки. Обратитесь в поддержку клуба.</p>}
       {purchaseKey && !confirmed && <button className="ph-residency-pilot-secondary" type="button" onClick={() => void verify()} disabled={busy}>Проверить исходный заказ</button>}
-      {intent && confirmed && <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(trainingSequenceUrl(intent, "group")).href}>Вернуться к выбранной тренировке</a>}
+      {intent && confirmed && <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(sequentialPurchaseUrl(intent, true)).href}>{game ? "Вернуться к выбранной игре" : "Вернуться к выбранной тренировке"}</a>}
     </article>
   </main>;
 }

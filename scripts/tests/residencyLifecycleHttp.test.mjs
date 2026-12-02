@@ -475,3 +475,68 @@ test("training capability and order lookup stay closed outside the dedicated che
   assert.equal((await api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined))).statusCode, 400);
   assert.equal(state.createCalls, 1);
 });
+
+test("game sequence HTTP only admits the configured pilot and recovers the original actor's payment", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const config = { returnTargets: { widget: target, lk1training: target, lk1game: target } };
+  const allow = () => ({ allowed: true, canCreate: true });
+  const { api, state } = harness(config, allow, { pilotPolicy: allow, sequentialTraining: true, sequentialGames: true });
+  const closed = harness(config, allow, { pilotPolicy: allow });
+  const consent = { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID };
+  const headers = { "Idempotency-Key": KEY, "X-Residency-Return-Target": "lk1game" };
+  const create = (server, requestHeaders = headers) => server.handle(req("POST", "/lk/residency/orders", consent, requestHeaders));
+  const read = (requestHeaders = headers, who = actor) => api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined, requestHeaders, who));
+  assert.equal((await closed.api.handle(req("GET", "/lk/residency/pilot-access"))).body.sequentialGames, undefined);
+  assert.equal((await create(closed.api)).body.code, "RESIDENCY_ORDERS_DISABLED");
+  assert.equal(closed.state.createCalls, 0);
+  assert.equal((await api.handle(req("GET", "/lk/residency/pilot-access"))).body.sequentialGames, true);
+
+  // Simulate a dropped create response and another submission with the original key.
+  await create(api);
+  const pending = await read();
+  const orderId = pending.body.orderId;
+  assert.equal(pending.body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(pending.body.activeSubscriptionId, null);
+  assert.equal((await create(api)).body.order.orderId, orderId);
+  assert.equal((await create(api, { ...headers, "X-Residency-Return-Target": "lk1training" })).body.code, "RESIDENCY_IDEMPOTENCY_CONFLICT");
+  assert.equal((await read({ "Idempotency-Key": KEY })).statusCode, 404);
+  assert.equal((await read(headers, { ...actor, userId: "another-user" })).statusCode, 404);
+  assert.equal((await read({ ...headers, "Idempotency-Key": KEY2 })).statusCode, 404);
+  assert.equal(state.createCalls, 1);
+
+  state.paid = true;
+  state.now = Date.parse("2026-11-18T09:06:00.000Z");
+  const reconcile = eventId => api.handle(req("POST", `/lk/residency/orders/${orderId}/reconcile`,
+    { eventId }, { "Idempotency-Key": KEY2 + eventId }));
+  await reconcile("game-paid");
+  const activating = await read();
+  assert.equal(activating.body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(activating.body.activeSubscriptionId, null);
+  state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
+    purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
+  await reconcile("game-active");
+  const active = await read();
+  assert.equal(active.body.state, ORDER_STATES.ACTIVE);
+  assert.equal(active.body.orderId, orderId);
+  assert.equal(active.body.activeSubscriptionId, SUB);
+  assert.equal(state.createCalls, 1);
+});
+
+test("game sequence concurrent replay cannot adopt a training order created on the same key", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const { api, state, store } = harness({ returnTargets: { widget: target, lk1training: target, lk1game: target } },
+    () => ({ allowed: true }), { sequentialTraining: true, sequentialGames: true });
+  const create = kind => api.handle(req("POST", "/lk/residency/orders", {
+    mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID,
+  }, { "Idempotency-Key": KEY, "X-Residency-Return-Target": kind }));
+  assert.equal((await create("lk1training")).statusCode, 200);
+  const findOrderByKey = store.findOrderByKey;
+  let first = true;
+  store.findOrderByKey = async (...args) => {
+    if (first) { first = false; return null; }
+    return findOrderByKey(...args);
+  };
+  store.findUnresolvedOrder = async () => null;
+  assert.equal((await create("lk1game")).body.code, "RESIDENCY_IDEMPOTENCY_CONFLICT");
+  assert.equal(state.createCalls, 1);
+});

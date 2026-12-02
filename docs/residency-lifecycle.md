@@ -772,3 +772,36 @@ the separate booking. The price preview and order servicing run on their own
 boundaries. The final booking still requires a user action and the existing
 server-side admission and price checks. Opening a different browser/tab without
 the saved target can still be handled by the existing order support procedure.
+
+## Sequential checkout from ordinary split games (C06)
+
+The Viva game creation and join routes share the training purchase recovery
+screen and the tab's single saved attempt. CREATE pins the station, room, slot,
+start, duration, services and share count. JOIN pins the game and start plus
+its Viva exercise and payment window. Only conventional, single-service split
+pricing is supported. A read of the exact selected court tariff must succeed
+before the 790 ₽ purchase can be offered. Saved game and training attempts
+cannot replace each other's unresolved checkout.
+
+`lk1game` is an explicit bank target and can never be the default. The lifecycle
+node advertises it only in the open personal pilot when the external purchase
+guard, the separately default-off game capability and both exact Viva bank
+return URLs are configured. The attempt lookup requires the original actor,
+tenant, key and target, including when admission is closed for new orders.
+An `ACTIVE` order with a paid subscription instance permits return to the same
+slot or card. The normal game-price endpoint must confirm its 30% quote for
+that instance and original tariff before a separate click invokes the normal
+CREATE or JOIN handler. The click rereads the quote. Bank callback and polling
+never invoke booking.
+
+Release gate for game checkout: prove the receiving CREATE and JOIN owners
+reject a changed confirmed price before the first payment write. The ordinary
+LK1 game request currently does not carry an expected-price constraint.
+Before enabling any new single game canary, retain the exact approved audience,
+verify the deployed owner and compatibility with pending orders, and obtain the
+separate operational authorization. The current candidate keeps admission off.
+
+Tournament sequencing is closed until the T01 prospective B50 policy is
+published, its exact tournament tariff and ACTIVE entitlement are read back,
+and the ordinary tournament checkout contract is accepted. Ordinary tournament
+registration keeps its own route.

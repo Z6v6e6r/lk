@@ -1,3 +1,4 @@
+import { subscriptionPriceSelectionKey, type SubscriptionPriceTarget } from "../components/games/subscriptionPricePreview.ts";
 import { sessionIdentityBinding } from "../utils/authSessionIdentity.ts";
 import { isGroupSubscriptionDiscountQuote, type GroupSubscriptionDiscountQuote } from "../utils/groupSubscriptionDiscount.ts";
 import { RESIDENCY_LIFECYCLE_PRODUCT_ID, type LifecycleOrder } from "./residencyLifecycleClient.ts";
@@ -9,12 +10,37 @@ export const TRAINING_BANK_RETURN = "phResidencyLifecycleTrainingReturn";
 export const TRAINING_BANK_TARGET = "lk1training";
 export const RESIDENCY_TRAINING_RETURN = "phResidencyTraining";
 export type TrainingTarget = { exerciseId: string; date: string; startsAt: number };
-export type TrainingIntent = TrainingTarget & {
+type Attempt = {
   id: string;
   owner: string;
   purchaseKey: string | null;
   orderId: string | null;
 };
+export type TrainingIntent = TrainingTarget & Attempt & { game?: never };
+export type GameIntent = Attempt & { game: SubscriptionPriceTarget; basePriceMinor: number; binding: string; startsAt: number };
+export type SequentialIntent = TrainingIntent | GameIntent;
+export const RESIDENCY_GAME_RETURN = "phResidencyGame";
+export const GAME_BANK_TARGET = "lk1game";
+export const GAME_BANK_RETURN = "phResidencyLifecycleGameReturn";
+
+function validGameTarget(game: SubscriptionPriceTarget, basePriceMinor: number) {
+  const id = (value: unknown) => typeof value === "string" && /^[a-z\d._:-]{1,200}$/i.test(value) && !value.startsWith("demo-");
+  return game && typeof game.startsAt === "string" && Number.isFinite(Date.parse(game.startsAt))
+    && [60, 90, 120].includes(game.durationMinutes) && Number.isSafeInteger(basePriceMinor) && basePriceMinor > 0
+    && (game.targetKind === "EXISTING_GAME" ? id(game.gameId) : game.targetKind === "NEW_GAME"
+      && id(game.slotId) && [game.stationId, game.roomId, game.masterServiceId].every(value => UUID.test(value))
+      && [2, 4].includes(game.shareCount) && Array.isArray(game.subServiceIds) && game.subServiceIds.length > 0
+      && game.subServiceIds.every(value => UUID.test(value)));
+}
+
+export function sameResidencyGame(intent: GameIntent, game: SubscriptionPriceTarget, basePriceMinor: number) {
+  return intent.basePriceMinor === basePriceMinor
+    && subscriptionPriceSelectionKey(intent.game) === subscriptionPriceSelectionKey(game);
+}
+
+export function sequentialBankTarget(intent: SequentialIntent) {
+  return intent.game ? GAME_BANK_TARGET : TRAINING_BANK_TARGET;
+}
 
 function validTarget(target: TrainingTarget): boolean {
   return typeof target.exerciseId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(target.exerciseId)
@@ -22,16 +48,21 @@ function validTarget(target: TrainingTarget): boolean {
     && Number.isSafeInteger(target.startsAt) && target.startsAt > 0;
 }
 
-export function readTrainingIntent(): TrainingIntent | null {
+export function readSequentialIntent(): SequentialIntent | null {
   try {
-    const row = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "null") as TrainingIntent | null;
-    return row && UUID.test(row.id) && /^[a-f0-9]{64}$/.test(row.owner) && validTarget(row)
+    const row = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "null") as SequentialIntent | null;
+    return row && UUID.test(row.id) && /^[a-f0-9]{64}$/.test(row.owner) && (row.game ? validGameTarget(row.game, row.basePriceMinor) && row.startsAt === Date.parse(row.game.startsAt) && typeof row.binding === "string" && row.binding.length > 0 : validTarget(row))
       && (row.purchaseKey === null || UUID.test(row.purchaseKey))
       && (row.orderId === null || (row.purchaseKey !== null && UUID.test(row.orderId))) ? row : null;
   } catch { return null; }
 }
 
-function persistTrainingIntent(intent: TrainingIntent): boolean {
+export function readTrainingIntent(): TrainingIntent | null {
+  const intent = readSequentialIntent();
+  return intent && !intent.game ? intent : null;
+}
+
+function persistTrainingIntent(intent: SequentialIntent): boolean {
   try {
     const raw = JSON.stringify(intent);
     sessionStorage.setItem(STORAGE_KEY, raw);
@@ -43,42 +74,58 @@ export function sameTraining(left: TrainingTarget, right: TrainingTarget): boole
   return left.exerciseId === right.exerciseId && left.date === right.date && left.startsAt === right.startsAt;
 }
 
-export async function ownsTrainingIntent(intent: TrainingIntent, readIdentity: () => string | null): Promise<boolean> {
+export async function ownsTrainingIntent(intent: SequentialIntent, readIdentity: () => string | null): Promise<boolean> {
   const identity = readIdentity();
   return Boolean(identity && await sessionIdentityBinding(intent.id, identity) === intent.owner
-    && identity === readIdentity() && readTrainingIntent()?.id === intent.id);
+    && identity === readIdentity() && readSequentialIntent()?.id === intent.id);
 }
 
 export async function saveTrainingTarget(target: TrainingTarget, readIdentity: () => string | null): Promise<TrainingIntent | null> {
   const identity = readIdentity();
   if (!identity || !validTarget(target) || target.startsAt <= Date.now()) return null;
-  const previous = readTrainingIntent();
+  const previous = readSequentialIntent();
   if (previous?.purchaseKey) {
-    return await ownsTrainingIntent(previous, readIdentity) ? previous : null;
+    return !previous.game && await ownsTrainingIntent(previous, readIdentity) ? previous : null;
   }
   const id = crypto.randomUUID();
   const owner = await sessionIdentityBinding(id, identity);
-  if (readIdentity() !== identity || readTrainingIntent()?.id !== previous?.id) return null;
+  if (readIdentity() !== identity || readSequentialIntent()?.id !== previous?.id) return null;
   const intent = { ...target, id, owner, purchaseKey: null, orderId: null };
   return persistTrainingIntent(intent) ? intent : null;
 }
 
-export function claimTrainingPurchase(intent: TrainingIntent): TrainingIntent | null {
-  const saved = readTrainingIntent();
+export async function saveGameTarget(game: SubscriptionPriceTarget, basePriceMinor: number, binding: string, readIdentity: () => string | null): Promise<GameIntent | null> {
+  const identity = readIdentity();
+  const startsAt = Date.parse(game.startsAt);
+  if (!identity || !binding || !validGameTarget(game, basePriceMinor) || startsAt <= Date.now()) return null;
+  const previous = readSequentialIntent();
+  if (previous?.purchaseKey) {
+    return previous.game && previous.binding === binding && sameResidencyGame(previous, game, basePriceMinor)
+      && await ownsTrainingIntent(previous, readIdentity) ? previous : null;
+  }
+  const id = crypto.randomUUID();
+  const owner = await sessionIdentityBinding(id, identity);
+  if (identity !== readIdentity() || readSequentialIntent()?.id !== previous?.id) return null;
+  const intent = { id, owner, game, startsAt, basePriceMinor, binding, purchaseKey: null, orderId: null };
+  return persistTrainingIntent(intent) ? intent : null;
+}
+
+export function claimTrainingPurchase(intent: SequentialIntent): SequentialIntent | null {
+  const saved = readSequentialIntent();
   if (!saved || saved.id !== intent.id || saved.purchaseKey || saved.startsAt <= Date.now()) return null;
   const attempt = { ...saved, purchaseKey: crypto.randomUUID() };
   return persistTrainingIntent(attempt) ? attempt : null;
 }
 
-export function attachTrainingOrder(intent: TrainingIntent, orderId: string): TrainingIntent | null {
-  const saved = readTrainingIntent();
+export function attachTrainingOrder(intent: SequentialIntent, orderId: string): SequentialIntent | null {
+  const saved = readSequentialIntent();
   if (!saved?.purchaseKey || saved.id !== intent.id || saved.purchaseKey !== intent.purchaseKey
     || !UUID.test(orderId) || saved.orderId && saved.orderId !== orderId) return null;
   const bound = { ...saved, orderId };
   return persistTrainingIntent(bound) ? bound : null;
 }
 
-export function trainingOrderMatches(intent: TrainingIntent, order: LifecycleOrder): boolean {
+export function trainingOrderMatches(intent: SequentialIntent, order: LifecycleOrder): boolean {
   return (!intent.orderId || order.orderId === intent.orderId) && order.mode === "NEW"
     && order.product.productId === RESIDENCY_LIFECYCLE_PRODUCT_ID && order.product.termDays === 30
     && order.product.currency === "RUB" && order.pricing.currency === "RUB"
@@ -87,7 +134,7 @@ export function trainingOrderMatches(intent: TrainingIntent, order: LifecycleOrd
     && order.consent.expectedTotalMinor === RESIDENCY_TRAINING_PRICE_MINOR;
 }
 
-export function activeTrainingOrder(intent: TrainingIntent, order: LifecycleOrder, now = Date.now()): boolean {
+export function activeTrainingOrder(intent: SequentialIntent, order: LifecycleOrder, now = Date.now()): boolean {
   const from = Date.parse(order.residency?.validFrom ?? "");
   const until = Date.parse(order.residency?.validUntil ?? "");
   const activated = Date.parse(order.updatedAt);
@@ -119,4 +166,16 @@ export function trainingSequenceUrl(intent: TrainingIntent, destination: "purcha
     ? { buyResidency: "lifecycle", [RESIDENCY_TRAINING_RETURN]: intent.id }
     : { exerciseId: intent.exerciseId, date: intent.date, [RESIDENCY_TRAINING_RETURN]: intent.id };
   return (destination === "purchase" ? "/lk_new?" : "/group?") + new URLSearchParams(query);
+}
+
+export function sequentialPurchaseUrl(intent: SequentialIntent, returning = false): string {
+  if (!intent.game) return trainingSequenceUrl(intent, returning ? "group" : "purchase");
+  const params = new URLSearchParams({ [RESIDENCY_GAME_RETURN]: intent.id });
+  if (!returning) {
+    params.set("buyResidency", "lifecycle");
+    return `/lk_new?${params}`;
+  }
+  if (intent.game.targetKind === "NEW_GAME") return `/game_create?${params}`;
+  params.set("joinGame", intent.game.gameId);
+  return `/game_join?${params}`;
 }

@@ -355,12 +355,12 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
   }
 
   const client = {
-    async readPilotAccess(signal?: AbortSignal): Promise<LifecycleResult<{ canCreate: boolean; sequentialTraining?: true }>> {
+    async readPilotAccess(signal?: AbortSignal): Promise<LifecycleResult<{ canCreate: boolean; sequentialTraining?: true; sequentialGames?: true }>> {
       const result = await call("/lk/residency/pilot-access", { method: "GET", signal });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const body = record(result.data);
       return body?.schemaVersion === 1 && typeof body.canCreate === "boolean"
-        ? { ok: true, value: { canCreate: body.canCreate, ...(body.sequentialTraining === true ? { sequentialTraining: true as const } : {}) } } : invalid(result);
+        ? { ok: true, value: { canCreate: body.canCreate, ...(body.sequentialTraining === true ? { sequentialTraining: true as const } : {}), ...(body.sequentialGames === true ? { sequentialGames: true as const } : {}) } } : invalid(result);
     },
 
     async readCatalog(signal?: AbortSignal): Promise<LifecycleResult<LifecycleCatalog>> {
@@ -400,10 +400,10 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       return detailed.ok ? { ok: true, value: detailed.value.orders } : detailed;
     },
 
-    async readPurchaseAttempt(idempotencyKey: string, signal?: AbortSignal): Promise<LifecycleResult<{
+    async readPurchaseAttempt(idempotencyKey: string, signal?: AbortSignal, returnTarget?: string): Promise<LifecycleResult<{
       order: LifecycleOrder; activeSubscriptionId: string | null;
     }>> {
-      const result = await call("/lk/residency/orders?state=attempt", { method: "GET", idempotencyKey, signal });
+      const result = await call("/lk/residency/orders?state=attempt", { method: "GET", idempotencyKey, signal, returnTarget });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const order = parseLifecycleOrder(result.data);
       const id = record(result.data)?.activeSubscriptionId;
