@@ -41,8 +41,8 @@ export function createSplitSequentialJoinResultProtocol() {
     return known.length > 0 && known.every(value => value === target);
   };
   const time = value => typeof value === 'string' ? Date.parse(value) : NaN;
-  const url = value => typeof value === 'string' && value.length <= 2048
-    && /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:[/?#][^\s]*)?$/i.test(value);
+  const paymentUrl = value => typeof value === 'string' && value.length <= 2048 && value === value.trim()
+    && /^https:\/\/pay\.vivacrm\.ru(?::443)?\/[^\s\\]*$/i.test(value);
   const cancelled = row => [row?.isCancelled, row?.cancelled, row?.canceled, row?.archived].some(v => v === true)
     || /CANCEL|FAIL|REFUND|REJECT|VOID|EXPIRE|ARCHIVE/i.test(String(row?.status || ''));
   const reply = (s, status, code) => ({ state: null, effect: { kind: 'reply', status,
@@ -99,9 +99,11 @@ export function createSplitSequentialJoinResultProtocol() {
     if (!record(row) || cancelled(row)
       || !same([row.id, row.transactionId], q.transactionId)
       || !same([row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId], s.actor)
-      || !same([row.studioId, row.studio?.id, row.studio?.uuid], intent.studioId)
+      || !same([row.studioId, row.studio?.id, row.studio?.uuid, row.paymentStudio?.id, row.paymentStudio?.uuid], intent.studioId)
       || !same([row.toPay, row.toPayMinor], total)
-      || (row.currency != null && row.currency !== 'RUB')
+      || [row.currency, row.organization?.currency, row.paymentStudio?.organization?.currency, service?.currency,
+        ...(Array.isArray(row.paymentLegs) ? row.paymentLegs.map(leg => leg?.currency) : [])]
+        .some(currency => currency != null && currency !== 'RUB')
       || !record(service) || service.id !== intent.productId || service.type !== 'SERVICE'
       || !same([service.id, service.productId, service.product?.id], intent.productId)
       || !same([service.type, service.productType], 'SERVICE')
@@ -112,15 +114,24 @@ export function createSplitSequentialJoinResultProtocol() {
     const bookingBindings = [row, service, ...(service.pricingDetails || [])];
     if (!bookingBindings.every(binding => record(binding)
       && bookingFields.every(name => bookingEchoAgrees(binding[name], s.op.bookingId)))) return null;
-    // Only an explicitly unpaid transaction can return a checkout link.
-    if (!same([row.status, row.paymentStatus], 'UNPAID') || time(s.op.joinReceipt.deadlineAt) <= s.readAt) return null;
+    const statuses = [row.status, row.paymentStatus];
+    const cardStates = [row.cardPaymentInfo?.status,
+      record(row.cardPaymentStatus) ? row.cardPaymentStatus.status : row.cardPaymentStatus];
+    const waiting = same(statuses, 'WAITING');
+    const activeCard = ((waiting || same(statuses, 'UNPAID')) && same(cardStates, 'PENDING'))
+      || (waiting && same(cardStates, 'NEW'));
+    const dueDates = [row.paymentDueDate, row.cardPaymentInfo?.paymentDueDate, row.cardPaymentStatus?.paymentDueDate]
+      .filter(value => value != null).map(time);
+    // Both the provider link and the original JOIN receipt must still be payable.
+    if (!activeCard || !dueDates.length || !(dueDates[0] > s.readAt)
+      || !same(dueDates, dueDates[0]) || time(s.op.joinReceipt.deadlineAt) <= s.readAt) return null;
     const links = [row.paymentUrl, row.paymentLink, row.cardPaymentInfo?.paymentUrl,
       row.cardPaymentInfo?.paymentLink, row.cardPaymentStatus?.paymentUrl, row.cardPaymentStatus?.paymentLink]
       .filter(value => value != null);
-    if (!links.length || !url(links[0]) || !same(links, links[0])
+    if (!links.length || !paymentUrl(links[0]) || !same(links, links[0])
       || (q.checkout && (q.checkout.paymentUrl !== links[0] || q.checkout.toPayMinor !== total
         || q.checkout.transactionId !== q.transactionId))) return null;
-    return { paymentUrl: links[0], transactionId: q.transactionId };
+    return { paymentUrl: links[0], transactionId: q.transactionId, expiresAt: dueDates[0] };
   }
   function begin(input, now) {
     const s = { operationId: opId(input?.operationId) ? input.operationId : null, deadline: now + 8000, readAt: now };
@@ -158,7 +169,8 @@ export function createSplitSequentialJoinResultProtocol() {
         || !same([booking.clientId, booking.client?.id, booking.client?.clientId], s.actor)
         || (booking.exerciseId != null && booking.exerciseId !== s.op.exerciseId)
         || (booking.exercise?.id != null && booking.exercise.id !== s.op.exerciseId)
-        || (paid && (booking.clientSubscriptionId || booking.paymentType !== 'ON_PLACE'))
+        || (paid && (booking.clientSubscriptionId || booking.paymentType !== 'ON_PLACE'
+          || booking.settled === true || booking.bookingSettlement?.status === 'PAID'))
         || (!paid && lk1.decision.subscriptionVisitCount === 1
           && (booking.clientSubscriptionId !== s.op.clientSubscriptionId || booking.paymentType !== 'SUBSCRIPTION'))
         || (booking.clientSubscriptionId && booking.clientSubscriptionId !== s.op.clientSubscriptionId)) return pending(s);
@@ -175,7 +187,7 @@ export function createSplitSequentialJoinResultProtocol() {
       if (!Array.isArray(event.body) || event.body.length !== 1 || !validOperation(s, op)
         || JSON.stringify(op) !== JSON.stringify(s.op)) return pending(s);
       const amount = op.lk1.decision.benefit.finalPriceMinor;
-      if (amount > 0 && !(time(op.joinReceipt.deadlineAt) > now)) return pending(s);
+      if (amount > 0 && (!(time(op.joinReceipt.deadlineAt) > now) || !(s.checkout?.expiresAt > now))) return pending(s);
       return { state: null, effect: { kind: 'reply', status: 200, body: {
         schemaVersion: 1, recovery: 'SPLIT_JOIN_RESULT_V1', state: 'CONFIRMED', mode: 'join',
         operationId: s.operationId, gameId: op.joinReceipt.gameId, paymentRef: op.joinReceipt.paymentRef,

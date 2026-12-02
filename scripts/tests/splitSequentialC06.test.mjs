@@ -32,13 +32,14 @@ function op({ charge = amountMinor, known = true, checkout = false } = {}) {
       ...(charge > 0 ? { transactionAttemptedAt: at,
         transactionIntent: { productId, bookingId, actorClientId, studioId: stationId, chargeMinor: charge, discountMinor: 1_000_000 - charge },
         ...(known ? { transactionId } : {}),
-        ...(checkout ? { checkout: { transactionId, toPayMinor: charge, paymentUrl: 'https://pay.example.test/original' } } : {}),
+        ...(checkout ? { checkout: { transactionId, toPayMinor: charge, paymentUrl: 'https://pay.vivacrm.ru/fixture' } } : {}),
       } : {}),
     } };
 }
 const booking = { id: bookingId, clientId: actorClientId, exerciseId, isCancelled: false, paymentType: 'ON_PLACE' };
 const transaction = { id: transactionId, clientId: actorClientId, studioId: stationId, toPay: amountMinor,
-  status: 'UNPAID', paymentUrl: 'https://pay.example.test/original', paymentBookingIds: [bookingId],
+  status: 'UNPAID', organization: { currency: 'RUB' }, paymentDueDate: deadlineAt,
+  cardPaymentInfo: { status: 'PENDING', paymentUrl: 'https://pay.vivacrm.ru/fixture' }, paymentBookingIds: [bookingId],
   products: [{ id: productId, type: 'SERVICE', count: 1, bookingIds: [bookingId], discount: 1_000_000 - amountMinor }] };
 const event = body => ({ status: 200, body });
 
@@ -107,6 +108,59 @@ test('unproven or conflicting provider evidence stays pending without a write ef
   ]) assert.equal(p.step(toTx.state, event(body), now + 4).effect.status, 202);
   const reread = p.step(toTx.state, event(transaction), now + 4);
   assert.equal(p.step(reread.state, event([{ ...op(), releasedAt: at }]), now + 5).effect.status, 202);
+});
+
+test('known JOIN returns only a valid active provider handoff and keeps the original paymentRef', () => {
+  const row = op({ checkout: true });
+  const { p, found } = readOperation(row);
+  const toTx = p.step(found.state, event([booking]), now + 3);
+  for (const [status, cardState] of [['UNPAID', 'PENDING'], ['WAITING', 'PENDING'], ['WAITING', 'NEW']]) {
+    const live = { ...transaction, status, studioId: undefined, paymentStudio: { id: stationId, organization: { currency: 'RUB' } },
+      cardPaymentInfo: { ...transaction.cardPaymentInfo, status: cardState } };
+    const recheck = p.step(toTx.state, event(live), now + 4);
+    assert.equal(recheck.effect.kind, 'find');
+    const response = p.step(recheck.state, event([row]), now + 5);
+    assert.equal(response.effect.status, 200);
+    assert.equal(response.effect.body.paymentRef, split.paymentRef);
+    assert.equal(response.effect.body.paymentUrl, live.cardPaymentInfo.paymentUrl);
+  }
+});
+
+test('invalid card state, currency, expiry, provider host or settled booking cannot return a JOIN payment link', () => {
+  const row = op();
+  const { p, found } = readOperation(row);
+  const toTx = p.step(found.state, event([booking]), now + 3);
+  const card = transaction.cardPaymentInfo;
+  for (const changes of [
+    { cardPaymentInfo: { ...card, status: 'FAILED' } },
+    { cardPaymentInfo: { ...card, status: 'REJECTED' } },
+    { cardPaymentInfo: { ...card, status: 'NEW' } },
+    { cardPaymentInfo: { paymentUrl: card.paymentUrl } },
+    { cardPaymentStatus: 'FAILED' },
+    { cardPaymentStatus: { status: 'FAILED' } },
+    { organization: { currency: 'USD' } },
+    { paymentStudio: { organization: { currency: 'USD' } } },
+    { paymentStudio: { id: id(90) } },
+    { paymentLegs: [{ currency: 'USD' }] },
+    { products: [{ ...transaction.products[0], currency: 'USD' }] },
+    { paymentDueDate: null },
+    { paymentDueDate: at },
+    { cardPaymentInfo: { ...card, paymentDueDate: at } },
+    { cardPaymentInfo: { ...card, paymentUrl: 'https://pay.vivacrm.ru.foreign.invalid/fixture' } },
+    { cardPaymentInfo: { ...card, paymentUrl: card.paymentUrl + '\n' } },
+  ]) {
+    const result = p.step(toTx.state, event({ ...transaction, ...changes }), now + 4);
+    assert.equal(result.effect.status, 202, JSON.stringify(changes));
+    assert.equal(result.effect.body.paymentUrl, undefined);
+  }
+  for (const settled of [{ settled: true }, { bookingSettlement: { status: 'PAID' } }]) {
+    const result = p.step(found.state, event([{ ...booking, ...settled }]), now + 3);
+    assert.equal(result.effect.status, 202);
+  }
+  const due = new Date(now + 5).toISOString();
+  const recheck = p.step(toTx.state, event({ ...transaction, paymentDueDate: due }), now + 4);
+  assert.equal(recheck.effect.kind, 'find');
+  assert.equal(p.step(recheck.state, event([row]), now + 5).effect.status, 202);
 });
 
 test('zero-cost JOIN verifies the original subscription booking and uses no transaction read', () => {
