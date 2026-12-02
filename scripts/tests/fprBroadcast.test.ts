@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
+import ts from "typescript";
+import { bindFprBroadcast } from "../nodered_fpr_bound_broadcast.mjs";
+import { patchFprBoundBroadcast } from "../patch_fpr_bound_broadcast.mjs";
 import { buildFprNodeFunction } from "../nodered_fpr6x25.mjs";
 import { guardFprBroadcast } from "../nodered_fpr_cancel_broadcast.mjs";
 import { createTournamentBroadcastController } from "../../src/components/tournaments/tournamentBroadcastController.ts";
@@ -275,4 +278,260 @@ test("single-screen FPR with a generation waits for a claim and contains an unce
   assert.equal(persistStop.payload[1].$set["params.broadcast"].active, false);
   const [unknownStop] = aggregate({ ...claimedStop, payload: [{ target: "default", ok: false }] });
   assert.equal(unknownStop._tournamentBroadcast.nextState.active, true);
+});
+
+const currentGeneration = "2026-12-02T18:00:00.000Z:0000000000000002";
+const previousGeneration = "2026-12-02T17:00:00.000Z:0000000000000001";
+const boundStation = "11111111-2222-4333-8444-555555555555";
+const actor = { id: "fixture-host", customFields: [
+  { id: "e17a32f3-65f7-47c5-bda1-33d79932c884", value: ["проводит турниры"] },
+] };
+const boundEnv = { get: (name: string) => name === "CUP_STATION_SETTINGS_JSON"
+  ? JSON.stringify({ [boundStation]: { tournamentBroadcastBoxId: "fixture-box" } }) : deviceEnvironment.get(name) };
+const fprBinding = (generation = currentGeneration) => ({ kind: "fpr_6x25" as const, generation });
+const fprRow = (generation: string | undefined = currentGeneration, broadcast?: object) => ({
+  _id: "tournament:" + tournamentId, tournamentId, tournamentType: "fpr_6x25", organizer: { id: actor.id },
+  params: { stationId: boundStation, fprProtocolGeneration: generation, ...(broadcast ? { broadcast } : {}) },
+});
+const loadBroadcast = (step: string) => fs.readFileSync("scripts/nodered_tournament_broadcast_nodes/fn_tournament_broadcast_" + step + ".js", "utf8");
+const boundSteps = ["prepare", "route", "dispatch", "aggregate", "persist"] as const;
+function boundNodes() {
+  const localGraph = process.env.FPR_BOUND_GRAPH_FIXTURE;
+  const graph = localGraph ? JSON.parse(patchFprBoundBroadcast(fs.readFileSync(localGraph)).output.toString()) : null;
+  const suffixes = ["20260719", "20260719", "20260804", "20260804", "20260719"];
+  return Object.fromEntries(boundSteps.map((step, index) => {
+    let source = loadBroadcast(step);
+    if (step === "route") source = buildFprNodeFunction(source, "broadcast_route");
+    if (step !== "prepare") source = guardFprBroadcast(source, step);
+    const func = graph
+      ? graph.find(node => node.id === "lk_tournament_broadcast_" + step + "_" + suffixes[index]).func
+      : bindFprBroadcast(source, step);
+    return [step, new Function("msg", "env", func)];
+  })) as Record<typeof boundSteps[number], (msg: any, env?: object) => any[]>;
+}
+const authBroadcast = new Function("msg", loadBroadcast("authorize"));
+function runIngress(nodes: ReturnType<typeof boundNodes>, action: string, rows: object[], body?: object, query = {}, profile = actor) {
+  const [prepared, denied] = nodes.prepare({
+    req: { params: { action }, query, headers: { authorization: "Bearer fixture" } },
+    payload: body,
+  });
+  if (denied) return [null, null, denied];
+  const [allowed, authDenied] = authBroadcast({ ...prepared, payload: profile, statusCode: 200 });
+  return authDenied ? [null, null, authDenied] : nodes.route({ ...allowed, payload: rows }, boundEnv);
+}
+
+function bindActualApi(request: (url: string, options: { method: string; auth: boolean; retries: number; body?: string }) => Promise<unknown>) {
+  const source = fs.readFileSync("src/utils/apiClient.ts", "utf8");
+  const file = ts.createSourceFile("apiClient.ts", source, ts.ScriptTarget.Latest, true);
+  const names = ["apiFetchTournamentBroadcastState", "apiSetTournamentBroadcastState"];
+  const functions = file.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ""));
+  assert.equal(functions.length, names.length);
+  const compiled = ts.transpileModule(functions.map(node => node.getText(file).replace(/^export /, "")).join("\n"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function("request", "getServ2Origin", compiled + "\nreturn { read: " + names[0] + ", write: " + names[1] + " };")(
+    request, () => "http://127.0.0.1:9",
+  ) as Pick<Options, "read" | "write">;
+}
+
+test("bound FPR controller serializes one original generation for status, start, stop and uncertain ACK recovery", async () => {
+  const nodes = boundNodes();
+  const wire: Array<{ action: string; raw: object }> = [];
+  const deviceOutputs: string[] = [];
+  let row = fprRow();
+  let nextWrite = "success";
+  const api = bindActualApi(async (target, options) => {
+    const url = new URL(target);
+    const action = url.pathname.split("/").at(-1)!;
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    const query = Object.fromEntries(url.searchParams);
+    wire.push({ action, raw: body ?? query });
+    assert.equal(options.auth, true);
+    assert.equal(options.retries, action === "status" ? 1 : 0);
+    const [routed, , refusal] = runIngress(nodes, action, [row], body, query);
+    if (refusal) {
+      return refusal.statusCode === 200 ? { data: refusal.payload }
+        : { error: { status: refusal.statusCode, message: refusal.payload.message } };
+    }
+    const [claim, premature] = nodes.dispatch(routed);
+    assert.equal(premature, null);
+    assert.equal(claim.payload[0]["params.fprProtocolGeneration"], currentGeneration);
+    assert.deepEqual(claim.payload[2], { upsert: false, maxTimeMS: 5000, writeConcern: { w: "majority" } });
+    const [, devices] = nodes.dispatch({ ...claim, payload: { acknowledged: true, matchedCount: 1, modifiedCount: 1 } });
+    assert.equal(devices.length, 1);
+    assert.equal(devices[0].method, "POST");
+    deviceOutputs.push(action); // Sink only. No request is forwarded.
+    if (nextWrite === "lost") {
+      const transition = claim.payload[1].$set["params.broadcast"];
+      const [persist, compensating, error] = nodes.aggregate({ ...devices[0], payload: [{ target: "default", ok: false }] });
+      assert.equal(persist, null); assert.equal(compensating, null); assert.equal(error.statusCode, 502);
+      row = fprRow(currentGeneration, { ...transition, operationLeaseUntil: "2000-01-01T00:00:00.000Z" });
+      return { error: { status: null, message: "ACK lost" } };
+    }
+    const [complete] = nodes.aggregate({ ...devices[0], payload: [{ target: "default", ok: true }] });
+    const [persist] = nodes.persist(complete);
+    assert.equal(persist.payload[0]["params.fprProtocolGeneration"], currentGeneration);
+    assert.equal(persist.payload[0]["params.broadcast.operationId"], claim._tournamentBroadcast.operationId);
+    row = fprRow(currentGeneration, persist.payload[1].$set["params.broadcast"]);
+    return { data: inactive({ ...row.params.broadcast, stationId: boundStation }) };
+  });
+  const control = createTournamentBroadcastController({ ...api, tournamentId, stationId: boundStation, fprGeneration: currentGeneration });
+  await control.refresh();
+  assert.equal(await control.start(), true);
+  assert.equal(await control.stop(), true);
+  nextWrite = "lost";
+  assert.equal(await control.start(), false);
+  assert.equal(control.getSnapshot().recoveryRequired, true);
+  assert.equal(control.getSnapshot().needsStop, true);
+  nextWrite = "success";
+  assert.equal(await control.stop(), true);
+  for (const { action, raw } of wire) {
+    if (action === "status") assert.deepEqual(raw, {
+      tournamentId, stationId: boundStation, protocolKind: "fpr_6x25", protocolGeneration: currentGeneration,
+    });
+    else assert.deepEqual(raw, { tournamentId, stationId: boundStation, protocol: fprBinding() });
+  }
+  assert.deepEqual(deviceOutputs, ["start", "stop", "start", "stop"]);
+  assert.deepEqual(wire.map(row => row.action), ["status", "start", "stop", "start", "status", "stop"]);
+});
+
+test("bound FPR ingress refuses stale, missing, malformed, unverified and mismatched formats before device output", () => {
+  const nodes = boundNodes();
+  for (const action of ["start", "stop", "status"]) {
+    const tryBinding = (protocol: object | undefined, row = fprRow()) => {
+      const ids = { tournamentId, stationId: boundStation };
+      const data = protocol as { kind?: string; generation?: string } | undefined;
+      const body = action === "status" ? undefined : { ...ids, ...(data ? { protocol } : {}) };
+      const query = action !== "status" ? {} : { ...ids, ...(data ? { protocolKind: data.kind, protocolGeneration: data.generation } : {}) };
+      const [output, unused, response] = runIngress(nodes, action, [row], body, query);
+      assert.equal(output, null);
+      assert.equal(unused, null);
+      return response.payload.code;
+    };
+    assert.equal(tryBinding(fprBinding(previousGeneration)), "FPR_BROADCAST_PROTOCOL_CHANGED");
+    assert.equal(tryBinding(undefined), "FPR_BROADCAST_PROTOCOL_REQUIRED");
+    assert.equal(tryBinding({ kind: "ordinary", generation: currentGeneration }), "FPR_BROADCAST_PROTOCOL_INVALID");
+    assert.equal(tryBinding({ kind: "fpr_6x25", generation: { $ne: null } }), "FPR_BROADCAST_PROTOCOL_INVALID");
+    const noGeneration = fprRow();
+    delete noGeneration.params.fprProtocolGeneration;
+    assert.equal(tryBinding(fprBinding(), noGeneration), "FPR_BROADCAST_PROTOCOL_CHANGED");
+    assert.equal(tryBinding(fprBinding(), { ...fprRow(), tournamentType: "paired_americano" }), "FPR_BROADCAST_PROTOCOL_CHANGED");
+  }
+  const [ , , denied ] = runIngress(nodes, "stop", [fprRow()], { tournamentId, protocol: fprBinding() }, {}, { ...actor, customFields: [] });
+  assert.equal(denied.statusCode, 403);
+});
+
+test("bound FPR controller gates cached receivers and keeps the ordinary HTTP request shape", async () => {
+  const requests: Array<{ method: string; data: object }> = [];
+  let definiteRefusal = false;
+  const api = bindActualApi(async (target, options) => {
+    const url = new URL(target);
+    const data = options.body ? JSON.parse(options.body) : Object.fromEntries(url.searchParams);
+    requests.push({ method: options.method, data });
+    if (definiteRefusal && options.method === "POST") return { error: { status: 409, message: "Протокол ФПР изменился" } };
+    return { data: inactive({ active: options.method === "GET", status: options.method === "GET" ? "active" : "inactive" }) };
+  });
+  const cached = createTournamentBroadcastController({ ...api, tournamentId, stationId, fprGeneration: currentGeneration });
+  await cached.refresh();
+  assert.equal(await cached.stop(), false);
+  assert.equal(requests.length, 1);
+  const missing = createTournamentBroadcastController({ ...api, tournamentId, stationId, fprGeneration: null });
+  await missing.refresh();
+  assert.equal(await missing.stop(), false);
+  assert.equal(requests.length, 1);
+  const ordinary = createTournamentBroadcastController({ ...api, tournamentId, stationId });
+  await ordinary.refresh();
+  assert.equal(await ordinary.stop(), true);
+  assert.deepEqual(requests.slice(1), [
+    { method: "GET", data: { tournamentId, stationId } },
+    { method: "POST", data: { tournamentId, stationId } },
+  ]);
+  const bound = createTournamentBroadcastController({ ...api, tournamentId, stationId, fprGeneration: currentGeneration,
+    read: async () => ({ data: inactive({ protocol: fprBinding() }) }) });
+  await bound.refresh();
+  definiteRefusal = true;
+  assert.equal(await bound.start("both"), false);
+  assert.equal(bound.getSnapshot().protocolReady, false);
+  assert.equal(bound.getSnapshot().recoveryRequired, false);
+});
+
+test("bound FPR dispatch requires an exact live ACK and leaves ordinary device behavior unchanged", () => {
+  const nodes = boundNodes();
+  const [routed] = runIngress(nodes, "start", [fprRow()], { tournamentId, protocol: fprBinding() });
+  const [claim] = nodes.dispatch(routed);
+  assert.deepEqual(claim.payload[0]["params.broadcast"], { $exists: false });
+  assert.equal(claim.payload[0]["params.stationId"], boundStation);
+  assert.equal(claim.payload[0].tournamentType, "fpr_6x25");
+  for (const payload of [
+    { acknowledged: true, matchedCount: 0, modifiedCount: 0 },
+    { acknowledged: true, matchedCount: 1, modifiedCount: 1, writeConcernError: { code: 64 } },
+    [{ acknowledged: true }, { matchedCount: 1, modifiedCount: 1 }],
+  ]) assert.equal(nodes.dispatch({ ...claim, payload })[1], null);
+  const expiredContext = { ...claim._tournamentBroadcast, operationLeaseUntil: "2000-01-01T00:00:00.000Z" };
+  assert.equal(nodes.dispatch({ ...claim, _tournamentBroadcast: expiredContext, payload: { acknowledged: true, matchedCount: 1, modifiedCount: 1 } })[1], null);
+
+  for (const action of ["start", "stop", "status"]) {
+    const ordinary = { ...fprRow(), tournamentType: "paired_americano" };
+    const [result] = runIngress(nodes, action, [ordinary], { tournamentId }, { tournamentId });
+    const messages = Array.isArray(result) ? result : [result];
+    for (const message of messages) {
+      const output = nodes.dispatch(message)[1];
+      assert.equal(output.method, action === "status" ? "GET" : "POST");
+      assert.equal(output._tournamentBroadcast.protocol, undefined);
+    }
+  }
+});
+
+test("bound FPR Mongo CAS fences replacement and same-generation state races", {
+  skip: !process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI,
+}, async t => {
+  const { MongoClient } = await import("mongodb");
+  const uri = process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI!;
+  assert.match(uri, /^mongodb:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/);
+  const client = await MongoClient.connect(uri);
+  const db = client.db("bound_fpr_" + crypto.randomUUID().replaceAll("-", ""));
+  t.after(async () => { await db.dropDatabase(); await client.close(); });
+  const col = db.collection<any>("tournaments");
+  const nodes = boundNodes();
+  const broadcast = { active: true, status: "active", stationId: boundStation, updatedAt: "2026-12-02T18:14:00.000Z" };
+  const id = "tournament:" + tournamentId;
+  const old = fprRow(previousGeneration, broadcast);
+  await col.insertOne(old);
+
+  async function prepare(action: string, generation: string) {
+    const row = await col.findOne({ _id: id });
+    assert.ok(row);
+    const [routed, , refusal] = runIngress(nodes, action, [row], { tournamentId, protocol: fprBinding(generation) });
+    assert.equal(refusal, null);
+    const [claim, premature] = nodes.dispatch(routed);
+    assert.equal(premature, null);
+    return claim;
+  }
+  async function attempt(claim: any, expectedMatches: number) {
+    const [filter, change, options] = claim.payload;
+    const receipt = await col.updateOne(filter, change, options);
+    assert.equal(receipt.matchedCount, expectedMatches);
+    const output = nodes.dispatch({ ...claim, payload: receipt });
+    assert.equal(Boolean(output[1]), expectedMatches === 1);
+    return output[1];
+  }
+
+  const staleStop = await prepare("stop", previousGeneration);
+  assert.equal(staleStop.payload[0]["params.broadcast.stationId"], boundStation);
+  assert.deepEqual(staleStop.payload[0]["params.broadcast"].$eq, broadcast);
+  await col.replaceOne({ _id: id }, fprRow(currentGeneration, broadcast));
+  await attempt(staleStop, 0);
+
+  const racedStop = await prepare("stop", currentGeneration);
+  await col.updateOne({ _id: id }, { $set: { "params.broadcast.updatedAt": "2026-12-02T18:15:00.000Z" } });
+  await attempt(racedStop, 0);
+
+  const admitted = await prepare("stop", currentGeneration);
+  const [device] = await attempt(admitted, 1);
+  assert.equal(device.method, "POST");
+  const [completed] = nodes.aggregate({ ...device, payload: [{ target: "default", ok: true }] });
+  const [persist] = nodes.persist(completed);
+  const [persistFilter, persisted, persistOptions] = persist.payload;
+  await col.replaceOne({ _id: id }, fprRow(previousGeneration));
+  assert.equal((await col.updateOne(persistFilter, persisted, persistOptions)).matchedCount, 0);
 });

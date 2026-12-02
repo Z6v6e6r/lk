@@ -499,7 +499,8 @@ export function FprTournamentManager({ data, onClose, onDataChange, onEditSettin
   const supplementaryControls = <>
     {state && <button type="button" onClick={() => download({ kind: "fpr6x25-protocol", state, pendingCommand: pending, lateCommands, scoreDrafts, standings: fprStandings(state) }, `${data.tournamentId}-protocol.json`)}>Скачать протокол и таблицу JSON</button>}
     <button type="button" disabled={busy || reloading} onClick={() => void reload()}>{reloading ? "Обновляем протокол…" : "Прочитать актуальный протокол с сервера"}</button>
-    <TournamentBroadcastControl key={data.tournamentId} tournamentId={data.tournamentId} stationId={data.params?.stationId} initialState={data.params?.broadcast} onDialogChange={setBroadcastSelectionOpen} />
+    <TournamentBroadcastControl key={data.tournamentId + ":" + (generation ?? "")} tournamentId={data.tournamentId}
+      fprGeneration={generation} stationId={data.params?.stationId} initialState={data.params?.broadcast} onDialogChange={setBroadcastSelectionOpen} />
   </>;
   return <Modal isOpen onClose={() => { if (!broadcastSelectionOpen) onClose(); }} title={`ФПР 6×25${state?.testMode ? " · тестовое проведение" : ""}`} variant="fullscreen" bodyClassName="tournament-settings-modal-body"
     headerAction={state && onEditSettings ? <button type="button" className="modal-close fpr-settings-button" disabled={disabled} onClick={onEditSettings} aria-label="Настройки турнира" title="Настройки турнира">

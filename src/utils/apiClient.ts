@@ -3053,9 +3053,12 @@ export type TournamentBroadcastActiveTarget = Exclude<TournamentBroadcastTarget,
 
 export type TournamentBroadcastStatus = "active" | "inactive" | "partial" | "starting" | "stopping";
 
+export type TournamentBroadcastProtocol = { kind: "fpr_6x25"; generation: string };
+
 export type TournamentBroadcastStateRequest = {
   tournamentId: string;
   stationId?: string | null;
+  protocol?: TournamentBroadcastProtocol;
 } & (
   | {
     action: "start";
@@ -3069,6 +3072,7 @@ export type TournamentBroadcastStateRequest = {
 
 export interface TournamentBroadcastState {
   tournamentId: string;
+  protocol?: TournamentBroadcastProtocol;
   stationId: string | null;
   active: boolean;
   activeTargets?: TournamentBroadcastActiveTarget[] | null;
@@ -6156,12 +6160,17 @@ export function apiFetchFprCancelledGeneration(tournamentId: string) {
 export async function apiFetchTournamentBroadcastState(
   tournamentId: string,
   stationId?: string | null,
+  protocol?: TournamentBroadcastProtocol,
 ) {
   const base = getServ2Origin();
   const normalizedTournamentId = String(tournamentId || "").trim();
   const normalizedStationId = String(stationId || "").trim();
   const query = new URLSearchParams({ tournamentId: normalizedTournamentId });
   if (normalizedStationId) query.set("stationId", normalizedStationId);
+  if (protocol) {
+    query.set("protocolKind", protocol.kind);
+    query.set("protocolGeneration", protocol.generation);
+  }
   return request<TournamentBroadcastState>(
     `${base}/lk/tournaments/broadcast/status?${query.toString()}`,
     {
@@ -6178,6 +6187,7 @@ export async function apiSetTournamentBroadcastState(payload: TournamentBroadcas
     tournamentId: String(payload.tournamentId || "").trim(),
     stationId: String(payload.stationId || "").trim() || null,
     ...(payload.action === "start" && payload.target ? { target: payload.target } : {}),
+    ...(payload.protocol ? { protocol: payload.protocol } : {}),
   };
   return request<TournamentBroadcastState>(
     `${base}/lk/tournaments/broadcast/${payload.action}`,
