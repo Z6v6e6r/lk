@@ -541,12 +541,17 @@ export function createResidencyLifecycle(deps) {
     const keyHash = sha256(tenantId + "\n" + userId + "\n" + idempotencyKey);
     const hash = requestHash(mode, consent.expectedTotalMinor, consent.expectedProductId);
 
-    const replay = await store.findOrderByKey(tenantId, keyHash);
-    if (replay) {
-      assertOrderShape(replay);
-      if (replay.requestHash !== hash) fail(409, "RESIDENCY_IDEMPOTENCY_CONFLICT", "The key was used for another request");
-      return { order: publicOrder(replay), idempotentReplay: true };
+    function replayOrder(order) {
+      assertOrderShape(order);
+      if (order.tenantId !== tenantId || order.userId !== userId || order.requestHash !== hash
+        || ((returnTarget === "lk1game" || order.returnTarget === "lk1game") && returnTarget !== order.returnTarget)) {
+        fail(409, "RESIDENCY_IDEMPOTENCY_CONFLICT", "The key was used for another request");
+      }
+      return { order: publicOrder(order), idempotentReplay: true };
     }
+
+    const replay = await store.findOrderByKey(tenantId, keyHash);
+    if (replay) return replayOrder(replay);
 
     const current = await getResidencyStatus({ tenantId, userId });
     // A trustworthy UNKNOWN must not be treated as absence. Buying while the source is
@@ -660,7 +665,7 @@ export function createResidencyLifecycle(deps) {
     const inserted = await store.insertOrder(order);
     if (!inserted?.ok) {
       const existing = await store.findOrderByKey(tenantId, keyHash);
-      if (existing && existing.requestHash === hash) return { order: publicOrder(existing), idempotentReplay: true };
+      if (existing) return replayOrder(existing);
       const active = await store.findUnresolvedOrder(tenantId, userId);
       if (active) fail(409, "RESIDENCY_ORDER_ALREADY_PENDING", "An unresolved residency order already exists");
       fail(409, "RESIDENCY_ORDER_CONFLICT", "The order was created concurrently");
@@ -832,10 +837,11 @@ export function createResidencyLifecycle(deps) {
     return { order: publicOrder(order) };
   }
 
-  async function readPurchaseAttempt({ tenantId, userId, idempotencyKey }) {
+  async function readPurchaseAttempt({ tenantId, userId, idempotencyKey, returnTarget = "lk1training" }) {
+    if (!["lk1training", "lk1game"].includes(returnTarget)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     const keyHash = sha256(tenantId + "\n" + userId + "\n" + validateIdempotencyKey(idempotencyKey));
     const order = await store.findOrderByKey(tenantId, keyHash);
-    if (!order || order.tenantId !== tenantId || order.userId !== userId || order.returnTarget !== "lk1training") {
+    if (!order || order.tenantId !== tenantId || order.userId !== userId || order.returnTarget !== returnTarget) {
       fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     }
     const view = publicOrder(order);

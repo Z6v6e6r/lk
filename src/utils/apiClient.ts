@@ -1,3 +1,4 @@
+import { readExactSelectedServicePrice } from "../components/games/gameResidencyReturn";
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { CUSTOM_FIELD_IDS } from "./customFields";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
@@ -9850,6 +9851,7 @@ interface MasterServicePriceParams {
   roomId: string;
   subServiceIds: string[];
   masterServiceId?: string | null;
+  requireExactSubServicePrice?: boolean;
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
@@ -9959,9 +9961,11 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
     };
   }
 
-  const price =
-    extractPriceAmountForSubServices(result.data, subServiceIds) ??
-    extractPriceAmount(result.data);
+  // The sequence needs the price tied to the requested service before offering a
+  // separate purchase. The general UI may still use the legacy display fallback.
+  const price = params.requireExactSubServicePrice
+    ? readExactSelectedServicePrice(result.data, requestSubServiceIds)
+    : extractPriceAmountForSubServices(result.data, subServiceIds) ?? extractPriceAmount(result.data);
   if (price === null) {
     return {
       data: null as number | null,

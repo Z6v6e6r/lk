@@ -407,6 +407,13 @@ jobs:
         id: check_residency_lifecycle
         run: npm run test:residency-lifecycle
 
+      - name: Run residency sequential checkout client tests
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+        id: check_residency_sequence_client
+        run: npm run test:residency-pilot
+
       - name: Validate Codex main worktree guard
         id: check_worktree_guard
         run: npm run test:codex-main-worktree-guard

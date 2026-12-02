@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState } from "react";
+import { useResidencyPilotAccess } from "../../residency/useResidencyPilotAccess";
+import { residencyLifecycleClient } from "../../residency/residencyLifecycleTransport";
+import { GAME_BANK_TARGET, RESIDENCY_GAME_RETURN, ownsTrainingIntent, readSequentialIntent, saveGameTarget,
+  sequentialPurchaseUrl, sameResidencyGame } from "../../residency/residencyTrainingSequence";
+import { apiFetchSubscriptionPricePreview } from "../../utils/apiClient";
+import { appendCurrentAuthModeToNavigableUrl, resolveConfiguredAuthMode } from "../../utils/authMode";
+import { PAYMENT_REF_QUERY_KEY } from "../../utils/paymentSync";
+import { checkoutSessionIdentity } from "../subscription-storefront/zeroCheckoutSession";
+import { returnedGameQuote, verifiedGamePurchase, type VerifiedGamePurchase } from "./gameResidencyReturn";
+import { subscriptionPriceSelectionKey, type SubscriptionPriceQuote, type SubscriptionPriceTarget } from "./subscriptionPricePreview";
+
+export function readGameResidencyReference(): string | null {
+  const query = new URLSearchParams(window.location.search);
+  return !query.has(PAYMENT_REF_QUERY_KEY) && query.has(RESIDENCY_GAME_RETURN)
+    ? query.getAll(RESIDENCY_GAME_RETURN).length === 1 ? query.get(RESIDENCY_GAME_RETURN) || "invalid" : "invalid"
+    : null;
+}
+
+export function useVerifiedGamePurchase(reference: string | null, kind: SubscriptionPriceTarget["targetKind"] | null, gameId: string | null) {
+  const [purchase, setPurchase] = useState<VerifiedGamePurchase | null>(null);
+  const [checking, setChecking] = useState(Boolean(reference));
+  useEffect(() => {
+    if (!reference || !kind || resolveConfiguredAuthMode() !== "viva") { setChecking(false); return; }
+    const controller = new AbortController();
+    const read = async () => {
+      const intent = readSequentialIntent();
+      if (!intent?.game || !intent.purchaseKey || intent.id !== reference || intent.game.targetKind !== kind
+        || (intent.game.targetKind === "EXISTING_GAME" && intent.game.gameId !== gameId)
+        || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return null;
+      const result = await residencyLifecycleClient.readPurchaseAttempt(intent.purchaseKey, controller.signal, GAME_BANK_TARGET);
+      if (!result.ok || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return null;
+      return verifiedGamePurchase(intent, reference, result.value);
+    };
+    void read().then(result => {
+      if (!controller.signal.aborted) setPurchase(result);
+    }).catch(() => { /* Keep the returned activity closed on failed readback. */ }).finally(() => {
+      if (!controller.signal.aborted) setChecking(false);
+    });
+    return () => controller.abort();
+  }, [reference, kind, gameId]);
+  return { purchase: purchase?.intent.id === reference ? purchase : null, checking };
+}
+
+export function StartResidencyForGame({ target, binding, readBasePrice }: {
+  target: SubscriptionPriceTarget; binding: string; readBasePrice: () => Promise<number | null>;
+}) {
+  const viva = resolveConfiguredAuthMode() === "viva";
+  const access = useResidencyPilotAccess(viva, false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const attempt = useRef<AbortController | null>(null);
+  const targetKey = subscriptionPriceSelectionKey(target);
+  useEffect(() => () => attempt.current?.abort(), [targetKey, binding]);
+  if (!viva || access.state !== "open" || !access.canCreate || access.sequentialGames !== true) return null;
+  return <>
+    <button className="section-cta section-cta-secondary" type="button" disabled={busy} onClick={() => {
+      setBusy(true);
+      setFailed(false);
+      if (attempt.current) return;
+      const controller = new AbortController();
+      const identity = checkoutSessionIdentity();
+      attempt.current = controller;
+      void readBasePrice().then(async basePriceMinor => {
+        if (controller.signal.aborted) return;
+        if (!identity || checkoutSessionIdentity() !== identity || basePriceMinor === null) { setFailed(true); return; }
+        const intent = await saveGameTarget(target, basePriceMinor, binding,
+          () => !controller.signal.aborted && checkoutSessionIdentity() === identity ? identity : null);
+        if (controller.signal.aborted) return;
+        if (!intent) { setFailed(true); return; }
+        window.location.assign(appendCurrentAuthModeToNavigableUrl(sequentialPurchaseUrl(intent)).href);
+      }).catch(() => { if (!controller.signal.aborted) setFailed(true); }).finally(() => {
+        attempt.current = null;
+        setBusy(false);
+      });
+    }}>Купить резидентство и вернуться к игре</button>
+    {failed && <p role="alert">Не удалось подтвердить цену или сохранить игру. Проверьте исходную вкладку и попробуйте снова.</p>}
+  </>;
+}
+
+export function ReturnedResidencyGame({ purchase, target, basePriceMinor, busy, onConfirm }: {
+  purchase: VerifiedGamePurchase; target: SubscriptionPriceTarget; basePriceMinor: number; busy: boolean;
+  onConfirm: (quote: SubscriptionPriceQuote) => Promise<void>;
+}) {
+  const [quote, setQuote] = useState<SubscriptionPriceQuote | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [version, refresh] = useState(0);
+  const [confirming, setConfirming] = useState(false);
+  const confirmation = useRef<AbortController | null>(null);
+  const targetKey = subscriptionPriceSelectionKey(target);
+  const confirmCallback = useRef(onConfirm);
+  useEffect(() => { confirmCallback.current = onConfirm; }, [onConfirm]);
+
+  async function read(signal: AbortSignal) {
+    if (!sameResidencyGame(purchase.intent, target, basePriceMinor)
+      || !activeNow() || !await ownsTrainingIntent(purchase.intent, checkoutSessionIdentity) || signal.aborted) return null;
+    const started = performance.now();
+    const result = await apiFetchSubscriptionPricePreview(target, [purchase.activeSubscriptionId], signal);
+    return !result.error && result.data && !signal.aborted && activeNow()
+      && await ownsTrainingIntent(purchase.intent, checkoutSessionIdentity)
+      ? returnedGameQuote(purchase, target, basePriceMinor, result.data, performance.now() - started) : null;
+  }
+  function activeNow() {
+    return verifiedGamePurchase(purchase.intent, purchase.intent.id, purchase) !== null;
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    setChecking(true);
+    setQuote(null);
+    void read(controller.signal).then(result => {
+      if (!controller.signal.aborted) setQuote(result);
+    }).catch(() => { /* The same quote can be requested again. */ }).finally(() => {
+      if (!controller.signal.aborted) setChecking(false);
+    });
+    return () => { controller.abort(); confirmation.current?.abort(); };
+    // Canonical key includes every selection field, and a new order changes purchase.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [purchase, targetKey, basePriceMinor, version]);
+
+  async function confirm() {
+    if (!quote || busy || confirmation.current) return;
+    const controller = new AbortController();
+    confirmation.current = controller;
+    setConfirming(true);
+    try {
+      const fresh = await read(controller.signal);
+      if (controller.signal.aborted) return;
+      if (!fresh || fresh.amountMinor !== quote.amountMinor) { setQuote(fresh); return; }
+      await confirmCallback.current(fresh);
+    } catch { setQuote(null); }
+    finally { confirmation.current = null; setConfirming(false); }
+  }
+
+  return <div aria-busy={checking || confirming}>
+    {quote ? <button className="section-cta" type="button" disabled={busy || confirming} onClick={() => void confirm()}>
+      {target.targetKind === "NEW_GAME" ? "Создать игру" : "Присоединиться"} со скидкой 30% · {new Intl.NumberFormat("ru-RU").format(quote.amountMinor! / 100)} ₽
+    </button> : <p role="status">{checking ? "Проверяем цену для выбранной игры…" : "Цена резидента для этой игры пока не подтверждена."}</p>}
+    {!quote && !checking && <button className="section-cta section-cta-secondary" type="button" onClick={() => refresh(value => value + 1)}>Проверить цену ещё раз</button>}
+  </div>;
+}

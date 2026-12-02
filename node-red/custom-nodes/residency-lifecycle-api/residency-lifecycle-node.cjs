@@ -84,6 +84,7 @@ function readReturnTargets(env, successUrl, failUrl) {
   return { targets, error: null };
 }
 
+const GAME_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleGameReturn=1&authMode=viva";
 const TRAINING_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleTrainingReturn=1";
 
 function readConfig(env) {
@@ -109,6 +110,7 @@ function readConfig(env) {
     createAudience: CREATE_AUDIENCES.has(createAudience) ? createAudience : null,
     pilotUsers: pilotUsers.users,
     pilotUsersError: pilotUsers.error,
+    sequentialGames: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_GAMES", "false") === "true",
     returnTargets: returnTargets.targets,
     returnTargetsError: returnTargets.error,
     defaultReturnTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_DEFAULT_RETURN_TARGET", "widget"),
@@ -194,7 +196,7 @@ function createAdmissionPolicies(config) {
 function runtimeConfigError(config) {
   if (!config || !config.mongoUri || !config.databaseName) return "STORAGE";
   if (config.returnTargetsError) return "RETURN_TARGETS";
-  if (!config.returnTargets || !config.returnTargets[config.defaultReturnTarget]) return "RETURN_TARGETS";
+  if (!config.returnTargets || !config.returnTargets[config.defaultReturnTarget] || config.defaultReturnTarget === "lk1game") return "RETURN_TARGETS";
   if (!/^https:\/\//.test(config.vivaBaseUrl) || !/^https:\/\//.test(config.successUrl) || !/^https:\/\//.test(config.failUrl)) return "VIVA_URL";
   if (!/^https:\/\//.test(config.keycloakUserinfoUrl)) return "KEYCLOAK_URL";
   if (!config.cupBaseUrl || !/^https:\/\//.test(config.cupBaseUrl) || config.cupIntegrationToken.length < 32) return "CUP";
@@ -324,6 +326,9 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               sequentialTraining: config.externalGuard && config.createAudience === "pilot"
                 && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
                 && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
+              sequentialGames: config.sequentialGames && config.externalGuard && config.createAudience === "pilot"
+                && config.returnTargets?.lk1game?.successUrl === GAME_BANK_RETURN
+                && config.returnTargets?.lk1game?.failUrl === GAME_BANK_RETURN,
               createLifecycle: (actor) => {
                 const ports = provider.createVivaCupResidencyPorts({
                   fetch: globalThis.fetch,

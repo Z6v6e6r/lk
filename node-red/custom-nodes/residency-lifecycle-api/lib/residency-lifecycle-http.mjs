@@ -92,7 +92,7 @@ function cryptoRandomId() {
  * @param {function} [deps.createPolicy] Authorization for a new lifecycle order.
  * @param {function} [deps.pilotPolicy] Authorization for entry to the pilot screen.
  */
-export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false }) {
+export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false }) {
   if (typeof createLifecycle !== "function") throw new Error("RESIDENCY_CREATE_LIFECYCLE_REQUIRED");
   if (typeof allowOrigin !== "string" || !allowOrigin) throw new Error("RESIDENCY_ORIGIN_INVALID");
   // Missing policy is a closed gate, never "allow everyone". Only the Node-RED transport
@@ -158,7 +158,8 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       }
       if (route.name === "pilotAccess") {
         return respond(200, { schemaVersion: 1, canCreate: !previewOnly && decision.canCreate === true,
-          ...(!previewOnly && sequentialTraining && decision.canCreate === true ? { sequentialTraining: true } : {}) }, correlation, origin);
+          ...(!previewOnly && sequentialTraining && decision.canCreate === true ? { sequentialTraining: true } : {}),
+          ...(!previewOnly && sequentialGames && decision.canCreate === true ? { sequentialGames: true } : {}) }, correlation, origin);
       }
     }
     let lifecycle;
@@ -177,6 +178,9 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         const body = parseBody(request.body, headers);
         if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId"].includes(key))) {
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Unknown request fields");
+        }
+        if (headers["x-residency-return-target"] === "lk1game" && !sequentialGames) {
+          throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential games are not configured");
         }
         if (headers["x-residency-return-target"] === "lk1training" && !sequentialTraining) {
           throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential training is not configured");
@@ -209,6 +213,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
           }
           const result = await lifecycle.readPurchaseAttempt({
             tenantId: actor.tenantId, userId: actor.userId, idempotencyKey: readIdempotencyKey(headers),
+            returnTarget: headers["x-residency-return-target"] || "lk1training",
           });
           return respond(200, result, correlation, origin);
         }
