@@ -3,6 +3,7 @@ import { GROUP_SCHEDULE_PITER_STUDIO_ID } from "../../src/utils/groupScheduleMod
 import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
+import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -87,7 +88,7 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     pickNestedRecord: () => null,
     pickString: () => null,
     resolveTournamentCustomPricing, isChildTournamentExercise, isResidentDayTournament,
-    isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining,
+    isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, isExactResidentDayTournament,
     RESIDENCY_PRODUCT_ID, confirmsNoOwnedResidency, isResidentDayMembershipOffer,
     readAuthToken: () => "fixture-session",
     apiFetchSubscriptions: async options => { ownedReads.push(options); return ownership; },
@@ -607,6 +608,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
     preserveTournamentLevelDenial,
     mergeTournamentPendingPayment: async (_token, _exercise, registration) => registration,
     apiReconcileTournamentOwner: () => assert.fail("read-only status check attempted a mutation"),
+    apiReconcileResidentDayPayment: () => null,
     apiCreateTournamentVivaTransaction: async () => { calls.push("POST booking"); return pending; },
   };
   const loadDetail = callback("loadDetail", { ...deps, isAuthenticated: true }, source);
@@ -715,7 +717,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
       return { data, error: null, status: 200 };
     },
     resolveTournamentCustomPricing: () => null, isChildTournamentExercise, isResidentDayTournament,
-    isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining,
+    isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, isExactResidentDayTournament,
     needsKidsTrainingIdentity, withKidsTrainingIdentity,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     apiFetchSubscriptioName: async id => {

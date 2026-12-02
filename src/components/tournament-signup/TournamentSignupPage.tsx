@@ -31,6 +31,7 @@ import { getLetterGrade, normalizeLevelGradeLabel } from "../../utils/customFiel
 import {
   apiCancelTournamentVivaRegistration,
   apiCreateTournamentVivaTransaction,
+  apiFetchResidentDayQuote,
   apiFetchTournamentMyRegistration,
   apiFetchTournamentSignupDetail,
   apiFetchTournamentSignupList,
@@ -38,6 +39,7 @@ import {
   apiFetchTournamentVivaCheckout,
   apiFetchTournamentVivaMyRegistration,
   apiFetchTournamentVivaPublicCheckout,
+  apiReconcileResidentDayPayment,
   apiResolveTournamentVivaRegistrationBookingId,
   apiReadTournamentPaymentStatus,
   apiReconcileTournamentOwner,
@@ -48,6 +50,7 @@ import {
   type TournamentVivaCheckout,
   type TournamentVivaProduct,
 } from "../../utils/tournamentSignupApi";
+import { isExactResidentDayTournament, isResidentDayQuoteChanged } from "../../utils/tournamentResidentDay";
 import {
   buildTournamentSubscriptionDiscountProduct,
   isChildTournamentExercise,
@@ -1031,6 +1034,8 @@ export default function TournamentSignupPage({
   const checkout = checkoutResolvedFor === checkoutContextKey ? checkoutSnapshot : null;
   const checkoutTournament = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
   const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
+  const exactResidentDay = isExactResidentDayTournament(checkout?.exercise)
+    || isExactResidentDayTournament(detail?.id === selectedId ? detail?.raw : selectedListTournament?.raw);
   const discountContextKey = `${checkoutContextKey}:${checkout?.profile?.id}`;
   const childTournament = isChildTournamentExercise(checkout?.exercise);
   const discountPending = Boolean(!childTournament && isAuthenticated && checkout?.profile && !checkout.customPricing
@@ -1284,10 +1289,6 @@ export default function TournamentSignupPage({
           if (!isCurrentDetail()) return;
         }
       }
-      if (!rosterOptions.signal.aborted && (checkOnly || ownerRosterChanged)) {
-        rosterRequest = loadPublicRoster(exerciseId, { ...rosterOptions, force: true });
-      }
-
       if (ownerRosterChanged && ownerRegistration?.status === "PAYMENT_PENDING") {
         // A terminal reconciliation retires the old link even while status readback is catching up.
         ownerRegistration = { ...ownerRegistration, paymentUrl: null, paymentExpiresAt: null, paymentStatusVerified: true };
@@ -1307,11 +1308,16 @@ export default function TournamentSignupPage({
         }
       }
 
+      const residentDayRegistration = await apiReconcileResidentDayPayment(exerciseId, ownerRegistration, vivaRegistration);
+      if (!isCurrentDetail()) return;
+      if (!rosterOptions.signal.aborted && (checkOnly || ownerRosterChanged || residentDayRegistration?.paymentStatusVerified)) {
+        rosterRequest = loadPublicRoster(exerciseId, { ...rosterOptions, force: true });
+      }
       const resolvedRegistration = await mergeTournamentPendingPayment(
         requestToken, exerciseId,
         preserveTournamentLevelDenial(
           ownerRegistration,
-          (ownsCopay ? ownerRegistration : vivaRegistration ?? ownerRegistration)
+          residentDayRegistration ?? (ownsCopay ? ownerRegistration : vivaRegistration ?? ownerRegistration)
             ?? detailResult.data?.registration ?? null,
         ),
       );
@@ -1529,6 +1535,21 @@ export default function TournamentSignupPage({
     setInviteSharing(false);
   }, [selectedId]);
 
+  const refreshResidentDayQuote = useCallback(async (current: TournamentVivaCheckout, product: TournamentVivaProduct) => {
+    if (!selectedExerciseId || current !== checkout) return;
+    const requestId = checkoutRequestIdRef.current;
+    const session = readAuthToken();
+    const quote = await apiFetchResidentDayQuote(selectedExerciseId, product.id);
+    if (requestId !== checkoutRequestIdRef.current || session !== readAuthToken()) return;
+    const update = (products: TournamentVivaProduct[]) => products.map(item => item === product
+      ? { ...item, residentDayQuote: quote } : item);
+    setCheckout(previous => previous === current ? {
+      ...current,
+      clientSubscriptions: update(current.clientSubscriptions),
+      purchasedProducts: update(current.purchasedProducts),
+    } : previous);
+  }, [checkout, selectedExerciseId]);
+
   const completeVivaRegistration = useCallback(async (nextCheckout: TournamentVivaCheckout, product: TournamentVivaProduct) => {
     if (!selectedId || !selectedExerciseId || actionLoading) return;
     if (subscriptionUsageShadowEnabled) {
@@ -1547,8 +1568,18 @@ export default function TournamentSignupPage({
       setError("Условия записи изменились. Обновите варианты записи.");
       return;
     }
-
     const requestId = checkoutRequestIdRef.current;
+    if (product.residentDayQuote?.state === "PENDING_CONFIRMATION") {
+      setActionLoading(true);
+      setError(null);
+      try {
+        await refreshResidentDayQuote(nextCheckout, product);
+      } finally {
+        if (checkoutRequestIdRef.current === requestId) setActionLoading(false);
+      }
+      return;
+    }
+
     const paymentToken = readAuthToken();
     if (!await checkLevel(detail ?? selectedTournament, nextCheckout.profile.id)) return;
     if (checkoutRequestIdRef.current !== requestId || paymentToken !== readAuthToken()) return;
@@ -1585,6 +1616,11 @@ export default function TournamentSignupPage({
           setRegistration(current => preserveTournamentLevelDenial(levelDenial, current));
           return;
         }
+        if (product.residentDayQuote && result.status === 409 && isResidentDayQuoteChanged(result.error?.raw)) {
+          setError("Стоимость записи изменилась. Проверьте новую цену и выберите способ записи снова.");
+          await refreshResidentDayQuote(nextCheckout, product);
+          return;
+        }
         if (result.status === 409 && isSubscriptionBookingReleased(result.error?.raw)) {
           setError(result.error?.message || "Предыдущая запись отменена. Выберите вариант записи снова.");
           setCheckout(null);
@@ -1595,6 +1631,12 @@ export default function TournamentSignupPage({
           setError("Нет свободных мест");
           setCheckout(null);
           await loadPublicRoster(selectedExerciseId, { force: true }).catch(() => null);
+          return;
+        }
+        if (result.status === 202 && product.residentDayQuote) {
+          setSubscriptionConfirmationNotice("Запись по резидентству пока не подтверждена. Обновите карточку турнира, чтобы проверить статус.");
+          setCheckout(null);
+          await loadDetail(selectedId);
           return;
         }
         if (result.status === 202 && subscriptionProductKey) {
@@ -1664,6 +1706,7 @@ export default function TournamentSignupPage({
     loadList,
     loadPublicRoster,
     previewSubscriptionDiscount,
+    refreshResidentDayQuote,
     selectedExerciseId,
     selectedId,
     selectedTournament,
@@ -2369,6 +2412,11 @@ export default function TournamentSignupPage({
                                 {checkout.clientSubscriptions.map((product) => {
                                   const productKey = `${product.source}:${product.id}`;
                                   const isConfirming = confirmingSubscriptionProductKey === productKey;
+                                  const residentDayQuote = product.residentDayQuote;
+                                  const residentDayAction = residentDayQuote?.state === "READY"
+                                    ? residentDayQuote.included ? "Записаться за 0 ₽"
+                                      : `Перейти к оплате · ${(residentDayQuote.amountMinor / 100).toLocaleString("ru-RU")} ₽`
+                                    : "Проверить цену";
                                   return (
                                     <button
                                       key={productKey}
@@ -2379,7 +2427,15 @@ export default function TournamentSignupPage({
                                     >
                                       <span>
                                         {product.name}
-                                        {product.lk1MoneyDiscountCandidate === true && (
+                                        {residentDayQuote?.state === "READY" && (
+                                          <>
+                                            <br />
+                                            <span className="tournament-signup-payment-option-note">
+                                              {residentDayQuote.included ? "1 включённое посещение" : "Скидка 50%"}
+                                            </span>
+                                          </>
+                                        )}
+                                        {!residentDayQuote && product.lk1MoneyDiscountCandidate === true && (
                                           <>
                                             <br />
                                             <span className="tournament-signup-payment-option-note">
@@ -2392,7 +2448,7 @@ export default function TournamentSignupPage({
                                         <strong>
                                           {isConfirming
                                             ? "Подтверждаем запись…"
-                                            : formatTournamentPaymentProductValidity(product)}
+                                            : residentDayQuote ? residentDayAction : formatTournamentPaymentProductValidity(product)}
                                         </strong>
                                         {!isConfirming && shouldShowSubscriptionHint(product) && (
                                           <span className="tournament-signup-payment-option-note">подписка</span>
@@ -2564,10 +2620,17 @@ export default function TournamentSignupPage({
                     {selectedTournament.levelLabel && <div><span>Допустимый уровень</span><strong>{selectedTournament.levelLabel}</strong></div>}
                     {selectedTournament.priceLabel && <div><span>Стоимость</span><strong>{selectedTournament.priceLabel}</strong></div>}
                   </div>
+                  {exactResidentDay && (
+                    <p className="tournament-signup-copy">
+                      В каждом 30-дневном сроке резидентства включено одно посещение турнира «День резидента».
+                      На следующие турниры этого типа действует скидка 50% до конца этого срока.
+                      Условия распространяются и на уже действующее резидентство.
+                    </p>
+                  )}
                   {detail?.description && <p className="tournament-signup-copy">{detail.description}</p>}
                   {detail?.rules ? (
                     <p className="tournament-signup-copy">{detail.rules}</p>
-                  ) : (
+                  ) : !exactResidentDay && (
                     <div className="game-empty">Регламент пока не опубликован</div>
                   )}
                 </div>

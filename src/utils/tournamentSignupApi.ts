@@ -58,6 +58,13 @@ import {
 } from "./tournamentPricingPreview";
 import { isTournamentSignupPayloadCancelled } from "./tournamentSignupCancellation";
 import {
+  hasExactResidentDayProduct,
+  isExactResidentDayTournament,
+  matchesResidentDayConfirmation,
+  normalizeResidentDayQuote,
+  type ResidentDayQuote,
+} from "./tournamentResidentDay";
+import {
   createAvailableTournamentVivaRegistrationState,
   isTournamentVivaBookingForExercise,
   isTournamentVivaBookingInactive,
@@ -151,6 +158,7 @@ export interface TournamentRegistrationState {
   paymentUrl?: string | null;
   paymentExpiresAt?: string | null;
   paymentStatusVerified?: boolean;
+  residentDayPayment?: "paid-candidate" | "unverified";
 }
 
 export type TournamentVivaProductType =
@@ -174,6 +182,7 @@ export interface TournamentVivaProduct {
   lk1MoneyDiscountCandidate?: boolean;
   groupDiscountQuote?: GroupSubscriptionQuote;
   tournamentDiscountQuote?: TournamentSubscriptionDiscountQuote;
+  residentDayQuote?: ResidentDayQuote;
   priceLabel?: TournamentCustomPricingProductFields["priceLabel"];
   baseAmount?: TournamentCustomPricingProductFields["baseAmount"];
   discountAmount?: TournamentCustomPricingProductFields["discountAmount"];
@@ -1561,7 +1570,7 @@ async function fetchTournamentVivaMyBooking(
   options: {
     placeNumber?: number | null;
   } = {},
-): Promise<ApiResult<unknown>> {
+): Promise<ApiResult<unknown> & { residentDay?: boolean; residentDayPaid?: boolean }> {
   const [profileResult, exerciseResult, bookingsResult, ownBookingsResult] = await Promise.all([
     request<UserProfileType>(`/end-user/api/v1/${TENANT_KEY}/profile`, {
       method: "GET",
@@ -1595,10 +1604,17 @@ async function fetchTournamentVivaMyBooking(
   }
 
   if (!ownBookingsResult.error) {
+    const booking = selectTournamentVivaOwnBooking(extractItems(ownBookingsResult.data), exerciseId);
+    const residentDay = !exerciseResult.error && isRecord(exerciseResult.data)
+      && pickString(exerciseResult.data, ["id"]) === exerciseId && isExactResidentDayTournament(exerciseResult.data);
+    const transaction = pickNestedRecord(booking, ["transactionStatus", "transaction"]);
+    const paymentStatus = pickString(booking, ["transactionStatus", "paymentStatus"])
+      || pickString(transaction, ["transactionStatus", "paymentStatus", "status"]);
     return {
-      data: selectTournamentVivaOwnBooking(extractItems(ownBookingsResult.data), exerciseId),
+      data: booking,
       error: null,
       status: ownBookingsResult.status,
+      ...(residentDay && { residentDay, residentDayPaid: paymentStatus === "PAID" && !hasPendingPaymentStatus(booking) }),
     };
   }
 
@@ -2140,6 +2156,24 @@ function buildTournamentApiRequestOptions(
       };
 }
 
+export async function apiFetchResidentDayQuote(
+  exerciseId: string,
+  clientSubscriptionId: string,
+): Promise<ResidentDayQuote> {
+  const session = readAuthToken();
+  if (!session) return { state: "PENDING_CONFIRMATION" };
+  const result = await request<unknown>(`/tournaments/${encodeURIComponent(exerciseId)}/residency-7291/quote`, {
+    ...buildTournamentApiRequestOptions({ allowFallback: false }),
+    method: "POST",
+    auth: true,
+    headers: phabHeaders(),
+    body: JSON.stringify({ clientSubscriptionId }),
+    retries: 0,
+    cache: "no-store",
+  });
+  return normalizeResidentDayQuote(result.error || session !== readAuthToken() ? null : result.data);
+}
+
 export async function apiFetchTournamentSignupList(params: {
   date?: string | null;
   from?: string | null;
@@ -2391,9 +2425,49 @@ export async function apiFetchTournamentVivaMyRegistration(
     ?? createAvailableTournamentVivaRegistrationState();
 
   return {
-    data: options.checkTwoHourTournamentPayment ? await apiReadTournamentPaymentStatus(exerciseId, registration) : registration,
+    data: bookingResult.residentDay ? {
+      ...registration,
+      residentDayPayment: bookingResult.residentDayPaid ? "paid-candidate" : "unverified",
+    } : options.checkTwoHourTournamentPayment ? await apiReadTournamentPaymentStatus(exerciseId, registration) : registration,
     error: null,
     status: bookingResult.status,
+  };
+}
+
+export async function apiReconcileResidentDayPayment(
+  exerciseId: string,
+  owner: TournamentRegistrationState | null | undefined,
+  viva: TournamentRegistrationState | null | undefined,
+): Promise<TournamentRegistrationState | null> {
+  if (!viva?.residentDayPayment || !viva.bookingId
+    || owner?.status === "REGISTERED" || owner?.status === "WAITLIST"
+    || (owner?.bookingId && viva.bookingId !== owner.bookingId)) return null;
+  const knownOwner = owner?.status === "PAYMENT_PENDING" ? owner : null;
+  if (viva.residentDayPayment !== "paid-candidate" || viva.status !== "REGISTERED") return knownOwner;
+
+  const pendingOwner: TournamentRegistrationState = {
+    ...(knownOwner ?? viva), status: "PAYMENT_PENDING", canRegister: false,
+    residentDayPayment: "paid-candidate", paymentUrl: null, paymentExpiresAt: null,
+  };
+  const session = readAuthToken();
+  if (!session) return knownOwner && pendingOwner;
+  const result = await request<unknown>(`/tournaments/${encodeURIComponent(exerciseId)}/checkout/reconcile`, {
+    ...buildTournamentApiRequestOptions({ allowFallback: false }),
+    method: "POST",
+    auth: true,
+    headers: phabHeaders(),
+    body: JSON.stringify({ residency7291BookingId: viva.bookingId }),
+    retries: 0,
+    cache: "no-store",
+  });
+  if (result.error || session !== readAuthToken() || !isRecord(result.data)) return knownOwner && pendingOwner;
+  if (result.data.state === "NOT_TRACKED") return null;
+  if (result.data.residency7291 !== true || result.data.bookingId !== viva.bookingId) return knownOwner && pendingOwner;
+  if (result.data.state !== "COMPLETED" || !pickString(result.data, ["transactionId"])
+    || !pickString(result.data, ["requestOperationId"])) return pendingOwner;
+  return {
+    ...viva, status: "REGISTERED", canRegister: false, message: null,
+    paymentStatusVerified: true, paymentUrl: null, paymentExpiresAt: null,
   };
 }
 
@@ -2698,6 +2772,7 @@ export async function apiFetchTournamentVivaCheckout(
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
   const allowPiterKids = kidsAcademyTraining && isPiterKidsAcademyTraining(exercise);
   const residentDay = isResidentDayTournament(exercise, options.tournament);
+  const exactResidentDay = isExactResidentDayTournament(exercise);
   const customPricing = childTournament || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
@@ -2738,6 +2813,9 @@ export async function apiFetchTournamentVivaCheckout(
     exerciseId,
     exercise,
   );
+  const ownership = exactResidentDay
+    ? await apiFetchSubscriptions({ includeFinished: true, size: 1000 })
+    : null;
   const clientOneTimes = normalizeVivaProducts(
     pickFirstArray(exercise, ["availableClientOneTimes"]),
     "client-one-time",
@@ -2755,7 +2833,7 @@ export async function apiFetchTournamentVivaCheckout(
     // A display candidate only: the gateway re-reads the same actor-owned
     // source and active rule before any discount or payment. Do not mutate the
     // provider's availableClientSubscriptions or offer a subscription visit.
-    const owned = await apiFetchSubscriptions({ includeFinished: true, size: 1000 });
+    const owned = ownership ?? await apiFetchSubscriptions({ includeFinished: true, size: 1000 });
     if (!owned.error) {
       const candidates = collectLk1MoneyDiscountCandidates(owned.data, profileResult.data.id, exercise);
       for (const candidate of candidates) {
@@ -2765,12 +2843,15 @@ export async function apiFetchTournamentVivaCheckout(
       }
     }
   }
-  const resolvedClientSubscriptions = await resolveClientSubscriptionProductNames(
+  const namedClientSubscriptions = await resolveClientSubscriptionProductNames(
     clientSubscriptions,
     profileResult.data.phone,
     kidsAcademyTraining,
     allowPiterKids,
   );
+  const resolvedClientSubscriptions = exactResidentDay
+    ? await quoteResidentDaySubscriptions(exerciseId, namedClientSubscriptions, ownership?.error ? null : ownership?.data)
+    : namedClientSubscriptions;
 
   return {
     data: {
@@ -2790,6 +2871,44 @@ export async function apiFetchTournamentVivaCheckout(
     error: null,
     status: exerciseResult.status || profileResult.status,
   };
+}
+
+async function quoteResidentDaySubscriptions(
+  exerciseId: string,
+  offered: TournamentVivaProduct[],
+  ownership: unknown,
+): Promise<TournamentVivaProduct[]> {
+  const owned = new Map<string, TournamentVivaProduct>();
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const row of extractItems(ownership)) {
+    const id = pickSubscriptionLookupId(row);
+    if (!id) continue;
+    if (seen.has(id)) ambiguous.add(id);
+    seen.add(id);
+    const product = normalizeVivaProduct(row, "client-subscription");
+    if (product && hasExactResidentDayProduct(row)
+      && pickString(row, ["status", "state", "subscriptionStatus"]) === "ACTIVE"
+      && isClientSubscriptionActive(product)) {
+      owned.set(id, product);
+    }
+  }
+  for (const id of ambiguous) owned.delete(id);
+
+  const offeredIds = new Set(offered.map(product => product.id));
+  const candidates = [...offered, ...[...owned.values()].filter(product => !offeredIds.has(product.id))];
+  return Promise.all(candidates.map(async (product): Promise<TournamentVivaProduct> => {
+    const found = owned.has(product.id) || hasExactResidentDayProduct(product.raw);
+    const possible = /^(резидентство|резидентство\s+падлхаб)$/iu.test(product.name.trim());
+    if (!found && !possible) return product;
+    const id = pickSubscriptionLookupId(product.raw);
+    return {
+      ...product,
+      residentDayQuote: found && id === product.id && !ambiguous.has(id)
+        ? await apiFetchResidentDayQuote(exerciseId, id)
+        : { state: "PENDING_CONFIRMATION" },
+    };
+  }));
 }
 
 function collectLk1MoneyDiscountCandidates(
@@ -3136,7 +3255,10 @@ async function apiCreateTournamentCustomEnergyTransaction(
   };
 }
 
-function normalizeConfirmedSubscriptionBookingPayment(payload: unknown): TournamentVivaTransactionResult | null {
+function normalizeConfirmedSubscriptionBookingPayment(
+  payload: unknown,
+  residentDaySettled = false,
+): TournamentVivaTransactionResult | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const value = payload as Record<string, unknown>;
   if (value.state !== "CONFIRMED" || typeof value.bookingId !== "string" || !value.bookingId.trim()) return null;
@@ -3149,6 +3271,8 @@ function normalizeConfirmedSubscriptionBookingPayment(payload: unknown): Tournam
   const minor = value.toPayMinor;
   if (typeof minor !== "number" || !Number.isSafeInteger(minor) || minor < 0
     || (value.toPay !== undefined && value.toPay !== minor / 100)) return null;
+  if (residentDaySettled) return { bookingId: value.bookingId, paymentUrl: null,
+    toPay: minor, paid: true, paymentExpiresAt: null, raw: payload };
   let paymentUrl: string | null = null;
   if (minor > 0) {
     if (typeof value.transactionId !== "string" || !value.transactionId.trim()) return null;
@@ -3180,6 +3304,13 @@ function getTournamentSubscriptionRejoinTracker(): SubscriptionRejoinTracker {
 async function apiCreateTournamentVivaBookingFromSubscription(
   params: CreateTournamentVivaTransactionParams,
 ): Promise<ApiResult<TournamentVivaTransactionResult>> {
+  const residentDayQuote = params.product.residentDayQuote;
+  const clientSubscriptionId = pickSubscriptionLookupId(params.product.raw) || params.product.id;
+  if ((residentDayQuote || (isExactResidentDayTournament(params.exercise) && hasExactResidentDayProduct(params.product.raw)))
+    && (!isExactResidentDayTournament(params.exercise) || residentDayQuote?.state !== "READY"
+      || clientSubscriptionId !== params.product.id)) {
+    return { data: null, error: { status: 409, message: "Подтвердите стоимость записи по резидентству." }, status: 409 };
+  }
   const targetDate =
     resolveSubscriptionCategoryDailyLimitDateFromEvent(params.exercise)
     || resolveSubscriptionCategoryDailyLimitDateFromEvent(params.tournament);
@@ -3190,6 +3321,7 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     targetDate
     && targetCategory
     && params.product.lk1MoneyDiscountCandidate !== true
+    && !residentDayQuote
     && subscriptionPlanAllowsDailyLimitCategory(params.product, targetCategory)
   ) {
     const bookingsResult = await apiFetchSubscriptionDailyLimitBookings({ size: 1000 });
@@ -3224,7 +3356,6 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     }
   }
 
-  const clientSubscriptionId = pickSubscriptionLookupId(params.product.raw) || params.product.id;
   const idempotencySeed = [
     params.clientId,
     clientSubscriptionId,
@@ -3251,6 +3382,7 @@ async function apiCreateTournamentVivaBookingFromSubscription(
       body: JSON.stringify({
         exerciseId: params.exerciseId,
         clientSubscriptionId,
+        ...(residentDayQuote?.state === "READY" ? { expectedResidency7291AmountMinor: residentDayQuote.amountMinor } : {}),
         ...(params.product.groupDiscountQuote ? { expectedGroupDiscount: {
           basePriceMinor: params.product.groupDiscountQuote.basePriceMinor,
           amountMinor: params.product.groupDiscountQuote.amountMinor,
@@ -3290,7 +3422,12 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     };
   }
 
-  const payment = normalizeConfirmedSubscriptionBookingPayment(response.data);
+  const quoteMatches = residentDayQuote?.state === "READY" && matchesResidentDayConfirmation(response.data, {
+    exerciseId: params.exerciseId, clientSubscriptionId, operationId: idempotencyKey, amountMinor: residentDayQuote.amountMinor,
+  });
+  const payment = !residentDayQuote ? normalizeConfirmedSubscriptionBookingPayment(response.data)
+    : quoteMatches ? normalizeConfirmedSubscriptionBookingPayment(response.data, isRecord(response.data) && response.data.paid === true)
+      : null;
   const expectedDiscount = params.product.tournamentDiscountQuote || params.product.groupDiscountQuote;
   if (!payment || (expectedDiscount && (!isRecord(response.data)
     || response.data.toPayMinor !== expectedDiscount.amountMinor || payment.toPay !== expectedDiscount.amountMinor))) {
