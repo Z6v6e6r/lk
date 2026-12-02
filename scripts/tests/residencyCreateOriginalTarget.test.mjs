@@ -103,8 +103,8 @@ async function serve(database) {
   const server = createServer(async (req, res) => {
     try {
       const owner = req.headers.authorization === "Bearer fixture-buyer" ? { ...buyer, providerClientId: uuid(1) }
-        : req.headers.authorization === "Bearer fixture-foreign-provider" ? { ...buyer, providerClientId: uuid(2) }
-          : req.headers.authorization === "Bearer fixture-foreign-owner" ? { ...buyer, userId: "foreign", providerClientId: uuid(2) } : null;
+        : req.headers.authorization === "Bearer test-other-viva" ? { ...buyer, providerClientId: uuid(2) }
+          : req.headers.authorization === "Bearer test-other-lk" ? { ...buyer, userId: "foreign", providerClientId: uuid(2) } : null;
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const result = await api.handle({ actor: owner, method: req.method, path: req.url, headers: req.headers, body: Buffer.concat(chunks) });
@@ -199,8 +199,8 @@ if (process.argv[2] === "--serve") {
     t.diagnostic("HTTP Node process PID " + before.pid + " -> " + address.pid);
     const instancePath = orderPath + "/" + orderId;
     assert.equal((await call(instancePath, "GET", null, "unrecognized")).status, 401);
-    assert.equal((await call(instancePath, "GET", null, "fixture-foreign-owner")).status, 404);
-    assert.equal((await call(instancePath, "GET", null, "fixture-foreign-provider")).status, 404);
+    assert.equal((await call(instancePath, "GET", null, "test-other-lk")).status, 404);
+    assert.equal((await call(instancePath, "GET", null, "test-other-viva")).status, 404);
     const attempt = await (await call(orderPath + "?state=attempt")).json();
     assert.equal(attempt.orderId, orderId);
     assert.deepEqual(attempt.originalTarget, selection);
