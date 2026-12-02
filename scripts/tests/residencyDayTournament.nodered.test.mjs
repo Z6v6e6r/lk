@@ -90,13 +90,15 @@ test('a checkout and its replay must bind operation, actor-owned instance, exerc
   assert.equal(settled.paid, true);
   assert.equal(settled.toPayMinor, 79000);
   assert.equal(settled.residency7291Settlement, true);
+  const paymentUrlWithCredentials = new URL(paymentUrl);
+  paymentUrlWithCredentials.username = 'fixture';
   for (const invalid of [
     returned({ amountMinor: 79000 }),
     returned({ clientSubscriptionId: 'other' }),
     returned({ operationId: 'other' }),
     returned({ exerciseId: 'other' }),
     returned({ paymentUrl }),
-    returned({ state: 'PAYMENT_REQUIRED', amountMinor: 79000, paymentUrl: 'https://x@y.example' }, 79000),
+    returned({ state: 'PAYMENT_REQUIRED', amountMinor: 79000, paymentUrl: paymentUrlWithCredentials.href }, 79000),
     { ...returned(), responseUrl: 'https://different.example' },
     { ...returned(), followRedirects: true },
   ]) assert.equal(route(invalid).status, 202);
