@@ -8,7 +8,7 @@ import { createFprState, applyFprCommand, validateFprState } from '../../src/com
 const source = readFileSync('src/components/tournaments/FprTournamentPanel.tsx', 'utf8');
 const send = source.slice(source.indexOf('  const send = async (command: FprCommand)'), source.indexOf('  type Action =', source.indexOf('  const send = async (command: FprCommand)')));
 const reload = source.slice(source.indexOf('  const reload = async () => {'), source.indexOf('  const autoReloadRef =', source.indexOf('  const reload = async () => {')));
-const compiled = await transform(`export function fixture(initial, apiFetchTournamentHistory, apiUpdateAmericanoResults, validateFprState) {
+const compiled = await transform(`export function fixture(initial, apiFetchTournamentHistory, apiUpdateAmericanoResults, validateFprState, generation) {
  const data={tournamentId:initial.tournamentId,params:{fpr6x25:initial}};
  const busyRef={current:false}, reloadControllerRef={current:null}, commandGenerationRef={current:0}, mountedRef={current:true}, stateRef={current:initial};
  let busy=false, reloading=false, error=null, pending=null;
@@ -25,15 +25,19 @@ const compiled = await transform(`export function fixture(initial, apiFetchTourn
 }`, {loader:'ts',format:'cjs'});
 const module = {exports:{}};
 new Function('module','exports',compiled.code)(module,module.exports);
-function fixture() {
+function fixture(generation = null) {
  const now = '2026-11-10T17:00:00Z';
  let server = createFprState({ tournamentId:'read-race',players:Array.from({length:4},(_,i)=>({id:`p${i}`,name:`Player ${i}`,level:3,leaguePlace:i+1,leaguePoints:100-i})),courts:['Court'],leagueSource:'Synthetic',now,endsAt:'2026-11-10T20:00:00Z',reserveAllowed:false });
- const reads=[];
+ const reads=[], writes=[];
  const h=module.exports.fixture(server,(_id,options)=>new Promise(resolve=>reads.push({resolve,options})),async payload=>{
+  writes.push(payload);
   server=applyFprCommand(server,payload.params.fprCommand,now);
   return {status:200,data:{params:{fpr6x25:server}}};
- },validateFprState);
- return {h,reads,reply:(state=server)=>reads.shift().resolve({status:200,data:[{tournamentId:server.tournamentId,params:{fpr6x25:state}}]})};
+ },validateFprState,generation);
+ const reply=(state=server, protocolGeneration=generation)=>reads.shift().resolve({status:200,data:[{
+  tournamentId:server.tournamentId,params:{fpr6x25:state,...(protocolGeneration ? {fprProtocolGeneration:protocolGeneration} : {})}
+ }]});
+ return {h,reads,writes,reply};
 }
 
 test('background read has its own loading state and does not take the command lock', async()=>{
@@ -66,4 +70,16 @@ test('older server revisions and another tournament are ignored',async()=>{
 test('unmount invalidates an outstanding read and prevents data application',async()=>{
  const {h,reply}=fixture();const before=h.state;const next=structuredClone(before);next.revision+=1;
  const read=h.reload();h.unmount();reply(next);await read;assert.equal(h.state,before);
+});
+
+test('a replaced generation is ignored and commands retain the current generation',async()=>{
+ const {h,reply,writes}=fixture('current-generation');
+ const before=h.state;
+ const replacement={...structuredClone(before),revision:before.revision+1};
+ const staleRead=h.reload();reply(replacement,'replacement-generation');await staleRead;
+ assert.equal(h.state,before);
+ assert.match(h.error,/Протокол изменился/);
+ await h.send({action:'start_round',id:'start',expectedRevision:before.revision});
+ assert.equal(writes[0].params.fprProtocolGeneration,'current-generation');
+ assert.equal(h.state.revision,before.revision+1);
 });
