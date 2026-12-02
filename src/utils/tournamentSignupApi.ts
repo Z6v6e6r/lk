@@ -160,6 +160,7 @@ export interface TournamentRegistrationState {
   paymentUrl?: string | null;
   paymentExpiresAt?: string | null;
   paymentStatusVerified?: boolean;
+  residentDayPayment?: "paid-candidate" | "unverified";
 }
 
 export type TournamentVivaProductType =
@@ -1574,7 +1575,7 @@ async function fetchTournamentVivaMyBooking(
   options: {
     placeNumber?: number | null;
   } = {},
-): Promise<ApiResult<unknown>> {
+): Promise<ApiResult<unknown> & { residentDay?: boolean; residentDayPaid?: boolean }> {
   const [profileResult, exerciseResult, bookingsResult, ownBookingsResult] = await Promise.all([
     request<UserProfileType>(`/end-user/api/v1/${TENANT_KEY}/profile`, {
       method: "GET",
@@ -1608,10 +1609,17 @@ async function fetchTournamentVivaMyBooking(
   }
 
   if (!ownBookingsResult.error) {
+    const booking = selectTournamentVivaOwnBooking(extractItems(ownBookingsResult.data), exerciseId);
+    const residentDay = !exerciseResult.error && isRecord(exerciseResult.data)
+      && pickString(exerciseResult.data, ["id"]) === exerciseId && isExactResidentDayTournament(exerciseResult.data);
+    const transaction = pickNestedRecord(booking, ["transactionStatus", "transaction"]);
+    const paymentStatus = pickString(booking, ["transactionStatus", "paymentStatus"])
+      || pickString(transaction, ["transactionStatus", "paymentStatus", "status"]);
     return {
-      data: selectTournamentVivaOwnBooking(extractItems(ownBookingsResult.data), exerciseId),
+      data: booking,
       error: null,
       status: ownBookingsResult.status,
+      ...(residentDay && { residentDay, residentDayPaid: paymentStatus === "PAID" && !hasPendingPaymentStatus(booking) }),
     };
   }
 
@@ -2415,9 +2423,48 @@ export async function apiFetchTournamentVivaMyRegistration(
     ?? createAvailableTournamentVivaRegistrationState();
 
   return {
-    data: options.checkTwoHourTournamentPayment ? await readTournamentPaymentStatus(exerciseId, registration) : registration,
+    data: bookingResult.residentDay ? {
+      ...registration,
+      residentDayPayment: bookingResult.residentDayPaid ? "paid-candidate" : "unverified",
+    } : options.checkTwoHourTournamentPayment ? await readTournamentPaymentStatus(exerciseId, registration) : registration,
     error: null,
     status: bookingResult.status,
+  };
+}
+
+export async function apiReconcileResidentDayPayment(
+  exerciseId: string,
+  owner: TournamentRegistrationState | null | undefined,
+  viva: TournamentRegistrationState | null | undefined,
+): Promise<TournamentRegistrationState | null> {
+  if (!viva?.residentDayPayment || !viva.bookingId
+    || owner?.status === "REGISTERED" || owner?.status === "WAITLIST"
+    || (owner?.bookingId && viva.bookingId !== owner.bookingId)) return null;
+  const knownOwner = owner?.status === "PAYMENT_PENDING" ? owner : null;
+  if (viva.residentDayPayment !== "paid-candidate" || viva.status !== "REGISTERED") return knownOwner;
+
+  const pendingOwner: TournamentRegistrationState = {
+    ...(knownOwner ?? viva), status: "PAYMENT_PENDING", canRegister: false,
+    residentDayPayment: "paid-candidate", paymentUrl: null, paymentExpiresAt: null,
+  };
+  const session = readAuthToken();
+  if (!session) return knownOwner && pendingOwner;
+  const result = await request<unknown>(`/tournaments/${encodeURIComponent(exerciseId)}/checkout/reconcile`, {
+    ...buildTournamentApiRequestOptions({ allowFallback: false }),
+    method: "POST",
+    auth: true,
+    headers: phabHeaders(),
+    body: JSON.stringify({ residency7291BookingId: viva.bookingId }),
+    retries: 0,
+    cache: "no-store",
+  });
+  if (result.error || session !== readAuthToken() || !isRecord(result.data)
+    || result.data.residency7291 !== true || result.data.bookingId !== viva.bookingId) return knownOwner && pendingOwner;
+  if (result.data.state !== "COMPLETED" || !pickString(result.data, ["transactionId"])
+    || !pickString(result.data, ["requestOperationId"])) return pendingOwner;
+  return {
+    ...viva, status: "REGISTERED", canRegister: false, message: null,
+    paymentStatusVerified: true, paymentUrl: null, paymentExpiresAt: null,
   };
 }
 

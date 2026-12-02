@@ -38,6 +38,7 @@ import {
   apiFetchTournamentVivaCheckout,
   apiFetchTournamentVivaMyRegistration,
   apiFetchTournamentVivaPublicCheckout,
+  apiReconcileResidentDayPayment,
   apiResolveTournamentVivaRegistrationBookingId,
   type TournamentRegistrationState,
   type TournamentSignupDetail,
@@ -1323,9 +1324,13 @@ export default function TournamentSignupPage({
     } else {
       setDetail(detailResult.data ?? null);
     }
+    const residentDayRegistration = await apiReconcileResidentDayPayment(
+      exerciseId, registrationResult?.data, vivaRegistrationResult?.data,
+    );
+    if (!isCurrentDetail()) return;
     const resolvedRegistration = await mergeTournamentPendingPayment(
       requestToken, exerciseId,
-      vivaRegistrationResult?.data ?? registrationResult?.data ?? detailResult.data?.registration ?? null,
+      residentDayRegistration ?? vivaRegistrationResult?.data ?? registrationResult?.data ?? detailResult.data?.registration ?? null,
     );
     if (!isCurrentDetail()) return;
     setRegistrationSessionIdentity(tournamentPaymentSessionIdentity(requestToken));

@@ -140,6 +140,13 @@ The router verifies the provider's exercise selector `7291:839` and the owned
 Residency product. CUP owns the included entry, booking and payments. The
 included entry uses CUP's allowance, with zero native Viva visit debits.
 
+On reopening an exact Resident Day tournament, LK can reconcile a paid booking
+from the player's authenticated Viva list using
+`POST /api/tournaments/:exerciseId/checkout/reconcile` with
+`residency7291BookingId`. CUP verifies the original scoped attempt, including
+an included 0 ₽ entry, before confirming registration. This readback can run
+while new dispatch is closed.
+
 The reviewed composer `scripts/patch_nodered_residency_day_tournament.mjs` takes
 `--workspace` and `--output-dir` like the base composer. Its candidate requires
 `SUBSCRIPTIONS_RESIDENCY_7291_CHECKOUT_ENABLED=true` to route exact booking

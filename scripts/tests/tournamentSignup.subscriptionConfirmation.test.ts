@@ -17,6 +17,7 @@ import {
   isSubscriptionBookingPending,
   pollSubscriptionBookingConfirmation,
 } from "../../src/utils/subscriptionBookingConfirmation.ts";
+import { selectTournamentVivaOwnBooking } from "../../src/utils/tournamentVivaBookingIdentity.ts";
 
 type GatewayResult = {
   data: unknown | null;
@@ -149,6 +150,99 @@ test("a stale Resident Day price stops after one attempt and a paid replay opens
   assert.equal(settled.data.toPay, 79000);
   assert.equal(settled.data.paymentUrl, null);
   assert.deepEqual(amounts, [0, 79000]);
+});
+
+test("the normal 90-minute paid return reconciles one own Resident Day booking through CUP", async () => {
+  const isRecord = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const pickString = (value: Record<string, unknown> | null, keys: string[]) =>
+    keys.map(key => value?.[key]).find(item => typeof item === "string") ?? null;
+  const pickNestedRecord = (value: Record<string, unknown> | null, keys: string[]) =>
+    keys.map(key => value?.[key]).find(isRecord) ?? null;
+  const hasPendingPaymentStatus = loadCheckoutFunction("hasPendingPaymentStatus", { isRecord });
+  let direction = 7291;
+  let paid = true;
+  let returnedBookingId = "booking";
+  let cupState = "COMPLETED";
+  let scoped = true;
+  let friendshipReads = 0;
+  const calls: string[] = [];
+  const readBooking = loadCheckoutFunction("fetchTournamentVivaMyBooking", {
+    TENANT_KEY: "tenant", isRecord, pickString, pickNestedRecord, hasPendingPaymentStatus,
+    selectTournamentVivaOwnBooking, extractItems: (value: unknown) => value,
+    request: async (url: string, options: { method: string }) => {
+      assert.equal(options.method, "GET");
+      const data = url.endsWith("/profile") ? { id: "actor" }
+        : url.endsWith("/exercises/exercise") ? { id: "exercise", direction: { id: direction }, type: { id: 839 } }
+          : url.includes("/api/v2/") ? [{ id: "booking", exerciseId: "exercise",
+            transactionStatus: { transactionStatus: paid ? "PAID" : "WAITING" } }]
+            : [];
+      return { data, error: null, status: 200 };
+    },
+  });
+  const readRegistration = loadCheckoutFunction("apiFetchTournamentVivaMyRegistration", {
+    fetchTournamentVivaMyBooking: readBooking,
+    normalizeVivaOwnBookingRegistration: (booking: { id: string }) => ({
+      bookingId: booking.id, status: paid ? "REGISTERED" : "PAYMENT_PENDING",
+    }),
+    readTournamentPaymentStatus: async (_exercise: string, registration: object) => {
+      friendshipReads += 1;
+      return registration;
+    },
+  });
+  const reconcile = loadCheckoutFunction("apiReconcileResidentDayPayment", {
+    isRecord, pickString,
+    readAuthToken: () => "same-session",
+    buildTournamentApiRequestOptions: () => ({ baseUrl: "https://cup.example/api" }),
+    phabHeaders: () => ({}),
+    request: async (url: string, options: { method: string; auth: boolean; retries: number; body: string }) => {
+      assert.equal(url, "/tournaments/exercise/checkout/reconcile");
+      assert.equal(options.method, "POST");
+      assert.equal(options.auth, true);
+      assert.equal(options.retries, 0);
+      assert.deepEqual(JSON.parse(options.body), { residency7291BookingId: "booking" });
+      calls.push(url);
+      return { data: { state: cupState, bookingId: returnedBookingId, transactionId: "transaction",
+        requestOperationId: "operation", ...(scoped ? { residency7291: true } : {}) }, error: null, status: 201 };
+    },
+  });
+  const pendingOwner = { bookingId: "booking", status: "PAYMENT_PENDING", paymentUrl: "https://pay.example/old" };
+  const resident = (await readRegistration("exercise", { checkTwoHourTournamentPayment: false })).data;
+  const reconciled = await reconcile("exercise", pendingOwner, resident);
+  assert.equal(reconciled.status, "REGISTERED");
+  assert.equal(reconciled.paymentStatusVerified, true);
+  assert.equal(reconciled.paymentUrl, null);
+  assert.equal(calls.length, 1);
+  assert.equal(friendshipReads, 0);
+
+  returnedBookingId = "other";
+  const unresolved = await reconcile("exercise", pendingOwner, resident);
+  assert.equal(unresolved.status, "PAYMENT_PENDING");
+  assert.equal(unresolved.paymentStatusVerified, undefined);
+  assert.equal(unresolved.paymentUrl, null);
+  assert.equal(calls.length, 2);
+
+  paid = false;
+  const unpaid = (await readRegistration("exercise", { checkTwoHourTournamentPayment: false })).data;
+  assert.deepEqual(await reconcile("exercise", pendingOwner, unpaid), pendingOwner);
+  paid = true;
+  assert.equal(await reconcile("exercise", pendingOwner, { ...resident, bookingId: "other-owned-booking" }), null);
+  assert.equal(await reconcile("exercise", { ...pendingOwner, status: "REGISTERED" }, resident), null);
+  direction = 5278;
+  const friendship = (await readRegistration("exercise", { checkTwoHourTournamentPayment: true })).data;
+  assert.equal(friendshipReads, 1);
+  assert.equal(await reconcile("exercise", pendingOwner, friendship), null);
+  assert.equal(calls.length, 2);
+
+  const zeroOwner = { bookingId: null, status: "NONE" };
+  returnedBookingId = "booking";
+  const zero = await reconcile("exercise", zeroOwner, resident);
+  assert.equal(zero.status, "REGISTERED");
+  assert.equal(zero.paymentStatusVerified, true);
+  cupState = "PAYMENT_PENDING";
+  assert.equal((await reconcile("exercise", zeroOwner, resident)).status, "PAYMENT_PENDING");
+  scoped = false;
+  assert.equal(await reconcile("exercise", zeroOwner, resident), null);
+  assert.equal(calls.length, 5);
 });
 
 test("a stale money-discount selection is rejected before booking, custom checkout or payment dispatch", async () => {
