@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { composePaidJoinRouter } from '../patch_live_paid_join_recovery.mjs';
+import { composeLevelIntegrationCandidate } from '../prepare_level_integration_candidate.mjs';
+import { trialGroupNodes, TRIAL_BOOKING_ID } from '../prepare_trial_group_eligibility_candidate.mjs';
+import { patchLevelGameCreate, patchLevelSplitCreatePrepare, patchLevelSplitRouter } from '../lib/levelGameBookingSources.mjs';
+
+const read = name => fs.readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+const source = name => read('nodered_games_nodes/' + name + '.js');
+const sha = value => createHash('sha256').update(value).digest('hex');
+const gameEnv = {
+  VIVA_TENANT_KEY: 'synthetic', PADLHUB_PLATFORM_TENANT_KEY: 'synthetic', LK_GAME_LEVEL_MODE: 'enforce',
+  LK_GAME_LEVEL_VIVA_TENANT: 'synthetic', LK_GAME_LEVEL_CUP_ORIGIN: 'http://127.0.0.1:21003',
+  LK_GAME_LEVEL_VIVA_FIXTURE_ORIGIN: 'http://127.0.0.1:21002', LK_GAME_LEVEL_CUP_TOKEN: 'synthetic-game-token-example',
+};
+const testRuntime = (body, config = gameEnv) => {
+  const fn = new Function('msg', 'global', 'flow', 'node', 'env', body);
+  return msg => fn(msg, { get() {}, set() {} }, { get() {} }, { warn() {} }, { get: key => config[key] });
+};
+const rule = { schemaVersion: 1, minLevel: 5.5, maxLevel: 7 };
+const future = new Date(Date.now() + 86400000 * 10).toISOString().slice(0, 10);
+
+test('the v1.1 parser handles explicit null, historical exact numeric and inclusive coarse bounds', () => {
+  const parse = new Function(read('nodered_level_game_nodes/rule.js') + '\nreturn levelGameReadRule;')();
+  assert.deepEqual(parse({ minRating: 'C', maxRating: 'C' }), { rule: { schemaVersion: 1, minLevel: 3, maxLevel: 3.5 } });
+  assert.deepEqual(parse({ minRating: '5.5', maxRating: '6.3' }), { rule: { ...rule, maxLevel: 6.3 } });
+  assert.deepEqual(parse({ minRating: 'A', maxRating: 'A' }), { rule });
+  assert.deepEqual(parse({ levelRestriction: null, minRating: 'A', maxRating: 'A' }), { rule: null });
+  assert.deepEqual(parse(undefined), { rule: null });
+  for (const settings of [{ minRating: 'C' }, { minRating: 'D0', maxRating: 'D4' },
+    { minRating: 'B', maxRating: 'C' }, { levelRestriction: { ...rule, maxLevel: 7.000001 } },
+    { levelRestriction: { ...rule, minLevel: '5.5' } }]) assert.equal(parse(settings), null);
+});
+
+test('direct CREATE accepts canonical v1, rejects malformed before Mongo, and writes an immutable insert field', () => {
+  const create = testRuntime(patchLevelGameCreate(source('fn_create')));
+  const payload = {
+    id: 'synthetic-game', status: 'PAYMENT_PENDING',
+    organizer: { id: 'synthetic-actor', phone: '79990000000', name: 'Synthetic' },
+    booking: { studioId: 'synthetic-studio', roomId: 'synthetic-court', date: future, timeFrom: '12:00', timeTo: '13:00' },
+    payment: { paid: false, paymentRef: 'synthetic-creation', amount: 100 },
+    settings: { levelRestriction: rule, isPrivate: true },
+  };
+  const msg = { payload, req: { path: '/lk/games/drafts', query: {} } };
+  const saved = create(structuredClone(msg));
+  assert.deepEqual(saved[0]?.payload.$setOnInsert['settings.levelRestriction'], rule);
+  assert.equal(saved[0]?.payload.$set['settings.isPrivate'], true);
+  assert.equal(saved[0]?.payload.$set.settings, undefined);
+  const bad = create({ ...msg, payload: { ...payload, settings: { levelRestriction: { minLevel: 6 } } } });
+  assert.equal(bad[0], null);
+  assert.equal(bad[1]?.payload.details.code, 'LEVEL_RULE_INVALID');
+  const callback = create({ ...msg, req: { path: '/lk/games/confirm', query: {} } });
+  assert.equal(callback[0], null);
+  assert.equal(callback[1]?.payload.code, 'GAME_PAYMENT_EVIDENCE_REQUIRED');
+});
+
+test('split CREATE rejects malformed range before pricing reads', () => {
+  const create = testRuntime(patchLevelSplitCreatePrepare(source('fn_split_create_prepare')));
+  const msg = { payload: { settings: { levelRestriction: { ...rule, minLevel: 7.1 } } } };
+  const result = create(msg);
+  assert.equal(result[0], null);
+  assert.equal(result[1].payload.details.code, 'LEVEL_RULE_INVALID');
+});
+
+function splitContext(action, paymentMode) {
+  return {
+    action, step: 'verify_room_studio', clientId: 'synthetic-actor', clientPhone: '79990000000',
+    userAuthHeader: 'Bearer fixture', tenantKey: 'synthetic', levelGameTenant: 'synthetic',
+    levelGameRange: { rule }, operationId: 'synthetic-operation', gameId: 'synthetic-game',
+    studioId: 'synthetic-studio', roomId: 'synthetic-court', date: future, fromTime: '12:00', toTime: '13:00',
+    exerciseId: 'synthetic-exercise', token: 'fixture-admin', shareCount: 4, maxClientsCount: 4, shareAmount: 100,
+    exactCourtPriceVerified: true, paymentMode,
+    ...(paymentMode === 'subscription' ? { clientSubscriptionId: 'synthetic-subscription' } : {}),
+  };
+}
+function splitFixture(fn, action, paymentMode, patch = {}) {
+  const ctx = { ...splitContext(action, paymentMode), ...patch };
+  const msg = { _splitCtx: ctx, statusCode: 200, payload: { id: ctx.roomId, studioId: ctx.studioId },
+    req: { headers: { authorization: 'Bearer fixture' }, query: { operationId: ctx.operationId } } };
+  assert.ok(fn(msg)[0]);
+  assert.match(msg.url, /^http:\/\/127\.0\.0\.1:21002\/.*\/profile$/);
+  return msg;
+}
+function splitDecision(fn, msg, code, patch = {}) {
+  msg.responseUrl = msg.url;
+  msg.statusCode = 200;
+  msg.payload = { id: 'synthetic-actor', phone: '79990000000' };
+  const result = fn(msg);
+  assert.ok(result[0]);
+  assert.match(msg.url, /internal\/game-eligibility\/evaluate$/);
+  assert.ok(!msg.headers.Authorization);
+  const input = msg.payload;
+  msg.responseUrl = msg.url;
+  msg.statusCode = 200;
+  msg.payload = { schemaVersion: 1, activityId: input.activityId, action: input.action, requestId: input.requestId,
+    tenantId: input.tenantId, enforced: true, shadow: false,
+    decision: code === 'ELIGIBLE' ? 'ALLOW' : 'DENY', code, retryable: code === 'SOURCE_UNAVAILABLE',
+    rule: { minLevel: input.minLevel, maxLevel: input.maxLevel }, ...patch };
+  return fn(msg);
+}
+
+test('split checks new organizer and new JOIN ahead of the provider or subscription dispatch', () => {
+  const fn = testRuntime(patchLevelSplitRouter(source('fn_split_router')));
+  for (const [action, pay] of [['create', 'one_time'], ['join', 'one_time'], ['join', 'subscription']]) {
+    const denied = splitFixture(fn, action, pay);
+    const stop = splitDecision(fn, denied, 'OUT_OF_RANGE');
+    assert.equal(stop[0], null);
+    assert.equal(stop[1].payload.details.code, 'LEVEL_NOT_ALLOWED');
+    const unavailable = splitFixture(fn, action, pay);
+    assert.equal(splitDecision(fn, unavailable, 'SOURCE_UNAVAILABLE')[1].statusCode, 503);
+    const wrongGame = splitFixture(fn, action, pay);
+    assert.equal(splitDecision(fn, wrongGame, 'ELIGIBLE', { activityId: 'other-game' })[1].statusCode, 503);
+    const allowed = splitFixture(fn, action, pay);
+    const written = splitDecision(fn, allowed, 'ELIGIBLE');
+    if (pay === 'subscription') {
+      assert.ok(written.some(row => row?._subscriptionBooking?.managedAction === 'JOIN_GAME'));
+    } else {
+      assert.ok(written[0]);
+      assert.equal(allowed.method, 'POST');
+      assert.match(allowed.url, action === 'create' ? /exercises$/ : /exercises\/synthetic-exercise\/bookings$/);
+    }
+  }
+});
+
+test('unrestricted split preserves the original writer without consulting the level source', () => {
+  const fn = testRuntime(patchLevelSplitRouter(source('fn_split_router')));
+  const msg = { _splitCtx: { ...splitContext('join', 'one_time'), levelGameRange: { rule: null } },
+    payload: { id: 'synthetic-court', studioId: 'synthetic-studio' }, statusCode: 200 };
+  assert.ok(fn(msg)[0]);
+  assert.equal(msg.method, 'POST');
+  assert.match(msg.url, /exercises\/synthetic-exercise\/bookings$/);
+});
+
+test('the combined candidate pins game, group and paid recovery source without using an R3 preimage', () => {
+  const gameSources = { create: source('fn_create'), patch: source('fn_patch'), splitCreate: source('fn_split_create_prepare'),
+    splitJoin: source('fn_split_join_prepare'), splitRouter: composePaidJoinRouter(source('fn_split_router'), 5) };
+  const managed = read('nodered_subscription_booking_nodes/fn_subscription_booking_router.js');
+  const trial = trialGroupNodes('synthetic-tab', 'synthetic-mongo');
+  const flow = [{ id: 'synthetic-tab', type: 'tab' }, { id: 'synthetic-mongo', type: 'mongodb4-client' },
+    { id: TRIAL_BOOKING_ID, type: 'function', func: managed }, ...trial,
+    ...Object.entries(gameSources).map(([id, func]) => ({ id, type: 'function', func }))];
+  const pins = { graphSha256: sha(JSON.stringify(flow)), training: { managed: sha(managed),
+    trial: sha(trial.find(node => node.id.endsWith('_router')).func) },
+  games: Object.fromEntries(Object.entries(gameSources).map(([id, func]) => [id, { id, sha256: sha(func) }])) };
+  const result = composeLevelIntegrationCandidate(flow, pins);
+  assert.ok(result.some(node => node.url === '/lk/level-group-bookings'));
+  assert.match(result.find(node => node.id === 'splitRouter').func, /paid_join_readmit/);
+  assert.match(result.find(node => node.id === 'splitRouter').func, /levelGameSplitGate/);
+  assert.throws(() => composeLevelIntegrationCandidate(result, pins), /graph drift/);
+});

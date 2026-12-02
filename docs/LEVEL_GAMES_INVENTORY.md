@@ -1,5 +1,7 @@
 # LEVEL · Инвентаризация игр и подготовка ЛК1
 
+Документ фиксирует исходную инвентаризацию. Текущий состав и остатки описаны в [локальном кандидате LEVEL](LEVEL_LOCAL_CANDIDATE.md).
+
 02.12.2026 · [Витрина #64](https://github.com/Z6v6e6r/engineering-control-plane/issues/64) · [Игры #66](https://github.com/Z6v6e6r/engineering-control-plane/issues/66)
 
 В этой ревизии описаны маршруты по исходникам, точки интеграции и ожидаемые проверки. Формат границ, шкала, источник и коды решения остаются за [контрактом Hermes #65](https://github.com/Z6v6e6r/engineering-control-plane/issues/65). Интеграция тренировок в [#69](https://github.com/Z6v6e6r/engineering-control-plane/issues/69) также зависит от каталога Viva [#67](https://github.com/Z6v6e6r/engineering-control-plane/issues/67) и настроек ЦУП [#68](https://github.com/Z6v6e6r/engineering-control-plane/issues/68). Готовность критериев оценивается на интеграционном составе [#70](https://github.com/Z6v6e6r/engineering-control-plane/issues/70).

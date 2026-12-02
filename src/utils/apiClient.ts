@@ -1,3 +1,4 @@
+import { readGameLevelRestriction, type GameLevelRestriction } from "./gameLevelRestriction";
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { CUSTOM_FIELD_IDS } from "./customFields";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
@@ -3192,6 +3193,7 @@ export interface PadelGameRecordPayload {
   };
   settings?: {
     ratingGame?: boolean;
+    levelRestriction?: GameLevelRestriction | null;
     minRating?: string | null;
     maxRating?: string | null;
     isPrivate?: boolean;
@@ -3234,6 +3236,7 @@ export interface PadelGameRecord {
   } | null;
   settings?: {
     ratingGame: boolean | null;
+    levelRestriction?: GameLevelRestriction | null;
     minRating: string | null;
     maxRating: string | null;
     isPrivate: boolean | null;
@@ -3933,6 +3936,7 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  settings?: { levelRestriction: GameLevelRestriction | null };
   date: string;
   fromTime: string;
   toTime: string;
@@ -6436,6 +6440,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
       : dataPayload && isRecord(dataPayload.settings)
         ? dataPayload.settings
         : null;
+    const levelRestriction = readGameLevelRestriction(settingsPayload?.levelRestriction);
     const metadataPayload = isRecord(payload.metadata)
       ? payload.metadata
       : dataPayload && isRecord(dataPayload.metadata)
@@ -6580,6 +6585,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
       organizer,
       settings: settingsPayload
         ? {
+            ...(levelRestriction !== undefined ? { levelRestriction } : {}),
             ratingGame:
               toBoolean(settingsPayload.ratingGame) ??
               toBoolean(settingsPayload.rating) ??

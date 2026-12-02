@@ -1,5 +1,6 @@
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { resolveSubscriptionCategoryDailyLimitCategoryFromEvent } from "../../src/utils/subscriptionCategoryDailyLimit.ts";
 import { isSpanishTrainingExercise } from "../lib/spanishTrainingExclusion.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,10 +18,11 @@ const entry = source.statements.find(node => ts.isFunctionDeclaration(node) && n
 const compiled = ts.transpileModule(entry.getText(source).replace(/^export /, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
-async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 }, enabled = true) {
+async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 }, enabled = true, localTrainingOrigin = null) {
   const calls = []; let closed = false;
   const dependencies = { ...helpers, isSpanishTrainingExercise, isChildTournamentExercise, isKidsAcademyTraining,
-    TRIAL_GROUP_CHECKOUT_ENABLED: enabled,
+    TRIAL_GROUP_CHECKOUT_ENABLED: enabled, resolveSubscriptionCategoryDailyLimitCategoryFromEvent,
+    groupTrainingLevelOrigin: localTrainingOrigin, groupTrainingLevelPath: "/lk/level-group-bookings",
     API_BASE: 'https://viva.example.test', TENANT_KEY: 'fixture',
     getServ2Origin: () => 'https://lk.example.test',
     apiCreateTournamentVivaBookingFromSubscription: async value => ({ routedSubscription: value }),
@@ -71,6 +73,23 @@ test('trial one-time checkout never falls back to direct Viva after a failed gat
   assert.equal(calls[0].options.retries, 0); assert.equal(closed, true); assert.equal(result.status, 503);
   assert.deepEqual(JSON.parse(calls[0].options.body), { exerciseId: 'fixture-event', productId: 'fixture-product', source: 'one-time', promoCode: null });
 });
+test('LEVEL local group checkout makes one managed request with no direct Viva fallback', async () => {
+  const local = 'http://127.0.0.1:21000';
+  const unavailable = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 };
+  const ordinary = await invoke({ ...params(false), groupLevelCheckout: true }, unavailable, true, local);
+  assert.equal(ordinary.calls.length, 1);
+  assert.match(ordinary.calls[0].url, /^\/lk\/level-group-bookings\?operationId=trial-/);
+  assert.equal(ordinary.calls[0].options.baseUrl, local);
+  assert.deepEqual(Object.keys(JSON.parse(ordinary.calls[0].options.body)).sort(),
+    ['exerciseId', 'productId', 'promoCode', 'source']);
+  assert.equal(ordinary.closed, false);
+  assert.equal(ordinary.result.status, 503);
+  const trial = await invoke(params(), unavailable, true, local);
+  assert.equal(trial.calls.length, 1);
+  assert.match(trial.calls[0].url, /^\/lk\/trial-group-bookings\?operationId=trial-/);
+  assert.equal(trial.calls[0].options.baseUrl, local);
+});
+
 test('the trial schedule direction routes through the gate without a type or name marker', async () => {
   const target = params();
   target.exercise = { id: 'fixture-event', direction: { id: helpers.TRIAL_GROUP_DIRECTION_ID } };

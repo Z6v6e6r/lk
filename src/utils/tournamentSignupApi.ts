@@ -31,6 +31,7 @@ import { isStableTournamentClientId } from "./tournamentRosterSearch";
 import { readAuthToken } from "./authTokenStorage";
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin";
 import { isTrialGroupTraining, trialGroupCheckoutOperationId, clearTrialGroupCheckoutOperations } from "./trialGroupTraining";
+import { groupTrainingLevelOrigin, groupTrainingLevelPath } from "./groupTrainingLevel";
 import { appendCurrentAuthModeToNavigableUrl } from "./authMode";
 import { buildProjectUrlCandidates } from "./lkApiBaseUrls";
 import {
@@ -2940,6 +2941,7 @@ export async function apiFetchTournamentVivaPublicCheckout(
 
 type CreateTournamentVivaTransactionParams = {
   preservePendingTournamentPayment?: boolean;
+  groupLevelCheckout?: boolean;
   exerciseId: string;
   studioId: string | null;
   clientPhone: string;
@@ -3235,7 +3237,7 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     `/lk/subscription-bookings?operationId=${encodeURIComponent(idempotencyKey)}`,
     {
       method: "POST",
-      baseUrl: getServ2Origin(),
+      baseUrl: (params.groupLevelCheckout && groupTrainingLevelOrigin) || getServ2Origin(),
       auth: true,
       retries: 0,
       body: JSON.stringify({
@@ -3525,7 +3527,11 @@ export async function apiCreateTournamentVivaTransaction(
     purchaseProduct = offer;
   }
 
-  const paymentWatcher = residentDayPurchase ? null : await createVivaPaymentWatcher(params.clientId);
+  const levelOrigin = params.groupLevelCheckout || trialGroupTarget
+    || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise) === "group_training"
+    || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.tournament) === "group_training"
+    ? groupTrainingLevelOrigin : null;
+  const paymentWatcher = residentDayPurchase || levelOrigin ? null : await createVivaPaymentWatcher(params.clientId);
   if (purchaseSession && purchaseSession !== readAuthToken()) {
     paymentWatcher?.close();
     return residentDayMembershipUnavailable();
@@ -3535,27 +3541,28 @@ export async function apiCreateTournamentVivaTransaction(
   const successUrl = params.successUrl?.trim() || returnUrls.successUrl;
   const failUrl = params.failUrl?.trim() || returnUrls.failUrl;
   const payload = buildTournamentVivaTransactionPayload({ ...params, product: purchaseProduct }, successUrl, failUrl);
-  const trialOperationId = trialGroupTarget
+  const managedOperationId = trialGroupTarget || levelOrigin
     ? trialGroupCheckoutOperationId(params.exerciseId, params.clientId || params.profile?.id || "", params.product.id, params.promoCode ?? null, params.product.source)
     : null;
+  const managedPath = trialGroupTarget ? "/lk/trial-group-bookings" : groupTrainingLevelPath;
 
   const result = await request<unknown>(
-    trialOperationId
-      ? `/lk/trial-group-bookings?operationId=${encodeURIComponent(trialOperationId)}`
+    managedOperationId
+      ? `${managedPath}?operationId=${encodeURIComponent(managedOperationId)}`
       : `${API_BASE}/end-user/api/v2/${TENANT_KEY}/transactions`,
     {
-      ...(trialOperationId ? { baseUrl: getServ2Origin() } : {}),
+      ...(managedOperationId ? { baseUrl: levelOrigin ?? getServ2Origin() } : {}),
       ...(purchaseSession ? { headers: { Authorization: `Bearer ${purchaseSession}` } } : {}),
       method: "POST",
       auth: true,
       retries: 0,
-      body: JSON.stringify(trialOperationId ? {
+      body: JSON.stringify(managedOperationId ? {
         exerciseId: params.exerciseId, productId: params.product.id,
         source: params.product.source, promoCode: params.promoCode ?? null,
       } : payload),
     },
   );
-  if (trialOperationId && (result.error || pickString(result.data, ["state"]) === "PENDING_CONFIRMATION")) {
+  if (managedOperationId && (result.error || pickString(result.data, ["state"]) === "PENDING_CONFIRMATION")) {
     paymentWatcher?.close();
     return { data: null, error: result.error || { status: 202,
       message: "Запись ожидает подтверждения. Повторите проверку; повторная оплата не создаётся.", raw: result.data }, status: result.status };
@@ -3628,7 +3635,7 @@ export async function apiCreateTournamentVivaTransaction(
   }
 
   const transactionId = extractTransactionId(result.data);
-  const bookingWatcher = transactionId && !residentDayPurchase
+  const bookingWatcher = transactionId && !residentDayPurchase && !levelOrigin
     ? await createVivaBookingWatcher(params.clientId, transactionId)
     : null;
   const responseBookingId = extractBookingId(result.data);
@@ -3645,11 +3652,11 @@ export async function apiCreateTournamentVivaTransaction(
       raw: result.data,
     } satisfies TournamentVivaPaymentResolution;
   }) ?? Promise.resolve<TournamentVivaPaymentResolution | null>(null);
-  const paymentResolutionPromises: Array<Promise<TournamentVivaPaymentResolution | null>> = residentDayPurchase ? [] : [
+  const paymentResolutionPromises: Array<Promise<TournamentVivaPaymentResolution | null>> = residentDayPurchase || levelOrigin ? [] : [
     watcherResolution,
     pollTournamentVivaPaymentResolution(params.exerciseId, transactionId),
   ];
-  if (transactionId) {
+  if (transactionId && !levelOrigin) {
     // The operation status is Viva's own checkout-link source; the websocket event alone
     // cannot recover a link that was created but never delivered.
     paymentResolutionPromises.unshift(

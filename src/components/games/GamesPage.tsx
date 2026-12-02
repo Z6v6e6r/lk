@@ -78,9 +78,11 @@ import {
   apiUpdatePadelGameResultSession,
   DEFAULT_PADEL_SPLIT_PAYMENT_PROMO_CONFIG,
   isPadelGameRecordRelevantToIdentity,
+  getServ2Origin,
   resolveExerciseCancellationState,
 } from "../../utils/apiClient";
 import { LEGACY_ROSTER_BRIDGE_ENABLED } from "../../consts/api_config";
+import { parseGameLevelRestriction } from "../../utils/gameLevelRestriction";
 import {
   apiAddCommunityMember,
   apiArchiveCommunityFeedPost,
@@ -4955,6 +4957,12 @@ export default function GamesPage({
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [ratingGame, setRatingGame] = useState(!CLUB_ON_SITE_BOOKING);
   const [minRating, setMinRating] = useState(1);
+  const [levelMinimum, setLevelMinimum] = useState("");
+  const [levelMaximum, setLevelMaximum] = useState("");
+  const levelSplitEnabled = import.meta.env.VITE_LK_GAME_LEVEL_SPLIT_LOCAL === "true"
+    && /^http:\/\/127\.0\.0\.1(?::[1-9]\d{0,4})?(?:\/[^?#]*)?$/.test(getServ2Origin())
+    && !CLUB_ON_SITE_BOOKING;
+
   const [maxRating, setMaxRating] = useState(4);
   const [publicCreatePreciseRatingRange, setPublicCreatePreciseRatingRange] = useState<PublicCreatePreciseRatingRange>(
     () => buildPreciseRatingRangeFromCoarse(1, 4),
@@ -10928,6 +10936,12 @@ export default function GamesPage({
     }
     if (!studioId || !selectedDate || !courtId || !time || !selectedSlotId) return;
     if (!validateGamePublicationFields()) return;
+    const levelRestriction = levelSplitEnabled ? parseGameLevelRestriction(levelMinimum, levelMaximum) : undefined;
+    if (levelSplitEnabled && levelRestriction === undefined) {
+      setPayError("Укажите обе границы уровня от 1 до 7.");
+      return;
+    }
+
     if (!splitPaymentAvailable) {
       setPaymentMode("self");
       setPayError("Раздельная оплата сейчас недоступна");
@@ -10992,6 +11006,7 @@ export default function GamesPage({
       && !creationController.signal.aborted && readAuthToken() === creationSession;
     try {
     const paymentResult = await apiCreatePadelSplitGamePayment({
+      ...(levelRestriction !== undefined ? { settings: { levelRestriction } } : {}),
       date: fromDate,
       fromTime,
       toTime,
@@ -11217,6 +11232,7 @@ export default function GamesPage({
         bookingIds: resolvedBookingIds,
       },
       settings: {
+        ...(levelRestriction !== undefined ? { levelRestriction } : {}),
         ratingGame: effectiveRatingGame,
         minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
         maxRating: effectiveRatingGame ? (RATING_LABELS[maxRating] ?? null) : null,
@@ -11348,6 +11364,9 @@ export default function GamesPage({
     effectiveRatingGame,
     minRating,
     maxRating,
+    levelMinimum,
+    levelMaximum,
+    levelSplitEnabled,
     isPrivate,
     participants,
     waitlistPlayers,
@@ -18174,6 +18193,22 @@ export default function GamesPage({
                     rows={4}
                   />
                 </label>
+              )}
+              {levelSplitEnabled && splitPaymentSelected && (
+                <fieldset disabled={loadingPay || gameCreationPending}>
+                  <legend>Уровень участников</legend>
+                  <label className="game-publish-field">
+                    <span className="game-publish-field-label">Минимальный</span>
+                    <input className="game-input" inputMode="decimal" value={levelMinimum}
+                      onChange={event => setLevelMinimum(event.target.value)} />
+                  </label>
+                  <label className="game-publish-field">
+                    <span className="game-publish-field-label">Максимальный</span>
+                    <input className="game-input" inputMode="decimal" value={levelMaximum}
+                      onChange={event => setLevelMaximum(event.target.value)} />
+                  </label>
+                  <small>Оставьте оба поля пустыми для игры без ограничения.</small>
+                </fieldset>
               )}
               {shouldShowPublicationJoinPriceField && (
                 <label className="game-publish-field">

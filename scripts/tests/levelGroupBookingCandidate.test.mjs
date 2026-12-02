@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { hubGatewaySource } from '../lib/eventPaymentSources.mjs';
+import { patchLevelManagedBookingSource } from '../lib/levelGroupBookingSources.mjs';
+import { trainingOwnerRouterSource } from '../patch_nodered_training_registration_owner.mjs';
+import { Harness } from './helpers/trainingRegistrationOwnerHarness.mjs';
+import { trialGroupNodes, TRIAL_BOOKING_ID } from '../prepare_trial_group_eligibility_candidate.mjs';
+import { composeLevelGroupBookingCandidate, LEVEL_GROUP_ROUTE } from '../prepare_level_group_booking_candidate.mjs';
+
+const read = path => fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const sha = value => createHash('sha256').update(value).digest('hex');
+const managedSource = read('nodered_subscription_booking_nodes/fn_subscription_booking_router.js');
+const trialNodes = trialGroupNodes('test-tab', 'test-client');
+const trial = trialNodes.find(node => node.id.endsWith('_router'));
+const source = [{ id: 'test-tab', type: 'tab' }, { id: 'test-client', type: 'mongodb4-client' },
+  { id: TRIAL_BOOKING_ID, type: 'function', func: managedSource }, ...trialNodes];
+const pins = { managed: sha(managedSource), trial: sha(trial.func) };
+const graph = composeLevelGroupBookingCandidate(source, pins);
+const candidateOrdinary = graph.find(node => node.id === 'lk_level_group_local_v1_router').func;
+const candidateManaged = graph.find(node => node.id === TRIAL_BOOKING_ID).func;
+const env = { VIVA_TENANT_KEY: 'synthetic', LK_TRAINING_LEVEL_MODE: 'enforce',
+  LK_TRAINING_LEVEL_CUP_ORIGIN: 'http://127.0.0.1:21001', LK_TRAINING_LEVEL_CUP_TOKEN: 'synthetic-unit-fixture-secret',
+  LK_TRAINING_LEVEL_VIVA_TENANT: 'synthetic', LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '605,1755',
+  LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN: 'http://127.0.0.1:21002' };
+const run = (body, localEnv = env) => {
+  const fn = new Function('msg', 'global', 'node', 'env', body);
+  return msg => fn(msg, { get() {}, set() {} }, { warn() {} }, { get: key => localEnv[key] });
+};
+const ordinary = run(candidateOrdinary);
+const managed = run(candidateManaged);
+const reply = (fn, msg, payload, statusCode = 200) => {
+  msg.payload = payload;
+  msg.statusCode = statusCode;
+  msg.responseUrl = msg.url;
+  return fn(msg);
+};
+const exercise = { id: 'synthetic-exercise', type: { id: 605 }, direction: { id: 3700 },
+  studio: { id: 'synthetic-station' }, timeFrom: new Date(Date.now() + 86400000).toISOString(),
+  timeTo: new Date(Date.now() + 90000000).toISOString() };
+const actor = { id: 'synthetic-actor', phone: '+70000000000' };
+const decision = (msg, patch = {}) => ({ schemaVersion: 1, requestId: msg.payload.requestId,
+  tenantId: 'synthetic', typeId: 605, directionId: 3700, enforced: true, shadow: false,
+  decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, rule: { minLevel: 3, maxLevel: 5.5 },
+  evaluatedAt: new Date().toISOString(), ...patch });
+const command = (fields = {}) => ({ _msgid: 'synthetic-preview',
+  req: { headers: { authorization: 'Bearer fixture' }, query: { operationId: 'synthetic-operation' } },
+  payload: { exerciseId: exercise.id, productId: 'synthetic-product', source: 'one-time', ...fields } });
+
+function prepareOrdinary(sourceName = 'one-time', promoCode = null, fields = {}) {
+  const msg = command({ source: sourceName, promoCode });
+  assert.ok(ordinary(msg)[0]);
+  assert.match(msg.url, /^http:\/\/127\.0\.0\.1:21002\/.*\/profile$/);
+  assert.ok(reply(ordinary, msg, actor)[1]);
+  assert.ok(reply(ordinary, msg, [])[1]);
+  assert.ok(reply(ordinary, msg, [])[0]);
+  assert.match(msg.url, /\/bookings\?size=1000$/);
+  assert.ok(reply(ordinary, msg, { last: true, content: [], totalElements: 0 })[0]);
+  const product = { id: 'synthetic-product', name: 'Synthetic product',
+    type: sourceName === 'subscription' ? 'SUBSCRIPTION' : 'SERVICE', ...fields };
+  const target = { ...exercise, availableClientOneTimes: [product] };
+  assert.ok(reply(ordinary, msg, target)[0]);
+  assert.match(msg.url, sourceName === 'subscription' ? /products\/subscriptions/ : /products\/one-times/);
+  assert.ok(reply(ordinary, msg, [product])[0]);
+  assert.ok(reply(ordinary, msg, target)[0]);
+  assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+  assert.equal(msg.payload.clientId, actor.id);
+  assert.equal(msg.payload.vivaTypeId, 605);
+  assert.equal(msg.headers.Authorization, undefined);
+  return msg;
+}
+
+test('LEVEL graph pins existing owners and adds its own route with shared operation store', () => {
+  assert.deepEqual(graph.filter(node => node.url === LEVEL_GROUP_ROUTE).map(node => node.method), ['post', 'options']);
+  assert.throws(() => composeLevelGroupBookingCandidate(graph, pins), /pinned/);
+  assert.throws(() => composeLevelGroupBookingCandidate(source, { ...pins, trial: 'wrong' }), /pinned/);
+  assert.equal(graph.find(node => node.id === 'lk_level_group_local_v1_find').collection, 'lk_trial_group_checkout_ops');
+  assert.match(hubGatewaySource(), /lk1_ingress_reclaim/);
+});
+
+test('preview returns the range and refusal without a booking or transaction branch', () => {
+  const msg = command({ action: 'check' });
+  assert.ok(ordinary(msg)[0]);
+  assert.ok(reply(ordinary, msg, actor)[0]);
+  assert.ok(reply(ordinary, msg, exercise)[0]);
+  const response = reply(ordinary, msg, decision(msg, { decision: 'DENY', code: 'OUT_OF_RANGE' }));
+  assert.ok(response[4]);
+  assert.equal(msg.statusCode, 409);
+  assert.deepEqual(msg.payload.range, { minLevel: 3, maxLevel: 5.5 });
+  assert.equal(msg.payload.details.code, 'LEVEL_NOT_ALLOWED');
+  assert.equal(response[2], null);
+});
+
+test('ordinary purchase, owned visit, pack and promo dispatch only after exact ALLOW and insert ACK', () => {
+  for (const [sourceName, promo] of [['one-time', null], ['client-one-time', null], ['subscription', null], ['one-time', 'synthetic-promo']]) {
+    const msg = prepareOrdinary(sourceName, promo, sourceName === 'subscription'
+      ? { productId: 'synthetic-product', id: undefined, subscriptionId: 'synthetic-subscription' } : {});
+    const insert = reply(ordinary, msg, decision(msg));
+    assert.ok(insert[2]);
+    assert.equal(insert[0], null);
+    const row = msg.payload[0];
+    assert.equal(row.levelAdmission.typeId, 605);
+    assert.doesNotMatch(JSON.stringify(row), /Bearer|70000000000/);
+    const send = reply(ordinary, msg, { acknowledged: true, insertedId: row._id });
+    assert.ok(send[0]);
+    assert.equal(msg.method, 'POST');
+    assert.match(msg.url, /^http:\/\/127\.0\.0\.1:21002\/.*\/transactions$/);
+    assert.equal(msg.payload.promoCode, promo);
+    assert.equal(msg.payload.products[0].type, sourceName === 'subscription' ? 'SUBSCRIPTION' : 'SERVICE');
+    assert.equal(msg.headers['x-cup-training-eligibility-token'], undefined);
+    if (sourceName === 'subscription') {
+      assert.equal(msg.payload.products[0].subscriptionId, 'synthetic-subscription');
+      assert.equal(msg.payload.products[0].clientSubscriptionId, undefined);
+    }
+  }
+});
+
+test('new provider writes are zero for missing level, malformed response, wrong binding or unavailable CUP', () => {
+  for (const [patch, code, http] of [
+    [{ decision: 'DENY', code: 'LEVEL_UNKNOWN' }, 'PLAYER_LEVEL_REQUIRED', 409],
+    [{ decision: 'DENY', code: 'LEVEL_IDENTITY_CONFLICT' }, 'LEVEL_IDENTITY_CONFLICT', 409],
+    [{ decision: 'DENY', code: 'SOURCE_UNAVAILABLE', retryable: true }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
+    [{ typeId: 847 }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
+    [{ requestId: 'unrelated' }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
+    [{ code: 'GUARD_DISABLED', enforced: false }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
+  ]) {
+    const msg = prepareOrdinary();
+    const response = reply(ordinary, msg, decision(msg, patch));
+    assert.equal(response[0], null);
+    assert.equal(response[2], null);
+    assert.equal(msg.statusCode, http);
+    assert.equal(msg.payload.details.code, code);
+  }
+});
+
+test('replays an existing transaction before querying CUP even after a level change', () => {
+  const msg = command();
+  assert.ok(ordinary(msg)[0]);
+  assert.ok(reply(ordinary, msg, actor)[1]);
+  const ctx = msg._subscriptionBooking;
+  assert.ok(reply(ordinary, msg, [{
+    _id: ctx.targetKey, tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId, exerciseId: ctx.exerciseId,
+    state: 'CREATED', fingerprint: ctx.fingerprint, transactionId: 'existing-transaction',
+  }])[0]);
+  assert.equal(msg.method, 'GET');
+  assert.match(msg.url, /transactions\/existing-transaction\/status$/);
+  assert.ok(reply(ordinary, msg, { id: 'existing-transaction', clientId: actor.id })[4]);
+});
+
+test('legacy managed ingress must evaluate a fresh target before the first operation insert', () => {
+  const msg = { payload: [], _subscriptionBooking: { step: 'operation_find', caller: 'http', action: 'book',
+    tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone, authHeader: 'Bearer fixture',
+    operationId: 'managed-attempt', operationKey: 'managed-key', clientSubscriptionId: 'synthetic-subscription',
+    exerciseId: exercise.id, serviceDate: '2099-12-01', category: 'group_training',
+    managedEnforcement: { enabled: false }, dailyLimitBookings: [], cancelledSubscriptionBookings: [] } };
+  const read = managed(msg);
+  assert.ok(read[0]);
+  assert.equal(read[2], null);
+  assert.match(msg.url, /exercises\/synthetic-exercise$/);
+  assert.ok(reply(managed, msg, exercise)[0]);
+  assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+  const deny = reply(managed, msg, decision(msg, { decision: 'DENY', code: 'OUT_OF_RANGE' }));
+  assert.equal(deny[0], null);
+  assert.equal(deny[2], null);
+  assert.equal(msg.statusCode, 409);
+});
+
+
+test('training configuration failure does not stop positively identified non-training managed bookings', () => {
+  const malformed = run(candidateManaged, { ...env, LK_TRAINING_LEVEL_CUP_ORIGIN: 'invalid' });
+  const msg = { payload: [], _subscriptionBooking: { step: 'operation_find', caller: 'http', action: 'book',
+    tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone, authHeader: 'Bearer fixture',
+    operationId: 'managed-attempt', operationKey: 'managed-key', clientSubscriptionId: 'synthetic-subscription',
+    exerciseId: exercise.id, serviceDate: '2099-12-01', category: 'tournament',
+    managedEnforcement: { enabled: false }, dailyLimitBookings: [], cancelledSubscriptionBookings: [] } };
+  assert.ok(malformed(msg)[0]);
+  const out = reply(malformed, msg, { ...exercise, type: { id: 840 }, name: 'Турнир', direction: null });
+  assert.ok(out[2], JSON.stringify(msg.payload));
+});
+
+test('legacy managed preaccept is bound to the same decision before the first provider dispatch', () => {
+  const fixture = new Function('msg', 'global', 'flow', 'node', 'env', candidateManaged);
+  const writer = msg => fixture(msg, { get: key => key === 'vivacrm_access_token' ? 'fixture-admin' : undefined },
+    { get() {} }, { warn() {} }, { get: key => env[key] });
+  const msg = { payload: [], _subscriptionBooking: { step: 'operation_find', caller: 'http', action: 'book',
+    tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone, authHeader: 'Bearer fixture',
+    operationId: 'managed-attempt', operationKey: 'managed-key', clientSubscriptionId: 'synthetic-subscription',
+    exerciseId: exercise.id, serviceDate: '2099-12-01', category: 'group_training',
+    managedEnforcement: { enabled: false }, dailyLimitBookings: [], cancelledSubscriptionBookings: [] } };
+  assert.ok(writer(msg)[0]);
+  assert.ok(reply(writer, msg, exercise)[0]);
+  const inserted = reply(writer, msg, decision(msg));
+  assert.ok(inserted[2]);
+  assert.equal(msg.payload.levelAdmission.typeId, 605);
+  assert.ok(reply(writer, msg, { acknowledged: true, insertedId: 'managed-key' })[3]);
+  assert.equal(msg._subscriptionBooking.levelGroupDispatch.operationId, 'managed-attempt');
+  assert.ok(reply(writer, msg, { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null })[0]);
+  assert.equal(msg.method, 'GET');
+  assert.match(msg.url, /exercises\/synthetic-exercise$/);
+});
+
+test('private training keeps the signed owner and queries CUP before the canonical booking', () => {
+  class PrivateFixture extends Harness {
+    constructor(allow) {
+      super({ env: { ...env, LK_TRAINING_LEVEL_VIVA_TENANT: 'iSkq6G' } });
+      this.allow = allow;
+      this.functions.canonical = this.compile(patchLevelManagedBookingSource(trainingOwnerRouterSource()));
+    }
+    http(msg) {
+      if (!msg.url.endsWith('/internal/training-eligibility/evaluate')) return super.http(msg);
+      assert.equal(msg._subscriptionBooking.trainingRegistration.recoveryOnly, false);
+      assert.equal(msg.headers.Authorization, undefined);
+      assert.equal(msg.headers['x-cup-training-eligibility-token'], env.LK_TRAINING_LEVEL_CUP_TOKEN);
+      this.calls.push({ kind: 'cup', step: msg._subscriptionBooking.step });
+      msg.responseUrl = msg.url;
+      msg.statusCode = 200;
+      msg.payload = decision(msg, { tenantId: 'iSkq6G', directionId: 1001,
+        decision: this.allow ? 'ALLOW' : 'DENY', code: this.allow ? 'ELIGIBLE' : 'OUT_OF_RANGE' });
+    }
+  }
+  for (const allow of [false, true]) {
+    const fixture = new PrivateFixture(allow);
+    const result = fixture.run();
+    const cupRead = fixture.calls.findIndex(call => call.kind === 'cup');
+    const providerWrite = fixture.calls.findIndex(call => call.method === 'POST' && call.url.startsWith('https://api.vivacrm.ru'));
+    assert.ok(cupRead >= 0);
+    if (allow) {
+      assert.equal(result.payload.status, 'CONFIRMED', JSON.stringify(result.payload));
+      assert.ok(providerWrite > cupRead);
+    } else {
+      assert.notEqual(result.payload.status, 'CONFIRMED');
+      assert.equal(providerWrite, -1);
+      assert.equal(fixture.calls.some(call => call.kind === 'insert' && call.step === 'operation_insert'), false);
+    }
+  }
+});

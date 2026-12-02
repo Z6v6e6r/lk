@@ -1,0 +1,92 @@
+const levelGroupVivaOrigin = () => env.get('LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN');
+const envTenantForLevel = () => trialId(env.get('VIVA_TENANT_KEY'));
+function levelGroupLocalReady(tenantKey) {
+  return typeof tenantKey === 'string' && /^[A-Za-z0-9_-]+$/.test(tenantKey)
+    && env.get('LK_TRAINING_LEVEL_VIVA_TENANT') === tenantKey && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(levelGroupVivaOrigin() || '');
+}
+function levelGroupOrdinaryPolicy() {
+  const tenantKey = envTenantForLevel();
+  return levelGroupLocalReady(tenantKey) ? { tenantKey, mode: 'off', checkoutMode: 'enabled' }
+    : { code: 'LEVEL_GROUP_CHECKOUT_DISABLED' };
+}
+function levelGroupCheckoutFailure(outcome) {
+  const response = trialFinish(outcome.status, outcome.code);
+  msg.payload = { message: outcome.message, details: { code: outcome.code }, range: outcome.range ?? null };
+  return response;
+}
+function levelGroupReturnUrls(exerciseId) {
+  const base = levelGroupVivaOrigin() + '/group?exerciseId=' + encodeURIComponent(exerciseId);
+  const successUrl = base + '&payment=success';
+  const failUrl = base + '&payment=failed';
+  return { successUrl, baseRedirectUrl: successUrl, redirectUrl: successUrl, returnUrl: successUrl,
+    successRedirectUrl: successUrl, failUrl, failRedirectUrl: failUrl, failureRedirectUrl: failUrl };
+}
+function levelGroupOffer(row, source) {
+  if (!levelGroupRecord(row)) return null;
+  const read = keys => keys.map(key => row[key]).find(value => typeof value === 'string' && value.trim())?.trim();
+  const id = read(['id', 'productId', 'subscriptionId', 'clientSubscriptionId', 'oneTimeId', 'clientOneTimeId', 'uuid']);
+  if (!id) return null;
+  const type = read(['productType', 'type'])?.toUpperCase()
+    || (source === 'subscription' ? 'SUBSCRIPTION' : 'SERVICE');
+  return { id, type, name: read(['name', 'title', 'displayName']) || 'Продукт Viva',
+    clientSubscriptionId: read(['clientSubscriptionId']), subscriptionId: read(['subscriptionId']) };
+}
+function levelGroupSubscriptionFields(row, source) {
+  if (source !== 'subscription') return {};
+  return {
+    ...(row.clientSubscriptionId ? { clientSubscriptionId: row.clientSubscriptionId } : {}),
+    ...(row.subscriptionId ? { subscriptionId: row.subscriptionId } : {}),
+  };
+}
+function levelGroupReadExistingBookings(ctx) {
+  return trialHttp(ctx, 'level_group_existing_bookings',
+    `${levelGroupVivaOrigin()}/end-user/api/v2/${ctx.tenantKey}/bookings?size=1000`);
+}
+function levelGroupExistingBookingResult(ctx) {
+  const response = msg.payload;
+  // Until provider pagination and the old writer are qualified, an incomplete list
+  // cannot establish that this player is free to initiate a new checkout.
+  const url = levelGroupVivaOrigin() + '/end-user/api/v2/' + ctx.tenantKey + '/bookings?size=1000';
+  if (!trialCheckoutHttpVerified() || msg.url !== url || !levelGroupRecord(response) || response.last !== true
+    || !Array.isArray(response.content) || response.totalElements !== response.content.length
+    || response.content.some(row => !levelGroupRecord(row) || !trialId(row.exercise?.id ?? row.exerciseId))) {
+    return levelGroupCheckoutFailure(levelGroupUnavailable());
+  }
+  if (response.content.some(row => trialId(row.exercise?.id ?? row.exerciseId) === ctx.exerciseId)) {
+    return trialCheckoutPending();
+  }
+  return trialHttp(ctx, 'checkout_exercise',
+    `${levelGroupVivaOrigin()}/end-user/api/v1/${ctx.tenantKey}/exercises/${encodeURIComponent(ctx.exerciseId)}`);
+}
+function levelGroupCheckoutCheck(ctx, exercise) {
+  return levelGroupCheckoutEvaluate(ctx, exercise, 'check');
+}
+function levelGroupCheckoutEvaluate(ctx, exercise, resume) {
+  const target = levelGroupTarget(exercise, ctx.exerciseId);
+  const requestId = ctx.operationId || msg._msgid;
+  const output = levelGroupBegin(ctx, target, requestId, resume, (url, payload, headers) => {
+    const outputs = trialHttp(ctx, 'level_group_checkout_evaluate', url);
+    msg.method = 'POST';
+    msg.headers = headers;
+    msg.payload = payload;
+    delete msg.responseUrl;
+    delete msg.statusCode;
+    return outputs;
+  });
+  return output || levelGroupCheckoutFailure(levelGroupUnavailable());
+}
+function levelGroupCheckoutResult(ctx) {
+  const read = ctx.levelGroupRead;
+  const resume = read?.resume;
+  const outcome = levelGroupReadResult(ctx);
+  delete ctx.levelGroupRead;
+  if (outcome.code && read?.mode === 'shadow') node.warn({ code: outcome.code, mode: 'shadow' });
+  if (outcome.status !== 200 && read?.mode !== 'shadow') return levelGroupCheckoutFailure(outcome);
+  if (resume === 'check') return trialCheckoutResponse({ range: outcome.range ?? null, allowed: true });
+  if (resume === 'checkout') {
+    ctx.levelGroupAdmission = { typeId: read.typeId, directionId: read.directionId, mode: read.mode,
+      decidedAt: new Date().toISOString(), code: outcome.code ?? null };
+    return levelGroupCheckoutInsert(ctx);
+  }
+  return levelGroupCheckoutFailure(levelGroupUnavailable());
+}
