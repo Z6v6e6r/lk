@@ -75,7 +75,7 @@ function response(body, status = 200) {
   return { status, headers: { get: () => "application/json" }, async text() { return JSON.stringify(body); } };
 }
 
-function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
+function harness(engineConfig, createPolicy = () => ({ allowed: true }), options = {}) {
   const state = { paid: false, failed: false, subscription: null, createCalls: 0, activationCalls: 0, cupCalls: 0,
     now: NOW.getTime(), lastCreateBody: null };
   const fetchImpl = async (url) => {
@@ -123,7 +123,7 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
       discounts: { async quote({ baseAmountMinor }) { return { discountLines: [], totalMinor: baseAmountMinor }; } },
     });
   };
-  const api = createResidencyLifecycleApi({ createLifecycle, createPolicy });
+  const api = createResidencyLifecycleApi({ createLifecycle, createPolicy, ...options });
   return { api, state, store };
 }
 
@@ -417,4 +417,61 @@ test("a failed provider payment is terminal and visible through the order endpoi
   const read = await api.handle(req("GET", "/lk/residency/orders/" + created.body.order.orderId));
   assert.equal(read.body.state, ORDER_STATES.PAYMENT_FAILED);
   assert.equal(read.body.payment.paymentUrl, null);
+});
+
+test("training return recovers a lost checkout acknowledgement by owned key through paid activation", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const { api, state, store } = harness({ returnTargets: { widget: target, lk1training: target } },
+    () => ({ allowed: true }), { sequentialTraining: true, pilotPolicy: () => ({ allowed: true, canCreate: true }) });
+  const headers = { "Idempotency-Key": KEY, "X-Residency-Return-Target": "lk1training" };
+  const lookup = (key = KEY, who = actor) =>
+    api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined, { "Idempotency-Key": key }, who));
+  const consent = { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID };
+  assert.equal((await api.handle(req("GET", "/lk/residency/pilot-access"))).body.sequentialTraining, true);
+  assert.equal((await lookup()).statusCode, 404);
+  assert.equal(state.createCalls, 0);
+  // Drop the create response. All following browser recovery reads use the original key.
+  assert.equal((await api.handle(req("POST", "/lk/residency/orders", consent, headers))).statusCode, 200);
+  const pending = await lookup();
+  assert.equal(pending.body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(pending.body.activeSubscriptionId, null);
+  const orderId = pending.body.orderId;
+  assert.equal((await lookup(KEY2)).statusCode, 404);
+  assert.equal((await lookup(KEY, { ...actor, userId: "another-user" })).statusCode, 404);
+  assert.equal((await lookup(KEY, { ...actor, tenantId: "foreign-tenant" })).statusCode, 404);
+  assert.deepEqual(store.orders.get(orderId).revision, pending.body.revision);
+  state.paid = true;
+  state.now = Date.parse("2026-11-18T09:06:00.000Z");
+  const verify = eventId => api.handle(req("POST", "/lk/residency/orders/" + orderId + "/reconcile",
+    { eventId }, { "Idempotency-Key": KEY2 + eventId }));
+  await verify("training-first-check");
+  const activationPending = await lookup();
+  assert.equal(activationPending.body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(activationPending.body.payment.status, "PAID");
+  assert.equal(activationPending.body.activeSubscriptionId, null);
+  assert.equal(activationPending.body.payment.paymentUrl, null);
+  state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
+    purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
+  await verify("training-next-check");
+  const active = await lookup();
+  assert.equal(active.body.state, ORDER_STATES.ACTIVE);
+  assert.equal(active.body.orderId, orderId);
+  assert.equal(active.body.activeSubscriptionId, SUB);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders?state=unresolved"))).body.count, 0);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders/" + orderId))).body.activeSubscriptionId, undefined);
+  assert.equal(state.createCalls, 1);
+});
+
+test("training capability and order lookup stay closed outside the dedicated checkout", async () => {
+  const { api, state } = harness();
+  const consent = { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID };
+  const headers = { "Idempotency-Key": KEY };
+  const refused = await api.handle(req("POST", "/lk/residency/orders", consent,
+    { ...headers, "X-Residency-Return-Target": "lk1training" }));
+  assert.equal(refused.statusCode, 503);
+  assert.equal(state.createCalls, 0);
+  assert.equal((await api.handle(req("POST", "/lk/residency/orders", consent, headers))).statusCode, 200);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined, headers))).statusCode, 404);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined))).statusCode, 400);
+  assert.equal(state.createCalls, 1);
 });

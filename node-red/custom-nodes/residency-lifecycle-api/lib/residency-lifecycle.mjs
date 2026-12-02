@@ -832,6 +832,20 @@ export function createResidencyLifecycle(deps) {
     return { order: publicOrder(order) };
   }
 
+  async function readPurchaseAttempt({ tenantId, userId, idempotencyKey }) {
+    const keyHash = sha256(tenantId + "\n" + userId + "\n" + validateIdempotencyKey(idempotencyKey));
+    const order = await store.findOrderByKey(tenantId, keyHash);
+    if (!order || order.tenantId !== tenantId || order.userId !== userId || order.returnTarget !== "lk1training") {
+      fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    }
+    const view = publicOrder(order);
+    return {
+      ...view,
+      activeSubscriptionId: view.state === ORDER_STATES.ACTIVE && view.payment.status === "PAID"
+        && uuid(order.activation.clientSubscriptionId) ? order.activation.clientSubscriptionId : null,
+    };
+  }
+
   async function listOrders(query) {
     if (!query || !text(query.tenantId, 128) || !text(query.userId, 128)) {
       fail(401, "RESIDENCY_AUTH_REQUIRED", "Authentication required");
@@ -1588,6 +1602,7 @@ export function createResidencyLifecycle(deps) {
     createOrder,
     getOrder,
     listOrders,
+    readPurchaseAttempt,
     getPayment,
     reconcile,
     cancel,

@@ -84,6 +84,8 @@ function readReturnTargets(env, successUrl, failUrl) {
   return { targets, error: null };
 }
 
+const TRAINING_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleTrainingReturn=1";
+
 function readConfig(env) {
   const enabled = readEnv(env, "LK_RESIDENCY_LIFECYCLE_ENABLED", "false") === "true";
   const vivaBaseUrl = readEnv(env, "LK_RESIDENCY_LIFECYCLE_VIVA_API_URL", DEFAULT_VIVA);
@@ -319,6 +321,9 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               allowOrigin: config.allowOrigin,
               previewOnly: config.previewOnly,
               ...createAdmissionPolicies(config),
+              sequentialTraining: config.externalGuard && config.createAudience === "pilot"
+                && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
+                && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
               createLifecycle: (actor) => {
                 const ports = provider.createVivaCupResidencyPorts({
                   fetch: globalThis.fetch,

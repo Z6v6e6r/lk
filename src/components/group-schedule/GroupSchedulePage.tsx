@@ -71,6 +71,8 @@ import {
   matchGroupScheduleSubscriptionDiscount,
   type GroupScheduleSubscriptionQuote,
 } from "../../utils/groupScheduleSubscriptionDiscount";
+import { RESIDENCY_TRAINING_RETURN } from "../../residency/residencyTrainingSequence";
+import { ReturnedResidencyTraining, StartResidencyForTraining } from "./ResidencyTrainingSequence";
 import "./GroupSchedulePage.css";
 
 interface GroupSchedulePageProps {
@@ -773,6 +775,22 @@ export default function GroupSchedulePage({
   );
 
   const selectedTraining = selectedDetail;
+  const residencyTrainingReference = useMemo(() => {
+    const references = new URLSearchParams(window.location.search).getAll(RESIDENCY_TRAINING_RETURN);
+    return references.length ? references.length === 1 && references[0] || "invalid" : null;
+  }, []);
+  const residencyTrainingTarget = useMemo(() => {
+    const startsAt = Date.parse(selectedDetail?.timeFrom ?? "");
+    return selectedDetail?.date && Number.isFinite(startsAt)
+      ? { exerciseId: selectedDetail.id, date: selectedDetail.date, startsAt } : null;
+  }, [selectedDetail]);
+  const returningWithResidency = Boolean(residencyTrainingReference && selectedId === initialExerciseId);
+  const residencyTrainingEligible = Boolean(residencyTrainingTarget && !scope && !getLkPilotAssetBase() && !subscriptionUsageShadowEnabled
+    && selectedDetail?.status === "AVAILABLE" && !selectedDetail.inBooking && !selectedDetail.inWaitlist
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected
+    && !topokratyTrainingSelected && !patriotsTournamentSelected && selectedDetail.directionId !== 6538
+    && !isTrialGroupTraining(selectedDetail));
+
   const discountContextKey = `${selectedId}:${checkout?.profile?.id}:${patriotsTournamentSelected}`;
   const discountPending = Boolean(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyExcluded
     && (discountLoading || discountResolvedFor !== discountContextKey));
@@ -1418,7 +1436,19 @@ export default function GroupSchedulePage({
                       </div>
                     )}
 
-                    {!subscriptionUsageShadowEnabled
+                    {returningWithResidency && !registrationLoading && !isRegistered && (
+                      residencyTrainingEligible && residencyTrainingTarget && residencyTrainingReference && checkout?.profile?.id
+                        ? <ReturnedResidencyTraining key={JSON.stringify([residencyTrainingTarget, checkout.profile.id])}
+                            reference={residencyTrainingReference} target={residencyTrainingTarget}
+                            actorId={checkout.profile.id} tariffs={checkout.oneTimes} busy={actionLoading}
+                            book={quote => completeRegistration(selectedTraining, checkout, buildGroupScheduleSubscriptionDiscountProduct(quote))} />
+                        : <p role="status">Запись со скидкой на исходную тренировку пока недоступна.</p>
+                    )}
+                    {!returningWithResidency && residencyTrainingEligible && residencyTrainingTarget
+                      && checkout?.profile?.id && checkout.oneTimes.length > 0 && !registrationLoading && !isRegistered && (
+                      <StartResidencyForTraining key={residencyTrainingTarget.exerciseId} target={residencyTrainingTarget} />
+                    )}
+                    {!returningWithResidency && !subscriptionUsageShadowEnabled
                       && !registrationLoading
                       && !isRegistered
                       && !trialBookingBlocked

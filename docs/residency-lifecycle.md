@@ -742,3 +742,33 @@ separate approvals. This source change performs none of them.
   fresh `flows.json` pulled at apply time.
 - Index apply, custom-node install, flow import, flags and deployment are separate
   operational steps; the exact packet is `docs/residency-pilot-install.md`.
+
+## Sequential checkout from the ordinary group training card
+
+This path is available only in the authenticated personal pilot. The training card
+stores the actor binding, exercise ID, date and start time in the same tab before
+showing the purchase. The only supported product is the 30-day, 79,000-minor-unit
+RUB residency SKU. The existing external-purchase guard and provider creation
+path handle the single checkout.
+
+The server advertises the capability only for an open personal pilot with the
+external-purchase guard enabled and an explicit `lk1training` target. Both
+configured bank outcomes must point to
+`https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleTrainingReturn=1`.
+The ordinary lifecycle return keeps its existing target. Creating this candidate
+does not configure, install or enable either pilot in production.
+
+A lost response is recovered via authenticated `GET /lk/residency/orders?state=attempt`
+with the original `Idempotency-Key` header. The lookup is read-only and scoped to the
+actor, tenant, key and dedicated return target. Browser refresh and bank return
+never call create. The supported recovery button reconciles only this order. A
+paid order still awaiting activation offers no payment link. An unconfirmed
+outcome keeps the browser attempt held for recovery or support.
+
+The active order lookup returns its active Viva subscription instance. The
+ordinary training card obtains a new preview for just that instance and checks the
+actor, exercise, exact start time, tariff, discount and expiry before offering
+the separate booking. The price preview and order servicing run on their own
+boundaries. The final booking still requires a user action and the existing
+server-side admission and price checks. Opening a different browser/tab without
+the saved target can still be handled by the existing order support procedure.
