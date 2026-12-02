@@ -10,7 +10,8 @@ export const phone = '+7' + '9990000000';
 export const inventory = 'ab_leto_20260910_epoch_friendship';
 export const product = { id: 'fixture-monthly-product', name: 'Monthly', type: 'SUBSCRIPTION', cost: 980000, validityDays: 30 };
 export const actorToken = 'fixture-actor-token-never-live';
-export const environment = { LK_MONTHLY_FRIENDSHIP_API_ENABLED: 'true', LK_MONTHLY_FRIENDSHIP_API_ISSUER: 'https://fixture.invalid',
+export const environment = { LK_MONTHLY_FRIENDSHIP_API_ENABLED: 'true', LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED: 'true',
+  LK_MONTHLY_FRIENDSHIP_API_RECOVERY_ENABLED: 'true', LK_MONTHLY_FRIENDSHIP_API_ISSUER: 'https://fixture.invalid',
   LK_MONTHLY_FRIENDSHIP_API_AUDIENCE: 'monthly-owner', LK_MONTHLY_FRIENDSHIP_API_KEY_ID: 'fixture-monthly',
   LK_MONTHLY_FRIENDSHIP_API_PUBLIC_KEY_PEM: keys.publicKey.export({ type:'spki',format:'pem' }), LK_MONTHLY_FRIENDSHIP_API_TENANT_ID: uid(1) };
 export const bodyFor = (mode, q) => mode === 'purchase' ? { contract: api.version, offerId: api.offerId, expectedRevision: q.revision, amountMinor: q.amountMinor, currency: 'RUB' }
@@ -42,10 +43,10 @@ export function matches(row, query) {
     return api.stable(current)===api.stable(v);
   });
 }
-export function harness({ rows=[], globals={} }={}) {
+export function harness({ rows=[], globals={}, functionSource=monthlyFriendshipApiSource() }={}) {
   let nowMs=at;
   class Clock extends Date { constructor(...args) { super(...(args.length?args:[nowMs])); } static now(){return nowMs;} }
-  const runFunction=vm.runInNewContext('(function(msg,env,global,node,nodeCrypto){'+monthlyFriendshipApiSource()+'\n})',{Buffer,URL,Date:Clock,Intl});
+  const runFunction=vm.runInNewContext('(function(msg,env,global,node,nodeCrypto){'+functionSource+'\n})',{Buffer,URL,Date:Clock,Intl});
   const settings={...environment},values={ monthly_friendship_custody_binding:{version:1,enabled:true,tenantId:uid(1),inventoryId:inventory},
     subscription_counter_epoch_started_at:'2026-09-10T07:00:00.000Z',summer_subscription_sales_20260909_enabled:true,
     summer_subscription_friendship_product_id:product.id,summer_subscription_friendship_product_name:product.name,

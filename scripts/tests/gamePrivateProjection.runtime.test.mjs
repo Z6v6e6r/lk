@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import { once } from 'node:events';
 import { candidateFunctions, fixture, getPublic, phone, applyFixtureUpdate } from './helpers/gamePrivateProjectionFixture.mjs';
 
 const runtimeRoot = process.env.NODERED_RUNTIME_ROOT;
@@ -16,12 +17,10 @@ test('native Node-RED 4.0.9 PATCH pipeline preserves private data and organizer 
     const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'private-projection-runtime-'));
     const game = fixture(), counters = { writes: 0, followups: 0 };
     const app = express(), server = http.createServer(app);
-    RED.init(server, { userDir, flowFile: 'flows.json', httpAdminRoot: '/', httpNodeRoot: '/api', disableEditor: true,
+    RED.init(server, { userDir, flowFile: 'flows.json', httpAdminRoot: false, httpNodeRoot: '/api', disableEditor: true,
       functionExternalModules: false, functionGlobalContext: { game, counters, applyFixtureUpdate },
       logging: { console: { level: 'off' } } });
-    app.use(RED.httpAdmin); app.use('/api', RED.httpNode);
-    const deployed = new Set();
-    RED.events.on('runtime-event', event => { if (event.id === 'runtime-deploy') deployed.add(event.payload.revision); });
+    app.use('/api', RED.httpNode);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
     const request = (url, options) => fetch(base + url, { ...options, signal: AbortSignal.timeout(10000) });
@@ -39,15 +38,19 @@ test('native Node-RED 4.0.9 PATCH pipeline preserves private data and organizer 
     ];
     flows.forEach(node => { if (node.type !== 'tab') Object.assign(node, { x: 0, y: 0 }); });
     try {
-      await RED.start();
-      const before = await (await request('/flows', { headers: { 'Node-RED-API-Version': 'v2' } })).json();
-      const deploy = await request('/flows', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Node-RED-API-Version': 'v2', 'Node-RED-Deployment-Type': 'nodes' }, body: JSON.stringify({ rev: before?.rev, flows }) });
-      assert.equal(deploy.status, 200); const { rev } = await deploy.json();
-      for (let i = 0; i < 500 && !deployed.has(rev); i++) await new Promise(resolve => setTimeout(resolve, 10));
-      assert.ok(deployed.has(rev)); assert.deepEqual(counters, { writes: 0, followups: 0 });
+      fs.writeFileSync(path.join(userDir, 'flows.json'), JSON.stringify(flows), { flag: 'wx', mode: 0o600 });
+      // RED.start() resolves before the initial flows are active. A deploy ACK
+      // during that window can arrive before any HTTP input has registered.
+      const started = once(RED.events, 'flows:started', { signal: AbortSignal.timeout(8000) });
+      await Promise.all([RED.start(), started]);
+      assert.ok(RED.nodes.getNode('entry'), 'the synthetic PATCH input is active');
+      assert.deepEqual(counters, { writes: 0, followups: 0 });
       const patch = async body => {
         const response = await request('/api/lk/games/fixture-game', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        return { status: response.status, body: await response.json() };
+        const text = await response.text();
+        assert.match(response.headers.get('content-type') || '', /^application\/json(?:;|$)/i,
+          `Synthetic PATCH returned HTTP ${response.status}: ${text.slice(0, 160)}`);
+        return { status: response.status, body: JSON.parse(text) };
       };
       const projected = getPublic(game);
       assert.equal((await patch({ organizer: projected.organizer })).status, 409);

@@ -1,7 +1,7 @@
 // Concrete monthly Friendship custody. This is not the annual tier/quota kernel.
 // Callers own actor verification, complete inventory reads and the existing monthly
 // limit calculation. Only an acknowledged exact CAS may authorize provider POST.
-export function createMonthlyFriendshipCustody() {
+export function createMonthlyFriendshipCustody(URLParser = globalThis.URL) {
   const kind = 'MONTHLY_FRIENDSHIP_CUSTODY_V1';
   const hasControls = value => Array.from(value).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
   const text = x => typeof x === 'string' && x.length > 0 && x.length <= 256 && x.trim() === x && !hasControls(x);
@@ -108,7 +108,7 @@ export function createMonthlyFriendshipCustody() {
   };
   const paymentUrl = value => {
     if (typeof value !== 'string' || value.length > 4096 || (/[\s\\]/u.test(value) || hasControls(value))) return false;
-    try { const u = new URL(value); return u.protocol === 'https:' && !u.username && !u.password && !u.hash
+    try { const u = new URLParser(value); return u.protocol === 'https:' && !u.username && !u.password && !u.hash
       && !!u.hostname && !/^\[|^[\d.]+$/.test(u.hostname) && !['localhost','localhost.localdomain'].includes(u.hostname)
       && !u.hostname.endsWith('.localhost') && !u.hostname.endsWith('.local'); } catch { return false; }
   };
@@ -185,4 +185,4 @@ export function createMonthlyFriendshipCustody() {
   return { kind, stable, id, initial, validate, lookup, reserve, dispatch, acknowledgedDispatch, result, confirm, countingRows, paymentUrl, observation, observationMatches };
 }
 export const monthlyFriendshipCustody = createMonthlyFriendshipCustody();
-export const monthlyFriendshipCustodyRuntimeSource = () => createMonthlyFriendshipCustody.toString() + '\nconst monthlyFriendshipCustody = createMonthlyFriendshipCustody();\n';
+export const monthlyFriendshipCustodyRuntimeSource = () => createMonthlyFriendshipCustody.toString() + '\nconst monthlyFriendshipCustody = createMonthlyFriendshipCustody(typeof nodeUrl === \'undefined\' ? undefined : nodeUrl.URL);\n';

@@ -16,6 +16,14 @@ export const monthlyFriendshipPrerequisites = Object.freeze({
   purchase_router: '917dd30375dab1602a311d61be3d6d024d4925d8ab21e642cce166f9a6983e91',
   atomic: '399e95cd6864c0d865a977be18773bef24b140d74c12b661682e01181769bb39',
 });
+// Retained LK1 graph includes the bounded direct-checkout recovery prefixes and the
+// current annual atomic owner. Treat these five nodes as one reviewed profile.
+const retainedPrerequisites = Object.freeze({
+  ...monthlyFriendshipPrerequisites,
+  confirm_resolve: '81341e13aa6828fbae3ec69cee15b6f0ef90d1bd06d45de035fccad3c8428819',
+  purchase_router: '8ccff55445a3b68ecfb34529e1f90b4f87b3e1b01e19bf628d3d463a24b4fb83',
+  atomic: 'c9ba744276f719dd08c0d485aa00ab53ed3aeadd082e122fa9e397ceea379430',
+});
 // Pure exact-preimage composition. Does not import flows, create indexes, enable a
 // binding, access Mongo or invoke any provider. Activation is a separate operation.
 export function composeMonthlyFriendshipCustody(liveBytes, deploymentId) {
@@ -41,13 +49,26 @@ export function composeMonthlyFriendshipCustody(liveBytes, deploymentId) {
   if (confirm.outputs !== 5 || !same(confirm.wires?.[0], [ids.http]) || !same(confirm.wires?.[3], [ids.atomic]) || !same(confirm.wires?.[4], ['subscription_poll_admit_20260914'])) throw Error('MONTHLY_CONFIRM_TOPOLOGY_DRIFT');
   get(ids.response, 'http response');
   get('subscription_poll_admit_20260914', 'function');
-  const changes = [];
-  for (const [name, expected] of Object.entries(monthlyFriendshipPrerequisites)) {
+  const entries = Object.entries(monthlyFriendshipPrerequisites).map(([name, expected]) => {
     const node = get(ids[name], 'function');
-    if (node.z !== z || hash(node.func) !== expected) throw Error('MONTHLY_SOURCE_PREIMAGE_DRIFT:' + name);
-    node.func = monthlyFriendshipSource(name); new Function('msg','env','global','node',node.func);
-    changes.push({ id: node.id, fields: ['func'] });
-  }
+    if (node.z !== z || typeof node.func !== 'string') throw Error('MONTHLY_SOURCE_PREIMAGE_DRIFT:' + name);
+    return { name, expected, node, digest: hash(node.func) };
+  });
+  const retained = entries.every(({ name, digest }) => digest === retainedPrerequisites[name]);
+  const changes = entries.map(({ name, expected, node, digest }) => {
+    if (!retained && digest !== expected) throw Error('MONTHLY_SOURCE_PREIMAGE_DRIFT:' + name);
+    node.func = monthlyFriendshipSource(name, retained ? node.func : undefined);
+    const fields = ['func'];
+    if (['atomic', 'purchase_limit', 'status_response'].includes(name)) {
+      const libs = node.libs ?? [];
+      if (!Array.isArray(libs) || libs.some(lib => lib?.var === 'nodeUrl'))
+        throw Error('MONTHLY_OWNER_MODULE_DRIFT:' + name);
+      node.libs = [...libs, { var: 'nodeUrl', module: 'url' }];
+      fields.push('libs');
+    }
+    new Function('msg', 'env', 'global', 'node', 'nodeUrl', node.func);
+    return { id: node.id, fields };
+  });
   const candidateBytes = Buffer.from(JSON.stringify(flow, null, 2) + '\n');
   const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId, allowedChanges: changes, allowedAdditionIds: [] });
   validateReviewedFlowContract({ liveBytes, candidateBytes, contract });

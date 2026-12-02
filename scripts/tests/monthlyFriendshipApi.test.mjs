@@ -22,7 +22,7 @@ test('closed body, HTTP and token binding reject client selection/promo/replay',
     m=>m.req.headers['x-subscription-actor-token']='fixture-other-token',m=>m.req.headers['x-subscription-actor-delegation']+='x']) {
     const m=message('quote');mutate(m);assert.equal(api.verify(m,get,at).ok,false);
   }
-  for(const k of Object.keys(environment)){const e={...environment};delete e[k];assert.equal(api.verify(message('quote'),key=>e[key],at).ok,false);}
+  for(const k of Object.keys(environment).filter(k => !/_PURCHASE_ENABLED$|_RECOVERY_ENABLED$/.test(k))){const e={...environment};delete e[k];assert.equal(api.verify(message('quote'),key=>e[key],at).ok,false);}
 });
 test('actor profile and complete product snapshot reject aliases, partial pages and rounded prices',()=>{
   assert.equal(api.profilePhone({id:'fixture-client',phone},'fixture-client'),phone);
@@ -36,6 +36,27 @@ test('quote uses real monthly preparation/capacity/product source with zero writ
   assert.equal(h.writes.length,0);assert.equal(h.requests.length,2);assert.ok(h.requests.every(r=>r.method==='GET'));
   assert.equal(r.msg._monthlyFriendshipApi,undefined);assert.equal(r.msg._summerSubscriptionCtx,undefined);
   assert.equal(r.msg.req.headers['x-subscription-actor-token'],undefined);
+});
+test('quote, new purchase admission, and recovery have independent effect gates', () => {
+  const h = harness();
+  delete h.settings.LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED;
+  delete h.settings.LK_MONTHLY_FRIENDSHIP_API_RECOVERY_ENABLED;
+  const quote = h.advance(message('quote')).msg;
+  assert.equal(quote.statusCode, 200);
+  const purchase = bodyFor('purchase', quote.payload);
+  const before = h.requests.length;
+  assert.equal(h.advance(message('purchase', purchase)).msg.payload.code, 'MONTHLY_API_PURCHASE_DISABLED');
+  assert.equal(h.advance(message('read')).msg.payload.code, 'MONTHLY_API_RECOVERY_DISABLED');
+  assert.equal(h.advance(message('reconcile')).msg.payload.code, 'MONTHLY_API_RECOVERY_DISABLED');
+  assert.equal(h.requests.length, before);
+  assert.equal(h.writes.length, 0);
+  h.settings.LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED = 'true';
+  assert.equal(h.advance(message('purchase', purchase)).msg.payload.state, 'PAYMENT_PENDING');
+  h.settings.LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED = 'false';
+  h.settings.LK_MONTHLY_FRIENDSHIP_API_RECOVERY_ENABLED = 'true';
+  assert.equal(h.advance(message('read')).msg.payload.state, 'PAYMENT_PENDING');
+  assert.equal(h.advance(message('reconcile')).msg.payload.state, 'PAYMENT_PENDING');
+  assert.equal(h.requests.filter(r => r.method === 'POST').length, 1);
 });
 test('price consent drift rejects before binding/reservation/provider POST',()=>{
   const h=harness(),q=h.advance(message('quote')).msg.payload;
@@ -75,6 +96,46 @@ test('parallel same-key admission has one insert winner and one provider POST',(
   assert.equal(r.msg.payload.state,'PAYMENT_PENDING',JSON.stringify(r.msg.payload));assert.equal(h.requests.filter(r=>r.method==='POST').length,1);
   assert.equal(h.requests.filter(r=>r.method==='GET' && r.url.endsWith('/transactions/fixture-transaction')).length,1);
 });
+for (const observed of [false, true]) {
+  test(`lost Viva response without transaction ID remains held after restart (observed=${observed})`, () => {
+    const before = harness();
+    const quote = before.advance(message('quote')).msg.payload;
+    const purchase = bodyFor('purchase', quote);
+    const providerCalls = [];
+    const fakeViva = msg => {
+      if (msg.method !== 'POST') return before.provider(msg);
+      providerCalls.push(msg.url);
+      return {};
+    };
+    if (observed) {
+      const result = before.advance(message('purchase', purchase), { respond: fakeViva }).msg;
+      assert.equal(result.payload.state, 'PROVIDER_UNKNOWN');
+    } else {
+      const edge = before.advance(message('purchase', purchase), {
+        stop: e => e.port === 4 && e.msg.method === 'POST',
+      });
+      fakeViva(edge.msg);
+    }
+
+    const restarted = harness({ rows: before.store });
+    restarted.setNow(at + 86400000);
+    const fresh = { nowMs: at + 86400000 };
+    for (const [mode, body] of [['read', bodyFor('read')], ['reconcile', bodyFor('reconcile')], ['purchase', purchase]]) {
+      const result = restarted.advance(message(mode, body, fresh), { respond: fakeViva }).msg;
+      assert.equal(result.statusCode, 200);
+      assert.equal(result.payload.operationId, quote.operationId);
+      assert.equal(result.payload.state, 'PROVIDER_UNKNOWN');
+      assert.equal(result.payload.providerTransactionId, null);
+      assert.equal(result.payload.paymentUrl, null);
+    }
+    assert.deepEqual(restarted.writes, []);
+    const other = { ...fresh, claims: { idempotency_key_sha256: api.hash('fixture-fresh-key') } };
+    const otherQuote = restarted.advance(message('quote', bodyFor('quote'), other)).msg.payload;
+    const freshPurchase = restarted.advance(message('purchase', bodyFor('purchase', otherQuote), other), { respond: fakeViva }).msg;
+    assert.ok(freshPurchase.statusCode >= 400);
+    assert.equal(providerCalls.length, 1);
+  });
+}
 test('delegation expiry after returned provider response retains observation and original transaction for recovery',()=>{
   const h=harness(),q=h.advance(message('quote')).msg.payload;
   const edge=h.advance(message('purchase',bodyFor('purchase',q)),{stop:e=>e.port===4 && e.msg.method==='POST'});
