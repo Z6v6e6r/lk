@@ -75,6 +75,7 @@ import "./GroupSchedulePage.css";
 
 interface GroupSchedulePageProps {
   onBack: () => void;
+  onOpenTraining?: (id: string, date: string | null) => void;
   initialExerciseId?: string | null;
   initialDate?: string | null;
   initialStudioId?: string | null;
@@ -341,6 +342,7 @@ function buildPaymentReturnUrls(training: GroupTrainingSummary) {
 }
 
 export default function GroupSchedulePage({
+  onOpenTraining,
   onBack,
   initialExerciseId,
   initialDate,
@@ -1232,6 +1234,10 @@ export default function GroupSchedulePage({
                 card={toTrainingCard(training)}
                 variant="groupSchedule"
                 onOpen={() => {
+                  if (onOpenTraining) {
+                    onOpenTraining(training.id, training.date);
+                    return;
+                  }
                   setSelectedId(training.id);
                   setSelectedDetail(training);
                   setDetailError(null);
