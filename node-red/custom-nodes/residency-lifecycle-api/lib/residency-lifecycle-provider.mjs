@@ -162,6 +162,11 @@ function trainingTarget(payload, selection, clientId, now) {
     providerClientId: clientId };
 }
 
+export function matchesGroupQuoteTarget(payload, target, now) {
+  const current = trainingTarget(payload, target, target.providerClientId, now);
+  return current !== null && stable(current) === stable(target);
+}
+
 function validateProduct(body, productId) {
   const product = unwrap(body);
   if (!product || product.id !== productId) throw providerError("RESIDENCY_PRODUCT_MISMATCH");
@@ -563,7 +568,7 @@ export function createVivaCupResidencyPorts({
     return newest;
   }
 
-  async function cupContext({ clientSubscriptionId, refresh, allowNotActive = false }) {
+  async function cupContext({ clientSubscriptionId, refresh, allowNotActive = false, includeEvidence = false }) {
     const body = await requestJson(fetchImpl,
       c.cupBaseUrl + "/internal/subscriptions/" + (refresh ? "residency-booking-refresh" : "residency-booking-context"),
       { method: "POST", headers: {
@@ -601,7 +606,8 @@ export function createVivaCupResidencyPorts({
       throw providerError("RESIDENCY_EVIDENCE_INVALID");
     }
     return { state: "ACTIVE", validFrom: isoMillis(instance.activeFrom), validUntil: isoMillis(instance.activeTo),
-      source: "CUP_RESIDENCY_POLICY", observedAt: iso(body.observedAt) ? isoMillis(body.observedAt) : now().toISOString() };
+      source: "CUP_RESIDENCY_POLICY", observedAt: iso(body.observedAt) ? isoMillis(body.observedAt) : now().toISOString(),
+      ...(includeEvidence ? { quoteEvidence: body } : {}) };
   }
 
   async function activate({ clientSubscriptionId }) {
@@ -642,7 +648,9 @@ export function createVivaCupResidencyPorts({
     catalog: { read: catalogRead },
     targets: { resolveTraining, readGroupBooking, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
-    activation: { findInstance, activate, read: readContext },
+    activation: { findInstance, activate, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
+      return cupContext({ clientSubscriptionId, refresh: false, includeEvidence: true });
+    } },
     discounts: { quote: discountsQuote },
     status: { read: statusRead },
     external: {

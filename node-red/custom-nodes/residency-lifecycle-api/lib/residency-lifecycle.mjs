@@ -974,14 +974,9 @@ export function createResidencyLifecycle(deps) {
       fail(503, "RESIDENCY_GROUP_CLAIM_UNAVAILABLE", "Group claim authority is unavailable");
     }
 
-    const activity = await readActivityReturn(order, { returnTarget: TRAINING_RETURN_TARGET });
+    const { view: activity } = await resolveActivityReturn(order, { returnTarget: TRAINING_RETURN_TARGET });
     if (!activity.activeSubscriptionId) fail(409, "RESIDENCY_GROUP_RIGHT_UNCONFIRMED", "The original training right is unavailable");
-    const scope = {
-      tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
-      orderRequestHash: order.requestHash, providerClientId: order.originalTarget.providerClientId,
-      target: order.originalTarget, clientSubscriptionId: activity.activeSubscriptionId,
-      purchaseTransactionId: order.payment.providerTransactionId,
-    };
+    const scope = groupBookingScope(order, activity.activeSubscriptionId);
     let proof;
     try { proof = await groupBookingQuote.readForClaim(structuredClone(scope)); }
     catch { /* Missing authoritative evidence cannot create a claim. */ }
@@ -1040,10 +1035,41 @@ export function createResidencyLifecycle(deps) {
 
   async function getActivityReturn(query) {
     const order = await requireOrder(query);
-    return readActivityReturn(order, query);
+    return (await resolveActivityReturn(order, query)).view;
   }
 
-  async function readActivityReturn(order, query) {
+  async function getGroupQuoteAuthority(query) {
+    const order = await requireOrder(query, GROUP_ORDER_READ);
+    if (order.returnTarget !== TRAINING_RETURN_TARGET || !validOriginalTarget(order.originalTarget)) {
+      fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    }
+    if (typeof activation.readForGroupQuote !== "function") return null;
+    const resolved = await resolveActivityReturn(order, { returnTarget: TRAINING_RETURN_TARGET }, activation.readForGroupQuote);
+    const instance = resolved.view.activeSubscriptionId;
+    if (!instance || !resolved.activation?.quoteEvidence) return null;
+    const latest = await store.getOrder(order.tenantId, order.userId, order.orderId, GROUP_ORDER_READ);
+    if (!latest || stable(latest) !== stable(order)) return null;
+    return {
+      scope: groupBookingScope(order, instance),
+      orderRevision: order.revision,
+      activationObservedAt: order.residency.observedAt,
+      rightUntil: order.residency.validUntil,
+      // The current GROUP ingress and order reader both close at the canonical start.
+      cutoffAt: order.originalTarget.startsAt,
+      evidence: resolved.activation.quoteEvidence,
+    };
+  }
+
+  function groupBookingScope(order, clientSubscriptionId) {
+    return {
+      tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
+      orderRequestHash: order.requestHash, providerClientId: order.originalTarget.providerClientId,
+      target: order.originalTarget, clientSubscriptionId,
+      purchaseTransactionId: order.payment.providerTransactionId,
+    };
+  }
+
+  async function resolveActivityReturn(order, query, readActivation = activation.read) {
     const original = order.originalTarget;
     if (!original || order.returnTarget !== query.returnTarget) {
       fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
@@ -1052,12 +1078,12 @@ export function createResidencyLifecycle(deps) {
     const originalTarget = publicSelection(original);
     const create = order.returnTarget === GAME_RETURN_TARGET;
     const resolveTarget = create ? targets?.resolveGameCreate : targets?.resolveTraining;
-    let activeSubscriptionId = null;
+    let activeSubscriptionId = null, confirmedActivation = null;
     if ((!create || query.verifyCreateRight !== false)
       && Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
       && view.payment.status === "PAID" && !view.recovery.required && uuid(order.activation.clientSubscriptionId)
       && hasCausalPaymentBinding(order, order.payment)
-      && typeof resolveTarget === "function" && typeof activation.read === "function") {
+      && typeof resolveTarget === "function" && typeof readActivation === "function") {
       const binding = { productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
         paidAt: order.payment.paidAt };
       try {
@@ -1065,7 +1091,7 @@ export function createResidencyLifecycle(deps) {
           resolveTarget(originalTarget),
           payments.read({ ...binding, amountMinor: order.pricing.totalMinor, requireCausalPayment: true }),
           activation.findInstance({ ...binding, requireCausalBinding: true }),
-          activation.read({ ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
+          readActivation.call(activation, { ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
         ]);
         const now = clock.now();
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
@@ -1082,10 +1108,11 @@ export function createResidencyLifecycle(deps) {
           && Date.parse(current.validFrom) <= now && Date.parse(current.validUntil) > now
           && Date.parse(current.validUntil) >= activityEnd) {
           activeSubscriptionId = order.activation.clientSubscriptionId;
+          confirmedActivation = current;
         }
       } catch { /* Continue recovering the owned order without a booking entitlement. */ }
     }
-    return { ...view, originalTarget, activeSubscriptionId };
+    return { view: { ...view, originalTarget, activeSubscriptionId }, activation: confirmedActivation };
   }
 
   async function readPurchaseAttempt({ tenantId, userId, idempotencyKey, returnTarget = "lk1training" }) {
@@ -1877,6 +1904,7 @@ export function createResidencyLifecycle(deps) {
     listOrders,
     readPurchaseAttempt,
     getActivityReturn,
+    getGroupQuoteAuthority,
     getGroupBookingResult,
     claimGroupBooking,
     getPayment,
