@@ -14,6 +14,7 @@ import { BookingCancellationDialog } from "../cabinet/BookingCancellationDialog"
 import {
   apiFetchBookings,
   apiCreateAmericanoTournament,
+  apiFetchFprCancelledGeneration,
   apiFetchExercisesByPeriod,
   apiFetchExercisesByVisibleDate,
   apiFetchPadelLiveRatings,
@@ -105,6 +106,7 @@ import {
   hasPendingTournamentResultJobs,
   flushPendingTournamentResultSyncJob,
   clearPendingTournamentResultQueueByTournamentId,
+  forgetCachedFprHistory,
   loadPendingTournamentResultQueue,
   loadCachedTournamentHistory,
   loadCachedTournamentProfile,
@@ -118,6 +120,7 @@ import {
 } from "../../utils/tournamentOfflineSync";
 import {
   listCachedTournamentDrafts,
+  forgetCachedFprDraft,
   loadCachedTournamentDraft,
   saveCachedTournamentDraft,
   type TournamentDraftSnapshot,
@@ -2193,6 +2196,15 @@ function TournamentDetailsModal({
       payloadWithTypeSpecificParams,
       tournament,
     );
+    if (tournament?.id) {
+      const cancellation = await apiFetchFprCancelledGeneration(resolvedTournamentId);
+      if (cancellation.data?.generation) {
+        payloadWithStationContext.params = {
+          ...payloadWithStationContext.params,
+          fprCancelledGeneration: cancellation.data.generation,
+        };
+      }
+    }
     const res = await apiCreateAmericanoTournament(payloadWithStationContext);
     const isSuccess = res.status != null && res.status >= 200 && res.status < 300;
     if (isSuccess) {
@@ -2228,6 +2240,7 @@ function TournamentDetailsModal({
     }
 
     setSaveState("error");
+    setError(res.error?.message || "Не удалось сохранить турнир. Обновите запись и повторите попытку.");
   };
 
   const tournamentId = tournament?.id ? String(tournament.id) : null;
@@ -7315,6 +7328,20 @@ export default function TournamentsPage({
     };
   }, [serverTournamentIdsKey, serverVisibleTournaments]);
 
+  const forgetFprProtocol = async (tournamentId: string, generation: string) => {
+    forgetCachedFprDraft(tournamentId, generation);
+    setLocalDraftSnapshots(previous => previous.filter(({ payload }) =>
+      payload.tournamentId !== tournamentId || payload.tournamentType !== "fpr_6x25"
+      || payload.params?.fprProtocolGeneration !== generation));
+    setHistoryById(previous => {
+      const current = previous[tournamentId];
+      return current?.tournamentType === "fpr_6x25" && current.params?.fprProtocolGeneration === generation
+        ? { ...previous, [tournamentId]: null }
+        : previous;
+    });
+    await forgetCachedFprHistory(tournamentId, generation);
+  };
+
   const handleTournamentOpen = async (tournament: Exercise) => {
     const tournamentId = String(tournament.id);
     if (openingTournamentId || openingTournamentIdRef.current) return;
@@ -7378,12 +7405,24 @@ export default function TournamentsPage({
             throw new Error(result.error.message);
           }
           const freshHistory = pickLatestTournamentHistory(result.data);
+          const cachedGeneration = (currentHistory ?? cachedDraft?.payload)?.params?.fprProtocolGeneration;
+          const replacedFpr = typeof cachedGeneration === "string" && Array.isArray(result.data)
+            && freshHistory?.params?.fprProtocolGeneration !== cachedGeneration
+            && serverTournaments.some(item => String(item.id) === tournamentId)
+            && (Boolean(freshHistory) || (await apiFetchFprCancelledGeneration(tournamentId)).data?.generation === cachedGeneration);
+          if (replacedFpr) {
+            await forgetFprProtocol(tournamentId, cachedGeneration);
+            if (!freshHistory) {
+              setSelectedTournament(tournament);
+              return;
+            }
+          }
           const freshHistoryIsNotStructurallyWorse = shouldPreferClassicMexicanoSnapshot(
             buildTournamentComparablePayloadFromHistory(freshHistory),
             buildTournamentComparablePayloadFromHistory(historyRecord ?? cachedHistory),
             { hasPendingSync },
           );
-          if (freshHistory && (freshHistoryIsNotStructurallyWorse || !currentHistory)) {
+          if (freshHistory && (replacedFpr || freshHistoryIsNotStructurallyWorse || !currentHistory)) {
             historyRecord = freshHistory;
           } else if (!historyRecord && cachedHistory) {
             historyRecord = cachedHistory;
@@ -7722,6 +7761,19 @@ export default function TournamentsPage({
     setSelectedTournament(currentTournament);
   };
 
+  const fprSourceTournament = managerData?.tournamentType === "fpr_6x25"
+    ? serverTournaments.find(item => String(item.id) === managerData.tournamentId)
+    : undefined;
+  const handleFprCancelled = (generation: string) => {
+    if (!fprSourceTournament) return;
+    void forgetFprProtocol(String(fprSourceTournament.id), generation);
+    setFprSettingsData(null);
+    setManagerData(null);
+    setManagerTotals(null);
+    setManagerPlayerLogs(null);
+    setSelectedTournament(fprSourceTournament);
+  };
+
   useEffect(() => {
     if (typeof window === "undefined") return;
 
@@ -8039,11 +8091,13 @@ export default function TournamentsPage({
 
       {managerData?.tournamentType === "fpr_6x25" ? (
         <FprTournamentManager
-          key={managerData.tournamentId}
+          key={managerData.tournamentId + ":" + (managerData.params?.fprProtocolGeneration ?? "")}
           data={managerData}
           onClose={() => { setManagerData(null); setManagerTotals(null); setManagerPlayerLogs(null); setSelectedTournament(null); setManualTournamentCreationOpen(false); setFprSettingsData(null); }}
           onDataChange={handleFprManagerDataChange}
           onEditSettings={handleManagerEditSettings}
+          onCancelled={fprSourceTournament && canHostTournaments && currentProfileId === managerData.organizer.id
+            ? handleFprCancelled : undefined}
         />
       ) : <TournamentManagerModal
         isOpen={Boolean(managerData)}

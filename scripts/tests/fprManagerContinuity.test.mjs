@@ -97,3 +97,25 @@ test('court name has no duplicate label; ball identifies the serving pair and di
     if (points < 25) assert.ok(html.includes(`aria-label="Подаёт пара ${Math.floor(points / 2) % 2 === 0 ? 1 : 2}"`));
   }
 });
+
+test('cancel is offered only for a newly initialized FPR owned by the current operator', () => {
+  const now = new Date().toISOString();
+  const state = createFprState({
+    tournamentId: 'fpr-cancel-ui', players: Array.from({ length: 4 }, (_, i) => ({
+      id: `p${i}`, name: `Player ${i}`, level: 3, leaguePlace: i + 1, leaguePoints: i,
+    })), courts: ['Court 1'], leagueSource: 'Synthetic', now,
+    endsAt: new Date(Date.now() + 3600000).toISOString(), reserveAllowed: false,
+  });
+  const generation = `${now}:0000000000000001`;
+  const render = (snapshot, owner, token) => renderToStaticMarkup(React.createElement(FprTournamentManager, {
+    data: { tournamentId: snapshot.tournamentId, tournamentType: 'fpr_6x25', participants: snapshot.players,
+      courts: snapshot.courts, organizer: { id: 'synthetic-organizer' },
+      ...fprProjection(snapshot, token ? { fprProtocolGeneration: generation } : {}) },
+    onClose() {}, onDataChange() {}, onCancelled: owner ? () => {} : undefined,
+  }));
+  assert.match(render(state, true, true), /Отменить протокол/);
+  assert.doesNotMatch(render(state, false, true), /Отменить протокол/);
+  assert.doesNotMatch(render(state, true, false), /Отменить протокол/);
+  const started = applyFprCommand(state, { id: 'first-round', expectedRevision: 0, action: 'start_round' }, now);
+  assert.doesNotMatch(render(started, true, true), /Отменить протокол/);
+});

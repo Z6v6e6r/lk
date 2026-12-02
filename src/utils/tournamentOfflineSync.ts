@@ -289,6 +289,21 @@ export async function loadCachedTournamentHistory(tournamentId: string): Promise
   return record?.history ? safeJsonClone(record.history) : null;
 }
 
+export async function forgetCachedFprHistory(tournamentId: string, generation: string): Promise<void> {
+  await withStore<void>(HISTORY_STORE, "readwrite", store => new Promise(resolve => {
+    const request = store.get(tournamentId);
+    request.onsuccess = () => {
+      const record = request.result as TournamentOfflineHistoryRecord | undefined;
+      if (record?.history.tournamentType !== "fpr_6x25" || record.history.params?.fprProtocolGeneration !== generation) {
+        resolve();
+        return;
+      }
+      const deletion = store.delete(tournamentId);
+      deletion.onsuccess = () => resolve();
+    };
+  }));
+}
+
 async function readPendingQueue(): Promise<TournamentOfflineResultQueueRecord[]> {
   const records = await readAll<TournamentOfflineResultQueueRecord>(QUEUE_STORE);
   return records
