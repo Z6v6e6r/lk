@@ -1,12 +1,13 @@
-import { lazy, Suspense } from "react";
+import { IS_DEV_RELEASE_CHANNEL, TOURNAMENT_SIGNUP_BUNDLE_URL } from "../../consts/api_config";
+import { resolveOverlayBundleUrl } from "../../utils/overlayBundleUrl";
+import { RemoteWidgetHost } from "../UI/RemoteWidgetHost";
 import { appendCurrentAuthModeToNavigableUrl } from "../../utils/authMode";
 import FindGamePage from "../games/FindGamePage";
 import GamesPage from "../games/GamesPage";
 import { bookingScreens, bookingStorefrontPath, type BookingRoute, type BookingScreen } from "./bookingStorefrontRoute";
 import "./BookingStorefront.css";
 
-const GroupSchedulePage = lazy(() => import("../group-schedule/GroupSchedulePage"));
-const TournamentSignupPage = lazy(() => import("../tournament-signup/TournamentSignupPage"));
+const GROUP_SCHEDULE_BUNDLE_URL = resolveOverlayBundleUrl(undefined, "group-schedule", IS_DEV_RELEASE_CHANNEL);
 const detailLists = {
   "game-join": "game-list",
   "training-join": "training-booking",
@@ -20,6 +21,8 @@ function href(screen: BookingScreen, id?: string | null, date?: string | null) {
 function open(screen: BookingScreen, id?: string, date?: string | null) {
   window.location.assign(href(screen, id, date));
 }
+
+const backToMatrix = () => open("matrix");
 
 function BookingScreenContent({ screen, eventId, date }: BookingRoute) {
   const list = detailLists[screen as keyof typeof detailLists];
@@ -37,12 +40,14 @@ function BookingScreenContent({ screen, eventId, date }: BookingRoute) {
       return <FindGamePage bookingStorefront includeGamePlusTrainer cabinetUrl={href("game-list")} onBack={() => open("matrix")} />;
     case "training-booking":
     case "training-join":
-      return <GroupSchedulePage initialExerciseId={eventId} initialDate={date} onBack={() => open("matrix")}
-        onOpenTraining={(id, selectedDate) => open("training-join", id, selectedDate)} />;
+      return <RemoteWidgetHost src={GROUP_SCHEDULE_BUNDLE_URL} globalName="LKWidgetGroupSchedule"
+        onClose={backToMatrix} loadingText="Загружаем тренировки…"
+        data={{ exerciseId: eventId, date, onOpenTraining: (id: string, selectedDate: string | null) => open("training-join", id, selectedDate) }} />;
     case "tournament-booking":
     case "tournament-join":
-      return <TournamentSignupPage initialTournamentId={eventId} initialDate={date} onBack={() => open("matrix")}
-        onOpenTournament={(id, selectedDate) => open("tournament-join", id, selectedDate)} />;
+      return <RemoteWidgetHost src={TOURNAMENT_SIGNUP_BUNDLE_URL} globalName="LKWidgetTournamentSignup"
+        onClose={backToMatrix} loadingText="Загружаем турниры…"
+        data={{ tournamentId: eventId, date, onOpenTournament: (id: string, selectedDate: string | null) => open("tournament-join", id, selectedDate) }} />;
     case "matrix":
       return <section className="lk-booking-information">
         <h1>Способы записи</h1>
@@ -69,8 +74,6 @@ export default function BookingStorefront({ route }: { route: BookingRoute }) {
         ))}
       </nav>
     </header>
-    <Suspense fallback={<p role="status">Загружаем…</p>}>
-      <BookingScreenContent key={`${route.screen}:${route.eventId ?? ""}:${route.date ?? ""}`} {...route} />
-    </Suspense>
+    <BookingScreenContent key={`${route.screen}:${route.eventId ?? ""}:${route.date ?? ""}`} {...route} />
   </div>;
 }

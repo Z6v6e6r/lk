@@ -19,6 +19,8 @@ export type LoadWidgetOptions = {
 };
 
 export type WidgetGlobalName =
+  | "LKWidgetGroupSchedule"
+  | "LKWidgetTournamentSignup"
   | "LKWidgetGames"
   | "LKWidgetTournaments"
   | "LKWidgetOnboarding"
