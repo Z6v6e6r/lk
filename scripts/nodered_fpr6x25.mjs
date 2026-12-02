@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { addFprProtocolGeneration } from "./nodered_fpr_protocol_generation.mjs";
 
 const sourcePath = fileURLToPath(new URL("../src/components/tournaments/fpr6x25.ts", import.meta.url));
 export const FPR_PREFIX_END = "// END FPR_6X25_DISPATCH_V1\n";
@@ -230,5 +231,5 @@ ${legacySource}
   return outputs;
 }
 ` : "";
-  return `// FPR_6X25_DISPATCH_V1 (${kind})\n${kind === "prepare" ? prepare + genericCreate : recalculate}${FPR_PREFIX_END}${legacySource}`;
+  return addFprProtocolGeneration(`// FPR_6X25_DISPATCH_V1 (${kind})\n${kind === "prepare" ? prepare + genericCreate : recalculate}${FPR_PREFIX_END}${legacySource}`, kind);
 }

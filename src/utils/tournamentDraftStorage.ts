@@ -187,6 +187,17 @@ export function loadCachedTournamentDraft(tournamentId: string): TournamentDraft
   }
 }
 
+export function forgetCachedFprDraft(tournamentId: string, generation: string): void {
+  try {
+    const snapshot = loadCachedTournamentDraft(tournamentId);
+    if (snapshot?.payload.tournamentType === "fpr_6x25" && snapshot.payload.params?.fprProtocolGeneration === generation) {
+      window.localStorage.removeItem(getTournamentDraftStorageKey(tournamentId));
+    }
+  } catch {
+    // History readback can recover when local storage is unavailable.
+  }
+}
+
 export function readCachedTournamentDraftsFromStorage(
   storage: TournamentDraftStorageLike,
 ): TournamentDraftSnapshot[] {
