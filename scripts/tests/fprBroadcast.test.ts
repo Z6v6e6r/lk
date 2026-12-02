@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import { buildFprNodeFunction } from "../nodered_fpr6x25.mjs";
+import { guardFprBroadcast } from "../nodered_fpr_cancel_broadcast.mjs";
 import { createTournamentBroadcastController } from "../../src/components/tournaments/tournamentBroadcastController.ts";
 import { SKOLKOVO_TOURNAMENT_BROADCAST_STATION_ID as stationId } from "../../src/components/tournaments/tournamentBroadcast.ts";
 import type { TournamentBroadcastState, TournamentBroadcastStateRequest } from "../../src/utils/apiClient.ts";
@@ -200,4 +201,78 @@ test("staff FPR stop, owner status and ordinary-format ownership use the unchang
     }));
     assert.deepEqual(sanitize(wrapped), sanitize(original));
   }
+});
+
+test("single-screen FPR with a generation waits for a claim and contains an uncertain start", () => {
+  const load = (kind: string) => fs.readFileSync(`scripts/nodered_tournament_broadcast_nodes/fn_tournament_broadcast_${kind}.js`, "utf8");
+  const guardedRoute = new Function("msg", "env", guardFprBroadcast(buildFprNodeFunction(legacyRouteSource, "broadcast_route"), "route"));
+  const dispatch = new Function("msg", guardFprBroadcast(load("dispatch"), "dispatch"));
+  const aggregate = new Function("msg", guardFprBroadcast(load("aggregate"), "aggregate"));
+  const persist = new Function("msg", guardFprBroadcast(load("persist"), "persist"));
+  const generation = "test-generation";
+  const singleStation = "single-station";
+  const id = "tournament:" + tournamentId;
+  const createInput = (action: string, broadcast?: object) => ({
+    payload: [{ _id: id, tournamentId, tournamentType: "fpr_6x25", organizer: { id: "organizer" },
+      ratingCommunityId: "test-community", publishedCommunities: [{ communityId: "test-community", role: "RATING_PRIMARY" }],
+      params: { stationId: singleStation, fprProtocolGeneration: generation, broadcast } }],
+    _tournamentBroadcast: { action, tournamentId, profileId: "organizer", hasHostingAccess: true,
+      requestedStationId: singleStation, requestedTarget: null },
+  });
+  const env = { get: (name: string) => name === "CUP_STATION_SETTINGS_JSON"
+    ? JSON.stringify({ [singleStation]: { tournamentBroadcastBoxId: "test-box" } }) : deviceEnvironment.get(name) };
+  const routed = guardedRoute(createInput("start"), env)[0];
+  assert.equal(routed.url, undefined);
+  assert.equal(routed._tournamentBroadcast.selectionRequired, false);
+  const [claim, premature] = dispatch(routed);
+  assert.equal(premature, null);
+  assert.equal(claim.payload[0]._id, id);
+  assert.equal(claim.payload[0]["params.fprProtocolGeneration"], generation);
+  assert.deepEqual(claim.payload[2].writeConcern, { w: "majority" });
+  const starting = claim.payload[1].$set["params.broadcast"];
+  assert.equal(guardedRoute(createInput("stop", starting), env)[2].statusCode, 409);
+  const inactiveStop = guardedRoute(createInput("stop"), env);
+  assert.equal(inactiveStop[0], null);
+  assert.equal(inactiveStop[2].statusCode, 200);
+  assert.equal(inactiveStop[2].payload.active, false);
+  const failedClaim = dispatch({ ...claim, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0 } });
+  assert.equal(failedClaim[1], null);
+  assert.equal(failedClaim[2].statusCode, 409);
+  const [, [device]] = dispatch({ ...claim, payload: { acknowledged: true, matchedCount: 1, modifiedCount: 1 } });
+  assert.match(device.url, /test-box\/tournament\/start$/);
+  assert.deepEqual(device.payload, { tournament_id: tournamentId, community_id: "test-community",
+    rating_community_id: "test-community", published_communities: [{ community_id: "test-community", role: "RATING_PRIMARY" }] });
+
+  const [success] = aggregate({ ...device, payload: [{ target: "default", ok: true }] });
+  const [saved] = persist(success);
+  assert.equal(saved.payload[0]["params.broadcast.operationId"], starting.operationId);
+  assert.equal(saved.payload[0]["params.fprProtocolGeneration"], generation);
+  assert.deepEqual(saved.payload[1].$set["params.broadcast"].activeTargets, []);
+
+  const [, [stop]] = aggregate({ ...device, payload: [{ target: "default", ok: false }] });
+  assert.match(stop.url, /test-box\/tournament\/stop$/);
+  const [compensated] = aggregate({ ...stop, payload: [{ target: "default", ok: true }] });
+  assert.equal(compensated._tournamentBroadcast.nextState.active, false);
+  assert.equal(compensated._tournamentBroadcast.finalResponse.statusCode, 502);
+  const [uncertain] = aggregate({ ...stop, payload: [{ target: "default", ok: false }] });
+  assert.equal(uncertain._tournamentBroadcast.nextState.active, true);
+
+  const active = saved.payload[1].$set["params.broadcast"];
+  const activeStop = guardedRoute(createInput("stop", active), env)[0];
+  assert.equal(activeStop.url, undefined);
+  const [stopClaim, prematureStop] = dispatch(activeStop);
+  assert.equal(prematureStop, null);
+  assert.equal(stopClaim.payload[0]["params.broadcast.updatedAt"], active.updatedAt);
+  assert.equal(stopClaim.payload[0]["params.fprProtocolGeneration"], generation);
+  assert.equal(stopClaim.payload[1].$set["params.broadcast"].status, "stopping");
+  assert.equal(dispatch({ ...stopClaim, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0 } })[1], null);
+  const [, [claimedStop]] = dispatch({ ...stopClaim, payload: { acknowledged: true, matchedCount: 1, modifiedCount: 1 } });
+  assert.match(claimedStop.url, /test-box\/tournament\/stop$/);
+  const [stopped] = aggregate({ ...claimedStop, payload: [{ target: "default", ok: true }] });
+  const [persistStop] = persist(stopped);
+  assert.equal(persistStop.payload[0]["params.broadcast.status"], "stopping");
+  assert.equal(persistStop.payload[0]["params.broadcast.operationId"], stopClaim._tournamentBroadcast.operationId);
+  assert.equal(persistStop.payload[1].$set["params.broadcast"].active, false);
+  const [unknownStop] = aggregate({ ...claimedStop, payload: [{ target: "default", ok: false }] });
+  assert.equal(unknownStop._tournamentBroadcast.nextState.active, true);
 });

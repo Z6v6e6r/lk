@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { fprSha256 } from "./patch_live_fpr6x25.mjs";
 import { addFprProtocolGeneration } from "./nodered_fpr_protocol_generation.mjs";
+import { guardFprBroadcast } from "./nodered_fpr_cancel_broadcast.mjs";
 
 const routeUrl = "/lk/tournaments/fpr/cancel";
 const id = name => "fpr_protocol_cancel_" + name;
@@ -29,10 +30,13 @@ export function patchFprProtocolCancellation(bytes, contract) {
   const historyGuard = lookup("historyGuard", "function");
   const broadcastRoute = lookup("broadcastRoute", "function");
   const broadcastDispatch = lookup("broadcastDispatch", "function");
+  const broadcastAggregate = lookup("broadcastAggregate", "function");
   const broadcastPersist = lookup("broadcastPersist", "function");
   const z = prepare.z;
+  const broadcast = [[broadcastRoute, "route"], [broadcastDispatch, "dispatch"],
+    [broadcastAggregate, "aggregate"], [broadcastPersist, "persist"]];
   if (!z || !nodes.some(n => n.id === z && n.type === "tab")
-      || [recalculate, resolve, upsert, historyGuard, broadcastRoute, broadcastDispatch, broadcastPersist].some(n => n.z !== z)
+      || [recalculate, resolve, upsert, historyGuard, ...broadcast.map(([n]) => n)].some(n => n.z !== z)
       || !resolve.wires?.[0]?.includes(prepare.id) || upsert.collection !== "tournaments" || upsert.operation !== "updateOne"
       || !nodes.some(n => n.id === upsert.clientNode && n.type === "mongodb4-client")
       || !historyGuard.func.includes("lkTournamentHistoryResponseCache")) throw Error("FPR_CANCEL_GRAPH");
@@ -40,16 +44,7 @@ export function patchFprProtocolCancellation(bytes, contract) {
   for (const [node, kind] of [[prepare, "prepare"], [recalculate, "recalculate"]]) {
     node.func = addFprProtocolGeneration(node.func, kind);
   }
-  const augment = (node, marker, addition) => {
-    if (node.func.split(marker).length !== 2 || node.func.includes("fprProtocolGeneration")) throw Error("FPR_CANCEL_BROADCAST_SHAPE");
-    node.func = node.func.replace(marker, () => marker + "\n" + addition);
-  };
-  augment(broadcastRoute, "  tournamentMongoId: tournament._id ?? null,",
-    '  fprProtocolGeneration: tournament.tournamentType === "fpr_6x25" ? tournament.params?.fprProtocolGeneration : undefined,');
-  augment(broadcastDispatch, "  const filter = { tournamentId: context.tournamentId };",
-    '  if (context.fprProtocolGeneration) Object.assign(filter, { tournamentType: "fpr_6x25", "params.fprProtocolGeneration": context.fprProtocolGeneration });');
-  augment(broadcastPersist, '  : { tournamentId: context.tournamentId };',
-    'if (context.fprProtocolGeneration) Object.assign(filter, { tournamentType: "fpr_6x25", "params.fprProtocolGeneration": context.fprProtocolGeneration });');
+  for (const [node, kind] of broadcast) node.func = guardFprBroadcast(node.func, kind);
   const marker = "  delete msg.statusCode;\n  return [msg, null];";
   if (resolve.func.split(marker).length !== 2 || resolve.func.includes("_verifiedFprOrganizerId")
       || !resolve.func.includes("if (ctx.create)") || !resolve.func.includes("const ctx = msg._fprStart;")) throw Error("FPR_CANCEL_RESOLVE_SHAPE");
@@ -77,7 +72,7 @@ export function patchFprProtocolCancellation(bytes, contract) {
     { id: id("catch"), type: "catch", z, name: "Catch FPR cancellation errors", scope: ["request", "profile", "cancel", "update", "ack", "status", "find", "statusResponse"].map(id), uncaught: false, wires: [[id("error")]], x: 800, y: 3120 },
     { id: replyId, type: "http response", z, name: "FPR cancellation response", statusCode: "", headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Authorization, Content-Type", "Cache-Control": "no-store" }, wires: [], x: 1400, y: 3120 },
   ];
-  const changed = [prepare, recalculate, resolve, broadcastRoute, broadcastDispatch, broadcastPersist];
+  const changed = [prepare, recalculate, resolve, ...broadcast.map(([node]) => node)];
   for (const node of [...changed, ...added.filter(n => n.type === "function")]) new Function("msg", node.func);
   const output = JSON.stringify([...nodes, ...added], null, 2) + "\n";
   return { output, report: { beforeSha256: contract.flowSha256, afterSha256: fprSha256(output),
