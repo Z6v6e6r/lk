@@ -129,6 +129,39 @@ async function requestJson(fetchImpl, url, options, config) {
   }
 }
 
+function agreed(values, normalize = value => value) {
+  const present = values.filter(value => value != null).map(normalize);
+  return present.length > 0 && present.every(value => value === present[0]) ? present[0] : null;
+}
+
+const GROUP_TRAINING_TYPES = new Set([605, 847, 963, 1208, 1755]);
+const OTHER_ACTIVITY_TYPES = new Set([839, 1013, 1613, 2349]);
+const EXCLUDED_TRAINING_DIRECTIONS = new Set([2468, 2975, 3163, 7108, 4588, 6180, 2617, 3284, 4769]);
+
+function trainingTarget(payload, selection, clientId, now) {
+  const row = unwrap(payload);
+  if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+  const id = agreed([row.id, row.exerciseId, row.uuid]);
+  const startsAt = agreed([row.timeFrom, row.startsAt, row.startAt, row.fromTime], isoMillis);
+  const endsAt = agreed([row.timeTo, row.endsAt, row.endAt], isoMillis);
+  const stationId = agreed([row.studio?.id, row.studioId, row.station?.id, row.stationId]);
+  const roomId = agreed([row.room?.id, row.roomId, row.court?.id, row.courtId]);
+  const directionId = agreed([row.direction?.id, row.directionId, row.exerciseDirection?.id, row.exerciseDirectionId], Number);
+  const typeId = agreed([row.type?.id, row.typeId, row.exerciseType?.id, row.exerciseTypeId, row.serviceType?.id], Number);
+  const durationMinutes = (Date.parse(endsAt) - Date.parse(startsAt)) / 60000;
+  const explicitDuration = [row.durationMinutes, row.duration].filter(value => value != null);
+  if (id !== selection.exerciseId || !startsAt || startsAt !== selection.startsAt || Date.parse(startsAt) <= now
+    || !stationId || !roomId || !Number.isSafeInteger(directionId) || directionId <= 0
+    || !Number.isSafeInteger(typeId) || typeId <= 0 || OTHER_ACTIVITY_TYPES.has(typeId)
+    || (!GROUP_TRAINING_TYPES.has(typeId) && directionId !== 6233) || EXCLUDED_TRAINING_DIRECTIONS.has(directionId)
+    || !Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 720
+    || explicitDuration.some(value => Number(value) !== durationMinutes)
+    || [row.isCancelled, row.isCanceled, row.cancelled, row.canceled, row.archived].some(value => value === true)
+    || [row.status, row.state].some(value => /CANCEL|ARCHIV|DELET|FINISH|COMPLET/i.test(String(value ?? "")))) return null;
+  return { kind: "GROUP_TRAINING", exerciseId: id, startsAt, stationId, roomId, durationMinutes, directionId, typeId,
+    providerClientId: clientId };
+}
+
 function validateProduct(body, productId) {
   const product = unwrap(body);
   if (!product || product.id !== productId) throw providerError("RESIDENCY_PRODUCT_MISMATCH");
@@ -292,6 +325,14 @@ export function createVivaCupResidencyPorts({
     c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/profile",
     { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c)
     .then(validateProfile));
+
+  async function resolveTraining(selection) {
+    const holder = await profile();
+    const data = await requestJson(fetchImpl,
+      c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/exercises/" + encodeURIComponent(selection.exerciseId),
+      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c);
+    return trainingTarget(data, selection, holder.clientId, now().getTime());
+  }
 
   async function catalogRead() {
     const product = validateProduct(await requestJson(fetchImpl,
@@ -561,6 +602,7 @@ export function createVivaCupResidencyPorts({
 
   return {
     catalog: { read: catalogRead },
+    targets: { resolveTraining, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
     activation: { findInstance, activate, read: readContext },
     discounts: { quote: discountsQuote },

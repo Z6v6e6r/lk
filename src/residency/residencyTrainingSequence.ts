@@ -1,11 +1,12 @@
 import { subscriptionPriceSelectionKey, type SubscriptionPriceTarget } from "../components/games/subscriptionPricePreview.ts";
 import { sessionIdentityBinding } from "../utils/authSessionIdentity.ts";
 import { isGroupSubscriptionDiscountQuote, type GroupSubscriptionDiscountQuote } from "../utils/groupSubscriptionDiscount.ts";
-import { RESIDENCY_LIFECYCLE_PRODUCT_ID, type LifecycleOrder } from "./residencyLifecycleClient.ts";
+import { RESIDENCY_LIFECYCLE_PRODUCT_ID, type LifecycleOrder, type LifecycleTrainingSelection } from "./residencyLifecycleClient.ts";
 
 const STORAGE_KEY = "padlhub_residency_training_sequence_v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const RESIDENCY_TRAINING_PRICE_MINOR = 79_000;
+export const RESIDENCY_ORDER_RETURN_PARAM = "phResidencyOrder";
 export const TRAINING_BANK_RETURN = "phResidencyLifecycleTrainingReturn";
 export const TRAINING_BANK_TARGET = "lk1training";
 export const RESIDENCY_TRAINING_RETURN = "phResidencyTraining";
@@ -125,7 +126,7 @@ export function attachTrainingOrder(intent: SequentialIntent, orderId: string): 
   return persistTrainingIntent(bound) ? bound : null;
 }
 
-export function trainingOrderMatches(intent: SequentialIntent, order: LifecycleOrder): boolean {
+export function trainingOrderMatches(intent: { orderId: string | null }, order: LifecycleOrder): boolean {
   return (!intent.orderId || order.orderId === intent.orderId) && order.mode === "NEW"
     && order.product.productId === RESIDENCY_LIFECYCLE_PRODUCT_ID && order.product.termDays === 30
     && order.product.currency === "RUB" && order.pricing.currency === "RUB"
@@ -134,7 +135,7 @@ export function trainingOrderMatches(intent: SequentialIntent, order: LifecycleO
     && order.consent.expectedTotalMinor === RESIDENCY_TRAINING_PRICE_MINOR;
 }
 
-export function activeTrainingOrder(intent: SequentialIntent, order: LifecycleOrder, now = Date.now()): boolean {
+export function activeTrainingOrder(intent: { orderId: string | null; startsAt: number }, order: LifecycleOrder, now = Date.now()): boolean {
   const from = Date.parse(order.residency?.validFrom ?? "");
   const until = Date.parse(order.residency?.validUntil ?? "");
   const activated = Date.parse(order.updatedAt);
@@ -146,7 +147,7 @@ export function activeTrainingOrder(intent: SequentialIntent, order: LifecycleOr
 // #522 requires an event-bound quote issued after activation. In ordinary LK1 the
 // subscription instance binds the quote to the purchase and the tariff ID to the event price.
 export function matchReturnedTrainingQuote(
-  rows: unknown, intent: TrainingIntent, order: LifecycleOrder, instanceId: string, actorClientId: string,
+  rows: unknown, intent: TrainingTarget & { orderId: string | null }, order: LifecycleOrder, instanceId: string, actorClientId: string,
   tariffs: { id: string; cost: number | null; source: string }[], now = Date.now(),
 ): GroupSubscriptionDiscountQuote | null {
   if (!activeTrainingOrder(intent, order, now) || !Array.isArray(rows) || rows.length !== 1) return null;
@@ -159,6 +160,27 @@ export function matchReturnedTrainingQuote(
     && quote.amountMinor === quote.basePriceMinor - Math.floor(quote.basePriceMinor / 2)
     && tariffs.some(tariff => tariff.source === "one-time" && tariff.id === quote.productId && tariff.cost === quote.basePriceMinor)
     ? quote : null;
+}
+
+export function trainingSelection(target: TrainingTarget): LifecycleTrainingSelection {
+  return { kind: "GROUP_TRAINING", exerciseId: target.exerciseId, startsAt: new Date(target.startsAt).toISOString() };
+}
+
+export function matchesTrainingSelection(target: TrainingTarget, selection: LifecycleTrainingSelection | null): boolean {
+  return selection?.exerciseId === target.exerciseId && Date.parse(selection.startsAt) === target.startsAt;
+}
+
+export function trainingActivityReturnUrl(orderId: string, target: LifecycleTrainingSelection): string {
+  const dateParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date(target.startsAt));
+  const values = Object.fromEntries(dateParts.map(part => [part.type, part.value]));
+  const date = `${values.year}-${values.month}-${values.day}`;
+  return `/group?${new URLSearchParams({ exerciseId: target.exerciseId, date, [RESIDENCY_TRAINING_RETURN]: orderId })}`;
+}
+
+export function validOrderReturnReference(value: string | undefined): value is string {
+  return typeof value === "string" && UUID.test(value);
 }
 
 export function trainingSequenceUrl(intent: TrainingIntent, destination: "purchase" | "group"): string {

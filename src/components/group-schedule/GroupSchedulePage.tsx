@@ -1,3 +1,4 @@
+import { RaBoostTrainingReturn } from "./RaBoostTrainingReturn";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { GroupTrainingInfo } from "./GroupTrainingInfo";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -760,6 +761,10 @@ export default function GroupSchedulePage({
   );
 
   const selectedTraining = selectedDetail;
+  const raBoostPurchaseKey = useMemo(() => {
+    const values = new URLSearchParams(window.location.search).getAll("raBoostPurchase");
+    return values.length === 1 ? values[0] : null;
+  }, []);
   const residencyTrainingReference = useMemo(() => {
     const references = new URLSearchParams(window.location.search).getAll(RESIDENCY_TRAINING_RETURN);
     return references.length ? references.length === 1 && references[0] || "invalid" : null;
@@ -1431,6 +1436,10 @@ export default function GroupSchedulePage({
                       </div>
                     )}
 
+                    {isAuthenticated && !scope && raBoostPurchaseKey && selectedId === initialExerciseId && selectedTraining.timeFrom && (
+                      <RaBoostTrainingReturn key={JSON.stringify([raBoostPurchaseKey, selectedTraining.id, selectedTraining.timeFrom])}
+                        purchaseKey={raBoostPurchaseKey} exerciseId={selectedTraining.id} startsAt={selectedTraining.timeFrom} />
+                    )}
                     {returningWithResidency && !registrationLoading && !isRegistered && (
                       residencyTrainingEligible && residencyTrainingTarget && residencyTrainingReference && checkout?.profile?.id
                         ? <ReturnedResidencyTraining key={JSON.stringify([residencyTrainingTarget, checkout.profile.id])}

@@ -84,7 +84,6 @@ function readReturnTargets(env, successUrl, failUrl) {
   return { targets, error: null };
 }
 
-const GAME_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleGameReturn=1&authMode=viva";
 const TRAINING_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleTrainingReturn=1";
 
 function readConfig(env) {
@@ -110,7 +109,7 @@ function readConfig(env) {
     createAudience: CREATE_AUDIENCES.has(createAudience) ? createAudience : null,
     pilotUsers: pilotUsers.users,
     pilotUsersError: pilotUsers.error,
-    sequentialGames: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_GAMES", "false") === "true",
+    trainingOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_TRAINING_ORIGINAL_TARGET", "false") === "true",
     returnTargets: returnTargets.targets,
     returnTargetsError: returnTargets.error,
     defaultReturnTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_DEFAULT_RETURN_TARGET", "widget"),
@@ -118,6 +117,7 @@ function readConfig(env) {
     mongoUri: readEnv(env, "LK_RESIDENCY_LIFECYCLE_MONGO_URI", ""),
     databaseName: readEnv(env, "LK_RESIDENCY_LIFECYCLE_MONGO_DB", ""),
     vivaBaseUrl,
+    raBoostContextEnabled: readEnv(env, "LK_RA_BOOST_CONTEXT_ENABLED", "false") === "true",
     cupBaseUrl,
     cupIntegrationToken,
     successUrl,
@@ -196,7 +196,7 @@ function createAdmissionPolicies(config) {
 function runtimeConfigError(config) {
   if (!config || !config.mongoUri || !config.databaseName) return "STORAGE";
   if (config.returnTargetsError) return "RETURN_TARGETS";
-  if (!config.returnTargets || !config.returnTargets[config.defaultReturnTarget] || config.defaultReturnTarget === "lk1game") return "RETURN_TARGETS";
+  if (!config.returnTargets || !config.returnTargets[config.defaultReturnTarget] || ["lk1game", "lk1training"].includes(config.defaultReturnTarget)) return "RETURN_TARGETS";
   if (!/^https:\/\//.test(config.vivaBaseUrl) || !/^https:\/\//.test(config.successUrl) || !/^https:\/\//.test(config.failUrl)) return "VIVA_URL";
   if (!/^https:\/\//.test(config.keycloakUserinfoUrl)) return "KEYCLOAK_URL";
   if (!config.cupBaseUrl || !/^https:\/\//.test(config.cupBaseUrl) || config.cupIntegrationToken.length < 32) return "CUP";
@@ -279,7 +279,8 @@ module.exports = function registerResidencyLifecycleApi(RED) {
           import("./lib/residency-lifecycle-http.mjs"),
           import("./lib/residency-lifecycle-provider.mjs"),
           import("./lib/residency-lifecycle-store.mjs"),
-        ]).then(async ([{ MongoClient }, core, http, provider, storeModule]) => {
+          import("./lib/ra-boost-return-context.mjs"),
+        ]).then(async ([{ MongoClient }, core, http, provider, storeModule, raBoost]) => {
           const client = new MongoClient(config.mongoUri, MONGO_CLIENT_OPTIONS);
           try {
             await client.connect();
@@ -319,46 +320,51 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               node.warn(JSON.stringify({ event: "residency_lifecycle_create_policy_invalid",
                 reason: config.pilotUsersError || "AUDIENCE" }));
             }
+            const createPorts = (actor) => provider.createVivaCupResidencyPorts({
+                fetch: globalThis.fetch,
+                config: {
+                  vivaBaseUrl: config.vivaBaseUrl,
+                  cupBaseUrl: config.cupBaseUrl,
+                  cupIntegrationToken: config.cupIntegrationToken,
+                  tenantKey: config.tenantKey,
+                  productId: config.productId,
+                  successUrl: config.successUrl,
+                  failUrl: config.failUrl,
+                  timeoutMs: config.timeoutMs,
+                  paymentTtlMs: config.paymentTtlMs,
+                },
+                clock: { now: () => Date.now() },
+                actorToken: actor.actorToken,
+                getAdminToken: () => {
+                  const context = globalContext();
+                  const expiresAt = Number(context.get("vivacrm_token_expires_at") || 0);
+                  if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() + 30_000) return "";
+                  const value = context.get("vivacrm_access_token");
+                  return typeof value === "string" ? value : "";
+                },
+                now: () => new Date(),
+              });
             const api = http.createResidencyLifecycleApi({
               allowOrigin: config.allowOrigin,
               previewOnly: config.previewOnly,
               ...createAdmissionPolicies(config),
-              sequentialTraining: config.externalGuard && config.createAudience === "pilot"
+              readRaBoostContext: raBoost.createRaBoostReturnContext({ enabled: config.raBoostContextEnabled,
+                fetch: globalThis.fetch, cupBaseUrl: config.cupBaseUrl,
+                cupIntegrationToken: config.cupIntegrationToken, timeoutMs: config.timeoutMs,
+                ownsProviderClient: (actor, id) => createPorts(actor).targets.owns(id) }),
+              sequentialTraining: config.trainingOriginalTarget && config.externalGuard && config.createAudience === "pilot"
                 && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
                 && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
-              sequentialGames: config.sequentialGames && config.externalGuard && config.createAudience === "pilot"
-                && config.returnTargets?.lk1game?.successUrl === GAME_BANK_RETURN
-                && config.returnTargets?.lk1game?.failUrl === GAME_BANK_RETURN,
+              // Game checkout awaits its own owner-side slot or game resolver.
               createLifecycle: (actor) => {
-                const ports = provider.createVivaCupResidencyPorts({
-                  fetch: globalThis.fetch,
-                  config: {
-                    vivaBaseUrl: config.vivaBaseUrl,
-                    cupBaseUrl: config.cupBaseUrl,
-                    cupIntegrationToken: config.cupIntegrationToken,
-                    tenantKey: config.tenantKey,
-                    productId: config.productId,
-                    successUrl: config.successUrl,
-                    failUrl: config.failUrl,
-                    timeoutMs: config.timeoutMs,
-                    paymentTtlMs: config.paymentTtlMs,
-                  },
-                  clock: { now: () => Date.now() },
-                  actorToken: actor.actorToken,
-                  getAdminToken: () => {
-                    const context = globalContext();
-                    const expiresAt = Number(context.get("vivacrm_token_expires_at") || 0);
-                    if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() + 30_000) return "";
-                    const value = context.get("vivacrm_access_token");
-                    return typeof value === "string" ? value : "";
-                  },
-                  now: () => new Date(),
-                });
+                const ports = createPorts(actor);
                 return core.createResidencyLifecycle({
                   clock: { now: () => Date.now() },
                   config: {
                     returnTargets: config.returnTargets,
                     defaultReturnTarget: config.defaultReturnTarget,
+                    trainingOriginalTarget: config.trainingOriginalTarget,
+                    requireOriginalForSequentialReturn: true,
                     dispatchLeaseMs: config.dispatchLeaseMs,
                     externalGuardRequired: config.externalGuard,
                     externalLookbackMs: config.externalLookbackMs,
@@ -379,6 +385,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                   discounts: ports.discounts,
                   status: ports.status,
                   external: ports.external,
+                  targets: ports.targets,
                 });
               },
             });

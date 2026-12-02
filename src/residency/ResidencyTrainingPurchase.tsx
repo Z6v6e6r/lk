@@ -9,7 +9,8 @@ import { residencyLifecycleClient as client } from "./residencyLifecycleTranspor
 import { useResidencyPilotAccess } from "./useResidencyPilotAccess";
 import {
   activeTrainingOrder, attachTrainingOrder, claimTrainingPurchase, ownsTrainingIntent,
-  readSequentialIntent, RESIDENCY_TRAINING_PRICE_MINOR, sequentialBankTarget, sequentialPurchaseUrl, trainingOrderMatches, type SequentialIntent,
+  matchesTrainingSelection, readSequentialIntent, RESIDENCY_TRAINING_PRICE_MINOR, sequentialBankTarget,
+  trainingActivityReturnUrl, trainingOrderMatches, trainingSelection, type SequentialIntent,
 } from "./residencyTrainingSequence";
 
 function pendingBankUrl(order: LifecycleOrder | null): URL | null {
@@ -22,10 +23,12 @@ function pendingBankUrl(order: LifecycleOrder | null): URL | null {
   } catch { return null; }
 }
 
-export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase }: { reference: string | null; bankReturn: boolean; gamePurchase: boolean }) {
+export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase, orderReference }: {
+  reference: string | null; bankReturn: boolean; gamePurchase: boolean; orderReference: string | null;
+}) {
   const [intent, setIntent] = useState<SequentialIntent | null>(null);
   const [order, setOrder] = useState<LifecycleOrder | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  const [returnUrl, setReturnUrl] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -35,6 +38,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
   const canCreate = access.state === "open" && access.canCreate && (intent?.game ? access.sequentialGames === true : access.sequentialTraining === true);
 
   useEffect(() => {
+    if (orderReference) return;
     const saved = readSequentialIntent();
     if (!saved || Boolean(saved.game) !== gamePurchase || (bankReturn ? !saved.purchaseKey : saved.id !== reference)
       || (saved.game && resolveConfiguredAuthMode() !== "viva")) return;
@@ -43,7 +47,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
       if (owned && !cancelled) setIntent(saved);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [bankReturn, reference, gamePurchase]);
+  }, [bankReturn, reference, gamePurchase, orderReference]);
 
   const purchaseKey = intent?.purchaseKey;
   useEffect(() => {
@@ -65,9 +69,10 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
     if (!current.purchaseKey || !await ownsTrainingIntent(current, checkoutSessionIdentity) || signal?.aborted) return;
     const result = await client.readPurchaseAttempt(current.purchaseKey, signal, sequentialBankTarget(current));
     if (signal?.aborted || !await ownsTrainingIntent(current, checkoutSessionIdentity)) return;
-    if (!result.ok || !trainingOrderMatches(current, result.value.order)) {
+    if (!result.ok || !trainingOrderMatches(current, result.value.order)
+      || (!current.game && result.value.originalTarget && !matchesTrainingSelection(current, result.value.originalTarget))) {
       setOrder(null);
-      setConfirmed(false);
+      setReturnUrl(null);
       setMessage("Заказ пока не подтверждён. Выбранное занятие сохранено. Проверьте этот заказ позже.");
       return;
     }
@@ -75,7 +80,8 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
     const bound = attachTrainingOrder(current, next.orderId);
     if (!bound) return;
     setOrder(next);
-    setConfirmed(Boolean(result.value.activeSubscriptionId) && activeTrainingOrder(bound, next));
+    setReturnUrl(result.value.activeSubscriptionId && result.value.originalTarget && activeTrainingOrder(bound, next)
+      ? trainingActivityReturnUrl(next.orderId, result.value.originalTarget) : null);
     setMessage("");
     if (reconcile && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(next.state)) {
       const key = reconcileAttempt.current?.orderId === next.orderId
@@ -88,7 +94,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
   }, []);
 
   useEffect(() => {
-    if (!purchaseKey || !intent || confirmed) return;
+    if (!purchaseKey || !intent || returnUrl || order?.state === "ACTIVE") return;
     const controller = new AbortController();
     const read = () => {
       if (operation.current || controller.signal.aborted || document.visibilityState === "hidden") return;
@@ -100,7 +106,50 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
     read();
     const timer = window.setInterval(read, 5000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [check, confirmed, intent, purchaseKey]);
+  }, [check, intent, order?.state, purchaseKey, returnUrl]);
+
+  const checkOwned = useCallback(async (orderId: string, reconcile: boolean, signal?: AbortSignal) => {
+    const identity = checkoutSessionIdentity();
+    if (!identity || signal?.aborted) return;
+    const first = await client.readTrainingReturn(orderId, signal);
+    if (signal?.aborted || checkoutSessionIdentity() !== identity) return;
+    if (!first.ok) {
+      setOrder(null);
+      setReturnUrl(null);
+      setMessage("Не удалось подтвердить исходный заказ в этом аккаунте.");
+      return;
+    }
+    let result = first.value;
+    if (reconcile && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(result.order.state)) {
+      const key = reconcileAttempt.current?.orderId === orderId ? reconcileAttempt.current.key : crypto.randomUUID();
+      reconcileAttempt.current = { orderId, key };
+      const refreshed = await client.reconcile(orderId, { idempotencyKey: key, eventId: key, signal });
+      if (refreshed.ok) reconcileAttempt.current = null;
+      if (signal?.aborted || checkoutSessionIdentity() !== identity) return;
+      const readback = await client.readTrainingReturn(orderId, signal);
+      if (signal?.aborted || checkoutSessionIdentity() !== identity) return;
+      if (readback.ok) result = readback.value;
+    }
+    setOrder(result.order);
+    setReturnUrl(result.activeSubscriptionId && activeTrainingOrder({ orderId, startsAt: Date.parse(result.originalTarget.startsAt) }, result.order)
+      ? trainingActivityReturnUrl(orderId, result.originalTarget) : null);
+    setMessage("");
+  }, []);
+
+  useEffect(() => {
+    if (!orderReference || returnUrl || order?.state === "ACTIVE") return;
+    const controller = new AbortController();
+    const read = () => {
+      if (operation.current || controller.signal.aborted || document.visibilityState === "hidden") return;
+      operation.current = true;
+      void checkOwned(orderReference, false, controller.signal).catch(() => {
+        if (!controller.signal.aborted) setMessage("Не удалось проверить заказ. Повторите проверку позже.");
+      }).finally(() => { operation.current = false; });
+    };
+    read();
+    const timer = window.setInterval(read, 5000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [checkOwned, order?.state, orderReference, returnUrl]);
 
   async function start() {
     if (!intent || !ready || !canCreate || bankReturn || operation.current) return;
@@ -122,6 +171,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
         expectedTotalMinor: RESIDENCY_TRAINING_PRICE_MINOR,
         idempotencyKey: attempt.purchaseKey,
         returnTarget: sequentialBankTarget(attempt),
+        ...(!attempt.game ? { selection: trainingSelection(attempt) } : {}),
       });
       if (!await ownsTrainingIntent(attempt, checkoutSessionIdentity)) return;
       if (result.ok && trainingOrderMatches(attempt, result.value.order)) {
@@ -134,22 +184,36 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
   }
 
   async function verify() {
-    if (!intent || operation.current) return;
+    if ((!intent && !orderReference) || operation.current) return;
     operation.current = true;
     setBusy(true);
-    try { await check(intent, true); }
+    try {
+      if (orderReference) await checkOwned(orderReference, true);
+      else if (intent) await check(intent, true);
+    }
     catch { setMessage("Не удалось проверить заказ. Повторите проверку позже."); }
     finally { operation.current = false; setBusy(false); }
   }
 
   async function openBank() {
-    if (!intent?.purchaseKey || !order || operation.current) return;
+    if ((!intent?.purchaseKey && !orderReference) || !order || operation.current) return;
     operation.current = true;
     setBusy(true);
     try {
-      if (!await ownsTrainingIntent(intent, checkoutSessionIdentity)) return;
+      if (orderReference) {
+        const identity = checkoutSessionIdentity();
+        if (!identity) return;
+        const result = await client.readTrainingReturn(orderReference);
+        if (!result.ok || checkoutSessionIdentity() !== identity) return;
+        setOrder(result.value.order);
+        const url = pendingBankUrl(result.value.order);
+        if (url) window.location.assign(url.href);
+        return;
+      }
+      if (!intent?.purchaseKey || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return;
       const read = await client.readPurchaseAttempt(intent.purchaseKey, undefined, sequentialBankTarget(intent));
-      if (!read.ok || !trainingOrderMatches({ ...intent, orderId: order.orderId }, read.value.order)
+      if (!read.ok || !trainingOrderMatches({ orderId: order.orderId }, read.value.order)
+        || (!intent.game && read.value.originalTarget && !matchesTrainingSelection(intent, read.value.originalTarget))
         || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return;
       setOrder(read.value.order);
       const url = pendingBankUrl(read.value.order);
@@ -162,7 +226,8 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
   return <main className="ph-residency-purchase ph-residency-pilot" aria-busy={busy}>
     <article className="ph-residency-card">
       <h1>{game ? "Резидентство для выбранной игры" : "Резидентство для выбранной тренировки"}</h1>
-      {!intent && <p role="status">Откройте выбранное занятие в исходной вкладке и аккаунте.</p>}
+      {orderReference && !order && !message && <p role="status">Проверяем исходный заказ…</p>}
+      {!intent && !orderReference && <p role="status">Откройте выбранное занятие в исходной вкладке и аккаунте.</p>}
       {intent && <p>{game ? "Игра" : "Тренировка"} {new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeStyle: "short", timeZone: "Europe/Moscow" }).format(intent.startsAt)}</p>}
       {intent && !purchaseKey && !canCreate && <p role="status">Проверяем доступ к последовательной покупке. Оформление возможно после подтверждения доступа.</p>}
       {message && <p role="status">{message}</p>}
@@ -170,10 +235,11 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase 
       {pendingBankUrl(order) && <button className="ph-residency-cta" type="button" disabled={busy}
         onClick={() => void openBank()}>Продолжить оплату заказа</button>}
       {order && ["PAID", "PAID_ACTIVATION_PENDING"].includes(order.state) && <p role="status">Оплата получена. Дождитесь активации резидентства.</p>}
+      {order?.state === "ACTIVE" && !returnUrl && <p role="status">Не удалось подтвердить возврат к исходному занятию.</p>}
       {order && ["ACTIVATION_FAILED", "PAID_REQUIRES_REVIEW", "PAYMENT_FAILED", "EXPIRED", "CANCELLED"].includes(order.state)
         && <p role="status">Заказ требует проверки. Обратитесь в поддержку клуба.</p>}
-      {purchaseKey && !confirmed && <button className="ph-residency-pilot-secondary" type="button" onClick={() => void verify()} disabled={busy}>Проверить исходный заказ</button>}
-      {intent && confirmed && <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(sequentialPurchaseUrl(intent, true)).href}>{game ? "Вернуться к выбранной игре" : "Вернуться к выбранной тренировке"}</a>}
+      {(purchaseKey || orderReference) && !returnUrl && <button className="ph-residency-pilot-secondary" type="button" onClick={() => void verify()} disabled={busy}>Проверить исходный заказ</button>}
+      {returnUrl && <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(returnUrl).href}>Вернуться к выбранной тренировке</a>}
     </article>
   </main>;
 }

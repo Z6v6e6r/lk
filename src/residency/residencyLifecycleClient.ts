@@ -55,6 +55,18 @@ export interface LifecycleRecovery {
   since: string | null;
 }
 
+export interface LifecycleTrainingSelection {
+  kind: "GROUP_TRAINING";
+  exerciseId: string;
+  startsAt: string;
+}
+
+export interface LifecycleActivityReturn {
+  order: LifecycleOrder;
+  originalTarget: LifecycleTrainingSelection;
+  activeSubscriptionId: string | null;
+}
+
 export interface LifecycleOrder {
   schemaVersion: number;
   orderId: string;
@@ -152,6 +164,14 @@ function iso(value: unknown): string | null {
   if (typeof value !== "string" || !value) return null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? value : null;
+}
+
+function parseLifecycleTrainingSelection(value: unknown): LifecycleTrainingSelection | null {
+  const row = record(value);
+  if (!row || row.kind !== "GROUP_TRAINING" || typeof row.exerciseId !== "string"
+    || !/^[A-Za-z0-9_-]{1,128}$/.test(row.exerciseId) || row.exerciseId.startsWith("demo-")
+    || typeof row.startsAt !== "string" || !iso(row.startsAt) || new Date(row.startsAt).toISOString() !== row.startsAt) return null;
+  return { kind: row.kind, exerciseId: row.exerciseId, startsAt: row.startsAt };
 }
 
 function money(value: unknown): value is number {
@@ -401,14 +421,27 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
     },
 
     async readPurchaseAttempt(idempotencyKey: string, signal?: AbortSignal, returnTarget?: string): Promise<LifecycleResult<{
-      order: LifecycleOrder; activeSubscriptionId: string | null;
+      order: LifecycleOrder; activeSubscriptionId: string | null; originalTarget: LifecycleTrainingSelection | null;
     }>> {
       const result = await call("/lk/residency/orders?state=attempt", { method: "GET", idempotencyKey, signal, returnTarget });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const order = parseLifecycleOrder(result.data);
-      const id = record(result.data)?.activeSubscriptionId;
+      const body = record(result.data);
+      const id = body?.activeSubscriptionId;
+      const originalTarget = parseLifecycleTrainingSelection(body?.originalTarget);
       return order && (id === null || typeof id === "string" && UUID.test(id))
-        ? { ok: true, value: { order, activeSubscriptionId: id } } : invalid(result);
+        ? { ok: true, value: { order, activeSubscriptionId: id, originalTarget } } : invalid(result);
+    },
+
+    async readTrainingReturn(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleActivityReturn>> {
+      const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal, returnTarget: "lk1training" });
+      if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
+      const order = parseLifecycleOrder(result.data);
+      const body = record(result.data);
+      const originalTarget = parseLifecycleTrainingSelection(body?.originalTarget);
+      const id = body?.activeSubscriptionId;
+      return order?.orderId === orderId && originalTarget && (id === null || typeof id === "string" && UUID.test(id))
+        ? { ok: true, value: { order, originalTarget, activeSubscriptionId: id } } : invalid(result);
     },
 
     async getOrder(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleOrder>> {
@@ -431,6 +464,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       expectedProductId: string;
       idempotencyKey: string;
       returnTarget?: string;
+      selection?: LifecycleTrainingSelection;
       signal?: AbortSignal;
     }): Promise<LifecycleResult<{ order: LifecycleOrder; idempotentReplay: boolean }>> {
       const result = await call("/lk/residency/orders", {
@@ -442,6 +476,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
           mode: input.mode,
           expectedTotalMinor: input.expectedTotalMinor,
           expectedProductId: input.expectedProductId,
+          ...(input.selection ? { selection: input.selection } : {}),
         },
       });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };

@@ -60,6 +60,13 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     delete fields.revision;
     delete fields.createdAt;
     delete fields._id;
+    delete fields.originalTarget;
+    delete fields.returnTarget;
+    delete fields.requestHash;
+    delete fields.idempotencyKeyHash;
+    delete fields.tenantId;
+    delete fields.userId;
+    delete fields.orderId;
     const result = await collection.updateOne(
       { tenantId, orderId, revision: expectedRevision },
       { $set: fields, $inc: { revision: 1 } },

@@ -5,8 +5,8 @@ import type { GroupSubscriptionDiscountQuote } from "../../utils/groupSubscripti
 import { apiFetchGroupSubscriptionDiscounts, type TournamentVivaProduct } from "../../utils/tournamentSignupApi";
 import { residencyLifecycleClient as client } from "../../residency/residencyLifecycleTransport";
 import {
-  activeTrainingOrder, matchReturnedTrainingQuote, ownsTrainingIntent, readTrainingIntent, sameTraining,
-  saveTrainingTarget, trainingSequenceUrl, type TrainingIntent, type TrainingTarget,
+  activeTrainingOrder, matchesTrainingSelection, matchReturnedTrainingQuote, readTrainingIntent,
+  saveTrainingTarget, trainingSequenceUrl, validOrderReturnReference, type TrainingTarget,
 } from "../../residency/residencyTrainingSequence";
 import { useResidencyPilotAccess } from "../../residency/useResidencyPilotAccess";
 
@@ -29,7 +29,7 @@ export function StartResidencyForTraining({ target }: { target: TrainingTarget }
   </>;
 }
 
-type Readback = { intent: TrainingIntent; quote: GroupSubscriptionDiscountQuote };
+type Readback = { orderId: string; identity: string; quote: GroupSubscriptionDiscountQuote };
 export function ReturnedResidencyTraining({
   reference, target, actorId, tariffs, book, busy,
 }: {
@@ -50,17 +50,17 @@ export function ReturnedResidencyTraining({
   useEffect(() => {
     const controller = new AbortController();
     const current = async () => {
-      const intent = readTrainingIntent();
-      if (!intent?.purchaseKey || intent.id !== reference || !sameTraining(intent, target)
-        || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return null;
-      const read = await client.readPurchaseAttempt(intent.purchaseKey, controller.signal);
-      if (!read.ok || !read.value.activeSubscriptionId || !activeTrainingOrder(intent, read.value.order)
-        || !await ownsTrainingIntent(intent, checkoutSessionIdentity) || controller.signal.aborted) return null;
+      const identity = checkoutSessionIdentity();
+      if (!identity || !validOrderReturnReference(reference)) return null;
+      const read = await client.readTrainingReturn(reference, controller.signal);
+      const intent = { ...target, orderId: reference };
+      if (!read.ok || !read.value.activeSubscriptionId || !matchesTrainingSelection(target, read.value.originalTarget)
+        || !activeTrainingOrder(intent, read.value.order) || checkoutSessionIdentity() !== identity || controller.signal.aborted) return null;
       const { order, activeSubscriptionId } = read.value;
       const result = await apiFetchGroupSubscriptionDiscounts(target.exerciseId, controller.signal, activeSubscriptionId);
-      if (result.error || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return null;
+      if (result.error || checkoutSessionIdentity() !== identity) return null;
       const quote = matchReturnedTrainingQuote(result.data?.quotes, intent, order, activeSubscriptionId, actorId, tariffs);
-      return quote ? { intent, quote } : null;
+      return quote ? { orderId: reference, identity, quote } : null;
     };
     void current().then(result => {
       if (controller.signal.aborted) return;
@@ -82,11 +82,19 @@ export function ReturnedResidencyTraining({
     if (!readback || busy || confirming.current) return;
     confirming.current = true;
     try {
-      if (readback.intent.id !== reference || !sameTraining(readback.intent, target) || readback.quote.actorClientId !== actorId
+      if (readback.orderId !== reference || readback.quote.exerciseId !== target.exerciseId
+        || Date.parse(readback.quote.startsAt) !== target.startsAt || readback.quote.actorClientId !== actorId
         || !tariffs.some(tariff => tariff.source === "one-time" && tariff.id === readback.quote.productId
           && tariff.cost === readback.quote.basePriceMinor)
-        || !await ownsTrainingIntent(readback.intent, checkoutSessionIdentity)
+        || checkoutSessionIdentity() !== readback.identity
         || readback.quote.expiresAt <= Date.now() || target.startsAt <= Date.now()) {
+        refresh();
+        return;
+      }
+      const fresh = await client.readTrainingReturn(reference);
+      if (!fresh.ok || fresh.value.activeSubscriptionId !== readback.quote.subscriptionId
+        || !matchesTrainingSelection(target, fresh.value.originalTarget)
+        || checkoutSessionIdentity() !== readback.identity || readback.quote.expiresAt <= Date.now()) {
         refresh();
         return;
       }
