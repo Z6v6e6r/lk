@@ -1,0 +1,103 @@
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
+import { parseLifecycleOrder, type LifecycleOrder } from "./residencyLifecycleClient";
+import { residencyLifecycleTransport } from "./residencyLifecycleTransport";
+import { GAME_BANK_TARGET } from "./residencyTrainingSequence";
+
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
+const moscowDate = new Intl.DateTimeFormat("ru-RU", {
+  dateStyle: "long", timeStyle: "short", timeZone: "Europe/Moscow",
+});
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function readOriginalStart(value: unknown): string | null {
+  const target = record(value);
+  if (target?.targetKind !== "NEW_GAME" || typeof target.slotId !== "string"
+    || !/^[A-Za-z0-9._:-]{1,200}$/.test(target.slotId)
+    || ![target.stationId, target.roomId, target.masterServiceId].every(isUuid)
+    || !Array.isArray(target.subServiceIds) || target.subServiceIds.length < 1 || target.subServiceIds.length > 20
+    || !target.subServiceIds.every(isUuid)
+    || new Set(target.subServiceIds.map(id => id.toLowerCase())).size !== target.subServiceIds.length
+    || ![60, 90, 120].some(duration => duration === target.durationMinutes)
+    || (target.shareCount !== 2 && target.shareCount !== 4)
+    || typeof target.startsAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+03:00$/.test(target.startsAt)) return null;
+  const start = Date.parse(target.startsAt);
+  return Number.isFinite(start) && new Date(start + 3 * 3600000).toISOString().slice(0, 19) === target.startsAt.slice(0, 19)
+    ? target.startsAt : null;
+}
+
+type View = { kind: "login" | "unavailable" | "retry" | "loading" } | {
+  kind: "order"; startsAt: string; state: LifecycleOrder["state"]; payment: LifecycleOrder["payment"]["status"]; active: boolean;
+};
+
+async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
+  const result = await residencyLifecycleTransport({
+    method: "GET", path: "/lk/residency/orders/" + encodeURIComponent(orderId), returnTarget: GAME_BANK_TARGET, signal,
+  });
+  if (result.status === 401) return { kind: "login" };
+  if (result.status === 404) return { kind: "unavailable" };
+  if (result.status !== 200) return { kind: "retry" };
+  const order = parseLifecycleOrder(result.data);
+  const body = record(result.data);
+  const startsAt = readOriginalStart(body?.originalTarget);
+  const right = body?.activeSubscriptionId;
+  if (order?.orderId !== orderId || order.mode !== "NEW" || !startsAt || (right !== null && !isUuid(right))) {
+    return { kind: "unavailable" };
+  }
+  return {
+    kind: "order", startsAt, state: order.state, payment: order.payment.status,
+    active: isUuid(right) && order.state === "ACTIVE" && order.payment.status === "PAID" && !order.recovery.required,
+  };
+}
+
+function subscribeSession(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  window.addEventListener("focus", onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener("focus", onChange);
+  };
+}
+
+function status(view: View): string {
+  if (view.kind === "login") return "Войдите в аккаунт, в котором оформляли резидентство.";
+  if (view.kind === "unavailable") return "Исходный заказ для игры не найден в этом аккаунте.";
+  if (view.kind === "retry") return "Не удалось проверить заказ. Обновите страницу позже.";
+  if (view.kind === "loading") return "Проверяем исходный заказ…";
+  if (view.kind !== "order") return "";
+  if (view.active) return "Резидентство для выбранной игры подтверждено.";
+  if (view.state === "ACTIVE") return "Право для выбранной игры пока не подтверждено.";
+  if (view.payment === "UNKNOWN" || view.payment === "PENDING") return "Результат оплаты пока не подтверждён.";
+  if (view.payment === "PAID") return "Оплата получена. Дождитесь подтверждения резидентства.";
+  return "Резидентство для выбранной игры не подтверждено.";
+}
+
+export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: string | null }) {
+  const orderId = isUuid(reference) ? reference : null;
+  const identity = useSyncExternalStore(subscribeSession, checkoutSessionIdentity, () => null);
+  const [readback, setReadback] = useState<{ orderId: string; identity: string; view: View } | null>(null);
+  useEffect(() => {
+    if (!orderId || !identity) return;
+    const controller = new AbortController();
+    const update = (view: View) => {
+      if (!controller.signal.aborted && checkoutSessionIdentity() === identity) setReadback({ orderId, identity, view });
+    };
+    void readOrder(orderId, controller.signal).then(update).catch(() => update({ kind: "retry" }));
+    return () => controller.abort();
+  }, [orderId, identity]);
+
+  const view: View = !orderId ? { kind: "unavailable" } : !identity ? { kind: "login" }
+    : readback?.orderId === orderId && readback.identity === identity ? readback.view : { kind: "loading" };
+
+  return <main className="ph-residency-purchase ph-residency-pilot" aria-busy={view.kind === "loading"}>
+    <article className="ph-residency-card">
+      <h1>Резидентство для игры</h1>
+      {view.kind === "order" && <p>Исходное занятие <time dateTime={view.startsAt}>{moscowDate.format(new Date(view.startsAt))}</time></p>}
+      <p role="status">{status(view)}</p>
+    </article>
+  </main>;
+}
