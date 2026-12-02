@@ -53,7 +53,7 @@ export function canPayTournamentPending(registration: TournamentRegistrationStat
 }
 
 export async function storeTournamentPendingPayment(token: string | null, exerciseId: string, registration: TournamentRegistrationState) {
-  if (!canPayTournamentPending(registration)) return;
+  if (registration.residentDayCheckout || !canPayTournamentPending(registration)) return;
   try {
     const name = await key(token, exerciseId, registration.bookingId);
     if (name) storage()?.setItem(name, JSON.stringify({ bookingId: registration.bookingId,
@@ -66,7 +66,13 @@ export async function mergeTournamentPendingPayment(token: string | null, exerci
   // v1 had no account/booking binding and must never be consumed.
   try { storage()?.removeItem(`${PREFIX}${exerciseId}`); } catch { /* no-op */ }
   if (!registration || registration.status !== "PAYMENT_PENDING") return registration;
-  if (registration.residentDayPayment === "paid-candidate") {
+  if (registration.residentDayCheckout || registration.residentDayPayment === "paid-candidate") {
+    if (registration.residentDayCheckout) {
+      try {
+        const name = await key(token, exerciseId, registration.bookingId);
+        if (name) storage()?.removeItem(name);
+      } catch { /* The response below stays closed if storage is unavailable. */ }
+    }
     return { ...registration, paymentUrl: null, paymentExpiresAt: null };
   }
   // A fresh server verdict can revoke a previously usable checkout.

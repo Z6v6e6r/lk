@@ -159,6 +159,7 @@ export interface TournamentRegistrationState {
   paymentExpiresAt?: string | null;
   paymentStatusVerified?: boolean;
   residentDayPayment?: "paid-candidate" | "unverified";
+  residentDayCheckout?: true;
 }
 
 export type TournamentVivaProductType =
@@ -641,6 +642,8 @@ function normalizeRegistration(value: unknown): TournamentRegistrationState | nu
     message: status === "PAYMENT_PENDING"
       ? "Ожидается оплата."
       : pickString(value, ["message", "reason", "note"]),
+    ...(status === "PAYMENT_PENDING" && value.residentDayCheckout === true
+      ? { residentDayCheckout: true as const } : {}),
     paymentUrl,
     paymentExpiresAt: pickString(value, ["paymentExpiresAt", "paymentDeadline", "paymentDeadlineAt", "expiresAt"]),
   };
