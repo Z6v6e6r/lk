@@ -15,7 +15,7 @@ export type BookingRoute = { screen: BookingScreen; eventId: string | null; date
 export function readBookingStorefrontRoute(url: URL, paymentRefKey: string): BookingRoute | null {
   const query = url.searchParams;
   if (url.pathname.replace(/\/+$/, "") !== "/lk_new"
-    || [paymentRefKey, "returnUrl", "joinGame", "gameId", "id", "openChat", "buyResidency",
+    || [paymentRefKey, "returnUrl", "joinGame", "gameId", "id", "openChat", "openGameId", "buyResidency",
       "phResidencyLifecycleReturn", "phResidencyReturn"].some(key => query.has(key))
     || url.hash) return null;
   const screens = query.getAll("bookingScreen");
