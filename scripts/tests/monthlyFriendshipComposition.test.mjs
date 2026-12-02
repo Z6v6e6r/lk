@@ -34,6 +34,7 @@ const kernelNodes = new Set([ids.atomic, ids.purchase_limit, ids.status_response
 function assertPreservedFields(after, before) {
   const { func, libs, ...nonSourceFields } = after;
   const { func: originalFunc, libs: originalLibs, ...originalFields } = before;
+  assert.notEqual(func, originalFunc);
   assert.deepEqual(nonSourceFields, originalFields);
   assert.deepEqual(libs, kernelNodes.has(after.id)
     ? [...(originalLibs ?? []), { var: 'nodeUrl', module: 'url' }]
