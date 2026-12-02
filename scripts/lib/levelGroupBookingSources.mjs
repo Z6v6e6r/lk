@@ -27,10 +27,10 @@ export function levelGroupCheckoutSource(original, ordinary) {
       "if (ctx.action === 'check') return levelGroupCheckoutCheck(ctx, exercise);\n"
       + "  if (isTrialGroupExercise(exercise)) return trialFinish(409, 'LEVEL_GROUP_USE_TRIAL_WRITER');\n"
       + "  return trialCheckoutContinue(ctx);");
-    source = source.replaceAll('products/one-times?exerciseId=', "products/\${ctx.source === 'subscription' ? 'subscriptions' : 'one-times'}?exerciseId=");
+    source = source.replaceAll('products/one-times?exerciseId=', "products/${ctx.source === 'subscription' ? 'subscriptions' : 'one-times'}?exerciseId=");
     source = source.replaceAll('= trialReadPolicy()', '= levelGroupOrdinaryPolicy()')
       .replaceAll('JSON.stringify(trialReadPolicy())', 'JSON.stringify(levelGroupOrdinaryPolicy())');
-    source = source.replaceAll('https://api.vivacrm.ru', '\${levelGroupVivaOrigin()}');
+    source = source.replaceAll('https://api.vivacrm.ru', '${levelGroupVivaOrigin()}');
     source = replace(source, "const offered = Array.isArray(msg.payload) ? msg.payload : msg.payload?.content;",
       "const offered = Array.isArray(msg.payload) ? msg.payload : msg.payload?.content ?? msg.payload?.items ?? msg.payload?.data;");
     source = replace(source, "products.filter(row => row?.id === ctx.productId)",
@@ -42,11 +42,11 @@ export function levelGroupCheckoutSource(original, ordinary) {
       + " : ['SERVICE', 'INSTANT_SUB_SERVICE', 'ADVANCE_SUB_SERVICE', 'FULL_PAYMENT_SERVICE'];");
     source = replace(source, "name: product.name, type: types[0], count: 1,",
       "name: product.name, type: types[0], count: 1, ...levelGroupSubscriptionFields(product, ctx.source),");
-    source = replace(source, 'successUrl: `https://padlhub.ru/group?exerciseId=\${encodeURIComponent(ctx.exerciseId)}`,\n'
-      + '  failUrl: `https://padlhub.ru/group?exerciseId=\${encodeURIComponent(ctx.exerciseId)}`',
+    source = replace(source, 'successUrl: `https://padlhub.ru/group?exerciseId=${encodeURIComponent(ctx.exerciseId)}`,\n'
+      + '  failUrl: `https://padlhub.ru/group?exerciseId=${encodeURIComponent(ctx.exerciseId)}`',
     '...levelGroupReturnUrls(ctx.exerciseId)');
     source = replace(source, "  return trialHttp(ctx, 'checkout_exercise',\n"
-      + '    `\${levelGroupVivaOrigin()}/end-user/api/v1/\${ctx.tenantKey}/exercises/\${encodeURIComponent(ctx.exerciseId)}`);\n}\n'
+      + '    `${levelGroupVivaOrigin()}/end-user/api/v1/${ctx.tenantKey}/exercises/${encodeURIComponent(ctx.exerciseId)}`);\n}\n'
       + "if (ctx.step === 'checkout_exercise') {",
     "  return levelGroupReadExistingBookings(ctx);\n}\n"
       + "if (ctx.step === 'level_group_existing_bookings') return levelGroupExistingBookingResult(ctx);\n"
