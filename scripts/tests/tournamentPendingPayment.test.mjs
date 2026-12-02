@@ -29,6 +29,17 @@ test('F5/F6 binding, expiry, logout and unchanged valid recovery', async () => {
     await store('fixture-session-A', 'event', pending());
     const missing = pending({ paymentUrl: null, paymentExpiresAt: null });
     assert.equal((await merge('fixture-session-A', 'event', missing)).paymentUrl, pending().paymentUrl);
+    const ordinary = pending({ bookingId: 'ordinary-booking' });
+    await store('fixture-session-A', 'event', ordinary);
+    const residentDay = pending({ residentDayCheckout: true });
+    assert.equal((await merge('fixture-session-A', 'event', residentDay)).paymentUrl, null);
+    assert.equal((await merge('fixture-session-A', 'event', missing)).paymentUrl, null);
+    await store('fixture-session-A', 'event', residentDay);
+    assert.equal((await merge('fixture-session-A', 'event', missing)).paymentUrl, null);
+    const ordinaryReadback = { ...ordinary, paymentUrl: null, paymentExpiresAt: null, residentDayPayment: 'unverified' };
+    assert.equal((await merge('fixture-session-A', 'event', ordinaryReadback)).paymentUrl, ordinary.paymentUrl);
+    assert.equal((await merge('fixture-session-A', 'event', { ...residentDay, paymentStatusVerified: true })).paymentUrl, null);
+    await store('fixture-session-A', 'event', pending());
     for (const [token, event, reg] of [
       ['fixture-session-B', 'event', missing], ['fixture-session-A', 'other-event', missing],
       ['fixture-session-A', 'event', unbound], ['fixture-session-A', 'event', { ...missing, bookingId: null }],
@@ -62,8 +73,11 @@ test('F5/F6 binding, expiry, logout and unchanged valid recovery', async () => {
 
 test('payment action rechecks expiry and auth; logout clears every payment partition', () => {
   const page = fs.readFileSync(new URL('../../src/components/tournament-signup/TournamentSignupPage.tsx', import.meta.url), 'utf8');
+  const api = fs.readFileSync(new URL('../../src/utils/tournamentSignupApi.ts', import.meta.url), 'utf8');
+  assert.match(api, /status === "PAYMENT_PENDING" && value\.residentDayCheckout === true/);
   const auth = fs.readFileSync(new URL('../../src/utils/authTokenStorage.ts', import.meta.url), 'utf8');
   assert.match(page, /registrationSessionIdentity !== tournamentPaymentSessionIdentity\(readAuthToken\(\)\) \|\| !canPayTournamentPending\(registration\)/);
   assert.match(page, /tournamentPaymentSessionIdentity\(paymentToken\) !== tournamentPaymentSessionIdentity\(readAuthToken\(\)\)/);
+  assert.match(page, /setRegistration\(product\.residentDayQuote\s*\? \{ \.\.\.nextRegistration, paymentUrl: null, paymentExpiresAt: null \}/);
   assert.match(auth, /export function clearAuthTokens\(\) \{\s*clearTournamentPendingPayments\(\)/);
 });
