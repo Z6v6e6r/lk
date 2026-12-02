@@ -24,6 +24,10 @@ const router = new Function(
   'nodeUrl',
   wholeCourtCheckoutSource('router'),
 );
+const levelVerify = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
+  wholeCourtCheckoutSource('verify', { level: true }));
+const levelRouter = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
+  wholeCourtCheckoutSource('router', { level: true }));
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const actorToken = 'synthetic-user-bearer';
 const now = Date.now();
@@ -144,8 +148,12 @@ class Harness {
   changeTransaction = {};
   price = target.amountMinor;
   profileId = providerClientId;
+  profile = {};
+  levelResult = {};
 
-  constructor(extra = {}) {
+  constructor(extra = {}, level = false) {
+    this.verify = level ? levelVerify : verify;
+    this.router = level ? levelRouter : router;
     this.env = {
       get: (name) =>
         ({
@@ -173,12 +181,12 @@ class Harness {
   }
 
   start(mode, options) {
-    const [accepted, denied] = verify(request(mode, options), this.env, this.global, crypto, url);
+    const [accepted, denied] = this.verify(request(mode, options), this.env, this.global, crypto, url);
     return denied ? [null, null, null, denied] : this.route(accepted);
   }
 
   route(msg) {
-    return router(msg, this.env, this.global, crypto, url);
+    return this.router(msg, this.env, this.global, crypto, url);
   }
 
   advance(output) {
@@ -218,7 +226,15 @@ class Harness {
     assert.equal(http.headers['X-Correlation-ID'], 'synthetic-correlation');
     this.calls.push({ method: http.method, url: http.url, payload: http.payload });
     let payload;
-    if (http.url.endsWith('/profile')) payload = { id: this.profileId };
+    if (http.url.endsWith('/profile')) payload = { id: this.profileId, ...this.profile };
+    else if (http.url.endsWith('/api/internal/game-eligibility/evaluate')) {
+      assert.equal(http.headers.Authorization, undefined);
+      const { action, activityId, requestId, tenantId, minLevel, maxLevel } = http.payload;
+      payload = { schemaVersion: 1, action, activityId, requestId, tenantId,
+        decision: 'ALLOW', code: minLevel === null ? 'UNRESTRICTED' : 'ELIGIBLE',
+        rule: minLevel === null ? null : { minLevel, maxLevel }, enforced: true, shadow: false,
+        retryable: false, evaluatedAt: new Date().toISOString(), ...this.levelResult };
+    }
     else if (http.url.includes('/price?')) payload = { total: this.price, currency: 'RUB' };
     else if (http.url.endsWith('/pay')) payload = { ...payment, ...this.changePayment };
     else if (http.url.endsWith('/transactions/' + payment.transactionId + '/status'))
@@ -256,9 +272,95 @@ class Harness {
     return this.finish(this.start(mode, options));
   }
   posts() {
-    return this.calls.filter((call) => call.method === 'POST');
+    return this.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/pay'));
   }
 }
+
+const levelConfig = { LK_GAME_LEVEL_CUP_ORIGIN: 'http://127.0.0.1:21003', LK_GAME_LEVEL_CUP_TOKEN: 'synthetic-game-level-token' };
+const levelRule = { schemaVersion: 1, minLevel: 3.125, maxLevel: 4.7 };
+const syntheticPhone = ['999', '000', '00', '01'];
+const managed = (levelRestriction = levelRule) => ({ changeBody: { levelRestriction } });
+const evaluations = (harness) => harness.calls.filter(call => call.url.endsWith('/internal/game-eligibility/evaluate'));
+
+test('LEVEL whole-court denies missing, malformed, mismatched and unavailable admission with zero writes', () => {
+  for (const [options, result, config, status] of [
+    [undefined, {}, levelConfig, 409],
+    [managed({ ...levelRule, maxLevel: 9 }), {}, levelConfig, 403],
+    [managed(), { decision: 'DENY', code: 'OUT_OF_RANGE' }, levelConfig, 409],
+    [managed(), { requestId: 'other-operation' }, levelConfig, 503],
+    [managed(), { tenantId: 'other-tenant' }, levelConfig, 503],
+    [managed(), { enforced: false, shadow: true }, levelConfig, 503],
+    [managed(), { evaluatedAt: new Date(Date.now() - 30000).toISOString() }, levelConfig, 503],
+    [managed(), {}, {}, 503],
+  ]) {
+    const h = new Harness(config, true);
+    h.levelResult = result;
+    assert.equal(h.run('reserve', options).statusCode, status);
+    assert.equal(h.rows.size, 0);
+    assert.equal(h.posts().length, 0);
+  }
+  const h = new Harness(levelConfig, true);
+  h.profile = { phone: '+7' + syntheticPhone.join(''), phoneNumber: '7' + syntheticPhone.slice(0, -1).join('') + '02' };
+  assert.equal(h.run('reserve', managed()).statusCode, 503);
+  assert.equal(evaluations(h).length, 0);
+  assert.equal(h.rows.size, 0);
+  assert.equal(h.posts().length, 0);
+});
+
+test('LEVEL whole-court uses exact signed rule and verified actor before dispatch and preserves paid replay', () => {
+  for (const rule of [levelRule, null]) {
+    const h = new Harness(levelConfig, true);
+    h.profile = { phone: `+7 (${syntheticPhone[0]}) ${syntheticPhone.slice(1).join('-')}`, phoneNumber: '8' + syntheticPhone.join('') };
+    assert.equal(h.run('reserve', managed(rule)).payload.status, 'AWAITING_PAYMENT');
+    assert.equal(h.posts().length, 1);
+    assert.equal(evaluations(h).length, 1);
+    assert.deepEqual(evaluations(h)[0].payload, {
+      requestId: idFor(hash('synthetic-key')), activityId: draftId, action: 'CREATE_GAME',
+      tenantId: 'iSkq6G', clientId: providerClientId, phone: '7' + syntheticPhone.join(''),
+      minLevel: rule?.minLevel ?? null, maxLevel: rule?.maxLevel ?? null,
+    });
+    h.levelResult = { decision: 'DENY', code: 'OUT_OF_RANGE' };
+    h.status = 'PAID';
+    const confirmation = h.run('confirm', managed(rule));
+    assert.equal(confirmation.payload.receipt.transactionId, payment.transactionId);
+    assert.deepEqual(h.run('reserve', managed(rule)).payload, confirmation.payload);
+    assert.equal(h.run('reserve', managed({ ...levelRule, maxLevel: 6 })).statusCode, 409);
+    assert.equal(evaluations(h).length, 1);
+    assert.equal(h.posts().length, 1);
+  }
+});
+
+test('LEVEL whole-court checks an admission-only retry and reads historical paid attempts without CUP', () => {
+  const h = new Harness(levelConfig, true);
+  h.price++;
+  assert.equal(h.run('reserve', managed()).payload.code, 'WHOLE_COURT_PRICE_CHANGED');
+  assert.equal(h.rows.size, 1);
+  h.price--;
+  h.levelResult = { decision: 'DENY', code: 'LEVEL_UNKNOWN' };
+  assert.equal(h.run('reserve', managed()).payload.code, 'LEVEL_UNKNOWN');
+  assert.equal(h.rows.size, 1);
+  assert.equal(h.posts().length, 0);
+  assert.equal(evaluations(h).length, 2);
+
+  const old = new Harness();
+  assert.equal(old.run('reserve').payload.status, 'AWAITING_PAYMENT');
+  const updated = new Harness({}, true);
+  updated.rows = old.rows;
+  updated.status = 'PAID';
+  assert.equal(updated.run('confirm').payload.receipt.transactionId, payment.transactionId);
+  assert.equal(evaluations(updated).length, 0);
+  assert.equal(updated.posts().length, 0);
+});
+
+test('LEVEL whole-court stops an expired approval at the slot ACK and never resubmits that slot', () => {
+  const h = new Harness(levelConfig, true);
+  let output = h.start('reserve', managed());
+  while (output[1]?._wholeCourt.phase !== 'claimed') output = h.advance(output);
+  output[1]._wholeCourt.levelProofAt = Date.now() - 15000;
+  assert.equal(h.finish(output).payload.status, 'UNKNOWN');
+  assert.equal(h.run('reserve', managed()).payload.status, 'UNKNOWN');
+  assert.equal(h.posts().length, 0);
+});
 
 test('concurrent reserve, same checkout, exact paid receipt, no second Viva POST', () => {
   const h = new Harness();
@@ -497,13 +599,20 @@ test('composer uses the approved Mongo anchor and adds only private graph nodes'
     composeWholeCourtCheckout(Buffer.from(JSON.stringify(candidate)), 'whole-court-fixture'),
   );
   assert.throws(() => composeWholeCourtCheckout(Buffer.from('[]'), 'whole-court-fixture'));
+  const levelGraph = composeWholeCourtCheckout(bytes, 'level-whole-court-fixture', { level: true }).candidate;
+  assert.deepEqual(levelGraph.map(({ func, ...node }) => node), candidate.map(({ func, ...node }) => node));
+  assert.equal(levelGraph.filter((node, index) => node.func !== candidate[index].func).length, 2);
 });
 
-const mongoUri = process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI;
-if (mongoUri && (process.env.GITHUB_ACTIONS !== 'true' || mongoUri !== 'mongodb://127.0.0.1:27017'))
+const ciMongoUri = process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI;
+if (ciMongoUri && (process.env.GITHUB_ACTIONS !== 'true' || ciMongoUri !== 'mongodb://127.0.0.1:27017'))
   throw new Error('Whole-court checkout tests require the isolated CI loopback Mongo service');
+const localMongoUri = process.env.LEVEL_WHOLE_COURT_TEST_MONGO_URI;
+if (localMongoUri && !/^mongodb:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(localMongoUri))
+  throw new Error('LEVEL whole-court tests require an explicitly provisioned disposable loopback Mongo service');
+const mongoUri = localMongoUri || ciMongoUri;
 
-test('real Mongo allows only one concurrent provider dispatch', { skip: !mongoUri }, async (t) => {
+test('real Mongo allows only one concurrent LEVEL provider dispatch', { skip: !mongoUri }, async (t) => {
   const { MongoClient } = await import('mongodb');
   const mongo = new MongoClient(mongoUri, {
     directConnection: true,
@@ -519,9 +628,9 @@ test('real Mongo allows only one concurrent provider dispatch', { skip: !mongoUr
       await mongo.close();
     }
   });
-  const h = new Harness();
+  const h = new Harness(levelConfig, true);
   const commands = ['original', 'new-key'].map((key) => {
-    let output = h.start('reserve', { key });
+    let output = h.start('reserve', { ...managed(), key });
     while (output[1]?._wholeCourt.phase !== 'claimed') output = h.advance(output);
     return output[1];
   });
@@ -538,5 +647,6 @@ test('real Mongo allows only one concurrent provider dispatch', { skip: !mongoUr
     }),
   );
   assert.equal(outputs.filter((entry) => entry[2]?.method === 'POST').length, 1);
+  assert.equal(evaluations(h).length, 2);
   assert.equal(await rows.countDocuments({}), 1);
 });

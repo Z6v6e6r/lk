@@ -195,6 +195,22 @@ test('replays an existing transaction before querying CUP even after a level cha
   assert.ok(reply(ordinary, msg, { id: 'existing-transaction', clientId: actor.id })[4]);
 });
 
+test('ordinary rebook remains pending on a cancelled provider row without a correlated successor', () => {
+  const msg = command();
+  assert.ok(ordinary(msg)[0]);
+  assert.ok(reply(ordinary, msg, actor)[1]);
+  assert.ok(reply(ordinary, msg, [])[1]);
+  assert.ok(reply(ordinary, msg, [])[0]);
+  assert.match(msg.url, /\/bookings\?size=1000$/);
+  const response = reply(ordinary, msg, { last: true, totalElements: 1, content: [
+    { id: 'previous-booking', exerciseId: exercise.id, status: 'CANCELLED' },
+  ] });
+  assert.ok(response[4]);
+  assert.equal(response[0], null);
+  assert.equal(response[2], null);
+  assert.equal(msg.statusCode, 202);
+});
+
 test('legacy managed ingress must evaluate a fresh target before the first operation insert', () => {
   const msg = { payload: [], _subscriptionBooking: { step: 'operation_find', caller: 'http', action: 'book',
     tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone, authHeader: 'Bearer fixture',
