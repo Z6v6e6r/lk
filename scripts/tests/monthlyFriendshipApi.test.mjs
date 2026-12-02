@@ -22,7 +22,7 @@ test('closed body, HTTP and token binding reject client selection/promo/replay',
     m=>m.req.headers['x-subscription-actor-token']='fixture-other-token',m=>m.req.headers['x-subscription-actor-delegation']+='x']) {
     const m=message('quote');mutate(m);assert.equal(api.verify(m,get,at).ok,false);
   }
-  for(const k of Object.keys(environment)){const e={...environment};delete e[k];assert.equal(api.verify(message('quote'),key=>e[key],at).ok,false);}
+  for(const k of Object.keys(environment).filter(k => !/_PURCHASE_ENABLED$|_RECOVERY_ENABLED$/.test(k))){const e={...environment};delete e[k];assert.equal(api.verify(message('quote'),key=>e[key],at).ok,false);}
 });
 test('actor profile and complete product snapshot reject aliases, partial pages and rounded prices',()=>{
   assert.equal(api.profilePhone({id:'fixture-client',phone},'fixture-client'),phone);
@@ -36,6 +36,27 @@ test('quote uses real monthly preparation/capacity/product source with zero writ
   assert.equal(h.writes.length,0);assert.equal(h.requests.length,2);assert.ok(h.requests.every(r=>r.method==='GET'));
   assert.equal(r.msg._monthlyFriendshipApi,undefined);assert.equal(r.msg._summerSubscriptionCtx,undefined);
   assert.equal(r.msg.req.headers['x-subscription-actor-token'],undefined);
+});
+test('quote, new purchase admission, and recovery have independent effect gates', () => {
+  const h = harness();
+  delete h.settings.LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED;
+  delete h.settings.LK_MONTHLY_FRIENDSHIP_API_RECOVERY_ENABLED;
+  const quote = h.advance(message('quote')).msg;
+  assert.equal(quote.statusCode, 200);
+  const purchase = bodyFor('purchase', quote.payload);
+  const before = h.requests.length;
+  assert.equal(h.advance(message('purchase', purchase)).msg.payload.code, 'MONTHLY_API_PURCHASE_DISABLED');
+  assert.equal(h.advance(message('read')).msg.payload.code, 'MONTHLY_API_RECOVERY_DISABLED');
+  assert.equal(h.advance(message('reconcile')).msg.payload.code, 'MONTHLY_API_RECOVERY_DISABLED');
+  assert.equal(h.requests.length, before);
+  assert.equal(h.writes.length, 0);
+  h.settings.LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED = 'true';
+  assert.equal(h.advance(message('purchase', purchase)).msg.payload.state, 'PAYMENT_PENDING');
+  h.settings.LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED = 'false';
+  h.settings.LK_MONTHLY_FRIENDSHIP_API_RECOVERY_ENABLED = 'true';
+  assert.equal(h.advance(message('read')).msg.payload.state, 'PAYMENT_PENDING');
+  assert.equal(h.advance(message('reconcile')).msg.payload.state, 'PAYMENT_PENDING');
+  assert.equal(h.requests.filter(r => r.method === 'POST').length, 1);
 });
 test('price consent drift rejects before binding/reservation/provider POST',()=>{
   const h=harness(),q=h.advance(message('quote')).msg.payload;

@@ -10,7 +10,8 @@ export const phone = '+7' + '9990000000';
 export const inventory = 'ab_leto_20260910_epoch_friendship';
 export const product = { id: 'fixture-monthly-product', name: 'Monthly', type: 'SUBSCRIPTION', cost: 980000, validityDays: 30 };
 export const actorToken = 'fixture-actor-token-never-live';
-export const environment = { LK_MONTHLY_FRIENDSHIP_API_ENABLED: 'true', LK_MONTHLY_FRIENDSHIP_API_ISSUER: 'https://fixture.invalid',
+export const environment = { LK_MONTHLY_FRIENDSHIP_API_ENABLED: 'true', LK_MONTHLY_FRIENDSHIP_API_PURCHASE_ENABLED: 'true',
+  LK_MONTHLY_FRIENDSHIP_API_RECOVERY_ENABLED: 'true', LK_MONTHLY_FRIENDSHIP_API_ISSUER: 'https://fixture.invalid',
   LK_MONTHLY_FRIENDSHIP_API_AUDIENCE: 'monthly-owner', LK_MONTHLY_FRIENDSHIP_API_KEY_ID: 'fixture-monthly',
   LK_MONTHLY_FRIENDSHIP_API_PUBLIC_KEY_PEM: keys.publicKey.export({ type:'spki',format:'pem' }), LK_MONTHLY_FRIENDSHIP_API_TENANT_ID: uid(1) };
 export const bodyFor = (mode, q) => mode === 'purchase' ? { contract: api.version, offerId: api.offerId, expectedRevision: q.revision, amountMinor: q.amountMinor, currency: 'RUB' }

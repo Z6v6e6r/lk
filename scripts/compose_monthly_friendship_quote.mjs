@@ -52,7 +52,7 @@ export function composeMonthlyFriendshipQuote(sourceBytes, { sourceSha256, revie
     { id: ids.quote, type: 'http in', z, name: 'Private monthly quote', url: route,
       method: 'post', upload: false, wires: [[ids.router]] },
     { id: ids.router, type: 'function', z, name: 'Monthly actor-bound quote', func, outputs: 5,
-      libs: [{ var: 'nodeCrypto', module: 'crypto' }], initialize: '', finalize: '',
+      libs: [{ var: 'nodeCrypto', module: 'crypto' }, { var: 'nodeUrl', module: 'url' }], initialize: '', finalize: '',
       wires: [[ids.find], [], [], [ids.response], [ids.http]] },
     { id: ids.find, type: 'mongodb4', z, name: 'Read monthly quote quota', clientNode: find.clientNode,
       mode: 'collection', collection: find.collection, operation: 'find', output: 'toArray',
