@@ -11,6 +11,8 @@
 // remaining days of an older instance, so an early renewal that would burn those days is
 // refused before any provider POST instead of failing after the money is taken.
 
+import { residencyCreateSelection } from "./residency-create-target.mjs";
+
 export const RESIDENCY_LIFECYCLE_VERSION = 1;
 export const RESIDENCY_LIFECYCLE_CONTRACT = "residency-lifecycle.v2";
 
@@ -53,6 +55,7 @@ const UNRESOLVED_STATES = [ORDER_STATES.PENDING_PAYMENT, ORDER_STATES.PAID, ORDE
 const CONFIRMED_TERMINAL_PAYMENT = ["FAILED"];
 export const RESIDENCY_ORDER_RETURN_PARAM = "phResidencyOrder";
 const TRAINING_RETURN_TARGET = "lk1training";
+const GAME_RETURN_TARGET = "lk1game";
 
 const hasControls = (value) => Array.from(value).some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
 const text = (value, max = 256) => typeof value === "string" && value.length > 0 && value.length <= max
@@ -146,6 +149,15 @@ export function createResidencyLifecycle(deps) {
       && Number.isSafeInteger(target.directionId) && target.directionId > 0);
   }
 
+  const publicSelection = target => target?.targetKind === "NEW_GAME" ? residencyCreateSelection(target) : trainingSelection(target);
+  const createTargetDigest = (selection, providerClientId) => sha256(stable({ selection, providerClientId }));
+
+  function validCreateTarget(target) {
+    const selection = residencyCreateSelection(target);
+    return Boolean(selection && uuid(target.providerClientId)
+      && target.targetDigest === createTargetDigest(selection, target.providerClientId));
+  }
+
   async function ownsOriginalTarget(order) {
     return !order.originalTarget || (typeof targets?.owns === "function" && await targets.owns(order.originalTarget.providerClientId));
   }
@@ -182,7 +194,7 @@ export function createResidencyLifecycle(deps) {
     return sha256(stable({
       contract: RESIDENCY_LIFECYCLE_CONTRACT, productId, mode,
       expectedTotalMinor, expectedProductId,
-      ...(selection ? { returnTarget: TRAINING_RETURN_TARGET, selection } : {}),
+      ...(selection ? { returnTarget: selection.targetKind === "NEW_GAME" ? GAME_RETURN_TARGET : TRAINING_RETURN_TARGET, selection } : {}),
     }));
   }
 
@@ -193,10 +205,11 @@ export function createResidencyLifecycle(deps) {
       || !Number.isSafeInteger(order.revision) || order.revision < 1) {
       throw new Error("RESIDENCY_ORDER_STORAGE_INVALID");
     }
-    if (order.originalTarget != null && (!validOriginalTarget(order.originalTarget)
-      || order.returnTarget !== TRAINING_RETURN_TARGET || order.mode !== "NEW"
+    if (order.originalTarget != null && (!(order.returnTarget === GAME_RETURN_TARGET
+      ? validCreateTarget(order.originalTarget) : order.returnTarget === TRAINING_RETURN_TARGET && validOriginalTarget(order.originalTarget))
+      || order.mode !== "NEW"
       || order.requestHash !== requestHash(order.mode, order.consent?.expectedTotalMinor,
-        order.consent?.productId, trainingSelection(order.originalTarget)))) {
+        order.consent?.productId, publicSelection(order.originalTarget)))) {
       throw new Error("RESIDENCY_ORDER_ORIGINAL_TARGET_INVALID");
     }
     if (!order.pricing || !money(order.pricing.baseAmountMinor) || !money(order.pricing.totalMinor)
@@ -582,8 +595,12 @@ export function createResidencyLifecycle(deps) {
     }
     const keyHash = sha256(tenantId + "\n" + userId + "\n" + idempotencyKey);
     const isBoundTraining = returnTarget === TRAINING_RETURN_TARGET && config.trainingOriginalTarget === true;
+    const isBoundCreate = returnTarget === GAME_RETURN_TARGET && config.createOriginalTarget === true;
     let selection = null;
-    if (isBoundTraining) {
+    if (isBoundCreate) {
+      selection = residencyCreateSelection(command.selection, true);
+      if (!selection || mode !== "NEW") fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "Confirm a specific original CREATE slot");
+    } else if (isBoundTraining) {
       selection = trainingSelection(command.selection);
       if (!selection || Object.keys(command.selection).sort().join(",") !== "exerciseId,kind,startsAt" || mode !== "NEW") {
         fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "Confirm a specific original activity");
@@ -687,7 +704,20 @@ export function createResidencyLifecycle(deps) {
     }
 
     let originalTarget = null;
-    if (selection) {
+    if (isBoundCreate) {
+      if (typeof targets?.resolveGameCreate !== "function" || typeof targets.owns !== "function"
+        || !returnTargets?.[returnTarget]?.successUrl || !returnTargets?.[returnTarget]?.failUrl) {
+        fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
+      }
+      const verified = await targets.resolveGameCreate(selection);
+      if (!uuid(verified?.providerClientId) || stable(residencyCreateSelection(verified)) !== stable(selection)
+        || !await targets.owns(verified.providerClientId)
+        || Date.parse(selection.startsAt) <= clock.now()) {
+        fail(409, "RESIDENCY_ORIGINAL_TARGET_CHANGED", "The selected activity has changed or is no longer available");
+      }
+      originalTarget = { ...selection, providerClientId: verified.providerClientId,
+        targetDigest: createTargetDigest(selection, verified.providerClientId) };
+    } else if (selection) {
       if (typeof targets?.resolveTraining !== "function" || !returnTargets?.[returnTarget]?.successUrl || !returnTargets?.[returnTarget]?.failUrl) {
         fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
       }
@@ -741,11 +771,18 @@ export function createResidencyLifecycle(deps) {
 
     let payment;
     try {
+      const dispatchBeforeMs = isBoundCreate ? Date.parse(originalTarget.startsAt) : undefined;
+      if (dispatchBeforeMs !== undefined && clock.now() >= dispatchBeforeMs) {
+        throw Object.assign(new Error("Original CREATE slot has started"), {
+          code: "RESIDENCY_ORIGINAL_TARGET_EXPIRED", outcome: "REJECTED",
+        });
+      }
       payment = await payments.create({
         tenantId, userId, orderId: order.orderId, mode,
         productId: product.productId, amountMinor: pricing.totalMinor, currency: product.currency,
         successUrl: paymentReturnUrl(returnTargets?.[returnTarget]?.successUrl, order),
         failUrl: paymentReturnUrl(returnTargets?.[returnTarget]?.failUrl, order),
+        ...(dispatchBeforeMs === undefined ? {} : { dispatchBeforeMs }),
         ...(requiresCausalBinding(order) ? { requireCausalPayment: true } : {}),
       });
     } catch (error) {
@@ -921,24 +958,29 @@ export function createResidencyLifecycle(deps) {
       fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     }
     const view = publicOrder(order);
-    const originalTarget = trainingSelection(original);
+    const originalTarget = publicSelection(original);
+    const create = order.returnTarget === GAME_RETURN_TARGET;
+    const resolveTarget = create ? targets?.resolveGameCreate : targets?.resolveTraining;
     let activeSubscriptionId = null;
     if (Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
       && view.payment.status === "PAID" && !view.recovery.required && uuid(order.activation.clientSubscriptionId)
       && hasCausalPaymentBinding(order, order.payment)
-      && typeof targets?.resolveTraining === "function" && typeof activation.read === "function") {
+      && typeof resolveTarget === "function" && typeof activation.read === "function") {
       const binding = { productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
         paidAt: order.payment.paidAt };
       try {
         const [target, payment, instance, current] = await Promise.all([
-          targets.resolveTraining(originalTarget),
+          resolveTarget(originalTarget),
           payments.read({ ...binding, amountMinor: order.pricing.totalMinor, requireCausalPayment: true }),
           activation.findInstance({ ...binding, requireCausalBinding: true }),
           activation.read({ ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
         ]);
         const now = clock.now();
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
-        if (stable(target) === stable(original) && Date.parse(original.startsAt) > now
+        const sameTarget = create
+          ? target?.providerClientId === original.providerClientId && stable(residencyCreateSelection(target)) === stable(originalTarget)
+          : stable(target) === stable(original);
+        if (sameTarget && Date.parse(original.startsAt) > now
           && payment?.status === "PAID" && payment.paidAt === order.payment.paidAt
           && payment.providerTransactionId === order.payment.providerTransactionId
           && payment.amountMinor === order.pricing.totalMinor

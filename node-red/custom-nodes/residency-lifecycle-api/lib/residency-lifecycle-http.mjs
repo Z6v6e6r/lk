@@ -92,7 +92,7 @@ function cryptoRandomId() {
  * @param {function} [deps.createPolicy] Authorization for a new lifecycle order.
  * @param {function} [deps.pilotPolicy] Authorization for entry to the pilot screen.
  */
-export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, readRaBoostContext }) {
+export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, sequentialCreateReturn = false, readRaBoostContext }) {
   if (typeof createLifecycle !== "function") throw new Error("RESIDENCY_CREATE_LIFECYCLE_REQUIRED");
   if (typeof allowOrigin !== "string" || !allowOrigin) throw new Error("RESIDENCY_ORIGIN_INVALID");
   // Missing policy is a closed gate, never "allow everyone". Only the Node-RED transport
@@ -231,9 +231,10 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         return respond(200, result, correlation, origin);
       }
       if (route.name === "order") {
-        if (headers["x-residency-return-target"] === "lk1training") {
+        const returnTarget = headers["x-residency-return-target"];
+        if (returnTarget === "lk1training" || (returnTarget === "lk1game" && sequentialCreateReturn)) {
           return respond(200, await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,
-            orderId: params.orderId, returnTarget: headers["x-residency-return-target"] }), correlation, origin);
+            orderId: params.orderId, returnTarget }), correlation, origin);
         }
         const result = await lifecycle.getOrder({ tenantId: actor.tenantId, userId: actor.userId, orderId: params.orderId });
         return respond(200, result.order, correlation, origin);

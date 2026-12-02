@@ -341,7 +341,7 @@ export function createVivaCupResidencyPorts({
     return { ...product, benefits: [], renewalEligible: false, checkedAt: now().toISOString() };
   }
 
-  async function createPayment({ amountMinor, successUrl, failUrl, requireCausalPayment = false }) {
+  async function createPayment({ amountMinor, successUrl, failUrl, requireCausalPayment = false, dispatchBeforeMs }) {
     const returnSuccess = httpsUrl(successUrl || c.successUrl);
     const returnFail = httpsUrl(failUrl || c.failUrl);
     if (!returnSuccess || !returnFail) throw providerError("RESIDENCY_RETURN_TARGET_INVALID", 400);
@@ -368,6 +368,9 @@ export function createVivaCupResidencyPorts({
       successRedirectUrl: returnSuccess,
       successUrl: returnSuccess,
     };
+    if (dispatchBeforeMs !== undefined && !(now().getTime() < dispatchBeforeMs)) {
+      throw withOutcome(providerError("RESIDENCY_ORIGINAL_TARGET_EXPIRED", 409), "REJECTED");
+    }
     let response;
     try {
       response = unwrap(await requestJson(fetchImpl,
