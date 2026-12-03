@@ -1,4 +1,5 @@
 import { composeSplitSequentialC06 } from "./lib/splitSequentialC06Flow.mjs";
+import { createSplitCreateResultProtocol } from "./lib/splitCreateResult.mjs";
 import { buildExactGraphContract, validateReviewedFlowContract } from "./nodered_reviewed_flow_deploy/runtime_contract.mjs";
 
 function replaceOnce(source, anchor, replacement) {
@@ -14,13 +15,19 @@ export function composeResidencyCreateCheckout(sourceBytes) {
   const marker = find("lk_c06_sequential_split_create_20261202_marker");
   const store = find("lk_residency_lifecycle_store_20261118");
   const gateway = find("lk_subscription_booking_router_20260804");
+  const result = find("lk_split_create_result_handler_20261113");
   const ownerId = "lk_residency_c06_create_owner_20261203";
   const responseId = ownerId + "_response";
   if (route?.type !== "http in" || route.method !== "post" || route.url !== "/lk/games/split/sequential-create"
-    || !marker || !store || gateway?.type !== "function"
+    || !marker || !store || gateway?.type !== "function" || result?.type !== "function"
     || JSON.stringify(route.wires) !== JSON.stringify([[marker.id]]) || find(ownerId) || find(responseId)) {
     throw new Error("CREATE requires the reviewed C06 ingress");
   }
+  const protocolStart = "const protocol = (function createSplitCreateResultProtocol() {";
+  const handlerStart = "\nreturn (function splitCreateResultNode(";
+  const protocolEnd = result.func.indexOf(handlerStart);
+  if (!result.func.startsWith(protocolStart) || protocolEnd < 0) throw new Error("CREATE result handler changed");
+  result.func = "const protocol = (" + createSplitCreateResultProtocol.toString() + ")();" + result.func.slice(protocolEnd);
   // The ordinary gateway refreshes CUP before a write. Prospective CREATE only
   // reads CUP, without issuing a refresh or granting an exercise/booking effect.
   const readOnly = '  return value.method === "POST" && context?.step === "managed_runtime_context"';
@@ -46,7 +53,7 @@ ${readOnly}`);
       y: route.y + 40, wires: [] },
   ];
   const candidateBytes = Buffer.from(JSON.stringify(flow.concat(nodes), null, 2) + "\n");
-  const changes = split.contract.allowedChanges;
+  const changes = [...split.contract.allowedChanges, { id: result.id, fields: ["func"] }];
   const contract = buildExactGraphContract({
     liveBytes: sourceBytes, candidateBytes, deploymentId: "residency-create-checkout",
     allowedChanges: changes, allowedAdditionIds: [...split.nodes, ...nodes].map(node => node.id),

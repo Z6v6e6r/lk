@@ -21,6 +21,14 @@ export function createSplitCreateResultProtocol() {
       tenantKey: tenant, actorClientId: s.actor, operationId: s.binding.operationId },
     options: { limit: 2, readConcern: { level: 'majority' }, maxTimeMS: 2000 } } });
   const operationIdValid = value => typeof value === 'string' && /^lk-split-create-[a-z0-9]{1,100}$/.test(value);
+  const residencyProduct = '4037a3a3-e551-4f9a-a9db-1410e46b8635';
+  const validResidencyBinding = (binding, subscriptionId) => record(binding)
+    && Object.keys(binding).sort().join(',') === 'activeFrom,activeTo,clientSubscriptionId,mappingId,policyDigest,policyVersion,providerProductId,publicationId,subscriptionInstanceId'
+    && binding.providerProductId === residencyProduct && binding.clientSubscriptionId === subscriptionId
+    && text(binding.subscriptionInstanceId) && text(binding.mappingId) && text(binding.publicationId)
+    && Number.isSafeInteger(binding.policyVersion) && binding.policyVersion > 0
+    && /^sha256:[a-f0-9]{64}$/.test(binding.policyDigest)
+    && [30 * 86400000, 30 * 86400000 - 1].includes(instant(binding.activeTo) - instant(binding.activeFrom));
   const bindingValid = b => record(b) && operationIdValid(b.operationId)
     && uuid(b.clientSubscriptionId) && uuid(b.studioId) && uuid(b.roomId)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+03:00$/.test(b.fromTime)
@@ -49,9 +57,12 @@ export function createSplitCreateResultProtocol() {
     if (receipt && (!record(receipt) || receipt.schemaVersion !== 1 || !text(receipt.paymentRef)
       || !Number.isFinite(instant(receipt.deadlineAt))
       || instant(receipt.assembleDeadlineAt) !== instant(b.fromTime) - 24 * 60 * 60_000)) return false;
+    const residency = q.rule.productId === residencyProduct;
+    if (residency ? !validResidencyBinding(q.residencyBinding, b.clientSubscriptionId) : q.residencyBinding != null) return false;
     const fingerprint = JSON.stringify({ tenantKey: tenant, actorClientId: s.actor,
       clientSubscriptionId: b.clientSubscriptionId, action: 'CREATE_GAME', rule: q.rule,
-      purchaseDate: q.purchaseDate, createPayload: p, target: { ...t, eventId: `preflight:${b.operationId}` } });
+      purchaseDate: q.purchaseDate, ...(residency ? { residencyBinding: q.residencyBinding } : {}),
+      createPayload: p, target: { ...t, eventId: `preflight:${b.operationId}` } });
     if (q.fingerprint !== fingerprint) return false;
     const amount = d.benefit.finalPriceMinor, checkout = q.checkout, intent = q.transactionIntent;
     if (amount === 0) return !checkout && !q.transactionId && !q.transactionAttemptedAt && !q.visitJob;
@@ -140,7 +151,30 @@ export function createSplitCreateResultProtocol() {
           && (x.clientSubscriptionId !== s.binding.clientSubscriptionId || x.paymentType !== 'SUBSCRIPTION'))
         || (s.op.lk1.decision.benefit.finalPriceMinor > 0 && (x.clientSubscriptionId || x.paymentType !== 'ON_PLACE'))
         || (x.clientSubscriptionId && x.clientSubscriptionId !== s.binding.clientSubscriptionId)) return pending(s, 'SPLIT_CREATE_RESULT_BOOKING_UNVERIFIED');
-      return find({ ...s, booking: { spot: Number.isSafeInteger(x.spot) ? x.spot : null }, rows: undefined }, 'operation_recheck');
+      const bound = { ...s, booking: { spot: Number.isSafeInteger(x.spot) ? x.spot : null }, rows: undefined };
+      return s.op.lk1.rule.productId === residencyProduct && s.op.lk1.decision.benefit.finalPriceMinor > 0
+        ? http(bound, 'residency_transaction', `/api/v1/transactions/${encodeURIComponent(s.op.lk1.transactionId)}`)
+        : find(bound, 'operation_recheck');
+    }
+    if (s.stage === 'residency_transaction') {
+      const bill = event.body, q = s.op.lk1, intent = q.transactionIntent, service = bill?.products?.[0];
+      const due = [bill?.paymentDueDate, bill?.cardPaymentInfo?.paymentDueDate].filter(value => value != null).map(instant);
+      if (event.status !== 200 || !record(bill) || cancelled(bill)
+        || !matches([bill.id, bill.transactionId], q.transactionId)
+        || !matches([bill.clientId, bill.client?.id], s.actor)
+        || !matches([bill.studioId, bill.studio?.id], intent.studioId)
+        || !matches([bill.toPay, bill.toPayMinor], intent.chargeMinor) || bill.currency !== 'RUB'
+        || !matches([bill.status, bill.paymentStatus], 'WAITING')
+        || !matches([bill.cardPaymentInfo?.status, bill.cardPaymentStatus?.status], 'PENDING')
+        || [bill.refundSum, bill.refundAmount].some(value => value != null && value !== 0)
+        || !due.length || due[0] <= now || !due.every(value => value === due[0]) || instant(s.op.createReceipt.deadlineAt) <= now
+        || !matches([bill.paymentUrl, bill.paymentLink, bill.cardPaymentInfo?.paymentUrl], q.checkout.paymentUrl)
+        || !Array.isArray(bill.products) || bill.products.length !== 1 || service?.id !== intent.productId
+        || service.type !== 'SERVICE' || service.count !== 1 || service.discount !== intent.discountMinor
+        || !Array.isArray(service.bookingIds) || service.bookingIds.length !== 1 || service.bookingIds[0] !== s.op.bookingId) {
+        return pending(s, 'SPLIT_CREATE_RESULT_TRANSACTION_UNVERIFIED');
+      }
+      return find(s, 'operation_recheck');
     }
     return pending(s, 'SPLIT_CREATE_RESULT_STAGE_INVALID');
   }
