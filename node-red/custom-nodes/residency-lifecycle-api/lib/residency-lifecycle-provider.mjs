@@ -38,6 +38,7 @@ function assertConfig(config) {
   const failUrl = url(config.failUrl, "FAIL_URL");
   const paymentTtlMs = Number.isSafeInteger(config.paymentTtlMs) && config.paymentTtlMs > 0 ? config.paymentTtlMs : DEFAULT_TTL_MS;
   return { vivaBaseUrl, cupBaseUrl, tenantKey, productId, cupIntegrationToken, successUrl, failUrl, paymentTtlMs,
+    groupFirstCup: config.groupFirstCup === true,
     timeoutMs: Number.isSafeInteger(config.timeoutMs) && config.timeoutMs >= 500 && config.timeoutMs <= 15000 ? config.timeoutMs : 8000 };
 }
 
@@ -720,7 +721,49 @@ export function createVivaCupResidencyPorts({
       ...(includeEvidence ? { quoteEvidence: body } : {}) };
   }
 
-  async function activate({ clientSubscriptionId }) {
+  async function groupFirstContext({ clientSubscriptionId, providerTransactionId, groupFirst }, write) {
+    const { orderId, exerciseId, paidAt } = groupFirst;
+    const exact = { clientSubscriptionId, providerTransactionId, orderId, exerciseId };
+    if (!text(providerTransactionId, 128) || !iso(paidAt)) throw providerError("RESIDENCY_GROUP_FIRST_SCOPE_INVALID");
+    const route = write ? "residency-group-first-activate" : "residency-group-first-context";
+    const body = await requestJson(fetchImpl, c.cupBaseUrl + "/internal/subscriptions/" + route, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer " + actorToken,
+        "X-Subscriptions-Integration-Token": c.cupIntegrationToken },
+      body: JSON.stringify(exact),
+    }, c);
+    const context = body?.context;
+    const instance = context?.instance;
+    const observedAt = isoMillis(body?.observedAt);
+    const evidenceUntil = isoMillis(body?.validUntil);
+    const start = isoMillis(instance?.activeFrom);
+    const end = isoMillis(instance?.activeTo);
+    const checkedAt = now().getTime();
+    if (body?.schemaVersion !== 1 || body.contextKind !== "RESIDENCY_BOOKING_CONTEXT"
+      || body.providerProductId !== c.productId || stable(body.groupFirst) !== stable(exact)
+      || context?.clientSubscriptionId !== clientSubscriptionId
+      || !text(context?.subscriptionInstanceId, 200) || instance?.subscriptionInstanceId !== context.subscriptionInstanceId
+      || instance?.state !== "ACTIVE" || !start || !end || start !== isoMillis(paidAt)
+      || !observedAt || Date.parse(observedAt) > checkedAt || Date.parse(observedAt) < Date.parse(start)
+      || !evidenceUntil || Date.parse(evidenceUntil) <= checkedAt || Date.parse(evidenceUntil) > Date.parse(end)
+      || Date.parse(start) > checkedAt || Date.parse(end) - Date.parse(start) !== 30 * 86400000) {
+      throw providerError("RESIDENCY_GROUP_FIRST_CONTEXT_INVALID");
+    }
+    return { state: "ACTIVE", validFrom: start, validUntil: end, observedAt,
+      source: "CUP_RESIDENCY_POLICY", quoteEvidence: body };
+  }
+
+  async function activate(input) {
+    if (input.groupFirst && c.groupFirstCup) {
+      try { return await groupFirstContext(input, true); } catch (error) {
+        if ((error?.upstreamStatus === 403 && error.code === "RESIDENCY_GROUP_FIRST_NOT_ADMITTED")
+          || (error?.upstreamStatus === 503 && error.code === "RESIDENCY_SYNC_GROUP_FIRST_DISABLED")) {
+          return { state: "AWAITING_GROUP_ADMISSION", reason: error.code };
+        }
+        throw error;
+      }
+    }
+    const { clientSubscriptionId } = input;
     try {
       return await cupContext({ clientSubscriptionId, refresh: true });
     } catch (error) {
@@ -732,8 +775,9 @@ export function createVivaCupResidencyPorts({
   }
 
   /** Read-only CUP context used to finalize a stale IN_FLIGHT claim without a second refresh. */
-  async function readContext({ clientSubscriptionId }) {
-    return cupContext({ clientSubscriptionId, refresh: false, allowNotActive: true });
+  async function readContext(input) {
+    if (input.groupFirst && c.groupFirstCup) return groupFirstContext(input, false);
+    return cupContext({ clientSubscriptionId: input.clientSubscriptionId, refresh: false, allowNotActive: true });
   }
 
   async function statusRead() {
@@ -758,8 +802,9 @@ export function createVivaCupResidencyPorts({
     catalog: { read: catalogRead },
     targets: { ...(typeof readGames === "function" ? { resolveGameJoin } : {}), ...(config.createOriginalTarget === true ? { resolveGameCreate } : {}), ...(typeof readTournament === "function" ? { resolveTournament } : {}), resolveTraining, readGroupBooking, readGroupCheckoutPayment, readGroupTargetAvailability, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
-    activation: { findInstance, activate, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
-      return cupContext({ clientSubscriptionId, refresh: false, includeEvidence: true });
+    activation: { findInstance, activate, read: readContext, readForGroupQuote(input) {
+      if (input.groupFirst && c.groupFirstCup) return groupFirstContext(input, false);
+      return cupContext({ clientSubscriptionId: input.clientSubscriptionId, refresh: false, includeEvidence: true });
     } },
     discounts: { quote: discountsQuote },
     status: { read: statusRead },

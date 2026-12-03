@@ -1243,6 +1243,14 @@ export function createResidencyLifecycle(deps) {
     };
   }
 
+  function groupFirstBinding(order) {
+    if (config.groupFirstCup !== true || order.mode !== "NEW" || order.returnTarget !== TRAINING_RETURN_TARGET
+      || !validOriginalTarget(order.originalTarget)) return {};
+    return { groupFirst: {
+      orderId: order.orderId, exerciseId: order.originalTarget.exerciseId, paidAt: order.payment.paidAt,
+    } };
+  }
+
   function groupBookingScope(order, clientSubscriptionId) {
     return {
       tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
@@ -1281,7 +1289,7 @@ export function createResidencyLifecycle(deps) {
           join || create || tournament ? null : resolveTarget(originalTarget),
           payments.read({ ...binding, amountMinor: order.pricing.totalMinor, requireCausalPayment: true }),
           activation.findInstance({ ...binding, requireCausalBinding: true }),
-          readActivation.call(activation, { ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
+          readActivation.call(activation, { ...binding, ...groupFirstBinding(order), clientSubscriptionId: order.activation.clientSubscriptionId }),
         ]);
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
         let now = clock.now();
@@ -1771,6 +1779,7 @@ export function createResidencyLifecycle(deps) {
       return order;
     }
     const recovering = AMBIGUOUS_ACTIVATION_STATES.includes(order.activation.state);
+    const groupBinding = groupFirstBinding(order);
     const conflict = await activationExternalConflict(order);
     if (conflict?.code === "EXTERNAL_PAYMENT_DETECTED") {
       if (paymentConfirmed) {
@@ -1785,9 +1794,43 @@ export function createResidencyLifecycle(deps) {
       // not activated; an unconfirmed dispatch stays unresolved and keeps its slot.
       return retryActivation(order, paymentConfirmed, { state: "PENDING", lastErrorCode: conflict.code }, recovering);
     }
+    const readInstance = async () => {
+      if (recovering && groupBinding.groupFirst) {
+        return uuid(order.activation.clientSubscriptionId)
+          ? { instance: { clientSubscriptionId: order.activation.clientSubscriptionId } }
+          : { error: "GROUP_FIRST_INSTANCE_NOT_BOUND" };
+      }
+      let candidate;
+      try {
+        candidate = await activation.findInstance({
+          tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
+          productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
+          paidAt: order.payment.paidAt,
+          ...(requiresCausalBinding(order) ? { requireCausalBinding: true } : {}),
+        });
+      } catch {
+        return { error: "INSTANCE_LOOKUP_UNAVAILABLE" };
+      }
+      if (!candidate || !text(candidate.clientSubscriptionId, 128)) return { error: "INSTANCE_NOT_FOUND" };
+      if (iso(candidate.purchasedAt) && Date.parse(candidate.purchasedAt) < Date.parse(order.createdAt)) {
+        return { error: "INSTANCE_BEFORE_ORDER" };
+      }
+      if (groupBinding.groupFirst && (!uuid(candidate.clientSubscriptionId)
+        || (order.activation.clientSubscriptionId && order.activation.clientSubscriptionId !== candidate.clientSubscriptionId))) {
+        return { error: "GROUP_FIRST_INSTANCE_MISMATCH" };
+      }
+      return { instance: candidate };
+    };
+    // A fresh GROUP activation claims the exact instance and the dispatch lease together.
+    // Other lanes preserve the existing order of claim and provider lookup.
+    const groupCandidate = groupBinding.groupFirst && !recovering ? await readInstance() : null;
+    if (groupCandidate?.error) {
+      return retryActivation(order, paymentConfirmed, { state: "PENDING", lastErrorCode: groupCandidate.error }, false);
+    }
     const claimed = {
       ...order,
-      activation: { ...order.activation, state: "IN_FLIGHT", startedAt: nowIso() },
+      activation: { ...order.activation, state: "IN_FLIGHT", startedAt: nowIso(),
+        ...(groupCandidate ? { clientSubscriptionId: groupCandidate.instance.clientSubscriptionId } : {}) },
       updatedAt: nowIso(),
       revision: order.revision + 1,
     };
@@ -1797,31 +1840,8 @@ export function createResidencyLifecycle(deps) {
       return current || order;
     }
     order = claimed;
-    let instance;
-    try {
-      instance = await activation.findInstance({
-        tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
-        productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
-        paidAt: order.payment.paidAt,
-        ...(requiresCausalBinding(order) ? { requireCausalBinding: true } : {}),
-      });
-    } catch {
-      return retryActivation(order, paymentConfirmed,
-        { state: "PENDING", lastErrorCode: "INSTANCE_LOOKUP_UNAVAILABLE" }, recovering);
-    }
-    if (!instance || !text(instance.clientSubscriptionId, 128)) {
-      // An absent instance is retryable: CUP must confirm the purchase first, and a
-      // later reconcile can see the issued instance without a second charge. For an
-      // unconfirmed dispatch the absence proves nothing about the payment either.
-      return retryActivation(order, paymentConfirmed,
-        { state: "PENDING", lastErrorCode: "INSTANCE_NOT_FOUND" }, recovering);
-    }
-    if (iso(instance.purchasedAt) && Date.parse(instance.purchasedAt) < Date.parse(order.createdAt)) {
-      // An instance purchased before this order is not evidence for it. This is the
-      // renewal guard against binding an old subscription to the new payment.
-      return retryActivation(order, paymentConfirmed,
-        { state: "PENDING", lastErrorCode: "INSTANCE_BEFORE_ORDER" }, recovering);
-    }
+    const { instance, error } = groupCandidate || await readInstance();
+    if (error) return retryActivation(order, paymentConfirmed, { state: "PENDING", lastErrorCode: error }, recovering);
     // A crash or a lost response may have left a refresh that already executed. The
     // durable marker (IN_FLIGHT or UNKNOWN) must survive every inconclusive answer:
     // read the CUP context without refresh first and finalize from it. Only an explicit
@@ -1837,6 +1857,7 @@ export function createResidencyLifecycle(deps) {
       let prior;
       try {
         prior = await activation.read({
+          ...groupBinding,
           tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
           productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
           clientSubscriptionId: instance.clientSubscriptionId,
@@ -1877,6 +1898,7 @@ export function createResidencyLifecycle(deps) {
     let result;
     try {
       result = await activation.activate({
+        ...groupBinding,
         tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
         productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
         clientSubscriptionId: instance.clientSubscriptionId,
@@ -1884,6 +1906,12 @@ export function createResidencyLifecycle(deps) {
     } catch {
       return retryActivation(order, paymentConfirmed,
         { attempts: order.activation.attempts + 1, lastErrorCode: "ACTIVATION_UNAVAILABLE" }, true);
+    }
+    if (!recovering && groupBinding.groupFirst && result?.state === "AWAITING_GROUP_ADMISSION") {
+      return activationOutcome(order, paymentConfirmed, {
+        state: "PENDING", lastErrorCode: result.reason,
+        clientSubscriptionId: instance.clientSubscriptionId,
+      });
     }
     if (recovering && (!result || (result.state !== "ACTIVE" && result.state !== "REJECTED"))) {
       // The one authorized retry did not produce an active context. Stop auto-retrying

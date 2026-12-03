@@ -120,6 +120,7 @@ function readConfig(env) {
       && returnTargets.targets?.lk1game?.failUrl === GAME_BANK_RETURN
       && CREATE_AUDIENCES.has(createAudience),
     groupOnly: readEnv(env, "LK_RESIDENCY_LIFECYCLE_GROUP_ONLY", "false") === "true",
+    groupFirstCup: readEnv(env, "LK_RESIDENCY_GROUP_FIRST_CUP_ENABLED", "false") === "true",
     trainingOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_TRAINING_ORIGINAL_TARGET", "false") === "true",
     returnTargets: returnTargets.targets,
     returnTargetsError: returnTargets.error,
@@ -342,6 +343,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 config: {
                   vivaBaseUrl: config.vivaBaseUrl,
                   createOriginalTarget: config.createOriginalTarget,
+                  groupFirstCup: config.groupOnly && config.groupFirstCup,
                   cupBaseUrl: config.cupBaseUrl,
                   cupIntegrationToken: config.cupIntegrationToken,
                   tenantKey: config.tenantKey,
@@ -379,6 +381,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                     requireOriginalForSequentialReturn: true,
                     dispatchLeaseMs: config.dispatchLeaseMs,
                     externalGuardRequired: config.externalGuard,
+                    groupFirstCup: config.groupOnly && config.groupFirstCup,
                     externalLookbackMs: config.externalLookbackMs,
                   },
                   ids: {
