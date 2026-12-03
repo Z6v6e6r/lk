@@ -1,7 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
 import { parseLifecycleOrder, parseCreateActivity, type CreateActivity, type LifecycleOrder } from "./residencyLifecycleClient";
-import { residencyLifecycleTransport } from "./residencyLifecycleTransport";
+import { residencyLifecycleClient, residencyLifecycleTransport } from "./residencyLifecycleTransport";
 import { GAME_BANK_TARGET, RESIDENCY_CREATE_ORDER_RETURN } from "./residencyTrainingSequence";
 import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
 
@@ -83,6 +83,9 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
   const orderId = isUuid(reference) ? reference : null;
   const identity = useSyncExternalStore(subscribeSession, checkoutSessionIdentity, () => null);
   const [readback, setReadback] = useState<{ orderId: string; identity: string; view: View } | null>(null);
+  const [version, reload] = useState(0);
+  const [reconciling, setReconciling] = useState(false);
+  const reconcileAttempt = useRef<{ orderId: string; identity: string; key: string } | null>(null);
   useEffect(() => {
     if (!orderId || !identity) return;
     const controller = new AbortController();
@@ -91,16 +94,34 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
     };
     void readOrder(orderId, controller.signal).then(update).catch(() => update({ kind: "retry" }));
     return () => controller.abort();
-  }, [orderId, identity]);
+  }, [orderId, identity, version]);
 
   const view: View = !orderId ? { kind: "unavailable" } : !identity ? { kind: "login" }
     : readback?.orderId === orderId && readback.identity === identity ? readback.view : { kind: "loading" };
+  const canReconcile = view.kind === "order" && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(view.state);
+
+  async function reconcile() {
+    if (!orderId || !identity || !canReconcile || reconciling || checkoutSessionIdentity() !== identity) return;
+    const previous = reconcileAttempt.current;
+    const key = previous?.orderId === orderId && previous.identity === identity ? previous.key : crypto.randomUUID();
+    reconcileAttempt.current = { orderId, identity, key };
+    setReconciling(true);
+    try {
+      const result = await residencyLifecycleClient.reconcile(orderId, { idempotencyKey: key, eventId: key });
+      if (result.ok) reconcileAttempt.current = null;
+    } finally {
+      setReconciling(false);
+      if (checkoutSessionIdentity() === identity) reload(current => current + 1);
+    }
+  }
 
   return <main className="ph-residency-purchase ph-residency-pilot" aria-busy={view.kind === "loading"}>
     <article className="ph-residency-card">
       <h1>Резидентство для игры</h1>
       {view.kind === "order" && <p>Исходное занятие <time dateTime={view.startsAt}>{moscowDate.format(new Date(view.startsAt))}</time></p>}
       <p role="status">{status(view)}</p>
+      {canReconcile && <button className="ph-residency-cta" type="button" disabled={reconciling}
+        onClick={() => void reconcile().catch(() => undefined)}>Проверить исходный заказ</button>}
       {view.kind === "order" && view.active && view.activity?.state === "AVAILABLE" && orderId && <>
         <p>Текущая стоимость доли {new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" })
           .format(view.activity.basePriceMinor / 100)}</p>

@@ -104,6 +104,10 @@ export function createSplitCreateResultProtocol() {
         || JSON.stringify(op.createReceipt) !== JSON.stringify(s.op.createReceipt)) return pending(s, 'SPLIT_CREATE_RESULT_CHANGED');
       const amount = op.lk1.decision.benefit.finalPriceMinor;
       const checkout = op.lk1.checkout;
+      if (op.lk1.rule.productId === residencyProduct && amount > 0
+        && (!(s.expiresAt > now) || !(instant(op.createReceipt?.deadlineAt) > now))) {
+        return pending(s, 'SPLIT_CREATE_RESULT_TRANSACTION_UNVERIFIED');
+      }
       // Whitelist only. No actor data, quote, credentials, raw provider row or headers.
       return { state: null, effect: { kind: 'reply', status: 200, body: {
         schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'CONFIRMED', mode: 'create',
@@ -174,7 +178,7 @@ export function createSplitCreateResultProtocol() {
         || !Array.isArray(service.bookingIds) || service.bookingIds.length !== 1 || service.bookingIds[0] !== s.op.bookingId) {
         return pending(s, 'SPLIT_CREATE_RESULT_TRANSACTION_UNVERIFIED');
       }
-      return find(s, 'operation_recheck');
+      return find({ ...s, expiresAt: due[0] }, 'operation_recheck');
     }
     return pending(s, 'SPLIT_CREATE_RESULT_STAGE_INVALID');
   }
