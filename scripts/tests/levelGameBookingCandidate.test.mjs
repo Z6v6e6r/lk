@@ -198,7 +198,7 @@ test('D04 split JOIN obtains the CUP mode even without an individual range and b
     corridorApplied: false, anchor: null, networkRange: null, rule: null })[0]);
 
   for (const patch of [
-    { policyContract: undefined }, { policySource: 'SETTINGS_CACHED' }, { policyRevision: -1 },
+    { policyContract: undefined }, { policyContract: 'level-game-corridor-v2' }, { policySource: 'SETTINGS_CACHED' }, { policyRevision: -1 },
     { evaluatedAt: '2026-01-01T00:00:00.000Z' }, { requestId: 'other-request' },
     { gameContextRevision: '3' }, { clientId: 'other-player' }, { corridorApplied: false },
     { anchor: { ratingNumeric: 7 } }, { rule: { minLevel: 5, maxLevel: 7 } },
@@ -215,8 +215,8 @@ test('D04 split CREATE uses persisted CUP mode and the verified operation and sl
   const body = patchLevelSplitRouter(source('fn_split_router'));
   const writer = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'off' });
   const nr = { levelGameRange: { rule: null } };
-  const stopped = splitFixture(writer, 'create', 'one_time', nr);
-  assert.equal(splitDecision(writer, stopped, 'OUT_OF_RANGE')[1].statusCode, 503);
+  const stopped = splitFixture(writer, 'create', 'one_time');
+  assert.equal(splitDecision(writer, stopped, 'OUT_OF_RANGE')[1].statusCode, 409);
 
   const off = splitFixture(testRuntime(body), 'create', 'one_time', nr);
   const continued = splitDecision(testRuntime(body), off, 'GUARD_DISABLED', { decision: 'ALLOW', enforced: false,

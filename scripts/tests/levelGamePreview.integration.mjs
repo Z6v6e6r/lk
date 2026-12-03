@@ -244,7 +244,7 @@ try {
     const range = game.settings.levelRestriction ?? (game.settings.minRating ? individual : null);
     const msg = { _msgid: randomUUID(), statusCode: 200, payload: { id: game.booking.roomId },
       req: { headers: { authorization: 'Bearer ' + actors[actor].token } },
-      _splitCtx: { action: 'join', step: 'verify_room_studio', clientId: actors[actor].id,
+      _splitCtx: { action, step: 'verify_room_studio', clientId: actors[actor].id,
         clientPhone: actors[actor].phone, userAuthHeader: 'Bearer ' + actors[actor].token,
         tenantKey: tenantId, levelGameTenant: tenantKey, gameId, levelGameAccess: game,
         levelGameRange: { rule: range }, levelGameJoinContext: {
@@ -276,8 +276,8 @@ try {
     }
     assert.ok(next, JSON.stringify({ status: refusal?.statusCode, payload: refusal?.payload, evaluator: cupCalls.at(-1) }));
     assert.equal(next.method, 'POST');
-    assert.match(next.url, /\/exercises\/fixture-exercise\/bookings$/);
-    providerSink.push({ gameId, actor });
+    assert.match(next.url, action === 'join' ? /\/exercises\/fixture-exercise\/bookings$/ : /\/exercises$/);
+    providerSink.push({ action, gameId, actor });
   }
 
   const effective = { minLevel: 1.25, maxLevel: 2.75 };

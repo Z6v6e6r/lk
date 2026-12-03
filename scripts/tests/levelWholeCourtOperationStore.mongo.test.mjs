@@ -275,11 +275,12 @@ test('local HTTP issues one authoritative draft per command and pays only its cu
       reads.push('admission');
       const evaluatedAt = new Date(clock).toISOString();
       return responseAt({ schemaVersion: 1, requestId, activityId, tenantId, action, clientId, evaluatedAt,
-        decision: 'ALLOW', code: 'UNRESTRICTED', retryable: false, policyContract: input.policyContract,
+        decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, policyContract: input.policyContract,
         policySource: 'SETTINGS', mode: 'ENFORCE', policyRevision: 7, gameContextRevision: input.gameContext.revision,
         individualRuleState: 'RESOLVED', enforced: true, shadow: false,
         anchor: null, player: null, individualRange: { minLevel: input.minLevel, maxLevel: input.maxLevel },
-        networkRange: null, corridorApplied: false, rule: null, effectiveRange: null }, raw);
+        networkRange: { organizerLevel: null, minLevel: 2.5, maxLevel: 6 }, corridorApplied: true,
+        rule: { minLevel: 2.5, maxLevel: 6 }, effectiveRange: { minLevel: 2.5, maxLevel: 6 } }, raw);
     },
   };
   const store = createLevelWholeCourtOperationStore({ mongoClient, db, now });

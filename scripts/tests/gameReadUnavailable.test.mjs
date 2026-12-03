@@ -78,7 +78,7 @@ const flush = async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 function lifecycle({step='details',id='fixture-game',status=404,deferred=false}={}) {
   const timers=new Map(),listeners=new Set(),calls=[],transitions=[],errors=[];let timerId=0,resolve;
   const result={status,data:status===200 ? {} : null,error:status===200 ? null : {message:'fixture error'}};
-  const scope={step,gameRecordId:id,profilePhoneNorm:'synthetic-phone',profilePhone:'synthetic-phone',canCurrentUserFetchResultState:true,
+  const scope={step,levelSplitEnabled:false,gameRecordId:id,profilePhoneNorm:'synthetic-phone',profilePhone:'synthetic-phone',canCurrentUserFetchResultState:true,
     detailsMatchResultRatingWork:{status:'QUEUED'},resultStateFetchKeyRef:{current:null},isReadOnlySyntheticGame:false,
     MATCH_RESULT_RATING_POLL_MS:12000,MATCH_RESULT_RATING_RETRYABLE_POLL_MS:30000,
     apiFetchPadelGameResultState:()=>{calls.push('state');return deferred ? new Promise(r=>{resolve=r;}) : Promise.resolve(result);},

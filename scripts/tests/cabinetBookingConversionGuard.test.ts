@@ -133,7 +133,7 @@ async function publishFromBooking(roster: Record<string, unknown>[], organizerDr
     apiFetchBookings: async () => ({ data: [{ ...organizerBooking, exercise }] }),
     apiFetchExerciseBookings: async () => ({ data: roster }),
     BOOKING_CONVERSION_UNVERIFIED, evaluateBookingConversionEvidence, moscowBookingEndIso,
-    effectiveRatingGame: false, isPrivate: true, waitlistEnabled: true, createMaxPlayers: 4,
+    effectiveRatingGame: false, selectedGameLevelRestriction: undefined, isPrivate: true, waitlistEnabled: true, createMaxPlayers: 4,
     resolvedGameFormat: "doubles", gameTitleDraft: "", gameParticipantCommentDraft: "", gameJoinPriceDraft: "",
     buildGameOptionalMetadataFields: noop, publicCreatePreciseRatingMetadata: {},
     buildCommunityAutopublishMetadataFields: noop, buildCommunityAutopublishMetadata: noop,
