@@ -95,3 +95,12 @@ function levelGamePublicationAnchor(request, operation) {
   const anchor = levelGameSavedAnchor(saved.anchor, request.actorClientId);
   return anchor && Date.parse(anchor.capturedAt) <= Date.parse(saved.evaluatedAt) ? anchor : null;
 }
+
+function levelGamePublicationBindingHash(binding, crypto) {
+  const { tenantKey, actorClientId, paymentRef, exerciseId, bookingId, transactionId,
+    stationId, roomId, startsAt, endsAt, levelRestriction } = binding;
+  return crypto.createHash('sha256').update(JSON.stringify([
+    tenantKey, actorClientId, paymentRef, exerciseId, bookingId, transactionId,
+    stationId, roomId, startsAt, endsAt, levelRestriction?.minLevel ?? null, levelRestriction?.maxLevel ?? null,
+  ])).digest('hex');
+}

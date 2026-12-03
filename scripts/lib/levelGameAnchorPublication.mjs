@@ -29,12 +29,7 @@ delete msg._levelAnchorWrite;
 delete msg.error;
 if (anchor) {
   const origin = 'LK1_HUB_VERIFIED_PAYMENT_V1';
-  const { tenantKey, actorClientId, paymentRef, exerciseId, bookingId, transactionId,
-    stationId, roomId, startsAt, endsAt, levelRestriction } = write.binding;
-  const bindingHash = anchorBindingCrypto.createHash('sha256').update(JSON.stringify([
-    tenantKey, actorClientId, paymentRef, exerciseId, bookingId, transactionId,
-    stationId, roomId, startsAt, endsAt, levelRestriction?.minLevel ?? null, levelRestriction?.maxLevel ?? null,
-  ])).digest('hex');
+  const bindingHash = levelGamePublicationBindingHash(write.binding, anchorBindingCrypto);
   const projection = { 'settings.levelAnchor': anchor, 'settings.levelAnchorOrigin': origin,
     'settings.levelAnchorBinding': bindingHash };
   if (write.binding.storedPaidStatus) {

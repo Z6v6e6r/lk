@@ -314,8 +314,11 @@ test('the combined candidate pins game, group and paid recovery source without u
     splitJoin: source('fn_split_join_prepare'), splitRouter: composePaidJoinRouter(source('fn_split_router'), 5) };
   const managed = read('nodered_subscription_booking_nodes/fn_subscription_booking_router.js');
   const trial = trialGroupNodes('synthetic-tab', 'synthetic-mongo');
+  const gameRead = { id: 'game-read', type: 'mongodb4', collection: 'lk_games', operation: 'find',
+    mode: 'collection', clientNode: 'synthetic-mongo' };
+  const operationRead = { ...gameRead, id: 'operation-read', collection: 'lk_subscription_daily_booking_ops' };
   const flow = [{ id: 'synthetic-tab', type: 'tab' }, { id: 'synthetic-mongo', type: 'mongodb4-client' },
-    { id: TRIAL_BOOKING_ID, type: 'function', func: managed }, ...trial,
+    { id: TRIAL_BOOKING_ID, type: 'function', func: managed }, ...trial, gameRead, operationRead,
     ...Object.entries(gameSources).map(([id, func]) => ({ id, type: 'function', func }))];
   const pins = { graphSha256: sha(JSON.stringify(flow)), training: { managed: sha(managed),
     trial: sha(trial.find(node => node.id.endsWith('_router')).func) },
@@ -325,4 +328,10 @@ test('the combined candidate pins game, group and paid recovery source without u
   assert.match(result.find(node => node.id === 'splitRouter').func, /paid_join_readmit/);
   assert.match(result.find(node => node.id === 'splitRouter').func, /levelGameSplitGate/);
   assert.throws(() => composeLevelIntegrationCandidate(result, pins), /graph drift/);
+  const preview = { gameFindId: gameRead.id, operationFindId: operationRead.id };
+  const withPreview = composeLevelIntegrationCandidate(flow, { ...pins, games: { ...pins.games, preview } });
+  assert.deepEqual(withPreview.slice(0, result.length), result);
+  assert.equal(withPreview.find(node => node.url === '/lk/games/:gameId/level-eligibility').method, 'get');
+  assert.throws(() => composeLevelIntegrationCandidate(flow, { ...pins,
+    games: { ...pins.games, preview: { ...preview, operationFindId: gameRead.id } } }), /canonical/);
 });

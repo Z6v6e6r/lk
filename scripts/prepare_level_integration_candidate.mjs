@@ -4,6 +4,7 @@ import { patchLevelGameCreate, patchLevelGamePatch, patchLevelSplitCreatePrepare
   patchLevelSplitJoinPrepare, patchLevelSplitRouter, patchLevelHubCreateAnchor } from './lib/levelGameBookingSources.mjs';
 import { TRIAL_BOOKING_ID } from './prepare_trial_group_eligibility_candidate.mjs';
 import { composeLevelGameAnchorPublication } from './lib/levelGameAnchorPublication.mjs';
+import { composeLevelGamePreviewCandidate } from './prepare_level_game_preview_candidate.mjs';
 
 const gamePatches = {
   create: patchLevelGameCreate,
@@ -37,7 +38,12 @@ export function composeLevelIntegrationCandidate(flow, expected) {
     new Function('msg', 'global', 'flow', 'node', 'env', func);
     return { ...node, func };
   });
-  return expected.games.anchorPublication
+  const withAnchorPublication = expected.games.anchorPublication
     ? composeLevelGameAnchorPublication(candidate, expected.games.create.id, expected.games.anchorPublication)
     : candidate;
+  if (!expected.games.preview) return withAnchorPublication;
+  // The full composition pinned the original graph above. Previous stages preserve the canonical readers.
+  return composeLevelGamePreviewCandidate(withAnchorPublication, {
+    ...expected.games.preview, graphSha256: sha(JSON.stringify(withAnchorPublication)),
+  });
 }
