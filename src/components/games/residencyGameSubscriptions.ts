@@ -1,7 +1,7 @@
 import { apiFetchSubscriptioName, apiFetchSubscriptions, type Subscription, type SubscriptionResponse } from "../../utils/apiClient";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { sanitizeSubscriptionSnapshot } from "../../utils/subscriptionSnapshotData";
-import { includeResidencyGameSubscriptions, type SplitGameSubscription } from "./splitSubscriptionAvailability";
+import { includeResidencyGameSubscriptions, type SplitGameSubscription } from "./residencyGameDiscovery";
 
 let freshList: { token: string; request: Promise<SubscriptionResponse | null> } | null = null;
 

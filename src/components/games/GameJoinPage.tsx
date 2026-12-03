@@ -49,8 +49,8 @@ import {
 import {
   buildSplitComparableIdSet,
   filterSplitCategoryCompatibleSubscriptions,
-  excludeDeclaredResidencyFromVisitOptions,
 } from "./splitSubscriptionAvailability";
+import { excludeDeclaredResidencyFromVisitOptions } from "./residencyGameDiscovery";
 import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { shouldSkipRecentSplitGameRosterSync } from "./recentPaidGameStability";

@@ -175,11 +175,10 @@ import { isSyntheticCabinetBookingGame } from "../cabinet/syntheticBookingGame";
 import {
   filterSplitEligibleSubscriptions,
   filterSplitCategoryCompatibleSubscriptions,
-  excludeDeclaredResidencyFromVisitOptions,
-  type SplitGameSubscription,
   resolveSplitSubscriptionSelectionId,
   resolveSplitSubscriptionLifecycle,
 } from "./splitSubscriptionAvailability";
+import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } from "./residencyGameDiscovery";
 import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
 import { resolveSplitPromoShareAmount } from "./splitPromoPricing";
 import {

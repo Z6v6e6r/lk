@@ -5,7 +5,6 @@ import {
   findExplicitSplitSubscriptionById,
   filterSplitCategoryCompatibleSubscriptions,
   filterSplitEligibleSubscriptions,
-  includeResidencyGameSubscriptions,
   isNoSubscriptionsAvailableError,
   resolveSplitSubscriptionSelectionId,
   isSplitSubscriptionValidForGameDate,
@@ -13,6 +12,7 @@ import {
   resolveSplitSubscriptionUnavailableMessage,
 } from "../../src/components/games/splitSubscriptionAvailability.ts";
 
+import { includeResidencyGameSubscriptions } from "../../src/components/games/residencyGameDiscovery.ts";
 import type { Subscription } from "../../src/utils/apiClient.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { createJoinSubscriptionPriceTarget, createSubscriptionPriceTarget,
