@@ -3,9 +3,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Component, type ReactNode } from 'react';
 import { CheckoutAuthProvider } from './CheckoutAuthProvider';
 import { ZeroCheckoutDialog } from './ZeroCheckoutDialog';
-import { checkoutSessionIdentity, type FastCheckoutSession } from './zeroCheckoutSession';
-import { cancelFastIntent, createFastIntent, takeFastOAuthIntent } from './zeroCheckoutIntent';
-import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, usesStrictDirectCheckout, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
+import { captureCheckoutRefreshMatch, checkoutSessionIdentity, type FastCheckoutSession } from './zeroCheckoutSession';
+import { cancelFastIntent, createFastIntent, createOrbitLinkIntent, takeFastOAuthIntent } from './zeroCheckoutIntent';
+import { ORBIT_OFFER_KEY } from './orbitOffer';
+import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, usesStrictDirectCheckout, orbitSaleEnabled, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
 
 const SELECTION_KEY = 'padlhub_zero_checkout_selection_v1';
 let checkoutRoot: Root | null = null;
@@ -47,7 +48,7 @@ function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manu
   host.className = 'ph-zero-checkout-host';
   document.body.appendChild(host);
   checkoutRoot = createRoot(host);
-  checkoutRoot.render(<CheckoutBoundary><CheckoutAuthProvider intentId={fast?.id} initialIdentity={fast?.initialIdentity}><ZeroCheckoutDialog resumeExisting={mode === 'resume'} statusOnly={mode === 'status-only'} fast={fast} offerKey={offerKey} onClose={closeCheckout} onBusy={setBusy} /></CheckoutAuthProvider></CheckoutBoundary>);
+  checkoutRoot.render(<CheckoutBoundary><CheckoutAuthProvider intentId={fast?.id} initialIdentity={fast?.initialIdentity} matchInitialRefresh={fast?.matchInitialRefresh}><ZeroCheckoutDialog resumeExisting={mode === 'resume'} statusOnly={mode === 'status-only'} fast={fast} offerKey={offerKey} onClose={closeCheckout} onBusy={setBusy} /></CheckoutAuthProvider></CheckoutBoundary>);
   return true;
 }
 
@@ -71,6 +72,22 @@ export function startCheckout(offerKey: string, expectedPrice: number, event: Ev
   const intent = createFastIntent(offerKey, expectedPrice, event, resume);
   try { return mountCheckout(offerKey, { id: intent.id, initialIdentity: checkoutSessionIdentity(), resume: intent.resume }); }
   catch (error) { cancelFastIntent(intent.id); throw error; }
+}
+
+/** Consume a direct Orbit link once, using the same verified checkout as the card. */
+export function startOrbitLinkCheckout(): boolean {
+  if (checkoutRoot || !orbitSaleEnabled()) return false;
+  const intent = createOrbitLinkIntent(hasZeroAttempt(ORBIT_OFFER_KEY));
+  if (!intent) return false;
+  try {
+    return mountCheckout(ORBIT_OFFER_KEY, {
+      id: intent.id, initialIdentity: checkoutSessionIdentity(),
+      matchInitialRefresh: captureCheckoutRefreshMatch(), resume: intent.resume,
+    });
+  } catch (error) {
+    cancelFastIntent(intent.id);
+    throw error;
+  }
 }
 
 /** Only a matching one-time verified OAuth receipt can resume automatic payment. */

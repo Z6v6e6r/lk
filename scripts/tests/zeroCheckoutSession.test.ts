@@ -7,15 +7,16 @@ import { authSessionIdentity, sessionIdentityBinding } from '../../src/utils/aut
 
 const token = (sub: string, exp = 1) => 'header.' + Buffer.from(JSON.stringify({ sub, iss: 'https://identity.example/clients', azp: 'widget', exp })).toString('base64url') + '.signature';
 function sessionHarness() {
-  let access = token('actor-A'), mode = 'viva', legacy: string | null = null;
+  let access: string | null = token('actor-A'), mode = 'viva', refresh: string | null = null, legacy: string | null = null;
   let bind = sessionIdentityBinding;
   let profileRead = async (_path: string, _options: any) => ({ data: { phone: 'fixture-phone' }, error: null });
   const source = readFileSync(new URL('../../src/components/subscription-storefront/zeroCheckoutSession.ts', import.meta.url), 'utf8').replace(/^import[^\n]*\n/gm, '');
   const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const context = { exports: {}, TENANT_KEY: 'fixture-tenant', request: (...args: [string, any]) => profileRead(...args), authSessionIdentity, sessionIdentityBinding: (...a: Parameters<typeof bind>) => bind(...a),
-    resolveConfiguredAuthMode: () => mode, readVivaAccessToken: () => access, readAuthToken: () => legacy || access };
+    resolveConfiguredAuthMode: () => mode, readVivaAccessToken: () => access, readVivaRefreshToken: () => refresh, readAuthToken: () => legacy || access };
   vm.runInNewContext(output, context);
   return { api: context.exports as typeof import('../../src/components/subscription-storefront/zeroCheckoutSession'),
+    setRefreshOnly: (value: string) => { access = null; refresh = value; },
     setLegacy: (value: string) => { legacy = value; },
     switchAccount: (sub: string) => { access = token(sub); }, rotate: () => { access = token('actor-A', 2); },
     switchProvider: () => { mode = 'legacy'; }, setOpaque: () => { access = 'opaque'; },
@@ -78,4 +79,22 @@ test('a legacy credential changed after profile invalidates the immediate dispat
   const h = sessionHarness(), captured = h.api.checkoutSessionToken();
   await h.api.resolveCheckoutPhone(captured, true); assert.equal(h.api.checkoutTransportMatches(captured), true);
   h.setLegacy(token('changed-during-quote')); assert.equal(h.api.checkoutTransportMatches(captured), false);
+});
+
+test('checkout refresh proof is scoped to the token present at entry and to the restored account', async () => {
+  const h = sessionHarness();
+  assert.equal(h.api.captureCheckoutRefreshMatch(), undefined);
+  h.setRefreshOnly('original-refresh');
+  const match = h.api.captureCheckoutRefreshMatch()!;
+  h.setRefreshOnly('different-refresh');
+  assert.equal(match('different-refresh'), false);
+  assert.equal(match('original-refresh'), true);
+  h.switchAccount('actor-A');
+  const restored = h.api.checkoutSessionIdentity();
+  assert.equal(await h.api.verifyFastCheckoutSession({ id, initialIdentity: null }, restored), restored);
+  h.switchAccount('actor-B');
+  await assert.rejects(h.api.verifyFastCheckoutSession({ id, initialIdentity: null }, restored));
+  h.setRefreshOnly('different-refresh');
+  h.switchProvider();
+  assert.equal(h.api.captureCheckoutRefreshMatch(), undefined);
 });

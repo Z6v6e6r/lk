@@ -2,6 +2,7 @@ import { isFastOffer, isCheckoutReturn } from './zeroCheckoutOffers.ts';
 export { isFastOffer } from './zeroCheckoutOffers.ts';
 import { armOAuthContinuation, clearOAuthContinuation, continuationIdValid, continuationPath, takeOAuthContinuation } from '../../utils/oauthContinuation.ts';
 import type { ZeroOfferQuote } from './zeroCheckoutPayment';
+import { isOrbitStorefront, ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR } from './orbitOffer.ts';
 
 const KEY = 'padlhub_zero_checkout_intent_v1';
 const TTL = 10 * 60_000;
@@ -28,7 +29,7 @@ export function cancelFastIntent(id?: string) {
     if (v && (!id || v.id === id)) { clearOAuthContinuation(v.id); window.sessionStorage.removeItem(KEY); }
   } catch { /* Unknown state never authorizes a purchase. */ }
 }
-/** URL/hash/UI resume cannot manufacture a trusted buy gesture. */
+/** Shared card checkout requires a trusted buy gesture. */
 export function createFastIntent(key: string, priceMinor: number, event: Event, resume = false): FastIntent {
   const age = (event.timeStamp > 1e12 ? Date.now() : performance.now()) - event.timeStamp;
   if (!isFastOffer(key) || !Number.isSafeInteger(priceMinor) || priceMinor < (resume ? 0 : 1) || !(event instanceof window.Event)
@@ -37,6 +38,24 @@ export function createFastIntent(key: string, priceMinor: number, event: Event, 
     || !(event.target instanceof window.Element) || !event.target.isConnected
     || !event.target.closest('.ph-buy-' + key + ',[data-ph-buy="' + key + '"]')
     || isCheckoutReturn()) throw new Error('Нажмите кнопку выбранной подписки ещё раз.');
+  return saveFastIntent(key, priceMinor, resume);
+}
+
+/** Only the dedicated Orbit landing URL can start an intent without a card gesture. */
+export function createOrbitLinkIntent(resume = false): FastIntent | null {
+  const url = new URL(window.location.href);
+  const buy = url.searchParams.getAll('buy');
+  if (window.top !== window || !isOrbitStorefront(url.pathname) || buy.length !== 1 || buy[0] !== '1'
+    || url.hash || isCheckoutReturn(url.href)
+    || ['code', 'state', 'session_state', 'iss', 'error', 'error_description'].some(key => url.searchParams.has(key))) return null;
+
+  // OAuth returns to this clean URL; cancel, reload and bank return cannot replay the link.
+  url.searchParams.delete('buy');
+  window.history.replaceState(window.history.state, '', url.href);
+  return saveFastIntent(ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, resume);
+}
+
+function saveFastIntent(key: string, priceMinor: number, resume: boolean): FastIntent {
   cancelFastIntent();
   const now = Date.now();
   const value: FastIntent = { id: window.crypto.randomUUID(), key, priceMinor, createdAt: now, expiresAt: now + TTL, returnPath: continuationPath(), phase: 'created', ...(resume ? { resume: true } : {}) };

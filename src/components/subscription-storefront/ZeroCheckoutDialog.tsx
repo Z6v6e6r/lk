@@ -20,6 +20,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const auth = useAuth();
   const offer = useMemo(() => resolveZeroOffer(offerKey)!, [offerKey]);
   const authEvent = useCheckoutAuthEvent();
+  const checkoutIdentity = authEvent.interactiveIdentity ?? authEvent.restoredIdentity;
   const resuming = Boolean(fast?.resume || resumeExisting);
   const verifyExistingPayment = resuming || statusOnly;
   const checkingDirectPayment = verifyExistingPayment && usesStrictDirectCheckout(offerKey);
@@ -96,7 +97,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       if (verifyExistingPayment && !session) throw new StorefrontPaymentError('Войдите в аккаунт, чтобы проверить оплату.');
       if (automatic) {
         if (!session || !fast) throw new StorefrontPaymentError('Войдите в аккаунт перед оплатой.');
-        await verifyFastCheckoutSession(fast, authEvent.interactiveIdentity);
+        await verifyFastCheckoutSession(fast, checkoutIdentity);
         if (checkoutSessionToken() !== session || !alive.current || !authReady.current || document.hidden) {
           throw new StorefrontPaymentError('Аккаунт изменился. Подтвердите покупку в текущем аккаунте.');
         }
@@ -145,10 +146,15 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         if (dismissMessage) dismissCheckout(dismissMessage);
       }
     }
-  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, authEvent.interactiveIdentity, resuming, checkingDirectPayment, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
+  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
 
   useEffect(() => {
-    if (!fast || !fastActive || fastStarted.current || !fast.resume && (blocked || loading || !quote)) return;
+    if (!fast || !fastActive || fastStarted.current) return;
+    if (!fast.resume && blocked && offerKey === ORBIT_OFFER_KEY) {
+      dismissCheckout(ZERO_PENDING_MESSAGE);
+      return;
+    }
+    if (!fast.resume && (blocked || loading || !quote)) return;
     try {
       if (fast.resume) { if (!armFastResume(fast.id)) throw new Error('Нажмите кнопку покупки заново.'); }
       else bindFastQuote(fast.id, quote!);
@@ -158,13 +164,13 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       dismissCheckout(failure instanceof Error ? failure.message : 'Подтвердите предложение заново.'); return;
     }
     if (!authenticated || authEvent.pending || !foreground) return;
-    if (!fast.initialIdentity && !fast.sessionBinding && !authEvent.interactiveIdentity) {
+    if (!fast.initialIdentity && !fast.sessionBinding && !checkoutIdentity) {
       cancelFastIntent(fast.id); setFastActive(false); dismissCheckout('Войдите заново и нажмите кнопку оплаты.'); return;
     }
     if (!fast.resume && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms) return;
     fastStarted.current = true;
     void submit(false, true);
-  }, [fast, fastActive, blocked, loading, quote, authenticated, authEvent.pending, authEvent.interactiveIdentity, foreground, submit, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
+  }, [fast, fastActive, blocked, loading, quote, authenticated, authEvent.pending, checkoutIdentity, foreground, submit, offerKey, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
 
   // A saved same-page purchase may resume on reload; this path can only read it.
   useEffect(() => {

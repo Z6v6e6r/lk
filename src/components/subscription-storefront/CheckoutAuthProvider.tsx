@@ -6,11 +6,13 @@ import { resolveConfiguredAuthMode } from '../../utils/authMode';
 import { hasRetryablePendingAuthConsents } from '../../utils/authConsents';
 import { cancelFastIntent, readFastIntent } from './zeroCheckoutIntent';
 
-const CheckoutAuthEvent = createContext({ pending: false, interactiveIdentity: null as string | null });
+const CheckoutAuthEvent = createContext({ pending: false, interactiveIdentity: null as string | null, restoredIdentity: null as string | null });
 export const useCheckoutAuthEvent = () => useContext(CheckoutAuthEvent);
 
 /** Scope interactive-login proof to this checkout, never to a restored auth boolean. */
-function CheckoutAuthBridge({ children, intentId, proof }: { children: ReactNode; intentId?: string; proof: RefObject<string | null> }) {
+function CheckoutAuthBridge({ children, intentId, proof, restoredIdentity }: {
+  children: ReactNode; intentId?: string; proof: RefObject<string | null>; restoredIdentity: string | null;
+}) {
   const auth = useAuth();
   const [pending, setPending] = useState(false);
   const [interactiveIdentity, setIdentity] = useState<string | null>(null);
@@ -30,15 +32,23 @@ function CheckoutAuthBridge({ children, intentId, proof }: { children: ReactNode
     };
   }, [auth, intentId, proof]);
   if (!intentId) return children;
-  return <AuthContext.Provider value={value}><CheckoutAuthEvent.Provider value={{ pending, interactiveIdentity }}>{children}</CheckoutAuthEvent.Provider></AuthContext.Provider>;
+  return <AuthContext.Provider value={value}><CheckoutAuthEvent.Provider value={{ pending, interactiveIdentity, restoredIdentity }}>{children}</CheckoutAuthEvent.Provider></AuthContext.Provider>;
 }
 
 /** Normal auth protocol, without page-wide tracking/idle hooks or new callback routes. */
-export function CheckoutAuthProvider({ children, intentId, initialIdentity }: { children: ReactNode; intentId?: string; initialIdentity?: string | null }) {
+export function CheckoutAuthProvider({ children, intentId, initialIdentity, matchInitialRefresh }: {
+  children: ReactNode; intentId?: string; initialIdentity?: string | null; matchInitialRefresh?: (token: string) => boolean;
+}) {
   const proof = useRef<string | null>(null);
   const verified = useCallback((identity: string | null) => { proof.current = identity; }, []);
-  const content = <CheckoutAuthBridge intentId={intentId} proof={proof}>{children}</CheckoutAuthBridge>;
+  const [restoredIdentity, setRestoredIdentity] = useState<string | null>(null);
+  const restored = useCallback((identity: string | null) => {
+    if (intentId && readFastIntent(intentId) && !hasRetryablePendingAuthConsents()) setRestoredIdentity(identity);
+  }, [intentId]);
+  const content = <CheckoutAuthBridge intentId={intentId} proof={proof} restoredIdentity={restoredIdentity}>{children}</CheckoutAuthBridge>;
   return resolveConfiguredAuthMode() === 'viva'
-    ? <VivaAuthProvider oauthContinuationId={intentId} initialCheckoutIdentity={initialIdentity} onInteractiveSession={intentId ? verified : undefined}>{content}</VivaAuthProvider>
+    ? <VivaAuthProvider oauthContinuationId={intentId} initialCheckoutIdentity={initialIdentity}
+      matchInitialRefresh={matchInitialRefresh} onInitialSessionRestored={matchInitialRefresh ? restored : undefined}
+      onInteractiveSession={intentId ? verified : undefined}>{content}</VivaAuthProvider>
     : <LegacyAuthProvider onInteractiveSession={intentId ? verified : undefined}>{content}</LegacyAuthProvider>;
 }

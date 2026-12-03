@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
-import { openCheckout, openCheckoutStatus, resumeCheckout, startCheckout } from './zeroCheckoutMount';
+import { openCheckoutStatus, resumeCheckout, startCheckout, startOrbitLinkCheckout } from './zeroCheckoutMount';
 import { canOpenZeroOffer, hasZeroAttempt, loadZeroOfferQuote, orbitSaleEnabled } from './zeroCheckoutPayment';
 import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS } from './orbitOffer';
 import './orbit.css';
@@ -49,19 +49,14 @@ export function OrbitSubscriptionPage() {
   }, [saleEnabled, returning, revision]);
 
   useEffect(() => {
-    if (resumedRef.current) return;
+    if (resumedRef.current || window.top !== window) return;
     resumedRef.current = true;
     try {
-      if (resumeCheckout(ORBIT_OFFER_KEY) || returning || !saleEnabled) return;
-      const buy = new URLSearchParams(window.location.search).getAll('buy');
-      if (buy.length === 1 && buy[0] === '1') {
-        if (hasZeroAttempt(ORBIT_OFFER_KEY)) openCheckoutStatus(ORBIT_OFFER_KEY);
-        else openCheckout(ORBIT_OFFER_KEY);
-      }
+      if (!startOrbitLinkCheckout()) resumeCheckout(ORBIT_OFFER_KEY);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Не удалось открыть оформление.');
     }
-  }, [returning, saleEnabled]);
+  }, []);
 
   return <section className="ph-orbit" aria-labelledby="ph-orbit-title">
     <div className="ph-orbit__offer">

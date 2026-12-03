@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sessionIdentityBinding } from '../../src/utils/authSessionIdentity.ts';
-import { createFastIntent, readFastIntent, bindFastQuote, claimFastIntent, cancelFastIntent, takeFastOAuthIntent, armFastResume, claimFastResume } from '../../src/components/subscription-storefront/zeroCheckoutIntent.ts';
+import { createOrbitLinkIntent, createFastIntent, readFastIntent, bindFastQuote, claimFastIntent, cancelFastIntent, takeFastOAuthIntent, armFastResume, claimFastResume } from '../../src/components/subscription-storefront/zeroCheckoutIntent.ts';
 import { bindOAuthContinuation, completeOAuthContinuation, takeOAuthContinuation, OAUTH_CONTINUATION_KEY, OAUTH_RECEIPT_KEY } from '../../src/utils/oauthContinuation.ts';
 
 function harness() {
@@ -9,9 +9,14 @@ function harness() {
   let failStorage = false;
   class Element { isConnected = true; key: string; constructor(key = 'residency') { this.key = key; } closest(selector: string) { return selector.includes('ph-buy-' + this.key) ? this : null; } }
   class Event { timeStamp = performance.now(); target = new Element(); type = 'click'; isTrusted = true; key = 'Enter'; }
-  const w = { location: { href: 'https://padlhub.ru/landing?utm_source=fixture', origin: 'https://padlhub.ru' }, Event, Element,
+  const historyState = { fixture: true };
+  const w = { top: null as unknown, history: { state: historyState, replaceState(state: unknown, _title: string, href: string) {
+    assert.equal(state, historyState);
+    w.location.href = href;
+  } }, location: { href: 'https://padlhub.ru/landing?utm_source=fixture', origin: 'https://padlhub.ru' }, Event, Element,
     crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
     sessionStorage: { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => { if (failStorage) throw Error('disabled'); values.set(k, v); }, removeItem: (k: string) => values.delete(k) } };
+  w.top = w;
   Object.defineProperty(globalThis, 'window', { configurable: true, value: w });
   return { values, w, event: () => new Event() as unknown as globalThis.Event,
     breakStorage: () => { failStorage = true; },
@@ -202,5 +207,66 @@ test('2.0 restart requires the same displayed price and exact one-day activation
     assert.equal(claimFastRestart(intent.id, { priceMinor: 1990000, activationDays: 1 }), false);
     assert.equal(claimFastRestart(intent.id, { priceMinor: 1980000, activationDays: 1 }), true);
     assert.equal(claimFastRestart(intent.id, { priceMinor: 1980000, activationDays: 1 }), false);
+  } finally { h.restore(); }
+});
+
+test('direct Orbit link fixes the offer and price, then consumes the link before creating the intent', () => {
+  const h = harness();
+  try {
+    h.w.location.href = 'https://padlhub.ru/orbit?buy=1&utm_source=fixture&authMode=viva';
+    const intent = createOrbitLinkIntent()!;
+    assert.equal(intent.key, 'orbit');
+    assert.equal(intent.priceMinor, 1490000);
+    assert.equal(intent.returnPath, 'https://padlhub.ru/orbit');
+    assert.equal(h.w.location.href, 'https://padlhub.ru/orbit?utm_source=fixture&authMode=viva');
+    assert.equal(createOrbitLinkIntent(), null);
+    assert.equal(takeFastOAuthIntent('orbit'), null);
+    assert.equal(claimFastIntent(intent.id, { priceMinor: 1490000, activationDays: 1 }), false);
+  } finally { h.restore(); }
+});
+
+test('Orbit bank return, OAuth callback, framed pages and other offers cannot start a URL intent', () => {
+  const h = harness();
+  try {
+    for (const path of [
+      '/sub_hab?buy=1', '/orbit?buy=2', '/orbit?buy=1&buy=1', '/orbit?buy=1#checkout',
+      '/orbit?buy=1&phCheckoutReturn=orbit', '/orbit?buy=1&code=fixture&state=fixture',
+      '/orbit?buy=1&error=access_denied',
+    ]) {
+      h.w.location.href = 'https://padlhub.ru' + path;
+      assert.equal(createOrbitLinkIntent(), null, path);
+    }
+    h.w.location.href = 'https://padlhub.ru/orbit?buy=1';
+    h.w.top = {};
+    assert.equal(createOrbitLinkIntent(), null);
+    assert.equal(readFastIntent(), null);
+    h.w.top = h.w;
+    h.breakStorage();
+    assert.throws(() => createOrbitLinkIntent());
+    assert.equal(h.w.location.href, 'https://padlhub.ru/orbit');
+    assert.equal(readFastIntent(), null);
+  } finally { h.restore(); }
+});
+
+test('Orbit continues once after a matching OAuth receipt; pending checkout can only be resumed', async () => {
+  const h = harness();
+  try {
+    h.w.location.href = 'https://padlhub.ru/orbit?buy=1';
+    const intent = createOrbitLinkIntent()!;
+    const quote = { priceMinor: 1490000, activationDays: 1 };
+    bindFastQuote(intent.id, quote);
+    const callback = bindOAuthContinuation(intent.id, 'orbit-state', h.w.location.href)!;
+    assert.equal(await completeOAuthContinuation(callback, 'wrong-state', h.w.location.href, 'buyer'), false);
+    assert.equal(createOrbitLinkIntent(), null);
+    assert.equal(await completeOAuthContinuation(callback, 'orbit-state', h.w.location.href, 'buyer'), true);
+    assert.equal(takeFastOAuthIntent('orbit')?.id, intent.id);
+    assert.equal(takeFastOAuthIntent('orbit'), null);
+    assert.equal(claimFastIntent(intent.id, quote), true);
+    assert.equal(claimFastIntent(intent.id, quote), false);
+    h.w.location.href = 'https://padlhub.ru/orbit?buy=1';
+    const pending = createOrbitLinkIntent(true)!;
+    assert.equal(armFastResume(pending.id), true);
+    assert.equal(claimFastIntent(pending.id, quote), false);
+    assert.equal(claimFastResume(pending.id), true);
   } finally { h.restore(); }
 });

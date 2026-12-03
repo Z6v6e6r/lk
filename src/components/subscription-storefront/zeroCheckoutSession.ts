@@ -3,9 +3,15 @@ import { TENANT_KEY } from '../../consts/api_config';
 import { authSessionIdentity, sessionIdentityBinding } from '../../utils/authSessionIdentity';
 import { resolveConfiguredAuthMode } from '../../utils/authMode';
 import { readAuthToken } from '../../utils/authTokenStorage';
-import { readVivaAccessToken } from '../../utils/vivaAuthStorage';
+import { readVivaAccessToken, readVivaRefreshToken } from '../../utils/vivaAuthStorage';
 
-export type FastCheckoutSession = { id: string; initialIdentity: string | null; sessionBinding?: string; resume?: boolean };
+export type FastCheckoutSession = {
+  id: string;
+  initialIdentity: string | null;
+  sessionBinding?: string;
+  matchInitialRefresh?: (token: string) => boolean;
+  resume?: boolean;
+};
 /** An unrelated legacy cookie is not evidence of a current Viva checkout session. */
 export function checkoutSessionToken(): string | null {
   return resolveConfiguredAuthMode() === 'viva' ? readVivaAccessToken() : readAuthToken();
@@ -13,9 +19,16 @@ export function checkoutSessionToken(): string | null {
 export function checkoutSessionIdentity(): string | null {
   return authSessionIdentity(checkoutSessionToken(), resolveConfiguredAuthMode());
 }
+/** An expired access session can restore only with the refresh token seen at purchase entry. */
+export function captureCheckoutRefreshMatch(): FastCheckoutSession['matchInitialRefresh'] {
+  if (resolveConfiguredAuthMode() !== 'viva' || readVivaAccessToken()) return undefined;
+  const token = readVivaRefreshToken();
+  return token ? candidate => candidate === token : undefined;
+}
+
 /** Bind before claim/profile work, including a token swap before the first render. */
-export async function verifyFastCheckoutSession(fast: FastCheckoutSession, interactiveIdentity: string | null): Promise<string> {
-  const identity = checkoutSessionIdentity(), expected = fast.initialIdentity || interactiveIdentity;
+export async function verifyFastCheckoutSession(fast: FastCheckoutSession, verifiedIdentity: string | null): Promise<string> {
+  const identity = checkoutSessionIdentity(), expected = fast.initialIdentity || verifiedIdentity;
   if (!identity || !checkoutSessionToken() || expected && identity !== expected
     || !expected && !fast.sessionBinding
     || fast.sessionBinding && await sessionIdentityBinding(fast.id, identity) !== fast.sessionBinding
