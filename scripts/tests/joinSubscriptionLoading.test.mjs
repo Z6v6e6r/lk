@@ -31,6 +31,7 @@ export function useFixture(props) {
  const isReadOnlySyntheticGame=false,isDetailsSplitPaymentGame=true,isCurrentUserOrganizerByDetails=false;
  const hasCurrentUserIdentityInDetails=Boolean(profileId),isCurrentUserConfirmedParticipant=false,isCurrentUserInWaitlist=false;
  const hasCurrentUserActiveSplitPayment=false,detailsHasFreeSlots=true,subscriptionUsageShadowEnabled=false,step='details';
+ const {mayStartGameJoin=true,mayContinueSplitJoin=false}=props;
  const [detailsSplitSubscriptionsLoading,setDetailsSplitSubscriptionsLoading]=useState(false);
  const [detailsSplitSubscriptionsError,setDetailsSplitSubscriptionsError]=useState(null);
  const [detailsSplitSubscriptions,setDetailsSplitSubscriptions]=useState([]);
@@ -101,6 +102,14 @@ test('temporary save/payment states disable joining without hiding or refetching
   assert.equal(h.result.options.length,2);assert.equal(h.result.preview.state,'available');
   h.props[flag]=false;h.render();assert.equal(h.result.canJoin,true);
  }
+ assert.equal(h.subscriptions.length,1);assert.equal(h.previews.length,1);h.unmount();
+});
+
+test('LEVEL gates a new join while preserving an accepted seat and the original price list',async()=>{
+ const h=harness();await h.resolve();await h.advance(300);
+ h.props.mayStartGameJoin=false;h.render();assert.equal(h.result.canJoin,false);
+ h.props.mayContinueSplitJoin=true;h.render();assert.equal(h.result.canJoin,true);
+ assert.equal(h.result.preview.state,'available');
  assert.equal(h.subscriptions.length,1);assert.equal(h.previews.length,1);h.unmount();
 });
 

@@ -54,17 +54,15 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
       res.writeHead(200, { 'content-type': 'application/json' });
       const oldRequestId = previousRequestId;
       previousRequestId = requestId;
-      const mode = resultOverrides.mode ?? 'ENFORCE';
-      const hasRange = mode !== 'OFF' && !resultOverrides.code;
-      const bounds = hasRange ? { minLevel: 2.5, maxLevel: 6 } : null;
       res.end(JSON.stringify({ schemaVersion: 1, requestId, activityId, tenantId, action,
         evaluatedAt, decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, clientId: actor.providerClientId,
-        policyContract: command.policyContract, policySource: 'SETTINGS', mode, policyRevision: 3,
+        policyContract: command.policyContract, policySource: 'SETTINGS', mode: 'ENFORCE', policyRevision: 3,
         gameContextRevision: command.gameContext.revision, individualRuleState: 'RESOLVED',
         enforced: true, shadow: false, anchor: null, player: null,
         individualRange: { minLevel: 3, maxLevel: 5.5 },
-        networkRange: bounds ? { ...bounds, organizerLevel: null } : null,
-        corridorApplied: Boolean(bounds), rule: bounds, effectiveRange: bounds, ...resultOverrides,
+        networkRange: { minLevel: 2, maxLevel: 6, organizerLevel: null, clampedLower: false, clampedUpper: false },
+        corridorApplied: true, rule: { minLevel: 2, maxLevel: 6 }, effectiveRange: { minLevel: 2, maxLevel: 6 },
+        ...resultOverrides,
         ...(resultOverrides.requestId === 'previous' ? { requestId: oldRequestId } : {}) }));
     } catch (error) {
       res.writeHead(500).end();
@@ -134,9 +132,9 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
     [{ code: 'SOURCE_UNAVAILABLE', decision: 'DENY', retryable: true }, 503],
     [{ code: 'OUT_OF_RANGE', decision: 'DENY' }, 503],
     [{ mode: 'SHADOW', enforced: false, shadow: true, code: 'SOURCE_UNAVAILABLE', decision: 'DENY',
-      retryable: true, anchor: null, player: null, corridorApplied: false, networkRange: null, rule: null }, 200],
+      retryable: true, anchor: null, player: null, corridorApplied: false, networkRange: null, rule: null, effectiveRange: null }, 200],
     [{ mode: 'OFF', enforced: false, code: 'GUARD_DISABLED', anchor: null, player: null,
-      corridorApplied: false, networkRange: null, rule: null }, 200],
+      corridorApplied: false, networkRange: null, rule: null, effectiveRange: null }, 200],
     [{}, 200],
   ]) {
     resultOverrides = overrides;

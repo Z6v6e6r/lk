@@ -19,6 +19,16 @@ function levelGameD04Range(value) {
     && value.minLevel <= value.maxLevel;
 }
 
+function levelGamePersonalInviteProof(crypto, token, request, reference) {
+  const kind = 'PERSONAL_INVITE';
+  const verifiedAt = new Date().toISOString();
+  const tuple = ['level-game-admission-v1', request.tenantId, request.activityId, request.action,
+    request.clientId, request.phone ?? '', request.minLevel, request.maxLevel, request.gameContext.revision,
+    kind, reference, verifiedAt, request.requestId];
+  return { kind, reference, verifiedAt,
+    proof: crypto.createHmac('sha256', token).update(JSON.stringify(tuple)).digest('hex') };
+}
+
 function levelGameD04Result(result, request, startedAt, now) {
   const elapsed = now - Date.parse(result?.evaluatedAt);
   if (result?.schemaVersion !== 1 || result.policyContract !== levelGamePolicyContract
@@ -43,22 +53,37 @@ function levelGameD04Result(result, request, startedAt, now) {
     && range.minLevel <= saved.minLevel && range.maxLevel >= saved.maxLevel
     && result.effectiveRange?.minLevel === range.minLevel && result.effectiveRange?.maxLevel === range.maxLevel
     && result.networkRange?.minLevel === range.minLevel && result.networkRange?.maxLevel === range.maxLevel
-    && result.networkRange?.organizerLevel === null;
+    && result.networkRange?.organizerLevel === null && typeof result.networkRange.clampedLower === 'boolean'
+    && typeof result.networkRange.clampedUpper === 'boolean';
   if (!noRange && !hasRange) return null;
 
+  const expectedAdmission = request.admissionContext;
+  const admission = result.admission;
   if (result.mode === 'OFF') return result.decision === 'ALLOW' && result.code === 'GUARD_DISABLED'
-    && result.retryable === false && noRange ? { allow: true } : null;
+    && admission === undefined && result.retryable === false && noRange ? { allow: true } : null;
   if (!['ENFORCE', 'SHADOW'].includes(result.mode)) return null;
 
   const resolved = request.gameContext.individualRuleState === 'RESOLVED';
   const unrestricted = resolved && saved === null;
+  if (admission !== undefined || (expectedAdmission && !unrestricted)) {
+    if (!expectedAdmission || admission?.kind !== expectedAdmission.kind
+      || admission.reference !== expectedAdmission.reference || admission.verifiedAt !== expectedAdmission.verifiedAt
+      || result.reason !== 'PERSONAL_INVITE_LEVEL_EXEMPT' || result.decision !== 'ALLOW'
+      || result.code !== 'ELIGIBLE' || result.retryable !== false || result.player !== null) return null;
+    return { allow: true, personalInvite: true };
+  }
+  const create = request.action === 'CREATE_GAME';
+  const entrantLevel = result.player?.level;
+  const participantKnown = levelGameNumber(entrantLevel);
+  const inside = participantKnown && hasRange && entrantLevel >= range.minLevel && entrantLevel <= range.maxLevel;
   const allow = result.decision === 'ALLOW' && result.retryable === false
-    && ((result.code === 'UNRESTRICTED' && noRange && unrestricted)
-      || (result.code === 'ELIGIBLE' && hasRange && resolved && !unrestricted));
+    && ((result.code === 'UNRESTRICTED' && noRange && unrestricted && result.player === null)
+      || (result.code === 'ELIGIBLE' && hasRange && resolved && (create ? result.player === null : inside)));
   const deny = result.decision === 'DENY'
-    && ((result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true)
-      || (['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code)
-        && result.retryable === false && hasRange && resolved && !unrestricted));
+    && ((result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true && result.player === null)
+      || (!create && result.retryable === false && hasRange && resolved
+        && (result.code === 'OUT_OF_RANGE' ? participantKnown && !inside
+          : ['LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code) && result.player === null)));
   if (!allow && !deny) return null;
   return { allow: allow || result.mode === 'SHADOW', code: deny ? result.code : null };
 }

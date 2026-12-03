@@ -3938,6 +3938,7 @@ export interface ReferralSubscriptionConfirmResult {
 
 export interface PadelSplitPaymentParams {
   settings?: { levelRestriction: GameLevelRestriction | null };
+  canonicalReservationId?: string | null;
   date: string;
   fromTime: string;
   toTime: string;
@@ -7321,26 +7322,33 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
   };
 }
 
-export type PadelGameLevelPreview = {
-  gameId: string;
-  eligibility: {
-    previewOnly: true;
-    mode: "OFF" | "SHADOW" | "ENFORCE";
-    effectiveRange: { minLevel: number; maxLevel: number } | null;
-    code: string;
-    blocksByLevel: boolean;
-  };
-};
-
-export function apiFetchPadelGameLevelPreview(gameId: string, signal: AbortSignal) {
-  return request<PadelGameLevelPreview>(`/lk/games/${encodeURIComponent(gameId)}/level-eligibility`, {
+export async function apiFetchPadelGameLevelEligibility(
+  gameId: string,
+  invitationId: string | null,
+  intent: "join" | "waitlist",
+  signal: AbortSignal,
+): Promise<"allowed" | "denied" | "unavailable"> {
+  const query = new URLSearchParams({ intent });
+  if (invitationId && intent === "join") query.set("invitationId", invitationId);
+  const result = await request<unknown>(`/lk/games/${encodeURIComponent(gameId)}/level-eligibility?${query}`, {
     method: "GET",
     auth: true,
     baseUrl: getServ2Origin() || "",
-    retries: 0,
     cache: "no-store",
+    retries: 0,
     signal,
   });
+  if (result.status !== 200 || result.error || !isRecord(result.data) || result.data.gameId !== gameId) {
+    return "unavailable";
+  }
+  const value = result.data.eligibility;
+  if (!isRecord(value) || value.previewOnly !== true) return "unavailable";
+  if (value.mode === "ENFORCE" && value.decision === "DENY" && value.blocksByLevel === true) return "denied";
+  if (value.blocksByLevel !== false) return "unavailable";
+  if (value.mode === "OFF" && value.decision === "ALLOW" && value.code === "GUARD_DISABLED") return "allowed";
+  if (value.mode === "SHADOW" && ["ALLOW", "DENY"].includes(String(value.decision))) return "allowed";
+  if (value.mode === "ENFORCE" && value.decision === "ALLOW") return "allowed";
+  return "unavailable";
 }
 
 export async function apiFetchPadelGameRecord(
@@ -9093,6 +9101,8 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
   const normalizedSubscriptionId = params.subscriptionId?.trim() || null;
 
   return {
+    ...(params.settings ? { settings: params.settings } : {}),
+    ...(params.canonicalReservationId ? { canonicalReservationId: params.canonicalReservationId } : {}),
     date: params.date,
     fromTime: params.fromTime,
     toTime: params.toTime,
@@ -9176,6 +9186,15 @@ function buildPadelSplitRequest(
   params: PadelSplitPaymentParams,
   gameId?: string | null,
 ) {
+  const cashCreateKey = scope === "create" && params.paymentMode !== "subscription"
+    ? buildPadelSplitIdempotencyKey(scope, params, gameId) : null;
+  if (cashCreateKey && (params.settings || getSplitCreateAttempts().has(cashCreateKey))) {
+    return {
+      path: `${path}?operationId=${encodeURIComponent(cashCreateKey)}`,
+      options: { auth: true as const },
+      operationId: cashCreateKey,
+    };
+  }
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
       ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
@@ -9389,7 +9408,9 @@ async function requestPadelSplitCreateWithPendingPoll(
   params: PadelSplitPaymentParams,
   options: PadelSplitPendingPollOptions | null = null,
 ): Promise<ApiResult<unknown>> {
-  if (params.paymentMode !== "subscription") return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  if (params.paymentMode !== "subscription" && !splitRequest.path.includes("?operationId=")) {
+    return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  }
   const session = readAuthToken();
   const stopped = () => ({ data: null, status: 409, error: { status: 409,
     message: "Проверка остановлена. Откройте бронирования в личном кабинете.", raw: { code: "SPLIT_CREATE_RESULT_CANCELLED" } } });
@@ -9493,7 +9514,11 @@ export async function apiCreatePadelSplitGamePayment(
       status: response.status,
     };
   }
-  if (params.settings !== undefined && parsed.levelRestriction === undefined) {
+  const legacyRangeRecovery = isRecord(response.data) && response.data.recovery === "SPLIT_CREATE_RESULT_V1"
+    && response.data.selectedPaymentMode === "subscription"
+    && (response.data.levelRestrictionSource === "LEGACY_OPERATION"
+      || (response.data.referenceSource === "LEGACY_OPERATION" && response.data.toPayMinor === 0));
+  if (params.settings !== undefined && parsed.levelRestriction === undefined && !legacyRangeRecovery) {
     return {
       data: null,
       error: { status: 409, message: "Сервер не подтвердил диапазон исходной операции",

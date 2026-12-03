@@ -126,6 +126,40 @@ test('a confirmed split CREATE replay returns to original readback with no new c
   }
 });
 
+test('FutureVisibility binds first publication to the receipt range, including zero HUB', async () => {
+  const { levelFutureGameRangeSource } = await import('../lib/levelGameBookingSources.mjs');
+  const run = new Function('msg', levelFutureGameRangeSource());
+  for (const cash of [true, false]) {
+    const tenantKey = 'fixture-tenant', actorClientId = 'fixture-actor', paymentRef = 'fixture-ref';
+    const fromTime = '2035-02-01T10:00:00+03:00', toTime = '2035-02-01T11:00:00+03:00';
+    const evidence = { exerciseId: 'fixture-exercise', actorBookingId: 'fixture-booking',
+      studioId: 'fixture-station', roomId: 'fixture-room', date: '2035-02-01', timeFrom: '10:00', timeTo: '11:00', settled: !cash };
+    const base = { tenantKey, actorClientId, operationId: 'fixture-original' };
+    const op = cash ? { ...base, kind: 'LEVEL_CASH_SPLIT_CREATE_V1', state: 'RECEIPTED', paymentRef,
+      studioId: evidence.studioId, roomId: evidence.roomId, levelRestriction: rule, fromTime, toTime,
+      receipt: { exerciseId: evidence.exerciseId, bookingId: evidence.actorBookingId } }
+      : { ...base, state: 'CONFIRMED', exerciseId: evidence.exerciseId, bookingId: evidence.actorBookingId,
+        lk1: { target: { stationId: evidence.studioId, roomId: evidence.roomId, startsAt: fromTime },
+          createPayload: { timeTo: toTime } },
+        levelCreateAdmission: { ...base, schemaVersion: 1, paymentRef, levelRestriction: rule,
+          stationId: evidence.studioId, roomId: evidence.roomId, startsAt: fromTime, endsAt: toTime } };
+    const message = (levelRestriction, ref = paymentRef) => ({
+      _futureGameAuth: { verified: true, mode: cash ? 'draft' : 'create', tenantKey, actorClientId, providerEvidence: evidence },
+      payload: { settings: { payMode: 'split', levelRestriction }, payment: { paymentRef: ref } },
+    });
+    const exact = run(message(rule))[2];
+    assert.ok(exact);
+    assert.equal(exact.payload[0].tenantKey, tenantKey);
+    assert.deepEqual(run({ ...exact, payload: [op] })[0].payload.settings.levelRestriction, rule);
+    for (const request of [message({ ...rule, maxLevel: 6 }), message(rule, 'different-ref')]) {
+      const read = run(request)[2];
+      assert.equal(run({ ...read, payload: [op] })[1].statusCode, 409);
+    }
+    const missing = run(message(rule))[2];
+    assert.equal(run({ ...missing, payload: [] })[1].statusCode, 409);
+  }
+});
+
 test('cash split draft, paid confirmation and court move preserve stored bounds and confirmed roster in Mongo', {
   skip: !process.env.LK_LEVEL_SAVED_RANGE_TEST_MONGO_URI,
 }, async () => {

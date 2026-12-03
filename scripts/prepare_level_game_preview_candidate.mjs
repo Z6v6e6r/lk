@@ -30,13 +30,14 @@ export function composeLevelGamePreviewCandidate(flow, expected) {
     collection: owner.collection, clientNode: owner.clientNode, operation: 'find',
     output: 'toArray', maxTimeMS: '2000', handleDocId: false, wires: [[id('router')]],
   });
-  new Function('msg', 'env', router);
+  new Function('msg', 'env', 'previewCrypto', router);
   return flow.concat([
     { id: tab, type: 'tab', label: 'LK LEVEL game preview', disabled: false },
     { id: id('get'), type: 'http in', z: tab, name: 'LEVEL game preview', url: LEVEL_GAME_PREVIEW_ROUTE,
       method: 'get', upload: false, swaggerDoc: '', wires: [[id('router')]] },
     { id: id('router'), type: 'function', z: tab, name: 'Authorize and evaluate LEVEL game preview', func: router,
-      outputs: 3, wires: [[id('http')], [id('game')], [id('response')]] },
+      libs: [{ var: 'previewCrypto', module: 'crypto' }], outputs: 3,
+      wires: [[id('http')], [id('game')], [id('response')]] },
     { id: id('http'), type: 'http request', z: tab, name: 'LEVEL preview profile / evaluator',
       method: 'use', ret: 'obj', paytoqs: 'ignore', url: '', requestTimeout: '4000', senderr: true,
       persist: false, authType: '', proxy: id('direct'), insecureHTTPParser: false, wires: [[id('router')]] },

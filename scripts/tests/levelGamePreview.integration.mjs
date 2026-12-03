@@ -36,6 +36,10 @@ const dbName = 'lk_preview_' + suffix;
 const tenantKey = 'synthetic-platform';
 const tenantId = 'synthetic-viva';
 const adapterToken = randomUUID();
+const rosterToken = randomUUID();
+const inviteId = randomUUID();
+const expiredInviteId = randomUUID();
+const acceptedSeat = randomUUID();
 const password = randomUUID();
 const readUser = 'preview-reader';
 const host = '127.0.0.1:' + mongoPort;
@@ -74,6 +78,7 @@ Object.assign(process.env, {
 const profilePath = '/end-user/api/v1/' + tenantId + '/profile';
 const evaluatePath = '/api/internal/game-eligibility/evaluate';
 const profileCalls = [];
+const admissionCalls = [];
 const cupCalls = [];
 const ratingCalls = [];
 const policyChanges = [];
@@ -84,6 +89,24 @@ const profile = createServer((req, res) => {
   const status = req.method !== 'GET' || req.url !== profilePath ? 405 : actor ? 200 : 401;
   res.writeHead(status, { 'Content-Type': 'application/json', 'Set-Cookie': 'fixture-profile=unforwarded' });
   res.end(JSON.stringify(actor && status === 200 ? { data: { id: actor.id, phone: actor.phone } } : {}));
+});
+const roster = createServer(async (req, res) => {
+  const raw = [];
+  for await (const chunk of req) raw.push(chunk);
+  const command = JSON.parse(Buffer.concat(raw));
+  const actor = Object.values(actors).find(value => 'Bearer ' + value.token === req.headers.authorization);
+  const match = /^\/internal\/api\/v1\/synthetic-platform\/legacy-games\/([a-z]+)\/roster-commands$/.exec(req.url);
+  if (!actor || !match || req.method !== 'POST' || req.headers['x-phub-legacy-roster-token'] !== rosterToken
+    || command.command !== 'READ_OWN_GAME_ADMISSION' || command.clientId !== actor.id || req.headers.cookie) {
+    res.writeHead(403).end('{}');
+    return;
+  }
+  admissionCalls.push({ command: command.command, kind: command.reservationId ? 'reservation' : 'invitation' });
+  const valid = actor.id === 'outside' && match[1] === 'public'
+    && (command.reservationId ? command.reservationId === acceptedSeat : command.invitationId === inviteId);
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ valid, clientId: actor.id, legacyGameId: match[1], tenantKey,
+    invitationId: command.invitationId ?? null, reservationId: command.reservationId ?? null }));
 });
 const web = express();
 const lk = createServer(web);
@@ -102,7 +125,7 @@ function setPolicy(mode, revision, lowerOffset = 1, upperOffset = 1) {
 }
 
 try {
-  await Promise.all([admin.connect(), listen(profile), listen(lk)]);
+  await Promise.all([admin.connect(), listen(profile), listen(roster), listen(lk)]);
   const fixtures = [fixtureGame('public', false), fixtureGame('private', true),
     fixtureGame('history', false, { historical: true }),
     { ...fixtureGame('unrestricted', false), settings: { levelRestriction: null } },
@@ -142,6 +165,8 @@ try {
   await cup.listen(0, '127.0.0.1');
   process.env.LK_GAME_LEVEL_CUP_ORIGIN = origin(cup.getHttpServer());
   process.env.LK_GAME_LEVEL_VIVA_FIXTURE_ORIGIN = origin(profile);
+  process.env.PADLHUB_PLATFORM_INTERNAL_API_BASE_URL = origin(roster) + '/internal/api/v1';
+  process.env.PADLHUB_LEGACY_ROSTER_TOKEN = rosterToken;
 
   const base = [{ id: 'canonical-tab', type: 'tab', label: 'Fixture inputs', disabled: false },
     { id: 'fixture-db', type: 'mongodb4-client', name: 'Disposable read-only DB',
@@ -214,10 +239,10 @@ try {
   const writer = new Function('msg', 'global', 'flow', 'node', 'env',
     patchLevelSplitRouter(readFileSync(new URL('../nodered_games_nodes/fn_split_router.js', import.meta.url), 'utf8')));
   const providerSink = [];
-  async function checkJoin(gameId, actor, expected, action = 'join') {
+  async function checkJoin(gameId, actor, expected, reservationId, action = 'join') {
     const game = await reads.collection(games).findOne({ id: gameId });
     const range = game.settings.levelRestriction ?? (game.settings.minRating ? individual : null);
-    const msg = { _msgid: randomUUID(), statusCode: 200, payload: { id: game.booking.roomId },
+    const msg = { _msgid: randomUUID(), statusCode: 200, payload: { id: game.booking.roomId, studioId: game.booking.studioId },
       req: { headers: { authorization: 'Bearer ' + actors[actor].token } },
       _splitCtx: { action, step: 'verify_room_studio', clientId: actors[actor].id,
         clientPhone: actors[actor].phone, userAuthHeader: 'Bearer ' + actors[actor].token,
@@ -227,10 +252,10 @@ try {
         }, operationId: 'attempt-' + actor, date: '2099-12-01',
         fromTime: '12:00', toTime: '13:00', roomId: game.booking.roomId, studioId: game.booking.studioId,
         exerciseId: game.booking.exerciseId, token: 'fixture-provider-value',
-        exactCourtPriceVerified: true, paymentMode: 'one_time' },
+        exactCourtPriceVerified: true, paymentMode: 'one_time', levelGameReservationId: reservationId },
     };
     const run = () => writer(msg, { get() {} }, { get() {} }, { warn() {} }, { get: key => process.env[key] });
-    for (const destination of [origin(profile), origin(cup.getHttpServer())]) {
+    for (const destination of [origin(profile), reservationId ? origin(roster) : origin(cup.getHttpServer())]) {
       const [next, refusal] = run();
       if (refusal) {
         assert.equal(refusal.statusCode, expected);
@@ -262,10 +287,22 @@ try {
       ...(allowed ? eligible : { decision: 'DENY', code: 'OUT_OF_RANGE', blocks: true }) });
     await checkJoin('public', actor, allowed ? 201 : 409);
   }
-  // A split CREATE books the organizer as the first participant. The selected
-  // range stays authoritative and that first admission uses the same JOIN policy.
-  await checkJoin('public', 'inside', 201, 'create');
-  await checkJoin('public', 'outside', 409, 'create');
+  const denied = { decision: 'DENY', code: 'OUT_OF_RANGE', blocks: true, range: effective };
+  const readsBeforeInvite = ratingCalls.length;
+  await check('Addressed invitation allows an out-of-range JOIN', { actor: 'outside',
+    query: '?invitationId=' + inviteId, decision: 'ALLOW', code: 'PERSONAL_INVITE_BYPASS', blocks: false, range: effective });
+  assert.equal(ratingCalls.length, readsBeforeInvite, 'CUP must honor proved D05 admission without reading the participant level');
+  await check('A grant for another game does not bypass LEVEL', { ...denied, gameId: 'history', actor: 'outside',
+    query: '?invitationId=' + inviteId });
+  await check('An expired personal invitation does not bypass LEVEL', { ...denied, actor: 'outside',
+    query: '?invitationId=' + expiredInviteId });
+  await check('A personal invitation does not bypass LEVEL at waitlist entry', { ...denied, actor: 'outside',
+    query: '?intent=waitlist&invitationId=' + inviteId });
+  await checkJoin('public', 'outside', 201, acceptedSeat);
+  await checkJoin('public', 'outside', 503, randomUUID());
+  await checkJoin('public', 'outsider', 503, acceptedSeat);
+  await checkJoin('public', 'inside', 201, null, 'create');
+  await checkJoin('public', 'outside', 409, null, 'create');
   await check('Historical saved range, no revision or anchor', { ...eligible, gameId: 'history', range: effective });
   await checkJoin('history', 'inside', 201);
   await check('Private persisted invite', { ...eligible, gameId: 'private', actor: 'invitee' });
@@ -296,7 +333,7 @@ try {
   await checkJoin('private', 'outsider', 404);
   assert.equal(ratingCalls.length, beforeOff);
   assert.deepEqual(await profileDbHash(), baseline);
-  assert.equal(providerSink.length, 7);
+  assert.equal(providerSink.length, 8);
 
   const profileLog = await db.collection('system.profile').find({ appName: {
     $in: ['preview-nodered-fixture', 'preview-cup-fixture'],
@@ -316,7 +353,7 @@ try {
   const report = { cupSha, node: process.version, nodeRed: require('./package.json').version,
     mongoNode: JSON.parse(readFileSync(path.join(mongoNodePackage, 'package.json'), 'utf8')).version,
     candidateGraphHash: digest(resultGraph), providerSink,
-    route: LEVEL_GAME_PREVIEW_ROUTE, cases, policyChanges, profileCalls, cupCalls, ratingCalls, profileLog,
+    route: LEVEL_GAME_PREVIEW_ROUTE, cases, policyChanges, profileCalls, cupCalls, ratingCalls, admissionCalls, profileLog,
     storageWritesFromReaders: 0, vivaWrites: 0, bookingAndPaymentCalls: 0, readerDbHashUnchangedPerRequest: true };
   for (const [name, content] of Object.entries({ 'result.json': report,
     'fixture-base.flow.json': redactGraph(base), 'fixture-candidate.flow.json': resultGraph })) {
@@ -326,7 +363,7 @@ try {
     mongoReads: profileLog.length, businessWrites: 0, providerSink: providerSink.length, bookingAndPaymentCalls: 0 }));
 } finally {
   if (redStarted) await red.stop();
-  await Promise.allSettled([close(lk), close(profile), cup && !cupClosed ? cup.close() : null, reader.close()]);
+  await Promise.allSettled([close(lk), close(profile), close(roster), cup && !cupClosed ? cup.close() : null, reader.close()]);
   if (dbName.startsWith('lk_preview_')) await db.dropDatabase().catch(() => undefined);
   await admin.close();
 }

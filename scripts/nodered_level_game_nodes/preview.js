@@ -36,19 +36,22 @@ function previewHttpMatches(ctx, method) {
 }
 
 function previewEvaluate(ctx) {
+  const token = env.get('LK_GAME_LEVEL_CUP_TOKEN');
   ctx.request = {
     requestId: msg._msgid, tenantId: ctx.tenantId, activityId: ctx.gameId, action: 'JOIN_GAME',
     policyContract: levelGamePolicyContract, clientId: ctx.actor.clientId, phone: ctx.actor.phone,
     minLevel: ctx.rule?.minLevel ?? null, maxLevel: ctx.rule?.maxLevel ?? null, gameContext: ctx.context,
   };
+  if (ctx.verifiedInvitation) {
+    ctx.request.admissionContext = levelGamePersonalInviteProof(previewCrypto, token, ctx.request, ctx.invitationId);
+  }
   ctx.startedAt = Date.now();
   delete ctx.actor;
   return previewHttp(ctx, 'evaluate', 'POST', ctx.cupUrl,
-    { 'Content-Type': 'application/json', 'x-cup-game-eligibility-token': env.get('LK_GAME_LEVEL_CUP_TOKEN') }, ctx.request);
+    { 'Content-Type': 'application/json', 'x-cup-game-eligibility-token': token }, ctx.request);
 }
 
-function previewResult(ctx, result) {
-  if (!levelGameD04Result(result, ctx.request, ctx.startedAt, Date.now())) return previewUnavailable();
+function previewResult(ctx, result, invitationAllowed = false) {
   const reason = ['GAME_CONTEXT_UNRESOLVED', 'GAME_RANGE_UNRESOLVED'].includes(result.reason)
     ? result.reason : null;
   const unavailable = result.code === 'SOURCE_UNAVAILABLE';
@@ -59,8 +62,10 @@ function previewResult(ctx, result) {
       effectiveRange: result.effectiveRange === null ? null : {
         minLevel: result.effectiveRange.minLevel, maxLevel: result.effectiveRange.maxLevel,
       },
-      decision: unavailable ? 'UNAVAILABLE' : result.decision, blocksByLevel: result.mode === 'ENFORCE' && result.decision === 'DENY',
-      code: result.code, reason, retryable: result.retryable, evaluatedAt: result.evaluatedAt,
+      decision: unavailable && result.mode === 'ENFORCE' ? 'UNAVAILABLE' : invitationAllowed ? 'ALLOW' : result.decision,
+      blocksByLevel: !invitationAllowed && result.mode === 'ENFORCE' && result.decision === 'DENY',
+      code: invitationAllowed ? 'PERSONAL_INVITE_BYPASS' : result.code,
+      reason, retryable: result.retryable, evaluatedAt: result.evaluatedAt,
     },
   });
 }
@@ -84,7 +89,10 @@ if (!ctx) {
     || !levelGameBindingId(msg._msgid) || !loopback.test(cupOrigin || '')
     || (vivaOrigin !== 'https://api.vivacrm.ru' && !loopback.test(vivaOrigin))
     || typeof apiKey !== 'string' || apiKey.length < 24) return previewUnavailable();
-  msg._levelGamePreview = { gameId, tenantKey, tenantId, cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate' };
+  const invitationId = msg.req?.query?.intent === 'waitlist' ? null
+    : levelGameInvitationId(msg.req?.query?.invitationId);
+  msg._levelGamePreview = { gameId, tenantKey, tenantId, invitationId,
+    cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate' };
   return previewHttp(msg._levelGamePreview, 'profile', 'GET', vivaOrigin + '/end-user/api/v1/' + tenantId + '/profile',
     { Authorization: bearer, Accept: 'application/json' });
 }
@@ -117,10 +125,25 @@ switch (ctx.step) {
     const stored = levelGameReadRule(game.settings);
     ctx.context = levelGameStoredJoinContext(game, stored);
     ctx.rule = stored?.rule ?? null;
+    if (!ctx.invitationId || (stored && stored.rule === null)) return previewEvaluate(ctx);
+    ctx.invitationRead = { tenantKey: ctx.tenantKey, gameId: ctx.gameId, clientId: ctx.actor.clientId,
+      invitationId: ctx.invitationId, requestId: msg._msgid };
+    const read = levelGameInvitationRead(key => env.get(key), ctx.invitationRead, msg.req?.headers?.authorization);
+    if (!read) return previewUnavailable();
+    return previewHttp(ctx, 'invitation', 'POST', read.url, read.headers, read.payload);
+  }
+  case 'invitation': {
+    if (!previewHttpMatches(ctx, 'POST') || msg.statusCode !== 200) return previewUnavailable();
+    const valid = levelGameInvitationResult(msg.payload, ctx.invitationRead);
+    if (valid === null) return previewUnavailable();
+    ctx.verifiedInvitation = valid;
     return previewEvaluate(ctx);
   }
-  case 'evaluate':
-    return previewHttpMatches(ctx, 'POST') && msg.statusCode === 200 ? previewResult(ctx, msg.payload) : previewUnavailable();
+  case 'evaluate': {
+    if (!previewHttpMatches(ctx, 'POST') || msg.statusCode !== 200) return previewUnavailable();
+    const verdict = levelGameD04Result(msg.payload, ctx.request, ctx.startedAt, Date.now());
+    return verdict ? previewResult(ctx, msg.payload, verdict.personalInvite === true) : previewUnavailable();
+  }
   default:
     return previewUnavailable();
 }

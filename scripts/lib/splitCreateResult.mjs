@@ -3,6 +3,12 @@ export function createSplitCreateResultProtocol() {
   const tenant = 'iSkq6G';
   const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
   const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
+  const explicitRange = range => {
+    if (range === null) return null;
+    const bound = value => typeof value === 'number' && value >= 1 && value <= 7 && Number(value.toFixed(5)) === value;
+    return record(range) && range.schemaVersion === 1 && bound(range.minLevel) && bound(range.maxLevel)
+      && range.minLevel <= range.maxLevel ? { schemaVersion: 1, minLevel: range.minLevel, maxLevel: range.maxLevel } : undefined;
+  };
   const rangeFrom = op => {
     const saved = op.levelCreateAdmission;
     if (!saved) return undefined;
@@ -12,11 +18,7 @@ export function createSplitCreateResultProtocol() {
       || Date.parse(saved.startsAt) !== Date.parse(target.startsAt)
       || Date.parse(saved.endsAt) !== Date.parse(op.lk1.createPayload.timeTo)
       || !text(saved.paymentRef) || (op.createReceipt && saved.paymentRef !== op.createReceipt.paymentRef)) return undefined;
-    const range = saved.levelRestriction;
-    if (range === null) return null;
-    const bound = value => typeof value === 'number' && value >= 1 && value <= 7 && Number(value.toFixed(5)) === value;
-    return record(range) && range.schemaVersion === 1 && bound(range.minLevel) && bound(range.maxLevel)
-      && range.minLevel <= range.maxLevel ? { schemaVersion: 1, minLevel: range.minLevel, maxLevel: range.maxLevel } : undefined;
+    return explicitRange(saved.levelRestriction);
   };
   const text = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 200 && !/[\r\n]/.test(value);
   const instant = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : NaN;
@@ -31,8 +33,9 @@ export function createSplitCreateResultProtocol() {
       state, code } } });
   const pending = (s, code) => reply(s, 'PENDING_CONFIRMATION', code);
   const http = (s, stage, path, auth = 'service') => ({ state: { ...s, stage }, effect: { kind: 'http', method: 'GET', path, auth } });
+  const cashId = s => `lk1-cash-create:${JSON.stringify([tenant, s.actor, s.binding.operationId])}`;
   const find = (s, stage) => ({ state: { ...s, stage }, effect: { kind: 'find',
-    query: { _id: `lk1-product:${JSON.stringify([tenant, s.actor, s.binding.operationId])}`,
+    query: { _id: { $in: [`lk1-product:${JSON.stringify([tenant, s.actor, s.binding.operationId])}`, cashId(s)] },
       tenantKey: tenant, actorClientId: s.actor, operationId: s.binding.operationId },
     options: { limit: 2, readConcern: { level: 'majority' }, maxTimeMS: 2000 } } });
   const operationIdValid = value => typeof value === 'string' && /^lk-split-create-[a-z0-9]{1,100}$/.test(value);
@@ -41,6 +44,19 @@ export function createSplitCreateResultProtocol() {
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+03:00$/.test(b.fromTime)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+03:00$/.test(b.toTime)
     && instant(b.toTime) > instant(b.fromTime) && instant(b.toTime) - instant(b.fromTime) <= 4 * 60 * 60_000;
+  function cashOperation(s, op, now) {
+    const receipt = op?.receipt;
+    if (op?._id !== cashId(s) || op.kind !== 'LEVEL_CASH_SPLIT_CREATE_V1' || op.tenantKey !== tenant
+      || op.actorClientId !== s.actor || op.operationId !== s.binding.operationId || op.state !== 'RECEIPTED'
+      || !text(op.paymentRef) || !bindingValid({ ...op, clientSubscriptionId: s.actor })
+      || !record(receipt) || ![receipt.exerciseId, receipt.bookingId, receipt.transactionId].every(uuid)
+      || !Number.isSafeInteger(receipt.toPayMinor) || receipt.toPayMinor <= 0
+      || !Number.isSafeInteger(receipt.shareAmountMinor) || receipt.shareAmountMinor < 0
+      || !(instant(receipt.deadlineAt) > now) || typeof receipt.paymentUrl !== 'string' || receipt.paymentUrl.length > 2048
+      || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:[/?#][^\s]*)?$/i.test(receipt.paymentUrl)
+      || explicitRange(op.levelRestriction) === undefined) return null;
+    return { ...op, exerciseId: receipt.exerciseId, bookingId: receipt.bookingId };
+  }
   function validOperation(s, op) {
     const b = s.binding, q = op?.lk1, t = q?.target, p = q?.createPayload, d = q?.decision;
     if (!record(op) || op._id !== `lk1-product:${JSON.stringify([tenant, s.actor, b.operationId])}`
@@ -97,6 +113,34 @@ export function createSplitCreateResultProtocol() {
     if (s.stage === 'operation' || s.stage === 'operation_recheck') {
       if (!Array.isArray(event.body) || event.body.length !== 1) return pending(s, 'SPLIT_CREATE_RESULT_NOT_CONFIRMED');
       const op = event.body[0];
+      if (op?.kind === 'LEVEL_CASH_SPLIT_CREATE_V1' || s.cash) {
+        const cash = cashOperation(s, op, now);
+        if (!cash) return pending(s, 'SPLIT_CREATE_RESULT_NOT_CONFIRMED');
+        if (s.stage === 'operation') {
+          return http({ ...s, cash: true, op: cash, binding: { operationId: cash.operationId, studioId: cash.studioId,
+            roomId: cash.roomId, fromTime: cash.fromTime, toTime: cash.toTime } },
+          'exercise', `/api/v1/exercises/${encodeURIComponent(cash.exerciseId)}`);
+        }
+        if (JSON.stringify(cash) !== JSON.stringify(s.op)) return pending(s, 'SPLIT_CREATE_RESULT_CHANGED');
+        const r = cash.receipt;
+        return { state: null, effect: { kind: 'reply', status: 200, body: {
+          schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'CONFIRMED', mode: 'create',
+          operationId: cash.operationId, paymentRef: cash.paymentRef, referenceSource: 'STORED_RECEIPT',
+          clientSubscriptionId: '', studioId: cash.studioId, roomId: cash.roomId,
+          fromTime: cash.fromTime, toTime: cash.toTime, levelRestriction: explicitRange(cash.levelRestriction),
+          exerciseId: r.exerciseId, bookingId: r.bookingId, transactionId: r.transactionId, paymentUrl: r.paymentUrl,
+          selectedPaymentMode: 'one_time', settlementState: 'PAYMENT_REQUIRED', toPayMinor: r.toPayMinor,
+          toPay: r.toPayMinor / 100, shareAmountMinor: r.shareAmountMinor, shareAmount: r.shareAmountMinor / 100,
+          spot: s.booking.spot, deadlineAt: r.deadlineAt, assembleDeadlineAt: r.assembleDeadlineAt,
+          directionId: r.directionId, exerciseTypeId: r.exerciseTypeId,
+          productId: r.productId, pricingPolicy: r.pricingPolicy, paymentModes: r.paymentModes,
+          baseShareAmount: r.baseShareAmount, baseShareAmountMinor: r.baseShareAmountMinor,
+          discountAmount: r.discountAmount, discountAmountMinor: r.discountAmountMinor,
+          totalAmount: r.totalAmount, oneTimeBaseAmount: r.oneTimeBaseAmount,
+          subscriptionProductId: r.subscriptionProductId, subscriptionProductName: r.subscriptionProductName,
+          oneTimeProductId: r.oneTimeProductId, oneTimeProductName: r.oneTimeProductName,
+        } } };
+      }
       if (s.stage === 'operation') s = { ...s, binding: { operationId: s.binding.operationId,
         clientSubscriptionId: op?.clientSubscriptionId, studioId: op?.lk1?.target?.stationId,
         roomId: op?.lk1?.target?.roomId, fromTime: moscow(op?.lk1?.createPayload?.timeFrom),
@@ -117,7 +161,7 @@ export function createSplitCreateResultProtocol() {
         schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'CONFIRMED', mode: 'create',
         operationId: s.binding.operationId, paymentRef,
         referenceSource: paymentRef ? 'STORED_RECEIPT' : 'LEGACY_OPERATION',
-        ...(levelRestriction !== undefined ? { levelRestriction } : {}),
+        ...(levelRestriction !== undefined ? { levelRestriction } : { levelRestrictionSource: 'LEGACY_OPERATION' }),
         clientSubscriptionId: s.binding.clientSubscriptionId, studioId: s.binding.studioId, roomId: s.binding.roomId,
         fromTime: s.binding.fromTime, toTime: s.binding.toTime,
         exerciseId: op.exerciseId, bookingId: op.bookingId, spot: s.booking.spot || null,
@@ -156,11 +200,35 @@ export function createSplitCreateResultProtocol() {
         || !matches([x.clientId, x.client?.id, x.client?.clientId], s.actor)
         || (x.exerciseId && x.exerciseId !== s.op.exerciseId)
         || (x.exercise?.id && x.exercise.id !== s.op.exerciseId)
-        || (s.op.lk1.decision.benefit.finalPriceMinor === 0 && s.op.lk1.decision.subscriptionVisitCount === 1
+        || (!s.cash && s.op.lk1.decision.benefit.finalPriceMinor === 0 && s.op.lk1.decision.subscriptionVisitCount === 1
           && (x.clientSubscriptionId !== s.binding.clientSubscriptionId || x.paymentType !== 'SUBSCRIPTION'))
-        || (s.op.lk1.decision.benefit.finalPriceMinor > 0 && (x.clientSubscriptionId || x.paymentType !== 'ON_PLACE'))
+        || ((s.cash || s.op.lk1.decision.benefit.finalPriceMinor > 0) && (x.clientSubscriptionId || x.paymentType !== 'ON_PLACE'))
         || (x.clientSubscriptionId && x.clientSubscriptionId !== s.binding.clientSubscriptionId)) return pending(s, 'SPLIT_CREATE_RESULT_BOOKING_UNVERIFIED');
-      return find({ ...s, booking: { spot: Number.isSafeInteger(x.spot) ? x.spot : null }, rows: undefined }, 'operation_recheck');
+      const verified = { ...s, booking: { spot: Number.isSafeInteger(x.spot) ? x.spot : null }, rows: undefined };
+      return s.cash ? http(verified, 'cash_transaction', `/api/v1/transactions/${encodeURIComponent(s.op.receipt.transactionId)}`)
+        : find(verified, 'operation_recheck');
+    }
+    if (s.stage === 'cash_transaction') {
+      const { receipt } = s.op;
+      const transaction = event.body;
+      const card = transaction?.cardPaymentInfo;
+      const products = transaction?.products;
+      const product = Array.isArray(products) && products.length === 1 ? products[0] : null;
+      if (event.status !== 200 || !record(transaction) || cancelled(transaction)
+        || transaction.id !== receipt.transactionId || !matches([transaction.id, transaction.transactionId], receipt.transactionId)
+        || transaction.client?.id !== s.actor || !matches([transaction.clientId, transaction.client.id], s.actor)
+        || !Array.isArray(product?.paymentBookingIds) || product.paymentBookingIds.length !== 1
+        || !matches([...product.paymentBookingIds, product.bookingId, transaction.bookingId], receipt.bookingId)
+        || !matches([transaction.toPay, transaction.toPayMinor, transaction.amountMinor], receipt.toPayMinor)
+        || instant(transaction.paymentDueDate) !== instant(receipt.deadlineAt)
+        || card?.paymentUrl !== receipt.paymentUrl || !['NEW', 'UNPAID'].includes(card.status)
+        || transaction.status !== 'UNPAID' || transaction.processingStatus != null || transaction.possibleDoublePayment === true
+        || [transaction, card, transaction.cardPaymentStatus].filter(record).some(source =>
+          source.paid === true || source.isPaid === true || source.paidAt || source.paymentDate || source.refundedAt
+          || source.paidAmountMinor > 0 || source.refundedAmountMinor > 0 || source.receipts?.length > 0)
+        || [transaction.state, transaction.paymentStatus, transaction.transactionStatus]
+          .some(status => status != null && status !== 'UNPAID')) return pending(s, 'SPLIT_CREATE_RESULT_TRANSACTION_UNVERIFIED');
+      return find(s, 'operation_recheck');
     }
     return pending(s, 'SPLIT_CREATE_RESULT_STAGE_INVALID');
   }

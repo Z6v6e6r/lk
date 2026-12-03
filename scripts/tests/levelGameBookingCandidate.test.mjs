@@ -70,6 +70,31 @@ test('split CREATE rejects malformed range before pricing reads', () => {
   assert.equal(mismatched[1].payload.details.code, 'LEVEL_OPERATION_MISMATCH');
 });
 
+test('a cash CREATE dispatches only after the majority insert of its exact range and operation', () => {
+  const ids = ['actor', 'station', 'room'].map((_, index) =>
+    `11111111-1111-4111-8111-00000000000${index + 1}`);
+  const [actor, station, room] = ids;
+  const run = testRuntime(patchLevelSplitRouter(source('fn_split_router'), 5));
+  const ctx = { ...splitContext('create', 'one_time'), step: 'managed_create_preflight_complete',
+    managedCreatePreflightDone: true, verifiedStudioId: station, verifiedRoomId: room, studioId: station, roomId: room,
+    clientId: actor, operationId: 'lk-split-create-claim', paymentRef: 'fixture-original-ref' };
+  ctx.levelGameProof = { resume: 'create', tenantId: ctx.levelGameTenant, clientId: actor,
+    operationId: ctx.operationId, evaluatedAt: Date.now(),
+    createTarget: JSON.stringify([station, room, ctx.date, ctx.fromTime, ctx.toTime, rule]) };
+  const claim = run({ _splitCtx: ctx, statusCode: 200, payload: {} });
+  assert.equal(claim[0], null);
+  const write = claim[5];
+  assert.deepEqual(write.payload[1].$setOnInsert.levelRestriction, rule);
+  assert.equal(write.payload[2].writeConcern.w, 'majority');
+  const key = write.payload[0]._id;
+  const replay = run({ ...structuredClone(write), payload: { acknowledged: true, upsertedCount: 0, matchedCount: 1 } });
+  assert.equal(replay[0], null);
+  assert.equal(replay[1].statusCode, 202);
+  const ack = run({ ...write, payload: { acknowledged: true, upsertedCount: 1, matchedCount: 0, upsertedId: key } });
+  assert.equal(ack[0].method, 'POST');
+  assert.match(ack[0].url, /\/exercises$/);
+});
+
 function splitContext(action, paymentMode) {
   return {
     action, step: 'verify_room_studio', clientId: 'synthetic-actor', clientPhone: '79990000000',
@@ -102,7 +127,7 @@ function splitDecision(fn, msg, code, patch = {}) {
   msg.responseUrl = msg.url;
   msg.statusCode = 200;
   const saved = input.minLevel === null ? null : { minLevel: input.minLevel, maxLevel: input.maxLevel };
-  const effective = input.action !== 'CREATE_GAME' && saved && ['ELIGIBLE', 'OUT_OF_RANGE'].includes(code)
+  const effective = saved && ['ELIGIBLE', 'OUT_OF_RANGE'].includes(code)
     ? { minLevel: 5.25, maxLevel: 7 } : null;
   msg.payload = { schemaVersion: 1, activityId: input.activityId, action: input.action, requestId: input.requestId,
     tenantId: input.tenantId, enforced: true, shadow: false,
@@ -111,7 +136,10 @@ function splitDecision(fn, msg, code, patch = {}) {
     policySource: 'SETTINGS', policyRevision: 4, mode: 'ENFORCE',
     gameContextRevision: input.gameContext.revision, clientId: input.clientId,
     evaluatedAt: new Date().toISOString(), individualRuleState: input.gameContext.individualRuleState,
-    individualRange: saved, anchor: null, networkRange: effective ? { ...effective, organizerLevel: null } : null, corridorApplied: Boolean(effective),
+    individualRange: saved, anchor: null,
+    networkRange: effective ? { ...effective, organizerLevel: null, clampedLower: false, clampedUpper: false } : null,
+    player: input.action === 'CREATE_GAME' || !effective ? null : { level: code === 'OUT_OF_RANGE' ? 5 : 6 },
+    corridorApplied: Boolean(effective),
     rule: effective, effectiveRange: effective, ...patch };
   return fn(msg);
 }
