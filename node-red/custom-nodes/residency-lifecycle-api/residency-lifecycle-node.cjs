@@ -795,15 +795,18 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               pending(data.operationId);
               break;
             }
-            const groupEffect = nativeEffect && (data || ctx?.category === "group_training");
-            if (!groupEffect || (!data && !store?.groupCheckoutEnabled())) { send([msg, null, null]); break; }
-            if (!data) { reply(409, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" }); break; }
+            if (!data || !nativeEffect) { send([msg, null, null]); break; }
             if (!(await store.advanceGroupCheckout(msg))) { pending(data.operationId); break; }
             send([msg, null, null]);
             break;
           }
           case "finish": {
             if (!data) { send([msg, null, null]); break; }
+            if (msg.statusCode === 409 && msg.payload?.details?.code === "RESIDENCY_GROUP_ALREADY_BOOKED"
+              && ctx?.operationId === data.operationId) {
+              reply(409, { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
+              break;
+            }
             const checkout = await store.finishGroupCheckout(msg);
             if (checkout) {
               reply(200, { schemaVersion: 1, state: "PAYMENT_REQUIRED", operationId: data.operationId,

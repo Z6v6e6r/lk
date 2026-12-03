@@ -5,6 +5,23 @@ const BOOKING = "lk_subscription_booking_";
 const QUOTE = "lk_subscription_price_preview_20260908_";
 const STORE_ID = "lk_residency_lifecycle_store_20261118";
 
+export const GROUP_BOOKING_ROUTER_ID = BOOKING + "router_20260804";
+
+export function addGroupExistingBookingCheck(source) {
+  const anchor = "    ctx.lk1.cancellationSnapshot = { observedAt: ctx.bookingsObservedAt,";
+  if (source.split(anchor).length !== 2 || source.includes("RESIDENCY_GROUP_ALREADY_BOOKED")) {
+    throw new Error("GROUP booking history check preimage changed");
+  }
+  const candidate = source.replace(anchor, `    if (msg._residencyGroupCheckout && ctx.managedAction === "BOOK_GROUP_TRAINING"
+      && [...extractItems(activeBookingsPayload), ...bookings].some(booking =>
+        !isInactiveBooking(booking) && normalizeId(bookingExerciseId(booking)) === normalizeId(ctx.exerciseId))) {
+      return finishError(ctx, 409, "Вы уже записаны на эту тренировку", { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
+    }
+${anchor}`);
+  new Function("msg", "global", "node", "env", candidate);
+  return candidate;
+}
+
 export function composeResidencyGroupCheckoutArtifacts(sourceBytes) {
   const quote = composeResidencyGroupQuoteArtifacts(sourceBytes);
   const flow = JSON.parse(quote.candidateBytes);
@@ -33,6 +50,7 @@ export function composeResidencyGroupCheckoutArtifacts(sourceBytes) {
       name: "GROUP C06 " + name, store: STORE_ID, stage: name, x: 540 + index * 190, y: 1200, wires };
   });
   post.wires[0] = [stage("entry")];
+  router.func = addGroupExistingBookingCheck(router.func);
   router.wires[0] = [stage("dispatch")];
   router.wires[4] = [stage("finish")];
   quoteFinish.wires[2] = [stage("claim")];
@@ -44,7 +62,7 @@ export function composeResidencyGroupCheckoutArtifacts(sourceBytes) {
       { id: QUOTE + "router", fields: ["func", "wires"] },
       { id: QUOTE + "error", fields: ["wires"] },
       { id: post.id, fields: ["wires"] },
-      { id: router.id, fields: ["wires"] },
+      { id: router.id, fields: ["func", "wires"] },
     ],
     allowedAdditionIds: [quotePrepare.id, quoteFinish.id, ...nodes.map(node => node.id)],
   });

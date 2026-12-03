@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createSplitSequentialJoinResultProtocol, splitSequentialPriceFence } from '../lib/splitSequentialC06.mjs';
 import { composeSplitSequentialC06, JOIN_RESULT_PATH } from '../lib/splitSequentialC06Flow.mjs';
+import { composeResidencySequentialCheckout } from '../patch_nodered_residency_sequential_checkout.mjs';
+import { GROUP_BOOKING_ROUTER_ID } from '../patch_nodered_residency_group_checkout.mjs';
 
 const id = n => `12345678-2222-4444-8111-${String(n).padStart(12, '0')}`;
 const tenantKey = 'iSkq6G', actorClientId = id(1), clientSubscriptionId = id(2);
@@ -42,6 +44,40 @@ const transaction = { id: transactionId, clientId: actorClientId, studioId: stat
   cardPaymentInfo: { status: 'PENDING', paymentUrl: 'https://pay.vivacrm.ru/fixture' }, paymentBookingIds: [bookingId],
   products: [{ id: productId, type: 'SERVICE', count: 1, bookingIds: [bookingId], discount: 1_000_000 - amountMinor }] };
 const event = body => ({ status: 200, body });
+
+test('GROUP checks the complete Viva booking lists before starting a new discounted booking',
+  { skip: !process.env.C06_GROUP_TEST_GRAPH && 'Set C06_GROUP_TEST_GRAPH to the current reviewed group graph' }, () => {
+    const { candidateBytes } = composeResidencySequentialCheckout(readFileSync(process.env.C06_GROUP_TEST_GRAPH));
+    const router = JSON.parse(candidateBytes).find(node => node.id === GROUP_BOOKING_ROUTER_ID);
+    const run = new Function('msg', 'global', 'node', 'env', router.func);
+    function check(active, history, sequential = true) {
+      const request = { statusCode: 200, payload: history,
+        _subscriptionBooking: { ...ctx, step: 'history_bookings', caller: 'http', action: 'book',
+          category: 'group_training', managedAction: 'BOOK_GROUP_TRAINING', activeBookingsPayload: active,
+          activeBookingsObservedAt: new Date().toISOString(), lk1: { rule: { productId } } },
+        ...(sequential ? { _residencyGroupCheckout: { operationId } } : {}) };
+      return run(request, { get: () => undefined }, { warn() {} }, { get: () => undefined });
+    }
+    for (const [active, history] of [
+      [[booking], []],
+      [[], [{ ...booking, paymentType: 'SUBSCRIPTION', clientSubscriptionId: id(90) }]],
+      [[booking], [{ ...booking, isCancelled: true }]],
+    ]) {
+      const outputs = check(active, history);
+      assert.equal(outputs[0], null);
+      assert.equal(outputs[4]?.statusCode, 409);
+      assert.equal(outputs[4]?.payload.details.code, 'RESIDENCY_GROUP_ALREADY_BOOKED');
+    }
+    for (const outputs of [
+      check([{ ...booking, exerciseId: id(90) }], []),
+      check([], [{ ...booking, isCancelled: true }]),
+      check([booking], [], false),
+    ]) {
+      assert.equal(outputs[0], null);
+      assert.equal(outputs[4], null);
+      assert.equal(outputs[1]?._subscriptionBooking.step, 'lk1_usage_operations');
+    }
+  });
 
 function readOperation(row = op(), actor = actorClientId) {
   const p = createSplitSequentialJoinResultProtocol();

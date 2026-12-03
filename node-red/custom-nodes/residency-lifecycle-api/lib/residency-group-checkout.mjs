@@ -52,10 +52,10 @@ export function createResidencyGroupCheckout({ operations, orders, store, now = 
     const data = { proof, key: groupCheckoutKey(scope.tenantId, scope.providerClientId, scope.target.exerciseId),
       operationId: "lk-subscription-" + randomBytes(7).toString("hex"), attemptId: randomUUID() };
     const exact = seal(data);
-    // The feature requires the hosting graph to exclude all other first-effect
-    // writers before C06 is enabled. A legacy operation still holds the target.
+    // Let the native booking history decide whether an earlier completed
+    // operation still has an active booking. An unresolved legacy write holds the target.
     const previous = await operations.findOne({ tenantKey: scope.tenantId, actorClientId: scope.providerClientId,
-      exerciseId: scope.target.exerciseId }, READ);
+      exerciseId: scope.target.exerciseId, state: { $nin: ["CONFIRMED", "FAILED", "RELEASED"] } }, READ);
     if (previous) return null;
     let inserted;
     try {

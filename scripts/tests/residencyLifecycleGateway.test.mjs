@@ -226,6 +226,47 @@ test("index contract covers identity and idempotency uniqueness", () => {
   assert.equal(RESIDENCY_LIFECYCLE_INDEXES[1].options.unique, true);
 });
 
+test("GROUP keeps ordinary bookings and stops a confirmed duplicate before checkout", async () => {
+  const stages = new Map();
+  let effectGrants = 0;
+  const store = {
+    groupCheckoutEnabled: () => true,
+    async advanceGroupCheckout() { effectGrants += 1; return false; },
+    finishGroupCheckout() { assert.fail("An existing booking must not create checkout"); },
+  };
+  helpers({ nodes: {
+    createNode(node) { node.on = (_event, handler) => { node.input = handler; }; },
+    registerType(name, Type) { stages.set(name, Type); },
+    getNode: () => store,
+  } });
+  const Stage = stages.get("padlhub-residency-group-checkout");
+  const dispatch = new Stage({ stage: "dispatch" });
+  const finish = new Stage({ stage: "finish" });
+  async function run(stage, msg) {
+    const outputs = [];
+    await stage.input(msg, output => outputs.push(output));
+    assert.equal(outputs.length, 1);
+    return outputs[0];
+  }
+  const ctx = { step: "booking_create", category: "group_training", operationId: "lk-subscription-fixture" };
+  const ordinary = { method: "POST", _subscriptionBooking: ctx };
+  assert.deepEqual(await run(dispatch, ordinary), [ordinary, null, null]);
+  assert.equal(effectGrants, 0);
+
+  const original = { _subscriptionBooking: ctx, _residencyGroupCheckout: { operationId: ctx.operationId } };
+  const reserved = await run(dispatch, { method: "POST", ...original });
+  assert.equal(reserved[0], null);
+  assert.equal(reserved[1].statusCode, 202);
+  assert.equal(reserved[1].payload.operationId, ctx.operationId);
+  assert.equal(effectGrants, 1);
+
+  const found = await run(finish, { ...original, statusCode: 409,
+    payload: { details: { code: "RESIDENCY_GROUP_ALREADY_BOOKED" } } });
+  assert.equal(found[0], null);
+  assert.equal(found[1].statusCode, 409);
+  assert.deepEqual(found[1].payload, { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
+});
+
 test("the Node-RED boundary handles OPTIONS before auth and passes the verified actor", async () => {
   const calls = [];
   const flowStore = new Map();

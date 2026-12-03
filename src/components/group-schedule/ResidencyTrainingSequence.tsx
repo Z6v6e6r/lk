@@ -119,6 +119,10 @@ export function ReturnedResidencyTraining({ reference, target }: { reference: st
       });
       if (checkoutSessionIdentity() !== readback.identity) return;
       const row = record(result.data);
+      if (result.status === 409 && row.code === "RESIDENCY_GROUP_ALREADY_BOOKED") {
+        setMessage("Вы уже записаны на эту тренировку. Резидентство действует.");
+        return;
+      }
       if (row.schemaVersion === 1 && typeof row.operationId === "string" && operationId.test(row.operationId)) {
         const receipt = appendCurrentAuthModeToNavigableUrl(residencyGroupReceiptUrl(reference, row.operationId)).href;
         const href = result.status === 200 && row.state === "PAYMENT_REQUIRED"
