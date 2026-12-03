@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useResidencyPilotAccess } from "../../residency/useResidencyPilotAccess";
 import { residencyLifecycleClient } from "../../residency/residencyLifecycleTransport";
-import { GAME_BANK_TARGET, RESIDENCY_GAME_RETURN, RESIDENCY_JOIN_ORDER_RETURN, ownsTrainingIntent, readSequentialIntent, saveGameTarget,
+import { GAME_BANK_TARGET, RESIDENCY_GAME_RETURN, RESIDENCY_JOIN_ORDER_RETURN, RESIDENCY_CREATE_ORDER_RETURN, ownsTrainingIntent, readSequentialIntent, saveGameTarget,
   sequentialPurchaseUrl, sameResidencyGame } from "../../residency/residencyTrainingSequence";
 import { apiFetchSubscriptionPricePreview } from "../../utils/apiClient";
 import { appendCurrentAuthModeToNavigableUrl, resolveConfiguredAuthMode } from "../../utils/authMode";
@@ -14,10 +14,16 @@ const sequentialSplitFenceEnabled = import.meta.env.VITE_LK1_SEQUENTIAL_SPLIT_PR
 
 export function readGameResidencyReference(): string | null {
   const query = new URLSearchParams(window.location.search);
+  if (query.has(RESIDENCY_JOIN_ORDER_RETURN) && query.has(RESIDENCY_CREATE_ORDER_RETURN)) return "invalid";
   if (!query.has(PAYMENT_REF_QUERY_KEY) && query.has(RESIDENCY_JOIN_ORDER_RETURN)) {
     const orders = query.getAll(RESIDENCY_JOIN_ORDER_RETURN);
     return orders.length === 1 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(orders[0])
       && !query.has(RESIDENCY_GAME_RETURN) ? "join:" + orders[0] : "invalid";
+  }
+  if (!query.has(PAYMENT_REF_QUERY_KEY) && query.has(RESIDENCY_CREATE_ORDER_RETURN)) {
+    const ids = query.getAll(RESIDENCY_CREATE_ORDER_RETURN);
+    return ids.length === 1 && /^[a-f0-9-]{36}$/i.test(ids[0]) && !query.has(RESIDENCY_GAME_RETURN)
+      ? "order:" + ids[0] : "invalid";
   }
   return !query.has(PAYMENT_REF_QUERY_KEY) && query.has(RESIDENCY_GAME_RETURN)
     ? query.getAll(RESIDENCY_GAME_RETURN).length === 1 ? query.get(RESIDENCY_GAME_RETURN) || "invalid" : "invalid"
@@ -42,12 +48,26 @@ export function useVerifiedGamePurchase(reference: string | null, kind: Subscrip
           startsAt: Date.parse(result.value.target.startsAt), binding: null, basePriceMinor: result.value.basePriceMinor }, reference, result.value);
         return restored && { ...restored, restoredIdentity: identity };
       }
+      if (kind === "NEW_GAME" && reference.startsWith("order:")) {
+        const orderId = reference.slice(6);
+        const identity = checkoutSessionIdentity();
+        if (!identity) return null;
+        const result = await residencyLifecycleClient.readCreateReturn(orderId, controller.signal);
+        if (!result.ok || result.value.activity?.state !== "AVAILABLE" || identity !== checkoutSessionIdentity()) return null;
+        const restored = verifiedGamePurchase({ id:reference, orderId, binding:"split", game:result.value.target,
+          startsAt:Date.parse(result.value.target.startsAt), basePriceMinor:result.value.activity.basePriceMinor }, reference, result.value);
+        return restored ? { ...restored, restoredIdentity: identity } : null;
+      }
       const intent = readSequentialIntent();
       if (!intent?.game || !intent.purchaseKey || intent.id !== reference || intent.game.targetKind !== kind
         || (intent.game.targetKind === "EXISTING_GAME" && intent.game.gameId !== gameId)
         || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return null;
       const result = await residencyLifecycleClient.readPurchaseAttempt(intent.purchaseKey, controller.signal, GAME_BANK_TARGET);
       if (!result.ok || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return null;
+      if (intent.game.targetKind === "NEW_GAME" && result.value.createActivity?.state === "AVAILABLE") {
+        return result.value.createActivity.basePriceMinor === intent.basePriceMinor
+          ? verifiedGamePurchase(intent, reference, result.value) : null;
+      }
       return verifiedGamePurchase(intent, reference, result.value);
     };
     void read().then(result => {
@@ -71,7 +91,8 @@ export function StartResidencyForGame({ target, binding, readBasePrice }: {
   const targetKey = subscriptionPriceSelectionKey(target);
   useEffect(() => () => attempt.current?.abort(), [targetKey, binding]);
   if (!sequentialSplitFenceEnabled || !viva || access.state !== "open" || !access.canCreate || access.sequentialGames !== true
-    || (access.sequentialJoinOnly && target.targetKind !== "EXISTING_GAME")) return null;
+    || (access.sequentialJoinOnly && target.targetKind !== "EXISTING_GAME")
+    || (access.sequentialCreateOnly && target.targetKind !== "NEW_GAME")) return null;
   return <>
     <button className="section-cta section-cta-secondary" type="button" disabled={busy} onClick={() => {
       setBusy(true);
@@ -110,20 +131,27 @@ export function ReturnedResidencyGame({ purchase, target, basePriceMinor, busy, 
   const confirmCallback = useRef(onConfirm);
   useEffect(() => { confirmCallback.current = onConfirm; }, [onConfirm]);
 
-  function ownsPurchase() {
-    return purchase.intent.binding === null
-      ? purchase.restoredIdentity === checkoutSessionIdentity()
-      : ownsTrainingIntent(purchase.intent, checkoutSessionIdentity);
+  async function ownsPurchase(signal: AbortSignal) {
+    if (purchase.restoredIdentity) {
+      if (!purchase.intent.orderId || checkoutSessionIdentity() !== purchase.restoredIdentity) return false;
+      if (purchase.intent.binding === null) return true;
+      const readback = await residencyLifecycleClient.readCreateReturn(purchase.intent.orderId, signal);
+      return readback.ok && readback.value.activity?.state === "AVAILABLE"
+        && readback.value.activeSubscriptionId === purchase.activeSubscriptionId
+        && readback.value.activity.basePriceMinor === purchase.intent.basePriceMinor
+        && sameResidencyGame(purchase.intent, readback.value.target, readback.value.activity.basePriceMinor)
+        && checkoutSessionIdentity() === purchase.restoredIdentity;
+    }
+    return "owner" in purchase.intent && ownsTrainingIntent(purchase.intent, checkoutSessionIdentity);
   }
-
   async function read(signal: AbortSignal) {
     if (!sequentialSplitFenceEnabled
       || (purchase.intent.binding !== null && !sameResidencyGame(purchase.intent, target, basePriceMinor))
-      || !activeNow() || !await ownsPurchase() || signal.aborted) return null;
+      || !activeNow() || !await ownsPurchase(signal) || signal.aborted) return null;
     const started = performance.now();
     const result = await apiFetchSubscriptionPricePreview(target, [purchase.activeSubscriptionId], signal);
     return !result.error && result.data && !signal.aborted && activeNow()
-      && await ownsPurchase()
+      && await ownsPurchase(signal)
       ? returnedGameQuote(purchase, target, basePriceMinor, result.data, performance.now() - started) : null;
   }
   function activeNow() {

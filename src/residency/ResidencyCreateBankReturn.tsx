@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
-import { parseLifecycleJoinSelection, parseLifecycleOrder, type LifecycleOrder } from "./residencyLifecycleClient";
+import { parseCreateActivity, parseLifecycleJoinSelection, parseLifecycleOrder, type CreateActivity, type LifecycleOrder } from "./residencyLifecycleClient";
 import { residencyLifecycleClient, residencyLifecycleTransport } from "./residencyLifecycleTransport";
-import { activeTrainingOrder, GAME_BANK_TARGET, joinOrderReturnUrl } from "./residencyTrainingSequence";
+import { activeTrainingOrder, GAME_BANK_TARGET, RESIDENCY_CREATE_ORDER_RETURN, joinOrderReturnUrl } from "./residencyTrainingSequence";
 import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -33,7 +33,7 @@ function readOriginalStart(value: unknown): string | null {
 
 type View = { kind: "login" | "unavailable" | "retry" | "loading" } | {
   kind: "order"; startsAt: string; state: LifecycleOrder["state"]; payment: LifecycleOrder["payment"]["status"]; active: boolean;
-  gameUrl: string | null; join: boolean; priceChanged: boolean;
+  gameUrl: string | null; join: boolean; priceChanged: boolean; activity: CreateActivity | null;
 };
 
 async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
@@ -56,7 +56,7 @@ async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
   const priceChanged = record(body?.joinActivity)?.state === "PRICE_CHANGED";
   return {
     kind: "order", startsAt, state: order.state, payment: order.payment.status,
-    active, priceChanged, join: !!join, gameUrl: join && active ? joinOrderReturnUrl(orderId, join.gameId) : null,
+    activity: parseCreateActivity(body?.createActivity), active, priceChanged, join: !!join, gameUrl: join && active ? joinOrderReturnUrl(orderId, join.gameId) : null,
   };
 }
 
@@ -75,6 +75,8 @@ function status(view: View): string {
   if (view.kind === "retry") return "Не удалось проверить заказ. Обновите страницу позже.";
   if (view.kind === "loading") return "Проверяем исходный заказ…";
   if (view.kind !== "order") return "";
+  if (view.state === "ACTIVE" && view.activity?.state === "UNAVAILABLE") return "Исходный слот недоступен. Резидентство действует.";
+  if (view.state === "ACTIVE" && view.activity?.state === "PRICE_CHANGED") return "Цена исходного слота изменилась. Резидентство действует.";
   if (view.active) return "Резидентство для выбранной игры подтверждено.";
   if (view.state === "ACTIVE" && view.join && view.priceChanged) return "Цена исходной игры изменилась. Резидентство действует.";
   if (view.state === "ACTIVE") return view.join ? "Резидентство действует. Исходная игра пока не подтверждена."
@@ -131,6 +133,19 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
         href={appendCurrentAuthModeToNavigableUrl(view.gameUrl).href}>Вернуться к исходной игре</a>}
       {view.kind === "order" && view.join && view.state === "ACTIVE" && !view.active
         && <a href={appendCurrentAuthModeToNavigableUrl("/games").href}>Выбрать другую игру</a>}
+
+      {view.kind === "order" && view.active && view.activity?.state === "AVAILABLE" && orderId && <>
+        <p>Текущая стоимость доли {new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" })
+          .format(view.activity.basePriceMinor / 100)}</p>
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create?" +
+          new URLSearchParams({ [RESIDENCY_CREATE_ORDER_RETURN]: orderId })).href}>Вернуться к исходному слоту</a>
+      </>}
+      {view.kind === "order" && view.state === "ACTIVE" && view.activity?.state === "PRICE_CHANGED" &&
+        <p>Текущая стоимость доли {new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" })
+          .format(view.activity.basePriceMinor / 100)}</p>}
+      {view.kind === "order" && view.state === "ACTIVE" &&
+        (view.activity?.state === "UNAVAILABLE" || view.activity?.state === "PRICE_CHANGED") &&
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create").href}>Выбрать другой слот</a>}
     </article>
   </main>;
 }

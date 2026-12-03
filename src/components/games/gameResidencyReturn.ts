@@ -5,9 +5,11 @@ import { subscriptionPricePreview, subscriptionPriceSelectionKey, type Subscript
 import type { LifecycleJoinSelection } from "../../residency/residencyLifecycleClient.ts";
 
 type RestoredJoin = Pick<GameIntent, "id" | "orderId" | "startsAt" | "basePriceMinor"> & { game: LifecycleJoinSelection; binding: null };
-export type VerifiedGamePurchase = { intent: GameIntent | RestoredJoin; order: LifecycleOrder; activeSubscriptionId: string; restoredIdentity?: string };
+type RestoredGameIntent = Pick<GameIntent, "game" | "binding" | "basePriceMinor" | "orderId" | "startsAt" | "id">;
+export type VerifiedGamePurchase = { intent: GameIntent | RestoredGameIntent | RestoredJoin; order: LifecycleOrder;
+  activeSubscriptionId: string; restoredIdentity?: string };
 
-export function verifiedGamePurchase(intent: VerifiedGamePurchase["intent"], reference: string, read: {
+export function verifiedGamePurchase(intent: GameIntent | RestoredGameIntent | RestoredJoin, reference: string, read: {
   order: LifecycleOrder; activeSubscriptionId: string | null;
 }, now = Date.now()): VerifiedGamePurchase | null {
   return intent.id === reference && read.activeSubscriptionId && activeTrainingOrder(intent, read.order, now)

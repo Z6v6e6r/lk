@@ -8777,8 +8777,11 @@ export default function GamesPage({
     const format = returnedCreateSlot.shareCount === 2 ? "singles" : "doubles";
     if (gameFormat !== format) { setGameFormat(format); return; }
     const from = returnedCreateSlot.startsAt.slice(11, 16);
-    if (loadingTimeslots || !durationScopedSlots.some(slot => slot.id === returnedCreateSlot.slotId
-      && slot.roomId === returnedCreateSlot.roomId && slot.time === from)) return;
+    if (loadingTimeslots || !durationScopedSlots.some(slot => slot.roomId === returnedCreateSlot.roomId && slot.time === from
+      && slot.date === returnedCreateSlot.startsAt.slice(0, 10)
+      && slot.durationMinutes === returnedCreateSlot.durationMinutes
+      && slot.subServiceIds.length === returnedCreateSlot.subServiceIds.length
+      && returnedCreateSlot.subServiceIds.every(id => slot.subServiceIds.includes(id)))) return;
     restoredResidencySlot.current = true;
     setTime(from);
     setCourtId(returnedCreateSlot.roomId);
@@ -11001,7 +11004,7 @@ export default function GamesPage({
   const handleSplitGamePay = useCallback(async (
     preferredPaymentMode?: "subscription" | "one_time",
     preferredClientSubscriptionId?: string | null,
-    sequentialSession?: { token: string; clientId: string; quote: SplitSequentialQuote },
+    sequentialSession?: { token: string; clientId: string; quote: SplitSequentialQuote; orderId: string },
   ) => {
     if (subscriptionUsageShadowEnabled) {
       await previewSubscriptionUsageShadow(subscriptionUsageShadowCreatePreview);
@@ -11023,7 +11026,7 @@ export default function GamesPage({
     const fromTime = time;
     const toTime = addMinutesToTime(fromTime, duration);
     const subServiceIds = resolvedSelectedSubServiceIds;
-    let paymentRef = generatePaymentRef();
+    let paymentRef = sequentialSession?.orderId ?? generatePaymentRef();
     let baseRedirectUrl = buildBaseRedirectUrl(fromDate, {
       [PAYMENT_REF_QUERY_KEY]: paymentRef,
       splitPayment: "organizer",
@@ -11032,7 +11035,7 @@ export default function GamesPage({
     const profile = await prepareGamePayment((actor) => preferredPaymentMode === "subscription"
       && hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
         clientId: actor.clientId, clientPhone: actor.clientPhone,
-        clientSubscriptionId: preferredClientSubscriptionId, spot: 1 }));
+        clientSubscriptionId: preferredClientSubscriptionId, spot: 1, residencyOrderId: sequentialSession?.orderId }));
     if (!profile) {
       setLoadingPay(false);
       return;
@@ -11094,6 +11097,7 @@ export default function GamesPage({
       paymentMode: resolvedPaymentMode,
       clientSubscriptionId: resolvedClientSubscriptionId,
       sequentialQuote: sequentialSession?.quote,
+      residencyOrderId: sequentialSession?.orderId,
       baseRedirectUrl,
       successUrl: baseRedirectUrl,
       failUrl: baseRedirectUrl,
@@ -11459,7 +11463,7 @@ export default function GamesPage({
   const submitSplitGamePayment = useCallback(async (
     preferredPaymentMode?: "subscription" | "one_time",
     preferredClientSubscriptionId?: string | null,
-    sequentialSession?: { token: string; clientId: string; quote: SplitSequentialQuote },
+    sequentialSession?: { token: string; clientId: string; quote: SplitSequentialQuote; orderId: string },
   ) => {
     const guarded = preferredPaymentMode === "subscription";
     if (guarded && splitSubscriptionSubmitInFlightRef.current) return;
@@ -18383,8 +18387,9 @@ export default function GamesPage({
                   onConfirm={async quote => {
                     const token = readAuthToken();
                     const confirmed = publicSplitPricePreview.target ? splitSequentialQuote(quote, publicSplitPricePreview.target) : null;
+                    const orderId = returnedGamePurchase.order.orderId;
                     if (token && profileId && confirmed) await submitSplitGamePayment("subscription", quote.subscriptionId,
-                      { token, clientId: profileId, quote: confirmed });
+                      { token, clientId: profileId, quote: confirmed, orderId });
                   }} />
               : <p role="status">{returnedGameChecking ? "Проверяем активацию резидентства…" : "Исходный слот, цена и право резидента должны совпасть для записи."}</p>) : (
             <button

@@ -8,6 +8,8 @@
 import { RESIDENCY_PRODUCT_ID } from "./residency-lifecycle.mjs";
 import { resolveResidencyJoinTarget } from "./residency-join-target.mjs";
 
+import { resolveResidencyCreateSlot } from "./residency-create-slot.mjs";
+
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_TTL_MS = 20 * 60 * 1000;
 
@@ -348,6 +350,31 @@ export function createVivaCupResidencyPorts({
           c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/exercises/" + encodeURIComponent(exerciseId),
           { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c));
       },
+    }, () => now().getTime());
+  }
+
+  async function resolveGameCreate(selection) {
+    const servicePath = selected => "/end-user/api/v1/" + encodeURIComponent(c.tenantKey)
+      + "/products/master-services/" + encodeURIComponent(selected.masterServiceId);
+    const read = (path, token, body) => requestJson(fetchImpl, c.vivaBaseUrl + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { Accept: "application/json", Authorization: "Bearer " + token,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }, c);
+    return resolveResidencyCreateSlot(selection, {
+      profile,
+      async room(selected) {
+        const token = getAdminToken();
+        if (!text(token, 8192)) return null;
+        return unwrap(await read("/api/v1/studios/" + encodeURIComponent(selected.stationId)
+          + "/rooms/" + encodeURIComponent(selected.roomId), token));
+      },
+      timeslots: (selected, date) => read(servicePath(selected) + "/timeslots", actorToken,
+        { date, trainers: { type: "NO_TRAINER" }, roomFormat: "FULL_ROOM", subServiceIds: selected.subServiceIds }),
+      price: (selected, window) => read(servicePath(selected) + "/price?" + new URLSearchParams({
+        studioId: selected.stationId, roomId: selected.roomId, subServiceIds: selected.subServiceIds.join(","), ...window,
+      }), actorToken),
     }, () => now().getTime());
   }
 
@@ -717,7 +744,7 @@ export function createVivaCupResidencyPorts({
 
   return {
     catalog: { read: catalogRead },
-    targets: { ...(typeof readGames === "function" ? { resolveGameJoin } : {}), resolveTraining, readGroupBooking, readGroupCheckoutPayment, readGroupTargetAvailability, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
+    targets: { ...(typeof readGames === "function" ? { resolveGameJoin } : {}), ...(config.createOriginalTarget === true ? { resolveGameCreate } : {}), resolveTraining, readGroupBooking, readGroupCheckoutPayment, readGroupTargetAvailability, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
     activation: { findInstance, activate, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
       return cupContext({ clientSubscriptionId, refresh: false, includeEvidence: true });

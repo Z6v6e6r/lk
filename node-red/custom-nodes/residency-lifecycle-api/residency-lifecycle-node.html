@@ -108,3 +108,20 @@
   <div class="form-row"><label for="node-input-name">Name</label><input type="text" id="node-input-name"></div>
   <div class="form-row"><label for="node-input-store">Store</label><input type="text" id="node-input-store"></div>
 </script>
+
+<script type="text/javascript">
+  RED.nodes.registerType("padlhub-residency-create-owner", {
+    category: "PadlHub",
+    defaults: {
+      name: { value: "Residency CREATE owner" },
+      store: { value: "", type: "padlhub-residency-lifecycle-store", required: true }
+    },
+    inputs: 1,
+    outputs: 2,
+    label: function () { return this.name || "Residency CREATE owner"; }
+  });
+</script>
+<script type="text/html" data-template-name="padlhub-residency-create-owner">
+  <div class="form-row"><label for="node-input-name">Name</label><input type="text" id="node-input-name"></div>
+  <div class="form-row"><label for="node-input-store">Store</label><input type="text" id="node-input-store"></div>
+</script>

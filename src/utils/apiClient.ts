@@ -9084,6 +9084,9 @@ function buildPadelSplitIdempotencyKey(
   if (scope === "join" && params.residencyOrderId && isUuidLike(params.residencyOrderId)) {
     return "lk-split-join-" + params.residencyOrderId.toLowerCase().replaceAll("-", "");
   }
+  if (scope === "create" && params.residencyOrderId && isUuidLike(params.residencyOrderId)) {
+    return "lk-split-create-" + params.residencyOrderId.toLowerCase().replaceAll("-", "");
+  }
   const seed = [
     scope,
     gameId,
@@ -9426,7 +9429,7 @@ function getSplitCreateAttempts(): SplitCreateAttempts {
   return browserSplitCreateAttempts;
 }
 type SplitCreateIdentity = Pick<PadelSplitPaymentParams, "date" | "fromTime" | "toTime" | "roomId"
-  | "clientId" | "clientPhone" | "clientSubscriptionId" | "spot">;
+  | "clientId" | "clientPhone" | "clientSubscriptionId" | "spot" | "residencyOrderId">;
 export function hasPendingPadelSplitCreate(params: SplitCreateIdentity): boolean {
   return getSplitCreateAttempts().has(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams));
 }

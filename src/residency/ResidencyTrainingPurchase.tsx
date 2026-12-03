@@ -9,7 +9,7 @@ import { residencyLifecycleClient as client } from "./residencyLifecycleTranspor
 import { useResidencyPilotAccess } from "./useResidencyPilotAccess";
 import {
   activeTrainingOrder, attachTrainingOrder, claimTrainingPurchase, ownsTrainingIntent,
-  joinOrderReturnUrl, matchesTrainingSelection, readSequentialIntent, RESIDENCY_TRAINING_PRICE_MINOR, sequentialBankTarget,
+  joinOrderReturnUrl, matchesTrainingSelection, readSequentialIntent, RESIDENCY_TRAINING_PRICE_MINOR, sequentialBankTarget, sequentialPurchaseUrl,
   trainingActivityReturnUrl, trainingOrderMatches, trainingSelection, type SequentialIntent,
 } from "./residencyTrainingSequence";
 
@@ -82,6 +82,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
     setOrder(next);
     const ready = !!result.value.activeSubscriptionId && activeTrainingOrder(bound, next);
     setReturnUrl(ready && bound.game?.targetKind === "EXISTING_GAME" ? joinOrderReturnUrl(next.orderId, bound.game.gameId)
+      : ready && bound.game?.targetKind === "NEW_GAME" && result.value.createActivity?.state === "AVAILABLE" ? sequentialPurchaseUrl(bound, true)
       : ready && result.value.originalTarget ? trainingActivityReturnUrl(next.orderId, result.value.originalTarget) : null);
     setMessage("");
     if (reconcile && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(next.state)) {
@@ -173,7 +174,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
         idempotencyKey: attempt.purchaseKey,
         returnTarget: sequentialBankTarget(attempt),
         ...(!attempt.game ? { selection: trainingSelection(attempt) }
-          : attempt.game.targetKind === "EXISTING_GAME" ? { selection: attempt.game, expectedActivityPriceMinor: attempt.basePriceMinor } : {}),
+          : { selection: attempt.game, expectedActivityPriceMinor: attempt.basePriceMinor }),
       });
       if (!await ownsTrainingIntent(attempt, checkoutSessionIdentity)) return;
       if (result.ok && trainingOrderMatches(attempt, result.value.order)) {
