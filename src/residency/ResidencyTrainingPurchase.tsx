@@ -173,7 +173,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
         idempotencyKey: attempt.purchaseKey,
         returnTarget: sequentialBankTarget(attempt),
         ...(!attempt.game ? { selection: trainingSelection(attempt) }
-          : attempt.game.targetKind === "EXISTING_GAME" ? { selection: attempt.game } : {}),
+          : attempt.game.targetKind === "EXISTING_GAME" ? { selection: attempt.game, expectedActivityPriceMinor: attempt.basePriceMinor } : {}),
       });
       if (!await ownsTrainingIntent(attempt, checkoutSessionIdentity)) return;
       if (result.ok && trainingOrderMatches(attempt, result.value.order)) {

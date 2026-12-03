@@ -4,7 +4,7 @@ import { activeTrainingOrder, sameResidencyGame, type GameIntent } from "../../r
 import { subscriptionPricePreview, subscriptionPriceSelectionKey, type SubscriptionPriceQuote, type SubscriptionPriceTarget } from "./subscriptionPricePreview.ts";
 import type { LifecycleJoinSelection } from "../../residency/residencyLifecycleClient.ts";
 
-type RestoredJoin = Pick<GameIntent, "id" | "orderId" | "startsAt"> & { game: LifecycleJoinSelection; binding: null; basePriceMinor: null };
+type RestoredJoin = Pick<GameIntent, "id" | "orderId" | "startsAt" | "basePriceMinor"> & { game: LifecycleJoinSelection; binding: null };
 export type VerifiedGamePurchase = { intent: GameIntent | RestoredJoin; order: LifecycleOrder; activeSubscriptionId: string; restoredIdentity?: string };
 
 export function verifiedGamePurchase(intent: VerifiedGamePurchase["intent"], reference: string, read: {
@@ -14,16 +14,16 @@ export function verifiedGamePurchase(intent: VerifiedGamePurchase["intent"], ref
     ? { intent, order: read.order, activeSubscriptionId: read.activeSubscriptionId } : null;
 }
 
-export function returnedGameQuote(purchase: VerifiedGamePurchase, target: SubscriptionPriceTarget, expectedBasePriceMinor: number | null,
+export function returnedGameQuote(purchase: VerifiedGamePurchase, target: SubscriptionPriceTarget, basePriceMinor: number,
   response: { quotes: SubscriptionPriceQuote[]; serverTimeMs: number }, elapsedMs: number) {
   const { intent, order, activeSubscriptionId } = purchase;
-  if ((intent.binding !== null && !sameResidencyGame(intent, target, expectedBasePriceMinor ?? 0))
-    || (intent.binding === null && subscriptionPriceSelectionKey(intent.game) !== subscriptionPriceSelectionKey(target))
+  if ((intent.binding !== null && !sameResidencyGame(intent, target, basePriceMinor))
+    || (intent.binding === null && (basePriceMinor !== intent.basePriceMinor
+      || subscriptionPriceSelectionKey(intent.game) !== subscriptionPriceSelectionKey(target)))
     || !Array.isArray(response.quotes)
     || response.quotes.length !== 1 || !Number.isSafeInteger(response.serverTimeMs) || response.serverTimeMs <= 0
     || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
   const quote = response.quotes[0];
-  const basePriceMinor = expectedBasePriceMinor ?? quote?.basePriceMinor;
   if (!quote || quote.evaluatedAt < Date.parse(order.updatedAt) || quote.evaluatedAt > response.serverTimeMs + 5000
     || !Number.isSafeInteger(basePriceMinor) || basePriceMinor <= 0
     || quote.basePriceMinor !== basePriceMinor

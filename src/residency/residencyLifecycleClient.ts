@@ -457,7 +457,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
     },
 
     async readJoinReturn(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<{
-      order: LifecycleOrder; activeSubscriptionId: string | null; target: LifecycleJoinSelection;
+      order: LifecycleOrder; activeSubscriptionId: string | null; target: LifecycleJoinSelection; basePriceMinor: number | null;
     }>> {
       const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal, returnTarget: "lk1game" });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
@@ -465,8 +465,13 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       const body = record(result.data);
       const target = parseLifecycleJoinSelection(body?.originalTarget);
       const id = body?.activeSubscriptionId;
-      return order?.orderId === orderId && order.mode === "NEW" && target && (id === null || typeof id === "string" && UUID.test(id))
-        ? { ok: true, value: { order, target, activeSubscriptionId: id } } : invalid(result);
+      const activity = record(body?.joinActivity);
+      const price = activity?.basePriceMinor;
+      const basePriceMinor = activity?.state === "AVAILABLE" && activity.currency === "RUB"
+        && typeof price === "number" && Number.isSafeInteger(price) && price > 0 && price <= 1_000_000 ? price : null;
+      return order?.orderId === orderId && order.mode === "NEW" && target
+        && (id === null || typeof id === "string" && UUID.test(id) && basePriceMinor !== null)
+        ? { ok: true, value: { order, target, activeSubscriptionId: id, basePriceMinor } } : invalid(result);
     },
 
     async getOrder(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleOrder>> {
@@ -490,6 +495,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       idempotencyKey: string;
       returnTarget?: string;
       selection?: LifecycleTrainingSelection | LifecycleJoinSelection;
+      expectedActivityPriceMinor?: number;
       signal?: AbortSignal;
     }): Promise<LifecycleResult<{ order: LifecycleOrder; idempotentReplay: boolean }>> {
       const result = await call("/lk/residency/orders", {
@@ -500,6 +506,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
         body: {
           mode: input.mode,
           expectedTotalMinor: input.expectedTotalMinor,
+          ...(input.expectedActivityPriceMinor === undefined ? {} : { expectedActivityPriceMinor: input.expectedActivityPriceMinor }),
           expectedProductId: input.expectedProductId,
           ...(input.selection ? { selection: input.selection } : {}),
         },

@@ -1,7 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
 import { parseLifecycleJoinSelection, parseLifecycleOrder, type LifecycleOrder } from "./residencyLifecycleClient";
-import { residencyLifecycleTransport } from "./residencyLifecycleTransport";
+import { residencyLifecycleClient, residencyLifecycleTransport } from "./residencyLifecycleTransport";
 import { activeTrainingOrder, GAME_BANK_TARGET, joinOrderReturnUrl } from "./residencyTrainingSequence";
 import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
 
@@ -33,7 +33,7 @@ function readOriginalStart(value: unknown): string | null {
 
 type View = { kind: "login" | "unavailable" | "retry" | "loading" } | {
   kind: "order"; startsAt: string; state: LifecycleOrder["state"]; payment: LifecycleOrder["payment"]["status"]; active: boolean;
-  gameUrl: string | null; join: boolean;
+  gameUrl: string | null; join: boolean; priceChanged: boolean;
 };
 
 async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
@@ -53,9 +53,10 @@ async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
   }
   const active = isUuid(right) && (join ? activeTrainingOrder({ orderId, startsAt: Date.parse(startsAt) }, order)
     : order.state === "ACTIVE" && order.payment.status === "PAID" && !order.recovery.required);
+  const priceChanged = record(body?.joinActivity)?.state === "PRICE_CHANGED";
   return {
     kind: "order", startsAt, state: order.state, payment: order.payment.status,
-    active, join: !!join, gameUrl: join && active ? joinOrderReturnUrl(orderId, join.gameId) : null,
+    active, priceChanged, join: !!join, gameUrl: join && active ? joinOrderReturnUrl(orderId, join.gameId) : null,
   };
 }
 
@@ -75,6 +76,7 @@ function status(view: View): string {
   if (view.kind === "loading") return "Проверяем исходный заказ…";
   if (view.kind !== "order") return "";
   if (view.active) return "Резидентство для выбранной игры подтверждено.";
+  if (view.state === "ACTIVE" && view.join && view.priceChanged) return "Цена исходной игры изменилась. Резидентство действует.";
   if (view.state === "ACTIVE") return view.join ? "Резидентство действует. Исходная игра пока не подтверждена."
     : "Право для выбранной игры пока не подтверждено.";
   if (view.payment === "UNKNOWN" || view.payment === "PENDING") return "Результат оплаты пока не подтверждён.";
@@ -86,6 +88,9 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
   const orderId = isUuid(reference) ? reference : null;
   const identity = useSyncExternalStore(subscribeSession, checkoutSessionIdentity, () => null);
   const [readback, setReadback] = useState<{ orderId: string; identity: string; view: View } | null>(null);
+  const [version, reload] = useState(0);
+  const [reconciling, setReconciling] = useState(false);
+  const reconcileAttempt = useRef<{ orderId: string; identity: string; key: string } | null>(null);
   useEffect(() => {
     if (!orderId || !identity) return;
     const controller = new AbortController();
@@ -94,16 +99,34 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
     };
     void readOrder(orderId, controller.signal).then(update).catch(() => update({ kind: "retry" }));
     return () => controller.abort();
-  }, [orderId, identity]);
+  }, [orderId, identity, version]);
 
   const view: View = !orderId ? { kind: "unavailable" } : !identity ? { kind: "login" }
     : readback?.orderId === orderId && readback.identity === identity ? readback.view : { kind: "loading" };
+  const canReconcile = view.kind === "order" && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(view.state);
+
+  async function reconcile() {
+    if (!orderId || !identity || !canReconcile || reconciling || checkoutSessionIdentity() !== identity) return;
+    const previous = reconcileAttempt.current;
+    const key = previous?.orderId === orderId && previous.identity === identity ? previous.key : crypto.randomUUID();
+    reconcileAttempt.current = { orderId, identity, key };
+    setReconciling(true);
+    try {
+      const result = await residencyLifecycleClient.reconcile(orderId, { idempotencyKey: key, eventId: key });
+      if (result.ok) reconcileAttempt.current = null;
+    } finally {
+      setReconciling(false);
+      if (checkoutSessionIdentity() === identity) reload(current => current + 1);
+    }
+  }
 
   return <main className="ph-residency-purchase ph-residency-pilot" aria-busy={view.kind === "loading"}>
     <article className="ph-residency-card">
       <h1>Резидентство для игры</h1>
       {view.kind === "order" && <p>Исходное занятие <time dateTime={view.startsAt}>{moscowDate.format(new Date(view.startsAt))}</time></p>}
       <p role="status">{status(view)}</p>
+      {canReconcile && <button className="ph-residency-cta" type="button" disabled={reconciling}
+        onClick={() => void reconcile().catch(() => undefined)}>Проверить исходный заказ</button>}
       {view.kind === "order" && view.gameUrl && <a className="ph-button ph-button--primary"
         href={appendCurrentAuthModeToNavigableUrl(view.gameUrl).href}>Вернуться к исходной игре</a>}
       {view.kind === "order" && view.join && view.state === "ACTIVE" && !view.active

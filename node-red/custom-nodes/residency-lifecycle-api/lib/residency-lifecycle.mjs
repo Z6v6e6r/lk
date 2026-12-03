@@ -205,10 +205,11 @@ export function createResidencyLifecycle(deps) {
     return target;
   }
 
-  function requestHash(mode, expectedTotalMinor, expectedProductId, selection = null) {
+  function requestHash(mode, expectedTotalMinor, expectedProductId, selection = null, expectedActivityPriceMinor = null) {
     return sha256(stable({
       contract: RESIDENCY_LIFECYCLE_CONTRACT, productId, mode,
       expectedTotalMinor, expectedProductId,
+      ...(expectedActivityPriceMinor === null ? {} : { expectedActivityPriceMinor }),
       ...(selection ? { returnTarget: ["NEW_GAME", "EXISTING_GAME"].includes(selection.targetKind) ? GAME_RETURN_TARGET : TRAINING_RETURN_TARGET, selection } : {}),
     }));
   }
@@ -225,7 +226,8 @@ export function createResidencyLifecycle(deps) {
       : order.returnTarget === TRAINING_RETURN_TARGET && validOriginalTarget(order.originalTarget))
       || order.mode !== "NEW"
       || order.requestHash !== requestHash(order.mode, order.consent?.expectedTotalMinor,
-        order.consent?.productId, publicSelection(order.originalTarget)))) {
+        order.consent?.productId, publicSelection(order.originalTarget),
+        order.originalTarget.targetKind === "EXISTING_GAME" ? order.originalTarget.basePriceMinor : null))) {
       throw new Error("RESIDENCY_ORDER_ORIGINAL_TARGET_INVALID");
     }
     if (!order.pricing || !money(order.pricing.baseAmountMinor) || !money(order.pricing.totalMinor)
@@ -629,7 +631,14 @@ export function createResidencyLifecycle(deps) {
     } else if (command.selection !== undefined) {
       fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "The original activity is not supported on this route");
     }
-    const hash = requestHash(mode, consent.expectedTotalMinor, consent.expectedProductId, selection);
+    const joinPrice = isBoundJoin ? command.expectedActivityPriceMinor : null;
+    if (isBoundJoin && (!Number.isSafeInteger(joinPrice) || joinPrice <= 0 || joinPrice > 1_000_000)) {
+      fail(400, "RESIDENCY_JOIN_PRICE_REQUIRED", "Confirm the current price of the original game");
+    }
+    if (!isBoundJoin && command.expectedActivityPriceMinor !== undefined) {
+      fail(400, "RESIDENCY_REQUEST_INVALID", "Unexpected activity price");
+    }
+    const hash = requestHash(mode, consent.expectedTotalMinor, consent.expectedProductId, selection, joinPrice);
 
     async function replayOrder(order) {
       assertOrderShape(order);
@@ -735,6 +744,7 @@ export function createResidencyLifecycle(deps) {
         || !await targets.owns(verified.providerClientId) || Date.parse(selection.startsAt) <= clock.now()) {
         fail(409, "RESIDENCY_ORIGINAL_TARGET_CHANGED", "The selected game has changed or is no longer available");
       }
+      if (verified.basePriceMinor !== joinPrice) fail(409, "RESIDENCY_JOIN_PRICE_CHANGED", "The original game price changed");
       originalTarget = { ...verified, targetDigest: sha256(stable(verified)) };
     } else if (isBoundCreate) {
       if (typeof targets?.resolveGameCreate !== "function" || typeof targets.owns !== "function"
@@ -1117,6 +1127,7 @@ export function createResidencyLifecycle(deps) {
         || (body.subServiceIds.length && stable([...body.subServiceIds].sort()) !== stable(target.subServiceIds))))
       || body.date !== start.slice(0, 10) || body.fromTime !== start.slice(11, 16) || body.toTime !== end.slice(11, 16)
       || body.durationMinutes !== target.durationMinutes || body.shareCount !== target.shareCount
+      || body.sequentialQuote?.basePriceMinor !== target.basePriceMinor
       || Date.parse(body.sequentialQuote?.startsAt) !== Date.parse(start)
       || body.sequentialQuote?.durationMinutes !== target.durationMinutes) {
       fail(409, "RESIDENCY_JOIN_TARGET_CHANGED", "The original game or right has changed");
@@ -1176,7 +1187,7 @@ export function createResidencyLifecycle(deps) {
     const create = original.targetKind === "NEW_GAME";
     const join = original.targetKind === "EXISTING_GAME";
     const resolveTarget = create ? targets?.resolveGameCreate : join ? targets?.resolveGameJoin : targets?.resolveTraining;
-    let activeSubscriptionId = null, confirmedActivation = null;
+    let activeSubscriptionId = null, confirmedActivation = null, joinActivity = join ? { state: "UNKNOWN" } : null;
     if ((!create || query.verifyCreateRight !== false)
       && Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
       && view.payment.status === "PAID" && !view.recovery.required && uuid(order.activation.clientSubscriptionId)
@@ -1185,33 +1196,42 @@ export function createResidencyLifecycle(deps) {
       const binding = { productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
         paidAt: order.payment.paidAt };
       try {
-        const [target, payment, instance, current] = await Promise.all([
-          resolveTarget(originalTarget),
+        const [selected, payment, instance, current] = await Promise.all([
+          join ? null : resolveTarget(originalTarget),
           payments.read({ ...binding, amountMinor: order.pricing.totalMinor, requireCausalPayment: true }),
           activation.findInstance({ ...binding, requireCausalBinding: true }),
           readActivation.call(activation, { ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
         ]);
-        const now = clock.now();
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
-        const sameTarget = create
-          ? target?.providerClientId === original.providerClientId && stable(residencyCreateSelection(target)) === stable(originalTarget)
-          : join ? validResidencyJoinSnapshot(target) && sha256(stable(target)) === original.targetDigest
-            : stable(target) === stable(original);
-        if (sameTarget && Date.parse(original.startsAt) > now
-          && payment?.status === "PAID" && payment.paidAt === order.payment.paidAt
+        let now = clock.now();
+        const exactRight = payment?.status === "PAID" && payment.paidAt === order.payment.paidAt
           && payment.providerTransactionId === order.payment.providerTransactionId
           && payment.amountMinor === order.pricing.totalMinor
           && instance?.clientSubscriptionId === order.activation.clientSubscriptionId
           && current?.state === "ACTIVE" && current.validFrom === order.payment.paidAt
           && current.validFrom === view.residency?.validFrom && current.validUntil === view.residency?.validUntil
           && Date.parse(current.validFrom) <= now && Date.parse(current.validUntil) > now
-          && Date.parse(current.validUntil) >= activityEnd) {
+          && Date.parse(current.validUntil) >= activityEnd;
+        const target = join && exactRight ? await resolveTarget(originalTarget) : selected;
+        now = clock.now();
+        let sameTarget = create
+          ? target?.providerClientId === original.providerClientId && stable(residencyCreateSelection(target)) === stable(originalTarget)
+          : stable(target) === stable(original);
+        if (join && exactRight) {
+          sameTarget = validResidencyJoinSnapshot(target) && sha256(stable(target)) === original.targetDigest;
+          if (sameTarget) joinActivity = { state: "AVAILABLE", basePriceMinor: original.basePriceMinor, currency: "RUB" };
+          else if (validResidencyJoinSnapshot(target)
+            && sha256(stable({ ...target, basePriceMinor: original.basePriceMinor })) === original.targetDigest) {
+            joinActivity = { state: "PRICE_CHANGED", basePriceMinor: target.basePriceMinor, currency: "RUB" };
+          } else joinActivity = { state: "UNAVAILABLE" };
+        }
+        if (sameTarget && exactRight && Date.parse(original.startsAt) > now && Date.parse(current.validUntil) > now) {
           activeSubscriptionId = order.activation.clientSubscriptionId;
           confirmedActivation = current;
         }
       } catch { /* Continue recovering the owned order without a booking entitlement. */ }
     }
-    return { view: { ...view, originalTarget, activeSubscriptionId }, activation: confirmedActivation };
+    return { view: { ...view, originalTarget, activeSubscriptionId, ...(join ? { joinActivity } : {}) }, activation: confirmedActivation };
   }
 
   async function readPurchaseAttempt({ tenantId, userId, idempotencyKey, returnTarget = "lk1training" }) {

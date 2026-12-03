@@ -32,7 +32,18 @@ function agreedServices(values) {
 export function validResidencyJoinSnapshot(target) {
   return Boolean(residencyJoinSelection(target) && [target.providerClientId, target.exerciseId,
     target.stationId, target.roomId, target.masterServiceId].every(isUuid) && agreedServices([target.subServiceIds])
-    && [2, 4].includes(target.shareCount));
+    && [2, 4].includes(target.shareCount) && Number.isSafeInteger(target.basePriceMinor)
+    && target.basePriceMinor > 0 && target.basePriceMinor <= 1_000_000 && target.currency === "RUB");
+}
+
+export function readResidencyJoinSharePrice(raw, serviceId, shares) {
+  const tariff = record(raw) && record(raw[serviceId]) ? raw[serviceId] : null;
+  const amounts = tariff && [tariff.price, tariff.total, tariff.cost, tariff.amount].filter(value => value != null);
+  const rubles = amounts?.[0];
+  if (tariff?.currency !== "RUB" || typeof rubles !== "number" || !Number.isFinite(rubles) || rubles <= 0
+    || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(String(rubles)) || !amounts.every(value => value === rubles)) return null;
+  const share = Math.round(Math.round(rubles * 100) / shares);
+  return Number.isSafeInteger(share) && share > 0 && share <= 1_000_000 ? share : null;
 }
 
 export async function resolveResidencyJoinTarget(raw, sources, now) {
@@ -81,6 +92,11 @@ export async function resolveResidencyJoinTarget(raw, sources, now) {
   const direction = exercise.direction?.id ?? exercise.exerciseDirection?.id ?? exercise.directionId;
   const knownOpenGame = exerciseType === 2349 ? [6181, 6182, 6975].includes(direction)
     : exerciseType === 1613 || [4588, 6180].includes(direction);
-  return knownOpenGame && start > now() && isUuid(holder?.clientId)
-    ? { ...target, providerClientId: holder.clientId, exerciseId, stationId, roomId, masterServiceId, subServiceIds, shareCount } : null;
+  if (!knownOpenGame || start <= now() || !isUuid(holder?.clientId) || subServiceIds.length !== 1) return null;
+  const rawPrice = await sources.price({ stationId, roomId, masterServiceId, subServiceId: subServiceIds[0], date: booking.date,
+    fromTime: booking.timeFrom.slice(0, 5), toTime: booking.timeTo.slice(0, 5) });
+  const basePriceMinor = readResidencyJoinSharePrice(rawPrice, subServiceIds[0], shareCount);
+  if (basePriceMinor === null) throw new Error("RESIDENCY_JOIN_PRICE_UNVERIFIED");
+  return start > now() ? { ...target, providerClientId: holder.clientId, exerciseId, stationId, roomId, masterServiceId,
+    subServiceIds, shareCount, basePriceMinor, currency: "RUB" } : null;
 }

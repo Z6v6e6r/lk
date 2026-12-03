@@ -337,6 +337,12 @@ export function createVivaCupResidencyPorts({
     return resolveResidencyJoinTarget(selection, {
       profile,
       readGames,
+      async price({ stationId, roomId, masterServiceId, subServiceId, date, fromTime, toTime }) {
+        const query = new URLSearchParams({ studioId: stationId, roomId, subServiceIds: subServiceId, fromDate: date, fromTime, toTime });
+        return requestJson(fetchImpl, c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey)
+          + "/products/master-services/" + encodeURIComponent(masterServiceId) + "/price?" + query,
+        { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c);
+      },
       async exercise(exerciseId) {
         return unwrap(await requestJson(fetchImpl,
           c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/exercises/" + encodeURIComponent(exerciseId),

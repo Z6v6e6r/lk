@@ -36,9 +36,10 @@ export function useVerifiedGamePurchase(reference: string | null, kind: Subscrip
         const identity = checkoutSessionIdentity();
         if (!identity) return null;
         const result = await residencyLifecycleClient.readJoinReturn(orderId, controller.signal);
-        if (!result.ok || result.value.target.gameId !== gameId || identity !== checkoutSessionIdentity()) return null;
+        if (!result.ok || result.value.target.gameId !== gameId || result.value.basePriceMinor === null
+          || identity !== checkoutSessionIdentity()) return null;
         const restored = verifiedGamePurchase({ id: reference, orderId, game: result.value.target,
-          startsAt: Date.parse(result.value.target.startsAt), binding: null, basePriceMinor: null }, reference, result.value);
+          startsAt: Date.parse(result.value.target.startsAt), binding: null, basePriceMinor: result.value.basePriceMinor }, reference, result.value);
         return restored && { ...restored, restoredIdentity: identity };
       }
       const intent = readSequentialIntent();
@@ -97,7 +98,7 @@ export function StartResidencyForGame({ target, binding, readBasePrice }: {
 }
 
 export function ReturnedResidencyGame({ purchase, target, basePriceMinor, busy, onConfirm }: {
-  purchase: VerifiedGamePurchase; target: SubscriptionPriceTarget; basePriceMinor: number | null; busy: boolean;
+  purchase: VerifiedGamePurchase; target: SubscriptionPriceTarget; basePriceMinor: number; busy: boolean;
   onConfirm: (quote: SubscriptionPriceQuote) => Promise<void>;
 }) {
   const [quote, setQuote] = useState<SubscriptionPriceQuote | null>(null);
@@ -117,7 +118,7 @@ export function ReturnedResidencyGame({ purchase, target, basePriceMinor, busy, 
 
   async function read(signal: AbortSignal) {
     if (!sequentialSplitFenceEnabled
-      || (purchase.intent.binding !== null && !sameResidencyGame(purchase.intent, target, basePriceMinor ?? 0))
+      || (purchase.intent.binding !== null && !sameResidencyGame(purchase.intent, target, basePriceMinor))
       || !activeNow() || !await ownsPurchase() || signal.aborted) return null;
     const started = performance.now();
     const result = await apiFetchSubscriptionPricePreview(target, [purchase.activeSubscriptionId], signal);
