@@ -343,8 +343,11 @@ export function createVivaCupResidencyPorts({
       { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c));
   }
 
+  const scopedGamePriceCurrency = c.tenantKey === "iSkq6G" ? "RUB" : null;
+
   async function resolveGameJoin(selection) {
     return resolveResidencyJoinTarget(selection, {
+      priceCurrency: scopedGamePriceCurrency,
       profile,
       readGames,
       async price({ stationId, roomId, masterServiceId, subServiceId, date, fromTime, toTime }) {
@@ -375,6 +378,7 @@ export function createVivaCupResidencyPorts({
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }, c);
     return resolveResidencyCreateSlot(selection, {
+      priceCurrency: scopedGamePriceCurrency,
       profile,
       async room(selected) {
         const token = getAdminToken();

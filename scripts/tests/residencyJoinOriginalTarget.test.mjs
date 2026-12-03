@@ -18,7 +18,7 @@ const exercise = { id: exerciseId, studioId, roomId, timeFrom: "2030-12-03T08:00
   typeId: 1613, directionId: 4588, clientsCount: 2, maxClientsCount: 4 };
 const game = { id: selection.gameId, maxPlayers: 4,
   booking: { date: "2030-12-03", timeFrom: "11:00", timeTo: "12:30", studioId, roomId, masterServiceId,
-    subServiceIds, vivaExerciseId: exerciseId }, metadata: { splitPayment: { enabled: true, vivaExerciseId: exerciseId } } };
+    subServiceIds, vivaExerciseId: exerciseId }, metadata: { splitPayment: { enabled: true, vivaExerciseId: exerciseId, shareAmountMinor: basePriceMinor } } };
 const sources = { async profile() { return { clientId: bearer }; },
   async readGames(id) { return id === game.id ? [game] : []; },
   async price() { return { [subServiceIds[0]]: { currency: "RUB", total: 5500 } }; },
@@ -38,6 +38,19 @@ test("JOIN resolution reads the exact game, Viva exercise and verified holder", 
   ]) assert.equal(await resolve(overrides), null);
   await assert.rejects(() => resolve({ price: async () => ({ [subServiceIds[0]]: { total: 5500, cost: 5600, currency: "RUB" } }) }),
     /RESIDENCY_JOIN_PRICE_UNVERIFIED/);
+});
+
+test("JOIN uses the game's persisted share and only cross-checks the scoped Viva court tariff", async () => {
+  const price = async () => ({ [subServiceIds[0]]: { from: 5500, to: null,
+    calculation: { [subServiceIds[0]]: { basePrice: { valueFrom: 5500, valueTo: null } } } } });
+  assert.deepEqual(await resolve({ price, priceCurrency: "RUB" }), snapshot);
+  for (const value of [undefined, 125000]) {
+    const row = { ...game, metadata: { splitPayment: { ...game.metadata.splitPayment, shareAmountMinor: value } } };
+    await assert.rejects(() => resolve({ price, priceCurrency: "RUB", readGames: async () => [row] }), /RESIDENCY_JOIN_PRICE_UNVERIFIED/);
+  }
+  await assert.rejects(() => resolve({ price: async () => ({ [subServiceIds[0]]: {
+    from: 5500, calculation: { [subServiceIds[0]]: { basePrice: { valueFrom: 5600 } } },
+  } }) }), /RESIDENCY_JOIN_PRICE_UNVERIFIED/);
 });
 
 test("JOIN binds the stored midnight game to the exact Viva exercise and start-day tariff", async () => {
@@ -92,7 +105,12 @@ test("JOIN purchase stores the immutable server target before payment dispatch a
     config: { joinOriginalTarget: true, requireOriginalForSequentialReturn: true,
       returnTargets: { lk1game: { successUrl: returnUrl, failUrl: returnUrl } } },
     targets: { async owns(id) { return id === bearer; },
-      resolveGameJoin: () => resolve({ price: async () => ({ [subServiceIds[0]]: { currency:"RUB", total } }) }) },
+      resolveGameJoin: () => resolve({
+        readGames: async () => [{ ...game, metadata: { splitPayment: {
+          ...game.metadata.splitPayment, shareAmountMinor: Math.round(total * 100 / 4),
+        } } }],
+        price: async () => ({ [subServiceIds[0]]: { currency:"RUB", total } }),
+      }) },
     catalog: { async read() { return { productId: RESIDENCY_PRODUCT_ID, priceMinor: 79000, termDays: 30,
       title: "Тестовое резидентство", currency: "RUB", checkedAt: new Date(now).toISOString() }; } },
     discounts: { async quote() { return { totalMinor: 79000, discountLines: [] }; } },

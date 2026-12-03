@@ -10,7 +10,7 @@ const slot = { id: "new-display-id", date: "2030-12-03", time: "11:00", timeTo: 
   roomId: target.roomId, subServiceIds: target.subServiceIds, durationMinutes: 90, available: true };
 
 function fixture({ slots = { timeslots: [slot], complete: true }, studioId = target.stationId,
-  selection = target, clocks = ["2030-12-03T07:25:00.000Z"],
+  selection = target, tenantKey = "fixture", clocks = ["2030-12-03T07:25:00.000Z"],
   price = { [uuid(4)]: { total: 5500, currency: "RUB" } } } = {}) {
   const calls = [];
   let tick = 0;
@@ -18,7 +18,7 @@ function fixture({ slots = { timeslots: [slot], complete: true }, studioId = tar
     now: () => new Date(clocks[Math.min(tick++, clocks.length - 1)]),
     actorToken: "fixture-viva-actor", getAdminToken: () => "fixture-admin",
     config: { vivaBaseUrl: "https://slot.test", cupBaseUrl: "https://cup.test",
-      cupIntegrationToken: "fixture-read-authority-is-synthetic-001", tenantKey: "fixture",
+      cupIntegrationToken: "fixture-read-authority-is-synthetic-001", tenantKey,
       successUrl: "https://fixture.test/return", failUrl: "https://fixture.test/return", createOriginalTarget: true },
     async fetch(input, options) {
       const url = new URL(input);
@@ -47,6 +47,40 @@ test("authoritative CREATE reads the same room and full window despite a changed
     studioId: target.stationId, roomId: target.roomId, subServiceIds: target.subServiceIds[0],
     fromDate: "2030-12-03", fromTime: "11:00", toTime: "12:30",
   });
+});
+
+test("CREATE verifies a positive Viva NO_TRAINER window without assuming catalog completeness", async () => {
+  const subServiceId = target.subServiceIds[0];
+  const row = { timeFrom: target.startsAt, timeTo: "2030-12-03T11:30:00+03:00",
+    subServiceId, studioId: target.stationId, roomId: target.roomId, trainerId: null, roomPartGroupId: null,
+    availableDuration: "PT1H30M" };
+  const envelope = rows => ({ byTrainer: { NO_TRAINER: { slots: [rows] } } });
+  const price = { [subServiceId]: { from: 5500, to: null, calculation: {
+    [subServiceId]: { basePrice: { valueFrom: 5500, valueTo: null } },
+  } } };
+  const available = await fixture({ slots: envelope([row]), price, tenantKey: "iSkq6G" }).resolve();
+  assert.equal(available.state, "AVAILABLE");
+  assert.equal(available.basePriceMinor, 137500);
+  for (const rows of [[], [row, row], [{ ...row, availableDuration: "PT1H" }],
+    [{ ...row, roomPartGroupId: "split-room" }], [{ ...row, subServiceId: uuid(8) }]]) {
+    const denied = fixture({ slots: envelope(rows), price, tenantKey: "iSkq6G" });
+    assert.equal((await denied.resolve()).state, "UNKNOWN");
+    assert.ok(denied.calls.every(call => !call.url.pathname.endsWith("/price")));
+  }
+  const tariff = price[subServiceId], basePrice = tariff.calculation[subServiceId].basePrice;
+  for (const disputed of [
+    { ...price, currency: "USD" },
+    { [subServiceId]: { ...tariff, currency: "RUB", to: 6000 } },
+    { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice, impacts: [{ discount: 10 }] } } } },
+    { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice: { ...basePrice, currency: "USD" } } } } },
+    { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice: {
+      ...basePrice, applied: [{ valueFrom: 5500, currency: "USD" }],
+    } } } } },
+    { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice: {
+      ...basePrice, applied: [{ valueFrom: 6000, valueTo: null }],
+    } } } } },
+  ]) assert.equal((await fixture({ slots: envelope([row]), price: disputed, tenantKey: "iSkq6G" }).resolve()).state, "UNKNOWN");
+  assert.equal((await fixture({ slots: envelope([row]), price }).resolve()).state, "UNKNOWN");
 });
 
 test("cancelled or proven absent CREATE slots differ from ambiguous observations", async () => {

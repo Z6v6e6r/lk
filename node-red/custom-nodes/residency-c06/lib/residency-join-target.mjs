@@ -1,3 +1,5 @@
+import { readResidencyCourtPriceRubles } from "./residency-court-price.mjs";
+
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const isUuid = value => typeof value === "string" && UUID.test(value);
 const record = value => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -36,12 +38,9 @@ export function validResidencyJoinSnapshot(target) {
     && target.basePriceMinor > 0 && target.basePriceMinor <= 1_000_000 && target.currency === "RUB");
 }
 
-export function readResidencyJoinSharePrice(raw, serviceId, shares) {
-  const tariff = record(raw) && record(raw[serviceId]) ? raw[serviceId] : null;
-  const amounts = tariff && [tariff.price, tariff.total, tariff.cost, tariff.amount].filter(value => value != null);
-  const rubles = amounts?.[0];
-  if (tariff?.currency !== "RUB" || typeof rubles !== "number" || !Number.isFinite(rubles) || rubles <= 0
-    || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(String(rubles)) || !amounts.every(value => value === rubles)) return null;
+export function readResidencyJoinSharePrice(raw, serviceId, shares, scopedCurrency) {
+  const rubles = readResidencyCourtPriceRubles(raw, serviceId, scopedCurrency);
+  if (rubles === null || ![2, 4].includes(shares)) return null;
   const share = Math.round(Math.round(rubles * 100) / shares);
   return Number.isSafeInteger(share) && share > 0 && share <= 1_000_000 ? share : null;
 }
@@ -98,8 +97,12 @@ export async function resolveResidencyJoinTarget(raw, sources, now) {
   if (!knownOpenGame || start <= now() || !isUuid(holder?.clientId) || subServiceIds.length !== 1) return null;
   const rawPrice = await sources.price({ stationId, roomId, masterServiceId, subServiceId: subServiceIds[0], date: booking.date,
     fromTime: booking.timeFrom.slice(0, 5), toTime: booking.timeTo.slice(0, 5) });
-  const basePriceMinor = readResidencyJoinSharePrice(rawPrice, subServiceIds[0], shareCount);
-  if (basePriceMinor === null) throw new Error("RESIDENCY_JOIN_PRICE_UNVERIFIED");
+  const basePriceMinor = split.shareAmountMinor;
+  const quotedShareMinor = readResidencyJoinSharePrice(rawPrice, subServiceIds[0], shareCount, sources.priceCurrency);
+  // The trusted original game fixes the JOIN base. A live court tariff is only
+  // a cross-check and cannot fill in missing or contradictory original terms.
+  if (!Number.isSafeInteger(basePriceMinor) || basePriceMinor < 1 || basePriceMinor > 1_000_000
+    || quotedShareMinor !== basePriceMinor) throw new Error("RESIDENCY_JOIN_PRICE_UNVERIFIED");
   return start > now() ? { ...target, providerClientId: holder.clientId, exerciseId, stationId, roomId, masterServiceId,
     subServiceIds, shareCount, basePriceMinor, currency: "RUB" } : null;
 }

@@ -1,4 +1,5 @@
 import { residencyCreateSelection } from "./residency-create-target.mjs";
+import { readResidencyCourtPriceRubles } from "./residency-court-price.mjs";
 
 const MINUTE = 60_000;
 const MOSCOW = 180 * MINUTE;
@@ -47,17 +48,27 @@ function exactServices(row, ids) {
   return aliases.length > 0 && aliases.every(value => Array.isArray(value) && JSON.stringify([...value].sort()) === expected);
 }
 
-function priceRubles(raw, ids) {
-  if (!record(raw) || ids.length !== 1) return null;
-  const envelopes = ["data", "payload", "result", "pricing"].filter(key => Object.hasOwn(raw, key));
-  if (envelopes.length > 1) return null;
-  const data = envelopes.length ? raw[envelopes[0]] : raw;
-  if (!record(data)) return null;
-  const row = data[ids[0]];
-  if (!record(row) || row.currency !== "RUB") return null;
-  return agreed(["appliedValueFrom", "appliedValue", "appliedAmount", "price", "cost", "amount", "fullPrice",
-    "total", "value", "finalPrice", "from", "valueFrom"].map(key => row[key]), value =>
-    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
+function scopedProviderWindow(body, selection, startsAt, endsAt) {
+  const trainers = body?.byTrainer;
+  const groups = trainers?.NO_TRAINER?.slots;
+  if (!record(trainers) || Object.keys(trainers).join(",") !== "NO_TRAINER"
+    || !Array.isArray(groups) || groups.length > 1000
+    || !groups.every(group => Array.isArray(group) && group.length <= 1000 && group.every(record))) return false;
+  if (groups.reduce((count, group) => count + group.length, 0) > 1000) return false;
+  const rows = groups.flat();
+  if (rows.some(row => room(row) === null)) return false;
+  const matching = rows.filter(row => room(row) === selection.roomId
+    && readStartEnd([row.timeFrom, row.startTime, row.startsAt, row.time], null) === startsAt);
+  if (matching.length !== 1) return false;
+  const [row] = matching;
+  const end = readStartEnd([row.timeTo, row.endTime, row.endsAt], null);
+  const duration = typeof row.availableDuration === "string" && /^PT(?:(\d{1,2})H)?(?:(\d{1,2})M)?$/.exec(row.availableDuration);
+  const minutes = duration && Number(duration[1] ?? 0) * 60 + Number(duration[2] ?? 0);
+  const available = [row.available, row.isAvailable].filter(value => value != null);
+  const agrees = available.every(value => value === true) && (row.booked == null || row.booked === false);
+  return row.studioId === selection.stationId && row.roomPartGroupId === null && row.trainerId === null
+    && exactServices(row, selection.subServiceIds) && end === startsAt + 30 * MINUTE
+    && Boolean(minutes) && minutes >= (endsAt - startsAt) / MINUTE && agrees;
 }
 
 export async function resolveResidencyCreateSlot(raw, sources, now) {
@@ -79,33 +90,40 @@ export async function resolveResidencyCreateSlot(raw, sources, now) {
     || agreed([court.studioId, court.stationId, court.studio?.id]) !== selection.stationId
     || court.archived === true || court.disabled === true) return { state: "UNKNOWN" };
   const rawSlots = await sources.timeslots(selection, date);
-  const rows = slotList(rawSlots);
-  if (!rows) return { state: "UNKNOWN" };
-  const guaranteedComplete = record(rawSlots) && (rawSlots.complete === true
-    || rawSlots.number === 0 && rawSlots.last === true && rawSlots.totalElements === rows.length);
-  const relevant = rows.filter(row => room(row) === selection.roomId);
-  const observations = relevant.map(row => {
-    const rowDate = row.date ?? null;
-    const start = readStartEnd([row.timeFrom, row.startTime, row.startsAt, row.time], rowDate);
-    // Viva prices the closing slot on the start day and may return its end as a local clock.
-    const closingDate = closesAtMidnight && rowDate === date && start === startsAt ? endDate : null;
-    const end = readStartEnd([row.timeTo, row.endTime, row.endsAt], rowDate, closingDate);
-    if (start === null || end === null || end <= start) return null;
-    if (row.durationMinutes !== undefined && row.durationMinutes !== (end - start) / MINUTE) return null;
-    if (start !== startsAt || end !== endsAt) return "OTHER";
-    if ((rowDate != null && rowDate !== date) || (row.studioId != null && row.studioId !== selection.stationId)
-      || !exactServices(row, selection.subServiceIds)) return null;
-    const available = [row.available, row.isAvailable, typeof row.booked === "boolean" ? !row.booked : undefined]
-      .filter(value => value !== undefined);
-    if (available.some(value => typeof value !== "boolean") || new Set(available).size > 1) return null;
-    return available.length ? available[0] ? "AVAILABLE" : "UNAVAILABLE" : null;
-  });
-  const matching = observations.filter(value => value !== "OTHER");
-  if (rows.some(row => room(row) === null) || matching.includes(null) || matching.length > 1) return { state: "UNKNOWN" };
-  if (matching[0] !== "AVAILABLE") return { state: matching[0] === "UNAVAILABLE" || guaranteedComplete ? "UNAVAILABLE" : "UNKNOWN" };
-  if (!guaranteedComplete) return { state: "UNKNOWN" };
+  if (record(rawSlots) && Object.hasOwn(rawSlots, "byTrainer")) {
+    // A positive exact window can be established from its row. This envelope
+    // has no completion marker, so absence can never prove unavailability.
+    if (!scopedProviderWindow(rawSlots, selection, startsAt, endsAt)) return { state: "UNKNOWN" };
+  } else {
+    const rows = slotList(rawSlots);
+    if (!rows) return { state: "UNKNOWN" };
+    const guaranteedComplete = record(rawSlots) && (rawSlots.complete === true
+      || rawSlots.number === 0 && rawSlots.last === true && rawSlots.totalElements === rows.length);
+    const relevant = rows.filter(row => room(row) === selection.roomId);
+    const observations = relevant.map(row => {
+      const rowDate = row.date ?? null;
+      const start = readStartEnd([row.timeFrom, row.startTime, row.startsAt, row.time], rowDate);
+      // Viva prices the closing slot on the start day and may return its end as a local clock.
+      const closingDate = closesAtMidnight && rowDate === date && start === startsAt ? endDate : null;
+      const end = readStartEnd([row.timeTo, row.endTime, row.endsAt], rowDate, closingDate);
+      if (start === null || end === null || end <= start) return null;
+      if (row.durationMinutes !== undefined && row.durationMinutes !== (end - start) / MINUTE) return null;
+      if (start !== startsAt || end !== endsAt) return "OTHER";
+      if ((rowDate != null && rowDate !== date) || (row.studioId != null && row.studioId !== selection.stationId)
+        || !exactServices(row, selection.subServiceIds)) return null;
+      const available = [row.available, row.isAvailable, typeof row.booked === "boolean" ? !row.booked : undefined]
+        .filter(value => value !== undefined);
+      if (available.some(value => typeof value !== "boolean") || new Set(available).size > 1) return null;
+      return available.length ? available[0] ? "AVAILABLE" : "UNAVAILABLE" : null;
+    });
+    const matching = observations.filter(value => value !== "OTHER");
+    if (rows.some(row => room(row) === null) || matching.includes(null) || matching.length > 1) return { state: "UNKNOWN" };
+    if (matching[0] !== "AVAILABLE") return { state: matching[0] === "UNAVAILABLE" || guaranteedComplete ? "UNAVAILABLE" : "UNKNOWN" };
+    if (!guaranteedComplete) return { state: "UNKNOWN" };
+  }
   const price = await sources.price(selection, { fromDate: date, fromTime, toTime });
-  const rubles = priceRubles(price, selection.subServiceIds);
+  const rubles = selection.subServiceIds.length === 1
+    ? readResidencyCourtPriceRubles(price, selection.subServiceIds[0], sources.priceCurrency) : null;
   if (rubles === null || Number(rubles.toFixed(2)) !== rubles) return { state: "UNKNOWN" };
   const basePriceMinor = Math.round(Math.round(rubles * 100) / selection.shareCount);
   if (now() > cutoffAt) return { state: "UNAVAILABLE" };
