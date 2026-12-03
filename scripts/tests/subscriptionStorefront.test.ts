@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {
   billingFromStatus, canContinue, energy5BillingOptions, friendshipBillingOptions,
-  scopedStorefrontStatuses, atlantyBillingOptions, ATLANTY_PLAN_ID, ATLANTY_VARIANT, normalizeStorefrontVariant,
+  scopedStorefrontStatuses, storefrontStatusProductId, atlantyBillingOptions, ATLANTY_PLAN_ID, ATLANTY_VARIANT, normalizeStorefrontVariant,
   ATLANTY_MONTHLY_PRODUCT_ID, ATLANTY_ANNUAL_PRODUCT_ID, TOPOCRATY_PLAN_ID, TOPOCRATY_PRODUCT_ID,
   PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID,
   FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS, FRIENDSHIP_TWO_HOURS_TYPE_IDS,
@@ -95,7 +95,7 @@ function stripImports(source: string): string {
 }
 
 /** Loads the payment adapter in a VM with stubbed LK1 API calls. */
-function loadPaymentAdapter(overrides: { atlantyMonthlyProductId?: string; atlantyAnnualProductId?: string; topocratyProductId?: string; patriotsProductId?: string; twoHourProduct?: Record<string, unknown> | null; twoHourReady?: boolean; pendingPromo?: boolean; friendshipStatus?: Record<string, unknown> } = {}): {
+function loadPaymentAdapter(overrides: { atlantyMonthlyProductId?: string; atlantyAnnualProductId?: string; topocratyProductId?: string; patriotsProductId?: string; twoHourProduct?: Record<string, unknown> | null; twoHourReady?: boolean; twoHourStatusProductId?: string; pendingPromo?: boolean; friendshipStatus?: Record<string, unknown> } = {}): {
   resolveStorefrontBillingTarget: (planId: string, optionId: string) => unknown;
   resolveStorefrontPromoTarget: (planId: string, optionId: string) => unknown;
   validateStorefrontDirectPurchase: (target: unknown) => Promise<void>;
@@ -107,7 +107,7 @@ function loadPaymentAdapter(overrides: { atlantyMonthlyProductId?: string; atlan
     new URL('../../src/components/subscription-storefront/payment.ts', import.meta.url),
     'utf8',
   ));
-  const withStubs = `const { withSubscriptionPromoLock, apiBuySubscroption, apiGetSubscriptionProduct, apiFetchTournamentSubscriptionStatus, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, apiFetchProfile, appendCurrentAuthModeToNavigableUrl, resolveTournamentSubscriptionDirectProductId, parseFriendshipTwoHoursProduct, FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRICE_MINOR, ATLANTY_MONTHLY_PRODUCT_ID, ATLANTY_ANNUAL_PRODUCT_ID, TOPOCRATY_PRODUCT_ID, TOPOCRATY_PLAN_ID, PATRIOTS_PRODUCT_ID, PATRIOTS_PLAN_ID } = __stubs;\n${source}`;
+  const withStubs = `const { withSubscriptionPromoLock, apiBuySubscroption, apiGetSubscriptionProduct, apiFetchTournamentSubscriptionStatus, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, apiFetchProfile, appendCurrentAuthModeToNavigableUrl, resolveTournamentSubscriptionDirectProductId, parseFriendshipTwoHoursProduct, scopedStorefrontStatuses, FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRICE_MINOR, ATLANTY_MONTHLY_PRODUCT_ID, ATLANTY_ANNUAL_PRODUCT_ID, TOPOCRATY_PRODUCT_ID, TOPOCRATY_PLAN_ID, PATRIOTS_PRODUCT_ID, PATRIOTS_PLAN_ID } = __stubs;\n${source}`;
   const compiled = ts.transpileModule(withStubs, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -122,8 +122,9 @@ function loadPaymentAdapter(overrides: { atlantyMonthlyProductId?: string; atlan
     apiGetSubscriptionProduct: async (productId: string) => (overrides.twoHourProduct === null
       ? { data: null, error: { status: 404, message: 'not found' }, status: 404 }
       : { data: overrides.twoHourProduct ?? friendshipTwoHoursProduct(), error: null, status: 200, productId }),
-    apiFetchTournamentSubscriptionStatus: async () => overrides.friendshipStatus ? { data: [overrides.friendshipStatus], error: null } : ({ data: overrides.twoHourReady === false ? [] : [{ ...available, counterKey: 'friendship_two_hours', priceMinor: 1980000 }], error: null }),
+    apiFetchTournamentSubscriptionStatus: async () => overrides.friendshipStatus ? { data: [overrides.friendshipStatus], error: null } : ({ data: overrides.twoHourReady === false ? [] : [{ ...available, counterKey: 'friendship_two_hours', productId: overrides.twoHourStatusProductId ?? FRIENDSHIP_TWO_HOURS_PRODUCT_ID, priceMinor: 1980000 }], error: null }),
     parseFriendshipTwoHoursProduct,
+    scopedStorefrontStatuses,
     FRIENDSHIP_MONTHLY_PRODUCT_ID,
     FRIENDSHIP_TWO_HOURS_PRODUCT_ID,
     FRIENDSHIP_TWO_HOURS_PRICE_MINOR: 1980000,
@@ -553,7 +554,7 @@ test('card copy follows the approved daily-hour headings, footer note and five-v
 
 
 test('annual must come from its explicit response, never from aggregate fallback', () => {
-  const monthly = { ...available, counterKey: 'friendship' };
+  const monthly = { ...available, counterKey: 'friendship', productId: FRIENDSHIP_MONTHLY_PRODUCT_ID };
   const annual = { ...available, counterKey: 'network_friendship' };
   const aggregate = scopedStorefrontStatuses([monthly, annual]);
   assert.deepEqual(aggregate, [monthly]);
@@ -563,6 +564,30 @@ test('annual must come from its explicit response, never from aggregate fallback
     assert.equal(friendshipBillingOptions(merged)[2].priceMinor, null);
   }
   assert.deepEqual(scopedStorefrontStatuses([monthly, annual], 'network_friendship'), [annual]);
+});
+
+test('C07 storefront status binds the exact product and does not resolve duplicate counters', () => {
+  for (const [counterKey, productId] of [
+    ['friendship', 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b'],
+    ['friendship_two_hours', '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e'],
+    ['energy5', 'dfa72adf-233b-4285-8d69-e5eab4234fbe'],
+  ]) {
+    assert.equal(storefrontStatusProductId(counterKey), productId);
+    const row = { ...available, counterKey, productId };
+    const foreign = { ...row, productId: 'different-product' };
+    assert.deepEqual(scopedStorefrontStatuses([row], counterKey), [row]);
+    assert.deepEqual(scopedStorefrontStatuses([foreign], counterKey), []);
+    assert.deepEqual(scopedStorefrontStatuses([{ ...row, productId: null }], counterKey), []);
+    assert.deepEqual(scopedStorefrontStatuses([row, foreign], counterKey), []);
+  }
+  assert.deepEqual(scopedStorefrontStatuses([available]), [available]);
+});
+
+test('C07 two-hour direct checkout stops before Viva when the status SKU is foreign', async () => {
+  const adapter = loadPaymentAdapter({ twoHourStatusProductId: FRIENDSHIP_MONTHLY_PRODUCT_ID });
+  await assert.rejects(adapter.createStorefrontSubscriptionPayment({ planId: 'friendship', billingOptionId: 'monthly-two-hours', phone: FIXTURE_PHONE }), /Правила подписки не подтверждены/);
+  assert.deepEqual(adapter.calls.bought, []);
+  assert.deepEqual(adapter.calls.created, []);
 });
 
 test('provider rejections keep their own reason and status code', async () => {

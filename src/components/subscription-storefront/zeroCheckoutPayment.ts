@@ -11,7 +11,7 @@ import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID, storefrontStatusProductId } from './catalog';
 
 import { isOrbitStorefront, ORBIT_OFFER_KEY, parseOrbitProductQuote } from './orbitOffer';
 
@@ -70,7 +70,7 @@ const liveProductIds: Record<string, string> = {
   vsk: VSK_PRODUCT_ID,
   residency: '4037a3a3-e551-4f9a-a9db-1410e46b8635',
   'ra-boost': RA_BOOST_PRODUCT_ID,
-  'friendship-two-hours': '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e',
+  'friendship-two-hours': FRIENDSHIP_TWO_HOURS_PRODUCT_ID,
 };
 
 export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
@@ -279,7 +279,7 @@ export async function loadZeroOfferPrice(key: string, signal?: AbortSignal): Pro
     { method: 'GET', cache: 'no-store', baseUrl: getServ2Origin() || '', signal, retries: 0 });
   try {
     if (result.error) throw new Error('Status unavailable');
-    return parseZeroPrice(result.data, offer.target.counterKey);
+    return parseZeroPrice(result.data, offer.target.counterKey, storefrontStatusProductId(offer.target.counterKey));
   } catch { throw new StorefrontPaymentError('Не удалось подтвердить доступность подписки. Обновите данные или попробуйте позже.'); }
 }
 
