@@ -71,6 +71,10 @@ import {
   matchGroupScheduleSubscriptionDiscount,
   type GroupScheduleSubscriptionQuote,
 } from "../../utils/groupScheduleSubscriptionDiscount";
+import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
+import { RESIDENCY_TRAINING_RETURN } from "../../residency/residencyTrainingSequence";
+import { ReturnedResidencyTraining, StartResidencyForTraining } from "./ResidencyTrainingSequence";
+import { groupReceiptReference, ResidencyGroupReceipt } from "./ResidencyGroupReceipt";
 import "./GroupSchedulePage.css";
 
 interface GroupSchedulePageProps {
@@ -340,7 +344,12 @@ function buildPaymentReturnUrls(training: GroupTrainingSummary) {
   };
 }
 
-export default function GroupSchedulePage({
+export default function GroupSchedulePage(props: GroupSchedulePageProps) {
+  const receipt = !props.scope && typeof window !== "undefined" ? groupReceiptReference(window.location) : null;
+  return receipt ? <ResidencyGroupReceipt reference={receipt} /> : <GroupScheduleDetails {...props} />;
+}
+
+function GroupScheduleDetails({
   onBack,
   initialExerciseId,
   initialDate,
@@ -755,6 +764,22 @@ export default function GroupSchedulePage({
   );
 
   const selectedTraining = selectedDetail;
+  const residencyTrainingReference = useMemo(() => {
+    const references = new URLSearchParams(window.location.search).getAll(RESIDENCY_TRAINING_RETURN);
+    return references.length ? references.length === 1 && references[0] || "invalid" : null;
+  }, []);
+  const residencyTrainingTarget = useMemo(() => {
+    const startsAt = Date.parse(selectedDetail?.timeFrom ?? "");
+    return selectedDetail?.date && Number.isFinite(startsAt)
+      ? { exerciseId: selectedDetail.id, date: selectedDetail.date, startsAt } : null;
+  }, [selectedDetail]);
+  const returningWithResidency = !scope && Boolean(residencyTrainingReference && selectedId === initialExerciseId);
+  const residencyTrainingEligible = Boolean(residencyTrainingTarget && !scope && !getLkPilotAssetBase() && !subscriptionUsageShadowEnabled
+    && selectedDetail?.status === "AVAILABLE" && !selectedDetail.inBooking && !selectedDetail.inWaitlist
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected
+    && !topokratyTrainingSelected && !patriotsTournamentSelected && selectedDetail.directionId !== 6538
+    && !isTrialGroupTraining(selectedDetail));
+
   const discountContextKey = `${selectedId}:${checkout?.profile?.id}:${patriotsTournamentSelected}`;
   const discountPending = Boolean(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyExcluded
     && (discountLoading || discountResolvedFor !== discountContextKey));
@@ -1250,6 +1275,15 @@ export default function GroupSchedulePage({
           {!detailLoading && !selectedTraining && !detailError && (
             <div className="tournament-signup-muted">Тренировка не найдена</div>
           )}
+          {isAuthenticated && returningWithResidency && residencyTrainingReference && selectedId && (
+            <ReturnedResidencyTraining
+              key={JSON.stringify([residencyTrainingReference, selectedId, checkout?.profile?.id])}
+              reference={residencyTrainingReference}
+              exerciseId={selectedId}
+              target={residencyTrainingEligible && !registrationLoading && !isRegistered && checkout?.profile?.id
+                ? residencyTrainingTarget : null}
+            />
+          )}
           {selectedTraining && (
             <>
               <div className="details-card group-schedule-details-card group-schedule-details-card--trainer">
@@ -1406,10 +1440,15 @@ export default function GroupSchedulePage({
                       </div>
                     )}
 
+                    {!returningWithResidency && residencyTrainingEligible && residencyTrainingTarget
+                      && checkout?.profile?.id && checkout.oneTimes.length > 0 && !registrationLoading && !isRegistered && (
+                      <StartResidencyForTraining key={residencyTrainingTarget.exerciseId} target={residencyTrainingTarget} />
+                    )}
                     {!subscriptionUsageShadowEnabled
                       && !registrationLoading
                       && !isRegistered
                       && !trialBookingBlocked
+                      && !returningWithResidency
                       && checkout && (
                       <div className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (

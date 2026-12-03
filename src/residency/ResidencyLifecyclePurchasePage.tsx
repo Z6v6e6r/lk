@@ -26,6 +26,8 @@ import {
   formatResidencyMoney,
   resolveResidencyLifecycleDecision,
 } from "./residencyLifecyclePurchase.ts";
+import { ResidencyTrainingPurchase } from "./ResidencyTrainingPurchase";
+import { RESIDENCY_ORDER_RETURN_PARAM, RESIDENCY_TRAINING_RETURN, TRAINING_BANK_RETURN, validOrderReturnReference } from "./residencyTrainingSequence";
 import "./residency-purchase.css";
 import "./residency-lifecycle-purchase.css";
 
@@ -64,6 +66,20 @@ export function ResidencyLifecyclePurchasePage() {
         <AuthForm onLogin={() => { window.location.reload(); }} />
       </article>
     </main>;
+  }
+  const search = window.location.search;
+  const route = readResidencyLifecycleRoute(search);
+  const params = new URLSearchParams(search);
+  const references = params.getAll(RESIDENCY_TRAINING_RETURN);
+  const returnMarkers = params.getAll(TRAINING_BANK_RETURN);
+  const bankReturn = route === "return" && !references.length && returnMarkers.length === 1 && returnMarkers[0] === "1";
+  const orderReferences = params.getAll(RESIDENCY_ORDER_RETURN_PARAM);
+  const orderReference = bankReturn && orderReferences.length === 1
+    && validOrderReturnReference(orderReferences[0]) ? orderReferences[0] : null;
+  if (references.length || returnMarkers.length || orderReferences.length) {
+    return <ResidencyTrainingPurchase key={auth.phone}
+      reference={route === "purchase" && !returnMarkers.length && !orderReferences.length && references.length === 1 ? references[0] : null}
+      bankReturn={bankReturn && (!orderReferences.length || orderReference !== null)} orderReference={orderReference} />;
   }
   return <ResidencyLifecycleSession key={auth.phone} />;
 }
