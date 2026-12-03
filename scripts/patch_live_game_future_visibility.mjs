@@ -362,8 +362,21 @@ const resolvedStatus =
     `    $setOnInsert: {
       _id: persistentId,
       createdAt: nowIso,
+      ...(futureBookingEvidenceVerified && mode !== "confirm" && organizerNorm.id
+        && organizerNorm.phoneNorm && futureGameAuth.actorPhoneNorm === organizerNorm.phoneNorm
+        && vivaExerciseId && studioId && roomId && Number.isFinite(Date.parse(startIso))
+        && Number.isFinite(Date.parse(endIso)) && typeof lkOrganizerWitnessCrypto === "object"
+        ? { organizerBookingEvidence: {
+            source: "LK1_AUTHENTICATED_BOOKING_V1",
+            sha256: lkOrganizerWitnessCrypto.createHash("sha256").update(JSON.stringify([
+              "LK1_AUTHENTICATED_BOOKING_V1", tenantKey, gameId, organizerNorm.id, vivaExerciseId,
+              futureActorBookingId, studioId, roomId, new Date(startIso).toISOString(),
+              new Date(endIso).toISOString(),
+            ])).digest("hex"),
+          } }
+        : {}),
     },`,
-    "deterministic insert identity",
+    "deterministic insert identity and authenticated organizer evidence",
   );
   next = replaceOnce(
     next,
@@ -553,6 +566,10 @@ function installFutureWriteGraph(flow, finalCreateSource, { recovery = false } =
   if (!isDeepStrictEqual(upsertArgs.wires, [[FUTURE_VISIBILITY_CONTRACT.mongoWriteNodeId]])) {
     fail("Game upsert adapter topology drift");
   }
+  if ((create.libs ?? []).some((library) => library.var === "lkOrganizerWitnessCrypto")) {
+    fail("Future organizer proof library name already in use");
+  }
+  create.libs = [...(create.libs ?? []), { var: "lkOrganizerWitnessCrypto", module: "crypto" }];
   create.func = recovery
     ? replaceOnce(
         finalCreateSource,
