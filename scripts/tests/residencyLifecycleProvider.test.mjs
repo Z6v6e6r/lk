@@ -389,3 +389,31 @@ test("an unknown provider status is surfaced as UNKNOWN, never as settled", asyn
   const result = await ports.external.list({ sinceIso: "2026-10-19T09:00:00.000Z", untilIso: "2026-11-18T09:00:00.000Z" });
   assert.equal(result.transactions[0].state, "UNKNOWN");
 });
+
+test("GROUP checkout recovery requires the exact still-payable native transaction", async () => {
+  const checkout = {
+    bookingId: "fixture-booking", transactionId: TXN, providerClientId: CLIENT, productId: "fixture-service",
+    amountMinor: 275000, paymentUrl: "https://bank.example/group",
+  };
+  const transaction = {
+    id: TXN, clientId: CLIENT, status: "PENDING", toPayMinor: 275000, currency: "RUB",
+    bookingIds: [checkout.bookingId], products: [{ id: checkout.productId, type: "SERVICE", count: 1 }],
+    paymentUrl: checkout.paymentUrl, paymentDueDate: new Date(+NOW + 60_000).toISOString(),
+  };
+  const probe = overrides => build({ routes: {
+    "/api/v1/transactions/": () => response({ ...transaction, ...overrides }),
+  } });
+  const matching = probe();
+  assert.deepEqual(await matching.ports.targets.readGroupCheckoutPayment(checkout), {
+    paymentUrl: checkout.paymentUrl, amountMinor: checkout.amountMinor, expiresAt: transaction.paymentDueDate,
+  });
+  assert.ok(matching.calls.every(call => call.options.method === "GET"));
+  for (const overrides of [
+    { clientId: "foreign-holder" }, { toPay: 1 }, { bookingIds: ["another-booking"] },
+    { refundSum: 275000 }, { status: "PAID" }, { paymentDueDate: NOW.toISOString() },
+    { paymentLink: "https://bank.example/different" }, { products: [{ id: checkout.productId, type: "SUBSCRIPTION", count: 1 }] },
+  ]) {
+    const { ports } = probe(overrides);
+    assert.equal(await ports.targets.readGroupCheckoutPayment(checkout), null);
+  }
+});

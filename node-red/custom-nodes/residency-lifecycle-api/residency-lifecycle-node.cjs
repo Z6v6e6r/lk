@@ -281,7 +281,8 @@ module.exports = function registerResidencyLifecycleApi(RED) {
           import("./lib/residency-lifecycle-store.mjs"),
           import("./lib/ra-boost-return-context.mjs"),
           import("./lib/residency-group-quote.mjs"),
-        ]).then(async ([{ MongoClient }, core, http, provider, storeModule, raBoost, groupQuote]) => {
+          import("./lib/residency-group-checkout.mjs"),
+        ]).then(async ([{ MongoClient }, core, http, provider, storeModule, raBoost, groupQuote, groupCheckout]) => {
           const client = new MongoClient(config.mongoUri, MONGO_CLIENT_OPTIONS);
           try {
             await client.connect();
@@ -345,7 +346,9 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 },
                 now: () => new Date(),
               });
-            const createLifecycle = actor => {
+            const checkout = groupCheckout.createResidencyGroupCheckout({ store, orders: collection,
+              operations: client.db(config.databaseName).collection(groupCheckout.GROUP_BOOKING_OPERATIONS) });
+            const createLifecycle = (actor, checkoutOverrides) => {
                 const ports = createPorts(actor);
                 return core.createResidencyLifecycle({
                   clock: { now: () => Date.now() },
@@ -375,6 +378,9 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                   status: ports.status,
                   external: ports.external,
                   targets: ports.targets,
+                  readGroupCheckout: (binding, receipt) => node.groupCheckoutEnabled()
+                    ? checkout.readPayment(binding, receipt, ports.targets.readGroupCheckoutPayment) : null,
+                  ...checkoutOverrides,
                 });
             };
             const api = http.createResidencyLifecycleApi({
@@ -392,7 +398,8 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               createLifecycle,
             });
             const quoteCollection = client.db(config.databaseName).collection(groupQuote.GROUP_QUOTE_COLLECTION);
-            return { client, collection, api, config, store, createLifecycle,
+            return { client, collection, api, config, store, createLifecycle, createPorts,
+              groupCheckout: checkout,
               groupQuoteSelector: groupQuote.groupQuoteSelector, quoteCollection, quoteIndex: groupQuote.GROUP_QUOTE_TTL_INDEX,
               groupQuotes: groupQuote.createResidencyGroupQuoteStore({ collection: quoteCollection }) };
           } catch (error) {
@@ -468,6 +475,59 @@ module.exports = function registerResidencyLifecycleApi(RED) {
         throw groupQuoteError(409, "RESIDENCY_GROUP_QUOTE_UNCONFIRMED");
       }
       return result;
+    };
+
+    node.groupCheckoutEnabled = () => readEnv(process.env, "LK_RESIDENCY_GROUP_CHECKOUT_ENABLED", "false") === "true";
+
+    node.inspectGroupCheckout = async function inspectGroupCheckout(req, body) {
+      const runtime = await node.getRuntime();
+      const selector = runtime.groupQuoteSelector(body);
+      const actor = await authenticate(req, runtime.config);
+      if (!actor) throw groupQuoteError(401, "RESIDENCY_AUTH_REQUIRED");
+      return runtime.createLifecycle(actor).getGroupCheckoutStart({ ...actor, orderId: selector.orderId });
+    };
+
+    node.beginGroupCheckout = async function beginGroupCheckout(req, proof, orderRevision) {
+      const runtime = await node.getRuntime();
+      const actor = await authenticate(req, runtime.config);
+      if (!node.groupCheckoutEnabled() || !actor || actor.tenantId !== proof.scope.tenantId
+        || actor.userId !== proof.scope.userId) return null;
+      return runtime.groupCheckout.begin(proof, orderRevision, overrides => runtime.createLifecycle(actor, overrides));
+    };
+
+    node.readGroupCheckoutAuthority = async function readGroupCheckoutAuthority(req, data) {
+      const runtime = await node.getRuntime();
+      const { scope } = data.proof;
+      const actor = await authenticate(req, runtime.config);
+      if (!node.groupCheckoutEnabled() || !actor || actor.tenantId !== scope.tenantId || actor.userId !== scope.userId) return null;
+      const lookup = { tenantId: actor.tenantId, userId: actor.userId, orderId: scope.orderId };
+      return runtime.createLifecycle(actor).getGroupQuoteAuthority(lookup);
+    };
+
+    node.advanceGroupCheckout = async function advanceGroupCheckout(msg) {
+      const runtime = await node.getRuntime();
+      const { proof } = msg._residencyGroupCheckout;
+      const actor = await authenticate(msg.req, runtime.config);
+      if (!node.groupCheckoutEnabled() || !actor || actor.tenantId !== proof.scope.tenantId
+        || actor.userId !== proof.scope.userId) return false;
+      const lifecycle = runtime.createLifecycle(actor);
+      const query = { tenantId: actor.tenantId, userId: actor.userId, orderId: proof.scope.orderId };
+      return runtime.groupCheckout.advance(msg._residencyGroupCheckout, msg._subscriptionBooking,
+        msg._subscriptionBooking.step, async () => ({
+          authority: await lifecycle.getGroupQuoteAuthority(query),
+          order: await runtime.store.getOrder(query.tenantId, query.userId, query.orderId,
+            { readConcern: { level: "majority" }, maxTimeMS: 2000 }),
+        }));
+    };
+
+    node.finishGroupCheckout = async function finishGroupCheckout(msg) {
+      const runtime = await node.getRuntime();
+      const actor = await authenticate(msg.req, runtime.config);
+      const { scope } = msg._residencyGroupCheckout.proof;
+      if (!node.groupCheckoutEnabled() || !actor || actor.tenantId !== scope.tenantId
+        || actor.userId !== scope.userId) return false;
+      return runtime.groupCheckout.finish(msg._residencyGroupCheckout, msg._subscriptionBooking, msg.payload,
+        runtime.createPorts(actor).targets);
     };
 
     node.handleHttpMessage = async function handleHttpMessage(msg) {
@@ -579,6 +639,14 @@ module.exports = function registerResidencyLifecycleApi(RED) {
           return;
         }
         const proof = await store.completeGroupQuote(scoped, msg._subscriptionPricePreview);
+        if (msg._residencyGroupCheckoutRequest === true && config.stage === "finish") {
+          msg._residencyGroupCheckoutQuote = { proof, orderRevision: scoped.authority.orderRevision };
+          delete msg._residencyGroupQuote;
+          delete msg._subscriptionPricePreview;
+          emit([null, null, msg]);
+          done?.();
+          return;
+        }
         msg.payload = { schemaVersion: 1, orderId: proof.scope.orderId, quoteId: proof.quoteId, quote: proof.quote,
           quoteSha256: proof.quoteSha256, revision: proof.revision };
         msg.statusCode = 200;
@@ -597,6 +665,109 @@ module.exports = function registerResidencyLifecycleApi(RED) {
       done?.();
     });
   }
+
+  function ResidencyGroupCheckoutNode(config) {
+    RED.nodes.createNode(this, config);
+    const node = this;
+    const store = RED.nodes.getNode(config.store);
+    node.on("input", async (msg, send, done) => {
+      const ctx = msg._subscriptionBooking;
+      const data = msg._residencyGroupCheckout;
+      const reply = (statusCode, body) => {
+        msg.statusCode = statusCode;
+        msg.payload = body;
+        msg.headers = { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+        send([null, msg, null]);
+      };
+      const pending = operationId => reply(202, { schemaVersion: 1, state: "UNKNOWN", operationId: operationId ?? null });
+      try {
+        switch (config.stage) {
+          case "entry": {
+            delete msg._residencyGroupCheckoutRequest;
+            delete msg._residencyGroupCheckout;
+            if (!msg.payload || !Object.hasOwn(msg.payload, "residencyOrderId")) {
+              send([msg, null, null]);
+              break;
+            }
+            if (!store?.groupCheckoutEnabled()) {
+              reply(404, { code: "RESIDENCY_GROUP_CHECKOUT_DISABLED" });
+              break;
+            }
+            if (!msg.payload.quoteId || msg.req?.headers?.["idempotency-key"] || msg.req?.query?.operationId !== undefined) {
+              reply(400, { code: "RESIDENCY_GROUP_CHECKOUT_INVALID" });
+              break;
+            }
+            const existing = await store.inspectGroupCheckout(msg.req, msg.payload);
+            if (existing.operationId) { pending(existing.operationId); break; }
+            if (existing.unavailable) {
+              reply(410, { code: "RESIDENCY_GROUP_TARGET_UNAVAILABLE" });
+              break;
+            }
+            msg._residencyGroupCheckoutRequest = true;
+            send([null, null, msg]);
+            break;
+          }
+          case "claim": {
+            const { proof, orderRevision } = msg._residencyGroupCheckoutQuote;
+            const claim = await store.beginGroupCheckout(msg.req, proof, orderRevision);
+            if (!claim?.attemptId) { pending(claim?.operationId); break; }
+            msg._residencyGroupCheckout = claim;
+            const { scope, quote } = proof;
+            msg.payload = { operationId: claim.operationId, exerciseId: scope.target.exerciseId,
+              clientSubscriptionId: scope.clientSubscriptionId,
+              expectedGroupDiscount: { startsAt: scope.target.startsAt, durationMinutes: scope.target.durationMinutes,
+                productId: quote.productId, basePriceMinor: quote.basePriceMinor, amountMinor: quote.amountMinor,
+                discountPercent: quote.discountPercent } };
+            delete msg._residencyGroupCheckoutQuote;
+            send([msg, null, null]);
+            break;
+          }
+          case "dispatch": {
+            if (data && ctx?.step === "residency_context") {
+              const authority = await store.readGroupCheckoutAuthority(msg.req, data);
+              if (!authority || authority.orderRevision !== data.orderRevision) { pending(data.operationId); break; }
+              msg.payload = authority.evidence;
+              msg.statusCode = 200;
+              msg.responseUrl = msg.url;
+              send([null, null, msg]);
+              break;
+            }
+            const nativeEffect = msg.method === "POST" && ["booking_create", "lk1_transaction_create"].includes(ctx?.step);
+            if (data && !nativeEffect && msg.method !== "GET"
+              && !(msg.method === "POST" && ctx?.step === "lk1_group_payment_products")) {
+              pending(data.operationId);
+              break;
+            }
+            const groupEffect = nativeEffect && (data || ctx?.category === "group_training");
+            if (!groupEffect || (!data && !store?.groupCheckoutEnabled())) { send([msg, null, null]); break; }
+            if (!data) { reply(409, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" }); break; }
+            if (!(await store.advanceGroupCheckout(msg))) { pending(data.operationId); break; }
+            send([msg, null, null]);
+            break;
+          }
+          case "finish": {
+            if (!data) { send([msg, null, null]); break; }
+            const checkout = await store.finishGroupCheckout(msg);
+            if (checkout) {
+              reply(200, { schemaVersion: 1, state: "PAYMENT_REQUIRED", operationId: data.operationId,
+                amountMinor: checkout.amountMinor, paymentUrl: checkout.paymentUrl });
+            } else pending(data.operationId);
+            break;
+          }
+          default:
+            reply(503, { code: "RESIDENCY_GROUP_CHECKOUT_UNAVAILABLE" });
+        }
+      } catch (error) {
+        if (config.stage === "entry" && [400, 401, 404].includes(error?.statusCode)) {
+          reply(error.statusCode, { code: error.code });
+        } else if (config.stage === "dispatch" && !data) reply(503, { code: "RESIDENCY_GROUP_CHECKOUT_UNAVAILABLE" });
+        else pending(data?.operationId);
+      } finally { done?.(); }
+    });
+  }
+
+  RED.nodes.registerType("padlhub-residency-group-checkout", ResidencyGroupCheckoutNode);
 
   RED.nodes.registerType("padlhub-residency-lifecycle-store", ResidencyLifecycleStoreNode);
   RED.nodes.registerType("padlhub-residency-lifecycle-http", ResidencyLifecycleHttpNode);
