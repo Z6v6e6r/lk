@@ -349,11 +349,33 @@ test('checkout auth selects the existing protocol without installing page-wide t
   const compiled = ts.transpileModule(body, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   for (const mode of ['viva', 'legacy']) {
     const exported = {};
-    vm.runInNewContext(compiled, { exports: exported, createContext: value => value, useRef: current => ({ current }), useCallback: fn => fn, resolveConfiguredAuthMode: () => mode, VivaAuthProvider: 'viva-provider', LegacyAuthProvider: 'legacy-provider', require: () => ({ jsx: (type, props) => ({ type, props }) }) });
-    const view = exported.CheckoutAuthProvider({ children: 'form' }); assert.equal(view.type, mode + '-provider'); assert.equal(view.props.children.props.children, 'form');
+    const restored = [];
+    let pendingConsent = true;
+    const matchInitialRefresh = () => true;
+    vm.runInNewContext(compiled, {
+      exports: exported, createContext: value => value, useRef: current => ({ current }), useCallback: fn => fn,
+      useState: current => [current, value => restored.push(value)],
+      readFastIntent: id => id === 'fixture-intent', hasRetryablePendingAuthConsents: () => pendingConsent,
+      resolveConfiguredAuthMode: () => mode, VivaAuthProvider: 'viva-provider', LegacyAuthProvider: 'legacy-provider',
+      require: () => ({ jsx: (type, props) => ({ type, props }) }),
+    });
+    const view = exported.CheckoutAuthProvider({ children: 'form' });
+    assert.equal(view.type, mode + '-provider');
+    assert.equal(view.props.children.props.children, 'form');
     assert.equal(view.props.onInteractiveSession, undefined);
+    assert.equal(view.props.onInitialSessionRestored, undefined);
     const fast = exported.CheckoutAuthProvider({ children: 'form', intentId: 'fixture-intent', initialIdentity: 'identity-A' });
-    if (mode === 'viva') assert.equal(fast.props.initialCheckoutIdentity, 'identity-A');
+    if (mode === 'viva') {
+      assert.equal(fast.props.initialCheckoutIdentity, 'identity-A');
+      assert.equal(fast.props.onInitialSessionRestored, undefined);
+      const link = exported.CheckoutAuthProvider({ children: 'form', intentId: 'fixture-intent', matchInitialRefresh });
+      assert.equal(link.props.matchInitialRefresh, matchInitialRefresh);
+      link.props.onInitialSessionRestored('identity-B');
+      assert.deepEqual(restored, []);
+      pendingConsent = false;
+      link.props.onInitialSessionRestored('identity-B');
+      assert.deepEqual(restored, ['identity-B']);
+    }
   }
   assert.doesNotMatch(source, /installGlobalErrorTracking|useGlobalClickAnalytics|installLkIdleDataGuard/);
 });
