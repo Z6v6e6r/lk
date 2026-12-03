@@ -1,3 +1,4 @@
+import { RESIDENCY_PRODUCT_ID } from "../../residency/residencyPurchase.ts";
 import type { ApiError, Subscription } from "../../utils/apiClient";
 
 export type SplitSubscriptionCandidate = Pick<
@@ -209,6 +210,68 @@ export function resolveSplitSubscriptionSelectionId<T extends Pick<Subscription,
   if (normalizeComparableId(currentSelectionId)) return null;
   if (subscriptions.length !== 1) return null;
   return String(subscriptions[0]?.subscriptionId || "").trim() || null;
+}
+
+export type SplitGameSubscription = Subscription & { residencyGameCandidate?: true };
+
+function declaredSplitProductIds(subscription: Subscription): Set<string> {
+  const row = subscription as unknown as Record<string, unknown>;
+  const records = [row, row.raw, row.subscription, row.clientSubscription, row.clientSub];
+  const ids = records.flatMap(value => {
+    if (!value || typeof value !== "object") return [];
+    const record = value as Record<string, unknown>;
+    const product = record.product as Record<string, unknown> | null | undefined;
+    return [record.productId, record.subscriptionProductId, record.templateId, product?.id, product?.uuid, product?.productId];
+  });
+  return new Set(ids.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+    .map(id => id.trim().toLowerCase()));
+}
+
+export function excludeDeclaredResidencyFromVisitOptions(subscriptions: Subscription[]): Subscription[] {
+  return subscriptions.filter(subscription => !declaredSplitProductIds(subscription).has(RESIDENCY_PRODUCT_ID));
+}
+
+/** Discover the money-discount option without changing the Viva visit filters. */
+export async function includeResidencyGameSubscriptions(
+  subscriptions: Subscription[],
+  ordinary: Subscription[],
+  resolveProductId: (id: string) => Promise<string | undefined>,
+  isCurrent: () => boolean,
+): Promise<SplitGameSubscription[]> {
+  const visitOptions = excludeDeclaredResidencyFromVisitOptions(ordinary);
+  const ordinaryIds = new Set(visitOptions.map(subscription => subscription.subscriptionId));
+  const extraCapacity = Math.max(0, 20 - ordinaryIds.size);
+  const candidates = subscriptions.filter(subscription => {
+    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(subscription.subscriptionId)) return false;
+    // The CUP derives the entitlement term from the verified payment.
+    if (!["ACTIVE", "NEW"].includes(String(subscription.status || "").trim().toUpperCase())) return false;
+    const ids = declaredSplitProductIds(subscription);
+    return ids.size === 0 || (ids.size === 1 && ids.has(RESIDENCY_PRODUCT_ID));
+  });
+  const confirmed = new Map<string, SplitGameSubscription>();
+  for (let offset = 0; offset < candidates.length && isCurrent(); offset += 4) {
+    await Promise.all(candidates.slice(offset, offset + 4).map(async subscription => {
+      const id = subscription.subscriptionId;
+      try {
+        // The authenticated lookup also seeds the server's instance-to-product mapping.
+        if (await resolveProductId(id) === RESIDENCY_PRODUCT_ID) {
+          confirmed.set(id, { ...subscription, name: subscription.name || "Резидентство ПадлхАБ", residencyGameCandidate: true });
+        }
+      } catch {
+        // An unavailable discovery leaves the existing ordinary options usable.
+      }
+    }));
+  }
+  const existing = visitOptions.map(subscription => confirmed.get(subscription.subscriptionId) ?? subscription);
+  const extra = candidates.flatMap(subscription => {
+    const id = subscription.subscriptionId;
+    const match = confirmed.get(id);
+    if (!match || ordinaryIds.has(id)) return [];
+    ordinaryIds.add(id);
+    return [match];
+  });
+  // Preserve ordinary choices within the existing quote batch limit.
+  return [...existing, ...extra.slice(0, extraCapacity)];
 }
 
 function formatDateLabel(value: string | null | undefined): string | null {
