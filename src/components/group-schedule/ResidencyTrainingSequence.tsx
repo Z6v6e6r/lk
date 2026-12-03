@@ -10,7 +10,7 @@ import {
 import { useResidencyPilotAccess } from "../../residency/useResidencyPilotAccess";
 
 export function StartResidencyForTraining({ target }: { target: TrainingTarget }) {
-  const pilot = useResidencyPilotAccess(true, false);
+  const pilot = useResidencyPilotAccess(true, false, true);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   if (pilot.state !== "open" || !pilot.canCreate || pilot.sequentialTraining !== true) return null;

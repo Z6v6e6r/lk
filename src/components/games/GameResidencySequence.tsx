@@ -84,7 +84,7 @@ export function StartResidencyForGame({ target, binding, readBasePrice }: {
   target: SubscriptionPriceTarget; binding: string; readBasePrice: () => Promise<number | null>;
 }) {
   const viva = resolveConfiguredAuthMode() === "viva";
-  const access = useResidencyPilotAccess(viva && sequentialSplitFenceEnabled, false);
+  const access = useResidencyPilotAccess(viva && sequentialSplitFenceEnabled, false, true);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const attempt = useRef<AbortController | null>(null);

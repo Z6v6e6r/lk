@@ -310,6 +310,23 @@ test("missing create policy is a closed gate, not an implicit allow", async () =
   assert.equal(result.body.code, "RESIDENCY_CREATE_POLICY_INVALID");
 });
 
+test("public capability discovery is limited to enabled sequential scenarios", async () => {
+  const createApi = (capabilities) => createResidencyLifecycleApi({
+    createLifecycle: () => assert.fail("Discovery must not open the lifecycle"),
+    pilotPolicy: (_actor, { sequential }) => sequential
+      ? { allowed: true, canCreate: true }
+      : { allowed: false, statusCode: 403 },
+    ...capabilities,
+  });
+  const request = "/lk/residency/pilot-access?purpose=sequential";
+  const configured = createApi({ sequentialGames: true, sequentialJoinOnly: true });
+  const enabled = await configured.handle(req("GET", request));
+  assert.deepEqual(enabled.body, { schemaVersion: 1, canCreate: true, sequentialGames: true, sequentialJoinOnly: true });
+  assert.equal((await configured.handle(req("GET", "/lk/residency/pilot-access"))).statusCode, 403);
+  assert.equal((await configured.handle(req("GET", request + "&purpose=sequential"))).statusCode, 403);
+  assert.equal((await createApi({}).handle(req("GET", request))).statusCode, 403);
+});
+
 test("pilot discovery is authenticated, uncached and independent of order recovery", async () => {
   let policyCalls = 0;
   let lifecycleCalls = 0;

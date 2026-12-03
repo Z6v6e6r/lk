@@ -34,8 +34,12 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
   const [message, setMessage] = useState("");
   const operation = useRef(false);
   const reconcileAttempt = useRef<{ orderId: string; key: string } | null>(null);
-  const access = useResidencyPilotAccess(!bankReturn && !intent?.purchaseKey);
-  const canCreate = access.state === "open" && access.canCreate && (intent?.game ? access.sequentialGames === true : access.sequentialTraining === true);
+  const access = useResidencyPilotAccess(!bankReturn && !intent?.purchaseKey, true, true);
+  const gameKind = intent?.game?.targetKind;
+  const canCreate = access.state === "open" && access.canCreate && (gameKind
+    ? access.sequentialGames === true && (!access.sequentialJoinOnly || gameKind === "EXISTING_GAME")
+      && (!access.sequentialCreateOnly || gameKind === "NEW_GAME")
+    : access.sequentialTraining === true);
 
   useEffect(() => {
     if (orderReference) return;

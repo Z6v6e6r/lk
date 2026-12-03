@@ -113,11 +113,11 @@ function readConfig(env) {
     joinOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_JOIN_ORIGINAL_TARGET", "false") === "true"
       && returnTargets.targets?.lk1game?.successUrl === GAME_BANK_RETURN
       && returnTargets.targets?.lk1game?.failUrl === GAME_BANK_RETURN
-      && createAudience === "pilot",
+      && CREATE_AUDIENCES.has(createAudience),
     createOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_CREATE_ORIGINAL_TARGET", "false") === "true"
       && returnTargets.targets?.lk1game?.successUrl === GAME_BANK_RETURN
       && returnTargets.targets?.lk1game?.failUrl === GAME_BANK_RETURN
-      && createAudience === "pilot",
+      && CREATE_AUDIENCES.has(createAudience),
     trainingOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_TRAINING_ORIGINAL_TARGET", "false") === "true",
     returnTargets: returnTargets.targets,
     returnTargetsError: returnTargets.error,
@@ -181,10 +181,12 @@ function createAdmissionPolicies(config) {
     message: "Residency pilot access is not enabled for this account" };
 
   return {
-    async pilotPolicy(actor) {
+    async pilotPolicy(actor, { sequential = false } = {}) {
       if (config.pilotUsersError) return policyInvalid;
-      if (!pilotIncludes(actor)) return notAllowed;
       const mode = await readPilotMode(config.pilotControlFile);
+      const publicSequence = sequential && config.createAudience === "all" && actor.tenantId === config.tenantKey
+        && !config.previewOnly && config.createEnabled && mode === "checkout";
+      if (!pilotIncludes(actor) && !publicSequence) return notAllowed;
       if (mode === "off" || (config.previewOnly && mode !== "preview")) {
         return { allowed: false, statusCode: 503, code: "RESIDENCY_PILOT_CLOSED", message: "Residency pilot is closed" };
       }
@@ -405,7 +407,9 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 fetch: globalThis.fetch, cupBaseUrl: config.cupBaseUrl,
                 cupIntegrationToken: config.cupIntegrationToken, timeoutMs: config.timeoutMs,
                 ownsProviderClient: (actor, id) => createPorts(actor).targets.owns(id) }),
-              sequentialTraining: config.trainingOriginalTarget && config.externalGuard && config.createAudience === "pilot"
+              sequentialTraining: config.trainingOriginalTarget && config.externalGuard
+                && (config.createAudience === "pilot" || (config.createAudience === "all" && node.groupCheckoutEnabled()
+                  && readEnv(process.env, "LK_RESIDENCY_GROUP_QUOTE_ENABLED", "false") === "true"))
                 && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
                 && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
               sequentialGames: (config.joinOriginalTarget || config.createOriginalTarget) && config.externalGuard,

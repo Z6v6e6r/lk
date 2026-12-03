@@ -106,6 +106,14 @@ test("a running pilot policy reads the file again, fails closed and separates pr
   setMode("checkout");
   assert.deepEqual(await policies.pilotPolicy(pilot), { allowed: true, canCreate: true });
   assert.equal((await policies.createPolicy(pilot)).allowed, true);
+  const publicAudience = helpers.createAdmissionPolicies({ ...config, createAudience: "all" });
+  const ordinary = { tenantId: "iSkq6G", userId: "ordinary-user" };
+  assert.equal((await publicAudience.pilotPolicy(ordinary)).statusCode, 403);
+  assert.deepEqual(await publicAudience.pilotPolicy(ordinary, { sequential: true }), { allowed: true, canCreate: true });
+  assert.equal((await publicAudience.pilotPolicy({ ...ordinary, tenantId: "other" }, { sequential: true })).statusCode, 403);
+  setMode("preview");
+  assert.equal((await publicAudience.pilotPolicy(ordinary, { sequential: true })).statusCode, 403);
+  setMode("checkout");
   const previewOnly = helpers.createAdmissionPolicies({ ...config, createEnabled: false });
   assert.deepEqual(await previewOnly.pilotPolicy(pilot), { allowed: true, canCreate: false });
   assert.equal((await previewOnly.createPolicy(pilot)).allowed, false);

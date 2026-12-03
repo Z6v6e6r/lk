@@ -160,8 +160,10 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
     // In checkout mode, existing orders and bank returns bypass the hot admission switch.
     if (previewOnly || route.name === "create" || route.name === "pilotAccess") {
       const policy = route.name === "create" ? createPolicy : pilotPolicy;
+      const sequential = route.name === "pilotAccess" && query.size === 1 && query.get("purpose") === "sequential"
+        && (sequentialTraining || sequentialGames || sequentialTournament);
       let decision;
-      try { decision = await (policy ?? unavailable)({ tenantId: actor.tenantId, userId: actor.userId }); }
+      try { decision = await (policy ?? unavailable)({ tenantId: actor.tenantId, userId: actor.userId }, { sequential }); }
       catch { decision = unavailable(); }
       if (!decision || decision.allowed !== true) {
         return respond(Number.isInteger(decision?.statusCode) ? decision.statusCode : 503, {
