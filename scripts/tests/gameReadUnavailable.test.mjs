@@ -114,13 +114,26 @@ test('temporary poll error schedules the next read; closing ignores a late 404',
   const late=lifecycle({deferred:true});const close=execute(poll,late.scope)();const [key,start]=[...late.timers][0];late.timers.delete(key);start();close();late.resolve({status:404,error:{}});await flush();
   assert.deepEqual(late.transitions,[]);assert.equal(late.timers.size,0);
 });
-test('terminal screen cannot restart game/state, chat, unread, cleanup, or roster effects',()=>{
-  const h=lifecycle({step:'unavailable'});Object.assign(h.scope,{isGameUnavailable:true,subscriptionUsageShadowEnabled:false,activeGameRecord:{id:'fixture-game'},isBookingPresetMode:false});
-  for(const node of [initial,poll,game,effect('loadChatMessages("initial")'),effect('await refreshUnreadChats();'),
-    effect('splitTimeoutCleanupInFlightRef.current'),effect('if (!detailsNeedsVivaRosterSync) return;')]) {
-    assert.equal(execute(node,h.scope)(),undefined);
+test('terminal screen cannot restart game/state, chat, unread, cleanup, or roster effects', () => {
+  for (const levelGameJoinEnabled of [false, true]) {
+    const h = lifecycle({ step: 'unavailable' });
+    Object.assign(h.scope, {
+      levelGameJoinEnabled,
+      isGameUnavailable: true,
+      subscriptionUsageShadowEnabled: false,
+      activeGameRecord: { id: 'fixture-game' },
+      isBookingPresetMode: false,
+    });
+    for (const node of [
+      initial, poll, game, effect('loadChatMessages("initial")'), effect('await refreshUnreadChats();'),
+      effect('splitTimeoutCleanupInFlightRef.current'), effect('if (!detailsNeedsVivaRosterSync) return;'),
+    ]) {
+      assert.equal(execute(node, h.scope)(), undefined);
+    }
+    assert.deepEqual(h.calls, []);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.listeners.size, 0);
   }
-  assert.deepEqual(h.calls,[]);assert.equal(h.timers.size,0);assert.equal(h.listeners.size,0);
 });
 test('closing resets the state-read guard; a different game or reopened view may read again',async()=>{
   const reset=effect('resultStateFetchKeyRef.current = null;');const h=lifecycle({status:200});
