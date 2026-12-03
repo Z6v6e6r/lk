@@ -1,6 +1,7 @@
 import { parseZeroOperationLink } from '../../src/components/subscription-storefront/zeroCheckoutResume.ts';
 import { hasVerifiedCheckoutReset, parseZeroAttempt } from '../../src/components/subscription-storefront/zeroCheckoutCustody.ts';
-import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
+import { ORBIT_PRODUCT_ID, RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
+import * as orbitOffer from '../../src/components/subscription-storefront/orbitOffer.ts';
 import { fastOfferKey } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
 import * as storefrontCatalog from '../../src/components/subscription-storefront/catalog.ts';
 const { isSubHabCatalogue } = storefrontCatalog;
@@ -27,7 +28,7 @@ function loadModule<T>(file: string, stubs: Record<string, unknown> = {}, global
 const catalog = loadModule<typeof import('../../src/utils/tournamentSubscriptionCatalog')>('utils/tournamentSubscriptionCatalog.ts');
 const promo = loadModule<typeof import('../../src/components/subscription-storefront/promo')>('components/subscription-storefront/promo.ts', catalog);
 const { legacyZeroOffersForProduct } = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutProducts')>(
-  'components/subscription-storefront/zeroCheckoutProducts.ts', { ...catalog, ...storefrontCatalog, ...promo, RA_BOOST_PRODUCT_ID });
+  'components/subscription-storefront/zeroCheckoutProducts.ts', { ...catalog, ...storefrontCatalog, ...promo, ORBIT_PRODUCT_ID, RA_BOOST_PRODUCT_ID });
 const fixturePhone = `+${'7'}${'900000000'}`;
 
 function paymentFixture() {
@@ -234,13 +235,20 @@ const raBoostProductFixture = () => liveProductFixture('ra-boost', {
   availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
 });
 
+const orbitProductFixture = () => liveProductFixture('orbit', {
+  id: ORBIT_PRODUCT_ID, cost: orbitOffer.ORBIT_PRICE_MINOR, validityMonths: null, freezingDays: 0,
+  hasStudioLimitation: true, availableStudios: orbitOffer.ORBIT_STUDIOS.map(({ id }) => ({ id })),
+  availableDirections: [{ id: 4588 }],
+  availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
+});
+
 function zeroFixture(overrides: Record<string, unknown> = {}) {
   const f = paymentFixture();
   let result: any = { data: { paymentUrl: 'https://bank.example/zero', toPay: 680000 }, error: null };
   let confirmation: any = { data: { paid: true, failed: false, status: 'PAID' } };
   let price = 980000;
   let availability = true;
-  const liveProducts = { vsk: liveProductFixture('vsk'), residency: liveProductFixture('residency'), 'friendship-two-hours': liveProductFixture('friendship-two-hours'), 'ra-boost': raBoostProductFixture() };
+  const liveProducts = { vsk: liveProductFixture('vsk'), residency: liveProductFixture('residency'), 'friendship-two-hours': liveProductFixture('friendship-two-hours'), 'ra-boost': raBoostProductFixture(), orbit: orbitProductFixture() };
   let twoHourStatus: Record<string, unknown> = { counterKey: 'friendship_two_hours', productId: liveProducts['friendship-two-hours'].id,
     priceMinor: 1980000, canPurchase: true, bindingReady: true, unlimited: true, totalLimit: 0, remainingCount: 0 };
   let patriotProduct: Record<string, unknown> = {
@@ -257,6 +265,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
+    ...orbitOffer, ORBIT_PRODUCT_ID, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
@@ -1435,7 +1444,7 @@ test('a rendered payment check cannot create a purchase after the attempt clears
       canOpenZeroOffer: () => true,
       resolveZeroOffer: () => ({ liveProductId: RA_BOOST_PRODUCT_ID }),
       hasZeroAttempt: () => pending,
-      isSubHabDirectCheckout: () => true,
+      usesStrictDirectCheckout: () => true,
       isCheckoutReturn: () => bankReturn,
       createFastIntent: (_key: string, _price: number, _event: Event, resume: boolean) => { intents.push(resume); return { id: 'fixture' }; },
       checkoutSessionIdentity: () => null,
@@ -1450,4 +1459,57 @@ test('a rendered payment check cannot create a purchase after the attempt clears
   bankReturn = true;
   assert.throws(() => checkout.startCheckout('ra-boost', 880000, new Event('click'), true), /актуальный Safari или Chrome/);
   assert.deepEqual(intents, [true]);
+});
+
+test('Orbit checkout resolves a fixed product and creates at most one exact invoice', async () => {
+  const f = zeroFixture({ ORBIT_SALE_ENABLED: true });
+  assert.equal(f.adapter.canOpenZeroOffer('orbit'), false);
+  f.globals.window.location.href = 'https://padlhub.ru/orbit?buy=1';
+  assert.equal(f.adapter.canOpenZeroOffer('orbit'), true);
+  assert.equal(f.adapter.resolveZeroOffer(ORBIT_PRODUCT_ID), null);
+  const quote = await f.adapter.loadZeroOfferQuote('orbit');
+  assert.equal(quote.priceMinor, 1490000);
+  assert.equal(quote.activationDays, 1);
+  assert.equal(f.writes.length, 0);
+  f.setResult({ data: { transactionId: 'orbit-fixture', toPay: 1490000, paymentUrl: 'https://bank.example/orbit' } });
+  assert.equal((await f.adapter.createZeroPayment('orbit', fixturePhone, quote.priceMinor, () => true, quote)).status, 'redirect');
+  await assert.rejects(f.adapter.createZeroPayment('orbit', fixturePhone, quote.priceMinor, () => true, quote));
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0][0], ORBIT_PRODUCT_ID);
+  assert.equal(f.writes[0][2].retries, 0);
+  const returned = new URL(f.writes[0][2].successUrl);
+  assert.equal(returned.searchParams.get('phCheckoutReturn'), 'orbit');
+  assert.equal(returned.searchParams.has('buy'), false);
+});
+
+test('Orbit fails closed on sale flag, quote drift, foreign paths and incomplete invoices', async () => {
+  const href = 'https://padlhub.ru/orbit';
+  const disabled = zeroFixture();
+  disabled.globals.window.location.href = href;
+  const quote = { priceMinor: 1490000, activationDays: 1 };
+  await assert.rejects(disabled.adapter.createZeroPayment('orbit', fixturePhone, quote.priceMinor, () => true, quote));
+  assert.equal(disabled.writes.length, 0);
+  const enabled = zeroFixture({ ORBIT_SALE_ENABLED: true });
+  for (const wrong of ['https://padlhub.ru/sub_hab', 'https://external.example/orbit']) {
+    enabled.globals.window.location.href = wrong;
+    await assert.rejects(enabled.adapter.loadZeroOfferQuote('orbit'));
+  }
+  enabled.globals.window.location.href = href;
+  for (const drift of [
+    { cost: 1600000 }, { activationDays: 2 }, { visits: 29 }, { hasStudioLimitation: false },
+    { availableStudios: orbitOffer.ORBIT_STUDIOS.slice(1) }, { availableDirections: [{ id: 4588 }, { id: 5278 }] },
+  ]) assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...orbitProductFixture(), ...drift }));
+  for (const data of [
+    { toPay: 1490000, paymentUrl: 'https://bank.example/orbit' },
+    { transactionId: 'orbit-fixture', toPay: 0, paid: true },
+    { transactionId: 'orbit-fixture', toPay: 1500000, paymentUrl: 'https://bank.example/orbit' },
+  ]) {
+    const f = zeroFixture({ ORBIT_SALE_ENABLED: true });
+    f.globals.window.location.href = href;
+    f.setResult({ data });
+    await assert.rejects(f.adapter.createZeroPayment('orbit', fixturePhone, quote.priceMinor, () => true, quote));
+    assert.equal((await f.adapter.resumeZeroPayment('orbit', fixturePhone, () => true, 'status-only')).status, 'pending');
+    assert.equal((await f.adapter.resumeZeroPayment('orbit', 'different-account', () => true, 'status-only')).status, 'pending');
+    assert.equal(f.writes.length, 1);
+  }
 });

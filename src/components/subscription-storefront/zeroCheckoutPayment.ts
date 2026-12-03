@@ -5,13 +5,15 @@ import { withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscript
 import { readSubscriptionPromoTransactionPaid } from '../../utils/subscriptionPromoCode';
 import { apiBuySubscroption, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, request, getServ2Origin } from '../../utils/apiClient';
 import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
-import { API_BASE, TENANT_KEY } from '../../consts/api_config';
-import { RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
+import { API_BASE, IS_DEV_RELEASE_CHANNEL, TENANT_KEY } from '../../consts/api_config';
+import { ORBIT_PRODUCT_ID, RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+
+import { isOrbitStorefront, ORBIT_OFFER_KEY, parseOrbitProductQuote } from './orbitOffer';
 
 export const ZERO_CHECKOUT_RETURN = 'phCheckoutReturn';
 const ATTEMPT_PREFIX = 'padlhub_zero_checkout_attempt_v1:';
@@ -87,6 +89,7 @@ function exactVivaScope(rows: unknown, expected: readonly number[]): boolean {
  * This proves exact product terms, not catalogue visibility or resident benefits.
  */
 export function parseZeroLiveProductQuote(payload: unknown, key: string, catalogue?: 'sub_hab'): ZeroOfferQuote {
+  if (key === ORBIT_OFFER_KEY) return parseOrbitProductQuote(payload);
   if (!Object.prototype.hasOwnProperty.call(liveProductIds, key)
     || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Product unavailable');
   const product = payload as Record<string, unknown>;
@@ -144,6 +147,8 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
 }
 
 export function resolveZeroOffer(key: string): ZeroOffer | null {
+  if (key === ORBIT_OFFER_KEY) return { key, label: 'Орбита', period: '30 дней', planId: key,
+    billingOptionId: 'monthly', target: null, promo: null, liveProductId: ORBIT_PRODUCT_ID };
   if (key === 'ra-boost') return { key, label: 'РАбуста', period: '7 дней', planId: key,
     billingOptionId: 'weekly', target: null, promo: null, liveProductId: RA_BOOST_PRODUCT_ID };
   if (Object.prototype.hasOwnProperty.call(liveProductIds, key)) return {
@@ -200,14 +205,30 @@ export function isSubHabDirectCheckout(key: string): boolean {
   return isSubHabCatalogue(url.pathname, url.search);
 }
 
+export function usesStrictDirectCheckout(key: string): boolean {
+  return key === ORBIT_OFFER_KEY || isSubHabDirectCheckout(key);
+}
+
+export function orbitSaleEnabled(): boolean {
+  const url = new URL(window.location.href);
+  const supportedHost = url.protocol === 'https:' && ['padlhub.ru', 'www.padlhub.ru'].includes(url.hostname)
+    ? !IS_DEV_RELEASE_CHANNEL
+    : ['localhost', '127.0.0.1'].includes(url.hostname);
+  return supportedHost && isOrbitStorefront(url.pathname) && ORBIT_SALE_ENABLED;
+}
+
 export function canOpenZeroOffer(key: string): boolean {
+  if (key === ORBIT_OFFER_KEY) {
+    return isOrbitStorefront(new URL(window.location.href).pathname) && (orbitSaleEnabled() || hasRecordedZeroAttempt(key));
+  }
   return key === 'ra-boost'
     ? isSubHabDirectCheckout(key) && (RA_BOOST_SALE_ENABLED || hasRecordedZeroAttempt(key))
     : resolveZeroOffer(key) !== null;
 }
 
 export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Promise<ZeroOfferQuote> {
-  if (key === 'ra-boost' && (!RA_BOOST_SALE_ENABLED || !isSubHabDirectCheckout(key))) {
+  if ((key === 'ra-boost' && (!RA_BOOST_SALE_ENABLED || !isSubHabDirectCheckout(key)))
+    || (key === ORBIT_OFFER_KEY && !orbitSaleEnabled())) {
     throw new StorefrontPaymentError('Предложение недоступно.');
   }
   const offer = resolveZeroOffer(key);
@@ -330,7 +351,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
   const offer = resolveZeroOffer(key);
   if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || expectedPrice <= 0) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
   if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
-  const subHabDirect = isSubHabDirectCheckout(key);
+  const subHabDirect = usesStrictDirectCheckout(key);
   const sharedProductId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
   const create = () => navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     if (!lock || hasZeroAttempt(key)) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
@@ -370,7 +391,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const transactionId = ids[0];
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
-        const priceMismatch = toPay !== price && !(paid === true && toPay === 0);
+        const priceMismatch = toPay !== price && !(key !== ORBIT_OFFER_KEY && paid === true && toPay === 0);
         const unverifiedInvoice = priceMismatch || (subHabDirect && (!transactionId || (paid === true && Boolean(paymentUrl))));
         if (transactionId) {
           // Keep custody of an unverified invoice and block subsequent attempts to resume its link.
@@ -443,7 +464,7 @@ async function confirmZeroPaymentOwned(key: string) {
 
 /** Resume only the saved account/offer attempt. Never issue a purchase POST here. */
 export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean, mode: 'resume' | 'status-only' = 'resume') {
-  const subHabDirect = isSubHabDirectCheckout(key);
+  const subHabDirect = usesStrictDirectCheckout(key);
   const pending = { status: 'pending' as const, message: subHabDirect
     ? 'Не удалось подтвердить статус оплаты. Проверьте подписки в личном кабинете или обратитесь в поддержку.'
     : ZERO_PENDING_MESSAGE };

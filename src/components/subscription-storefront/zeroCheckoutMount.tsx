@@ -5,7 +5,7 @@ import { CheckoutAuthProvider } from './CheckoutAuthProvider';
 import { ZeroCheckoutDialog } from './ZeroCheckoutDialog';
 import { checkoutSessionIdentity, type FastCheckoutSession } from './zeroCheckoutSession';
 import { cancelFastIntent, createFastIntent, takeFastOAuthIntent } from './zeroCheckoutIntent';
-import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, isSubHabDirectCheckout, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
+import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, usesStrictDirectCheckout, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
 
 const SELECTION_KEY = 'padlhub_zero_checkout_selection_v1';
 let checkoutRoot: Root | null = null;
@@ -54,6 +54,12 @@ function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manu
 /** Legacy programmatic open/UI selection remains confirmation-only. */
 export function openCheckout(offerKey: string): boolean { return mountCheckout(offerKey); }
 
+/** An existing account-bound invoice can be checked without authorizing a new one. */
+export function openCheckoutStatus(offerKey: string): boolean {
+  return usesStrictDirectCheckout(offerKey) && hasRecordedZeroAttempt(offerKey)
+    && mountCheckout(offerKey, undefined, 'status-only');
+}
+
 /** A live trusted card gesture is the explicit purchase confirmation. */
 export function startCheckout(offerKey: string, expectedPrice: number, event: Event, resumeOnly = false): boolean {
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
@@ -61,7 +67,7 @@ export function startCheckout(offerKey: string, expectedPrice: number, event: Ev
   if (!canOpenZeroOffer(offerKey) || !offer || !(offer.target || offer.promo || offer.liveProductId)) throw new Error('Предложение недоступно.');
   const resume = hasZeroAttempt(offerKey);
   if (resumeOnly && !resume) throw new Error('Статус оплаты обновился. Проверьте личный кабинет перед новой покупкой.');
-  if (resume && isSubHabDirectCheckout(offerKey) && isCheckoutReturn()) return mountCheckout(offerKey, undefined, 'status-only');
+  if (resume && usesStrictDirectCheckout(offerKey) && isCheckoutReturn()) return mountCheckout(offerKey, undefined, 'status-only');
   const intent = createFastIntent(offerKey, expectedPrice, event, resume);
   try { return mountCheckout(offerKey, { id: intent.id, initialIdentity: checkoutSessionIdentity(), resume: intent.resume }); }
   catch (error) { cancelFastIntent(intent.id); throw error; }
@@ -75,7 +81,7 @@ export function resumeCheckout(expectedOfferKey?: string): boolean {
     const key = keys[0];
     return keys.length === 1 && (!expectedOfferKey || key === expectedOfferKey)
       && canOpenZeroOffer(key) && hasRecordedZeroAttempt(key)
-      ? mountCheckout(key, undefined, isSubHabDirectCheckout(key) ? 'status-only' : 'manual') : false;
+      ? mountCheckout(key, undefined, usesStrictDirectCheckout(key) ? 'status-only' : 'manual') : false;
   }
   if (isCheckoutReturn()) { cancelFastIntent(); return false; }
   try {
