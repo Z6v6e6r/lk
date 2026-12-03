@@ -93,6 +93,16 @@ test('paid overage returns only the persisted bound checkout', () => {
   assert.equal(r.body.settlementState, 'PAYMENT_REQUIRED');
 });
 
+test('authenticated original HUB readback identifies older zero and paid operations with a stored receipt', () => {
+  for (const amount of [0, 75000]) {
+    const r = run(fixture(amount));
+    assert.equal(r.status, 200);
+    assert.equal(r.body.referenceSource, 'STORED_RECEIPT');
+    assert.equal(r.body.levelRestrictionSource, 'LEGACY_OPERATION');
+    assert.equal(r.body.levelRestriction, undefined);
+  }
+});
+
 test('cash readback restores the original receipt and tariff without dispatching', () => {
   const f = fixture(75000);
   const { operationId, paymentRef, studioId, roomId, fromTime, toTime } = f.binding;

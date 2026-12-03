@@ -161,7 +161,7 @@ export function createSplitCreateResultProtocol() {
         schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'CONFIRMED', mode: 'create',
         operationId: s.binding.operationId, paymentRef,
         referenceSource: paymentRef ? 'STORED_RECEIPT' : 'LEGACY_OPERATION',
-        ...(levelRestriction !== undefined ? { levelRestriction } : {}),
+        ...(levelRestriction !== undefined ? { levelRestriction } : { levelRestrictionSource: 'LEGACY_OPERATION' }),
         clientSubscriptionId: s.binding.clientSubscriptionId, studioId: s.binding.studioId, roomId: s.binding.roomId,
         fromTime: s.binding.fromTime, toTime: s.binding.toTime,
         exerciseId: op.exerciseId, bookingId: op.bookingId, spot: s.booking.spot || null,

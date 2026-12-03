@@ -9514,9 +9514,11 @@ export async function apiCreatePadelSplitGamePayment(
       status: response.status,
     };
   }
-  const legacyZeroRecovery = isRecord(response.data) && response.data.recovery === "SPLIT_CREATE_RESULT_V1"
-    && response.data.referenceSource === "LEGACY_OPERATION" && response.data.toPayMinor === 0;
-  if (params.settings !== undefined && parsed.levelRestriction === undefined && !legacyZeroRecovery) {
+  const legacyRangeRecovery = isRecord(response.data) && response.data.recovery === "SPLIT_CREATE_RESULT_V1"
+    && response.data.selectedPaymentMode === "subscription"
+    && (response.data.levelRestrictionSource === "LEGACY_OPERATION"
+      || (response.data.referenceSource === "LEGACY_OPERATION" && response.data.toPayMinor === 0));
+  if (params.settings !== undefined && parsed.levelRestriction === undefined && !legacyRangeRecovery) {
     return {
       data: null,
       error: { status: 409, message: "Сервер не подтвердил диапазон исходной операции",
