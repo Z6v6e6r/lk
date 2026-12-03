@@ -71,6 +71,7 @@ function status(view: View): string {
   if (view.kind === "loading") return "Проверяем исходный заказ…";
   if (view.kind !== "order") return "";
   if (view.state === "ACTIVE" && view.activity?.state === "UNAVAILABLE") return "Исходный слот недоступен. Резидентство действует.";
+  if (view.state === "ACTIVE" && view.activity?.state === "PRICE_CHANGED") return "Цена исходного слота изменилась. Резидентство действует.";
   if (view.active) return "Резидентство для выбранной игры подтверждено.";
   if (view.state === "ACTIVE") return "Право для выбранной игры пока не подтверждено.";
   if (view.payment === "UNKNOWN" || view.payment === "PENDING") return "Результат оплаты пока не подтверждён.";
@@ -106,7 +107,11 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
         <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create?" +
           new URLSearchParams({ [RESIDENCY_CREATE_ORDER_RETURN]: orderId })).href}>Вернуться к исходному слоту</a>
       </>}
-      {view.kind === "order" && view.state === "ACTIVE" && view.activity?.state === "UNAVAILABLE" &&
+      {view.kind === "order" && view.state === "ACTIVE" && view.activity?.state === "PRICE_CHANGED" &&
+        <p>Текущая стоимость доли {new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" })
+          .format(view.activity.basePriceMinor / 100)}</p>}
+      {view.kind === "order" && view.state === "ACTIVE" &&
+        (view.activity?.state === "UNAVAILABLE" || view.activity?.state === "PRICE_CHANGED") &&
         <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create").href}>Выбрать другой слот</a>}
     </article>
   </main>;

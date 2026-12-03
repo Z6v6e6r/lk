@@ -77,15 +77,15 @@ export function parseCreateSelection(value: unknown): LifecycleCreateSelection |
 }
 
 export type CreateActivity = { state: "UNAVAILABLE" | "UNKNOWN" }
-  | { state: "AVAILABLE"; basePriceMinor: number; currency: "RUB" };
+  | { state: "AVAILABLE" | "PRICE_CHANGED"; basePriceMinor: number; currency: "RUB" };
 
 export function parseCreateActivity(value: unknown): CreateActivity | null {
   const row = record(value);
   if (!row) return null;
   if (row.state === "UNAVAILABLE" || row.state === "UNKNOWN") return { state: row.state };
-  return row.state === "AVAILABLE" && row.currency === "RUB" && typeof row.basePriceMinor === "number"
+  return (row.state === "AVAILABLE" || row.state === "PRICE_CHANGED") && row.currency === "RUB" && typeof row.basePriceMinor === "number"
     && Number.isSafeInteger(row.basePriceMinor) && row.basePriceMinor > 0 && row.basePriceMinor <= 1_000_000
-    ? { state: "AVAILABLE", basePriceMinor: row.basePriceMinor, currency: "RUB" } : null;
+    ? { state: row.state, basePriceMinor: row.basePriceMinor, currency: "RUB" } : null;
 }
 
 export interface LifecycleTrainingSelection {
@@ -513,6 +513,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       idempotencyKey: string;
       returnTarget?: string;
       selection?: LifecycleTrainingSelection | LifecycleCreateSelection;
+      expectedActivityPriceMinor?: number;
       signal?: AbortSignal;
     }): Promise<LifecycleResult<{ order: LifecycleOrder; idempotentReplay: boolean }>> {
       const result = await call("/lk/residency/orders", {
@@ -525,6 +526,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
           expectedTotalMinor: input.expectedTotalMinor,
           expectedProductId: input.expectedProductId,
           ...(input.selection ? { selection: input.selection } : {}),
+          ...(input.expectedActivityPriceMinor !== undefined ? { expectedActivityPriceMinor: input.expectedActivityPriceMinor } : {}),
         },
       });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };

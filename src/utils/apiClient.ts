@@ -3980,6 +3980,7 @@ export interface PadelSplitPaymentParams {
   paymentDeadlineMinutes?: number | null;
   expectedPricingPolicy?: Record<string, unknown> | null;
   sequentialQuote?: SplitSequentialQuote;
+  residencyOrderId?: string;
 }
 
 export interface PadelSplitPaymentModeOption {
@@ -9056,6 +9057,7 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
     paymentDeadlineMinutes: params.paymentDeadlineMinutes ?? null,
     expectedPricingPolicy: params.expectedPricingPolicy ?? null,
     ...(params.sequentialQuote ? { sequentialQuote: params.sequentialQuote } : {}),
+    ...(params.residencyOrderId ? { residencyOrderId: params.residencyOrderId } : {}),
   };
 }
 
@@ -9064,6 +9066,9 @@ function buildPadelSplitIdempotencyKey(
   params: PadelSplitJoinRecoveryIdentity,
   gameId?: string | null,
 ) {
+  if (scope === "create" && params.residencyOrderId && isUuidLike(params.residencyOrderId)) {
+    return "lk-split-create-" + params.residencyOrderId.toLowerCase().replaceAll("-", "");
+  }
   const seed = [
     scope,
     gameId,
@@ -9337,7 +9342,7 @@ async function requestPadelSplitSequentialJoin(
 }
 
 type PadelSplitJoinRecoveryIdentity = Pick<PadelSplitPaymentParams,
-  "date" | "fromTime" | "toTime" | "roomId" | "clientId" | "clientPhone" | "clientSubscriptionId" | "exerciseId" | "spot">;
+  "date" | "fromTime" | "toTime" | "roomId" | "clientId" | "clientPhone" | "clientSubscriptionId" | "exerciseId" | "spot" | "residencyOrderId">;
 
 function padelSplitJoinAuthChanged(): ApiResult<unknown> {
   return { data: null, status: 409, error: {
@@ -9403,7 +9408,7 @@ function getSplitCreateAttempts(): SplitCreateAttempts {
   return browserSplitCreateAttempts;
 }
 type SplitCreateIdentity = Pick<PadelSplitPaymentParams, "date" | "fromTime" | "toTime" | "roomId"
-  | "clientId" | "clientPhone" | "clientSubscriptionId" | "spot">;
+  | "clientId" | "clientPhone" | "clientSubscriptionId" | "spot" | "residencyOrderId">;
 export function hasPendingPadelSplitCreate(params: SplitCreateIdentity): boolean {
   return getSplitCreateAttempts().has(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams));
 }

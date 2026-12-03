@@ -48,7 +48,8 @@ export function useVerifiedGamePurchase(reference: string | null, kind: Subscrip
       const result = await residencyLifecycleClient.readPurchaseAttempt(intent.purchaseKey, controller.signal, GAME_BANK_TARGET);
       if (!result.ok || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return null;
       if (intent.game.targetKind === "NEW_GAME" && result.value.createActivity?.state === "AVAILABLE") {
-        return verifiedGamePurchase({ ...intent, basePriceMinor: result.value.createActivity.basePriceMinor }, reference, result.value);
+        return result.value.createActivity.basePriceMinor === intent.basePriceMinor
+          ? verifiedGamePurchase(intent, reference, result.value) : null;
       }
       return verifiedGamePurchase(intent, reference, result.value);
     };

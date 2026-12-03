@@ -350,6 +350,39 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 },
                 now: () => new Date(),
               });
+            const createLifecycle = (actor) => {
+              const ports = createPorts(actor);
+              return core.createResidencyLifecycle({
+                clock: { now: () => Date.now() },
+                config: {
+                  returnTargets: config.returnTargets,
+                  defaultReturnTarget: config.defaultReturnTarget,
+                  trainingOriginalTarget: config.trainingOriginalTarget,
+                  createOriginalTarget: config.createOriginalTarget && config.externalGuard,
+                  requireOriginalForSequentialReturn: true,
+                  dispatchLeaseMs: config.dispatchLeaseMs,
+                  externalGuardRequired: config.externalGuard,
+                  externalLookbackMs: config.externalLookbackMs,
+                },
+                ids: {
+                  orderId: (tenantId, keyHash) => {
+                    const hex = crypto.createHash("sha256").update(tenantId + "\0" + keyHash).digest("hex");
+                    return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-4" + hex.slice(13, 16)
+                      + "-8" + hex.slice(17, 20) + "-" + hex.slice(20, 32);
+                  },
+                  eventId: () => crypto.randomUUID(),
+                },
+                sha256: (value) => crypto.createHash("sha256").update(value).digest("hex"),
+                store,
+                catalog: ports.catalog,
+                payments: ports.payments,
+                activation: ports.activation,
+                discounts: ports.discounts,
+                status: ports.status,
+                external: ports.external,
+                targets: ports.targets,
+              });
+            };
             const api = http.createResidencyLifecycleApi({
               allowOrigin: config.allowOrigin,
               previewOnly: config.previewOnly,
@@ -364,41 +397,9 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               sequentialTraining: config.trainingOriginalTarget && config.externalGuard && config.createAudience === "pilot"
                 && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
                 && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
-              createLifecycle: (actor) => {
-                const ports = createPorts(actor);
-                return core.createResidencyLifecycle({
-                  clock: { now: () => Date.now() },
-                  config: {
-                    returnTargets: config.returnTargets,
-                    defaultReturnTarget: config.defaultReturnTarget,
-                    trainingOriginalTarget: config.trainingOriginalTarget,
-                    createOriginalTarget: config.createOriginalTarget && config.externalGuard,
-                    requireOriginalForSequentialReturn: true,
-                    dispatchLeaseMs: config.dispatchLeaseMs,
-                    externalGuardRequired: config.externalGuard,
-                    externalLookbackMs: config.externalLookbackMs,
-                  },
-                  ids: {
-                    orderId: (tenantId, keyHash) => {
-                      const hex = crypto.createHash("sha256").update(tenantId + "\0" + keyHash).digest("hex");
-                      return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-4" + hex.slice(13, 16)
-                        + "-8" + hex.slice(17, 20) + "-" + hex.slice(20, 32);
-                    },
-                    eventId: () => crypto.randomUUID(),
-                  },
-                  sha256: (value) => crypto.createHash("sha256").update(value).digest("hex"),
-                  store,
-                  catalog: ports.catalog,
-                  payments: ports.payments,
-                  activation: ports.activation,
-                  discounts: ports.discounts,
-                  status: ports.status,
-                  external: ports.external,
-                  targets: ports.targets,
-                });
-              },
+              createLifecycle,
             });
-            return { client, collection, api, config };
+            return { client, collection, api, config, createLifecycle };
           } catch (error) {
             await client.close().catch(() => {});
             throw error;
@@ -406,6 +407,24 @@ module.exports = function registerResidencyLifecycleApi(RED) {
         }).catch((error) => { runtimePromise = null; throw error; });
       }
       return runtimePromise;
+    };
+
+    node.authorizeCreateContinuation = async function authorizeCreateContinuation(msg) {
+      const runtime = await node.getRuntime();
+      if (!runtime.config.createOriginalTarget || !runtime.config.externalGuard) {
+        throw Object.assign(new Error("Create continuation disabled"), { statusCode: 404, code: "RESIDENCY_CREATE_LINK_UNAVAILABLE" });
+      }
+      const token = bearer(msg.req);
+      const claims = token && await readUserinfo(globalThis.fetch, runtime.config.keycloakUserinfoUrl, token, runtime.config.timeoutMs);
+      const actor = token && await resolveVivaActor(claims, token, runtime.config.expectedClientId, runtime.config.tenantKey, verifyAccess);
+      if (!actor) throw Object.assign(new Error("Authentication required"), { statusCode: 401, code: "RESIDENCY_AUTH_REQUIRED" });
+      const operationIds = new URL(msg.req.originalUrl || msg.req.url, "http://local.invalid").searchParams.getAll("operationId");
+      if (operationIds.length !== 1 || !msg.payload || !Object.hasOwn(msg.payload, "residencyOrderId")) {
+        throw Object.assign(new Error("Missing original order"), { statusCode: 400, code: "RESIDENCY_CREATE_OPERATION_INVALID" });
+      }
+      return runtime.createLifecycle({ ...actor, actorToken: token }).claimCreateContinuation({
+        tenantId: actor.tenantId, userId: actor.userId, orderId: msg.payload.residencyOrderId, operationId: operationIds[0],
+      }, msg.payload);
     };
 
     node.handleHttpMessage = async function handleHttpMessage(msg) {
@@ -502,6 +521,37 @@ module.exports = function registerResidencyLifecycleApi(RED) {
       }
     });
   }
+
+  function ResidencyCreateOwnerNode(config) {
+    RED.nodes.createNode(this, config);
+    const store = RED.nodes.getNode(config.store);
+    this.on("input", async (msg, send, done) => {
+      let forwarded = false;
+      try {
+        const claim = await store.authorizeCreateContinuation(msg);
+        if (claim.granted === true) {
+          delete msg.payload.residencyOrderId;
+          forwarded = true;
+          send([msg, null]);
+          return;
+        }
+        msg.statusCode = 202;
+        msg.payload = claim;
+      } catch (error) {
+        const statusCode = Number(error?.statusCode);
+        msg.statusCode = [400, 401, 404, 409].includes(statusCode) ? statusCode : 503;
+        msg.payload = { code: msg.statusCode === 503 ? "RESIDENCY_CREATE_LINK_UNAVAILABLE" : error.code };
+      } finally {
+        if (!forwarded) {
+          msg.headers = { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" };
+          send([null, msg]);
+        }
+        done?.();
+      }
+    });
+  }
+
+  RED.nodes.registerType("padlhub-residency-create-owner", ResidencyCreateOwnerNode);
 
   RED.nodes.registerType("padlhub-residency-lifecycle-store", ResidencyLifecycleStoreNode);
   RED.nodes.registerType("padlhub-residency-lifecycle-http", ResidencyLifecycleHttpNode);

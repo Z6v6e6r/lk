@@ -7,7 +7,7 @@ const target = { targetKind: "NEW_GAME", slotId: "old-display-id", stationId: uu
   masterServiceId: uuid(3), subServiceIds: [uuid(4)], startsAt: "2030-12-03T11:00:00+03:00",
   durationMinutes: 90, shareCount: 4 };
 const slot = { id: "new-display-id", date: "2030-12-03", time: "11:00", timeTo: "12:30",
-  roomId: target.roomId, subServiceIds: target.subServiceIds, durationMinutes: 90 };
+  roomId: target.roomId, subServiceIds: target.subServiceIds, durationMinutes: 90, available: true };
 
 function fixture({ slots = { timeslots: [slot], complete: true }, studioId = target.stationId,
   clocks = ["2030-12-03T07:25:00.000Z"], price = { [uuid(4)]: { total: 5500, currency: "RUB" } } } = {}) {
@@ -53,6 +53,8 @@ test("cancelled or proven absent CREATE slots differ from ambiguous observations
     [{ timeslots: [], complete: true }, "UNAVAILABLE"],
     [[{ ...slot, available: false }], "UNAVAILABLE"],
     [[], "UNKNOWN"],
+    [[slot], "UNKNOWN"],
+    [{ timeslots: [{ ...slot, available: undefined }], complete: true }, "UNKNOWN"],
     [{ slots: [slot], totalPages: 2, number: 0, last: false, totalElements: 2 }, "UNKNOWN"],
     [[{ ...slot, timeTo: undefined }], "UNKNOWN"],
     [[slot, { ...slot, available: false }], "UNKNOWN"],

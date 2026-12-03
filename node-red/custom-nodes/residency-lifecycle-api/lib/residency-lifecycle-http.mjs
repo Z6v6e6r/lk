@@ -189,7 +189,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       if (route.name === "status") return respond(200, await lifecycle.status({ tenantId: actor.tenantId, userId: actor.userId }), correlation, origin);
       if (route.name === "create") {
         const body = parseBody(request.body, headers);
-        if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId", "selection"].includes(key))) {
+        if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId", "selection", "expectedActivityPriceMinor"].includes(key))) {
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Unknown request fields");
         }
         if (headers["x-residency-return-target"] === "lk1game" && !sequentialGames) {
@@ -206,6 +206,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
           expectedProductId: body.expectedProductId,
           returnTarget: headers["x-residency-return-target"] || undefined,
           selection: body.selection,
+          expectedActivityPriceMinor: body.expectedActivityPriceMinor,
         });
         return respond(200, { schemaVersion: 1, order: result.order, idempotentReplay: result.idempotentReplay === true,
           recoveryRequired: result.order.recovery.required === true, recovery: result.order.recovery }, correlation, origin);

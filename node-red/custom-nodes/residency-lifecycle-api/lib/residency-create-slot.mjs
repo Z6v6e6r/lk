@@ -51,9 +51,8 @@ function priceRubles(raw, ids) {
   if (envelopes.length > 1) return null;
   const data = envelopes.length ? raw[envelopes[0]] : raw;
   if (!record(data)) return null;
-  const row = data[ids[0]] ?? data;
-  if (!record(row)) return null;
-  if (row.currency != null && row.currency !== "RUB") return null;
+  const row = data[ids[0]];
+  if (!record(row) || row.currency !== "RUB") return null;
   return agreed(["appliedValueFrom", "appliedValue", "appliedAmount", "price", "cost", "amount", "fullPrice",
     "total", "value", "finalPrice", "from", "valueFrom"].map(key => row[key]), value =>
     typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
@@ -92,13 +91,16 @@ export async function resolveResidencyCreateSlot(raw, sources, now) {
     const available = [row.available, row.isAvailable, typeof row.booked === "boolean" ? !row.booked : undefined]
       .filter(value => value !== undefined);
     if (available.some(value => typeof value !== "boolean") || new Set(available).size > 1) return null;
-    return available.includes(false) ? "UNAVAILABLE" : "AVAILABLE";
+    return available.length ? available[0] ? "AVAILABLE" : "UNAVAILABLE" : null;
   });
   const matching = observations.filter(value => value !== "OTHER");
   if (rows.some(row => room(row) === null) || matching.includes(null) || matching.length > 1) return { state: "UNKNOWN" };
   if (matching[0] !== "AVAILABLE") return { state: matching[0] === "UNAVAILABLE" || guaranteedComplete ? "UNAVAILABLE" : "UNKNOWN" };
+  if (!guaranteedComplete) return { state: "UNKNOWN" };
   const price = await sources.price(selection, { fromDate: date, fromTime, toTime });
-  const basePriceMinor = Math.round((priceRubles(price, selection.subServiceIds) ?? 0) * 100 / selection.shareCount);
+  const rubles = priceRubles(price, selection.subServiceIds);
+  if (rubles === null || Number(rubles.toFixed(2)) !== rubles) return { state: "UNKNOWN" };
+  const basePriceMinor = Math.round(Math.round(rubles * 100) / selection.shareCount);
   if (now() > cutoffAt) return { state: "UNAVAILABLE" };
   if (!Number.isSafeInteger(basePriceMinor) || basePriceMinor <= 0 || basePriceMinor > 1_000_000) return { state: "UNKNOWN" };
   return { ...selection, state: "AVAILABLE", providerClientId: holder.clientId,
