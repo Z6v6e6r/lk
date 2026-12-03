@@ -172,7 +172,7 @@ export function createResidencyGroupCheckout({ operations, orders, store, now = 
       "groupC06.receipt": { $exists: false } }, {
       $set: { "groupC06.receipt": receipt }, $inc: { revision: 1 },
     }, WRITE);
-    return updated?.acknowledged === true && updated.modifiedCount === 1;
+    return updated?.acknowledged === true && updated.modifiedCount === 1 ? checkout : null;
   }
   async function readPayment(binding, receipt, readProvider) {
     const key = groupCheckoutKey(binding.tenantId, binding.providerClientId, binding.target.exerciseId);
