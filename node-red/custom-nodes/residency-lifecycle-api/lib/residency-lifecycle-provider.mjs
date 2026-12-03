@@ -6,6 +6,7 @@
 // No tariff, discount or entitlement is computed here.
 
 import { RESIDENCY_PRODUCT_ID } from "./residency-lifecycle.mjs";
+import { resolveResidencyJoinTarget } from "./residency-join-target.mjs";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_TTL_MS = 20 * 60 * 1000;
@@ -319,6 +320,7 @@ export function createVivaCupResidencyPorts({
   config,
   actorToken,
   getAdminToken,
+  readGames,
   now = () => new Date(),
 }) {
   if (typeof fetchImpl !== "function") throw new Error("RESIDENCY_FETCH_REQUIRED");
@@ -330,6 +332,18 @@ export function createVivaCupResidencyPorts({
     c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/profile",
     { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c)
     .then(validateProfile));
+
+  async function resolveGameJoin(selection) {
+    return resolveResidencyJoinTarget(selection, {
+      profile,
+      readGames,
+      async exercise(exerciseId) {
+        return unwrap(await requestJson(fetchImpl,
+          c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/exercises/" + encodeURIComponent(exerciseId),
+          { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c));
+      },
+    }, () => now().getTime());
+  }
 
   async function resolveTraining(selection) {
     const holder = await profile();
@@ -646,7 +660,7 @@ export function createVivaCupResidencyPorts({
 
   return {
     catalog: { read: catalogRead },
-    targets: { resolveTraining, readGroupBooking, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
+    targets: { ...(typeof readGames === "function" ? { resolveGameJoin } : {}), resolveTraining, readGroupBooking, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
     activation: { findInstance, activate, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
       return cupContext({ clientSubscriptionId, refresh: false, includeEvidence: true });

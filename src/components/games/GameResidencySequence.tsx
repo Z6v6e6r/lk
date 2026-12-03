@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useResidencyPilotAccess } from "../../residency/useResidencyPilotAccess";
 import { residencyLifecycleClient } from "../../residency/residencyLifecycleTransport";
-import { GAME_BANK_TARGET, RESIDENCY_GAME_RETURN, ownsTrainingIntent, readSequentialIntent, saveGameTarget,
+import { GAME_BANK_TARGET, RESIDENCY_GAME_RETURN, RESIDENCY_JOIN_ORDER_RETURN, ownsTrainingIntent, readSequentialIntent, saveGameTarget,
   sequentialPurchaseUrl, sameResidencyGame } from "../../residency/residencyTrainingSequence";
 import { apiFetchSubscriptionPricePreview } from "../../utils/apiClient";
 import { appendCurrentAuthModeToNavigableUrl, resolveConfiguredAuthMode } from "../../utils/authMode";
@@ -14,6 +14,11 @@ const sequentialSplitFenceEnabled = import.meta.env.VITE_LK1_SEQUENTIAL_SPLIT_PR
 
 export function readGameResidencyReference(): string | null {
   const query = new URLSearchParams(window.location.search);
+  if (!query.has(PAYMENT_REF_QUERY_KEY) && query.has(RESIDENCY_JOIN_ORDER_RETURN)) {
+    const orders = query.getAll(RESIDENCY_JOIN_ORDER_RETURN);
+    return orders.length === 1 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(orders[0])
+      && !query.has(RESIDENCY_GAME_RETURN) ? "join:" + orders[0] : "invalid";
+  }
   return !query.has(PAYMENT_REF_QUERY_KEY) && query.has(RESIDENCY_GAME_RETURN)
     ? query.getAll(RESIDENCY_GAME_RETURN).length === 1 ? query.get(RESIDENCY_GAME_RETURN) || "invalid" : "invalid"
     : null;
@@ -26,6 +31,16 @@ export function useVerifiedGamePurchase(reference: string | null, kind: Subscrip
     if (!reference || !kind || resolveConfiguredAuthMode() !== "viva") { setChecking(false); return; }
     const controller = new AbortController();
     const read = async () => {
+      if (kind === "EXISTING_GAME" && reference.startsWith("join:")) {
+        const orderId = reference.slice(5);
+        const identity = checkoutSessionIdentity();
+        if (!identity) return null;
+        const result = await residencyLifecycleClient.readJoinReturn(orderId, controller.signal);
+        if (!result.ok || result.value.target.gameId !== gameId || identity !== checkoutSessionIdentity()) return null;
+        const restored = verifiedGamePurchase({ id: reference, orderId, game: result.value.target,
+          startsAt: Date.parse(result.value.target.startsAt), binding: null, basePriceMinor: null }, reference, result.value);
+        return restored && { ...restored, restoredIdentity: identity };
+      }
       const intent = readSequentialIntent();
       if (!intent?.game || !intent.purchaseKey || intent.id !== reference || intent.game.targetKind !== kind
         || (intent.game.targetKind === "EXISTING_GAME" && intent.game.gameId !== gameId)
@@ -54,7 +69,8 @@ export function StartResidencyForGame({ target, binding, readBasePrice }: {
   const attempt = useRef<AbortController | null>(null);
   const targetKey = subscriptionPriceSelectionKey(target);
   useEffect(() => () => attempt.current?.abort(), [targetKey, binding]);
-  if (!sequentialSplitFenceEnabled || !viva || access.state !== "open" || !access.canCreate || access.sequentialGames !== true) return null;
+  if (!sequentialSplitFenceEnabled || !viva || access.state !== "open" || !access.canCreate || access.sequentialGames !== true
+    || (access.sequentialJoinOnly && target.targetKind !== "EXISTING_GAME")) return null;
   return <>
     <button className="section-cta section-cta-secondary" type="button" disabled={busy} onClick={() => {
       setBusy(true);
@@ -81,7 +97,7 @@ export function StartResidencyForGame({ target, binding, readBasePrice }: {
 }
 
 export function ReturnedResidencyGame({ purchase, target, basePriceMinor, busy, onConfirm }: {
-  purchase: VerifiedGamePurchase; target: SubscriptionPriceTarget; basePriceMinor: number; busy: boolean;
+  purchase: VerifiedGamePurchase; target: SubscriptionPriceTarget; basePriceMinor: number | null; busy: boolean;
   onConfirm: (quote: SubscriptionPriceQuote) => Promise<void>;
 }) {
   const [quote, setQuote] = useState<SubscriptionPriceQuote | null>(null);
@@ -93,13 +109,20 @@ export function ReturnedResidencyGame({ purchase, target, basePriceMinor, busy, 
   const confirmCallback = useRef(onConfirm);
   useEffect(() => { confirmCallback.current = onConfirm; }, [onConfirm]);
 
+  function ownsPurchase() {
+    return purchase.intent.binding === null
+      ? purchase.restoredIdentity === checkoutSessionIdentity()
+      : ownsTrainingIntent(purchase.intent, checkoutSessionIdentity);
+  }
+
   async function read(signal: AbortSignal) {
-    if (!sequentialSplitFenceEnabled || !sameResidencyGame(purchase.intent, target, basePriceMinor)
-      || !activeNow() || !await ownsTrainingIntent(purchase.intent, checkoutSessionIdentity) || signal.aborted) return null;
+    if (!sequentialSplitFenceEnabled
+      || (purchase.intent.binding !== null && !sameResidencyGame(purchase.intent, target, basePriceMinor ?? 0))
+      || !activeNow() || !await ownsPurchase() || signal.aborted) return null;
     const started = performance.now();
     const result = await apiFetchSubscriptionPricePreview(target, [purchase.activeSubscriptionId], signal);
     return !result.error && result.data && !signal.aborted && activeNow()
-      && await ownsTrainingIntent(purchase.intent, checkoutSessionIdentity)
+      && await ownsPurchase()
       ? returnedGameQuote(purchase, target, basePriceMinor, result.data, performance.now() - started) : null;
   }
   function activeNow() {
@@ -127,7 +150,7 @@ export function ReturnedResidencyGame({ purchase, target, basePriceMinor, busy, 
     try {
       const fresh = await read(controller.signal);
       if (controller.signal.aborted) return;
-      if (!fresh || fresh.amountMinor !== quote.amountMinor) { setQuote(fresh); return; }
+      if (!fresh || fresh.amountMinor !== quote.amountMinor || fresh.basePriceMinor !== quote.basePriceMinor) { setQuote(fresh); return; }
       await confirmCallback.current(fresh);
     } catch { setQuote(null); }
     finally { confirmation.current = null; setConfirming(false); }

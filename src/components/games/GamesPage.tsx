@@ -18,7 +18,7 @@ import { AvatarImage } from "../UI/AvatarImage";
 import { findActiveSplitPaymentForLeave, hasActiveGameLeaveMembership, hasOtherActiveGameMembers } from "./gameLeaveMembership";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
-import { type SubscriptionPriceQuote, createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionSurchargeMinor } from "./subscriptionPricePreview";
+import { type SubscriptionPriceQuote, createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionPriceSelectionKey, subscriptionSurchargeMinor } from "./subscriptionPricePreview";
 import { useSubscriptionPricePreview } from "./useSubscriptionPricePreview";
 import { SubscriptionPricePreviewAside } from "./SubscriptionPricePreviewAside";
 import type { CSSProperties } from "react";
@@ -8803,6 +8803,7 @@ export default function GamesPage({
     ? { date: activeGameRecord.booking.date.trim(), fromTime: activeGameRecord.booking.timeFrom.trim(),
       toTime: activeGameRecord.booking.timeTo.trim(), roomId: activeGameRecord.booking.roomId.trim(),
       clientId: profileId, clientPhone: profilePhone || profilePhoneNorm, clientSubscriptionId: returnedGamePurchase.activeSubscriptionId,
+      residencyOrderId: returnedGamePurchase.order.orderId,
       exerciseId: joinResidencyExerciseId, spot: null } : null;
   const mayReadOriginalJoin = joinRecoveryIdentity && gameRecordId
     && hasPadelSplitSequentialJoinAttempt(gameRecordId, joinRecoveryIdentity);
@@ -8841,8 +8842,10 @@ export default function GamesPage({
     && returnedGamePurchase.intent.binding === "split"
     && sameResidencyGame(returnedGamePurchase.intent, createResidencyTarget, savedResidencyBasePrice);
   const matchesReturnedJoin = returnedGamePurchase && joinResidencyTarget && joinResidencyBinding
-    && returnedGamePurchase.intent.binding === joinResidencyBinding
-    && sameResidencyGame(returnedGamePurchase.intent, joinResidencyTarget, savedResidencyBasePrice);
+    && (returnedGamePurchase.intent.binding === null
+      ? subscriptionPriceSelectionKey(returnedGamePurchase.intent.game) === subscriptionPriceSelectionKey(joinResidencyTarget)
+      : returnedGamePurchase.intent.binding === joinResidencyBinding
+        && sameResidencyGame(returnedGamePurchase.intent, joinResidencyTarget, savedResidencyBasePrice));
 
   async function readCreateResidencyBasePrice() {
     if (!createResidencyTarget || activeSplitPaymentPromoConfig.enabled) return null;
@@ -14560,7 +14563,9 @@ export default function GamesPage({
     }
 
     const shareAmount = detailsSplitShareAmount ?? (detailsSplitShareCount === 2 ? 5000 : 2500);
-    const paymentRef = generatePaymentRef();
+    const residencyOrderId = returnedQuote ? returnedGamePurchase?.order.orderId : undefined;
+    if (returnedQuote && !residencyOrderId) { setGameRosterError("Исходный заказ резидентства недоступен."); return; }
+    const paymentRef = residencyOrderId ?? generatePaymentRef();
     const callbackUrl = (() => {
       if (typeof window === "undefined") return null;
       try {
@@ -14655,6 +14660,7 @@ export default function GamesPage({
         paymentMode: preferredPaymentMode,
         clientSubscriptionId: resolvedClientSubscriptionId,
         sequentialQuote: sequenceQuote ?? undefined,
+        residencyOrderId,
         baseRedirectUrl: callbackUrl,
         successUrl: callbackUrl,
         failUrl: callbackUrl,
@@ -17538,7 +17544,7 @@ export default function GamesPage({
                     {residencyGameReference ? (matchesReturnedJoin && returnedGamePurchase && detailsJoinPricePreview.target
                       && canCurrentUserJoinSplitGameInDetails && profileId && !subscriptionUsageShadowEnabled
                       ? <ReturnedResidencyGame purchase={returnedGamePurchase} target={detailsJoinPricePreview.target}
-                          basePriceMinor={savedResidencyBasePrice} busy={joiningSplitPayment}
+                          basePriceMinor={returnedGamePurchase.intent.basePriceMinor} busy={joiningSplitPayment}
                           onConfirm={quote => handleSplitJoinCurrentUserFromDetails("subscription", quote.subscriptionId, quote)} />
                       : <p role="status">{returnedGameChecking ? "Проверяем активацию резидентства…" : "Не удалось подтвердить исходную игру и право резидента."}</p>) : <>
                     {canCurrentUserJoinSplitGameInDetails && !subscriptionUsageShadowEnabled && joinResidencyTarget

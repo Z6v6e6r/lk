@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
-import { parseLifecycleOrder, type LifecycleOrder } from "./residencyLifecycleClient";
+import { parseLifecycleJoinSelection, parseLifecycleOrder, type LifecycleOrder } from "./residencyLifecycleClient";
 import { residencyLifecycleTransport } from "./residencyLifecycleTransport";
-import { GAME_BANK_TARGET } from "./residencyTrainingSequence";
+import { activeTrainingOrder, GAME_BANK_TARGET, joinOrderReturnUrl } from "./residencyTrainingSequence";
+import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
@@ -32,6 +33,7 @@ function readOriginalStart(value: unknown): string | null {
 
 type View = { kind: "login" | "unavailable" | "retry" | "loading" } | {
   kind: "order"; startsAt: string; state: LifecycleOrder["state"]; payment: LifecycleOrder["payment"]["status"]; active: boolean;
+  gameUrl: string | null; join: boolean;
 };
 
 async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
@@ -43,14 +45,17 @@ async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
   if (result.status !== 200) return { kind: "retry" };
   const order = parseLifecycleOrder(result.data);
   const body = record(result.data);
-  const startsAt = readOriginalStart(body?.originalTarget);
+  const join = parseLifecycleJoinSelection(body?.originalTarget);
+  const startsAt = join?.startsAt ?? readOriginalStart(body?.originalTarget);
   const right = body?.activeSubscriptionId;
   if (order?.orderId !== orderId || order.mode !== "NEW" || !startsAt || (right !== null && !isUuid(right))) {
     return { kind: "unavailable" };
   }
+  const active = isUuid(right) && (join ? activeTrainingOrder({ orderId, startsAt: Date.parse(startsAt) }, order)
+    : order.state === "ACTIVE" && order.payment.status === "PAID" && !order.recovery.required);
   return {
     kind: "order", startsAt, state: order.state, payment: order.payment.status,
-    active: isUuid(right) && order.state === "ACTIVE" && order.payment.status === "PAID" && !order.recovery.required,
+    active, join: !!join, gameUrl: join && active ? joinOrderReturnUrl(orderId, join.gameId) : null,
   };
 }
 
@@ -70,7 +75,8 @@ function status(view: View): string {
   if (view.kind === "loading") return "Проверяем исходный заказ…";
   if (view.kind !== "order") return "";
   if (view.active) return "Резидентство для выбранной игры подтверждено.";
-  if (view.state === "ACTIVE") return "Право для выбранной игры пока не подтверждено.";
+  if (view.state === "ACTIVE") return view.join ? "Резидентство действует. Исходная игра пока не подтверждена."
+    : "Право для выбранной игры пока не подтверждено.";
   if (view.payment === "UNKNOWN" || view.payment === "PENDING") return "Результат оплаты пока не подтверждён.";
   if (view.payment === "PAID") return "Оплата получена. Дождитесь подтверждения резидентства.";
   return "Резидентство для выбранной игры не подтверждено.";
@@ -98,6 +104,10 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
       <h1>Резидентство для игры</h1>
       {view.kind === "order" && <p>Исходное занятие <time dateTime={view.startsAt}>{moscowDate.format(new Date(view.startsAt))}</time></p>}
       <p role="status">{status(view)}</p>
+      {view.kind === "order" && view.gameUrl && <a className="ph-button ph-button--primary"
+        href={appendCurrentAuthModeToNavigableUrl(view.gameUrl).href}>Вернуться к исходной игре</a>}
+      {view.kind === "order" && view.join && view.state === "ACTIVE" && !view.active
+        && <a href={appendCurrentAuthModeToNavigableUrl("/games").href}>Выбрать другую игру</a>}
     </article>
   </main>;
 }

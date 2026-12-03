@@ -12,6 +12,7 @@
 // refused before any provider POST instead of failing after the money is taken.
 
 import { residencyCreateSelection } from "./residency-create-target.mjs";
+import { residencyJoinSelection, validResidencyJoinSnapshot } from "./residency-join-target.mjs";
 import { readGroupBookingAck, readGroupBookingBinding, validGroupOperationId } from "./residency-group-booking-receipt.mjs";
 
 export const RESIDENCY_LIFECYCLE_VERSION = 1;
@@ -152,13 +153,24 @@ export function createResidencyLifecycle(deps) {
       && Number.isSafeInteger(target.directionId) && target.directionId > 0);
   }
 
-  const publicSelection = target => target?.targetKind === "NEW_GAME" ? residencyCreateSelection(target) : trainingSelection(target);
+  function publicSelection(target) {
+    if (target?.targetKind === "NEW_GAME") return residencyCreateSelection(target);
+    if (target?.targetKind === "EXISTING_GAME") return residencyJoinSelection(target);
+    return trainingSelection(target);
+  }
+
   const createTargetDigest = (selection, providerClientId) => sha256(stable({ selection, providerClientId }));
 
   function validCreateTarget(target) {
     const selection = residencyCreateSelection(target);
     return Boolean(selection && uuid(target.providerClientId)
       && target.targetDigest === createTargetDigest(selection, target.providerClientId));
+  }
+
+  function validJoinTarget(target) {
+    if (!validResidencyJoinSnapshot(target)) return false;
+    const { targetDigest, ...snapshot } = target;
+    return targetDigest === sha256(stable(snapshot));
   }
 
   async function ownsOriginalTarget(order) {
@@ -197,7 +209,7 @@ export function createResidencyLifecycle(deps) {
     return sha256(stable({
       contract: RESIDENCY_LIFECYCLE_CONTRACT, productId, mode,
       expectedTotalMinor, expectedProductId,
-      ...(selection ? { returnTarget: selection.targetKind === "NEW_GAME" ? GAME_RETURN_TARGET : TRAINING_RETURN_TARGET, selection } : {}),
+      ...(selection ? { returnTarget: ["NEW_GAME", "EXISTING_GAME"].includes(selection.targetKind) ? GAME_RETURN_TARGET : TRAINING_RETURN_TARGET, selection } : {}),
     }));
   }
 
@@ -209,7 +221,8 @@ export function createResidencyLifecycle(deps) {
       throw new Error("RESIDENCY_ORDER_STORAGE_INVALID");
     }
     if (order.originalTarget != null && (!(order.returnTarget === GAME_RETURN_TARGET
-      ? validCreateTarget(order.originalTarget) : order.returnTarget === TRAINING_RETURN_TARGET && validOriginalTarget(order.originalTarget))
+      ? (order.originalTarget.targetKind === "EXISTING_GAME" ? validJoinTarget(order.originalTarget) : validCreateTarget(order.originalTarget))
+      : order.returnTarget === TRAINING_RETURN_TARGET && validOriginalTarget(order.originalTarget))
       || order.mode !== "NEW"
       || order.requestHash !== requestHash(order.mode, order.consent?.expectedTotalMinor,
         order.consent?.productId, publicSelection(order.originalTarget)))) {
@@ -598,9 +611,14 @@ export function createResidencyLifecycle(deps) {
     }
     const keyHash = sha256(tenantId + "\n" + userId + "\n" + idempotencyKey);
     const isBoundTraining = returnTarget === TRAINING_RETURN_TARGET && config.trainingOriginalTarget === true;
-    const isBoundCreate = returnTarget === GAME_RETURN_TARGET && config.createOriginalTarget === true;
+    const isBoundJoin = returnTarget === GAME_RETURN_TARGET && config.joinOriginalTarget === true
+      && command.selection?.targetKind === "EXISTING_GAME";
+    const isBoundCreate = returnTarget === GAME_RETURN_TARGET && config.createOriginalTarget === true && !isBoundJoin;
     let selection = null;
-    if (isBoundCreate) {
+    if (isBoundJoin) {
+      selection = residencyJoinSelection(command.selection, true);
+      if (!selection || mode !== "NEW") fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "Confirm a specific original game");
+    } else if (isBoundCreate) {
       selection = residencyCreateSelection(command.selection, true);
       if (!selection || mode !== "NEW") fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "Confirm a specific original CREATE slot");
     } else if (isBoundTraining) {
@@ -707,7 +725,18 @@ export function createResidencyLifecycle(deps) {
     }
 
     let originalTarget = null;
-    if (isBoundCreate) {
+    if (isBoundJoin) {
+      if (typeof targets?.resolveGameJoin !== "function" || typeof targets.owns !== "function"
+        || !returnTargets?.[returnTarget]?.successUrl || !returnTargets?.[returnTarget]?.failUrl) {
+        fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
+      }
+      const verified = await targets.resolveGameJoin(selection);
+      if (!validResidencyJoinSnapshot(verified) || stable(residencyJoinSelection(verified)) !== stable(selection)
+        || !await targets.owns(verified.providerClientId) || Date.parse(selection.startsAt) <= clock.now()) {
+        fail(409, "RESIDENCY_ORIGINAL_TARGET_CHANGED", "The selected game has changed or is no longer available");
+      }
+      originalTarget = { ...verified, targetDigest: sha256(stable(verified)) };
+    } else if (isBoundCreate) {
       if (typeof targets?.resolveGameCreate !== "function" || typeof targets.owns !== "function"
         || !returnTargets?.[returnTarget]?.successUrl || !returnTargets?.[returnTarget]?.failUrl) {
         fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
@@ -1038,6 +1067,74 @@ export function createResidencyLifecycle(deps) {
     return (await resolveActivityReturn(order, query)).view;
   }
 
+  function ownedJoinAttempt(order) {
+    const attempt = order.joinC06;
+    if (attempt?.schemaVersion !== 1 || attempt.orderId !== order.orderId
+      || attempt.targetDigest !== order.originalTarget.targetDigest
+      || attempt.exerciseId !== order.originalTarget.exerciseId || attempt.gameId !== order.originalTarget.gameId
+      || attempt.providerClientId !== order.originalTarget.providerClientId
+      || attempt.clientSubscriptionId !== order.activation.clientSubscriptionId
+      || attempt.purchaseTransactionId !== order.payment.providerTransactionId
+      || !/^lk-split-join-[a-f0-9]{32}$/.test(attempt.operationId) || !uuid(attempt.paymentRef)
+      || !iso(attempt.claimedAt) || Date.parse(attempt.claimedAt) >= Date.parse(order.originalTarget.startsAt)) return null;
+    return attempt;
+  }
+
+  async function claimJoinBooking(query, body) {
+    const order = await requireOrder(query, GROUP_ORDER_READ);
+    if (order.returnTarget !== GAME_RETURN_TARGET || !validJoinTarget(order.originalTarget)) {
+      fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    }
+    const target = order.originalTarget;
+    const operationId = "lk-split-join-" + order.orderId.replaceAll("-", "");
+    if (query.gameId !== target.gameId || query.operationId !== operationId || body?.paymentRef !== order.orderId) {
+      fail(409, "RESIDENCY_JOIN_OPERATION_INVALID", "The operation reference does not match the original game");
+    }
+    const replay = current => {
+      const owned = current?.requestHash === order.requestHash && current.originalTarget?.targetDigest === order.originalTarget.targetDigest
+        ? ownedJoinAttempt(current) : null;
+      return { state: "UNKNOWN", orderId: order.orderId,
+        operationId: owned?.operationId ?? null, paymentRef: owned?.paymentRef ?? null };
+    };
+    if (Object.hasOwn(order, "joinC06")) return replay(order);
+    if (!config.joinOriginalTarget || typeof store.claimJoinBooking !== "function") {
+      fail(503, "RESIDENCY_JOIN_CLAIM_UNAVAILABLE", "Join claim authority is unavailable");
+    }
+    const { view } = await resolveActivityReturn(order, { returnTarget: GAME_RETURN_TARGET });
+    if (!view.activeSubscriptionId) {
+      const current = await store.getOrder(order.tenantId, order.userId, order.orderId, GROUP_ORDER_READ);
+      const original = replay(current);
+      if (original.operationId) return original;
+      fail(409, "RESIDENCY_JOIN_RIGHT_UNCONFIRMED", "The original game or right is unavailable");
+    }
+    const start = target.startsAt;
+    const end = new Date(Date.parse(start) + (target.durationMinutes + 180) * 60_000).toISOString();
+    if (body.paymentMode !== "subscription" || body.clientSubscriptionId !== view.activeSubscriptionId
+      || body.clientId !== target.providerClientId || body.exerciseId !== target.exerciseId
+      || body.studioId !== target.stationId || body.roomId !== target.roomId
+      || (body.masterServiceId != null && body.masterServiceId !== target.masterServiceId)
+      || (body.subServiceIds != null && (!Array.isArray(body.subServiceIds)
+        || (body.subServiceIds.length && stable([...body.subServiceIds].sort()) !== stable(target.subServiceIds))))
+      || body.date !== start.slice(0, 10) || body.fromTime !== start.slice(11, 16) || body.toTime !== end.slice(11, 16)
+      || body.durationMinutes !== target.durationMinutes || body.shareCount !== target.shareCount
+      || Date.parse(body.sequentialQuote?.startsAt) !== Date.parse(start)
+      || body.sequentialQuote?.durationMinutes !== target.durationMinutes) {
+      fail(409, "RESIDENCY_JOIN_TARGET_CHANGED", "The original game or right has changed");
+    }
+    const attempt = { schemaVersion: 1, orderId: order.orderId, targetDigest: target.targetDigest,
+      gameId: target.gameId, exerciseId: target.exerciseId, providerClientId: target.providerClientId,
+      purchaseTransactionId: order.payment.providerTransactionId, clientSubscriptionId: view.activeSubscriptionId,
+      operationId, paymentRef: order.orderId, claimedAt: nowIso() };
+    let acknowledged = false;
+    try { acknowledged = await store.claimJoinBooking(order, attempt); } catch { /* An uncertain claim permits only readback. */ }
+    try {
+      const latest = await store.getOrder(order.tenantId, order.userId, order.orderId, GROUP_ORDER_READ);
+      const result = replay(latest);
+      return acknowledged && result.operationId === attempt.operationId && latest.revision === order.revision + 1
+        ? { ...result, claim: attempt, revision: latest.revision } : result;
+    } catch { return replay(null); }
+  }
+
   async function getGroupQuoteAuthority(query) {
     const order = await requireOrder(query, GROUP_ORDER_READ);
     if (order.returnTarget !== TRAINING_RETURN_TARGET || !validOriginalTarget(order.originalTarget)) {
@@ -1076,8 +1173,9 @@ export function createResidencyLifecycle(deps) {
     }
     const view = publicOrder(order);
     const originalTarget = publicSelection(original);
-    const create = order.returnTarget === GAME_RETURN_TARGET;
-    const resolveTarget = create ? targets?.resolveGameCreate : targets?.resolveTraining;
+    const create = original.targetKind === "NEW_GAME";
+    const join = original.targetKind === "EXISTING_GAME";
+    const resolveTarget = create ? targets?.resolveGameCreate : join ? targets?.resolveGameJoin : targets?.resolveTraining;
     let activeSubscriptionId = null, confirmedActivation = null;
     if ((!create || query.verifyCreateRight !== false)
       && Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
@@ -1097,7 +1195,8 @@ export function createResidencyLifecycle(deps) {
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
         const sameTarget = create
           ? target?.providerClientId === original.providerClientId && stable(residencyCreateSelection(target)) === stable(originalTarget)
-          : stable(target) === stable(original);
+          : join ? validResidencyJoinSnapshot(target) && sha256(stable(target)) === original.targetDigest
+            : stable(target) === stable(original);
         if (sameTarget && Date.parse(original.startsAt) > now
           && payment?.status === "PAID" && payment.paidAt === order.payment.paidAt
           && payment.providerTransactionId === order.payment.providerTransactionId
@@ -1907,6 +2006,7 @@ export function createResidencyLifecycle(deps) {
     getGroupQuoteAuthority,
     getGroupBookingResult,
     claimGroupBooking,
+    claimJoinBooking,
     getPayment,
     reconcile,
     cancel,

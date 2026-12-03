@@ -92,7 +92,7 @@ function cryptoRandomId() {
  * @param {function} [deps.createPolicy] Authorization for a new lifecycle order.
  * @param {function} [deps.pilotPolicy] Authorization for entry to the pilot screen.
  */
-export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, sequentialCreateReturn = false, readRaBoostContext }) {
+export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, sequentialCreateReturn = false, sequentialJoinOnly = false, readRaBoostContext }) {
   if (typeof createLifecycle !== "function") throw new Error("RESIDENCY_CREATE_LIFECYCLE_REQUIRED");
   if (typeof allowOrigin !== "string" || !allowOrigin) throw new Error("RESIDENCY_ORIGIN_INVALID");
   // Missing policy is a closed gate, never "allow everyone". Only the Node-RED transport
@@ -172,7 +172,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       if (route.name === "pilotAccess") {
         return respond(200, { schemaVersion: 1, canCreate: !previewOnly && decision.canCreate === true,
           ...(!previewOnly && sequentialTraining && decision.canCreate === true ? { sequentialTraining: true } : {}),
-          ...(!previewOnly && sequentialGames && decision.canCreate === true ? { sequentialGames: true } : {}) }, correlation, origin);
+          ...(!previewOnly && sequentialGames && decision.canCreate === true ? { sequentialGames: true, ...(sequentialJoinOnly ? { sequentialJoinOnly: true } : {}) } : {}) }, correlation, origin);
       }
     }
     let lifecycle;
@@ -248,7 +248,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         if (returnTarget === "lk1training" || returnTarget === "lk1game") {
           const createReturn = returnTarget === "lk1game";
           const activity = await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,
-            orderId: params.orderId, returnTarget, ...(createReturn ? { verifyCreateRight: sequentialCreateReturn === true } : {}) });
+            orderId: params.orderId, returnTarget, ...(createReturn ? { verifyCreateRight: sequentialCreateReturn === true || sequentialJoinOnly === true } : {}) });
           // The CREATE bank return is a status view and must not hand out checkout links.
           const view = createReturn ? { ...activity, payment: { ...activity.payment, paymentUrl: null, instruction: null } } : activity;
           return respond(200, view, correlation, origin);
