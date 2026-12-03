@@ -7321,26 +7321,31 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
   };
 }
 
-export type PadelGameLevelPreview = {
-  gameId: string;
-  eligibility: {
-    previewOnly: true;
-    mode: "OFF" | "SHADOW" | "ENFORCE";
-    effectiveRange: { minLevel: number; maxLevel: number } | null;
-    code: string;
-    blocksByLevel: boolean;
-  };
-};
-
-export function apiFetchPadelGameLevelPreview(gameId: string, signal: AbortSignal) {
-  return request<PadelGameLevelPreview>(`/lk/games/${encodeURIComponent(gameId)}/level-eligibility`, {
+export async function apiFetchPadelGameLevelEligibility(
+  gameId: string,
+  invitationId: string | null,
+  signal: AbortSignal,
+): Promise<"allowed" | "denied" | "unavailable"> {
+  const query = invitationId ? `?invitationId=${encodeURIComponent(invitationId)}` : "";
+  const result = await request<unknown>(`/lk/games/${encodeURIComponent(gameId)}/level-eligibility${query}`, {
     method: "GET",
     auth: true,
     baseUrl: getServ2Origin() || "",
-    retries: 0,
     cache: "no-store",
+    retries: 0,
     signal,
   });
+  if (result.status !== 200 || result.error || !isRecord(result.data) || result.data.gameId !== gameId) {
+    return "unavailable";
+  }
+  const value = result.data.eligibility;
+  if (!isRecord(value) || value.previewOnly !== true) return "unavailable";
+  if (value.mode === "ENFORCE" && value.decision === "DENY" && value.blocksByLevel === true) return "denied";
+  if (value.blocksByLevel !== false) return "unavailable";
+  if (value.mode === "OFF" && value.decision === "ALLOW" && value.code === "GUARD_DISABLED") return "allowed";
+  if (value.mode === "SHADOW" && ["ALLOW", "DENY"].includes(String(value.decision))) return "allowed";
+  if (value.mode === "ENFORCE" && value.decision === "ALLOW") return "allowed";
+  return "unavailable";
 }
 
 export async function apiFetchPadelGameRecord(

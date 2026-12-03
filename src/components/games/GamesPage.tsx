@@ -54,9 +54,8 @@ import {
   apiFetchSubscriptions,
   apiFetchPadelChatsByPhone,
   apiFetchPadelGameChatMessages,
+  apiFetchPadelGameLevelEligibility,
   apiFetchPadelGameRecord,
-  apiFetchPadelGameLevelPreview,
-  type PadelGameLevelPreview,
   apiFetchPadelGamesByPhone,
   apiMarkPadelGameChatRead,
   apiPayMasterService,
@@ -5046,8 +5045,6 @@ export default function GamesPage({
   const [inviteFeedback, setInviteFeedback] = useState<"shared" | "copied" | null>(null);
   const [detailsServiceInfoVisible, setDetailsServiceInfoVisible] = useState(false);
   const [detailsPaymentHintOpen, setDetailsPaymentHintOpen] = useState(false);
-  const [gameLevelPreview, setGameLevelPreview] = useState<PadelGameLevelPreview | null>(null);
-  const [gameLevelPreviewStatus, setGameLevelPreviewStatus] = useState<"idle" | "loading" | "unavailable">("idle");
   const [detailsResultOpenedFor, setDetailsResultOpenedFor] = useState<string | null>(null);
   const [detailsActiveTab, setDetailsActiveTab] = useState<"game" | "result">("game");
   const [detailsLeaveHistoryOpen, setDetailsLeaveHistoryOpen] = useState(false);
@@ -6202,28 +6199,6 @@ export default function GamesPage({
     setConfirmCancelUnpaidGame(false);
     setStep(requestedOpenStep);
   }, [communityGames, initialOpenGameRecord, openGameId, openChat]);
-
-  useEffect(() => {
-    setGameLevelPreview(null);
-    setGameLevelPreviewStatus("idle");
-    if (!levelSplitEnabled || step !== "details" || !gameRecordId || !profileId || !readAuthToken()) return;
-    const controller = new AbortController();
-    const session = readAuthToken();
-    setGameLevelPreviewStatus("loading");
-    const isCurrent = () => !controller.signal.aborted && readAuthToken() === session;
-    void apiFetchPadelGameLevelPreview(gameRecordId, controller.signal).then(({ data, status }) => {
-      if (!isCurrent()) return;
-      if (data?.gameId === gameRecordId && data.eligibility?.previewOnly === true) {
-        setGameLevelPreview(data);
-        setGameLevelPreviewStatus("idle");
-      } else {
-        setGameLevelPreviewStatus(status === 404 || status === 401 ? "idle" : "unavailable");
-      }
-    }).catch(() => {
-      if (isCurrent()) setGameLevelPreviewStatus("unavailable");
-    });
-    return () => controller.abort();
-  }, [gameRecordId, levelSplitEnabled, profileId, step]);
 
   useEffect(() => {
     const activeId = (gameRecordId || "").trim();
@@ -8663,8 +8638,41 @@ export default function GamesPage({
     splitPaymentPromoConfig,
   ]);
   const isDetailsWaitlistEnabled = activeGameRecord?.invite?.waitlistEnabled ?? waitlistEnabled;
+  const existingJoin = isCurrentUserConfirmedParticipant || isCurrentUserInWaitlist
+    || hasCurrentUserActiveSplitPayment || Boolean(detailsCurrentUserLeavePayment);
+  const shouldCheckGameLevel = levelSplitEnabled && step === "details" && Boolean(gameRecordId)
+    && isGamePaid === true && !existingJoin && !isCurrentUserOrganizerByDetails
+    && !isReadOnlySyntheticGame && !subscriptionUsageShadowEnabled
+    && (detailsHasFreeSlots || (!isDetailsSplitPaymentGame && isDetailsWaitlistEnabled));
+  const joinSession = shouldCheckGameLevel ? readAuthToken() : null;
+  const gameLevelRequest = useMemo(() => (
+    shouldCheckGameLevel && gameRecordId && profileId && joinSession
+      ? { gameId: gameRecordId, invitationId: rosterInvitationId, session: joinSession }
+      : null
+  ), [shouldCheckGameLevel, gameRecordId, profileId, joinSession, rosterInvitationId]);
+  const [gameLevelResult, setGameLevelResult] = useState<{
+    request: NonNullable<typeof gameLevelRequest>;
+    result: Awaited<ReturnType<typeof apiFetchPadelGameLevelEligibility>>;
+  } | null>(null);
+  useEffect(() => {
+    if (!gameLevelRequest) return;
+    const controller = new AbortController();
+    const { gameId, invitationId, session } = gameLevelRequest;
+    const finish = (result: Awaited<ReturnType<typeof apiFetchPadelGameLevelEligibility>>) => {
+      if (!controller.signal.aborted && readAuthToken() === session) {
+        setGameLevelResult({ request: gameLevelRequest, result });
+      }
+    };
+    void apiFetchPadelGameLevelEligibility(gameId, invitationId, controller.signal)
+      .then(finish, () => finish("unavailable"));
+    return () => controller.abort();
+  }, [gameLevelRequest]);
+  const gameLevelStatus = !gameLevelRequest ? "unavailable"
+    : gameLevelResult?.request === gameLevelRequest ? gameLevelResult.result : "loading";
+  const mayStartGameJoin = !levelSplitEnabled || gameLevelStatus === "allowed";
   const canCurrentUserJoinGameInDetails = Boolean(
     !leavePendingMessage
+    && mayStartGameJoin
     && gameRecordId
     && !isReadOnlySyntheticGame
     && !isCurrentUserOrganizerByDetails
@@ -8689,6 +8697,7 @@ export default function GamesPage({
     && detailsHasFreeSlots
   );
   const canCurrentUserJoinSplitGameInDetails = canCurrentUserCheckSplitSubscriptionsInDetails
+    && mayStartGameJoin
     && !leavePendingMessage
     && !updatingGameRoster
     && !updatingGameMeta
@@ -17077,20 +17086,6 @@ export default function GamesPage({
           {detailsActiveTab === "game" && (
             <>
               {gameDetailsMetaError && <div className="game-empty game-pay-error">{gameDetailsMetaError}</div>}
-              {gameLevelPreviewStatus === "loading" && <p role="status">Проверяем допуск по уровню…</p>}
-              {gameLevelPreviewStatus === "unavailable" && <p role="status">Предварительная проверка уровня недоступна</p>}
-              {gameLevelPreview?.gameId === gameRecordId && gameLevelPreview.eligibility.mode === "ENFORCE" && (
-                <div role="status">
-                  {gameLevelPreview.eligibility.effectiveRange && (
-                    <p>Допуск по уровню {gameLevelPreview.eligibility.effectiveRange.minLevel}–{gameLevelPreview.eligibility.effectiveRange.maxLevel}</p>
-                  )}
-                  {gameLevelPreview.eligibility.blocksByLevel && (
-                    <p>{gameLevelPreview.eligibility.code === "OUT_OF_RANGE"
-                      ? "Ваш уровень вне диапазона игры."
-                      : "Не удалось подтвердить допуск по уровню."}</p>
-                  )}
-                </div>
-              )}
               {detailsPlayersBlock}
               {detailsTeamEditorBlock}
 
@@ -17571,6 +17566,13 @@ export default function GamesPage({
 
           {!isCurrentUserConfirmedParticipant && !isCurrentUserOrganizerByDetails && (
             <div className="details-action-row details-join-action-row">
+              {shouldCheckGameLevel && gameLevelStatus !== "allowed" && (
+                <p className="game-empty" role="status">
+                  {gameLevelStatus === "loading" ? "Проверяем допуск по уровню…"
+                    : gameLevelStatus === "denied" ? "Ваш уровень не соответствует условиям игры."
+                      : "Не удалось проверить допуск к игре."}
+                </p>
+              )}
               {subscriptionUsageShadowEnabled ? (
                 <button
                   className="section-cta"
@@ -17625,7 +17627,7 @@ export default function GamesPage({
                   >
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
-                ) : (
+                ) : mayStartGameJoin ? (
                   <div className="game-join-split-pay-actions">
                     {detailsSplitSubscriptionsLoading && (
                       <div className="game-empty">Проверяем доступные абонементы...</div>
@@ -17669,8 +17671,8 @@ export default function GamesPage({
                       {detailsSplitJoinOneTimeLabel}
                     </button>
                   </div>
-                )
-              ) : (
+                ) : null
+              ) : mayStartGameJoin || isCurrentUserInWaitlist ? (
                 <button
                   data-lk-leave-action="GAME_JOIN"
                   className="section-cta"
@@ -17690,7 +17692,7 @@ export default function GamesPage({
                           ? "В лист ожидания"
                           : "Нет мест"}
                 </button>
-              )}
+              ) : null}
               <button
                 className="section-cta section-cta-secondary"
                 type="button"
