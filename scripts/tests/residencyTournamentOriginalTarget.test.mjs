@@ -38,6 +38,9 @@ test("ordinary tournament target requires exact CUP mapping and Viva exercise", 
 test("ordinary tournament purchase stores the immutable mapped target before payment dispatch", async () => {
   let persisted;
   let paymentEffects = 0;
+  let mapped = mapping;
+  const paidAt = new Date(now).toISOString();
+  const validUntil = new Date(now + 30 * 86400000).toISOString();
   const store = {
     async insertOrder(order) { persisted = structuredClone(order); return { ok: true }; },
     async updateOrder(_tenantId, _orderId, revision, next) {
@@ -56,7 +59,8 @@ test("ordinary tournament purchase stores the immutable mapped target before pay
     ids: { orderId: () => randomUUID(), eventId: () => randomUUID() }, store,
     config: { tournamentOriginalTarget: true, requireOriginalForSequentialReturn: true,
       returnTargets: { lk1tournament: { successUrl: returnUrl, failUrl: returnUrl } } },
-    targets: { async owns(id) { return id === bearer; }, resolveTournament: resolve },
+    targets: { async owns(id) { return id === bearer; },
+      resolveTournament: () => resolve({ readTournament: async () => mapped }) },
     catalog: { async read() { return { productId: RESIDENCY_PRODUCT_ID, priceMinor: 79000, termDays: 30,
       title: "Тестовое резидентство", currency: "RUB", checkedAt: new Date(now).toISOString() }; } },
     discounts: { async quote() { return { totalMinor: 79000, discountLines: [] }; } },
@@ -69,8 +73,12 @@ test("ordinary tournament purchase stores the immutable mapped target before pay
       paymentEffects += 1;
       return { status: "PENDING", providerTransactionId: uuid(9), amountMinor: 79000,
         paymentUrl: "https://bank.invalid/payment", expiresAt: new Date(now + 600000).toISOString() };
-    } },
-    activation: {},
+    }, async read() { return { status:"PAID", amountMinor:79000, paidAt, providerTransactionId:uuid(9) }; } },
+    activation: {
+      async findInstance() { return { clientSubscriptionId:uuid(10), purchasedAt:paidAt }; },
+      async activate() { return { state:"ACTIVE", validFrom:paidAt, validUntil }; },
+      async read() { return { state:"ACTIVE", validFrom:paidAt, validUntil }; },
+    },
   });
   const command = { ...actor, mode: "NEW", returnTarget: "lk1tournament", idempotencyKey: "fixture-idempotency-key",
     expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID, selection };
@@ -89,5 +97,16 @@ test("ordinary tournament purchase stores the immutable mapped target before pay
   assert.deepEqual(returnView.body.originalTarget, selection);
   assert.equal(returnView.body.activeSubscriptionId, null);
   assert.equal(returnView.body.payment.paymentUrl, null);
+  const reconciled = await core.reconcile({ ...actor, orderId:first.order.orderId,
+    eventId:uuid(12), idempotencyKey:"fixture-reconcile-key" });
+  assert.equal(reconciled.order.state, "ACTIVE");
+  const activated = await api.handle(request);
+  assert.equal(activated.body.activeSubscriptionId, uuid(10));
+  assert.deepEqual((await api.handle(request)).body, activated.body);
+  mapped = { ...mapping, mappingRevision: mapping.mappingRevision + 1 };
+  const remapped = await api.handle(request);
+  assert.equal(remapped.body.state, "ACTIVE");
+  assert.equal(remapped.body.activeSubscriptionId, null);
+  assert.deepEqual(remapped.body.originalTarget, selection);
   assert.equal(paymentEffects, 1);
 });
