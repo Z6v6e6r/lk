@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { classifyLk1Transaction, classifyLk1Booking, eligibleLk1UnpaidOperation,
   reconcileLk1UnpaidBooking, releaseAlreadyCancelledLk1Allowance, createLk1VivaCancellationProvider,
-  buildLk1UnpaidScanQuery } from '../lib/lk1UnpaidBookingCancellation.mjs';
+  buildLk1UnpaidScanQuery, lk1OrbitVisitReturnVerified } from '../lib/lk1UnpaidBookingCancellation.mjs';
 import { createLk1VivaServiceToken } from '../lib/lk1VivaServiceToken.mjs';
 import { createLk1LiveGatewayGuard, lk1VivaBinding } from '../lib/lk1LiveGatewayGuard.mjs';
 import { openLk1UnpaidScanCursor, scanLk1UnpaidPage } from '../lib/lk1UnpaidScanCursor.mjs';
@@ -118,6 +118,188 @@ test('only a post-cutoff LK1 money event with no visit debit is eligible', () =>
     const changed = structuredClone(op); mutate(changed);
     assert.notEqual(eligibleLk1UnpaidOperation(changed, cohort, instant).reason, 'ELIGIBLE');
   }
+});
+
+function orbitVisitFixture() {
+  const seed = fixture(), { op, transaction, booking } = seed;
+  op.serviceDate = '2099-01-01';
+  op.lk1.rule = { productId: '0812fb95-970a-43ad-8475-eb3c1f48f5dd' };
+  op.lk1.target.durationMinutes = 90;
+  op.lk1.target.basePriceMinor = 600000;
+  op.lk1.transactionIntent.chargeMinor = op.lk1.checkout.toPayMinor = transaction.toPay = 100000;
+  op.lk1.transactionIntent.discountMinor = 500000;
+  op.lk1.decision = { eligible: true, eventDiscountPercent: 50, subscriptionVisitCount: 1,
+    gameMinutes: { localDate: op.serviceDate, freeMinutes: 60, paidOverageMinutes: 30, discountPercent: 50 },
+    benefit: { kind: 'PARTIAL_PRICE_PERCENT_DISCOUNT', basePriceMinor: 600000, finalPriceMinor: 100000, currency: 'RUB' } };
+  transaction.clientId = op.actorClientId;
+  transaction.products = [{ id: 'service', paymentBookingIds: [op.bookingId], discount: 500000 }];
+  transaction.cardPaymentInfo = { status: 'REJECTED', declineOutcome: 'EXPIRED' };
+  booking.paymentType = 'SUBSCRIPTION';
+  booking.clientSubscriptionId = op.clientSubscriptionId;
+  const store = fakeStore(op), update = store.updateOne;
+  const locks = new Map(), changed = { balance: false, withoutReturn: false, loseProviderAck: false, otherInFlight: false };
+  store.findOne = async query => {
+    if (query.operationId?.$type) return changed.otherInFlight && { _id: 'second-operation' };
+    const row = locks.get(query._id) || (query._id === op._id ? store.row : null);
+    if (!row || (query.phase && query.phase !== row.phase)
+      || (query.ownerJobKey && query.ownerJobKey !== row.ownerJobKey)
+      || (query.orbitIntentId && query.orbitIntentId !== row.orbitIntentId)
+      || (query['lk1.unpaidCancellation.id'] && query['lk1.unpaidCancellation.id'] !== row.lk1?.unpaidCancellation?.id)) return null;
+    return structuredClone(row);
+  };
+  store.deleteOne = async query => {
+    const lock = locks.get(query._id);
+    if (lock?.ownerJobKey === query.ownerJobKey && lock.orbitIntentId === query.orbitIntentId) locks.delete(query._id);
+  };
+  store.updateOne = async (query, patch, options) => {
+    if (query._id.startsWith('lk1-free-cancel-lock:')) {
+      const row = locks.get(query._id);
+      if (row && (!query.ownerJobKey || row.ownerJobKey !== query.ownerJobKey)) {
+        return { acknowledged: true, matchedCount: 1, modifiedCount: 0 };
+      }
+      locks.set(query._id, { ...row, ...(patch.$set || patch.$setOnInsert) });
+      return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+    }
+    if (query['lk1.unpaidCancellation.id'] && query['lk1.unpaidCancellation.id'] !== store.row.lk1.unpaidCancellation?.id) {
+      return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+    }
+    const dispatch = query['lk1.unpaidCancellation.dispatchAt'];
+    const current = store.row.lk1.unpaidCancellation?.dispatchAt;
+    if (dispatch && (dispatch.$exists === false ? current !== undefined : dispatch !== current)) {
+      return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+    }
+    const result = await update(query, patch, options);
+    if (result.modifiedCount === 1 && patch.$addToSet) store.row.releasedBookingIds = [patch.$addToSet.releasedBookingIds];
+    if (result.modifiedCount === 1 && patch.$unset) {
+      delete store.row.phase;
+      delete store.row.lk1.unpaidCancellation;
+    }
+    return result;
+  };
+  const provider = fakeProvider(seed);
+  provider.readCancelOptions = async () => ({ bookingId: op.bookingId,
+    cancellationOptions: { subscription: { available: true } } });
+  provider.returnSubscriptionVisit = async (_op, shouldStop) => {
+    assert.equal(store.row.phase, 'ORBIT_VISIT_RETURN_ACTIVE');
+    assert.ok(store.row.lk1.unpaidCancellation.dispatchAt);
+    assert.ok([...locks.values()].some(lock => lock.ownerJobKey === op._id));
+    if (shouldStop()) return { stopped: true };
+    provider.calls.push('SERVICE');
+    provider.state.booking.isCancelled = true;
+    if (changed.loseProviderAck) throw Error('provider connection closed');
+  };
+  provider.readSubscriptions = async () => {
+    const returned = provider.state.booking.isCancelled && !changed.withoutReturn;
+    const rows = returned ? [] : [{ id: op.bookingId, exerciseId: op.exerciseId }];
+    if (returned && changed.balance) rows.push({ id: 'other-booking', exerciseId: 'other-exercise' });
+    return { last: true, totalElements: 1, content: [{ subscriptionId: op.clientSubscriptionId,
+      product: { id: op.lk1.rule.productId }, visitsTotal: 30, visitsLeft: 30 - rows.length, bookings: rows }] };
+  };
+  return { op, store, provider, locks, changed };
+}
+
+test('Orbit releases operation and next visit only after the expired surcharge and one verified SERVICE return', async () => {
+  for (const loseProviderAck of [false, true]) {
+    const { op, store, provider, changed } = orbitVisitFixture();
+    changed.loseProviderAck = loseProviderAck;
+    assert.equal((await run(op, store, provider, 'SHADOW')).state, 'ELIGIBLE');
+    assert.equal(store.calls.length, 0);
+    assert.equal((await run(op, store, provider)).state, 'CANCELLED');
+    assert.equal(lk1OrbitVisitReturnVerified(store.row), true);
+    assert.equal(lk1OrbitVisitReturnVerified({ ...store.row, clientSubscriptionId: 'different' }), false);
+    assert.equal((await run(store.row, store, provider)).state, 'SKIPPED');
+    assert.equal(provider.calls.filter(call => call === 'SERVICE').length, 1);
+    assert.equal(provider.calls.includes('cancel'), false);
+  }
+});
+
+test('Orbit refuses paid, still-active or unbound checkout and respects another visit return', async () => {
+  for (const change of [
+    f => { f.provider.state.transaction.status = 'PAID'; },
+    f => { f.provider.state.transaction.cardPaymentInfo.status = 'NEW'; },
+    f => { f.provider.state.transaction.products[0].paymentBookingIds = ['another']; },
+    f => { f.provider.state.booking.paid = true; },
+    f => { f.provider.readCancelOptions = async () => ({ bookingId: f.op.bookingId,
+      cancellationOptions: { subscription: { available: true }, money: { available: true } } }); },
+    f => { f.changed.otherInFlight = true; },
+    f => { f.locks.set('lk1-free-cancel-lock:["fixture","subscription"]', {
+      _id: 'lk1-free-cancel-lock:["fixture","subscription"]', kind: 'LK1_FREE_CANCEL_LOCK_V1',
+      tenantKey: 'fixture', ownerJobKey: 'some-other-job',
+    }); },
+  ]) {
+    const f = orbitVisitFixture(); change(f);
+    assert.notEqual((await run(f.op, f.store, f.provider)).state, 'CANCELLED');
+    assert.equal(f.provider.calls.includes('SERVICE'), false);
+    assert.equal(lk1OrbitVisitReturnVerified(f.store.row), false);
+  }
+});
+
+test('Orbit reserves the visit while the provider return is missing or changed and never repeats SERVICE', async () => {
+  for (const key of ['balance', 'withoutReturn']) {
+    const f = orbitVisitFixture(); f.changed[key] = true;
+    assert.equal((await run(f.op, f.store, f.provider)).reason, 'ORBIT_VISIT_RETURN_UNVERIFIED');
+    assert.equal(f.store.row.state, 'CONFIRMED');
+    assert.equal((await run(structuredClone(f.store.row), f.store, f.provider)).reason, 'ORBIT_VISIT_RETURN_UNVERIFIED');
+    assert.equal(f.provider.calls.filter(call => call === 'SERVICE').length, 1);
+    f.changed[key] = false;
+    assert.equal((await run(structuredClone(f.store.row), f.store, f.provider)).state, 'CANCELLED');
+    assert.equal(lk1OrbitVisitReturnVerified(f.store.row), true);
+    assert.equal(f.provider.calls.filter(call => call === 'SERVICE').length, 1);
+  }
+});
+
+test('Orbit first waits for another pending write, then sends one SERVICE despite concurrent retries', async () => {
+  const f = orbitVisitFixture();
+  f.changed.otherInFlight = true;
+  assert.equal((await run(f.op, f.store, f.provider)).reason, 'ORBIT_VISIT_OTHER_OPERATION_PENDING');
+  assert.equal(f.store.row.lk1.unpaidCancellation, undefined);
+  f.changed.otherInFlight = false;
+  const retry = structuredClone(f.store.row);
+  await Promise.all([run(retry, f.store, f.provider), run(retry, f.store, f.provider)]);
+  assert.equal(f.provider.calls.filter(call => call === 'SERVICE').length, 1);
+  assert.equal(lk1OrbitVisitReturnVerified(f.store.row), true);
+});
+
+test('a delayed Orbit yield cannot delete the next attempt lock at the same timestamp', async () => {
+  const f = orbitVisitFixture();
+  const oldId = '00000000-0000-4000-8000-000000000001';
+  const nextId = '00000000-0000-4000-8000-000000000002';
+  const lockKey = 'lk1-free-cancel-lock:["fixture","subscription"]';
+  const lock = { _id: lockKey, kind: 'LK1_FREE_CANCEL_LOCK_V1', tenantKey: 'fixture', ownerJobKey: f.op._id };
+  const old = { id: oldId, phase: 'INTENT', attemptedAt: instant,
+    transactionId: f.op.lk1.checkout.transactionId, bookingId: f.op.bookingId };
+  f.store.row.phase = 'ORBIT_VISIT_RETURN_YIELDING';
+  f.store.row.lk1.unpaidCancellation = old;
+  f.locks.set(lockKey, { ...lock, orbitIntentId: oldId });
+  const oldRow = structuredClone(f.store.row), deleteOne = f.store.deleteOne;
+  let entered, resume;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const suspended = new Promise(resolve => { resume = resolve; });
+  f.store.deleteOne = async query => { entered(); await suspended; return deleteOne(query); };
+  const late = run(oldRow, f.store, f.provider);
+  await waiting;
+  f.store.row.phase = 'ORBIT_VISIT_RETURN_ACTIVE';
+  f.store.row.lk1.unpaidCancellation = { ...old, id: nextId };
+  f.locks.set(lockKey, { ...lock, orbitIntentId: nextId });
+  resume();
+  assert.equal((await late).state, 'RETRY_STORE');
+  assert.equal(f.locks.get(lockKey).orbitIntentId, nextId);
+  assert.equal(f.store.row.lk1.unpaidCancellation.id, nextId);
+  assert.equal(f.provider.calls.includes('SERVICE'), false);
+});
+
+test('a late Orbit lock acquisition removes its own orphan when the durable attempt has yielded', async () => {
+  const f = orbitVisitFixture(), updateOne = f.store.updateOne;
+  f.store.updateOne = async (query, patch, options) => {
+    if (patch.$setOnInsert?.orbitIntentId) {
+      delete f.store.row.phase;
+      delete f.store.row.lk1.unpaidCancellation;
+    }
+    return updateOne(query, patch, options);
+  };
+  assert.equal((await run(f.op, f.store, f.provider)).reason, 'ORBIT_SUBSCRIPTION_RETURN_BUSY');
+  assert.equal(f.locks.size, 0);
+  assert.equal(f.provider.calls.includes('SERVICE'), false);
 });
 
 test('scan cutoff is normalized to UTC before the Mongo string comparison', () => {

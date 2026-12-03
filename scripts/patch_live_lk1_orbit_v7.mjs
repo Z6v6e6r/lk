@@ -54,6 +54,26 @@ ${dayFallback}`);
         ));
       if (!orbitEventAllowed) {`);
   }
+  const sourceProof = fs.readFileSync(new URL('./lib/lk1UnpaidBookingCancellation.mjs', import.meta.url), 'utf8');
+  const sections = sourceProof.split(/^\/\/ (?:BEGIN|END) Orbit visit-return contract.*$/m);
+  assert.equal(sections.length, 3, 'Orbit visit-return contract drift');
+  next = sections[1].replace(/^export /gm, '') + next;
+  const releaseCheck = '  if (!released && !lk1SeatReleasedOperation(owner) && !lk1ReconciledVerified(ctx, owner)) {';
+  next = replaceOnce(next, releaseCheck,
+    releaseCheck.replace('!released', '!released && !lk1OrbitVisitReturnVerified(owner)'));
+  const rejoin = 'lk1FreeReturnedOperation(operation) || lk1SeatReleasedOperation(operation) || lk1LegacyVerified(ctx, operation)';
+  next = replaceOnce(next, rejoin, rejoin + ' || lk1OrbitVisitReturnVerified(operation)');
+  const predecessor = 'previous.lk1.freeCancellationReturn?.jobKey || previous.lk1.seatRelease?.jobKey';
+  next = replaceOnce(next, predecessor, predecessor
+    + ' || (lk1OrbitVisitReturnVerified(previous) ? "orbit-visit-return:" + previous.lk1.orbitVisitReturn.transactionId : null)');
+  const gate = `  return lk1Find(ctx, 'lk1_free_cancel_booking_gate', { kind: 'LK1_FREE_CANCEL_JOB_V1',
+    tenantKey: ctx.tenantKey, clientSubscriptionId: normalizeId(ctx.clientSubscriptionId),
+    phase: { $in: lk1FreePending } });`;
+  next = replaceOnce(next, gate, `  return lk1Find(ctx, 'lk1_free_cancel_booking_gate', {
+    tenantKey: ctx.tenantKey, clientSubscriptionId: normalizeId(ctx.clientSubscriptionId),
+    $or: [{ kind: 'LK1_FREE_CANCEL_JOB_V1', phase: { $in: lk1FreePending } },
+      { 'lk1.rule.productId': LK1_ORBIT_V7_PRODUCT_ID, phase: 'ORBIT_VISIT_RETURN_ACTIVE' }],
+  });`);
   const guard = `  if (managedExternalEventTypeId(exercise) !== "${gameType}" || exercise.maxClientsCount !== 4) {`;
   next = replaceOnce(next, guard, `  const eventType = managedExternalEventTypeId(exercise);
   const orbitCategory = resolveCategory(exercise);

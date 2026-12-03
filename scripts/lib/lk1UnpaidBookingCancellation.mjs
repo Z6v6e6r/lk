@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { lk1FreeBinding, lk1FreeBooking, lk1FreeLockKey, lk1FreeServiceDate, lk1FreeSubscription } from './lk1FreeCancellation.mjs';
+
 // LK1 money bookings are Viva ON_PLACE carriers, but only a durable LK1 SMS
 // checkout can make one eligible for automatic unpaid cancellation.
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -28,7 +31,12 @@ export function buildLk1UnpaidScanQuery({ tenantKey, cohortFrom, afterId = null,
   return { tenantKey, state: 'CONFIRMED', createdAt: { $gte: new Date(cohortFrom).toISOString() },
     category: { $in: ['group_training', 'tournament'] },
     'lk1.checkout.toPayMinor': { $gt: 0 },
-    'lk1.decision.subscriptionVisitCount': 0,
+    $and: [{ $or: [
+      { 'lk1.decision.subscriptionVisitCount': 0 },
+      { 'lk1.rule.productId': '0812fb95-970a-43ad-8475-eb3c1f48f5dd',
+        'lk1.decision.subscriptionVisitCount': 1,
+        'lk1.decision.benefit.kind': 'PARTIAL_PRICE_PERCENT_DISCOUNT' },
+    ] }],
     ...(afterId ? { _id: { $gt: afterId } } : {}),
     ...(phase === 'INTENT' ? { 'lk1.unpaidCancellation.phase': 'INTENT' }
       : phase === 'UNCLAIMED' ? { 'lk1.unpaidCancellation': { $exists: false } }
@@ -57,7 +65,8 @@ export function eligibleLk1UnpaidOperation(op, cohortFrom, now = nowIso(), allow
     || !text(lk1?.fingerprint) || lk1?.target?.eventId !== op.exerciseId
     || lk1?.target?.category !== (op.category === 'group_training' ? 'GROUP_TRAINING' : 'TOURNAMENT')
     || iso(lk1?.target?.startsAt) === null || (!allowStarted && iso(lk1.target.startsAt) <= current)
-    || lk1?.decision?.subscriptionVisitCount !== 0 || lk1?.decision?.benefit?.kind !== 'PERCENT_DISCOUNT'
+    || (!isOrbitVisitWithSurcharge(op)
+      && (lk1?.decision?.subscriptionVisitCount !== 0 || lk1?.decision?.benefit?.kind !== 'PERCENT_DISCOUNT'))
     || lk1?.visitJob || !record(intent) || !record(checkout)
     || !text(lk1.transactionId) || checkout.transactionId !== lk1.transactionId
     || !text(lk1.transactionAttemptedAt) || !Number.isSafeInteger(checkout.toPayMinor)
@@ -68,6 +77,59 @@ export function eligibleLk1UnpaidOperation(op, cohortFrom, now = nowIso(), allow
     || !/^https:\/\//.test(text(checkout.paymentUrl))) return { reason: 'BINDING_INVALID' };
   return { reason: 'ELIGIBLE' };
 }
+
+// BEGIN Orbit visit-return contract (also embedded in the Node-RED booking writers).
+export function isOrbitVisitWithSurcharge(op) {
+  const quote = op?.lk1, decision = quote?.decision, visit = decision?.gameMinutes;
+  const base = decision?.benefit?.basePriceMinor, duration = quote?.target?.durationMinutes;
+  if (!Number.isSafeInteger(base) || base <= 0 || base > 1_000_000
+    || base !== quote?.target?.basePriceMinor || !Number.isSafeInteger(duration) || duration <= 0) return false;
+  const overageBase = Math.floor(base * visit?.paidOverageMinutes / duration);
+  const charge = overageBase - Math.floor(overageBase / 2);
+  return quote?.rule?.productId === '0812fb95-970a-43ad-8475-eb3c1f48f5dd'
+    && ['group_training', 'tournament'].includes(op.category)
+    && decision?.eligible === true && decision.subscriptionVisitCount === 1
+    && decision.benefit?.kind === 'PARTIAL_PRICE_PERCENT_DISCOUNT'
+    && decision.benefit.currency === 'RUB'
+    && visit?.localDate === op.serviceDate && op.serviceDate === lk1FreeServiceDate(quote.target.startsAt)
+    && Number.isSafeInteger(visit.freeMinutes) && visit.freeMinutes >= 1 && visit.freeMinutes <= 60
+    && Number.isSafeInteger(visit.paidOverageMinutes) && visit.paidOverageMinutes > 0
+    && visit.freeMinutes + visit.paidOverageMinutes === quote.target?.durationMinutes
+    && visit.discountPercent === 50 && decision.eventDiscountPercent === 50
+    && Number.isSafeInteger(charge) && charge > 0
+    && decision.benefit.finalPriceMinor === charge && quote.transactionIntent?.discountMinor === base - charge;
+}
+
+function validOrbitVisitSnapshot(snapshot, targetPresent) {
+  return snapshot?.targetPresent === targetPresent && Number.isSafeInteger(snapshot.left)
+    && Number.isSafeInteger(snapshot.total) && snapshot.left >= 0 && snapshot.left <= snapshot.total
+    && typeof snapshot.other === 'string';
+}
+
+export function lk1OrbitVisitReturnVerified(op) {
+  if (!isOrbitVisitWithSurcharge(op) || op.state !== 'RELEASED'
+    || op.phase !== 'DONE' || op.releaseReason !== 'LK1_ORBIT_UNPAID_VISIT_RETURN_VERIFIED'
+    || op.releaseBookingId !== op.bookingId || !op.releasedBookingIds?.includes(op.bookingId)
+    || op.lk1.visitJob || !op.lk1.transactionAttemptedAt) return false;
+  const proof = op.lk1.orbitVisitReturn, intent = op.lk1.unpaidCancellation;
+  return proof?.schemaVersion === 1 && proof.method === 'SERVICE' && proof.count === 1
+    && intent?.phase === 'CANCELLED' && intent.bookingId === op.bookingId
+    && /^[a-f0-9-]{36}$/.test(intent.id || '')
+    && Number.isFinite(Date.parse(intent.dispatchAt)) && intent.transactionId === op.lk1.checkout?.transactionId
+    && intent.visitReturnBaseline != null
+    && proof.bookingId === op.bookingId && proof.transactionId === intent.transactionId
+    && proof.clientSubscriptionId === op.clientSubscriptionId
+    && proof.verifiedAt === op.releasedAt && intent.verifiedAt === op.releasedAt
+    && Number.isFinite(Date.parse(proof.verifiedAt))
+    && validOrbitVisitSnapshot(proof.before, true) && validOrbitVisitSnapshot(proof.after, false)
+    && proof.before.left === intent.visitReturnBaseline.left
+    && proof.before.total === intent.visitReturnBaseline.total
+    && proof.before.other === intent.visitReturnBaseline.other
+    && intent.visitReturnBaseline.targetPresent === true
+    && proof.after.left === proof.before.left + 1
+    && proof.after.total === proof.before.total && proof.after.other === proof.before.other;
+}
+// END Orbit visit-return contract
 
 function collectIds(value) {
   if (value === undefined || value === null || value === '') return [];
@@ -217,6 +279,207 @@ async function markReview(op, operations, attemptedAt, reason, now, shouldStop) 
   return { state: matched(ack) ? 'REVIEW' : 'RETRY_STORE', reason };
 }
 
+function expiredOrbitSurcharge(op, transaction, at) {
+  const state = classifyLk1Transaction(op, transaction, at);
+  if (state.reason !== 'DUE') return state;
+  const card = transaction.cardPaymentInfo, product = transaction.products?.[0];
+  const owner = [transaction.clientId, transaction.client?.id, transaction.client?.uuid];
+  if (!owner.includes(op.actorClientId)
+    || transaction.products?.length !== 1 || product?.id !== op.lk1.transactionIntent.productId
+    || JSON.stringify(product.paymentBookingIds) !== JSON.stringify([op.bookingId])
+    || card?.status !== 'REJECTED' || !['EXPIRED', 'CANCELLED'].includes(card.declineOutcome)
+    || transaction.possibleDoublePayment === true || transaction.deposit
+    || transaction.transactionRefunds?.length || transaction.paymentAttempts?.length
+    || transaction.receipts?.some(receipt => receipt?.status !== 'new' || receipt.printedAt
+      || receipt.closedAt || receipt.fiscalReceiptNumber || receipt.fiscalDocumentNumber || receipt.fiscalDocumentAttribute)) {
+    return { reason: 'ORBIT_SURCHARGE_CLOSURE_UNVERIFIED' };
+  }
+  return state;
+}
+
+async function claimOrbitVisitLock(operations, binding, intentId) {
+  const operationKey = binding.operationKey;
+  const stillOurs = { _id: operationKey, tenantKey: binding.tenantKey, state: 'CONFIRMED',
+    phase: 'ORBIT_VISIT_RETURN_ACTIVE', 'lk1.unpaidCancellation.id': intentId };
+  if (!await operations.findOne(stillOurs)) return false;
+  const _id = lk1FreeLockKey(binding);
+  const identity = { _id, kind: 'LK1_FREE_CANCEL_LOCK_V1', tenantKey: binding.tenantKey };
+  const ownership = { ownerJobKey: operationKey, orbitIntentId: intentId };
+  const verifyOwnership = async () => {
+    if (await operations.findOne(stillOurs)) return Boolean(await operations.findOne({ ...identity, ...ownership }));
+    await operations.deleteOne({ ...identity, ...ownership }, writeOptions);
+    return false;
+  };
+  await operations.updateOne({ _id }, { $setOnInsert: { ...identity, ...ownership } },
+    { ...writeOptions, upsert: true });
+  const lock = await operations.findOne(identity);
+  if (!lock || typeof lock.ownerJobKey !== 'string') return false;
+  if (lock.ownerJobKey === operationKey && lock.orbitIntentId === intentId) return verifyOwnership();
+  if (lock.ownerJobKey !== operationKey) {
+    const owner = await operations.findOne({ _id: lock.ownerJobKey, tenantKey: binding.tenantKey });
+    if (!owner || !['DONE', 'DECLINED'].includes(owner.phase)) return false;
+  }
+  if (!await operations.findOne(stillOurs)) return false;
+  const ack = await operations.updateOne({ ...identity, ownerJobKey: lock.ownerJobKey,
+    orbitIntentId: lock.orbitIntentId ?? { $exists: false } }, { $set: ownership }, writeOptions);
+  return matched(ack) && verifyOwnership();
+}
+
+function pendingOrbitVisitOperation(operations, op) {
+  return operations.findOne({ tenantKey: op.tenantKey, clientSubscriptionId: op.clientSubscriptionId,
+    _id: { $ne: op._id }, operationId: { $type: 'string' },
+    $or: [{ state: { $nin: ['CONFIRMED', 'RELEASED', 'FAILED'] } },
+      { 'lk1.visitJob': { $exists: true },
+        'lk1.visitJob.phase': { $nin: ['DEBIT_CONFIRMED', 'RETURN_CONFIRMED', 'DEBIT_REJECTED', 'CANCELLED_BEFORE_DEBIT'] } }],
+  });
+}
+
+async function yieldOrbitVisitLock(operations, op, intent, binding, now, shouldStop) {
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  const filter = { ...intentQuery(op, intent.attemptedAt), 'lk1.unpaidCancellation.id': intent.id,
+    'lk1.unpaidCancellation.dispatchAt': { $exists: false } };
+  if (op.phase !== 'ORBIT_VISIT_RETURN_YIELDING') {
+    const ack = await operations.updateOne({ ...filter, phase: 'ORBIT_VISIT_RETURN_ACTIVE' },
+      { $set: { phase: 'ORBIT_VISIT_RETURN_YIELDING', updatedAt: now() } }, writeOptions);
+    if (!matched(ack)) return { state: 'RETRY_STORE' };
+  }
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  await operations.deleteOne({ _id: lk1FreeLockKey(binding), kind: 'LK1_FREE_CANCEL_LOCK_V1',
+    tenantKey: binding.tenantKey, ownerJobKey: binding.operationKey, orbitIntentId: intent.id }, writeOptions);
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  const ack = await operations.updateOne({ ...filter, phase: 'ORBIT_VISIT_RETURN_YIELDING' },
+    { $set: { updatedAt: now() }, $unset: { phase: '', 'lk1.unpaidCancellation': '' } }, writeOptions);
+  return { state: matched(ack) ? 'PRECHECK_REQUIRED' : 'RETRY_STORE', reason: 'ORBIT_VISIT_OTHER_OPERATION_PENDING' };
+}
+
+async function reconcileOrbitVisitReturn({ op, operations, provider, mode, now, shouldStop }) {
+  const binding = lk1FreeBinding(op);
+  const checkTransaction = async () => expiredOrbitSurcharge(op, await provider.readTransaction(op), now());
+  const checkBooking = async () => {
+    const row = await provider.readBooking(op);
+    if (row?.paid === true || row?.isPaid === true || row?.paidAt || row?.paymentDate
+      || row?.refundedAt || row?.refundDate || row?.paidAmountMinor || row?.refundedAmountMinor) return null;
+    return lk1FreeBooking(row, binding);
+  };
+  const checkVisits = async () => lk1FreeSubscription(await provider.readSubscriptions(op), binding, op.lk1.rule.productId);
+  const canCancel = async () => {
+    const options = await provider.readCancelOptions(op);
+    return options?.bookingId === op.bookingId && options.cancellationOptions?.subscription?.available === true
+      && options.cancellationOptions.money?.available !== true
+      && options.cancellationOptions.currency?.available !== true && options.cancellationOptions.deposit?.available !== true;
+  };
+
+  let intent = op.lk1.unpaidCancellation;
+  if (op.phase === 'ORBIT_VISIT_RETURN_YIELDING' && intent?.phase === 'INTENT'
+    && intent.bookingId === op.bookingId && intent.transactionId === op.lk1.checkout.transactionId
+    && !intent.dispatchAt && /^[a-f0-9-]{36}$/.test(intent.id || '') && iso(intent.attemptedAt) !== null) {
+    return yieldOrbitVisitLock(operations, op, intent, binding, now, shouldStop);
+  }
+  const stopped = { state: intent ? 'STOPPED_AFTER_INTENT' : 'STOPPED' };
+  const transaction = await checkTransaction();
+  if (shouldStop()) return stopped;
+  if (transaction.reason !== 'DUE') {
+    if (op.phase === 'ORBIT_VISIT_RETURN_ACTIVE' && intent?.phase === 'INTENT'
+      && !intent.dispatchAt && /^[a-f0-9-]{36}$/.test(intent.id || '') && iso(intent.attemptedAt) !== null) {
+      return yieldOrbitVisitLock(operations, op, intent, binding, now, shouldStop);
+    }
+    return { state: 'SKIPPED', reason: transaction.reason };
+  }
+
+  if (!intent) {
+    if ((await checkBooking())?.cancelled !== false || !await canCancel()) {
+      return { state: 'SKIPPED', reason: 'ORBIT_VISIT_RETURN_UNAVAILABLE' };
+    }
+    if (!validOrbitVisitSnapshot(await checkVisits(), true)) {
+      return { state: 'SKIPPED', reason: 'ORBIT_VISIT_BASELINE_UNVERIFIED' };
+    }
+    if (shouldStop()) return stopped;
+    if (await pendingOrbitVisitOperation(operations, op)) {
+      return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_VISIT_OTHER_OPERATION_PENDING' };
+    }
+    if (shouldStop()) return stopped;
+    if (mode === 'SHADOW') return { state: 'ELIGIBLE' };
+    if (op.phase !== undefined) return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_VISIT_OPERATION_PHASE_CONFLICT' };
+    const attemptedAt = now();
+    intent = { id: randomUUID(), phase: 'INTENT', attemptedAt, deadlineAt: transaction.deadlineAt,
+      transactionId: op.lk1.checkout.transactionId, bookingId: op.bookingId };
+    const ack = await operations.updateOne({ _id: op._id, state: 'CONFIRMED', bookingId: op.bookingId,
+      updatedAt: op.updatedAt, 'lk1.checkout.transactionId': intent.transactionId, lk1: op.lk1,
+      phase: { $exists: false }, 'lk1.unpaidCancellation': { $exists: false } }, { $set: {
+      phase: 'ORBIT_VISIT_RETURN_ACTIVE', updatedAt: attemptedAt, 'lk1.unpaidCancellation': intent,
+    } }, writeOptions);
+    if (!matched(ack)) return { state: 'RETRY_STORE' };
+  }
+
+  if (intent.bookingId !== op.bookingId || intent.transactionId !== op.lk1.checkout.transactionId
+    || !/^[a-f0-9-]{36}$/.test(intent.id || '') || iso(intent.attemptedAt) === null
+    || (op.lk1.unpaidCancellation && op.phase !== 'ORBIT_VISIT_RETURN_ACTIVE')) {
+    return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_VISIT_INTENT_UNVERIFIED' };
+  }
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  if (!await claimOrbitVisitLock(operations, binding, intent.id)) {
+    return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_SUBSCRIPTION_RETURN_BUSY' };
+  }
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  const query = { ...intentQuery(op, intent.attemptedAt), phase: 'ORBIT_VISIT_RETURN_ACTIVE',
+    'lk1.unpaidCancellation.id': intent.id,
+    tenantKey: op.tenantKey, actorClientId: op.actorClientId, exerciseId: op.exerciseId,
+    clientSubscriptionId: op.clientSubscriptionId, 'lk1.decision': op.lk1.decision,
+    'lk1.transactionIntent': op.lk1.transactionIntent };
+
+  let before = intent.visitReturnBaseline, dispatchAt = intent.dispatchAt;
+  if (!dispatchAt) {
+    const active = (await checkBooking())?.cancelled === false;
+    before = active ? await checkVisits() : null;
+    const available = active && validOrbitVisitSnapshot(before, true) && await canCancel();
+    if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+    if (await pendingOrbitVisitOperation(operations, op)) {
+      return yieldOrbitVisitLock(operations, op, intent, binding, now, shouldStop);
+    }
+    const current = await checkTransaction();
+    if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+    if (!available || current.reason !== 'DUE' || iso(op.lk1.target.startsAt) <= iso(now())) {
+      const ack = await operations.updateOne({ ...query, 'lk1.unpaidCancellation.dispatchAt': { $exists: false } },
+        { $set: { phase: 'DECLINED', updatedAt: now(), 'lk1.unpaidCancellation.phase': 'REVIEW',
+          'lk1.unpaidCancellation.reason': 'ORBIT_VISIT_PRECHECK_CHANGED' } }, writeOptions);
+      return { state: matched(ack) ? 'REVIEW' : 'RETRY_STORE', reason: 'ORBIT_VISIT_PRECHECK_CHANGED' };
+    }
+    dispatchAt = now();
+    const ack = await operations.updateOne({ ...query, 'lk1.unpaidCancellation.dispatchAt': { $exists: false } },
+      { $set: { updatedAt: dispatchAt, 'lk1.unpaidCancellation.dispatchAt': dispatchAt,
+        'lk1.unpaidCancellation.visitReturnBaseline': before } }, writeOptions);
+    if (!matched(ack)) return { state: 'RETRY_STORE' };
+    if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+    // Only the winner of the dispatch CAS may send the return command. Recovery reads only.
+    try {
+      await provider.returnSubscriptionVisit(op, () => shouldStop() || iso(op.lk1.target.startsAt) <= iso(now()));
+    } catch { /* Reconcile by reads. */ }
+  }
+
+  if (iso(dispatchAt) === null || !validOrbitVisitSnapshot(before, true)) {
+    return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_VISIT_INTENT_UNVERIFIED' };
+  }
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  if (!(await checkBooking())?.cancelled) return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_CANCEL_OUTCOME_PENDING' };
+  const after = await checkVisits();
+  if (!validOrbitVisitSnapshot(after, false) || after.left !== before.left + 1
+    || after.total !== before.total || after.other !== before.other) {
+    return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_VISIT_RETURN_UNVERIFIED' };
+  }
+  if ((await checkTransaction()).reason !== 'DUE') return { state: 'PRECHECK_REQUIRED', reason: 'ORBIT_SURCHARGE_CLOSURE_CHANGED' };
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  const at = now();
+  const proof = { schemaVersion: 1, method: 'SERVICE', count: 1, bookingId: op.bookingId,
+    clientSubscriptionId: op.clientSubscriptionId, transactionId: intent.transactionId, before, after, verifiedAt: at };
+  const ack = await operations.updateOne({ ...query, 'lk1.unpaidCancellation.dispatchAt': dispatchAt,
+    'lk1.unpaidCancellation.visitReturnBaseline': before }, { $set: {
+    state: 'RELEASED', phase: 'DONE', releaseReason: 'LK1_ORBIT_UNPAID_VISIT_RETURN_VERIFIED', releasedAt: at, updatedAt: at,
+    releaseBookingId: op.bookingId, 'lk1.orbitVisitReturn': proof, 'lk1.unpaidCancellation.phase': 'CANCELLED',
+    'lk1.unpaidCancellation.verifiedAt': at,
+  }, $addToSet: { releasedBookingIds: op.bookingId } }, writeOptions);
+  return { state: matched(ack) ? 'CANCELLED' : 'RETRY_STORE' };
+}
+
 // One attempt per operation. The majority-committed INTENT precedes the Viva PUT.
 // A crash or unknown PUT response is reconciled by exact readback, never a second PUT.
 export async function reconcileLk1UnpaidBooking({ op, operations, provider, cohortFrom,
@@ -228,6 +491,9 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   if (eligible.reason !== 'ELIGIBLE') return { state: 'SKIPPED', reason: eligible.reason };
   if (prior && prior.phase !== 'INTENT') return { state: 'SKIPPED', reason: 'ALREADY_HANDLED' };
   if (prior && mode === 'SHADOW') return { state: 'SKIPPED', reason: 'INTENT_REQUIRES_ENFORCE_OR_REVIEW' };
+  if (isOrbitVisitWithSurcharge(op)) {
+    return reconcileOrbitVisitReturn({ op, operations, provider, mode, now, shouldStop });
+  }
   const tx = classifyLk1Transaction(op, await provider.readTransaction(op), now());
   if (shouldStop()) return { state: prior ? 'STOPPED_AFTER_INTENT' : 'STOPPED' };
   if (prior) {
@@ -303,7 +569,7 @@ export async function releaseAlreadyCancelledLk1Allowance({ op, operations, prov
   if (!['SHADOW', 'ENFORCE_NEW'].includes(mode)) return { state: 'OFF' };
   if (shouldStop()) return { state: 'STOPPED' };
   const eligible = eligibleLk1UnpaidOperation(op, cohortFrom, now(), true);
-  if (eligible.reason !== 'ELIGIBLE' || op.lk1?.unpaidCancellation
+  if (eligible.reason !== 'ELIGIBLE' || isOrbitVisitWithSurcharge(op) || op.lk1?.unpaidCancellation
     || op.lk1?.cancelledAllowanceRelease || !/^\d{4}-\d\d-\d\d$/.test(op.serviceDate || '')
     || op.serviceDate !== op.lk1.target.startsAt.slice(0, 10)
     || iso(op.updatedAt) === null) return { state: 'SKIPPED', reason: 'CANCELLED_RELEASE_BINDING_INVALID' };
@@ -381,6 +647,15 @@ export function createLk1VivaCancellationProvider({ token, baseUrl = 'https://ap
       const result = await request('GET', `${bookingPath(op)}/cancel`);
       if (result.status !== 200 || !record(result.payload)) throw new Error('CANCEL_OPTIONS_UNAVAILABLE');
       return result.payload;
+    },
+    async readSubscriptions(op) {
+      const result = await request('GET',
+        `/api/v1/clients/${encodeURIComponent(op.actorClientId)}/subscriptions?includeFinished=true&size=200&page=0`);
+      if (result.status !== 200 || !(record(result.payload) || Array.isArray(result.payload))) throw new Error('SUBSCRIPTION_READ_UNAVAILABLE');
+      return result.payload;
+    },
+    async returnSubscriptionVisit(op, shouldStop) {
+      return request('PUT', `${bookingPath(op)}/cancel`, { refundMethod: 'SERVICE', cancelExercise: false }, shouldStop);
     },
     async cancelBooking(op, shouldStop) {
       return request('PUT', `${bookingPath(op)}/cancel`, { refundMethod: 'NONE', cancelExercise: false }, shouldStop);
