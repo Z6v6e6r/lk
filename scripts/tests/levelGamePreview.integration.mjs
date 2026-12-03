@@ -239,10 +239,10 @@ try {
   const writer = new Function('msg', 'global', 'flow', 'node', 'env',
     patchLevelSplitRouter(readFileSync(new URL('../nodered_games_nodes/fn_split_router.js', import.meta.url), 'utf8')));
   const providerSink = [];
-  async function checkJoin(gameId, actor, expected, reservationId) {
+  async function checkJoin(gameId, actor, expected, reservationId, action = 'join') {
     const game = await reads.collection(games).findOne({ id: gameId });
     const range = game.settings.levelRestriction ?? (game.settings.minRating ? individual : null);
-    const msg = { _msgid: randomUUID(), statusCode: 200, payload: { id: game.booking.roomId },
+    const msg = { _msgid: randomUUID(), statusCode: 200, payload: { id: game.booking.roomId, studioId: game.booking.studioId },
       req: { headers: { authorization: 'Bearer ' + actors[actor].token } },
       _splitCtx: { action, step: 'verify_room_studio', clientId: actors[actor].id,
         clientPhone: actors[actor].phone, userAuthHeader: 'Bearer ' + actors[actor].token,
@@ -299,6 +299,8 @@ try {
   await checkJoin('public', 'outside', 201, acceptedSeat);
   await checkJoin('public', 'outside', 503, randomUUID());
   await checkJoin('public', 'outsider', 503, acceptedSeat);
+  await checkJoin('public', 'inside', 201, null, 'create');
+  await checkJoin('public', 'outside', 409, null, 'create');
   await check('Historical saved range, no revision or anchor', { ...eligible, gameId: 'history', range: effective });
   await checkJoin('history', 'inside', 201);
   await check('Private persisted invite', { ...eligible, gameId: 'private', actor: 'invitee' });
@@ -329,7 +331,7 @@ try {
   await checkJoin('private', 'outsider', 404);
   assert.equal(ratingCalls.length, beforeOff);
   assert.deepEqual(await profileDbHash(), baseline);
-  assert.equal(providerSink.length, 7);
+  assert.equal(providerSink.length, 8);
 
   const profileLog = await db.collection('system.profile').find({ appName: {
     $in: ['preview-nodered-fixture', 'preview-cup-fixture'],

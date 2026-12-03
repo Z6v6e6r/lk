@@ -54,9 +54,6 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
       res.writeHead(200, { 'content-type': 'application/json' });
       const oldRequestId = previousRequestId;
       previousRequestId = requestId;
-      const mode = resultOverrides.mode ?? 'ENFORCE';
-      const hasRange = mode !== 'OFF' && !resultOverrides.code;
-      const bounds = hasRange ? { minLevel: 2.5, maxLevel: 6 } : null;
       res.end(JSON.stringify({ schemaVersion: 1, requestId, activityId, tenantId, action,
         evaluatedAt, decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, clientId: actor.providerClientId,
         policyContract: command.policyContract, policySource: 'SETTINGS', mode: 'ENFORCE', policyRevision: 3,
