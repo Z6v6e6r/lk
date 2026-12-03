@@ -7,7 +7,7 @@ export const ORBIT_STUDIOS = [
   { id: '0ee051b1-53e2-443f-941c-9168e7b22245', name: 'Люберцы' },
   { id: '1ea77cbf-bc36-49a1-96d6-f35c216a409b', name: 'Питер' },
   { id: '3b52e87f-33bb-436b-a1e3-19a3b62b4ed2', name: 'Котельники' },
-  { id: '588b6151-f4f5-47d8-9449-80edf8cbc748', name: 'Ясенево' },
+  { id: '588b6151-f4f5-47d9-9449-80edf8cbc748', name: 'Ясенево' },
   { id: 'b44f9ebe-8f2d-47d0-abc5-7fdafaabc86f', name: 'Щербинка' },
 ] as const;
 
