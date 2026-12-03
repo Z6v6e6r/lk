@@ -84,6 +84,7 @@ function readReturnTargets(env, successUrl, failUrl) {
   return { targets, error: null };
 }
 
+const JOIN_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleGameReturn=1";
 const TRAINING_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleTrainingReturn=1";
 
 function readConfig(env) {
@@ -109,6 +110,10 @@ function readConfig(env) {
     createAudience: CREATE_AUDIENCES.has(createAudience) ? createAudience : null,
     pilotUsers: pilotUsers.users,
     pilotUsersError: pilotUsers.error,
+    joinOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_JOIN_ORIGINAL_TARGET", "false") === "true"
+      && returnTargets.targets?.lk1game?.successUrl === JOIN_BANK_RETURN
+      && returnTargets.targets?.lk1game?.failUrl === JOIN_BANK_RETURN
+      && createAudience === "pilot",
     trainingOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_TRAINING_ORIGINAL_TARGET", "false") === "true",
     returnTargets: returnTargets.targets,
     returnTargetsError: returnTargets.error,
@@ -337,6 +342,8 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 },
                 clock: { now: () => Date.now() },
                 actorToken: actor.actorToken,
+                readGames: config.joinOriginalTarget ? id => client.db(config.databaseName).collection("lk_games")
+                  .find({ id }, { readConcern: { level: "majority" }, limit: 2, maxTimeMS: 2000 }).toArray() : undefined,
                 getAdminToken: () => {
                   const context = globalContext();
                   const expiresAt = Number(context.get("vivacrm_token_expires_at") || 0);
@@ -356,6 +363,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                     returnTargets: config.returnTargets,
                     defaultReturnTarget: config.defaultReturnTarget,
                     trainingOriginalTarget: config.trainingOriginalTarget,
+                    joinOriginalTarget: config.joinOriginalTarget && config.externalGuard,
                     requireOriginalForSequentialReturn: true,
                     dispatchLeaseMs: config.dispatchLeaseMs,
                     externalGuardRequired: config.externalGuard,
@@ -394,7 +402,8 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               sequentialTraining: config.trainingOriginalTarget && config.externalGuard && config.createAudience === "pilot"
                 && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
                 && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
-              // Game checkout awaits its own owner-side slot or game resolver.
+              sequentialGames: config.joinOriginalTarget && config.externalGuard,
+              sequentialJoinOnly: config.joinOriginalTarget,
               createLifecycle,
             });
             const quoteCollection = client.db(config.databaseName).collection(groupQuote.GROUP_QUOTE_COLLECTION);
@@ -528,6 +537,23 @@ module.exports = function registerResidencyLifecycleApi(RED) {
         || actor.userId !== scope.userId) return false;
       return runtime.groupCheckout.finish(msg._residencyGroupCheckout, msg._subscriptionBooking, msg.payload,
         runtime.createPorts(actor).targets);
+    };
+
+    node.authorizeJoinContinuation = async function authorizeJoinContinuation(msg) {
+      const runtime = await node.getRuntime();
+      if (!runtime.config.joinOriginalTarget || !runtime.config.externalGuard) {
+        throw groupQuoteError(404, "RESIDENCY_JOIN_LINK_UNAVAILABLE");
+      }
+      const actor = await authenticate(msg.req, runtime.config);
+      if (!actor) throw groupQuoteError(401, "RESIDENCY_AUTH_REQUIRED");
+      const operationIds = new URL(msg.req.originalUrl || msg.req.url, "http://local.invalid").searchParams.getAll("operationId");
+      if (operationIds.length !== 1 || !msg.payload || !Object.hasOwn(msg.payload, "residencyOrderId")) {
+        throw groupQuoteError(400, "RESIDENCY_JOIN_OPERATION_INVALID");
+      }
+      return runtime.createLifecycle(actor).claimJoinBooking({
+        tenantId: actor.tenantId, userId: actor.userId, orderId: msg.payload.residencyOrderId,
+        gameId: msg.req?.params?.gameId, operationId: operationIds[0],
+      }, msg.payload);
     };
 
     node.handleHttpMessage = async function handleHttpMessage(msg) {
@@ -768,6 +794,38 @@ module.exports = function registerResidencyLifecycleApi(RED) {
   }
 
   RED.nodes.registerType("padlhub-residency-group-checkout", ResidencyGroupCheckoutNode);
+
+  function ResidencyJoinOwnerNode(config) {
+    RED.nodes.createNode(this, config);
+    const store = RED.nodes.getNode(config.store);
+    this.on("input", async (msg, send, done) => {
+      let forwarded = false;
+      try {
+        const result = await store.authorizeJoinContinuation(msg);
+        if (result.claim) {
+          msg._residencyJoinCustody = result.claim;
+          delete msg.payload.residencyOrderId;
+          forwarded = true;
+          send([msg, null]);
+          return;
+        }
+        msg.statusCode = 202;
+        msg.payload = result;
+      } catch (error) {
+        const statusCode = Number(error?.statusCode);
+        msg.statusCode = [400, 401, 404, 409].includes(statusCode) ? statusCode : 503;
+        msg.payload = { code: msg.statusCode === 503 ? "RESIDENCY_JOIN_LINK_UNAVAILABLE" : error.code };
+      } finally {
+        if (!forwarded) {
+          msg.headers = { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" };
+          send([null, msg]);
+        }
+        done?.();
+      }
+    });
+  }
+
+  RED.nodes.registerType("padlhub-residency-join-owner", ResidencyJoinOwnerNode);
 
   RED.nodes.registerType("padlhub-residency-lifecycle-store", ResidencyLifecycleStoreNode);
   RED.nodes.registerType("padlhub-residency-lifecycle-http", ResidencyLifecycleHttpNode);

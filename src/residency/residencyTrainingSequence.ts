@@ -23,6 +23,11 @@ export type SequentialIntent = TrainingIntent | GameIntent;
 export const RESIDENCY_GAME_RETURN = "phResidencyGame";
 export const GAME_BANK_TARGET = "lk1game";
 export const GAME_BANK_RETURN = "phResidencyLifecycleGameReturn";
+export const RESIDENCY_JOIN_ORDER_RETURN = "phResidencyJoinOrder";
+
+export function joinOrderReturnUrl(orderId: string, gameId: string): string {
+  return "/game_join?" + new URLSearchParams({ joinGame: gameId, [RESIDENCY_JOIN_ORDER_RETURN]: orderId });
+}
 
 function validGameTarget(game: SubscriptionPriceTarget, basePriceMinor: number) {
   const id = (value: unknown) => typeof value === "string" && /^[a-z\d._:-]{1,200}$/i.test(value) && !value.startsWith("demo-");

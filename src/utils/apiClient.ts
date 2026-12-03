@@ -3980,6 +3980,7 @@ export interface PadelSplitPaymentParams {
   paymentDeadlineMinutes?: number | null;
   expectedPricingPolicy?: Record<string, unknown> | null;
   sequentialQuote?: SplitSequentialQuote;
+  residencyOrderId?: string;
 }
 
 export interface PadelSplitPaymentModeOption {
@@ -9071,6 +9072,7 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
     paymentDeadlineMinutes: params.paymentDeadlineMinutes ?? null,
     expectedPricingPolicy: params.expectedPricingPolicy ?? null,
     ...(params.sequentialQuote ? { sequentialQuote: params.sequentialQuote } : {}),
+    ...(params.residencyOrderId ? { residencyOrderId: params.residencyOrderId } : {}),
   };
 }
 
@@ -9079,6 +9081,9 @@ function buildPadelSplitIdempotencyKey(
   params: PadelSplitJoinRecoveryIdentity,
   gameId?: string | null,
 ) {
+  if (scope === "join" && params.residencyOrderId && isUuidLike(params.residencyOrderId)) {
+    return "lk-split-join-" + params.residencyOrderId.toLowerCase().replaceAll("-", "");
+  }
   const seed = [
     scope,
     gameId,
@@ -9121,7 +9126,8 @@ function buildPadelSplitRequest(
 ) {
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
-      ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
+      ? (params.residencyOrderId ? buildPadelSplitIdempotencyKey(scope, params, gameId)
+        : getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId)))
       : buildPadelSplitIdempotencyKey(scope, params, gameId))
     : String(params.paymentRef || "").trim();
   if (params.paymentMode !== "subscription") {
@@ -9352,7 +9358,7 @@ async function requestPadelSplitSequentialJoin(
 }
 
 type PadelSplitJoinRecoveryIdentity = Pick<PadelSplitPaymentParams,
-  "date" | "fromTime" | "toTime" | "roomId" | "clientId" | "clientPhone" | "clientSubscriptionId" | "exerciseId" | "spot">;
+  "date" | "fromTime" | "toTime" | "roomId" | "clientId" | "clientPhone" | "clientSubscriptionId" | "exerciseId" | "spot" | "residencyOrderId">;
 
 function padelSplitJoinAuthChanged(): ApiResult<unknown> {
   return { data: null, status: 409, error: {
@@ -9393,14 +9399,16 @@ async function readPadelSplitSequentialJoin(
 }
 
 export function hasPadelSplitSequentialJoinAttempt(gameId: string, params: PadelSplitJoinRecoveryIdentity): boolean {
-  const operationId = getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey("join", params, gameId));
+  const base = buildPadelSplitIdempotencyKey("join", params, gameId);
+  const operationId = params.residencyOrderId ? base : getSubscriptionRejoinTracker().resolve(base);
   try { return getSplitJoinAttempts().has(operationId); } catch { return false; }
 }
 
 export async function apiReadPadelSplitSequentialJoin(gameId: string, params: PadelSplitJoinRecoveryIdentity): Promise<ApiResult<PadelSplitPaymentResult>> {
   const session = readAuthToken();
   if (!session) return { ...padelSplitJoinAuthChanged(), data: null };
-  const operationId = getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey("join", params, gameId));
+  const base = buildPadelSplitIdempotencyKey("join", params, gameId);
+  const operationId = params.residencyOrderId ? base : getSubscriptionRejoinTracker().resolve(base);
   if (!getSplitJoinAttempts().has(operationId)) {
     return { data: null, status: 404, error: { status: 404, message: "Исходная попытка не найдена в этом браузере" } };
   }

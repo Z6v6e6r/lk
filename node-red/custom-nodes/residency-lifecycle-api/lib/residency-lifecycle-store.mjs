@@ -63,6 +63,7 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     delete fields.originalTarget;
     // GROUP custody is owned by the receiving writer, outside lifecycle transitions.
     delete fields.groupC06;
+    delete fields.joinC06;
     delete fields.returnTarget;
     delete fields.requestHash;
     delete fields.idempotencyKeyHash;
@@ -89,6 +90,24 @@ export function createMongoResidencyLifecycleStore({ collection }) {
         { $lt: ["$$NOW", new Date(binding.quote.expiresAt)] },
       ] },
     }, { $set: { "groupC06.binding": clone(binding) }, $inc: { revision: 1 } }, {
+      writeConcern: { w: "majority", j: true, wtimeoutMS: 5000 },
+    });
+    return result?.acknowledged === true && result.modifiedCount === 1;
+  }
+
+  async function claimJoinBooking(order, attempt) {
+    const result = await collection.updateOne({
+      _id: order.orderId, tenantId: order.tenantId, userId: order.userId,
+      revision: order.revision, requestHash: order.requestHash, returnTarget: "lk1game",
+      state: "ACTIVE", "payment.status": "PAID",
+      "payment.providerTransactionId": attempt.purchaseTransactionId,
+      "activation.state": "ACTIVE", "activation.clientSubscriptionId": attempt.clientSubscriptionId,
+      "originalTarget.targetDigest": attempt.targetDigest, joinC06: { $exists: false },
+      $expr: { $and: [
+        { $gte: ["$$NOW", new Date(attempt.claimedAt)] },
+        { $lt: ["$$NOW", new Date(order.originalTarget.startsAt)] },
+      ] },
+    }, { $set: { joinC06: clone(attempt) }, $inc: { revision: 1 } }, {
       writeConcern: { w: "majority", j: true, wtimeoutMS: 5000 },
     });
     return result?.acknowledged === true && result.modifiedCount === 1;
@@ -140,7 +159,7 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     return rows.map((row) => clone(withoutMongoId(row)));
   }
 
-  return { findOrderByKey, getOrder, insertOrder, updateOrder, claimGroupBooking, findUnresolvedOrder, listUnresolvedOrders,
+  return { findOrderByKey, getOrder, insertOrder, updateOrder, claimGroupBooking, claimJoinBooking, findUnresolvedOrder, listUnresolvedOrders,
     listRecentOrders, findOrdersByTransactionIds, listExpiredPending };
 }
 
