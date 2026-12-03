@@ -62,6 +62,8 @@ function fixtureGame(gameId, isPrivate, options = {}) {
   const operationId = 'op-' + gameId;
   const startsAt = new Date(slot.startTs).toISOString();
   const endsAt = new Date(slot.endTs).toISOString();
+  const phone = actors.invitee.phone;
+  const invitePhone = '8 (' + phone.slice(1, 4) + ') ' + phone.slice(4, 7) + '-' + phone.slice(7, 9) + '-' + phone.slice(9);
   const saved = { schemaVersion: 1, organizerClientId: organizer, source: 'CUP_CANONICAL', ratingNumeric: 4,
     scale: 'padel-rating-grade-v1', capturedAt: anchorTime };
   const anchorFields = { levelAnchor: { ...saved, ...(options.anchorPatch ?? {}) },
@@ -73,7 +75,7 @@ function fixtureGame(gameId, isPrivate, options = {}) {
       ...(options.historical ? { updatedAt: anchorTime } : { revision: 3 }),
       organizer: { id: 'current-organizer' }, booking: { ...slot, exerciseId, vivaExerciseId: exerciseId, bookingIds: [bookingId] },
       settings: { isPrivate, levelRestriction: individual, ...(options.historical ? {} : anchorFields) },
-      invitedPhones: isPrivate ? ['8 (999) 000-00-05'] : [],
+      invitedPhones: isPrivate ? [invitePhone] : [],
       allRelatedPhones: [actors.outsider.phone], payment: { paid: true, paymentRef, paymentUrl: 'fixture-private-value' } },
     receipt: { _id: 'lk1-product:' + JSON.stringify([tenantKey, organizer, operationId]), tenantKey, actorClientId: organizer,
       operationId, bookingId, exerciseId, state: 'CONFIRMED', category: 'open_game',
