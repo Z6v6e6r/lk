@@ -429,3 +429,57 @@ test('the policy binding carries the rule product id, never a hardcoded HUB id',
   assert.equal(source.includes('LK1_PLAN_RULES_FROM'), true, 'cutover default must live in the module');
   assert.equal(GATEWAY_CONFIG.includes('lk1ProductIdentity'), false, 'no duplicated D1 priority in the gateway');
 });
+
+test('Orbit inherits the active RA rule only on its five studios and keeps separate usage identity', async () => {
+  const { ORBIT_PRODUCT_ID, ORBIT_STUDIOS: expected, patchOrbitPlanResolver } = await import('../patch_live_lk1_orbit.mjs');
+  const liveRa = { ...planRule(RA), maxActiveBookings: 8 };
+  const host = new Function('collectSubscriptionPurchaseDateEvidence',
+    patchOrbitPlanResolver(source) + '\nreturn resolveLk1Rule;'
+  )(record => ({ dates: [record.purchaseDate || '2026-12-03'], invalid: false }));
+  const rule = { formatVersion: 1, rules: [liveRa] };
+  for (const stationId of expected) {
+    const resolved = host({ owned: owned(ORBIT_PRODUCT_ID), stationId, planRules: rule });
+    assert.equal(resolved.legacy, false);
+    assert.deepEqual(resolved.rule, { ...liveRa, productId: ORBIT_PRODUCT_ID, planKey: 'orbit' });
+  }
+  for (const stationId of [undefined, 'unknown', OTHER]) {
+    const resolved = host({ owned: owned(ORBIT_PRODUCT_ID), stationId, planRules: rule });
+    assert.equal(resolved.code, 'LK1_ORBIT_STATION_UNAVAILABLE');
+    assert.equal(resolved.rule, undefined);
+    assert.equal(host({ owned: owned(RA), stationId, planRules: rule }).legacy, false);
+  }
+  const stationId = expected[0];
+  assert.equal(host({ owned: owned(ORBIT_PRODUCT_ID), stationId, planRules: null }).code, 'LK1_PRODUCT_RULE_OFF');
+  assert.equal(host({ owned: [{ productId: RA, templateId: ORBIT_PRODUCT_ID }], stationId, planRules: rule }).code, 'LK1_ORBIT_IDENTITY_UNRESOLVED');
+  assert.equal(host({ owned: [{ productId: ORBIT_PRODUCT_ID, purchaseDate: '2026-08-31' }], stationId, planRules: rule }).code, 'LK1_PRODUCT_RULE_OFF');
+});
+
+test('Orbit booking gate refuses out-of-scope targets before creating a booking', async () => {
+  const { ORBIT_PRODUCT_ID, ORBIT_STUDIOS, patchOrbitBooking } = await import('../patch_live_lk1_orbit.mjs');
+  const booking = patchOrbitBooking(hubGatewaySource() + '\n' + gatewayHooks);
+  const scope = booking.slice(0, booking.indexOf('const lk1Quote ='));
+  const check = new Function('managedExternalEventTypeId', 'identityBound',
+    scope + '\nreturn lk1OrbitExerciseRefusal;'
+  )(exercise => exercise.eventType, ctx => !!ctx.lk1ProductIdentity);
+  const selected = owned(ORBIT_PRODUCT_ID);
+  const event = { studioId: ORBIT_STUDIOS[0], eventType: 'viva:direction:4588:type:1613', maxClientsCount: 4 };
+  assert.equal(check({}, event, selected), null);
+  assert.equal(check({}, { ...event, studioId: OTHER }, selected), 'LK1_ORBIT_STATION_UNAVAILABLE');
+  assert.equal(check({}, { ...event, studio: { id: OTHER } }, selected), 'LK1_ORBIT_STATION_UNAVAILABLE');
+  assert.equal(check({}, { ...event, studioId: null }, selected), 'LK1_ORBIT_STATION_UNAVAILABLE');
+  assert.equal(check({}, { ...event, maxClientsCount: 2 }, selected), 'LK1_ORBIT_EVENT_UNAVAILABLE');
+  assert.equal(check({}, { ...event, eventType: 'viva:direction:5278:type:839' }, selected), 'LK1_ORBIT_EVENT_UNAVAILABLE');
+  assert.equal(check({ lk1ProductIdentity: { productId: ORBIT_PRODUCT_ID } }, {}, []), 'LK1_ORBIT_STATION_UNAVAILABLE');
+  assert.equal(check({}, {}, owned(RA)), null);
+});
+
+test('Orbit candidate is rebuilt only on the exact reviewed graph', {
+  skip: !process.env.LK1_ORBIT_REVIEWED_SOURCE
+}, async () => {
+  const { composeOrbitFlow } = await import('../patch_live_lk1_orbit.mjs');
+  const bytes = fs.readFileSync(process.env.LK1_ORBIT_REVIEWED_SOURCE);
+  const { changes } = composeOrbitFlow(bytes);
+  assert.equal(changes.length, 5);
+  assert.ok(changes.every(change => change.fields.length === 1 && change.fields[0] === 'func'));
+  assert.throws(() => composeOrbitFlow(Buffer.concat([bytes, Buffer.from('\n')])), /preimage drift/);
+});

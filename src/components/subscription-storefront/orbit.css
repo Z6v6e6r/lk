@@ -1,0 +1,37 @@
+.ph-orbit {
+  box-sizing: border-box;
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: clamp(1.25rem, 5vw, 4rem);
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: clamp(2rem, 6vw, 5rem);
+  border-radius: 1.5rem;
+  background: #171d19;
+  color: #f3f5eb;
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+.ph-orbit h1, .ph-orbit h2, .ph-orbit p { margin: 0 0 .75rem; }
+.ph-orbit h1 { font-size: clamp(2.75rem, 9vw, 5.5rem); line-height: 1; letter-spacing: -.06em; }
+.ph-orbit h2 { font-size: 1.5rem; }
+.ph-orbit__terms { font-size: 1.25rem; }
+.ph-orbit .ph-orbit__price { margin-top: 1.5rem; font-size: 2rem; font-weight: 700; }
+.ph-orbit button {
+  margin-top: .75rem;
+  min-height: 3rem;
+  padding: .5rem 1.1rem;
+  color: #171d19;
+  background: #d6f392;
+  border: 0;
+  border-radius: .6rem;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ph-orbit button:disabled { opacity: .7; cursor: default; }
+.ph-orbit button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.ph-orbit ul { padding: 0; margin: 0; list-style: none; }
+.ph-orbit li { padding: .45rem 0; border-bottom: 1px solid #555e56; }
+@media (max-width: 36rem) {
+  .ph-orbit { grid-template-columns: minmax(0, 1fr); }
+}

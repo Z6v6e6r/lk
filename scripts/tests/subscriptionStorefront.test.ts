@@ -715,7 +715,7 @@ test('storefront page owns the atlanty variant instead of the shared catalogue',
   const entrySource = readFileSync(new URL('../../src/subscription-storefront.tsx', import.meta.url), 'utf8');
   assert.match(entrySource, /variant=\{options\.data\?\.variant\}/);
   // Blocks fail closed on a bundle that predates the variant, so the support flag must ship.
-  assert.match(entrySource, /storefrontVariants: \['atlanty'\]/);
+  assert.match(entrySource, /storefrontVariants: \['atlanty', 'orbit'\]/);
 });
 
 test('atlanty T123 embeds the isolated loader with the club variant', () => {

@@ -1,5 +1,5 @@
 /** Explicit public offer keys; never accept a product id from a page or URL. */
-export const FAST_OFFER_KEYS = ['residency', 'ra-boost', 'friendship-two-hours', 'friendship', 'friendship-year', 'academy', 'ra', 'energy5', 'friendship-promo', 'academy-promo', 'ra-promo', 'atlanty', 'atlanty-year', 'topocraty', 'patriots', 'vsk'] as const;
+export const FAST_OFFER_KEYS = ['residency', 'ra-boost', 'orbit', 'friendship-two-hours', 'friendship', 'friendship-year', 'academy', 'ra', 'energy5', 'friendship-promo', 'academy-promo', 'ra-promo', 'atlanty', 'atlanty-year', 'topocraty', 'patriots', 'vsk'] as const;
 export const isFastOffer = (key: string) => (FAST_OFFER_KEYS as readonly string[]).includes(key);
 export function fastOfferKey(planId: string, billing: string): string | null {
   if (planId === 'ra-boost') return billing === 'weekly' ? planId : null;

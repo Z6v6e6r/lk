@@ -1,0 +1,55 @@
+<!-- Блок T123 для отдельной страницы /orbit. -->
+<div id="padlhub-orbit" role="status">Загружаем абонемент «Орбита»…</div>
+<script>
+  (async function () {
+    var root = document.getElementById("padlhub-orbit");
+    try {
+      var page = new URL(window.location.href);
+      if (page.pathname !== "/orbit" && page.pathname !== "/orbit/") throw new Error("Orbit path");
+      var channel = "prod";
+      var origin = "https://padlhub.su";
+      var directory = origin + "/lk/subscription-storefront/";
+      var file = "subscription-storefront.js";
+      var controller = new AbortController();
+      var expireManifest = setTimeout(function () { controller.abort(); }, 6000);
+      var manifest;
+      try {
+        var response = await fetch(directory + "release.json", {
+          signal: controller.signal, cache: "no-store", credentials: "omit", redirect: "error"
+        });
+        if (!response.ok) throw new Error("Storefront manifest");
+        manifest = await response.json();
+      } finally {
+        clearTimeout(expireManifest);
+      }
+      if (!manifest || manifest.sourceDirty !== false || manifest.checkoutVersion !== 1
+        || manifest.checkoutIsolationVersion !== 1 || manifest.checkoutChannel !== channel
+        || typeof manifest.version !== "string" || !manifest.version
+        || !manifest.script || manifest.script.fileName !== file
+        || !/^sha384-[A-Za-z0-9+/]{64}$/.test(manifest.script.integrity)) throw new Error("Storefront contract");
+      window.__LK_BASE_URLS__ = [origin + "/lk"];
+      window.__LK_API_BASE_URLS__ = [origin];
+      await new Promise(function (resolve, reject) {
+        var script = document.createElement("script");
+        var expiration = setTimeout(function () {
+          script.remove();
+          reject(new Error("Storefront timeout"));
+        }, 10000);
+        script.crossOrigin = "anonymous";
+        script.integrity = manifest.script.integrity;
+        script.onload = function () { clearTimeout(expiration); resolve(); };
+        script.onerror = function () { clearTimeout(expiration); reject(new Error("Storefront asset")); };
+        script.src = directory + file + "?v=" + encodeURIComponent(manifest.version);
+        document.head.appendChild(script);
+      });
+      var widget = window.LKWidgetSubscriptionStorefront;
+      if (!widget || widget.checkoutChannel !== channel || !Array.isArray(widget.storefrontVariants)
+        || widget.storefrontVariants.indexOf("orbit") === -1) throw new Error("Orbit variant");
+      root.removeAttribute("role");
+      widget.mount({ targetId: root.id });
+    } catch (_) {
+      root.setAttribute("role", "alert");
+      root.textContent = "Не удалось загрузить абонемент «Орбита». Обновите страницу.";
+    }
+  })();
+</script>

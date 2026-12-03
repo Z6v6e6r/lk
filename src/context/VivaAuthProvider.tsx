@@ -87,7 +87,18 @@ function resolvePhoneFromToken(token: string | null | undefined) {
   return extractJwtStringClaim(token, ["phone_number", "phoneNumber", "phone"]) || "";
 }
 
-export function VivaAuthProvider({ children, oauthCallbackMode = "cabinet", oauthContinuationId, initialCheckoutIdentity, onInteractiveSession }: { children: React.ReactNode; oauthCallbackMode?: "cabinet" | "current-page"; oauthContinuationId?: string; initialCheckoutIdentity?: string | null; onInteractiveSession?: (identity: string | null) => void }) {
+export function VivaAuthProvider({
+  children, oauthCallbackMode = "cabinet", oauthContinuationId, initialCheckoutIdentity,
+  onInteractiveSession, matchInitialRefresh, onInitialSessionRestored,
+}: {
+  children: React.ReactNode;
+  oauthCallbackMode?: "cabinet" | "current-page";
+  oauthContinuationId?: string;
+  initialCheckoutIdentity?: string | null;
+  onInteractiveSession?: (identity: string | null) => void;
+  matchInitialRefresh?: (token: string) => boolean;
+  onInitialSessionRestored?: (identity: string | null) => void;
+}) {
   const initialToken = useMemo(() => readVivaAccessToken(), []);
   const initialOAuthCallback = useMemo(() => {
     if (typeof window === "undefined") return false;
@@ -142,7 +153,7 @@ export function VivaAuthProvider({ children, oauthCallbackMode = "cabinet", oaut
     }
   }, []);
 
-  const refreshTokens = useCallback(async () => {
+  const refreshTokens = useCallback(async (restoreInitial = false) => {
     if (oauthCallbackPending.current) return false;
     const previousToken = readVivaAccessToken();
     if (previousToken && vivaSessionProblem(previousToken)) {
@@ -162,6 +173,7 @@ export function VivaAuthProvider({ children, oauthCallbackMode = "cabinet", oaut
       return false;
     }
 
+    const proveRestore = restoreInitial && !previousToken && matchInitialRefresh?.(refreshToken);
     try {
       const res = await fetch(buildTokenUrl(), {
         method: "POST",
@@ -182,6 +194,7 @@ export function VivaAuthProvider({ children, oauthCallbackMode = "cabinet", oaut
 
       if (readVivaAccessToken() !== previousToken || readVivaRefreshToken() !== refreshToken) return false;
       applyTokenState(data, phone, previousToken);
+      if (proveRestore) onInitialSessionRestored?.(authSessionIdentity(data.access_token, 'viva'));
       trackAnalyticsEvent("auth_token_refreshed", {
         authMode: "viva",
         expiresIn: data.expires_in ?? null,
@@ -211,7 +224,7 @@ export function VivaAuthProvider({ children, oauthCallbackMode = "cabinet", oaut
       setPhone("");
       return false;
     }
-  }, [applyTokenState, cancelRefreshTimer, phone]);
+  }, [applyTokenState, cancelRefreshTimer, matchInitialRefresh, onInitialSessionRestored, phone]);
 
   const scheduleRefresh = useCallback(async () => {
     cancelRefreshTimer();
@@ -340,7 +353,7 @@ export function VivaAuthProvider({ children, oauthCallbackMode = "cabinet", oaut
       if (shouldRestoreVivaSession(null)) {
         setIsLoading(true);
         setIsRestoringSession(true);
-        void refreshTokens().then((ok) => {
+        void refreshTokens(true).then((ok) => {
           if (ok) {
             void scheduleRefresh();
           }

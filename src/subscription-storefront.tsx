@@ -1,6 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Component, type ReactNode } from 'react';
+import { OrbitSubscriptionPage } from './components/subscription-storefront/OrbitSubscriptionPage';
+import { isOrbitStorefront } from './components/subscription-storefront/orbitOffer';
 import { SubscriptionPage } from './components/subscription-storefront/SubscriptionPage';
 import { PromoSubscriptionPage } from './components/subscription-storefront/PromoSubscriptionPage';
 import { readStorefrontPromoKey } from './components/subscription-storefront/promo';
@@ -43,6 +45,7 @@ function mount(options: MountOptions = {}) {
   const container = document.getElementById(options.targetId ?? 'padlhub-subscriptions');
   if (!container) throw new Error('Subscription storefront mount target not found');
   const localPreview = ['localhost', '127.0.0.1', ''].includes(window.location.hostname);
+  const orbitStorefront = isOrbitStorefront(window.location.pathname);
   const cabinetUrl = resolveCabinetUrl(options.data);
   const offerKey = readStorefrontPromoKey(window.location.search);
   installGlobalErrorTracking();
@@ -55,18 +58,18 @@ function mount(options: MountOptions = {}) {
   root.render(
     <StrictMode>
       <Boundary>
-        <AuthProvider>
+        {orbitStorefront ? <OrbitSubscriptionPage /> : <AuthProvider>
           {offerKey !== null ? <PromoSubscriptionPage offerKey={offerKey} cabinetUrl={cabinetUrl} onBack={options.onClose} /> : <SubscriptionPage
             cabinetUrl={cabinetUrl}
             onBack={options.onClose}
             variant={options.data?.variant}
             previewView={localPreview ? options.data?.previewView : undefined}
           />}
-        </AuthProvider>
+        </AuthProvider>}
       </Boundary>
     </StrictMode>,
   );
-  if (!localPreview || !options.data?.previewView) resumeCheckout();
+  if (!orbitStorefront && (!localPreview || !options.data?.previewView)) resumeCheckout();
 }
 
 declare global { interface Window { LKWidgetSubscriptionStorefront?: {
@@ -86,6 +89,6 @@ window.LKWidgetSubscriptionStorefront = {
     const offer = resolveZeroOffer(offerKey);
     return Boolean(offer && (offer.promo || offer.target || offer.liveProductId));
   },
-  storefrontVariants: ['atlanty'],
+  storefrontVariants: ['atlanty', 'orbit'],
 };
 export { mount, unmount };
