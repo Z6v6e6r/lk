@@ -10,7 +10,8 @@ const slot = { id: "new-display-id", date: "2030-12-03", time: "11:00", timeTo: 
   roomId: target.roomId, subServiceIds: target.subServiceIds, durationMinutes: 90, available: true };
 
 function fixture({ slots = { timeslots: [slot], complete: true }, studioId = target.stationId,
-  clocks = ["2030-12-03T07:25:00.000Z"], price = { [uuid(4)]: { total: 5500, currency: "RUB" } } } = {}) {
+  selection = target, clocks = ["2030-12-03T07:25:00.000Z"],
+  price = { [uuid(4)]: { total: 5500, currency: "RUB" } } } = {}) {
   const calls = [];
   let tick = 0;
   const ports = createVivaCupResidencyPorts({
@@ -29,7 +30,7 @@ function fixture({ slots = { timeslots: [slot], complete: true }, studioId = tar
       throw new Error("Unmapped synthetic Viva request");
     },
   });
-  return { calls, resolve: () => ports.targets.resolveGameCreate(target) };
+  return { calls, resolve: () => ports.targets.resolveGameCreate(selection) };
 }
 
 test("authoritative CREATE reads the same room and full window despite a changed display slot ID", async () => {
@@ -74,4 +75,25 @@ test("CREATE rejects another station, conflicting prices and cutoff crossed duri
     [{ clocks: ["2030-12-03T07:30:00.000Z"] }, "AVAILABLE"],
     [{ clocks: ["2030-12-03T07:30:00.000Z", "2030-12-03T07:30:00.001Z"] }, "UNAVAILABLE"],
   ]) assert.equal((await fixture(input).resolve()).state, state);
+});
+
+test("CREATE keeps the start-day Viva tariff for the court closing at midnight", async () => {
+  const selection = { ...target, startsAt: "2030-12-31T23:00:00+03:00", durationMinutes: 60 };
+  const closingSlot = { ...slot, date: "2030-12-31", time: "23:00", timeTo: "00:00",
+    endsAt: "2031-01-01T00:00:00+03:00", durationMinutes: 60 };
+  const { calls, resolve } = fixture({ selection, slots: { timeslots: [closingSlot], complete: true } });
+  assert.equal((await resolve()).state, "AVAILABLE");
+  assert.deepEqual(Object.fromEntries(calls.at(-1).url.searchParams), {
+    studioId: selection.stationId, roomId: selection.roomId, subServiceIds: selection.subServiceIds[0],
+    fromDate: "2030-12-31", fromTime: "23:00", toTime: "00:00",
+  });
+
+  const contradictory = { ...closingSlot, endsAt: "2030-12-31T00:00:00+03:00" };
+  const invalid = fixture({ selection, slots: { timeslots: [contradictory], complete: true } });
+  assert.equal((await invalid.resolve()).state, "UNKNOWN");
+  assert.ok(invalid.calls.every(call => !call.url.pathname.endsWith("/price")));
+
+  const afterClosing = fixture({ selection: { ...selection, durationMinutes: 90 } });
+  assert.equal((await afterClosing.resolve()).state, "UNAVAILABLE");
+  assert.equal(afterClosing.calls.length, 0);
 });

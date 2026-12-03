@@ -12,10 +12,12 @@ function agreed(values, shape = value => value) {
   return items.length > 0 && items.every(value => value !== null && value === items[0]) ? items[0] : null;
 }
 
-function readStartEnd(values, date) {
+function readStartEnd(values, date, closingDate = null) {
   return agreed(values, value => {
     if (typeof value !== "string") return null;
-    const scoped = localTime.test(value) && date ? date + "T" + (value.length === 5 ? value + ":00" : value) + "+03:00" : value;
+    const clockDate = closingDate && /^00:00(?::00)?$/.test(value) ? closingDate : date;
+    const scoped = localTime.test(value) && clockDate
+      ? clockDate + "T" + (value.length === 5 ? value + ":00" : value) + "+03:00" : value;
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00(?:\.000)?(?:Z|[+-]\d{2}:\d{2})$/.test(scoped)) return null;
     const parsed = Date.parse(scoped);
     return Number.isFinite(parsed) ? parsed : null;
@@ -65,9 +67,12 @@ export async function resolveResidencyCreateSlot(raw, sources, now) {
   const endsAt = startsAt + selection.durationMinutes * MINUTE;
   const date = selection.startsAt.slice(0, 10);
   const fromTime = selection.startsAt.slice(11, 16);
-  const toTime = moscowParts(endsAt).slice(11, 16);
+  const localEnd = moscowParts(endsAt);
+  const endDate = localEnd.slice(0, 10);
+  const toTime = localEnd.slice(11, 16);
+  const closesAtMidnight = endDate !== date && toTime === "00:00";
   const cutoffAt = startsAt - 30 * MINUTE;
-  if (now() > cutoffAt) return { state: "UNAVAILABLE" };
+  if ((endDate !== date && !closesAtMidnight) || now() > cutoffAt) return { state: "UNAVAILABLE" };
   const holder = await sources.profile();
   const court = await sources.room(selection);
   if (!record(court) || agreed([court.id, court.roomId]) !== selection.roomId
@@ -82,7 +87,9 @@ export async function resolveResidencyCreateSlot(raw, sources, now) {
   const observations = relevant.map(row => {
     const rowDate = row.date ?? null;
     const start = readStartEnd([row.timeFrom, row.startTime, row.startsAt, row.time], rowDate);
-    const end = readStartEnd([row.timeTo, row.endTime, row.endsAt], rowDate);
+    // Viva prices the closing slot on the start day and may return its end as a local clock.
+    const closingDate = closesAtMidnight && rowDate === date && start === startsAt ? endDate : null;
+    const end = readStartEnd([row.timeTo, row.endTime, row.endsAt], rowDate, closingDate);
     if (start === null || end === null || end <= start) return null;
     if (row.durationMinutes !== undefined && row.durationMinutes !== (end - start) / MINUTE) return null;
     if (start !== startsAt || end !== endsAt) return "OTHER";
