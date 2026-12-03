@@ -47,9 +47,8 @@ function previewEvaluate(ctx) {
     { 'Content-Type': 'application/json', 'x-cup-game-eligibility-token': env.get('LK_GAME_LEVEL_CUP_TOKEN') }, ctx.request);
 }
 
-function previewResult(ctx, result) {
-  if (!levelGameD04Result(result, ctx.request, ctx.startedAt, Date.now())) return previewUnavailable();
-  const reason = result.reason === 'GAME_CONTEXT_UNRESOLVED'
+function previewResult(ctx, result, invitationAllowed = false) {
+  const reason = ['GAME_CONTEXT_UNRESOLVED', 'GAME_RANGE_UNRESOLVED'].includes(result.reason)
     ? result.reason : null;
   const unavailable = result.code === 'SOURCE_UNAVAILABLE';
   return previewReply(unavailable && result.mode === 'ENFORCE' ? 503 : 200, {
@@ -59,8 +58,10 @@ function previewResult(ctx, result) {
       effectiveRange: result.effectiveRange === null ? null : {
         minLevel: result.effectiveRange.minLevel, maxLevel: result.effectiveRange.maxLevel,
       },
-      decision: unavailable ? 'UNAVAILABLE' : result.decision, blocksByLevel: result.mode === 'ENFORCE' && result.decision === 'DENY',
-      code: result.code, reason, retryable: result.retryable, evaluatedAt: result.evaluatedAt,
+      decision: unavailable && result.mode === 'ENFORCE' ? 'UNAVAILABLE' : invitationAllowed ? 'ALLOW' : result.decision,
+      blocksByLevel: !invitationAllowed && result.mode === 'ENFORCE' && result.decision === 'DENY',
+      code: invitationAllowed ? 'PERSONAL_INVITE_BYPASS' : result.code,
+      reason, retryable: result.retryable, evaluatedAt: result.evaluatedAt,
     },
   });
 }
@@ -84,7 +85,10 @@ if (!ctx) {
     || !levelGameBindingId(msg._msgid) || !loopback.test(cupOrigin || '')
     || (vivaOrigin !== 'https://api.vivacrm.ru' && !loopback.test(vivaOrigin))
     || typeof apiKey !== 'string' || apiKey.length < 24) return previewUnavailable();
-  msg._levelGamePreview = { gameId, tenantKey, tenantId, cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate' };
+  const invitationId = msg.req?.query?.intent === 'waitlist' ? null
+    : levelGameInvitationId(msg.req?.query?.invitationId);
+  msg._levelGamePreview = { gameId, tenantKey, tenantId, invitationId,
+    cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate' };
   return previewHttp(msg._levelGamePreview, 'profile', 'GET', vivaOrigin + '/end-user/api/v1/' + tenantId + '/profile',
     { Authorization: bearer, Accept: 'application/json' });
 }
@@ -119,8 +123,26 @@ switch (ctx.step) {
     ctx.rule = stored?.rule ?? null;
     return previewEvaluate(ctx);
   }
-  case 'evaluate':
-    return previewHttpMatches(ctx, 'POST') && msg.statusCode === 200 ? previewResult(ctx, msg.payload) : previewUnavailable();
+  case 'evaluate': {
+    const result = msg.payload;
+    if (!previewHttpMatches(ctx, 'POST') || msg.statusCode !== 200
+      || !levelGameD04Result(result, ctx.request, ctx.startedAt, Date.now())) return previewUnavailable();
+    if (!ctx.invitationId || result.mode !== 'ENFORCE' || result.code !== 'OUT_OF_RANGE') {
+      return previewResult(ctx, result);
+    }
+    ctx.invitationRead = { tenantKey: ctx.tenantKey, gameId: ctx.gameId, clientId: ctx.request.clientId,
+      invitationId: ctx.invitationId, requestId: ctx.request.requestId };
+    const read = levelGameInvitationRead(key => env.get(key), ctx.invitationRead, msg.req?.headers?.authorization);
+    if (!read) return previewUnavailable();
+    ctx.result = result;
+    return previewHttp(ctx, 'invitation', 'POST', read.url, read.headers, read.payload);
+  }
+  case 'invitation': {
+    if (!previewHttpMatches(ctx, 'POST') || msg.statusCode !== 200
+      || !levelGameD04Result(ctx.result, ctx.request, ctx.startedAt, Date.now())) return previewUnavailable();
+    const valid = levelGameInvitationResult(msg.payload, ctx.invitationRead);
+    return valid === null ? previewUnavailable() : previewResult(ctx, ctx.result, valid);
+  }
   default:
     return previewUnavailable();
 }

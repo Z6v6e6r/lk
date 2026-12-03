@@ -232,11 +232,12 @@ class Harness {
     else if (http.url.endsWith('/api/internal/game-eligibility/evaluate')) {
       assert.equal(http.headers.Authorization, undefined);
       const { action, activityId, requestId, tenantId, minLevel, maxLevel, clientId, policyContract, gameContext } = http.payload;
+      const range = minLevel === null ? null : { minLevel, maxLevel };
       payload = { schemaVersion: 1, action, activityId, requestId, tenantId,
-        decision: 'ALLOW', code: 'UNRESTRICTED', policyContract, clientId, policySource: 'SETTINGS',
+        decision: 'ALLOW', code: range ? 'ELIGIBLE' : 'UNRESTRICTED', policyContract, clientId, policySource: 'SETTINGS',
         policyRevision: 7, gameContextRevision: gameContext.revision, individualRuleState: 'RESOLVED',
-        anchor: null, networkRange: null, corridorApplied: false, effectiveRange: null,
-        individualRange: minLevel === null ? null : { minLevel, maxLevel }, rule: null,
+        anchor: null, player: null, networkRange: range && { ...range, organizerLevel: null, clampedLower: false, clampedUpper: false },
+        corridorApplied: Boolean(range), effectiveRange: range, individualRange: range, rule: range,
         enforced: true, shadow: false, mode: 'ENFORCE', retryable: false, evaluatedAt: new Date().toISOString(), ...this.levelResult };
     }
     else if (http.url.includes('/price?')) payload = { total: this.price, currency: 'RUB' };
@@ -319,7 +320,8 @@ test('LEVEL whole-court denies missing, malformed, mismatched and unavailable ad
 test('LEVEL whole-court uses authoritative OFF and cannot use a local OFF when CUP is unavailable', () => {
   const localOff = { ...levelConfig, LK_GAME_LEVEL_MODE: 'off' };
   const enabled = new Harness(localOff, true);
-  enabled.levelResult = { enforced: false, mode: 'OFF', code: 'GUARD_DISABLED' };
+  enabled.levelResult = { enforced: false, mode: 'OFF', code: 'GUARD_DISABLED',
+    corridorApplied: false, effectiveRange: null, networkRange: null, rule: null };
   assert.equal(enabled.run('reserve', managed()).payload.status, 'AWAITING_PAYMENT');
   assert.equal(evaluations(enabled).length, 1);
   assert.equal(enabled.posts().length, 1);
@@ -351,7 +353,7 @@ test('LEVEL whole-court uses exact signed rule and verified actor before dispatc
     assert.deepEqual(evaluations(h)[0].payload, {
       requestId: idFor(hash('synthetic-key')), activityId: draftId, action: 'CREATE_GAME',
       tenantId: 'iSkq6G', clientId: providerClientId, phone: '7' + syntheticPhone.join(''),
-      minLevel: rule?.minLevel ?? null, maxLevel: rule?.maxLevel ?? null, policyContract: 'level-game-corridor-v2',
+      minLevel: rule?.minLevel ?? null, maxLevel: rule?.maxLevel ?? null, policyContract: 'level-game-range-expansion-v2',
       gameContext: { revision: draftId, individualRuleState: 'RESOLVED' },
     });
     h.levelResult = { decision: 'DENY', code: 'OUT_OF_RANGE' };

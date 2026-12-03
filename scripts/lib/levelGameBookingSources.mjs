@@ -41,6 +41,21 @@ const dbMsg = Object.assign({}, msg, {`);
   return read('rule') + '\n' + source;
 }
 
+export function patchLevelFutureGameWriteAck(source) {
+  return read('rule') + '\n' + replace(source, 'const exact = (', `
+const expectedRange = ctx.update?.$setOnInsert?.["settings.levelRestriction"];
+const savedRange = record.settings?.levelRestriction;
+const exactRange = expectedRange === undefined || (expectedRange === null
+  ? savedRange === null
+  : levelGameExplicit(savedRange)?.rule?.minLevel === expectedRange.minLevel
+    && savedRange.maxLevel === expectedRange.maxLevel);
+const exact = (exactRange &&`);
+}
+
+export function levelFutureGameRangeSource() {
+  return [read('rule'), read('futureRange')].join('\n');
+}
+
 export function levelGamePolicySource() {
   return [read('rule'), read('d04'), read('access')].join('\n');
 }
@@ -82,11 +97,12 @@ export function patchLevelSplitJoinPrepare(source) {
     '  action: "join",\n  levelGameRange: rows.length === 1 ? levelGameReadRule(game.settings) : null,'
     + '\n  levelGameJoinContext: rows.length === 1 ? levelGameStoredJoinContext(game) : null,'
     + '\n  levelGameAccess: rows.length === 1 ? game : null,'
+    + '\n  levelGameReservationId: levelGameInvitationId(body.canonicalReservationId),'
     + '\n  levelGameTenant: toStr(game.tenantKey),\n  step: "token",');
-  return [read('rule'), read('d04'), source].join('\n');
+  return [levelGamePolicySource(), source].join('\n');
 }
 
-export function patchLevelSplitRouter(source) {
+export function patchLevelSplitRouter(source, cashCreateDbOutput) {
   source = replace(source, '    gameId: toStr(ctx.gameId) || null,\n    paymentRef: ctx.paymentRef,',
     '    gameId: toStr(ctx.gameId) || null,\n    paymentRef: ctx.paymentRef,'
     + '\n    ...(ctx.action === "create" && ctx.levelGameRange ? { levelRestriction: ctx.levelGameRange.rule } : {}),');
@@ -108,7 +124,7 @@ export function patchLevelSplitRouter(source) {
       + '\n      }');
   }
   const next = 'const ctx = msg._splitCtx && typeof msg._splitCtx === "object" ? msg._splitCtx : null;';
-  source = replace(source, next, next + '\nif (ctx && ["level_game_profile", "level_game_evaluate"].includes(ctx.step))'
+  source = replace(source, next, next + '\nif (ctx && ["level_game_profile", "level_game_evaluate", "level_game_invitation"].includes(ctx.step))'
     + ' return levelGameSplitRead(ctx);');
   if (source.includes('const paidJoinReadState =')) {
     source = replace(source, '    if (!paidJoinGameValid(ctx, game)) return paidJoinPending();',
@@ -120,6 +136,21 @@ export function patchLevelSplitRouter(source) {
       + '\n    delete ctx.levelGameProof;');
     source = replace(source, '    if (!claimed) return paidJoinPending();\n    ctx.step = "create_booking";',
       '    if (!claimed || !levelGameJoinProofFresh(ctx)) return paidJoinPending();\n    ctx.step = "create_booking";');
+  }
+  if (Number.isSafeInteger(cashCreateDbOutput)) {
+    source = replace(source, '    ctx.step = "create_exercise";\n    return adminRequest(ctx, "POST", "/exercises", {',
+      '    if (resolvePaymentMode(ctx.paymentMode) === "one_time" && !ctx.levelCashCreateDispatched)'
+      + ' return levelCashCreateClaim(ctx);\n    ctx.step = "create_exercise";\n    return adminRequest(ctx, "POST", "/exercises", {');
+    source = replace(source, 'const fail = (status, error, details) => {',
+      'const fail = (status, error, details) => {\n  if (msg._splitCtx?.levelCashCreateDispatched)'
+      + ' return levelCashCreatePending(msg._splitCtx);');
+    source = replace(source, next, next + '\nif (ctx && String(ctx.step).startsWith("level_cash_create_"))'
+      + ' return levelCashCreateRead(ctx);');
+    const success = '  msg.payload = responsePayload;\n  return [null, msg, msg];';
+    if (source.split(success).length !== 3) throw new Error('LEVEL cash CREATE response source drift');
+    source = source.replaceAll(success,
+      '  if (ctx.levelCashCreateDispatched) return levelCashCreateStore(ctx, responsePayload);\n' + success);
+    source = 'const LEVEL_CASH_CREATE_DB_OUTPUT = ' + cashCreateDbOutput + ';\n' + read('cashCreate') + '\n' + source;
   }
   return [levelGamePolicySource(), read('createRange'), read('split'), source].join('\n');
 }

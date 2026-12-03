@@ -1,4 +1,26 @@
 const levelGameArray = value => Array.isArray(value) ? value : [];
+const levelGameInvitationId = value => typeof value === 'string'
+  && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  ? value.toLowerCase() : null;
+
+function levelGameInvitationRead(envValue, input, authorization) {
+  const origin = envValue('PADLHUB_PLATFORM_INTERNAL_API_BASE_URL')?.replace(/\/+$/, '');
+  const token = envValue('PADLHUB_LEGACY_ROSTER_TOKEN');
+  if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}(?:\/[^\s?#]*)?$/.test(origin ?? '')
+    || origin.includes('@') || !token || token.length < 32 || !levelGameBindingId(input.requestId)) return null;
+  const { tenantKey, gameId, clientId, invitationId, reservationId } = input;
+  const url = `${origin}/${encodeURIComponent(tenantKey)}/legacy-games/${encodeURIComponent(gameId)}/roster-commands`;
+  return { url, headers: { Authorization: authorization, 'Content-Type': 'application/json',
+    'X-Phub-Legacy-Roster-Token': token, 'Idempotency-Key': 'level-invite:' + input.requestId },
+    payload: { command: 'READ_OWN_GAME_ADMISSION', clientId, ...(reservationId ? { reservationId } : { invitationId }) } };
+}
+
+function levelGameInvitationResult(result, input) {
+  return result?.tenantKey === input.tenantKey && result?.legacyGameId === input.gameId
+    && result.clientId === input.clientId && result.invitationId === (input.invitationId ?? null)
+    && result.reservationId === (input.reservationId ?? null) && typeof result.valid === 'boolean'
+    ? result.valid : null;
+}
 
 // LK1 stores Viva phone invitations in lk_games.invitedPhones.
 function levelGamePhone(value) {

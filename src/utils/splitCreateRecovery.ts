@@ -56,18 +56,20 @@ export function isAmbiguousSplitCreate(result: Result): boolean {
     || typeof data.toPayMinor !== 'number' || !Number.isSafeInteger(data.toPayMinor) || data.toPayMinor < 0;
 }
 export function confirmedSplitCreateResult(value: unknown, binding: SplitCreateResultBinding): boolean {
+  const cash = binding.clientSubscriptionId === '';
   if (!record(value) || value.schemaVersion !== 1 || value.recovery !== 'SPLIT_CREATE_RESULT_V1'
-    || value.state !== 'CONFIRMED' || value.mode !== 'create' || value.selectedPaymentMode !== 'subscription'
+    || value.state !== 'CONFIRMED' || value.mode !== 'create'
+    || value.selectedPaymentMode !== (cash ? 'one_time' : 'subscription')
     || !Object.entries(binding).filter(([key]) => key !== 'paymentRef').every(([key, expected]) => value[key] === expected)
     || !(value.referenceSource === 'STORED_RECEIPT' && typeof value.paymentRef === 'string'
         && /^[A-Za-z0-9._:-]{1,200}$/.test(value.paymentRef)
-      || value.referenceSource === 'LEGACY_OPERATION' && value.paymentRef === null && value.toPayMinor === 0)
+      || !cash && value.referenceSource === 'LEGACY_OPERATION' && value.paymentRef === null && value.toPayMinor === 0)
     || !uuid(value.exerciseId) || !uuid(value.bookingId)
     || typeof value.toPayMinor !== 'number' || !Number.isSafeInteger(value.toPayMinor)
     || typeof value.shareAmountMinor !== 'number' || !Number.isSafeInteger(value.shareAmountMinor)
     || value.shareAmountMinor < 0 || value.shareAmountMinor > 1_000_000 || value.shareAmount !== value.shareAmountMinor / 100
     || value.toPayMinor < 0 || value.toPayMinor > 1_000_000 || value.toPay !== value.toPayMinor / 100) return false;
-  if (value.toPayMinor === 0) return value.settlementState === 'CONFIRMED' && !value.paymentUrl && !value.transactionId;
+  if (value.toPayMinor === 0) return !cash && value.settlementState === 'CONFIRMED' && !value.paymentUrl && !value.transactionId;
   try {
     const url = new URL(String(value.paymentUrl));
     return value.settlementState === 'PAYMENT_REQUIRED' && uuid(value.transactionId)

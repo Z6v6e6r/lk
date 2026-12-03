@@ -30,14 +30,17 @@ function levelGameSplitGate(ctx, resume) {
   const requestId = levelGameBindingId(msg._msgid) ? msg._msgid + ':' + ctx.levelGameRequestSequence : null;
   const activityId = create ? 'split-create:' + ctx.operationId : toStr(ctx.gameId);
   const gameTenant = readEnv('PADLHUB_PLATFORM_TENANT_KEY') || tenantId;
+  const continuingReservation = !create && ctx.levelGameReservationId;
   if (!tenantId || gameTenant !== ctx.levelGameTenant || !/^Bearer\s+\S+$/i.test(ctx.userAuthHeader || '')
     || !/^[A-Za-z0-9._:-]{1,200}$/.test(requestId || '') || !/^[A-Za-z0-9._:-]{1,200}$/.test(activityId || '')
-    || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cupOrigin || '') || !adapterToken || adapterToken.length < 24
+    || (!continuingReservation
+      && (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cupOrigin || '') || !adapterToken || adapterToken.length < 24))
     || (profileOrigin !== 'https://api.vivacrm.ru' && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(profileOrigin))) {
     return levelGameSplitFailure();
   }
   ctx.levelGameRead = { resume, createTarget, previousStep: ctx.step, tenantId, gameTenant, requestId, activityId, operationId: ctx.operationId,
-    action: create ? 'CREATE_GAME' : 'JOIN_GAME',
+    // Split CREATE also enrolls the organizer as the first participant.
+    action: 'JOIN_GAME',
     profileUrl: `${profileOrigin}/end-user/api/v1/${tenantId}/profile`,
     cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate',
     rule: ctx.levelGameRange?.rule ?? null, joinContext: ctx.levelGameJoinContext };
@@ -64,7 +67,8 @@ function levelGameSplitRead(ctx) {
       || read.gameTenant !== ctx.levelGameTenant))) return levelGameSplitFailure();
   const response = msg.payload;
   const profileStep = ctx.step === 'level_game_profile';
-  const expected = profileStep ? read.profileUrl : read.cupUrl;
+  const invitationStep = ctx.step === 'level_game_invitation';
+  const expected = profileStep ? read.profileUrl : invitationStep ? read.invitationUrl : read.cupUrl;
   if (msg.error || msg.statusCode !== 200 || (msg.responseUrl !== undefined && msg.responseUrl !== expected)
     || msg.url !== expected || msg.method !== (profileStep ? 'GET' : 'POST')
     || msg.followRedirects !== false || msg.maxRedirects !== 0 || !levelGameRecord(response)) {
@@ -93,6 +97,14 @@ function levelGameSplitRead(ctx) {
       }
     }
     ctx.clientId = clientId;
+    if (read.resume === 'join' && ctx.levelGameReservationId) {
+      read.reservation = { tenantKey: read.gameTenant, gameId: read.activityId, clientId,
+        reservationId: ctx.levelGameReservationId, requestId: read.requestId };
+      const admission = levelGameInvitationRead(readEnv, read.reservation, ctx.userAuthHeader);
+      if (!admission) return levelGameSplitFailure();
+      read.invitationUrl = admission.url;
+      return levelGameSplitHttp(ctx, 'level_game_invitation', 'POST', admission.url, admission.headers, admission.payload);
+    }
     const token = readEnv('LK_GAME_LEVEL_CUP_TOKEN');
     if (!token || token.length < 24) return levelGameSplitFailure();
     const gameContext = read.resume === 'create'
@@ -107,7 +119,13 @@ function levelGameSplitRead(ctx) {
     return levelGameSplitHttp(ctx, 'level_game_evaluate', 'POST', read.cupUrl,
       { 'Content-Type': 'application/json', 'x-cup-game-eligibility-token': token }, request);
   }
-  delete ctx.levelGameRead;
+  if (invitationStep) {
+    if (levelGameInvitationResult(response, read.reservation) !== true) return levelGameSplitFailure();
+    delete ctx.levelGameRead;
+    ctx.levelGameProof = { resume: 'join', evaluatedAt: Date.now(), tenantId: read.gameTenant, clientId: read.reservation.clientId,
+      operationId: read.operationId, gameId: read.activityId, revision: read.joinContext.revision };
+    return buildBookingRequest(ctx);
+  }
   if (!read.request || (read.resume === 'create' && read.request.clientId !== ctx.clientId)) return levelGameSplitFailure();
   const code = {
     OUT_OF_RANGE: 'LEVEL_NOT_ALLOWED',
@@ -118,6 +136,10 @@ function levelGameSplitRead(ctx) {
   if (!verdict) return levelGameSplitFailure();
   if (!verdict.allow) return levelGameSplitFailure(code);
   if (verdict.code) node.warn({ code: verdict.code, mode: 'shadow' });
+  return levelGameSplitContinue(ctx, read, response);
+}
+function levelGameSplitContinue(ctx, read, response) {
+  delete ctx.levelGameRead;
   ctx.levelGameProof = { resume: read.resume, evaluatedAt: Date.parse(response.evaluatedAt),
     tenantId: ctx.levelGameTenant, clientId: read.request.clientId, operationId: read.operationId,
     ...(read.resume === 'create' ? { createTarget: read.createTarget, mode: response.mode,

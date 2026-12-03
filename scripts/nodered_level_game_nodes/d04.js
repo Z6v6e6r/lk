@@ -1,4 +1,4 @@
-const levelGamePolicyContract = 'level-game-corridor-v2';
+const levelGamePolicyContract = 'level-game-range-expansion-v2';
 const levelGameBindingId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
 const levelGameTimestamp = value => typeof value === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) && Number.isFinite(Date.parse(value))
@@ -30,17 +30,21 @@ function levelGameD04Result(result, request, startedAt, now) {
     || !levelGameTimestamp(result.evaluatedAt) || !(elapsed >= -1000 && elapsed < 10000)
     || Date.parse(result.evaluatedAt) < startedAt - 1000
     || result.enforced !== (result.mode === 'ENFORCE') || result.shadow !== (result.mode === 'SHADOW')
-    || result.anchor !== null || result.networkRange !== null) return null;
+    || result.anchor !== null) return null;
 
   const saved = result.individualRange;
   if (request.minLevel === null ? saved !== null
     : !levelGameD04Range(saved) || saved.minLevel !== request.minLevel || saved.maxLevel !== request.maxLevel) return null;
 
   const range = result.rule;
-  const noRange = range === null && result.effectiveRange === null && result.corridorApplied === false;
+  const noRange = range === null && result.effectiveRange === null && result.networkRange === null
+    && result.corridorApplied === false;
   const hasRange = levelGameD04Range(range) && saved !== null && result.corridorApplied === true
     && range.minLevel <= saved.minLevel && range.maxLevel >= saved.maxLevel
-    && result.effectiveRange?.minLevel === range.minLevel && result.effectiveRange?.maxLevel === range.maxLevel;
+    && result.effectiveRange?.minLevel === range.minLevel && result.effectiveRange?.maxLevel === range.maxLevel
+    && result.networkRange?.minLevel === range.minLevel && result.networkRange?.maxLevel === range.maxLevel
+    && result.networkRange?.organizerLevel === null && typeof result.networkRange.clampedLower === 'boolean'
+    && typeof result.networkRange.clampedUpper === 'boolean';
   if (!noRange && !hasRange) return null;
 
   if (result.mode === 'OFF') return result.decision === 'ALLOW' && result.code === 'GUARD_DISABLED'
@@ -48,14 +52,19 @@ function levelGameD04Result(result, request, startedAt, now) {
   if (!['ENFORCE', 'SHADOW'].includes(result.mode)) return null;
 
   const resolved = request.gameContext.individualRuleState === 'RESOLVED';
-  const unrestricted = resolved && (saved === null || request.action === 'CREATE_GAME');
+  const unrestricted = resolved && saved === null;
+  const create = request.action === 'CREATE_GAME';
+  const entrantLevel = result.player?.level;
+  const participantKnown = levelGameNumber(entrantLevel);
+  const inside = participantKnown && hasRange && entrantLevel >= range.minLevel && entrantLevel <= range.maxLevel;
   const allow = result.decision === 'ALLOW' && result.retryable === false
-    && ((result.code === 'UNRESTRICTED' && noRange && unrestricted)
-      || (result.code === 'ELIGIBLE' && hasRange && resolved && !unrestricted));
+    && ((result.code === 'UNRESTRICTED' && noRange && unrestricted && result.player === null)
+      || (result.code === 'ELIGIBLE' && hasRange && resolved && (create ? result.player === null : inside)));
   const deny = result.decision === 'DENY'
-    && ((result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true)
-      || (['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code)
-        && result.retryable === false && hasRange && resolved && !unrestricted));
+    && ((result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true && result.player === null)
+      || (!create && result.retryable === false && hasRange && resolved
+        && (result.code === 'OUT_OF_RANGE' ? participantKnown && !inside
+          : ['LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code) && result.player === null)));
   if (!allow && !deny) return null;
   return { allow: allow || result.mode === 'SHADOW', code: deny ? result.code : null };
 }
