@@ -20,7 +20,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const auth = useAuth();
   const offer = useMemo(() => resolveZeroOffer(offerKey)!, [offerKey]);
   const authEvent = useCheckoutAuthEvent();
-  const checkoutIdentity = authEvent.interactiveIdentity ?? authEvent.restoredIdentity;
+  const checkoutIdentity = authEvent.restoredIdentity ?? authEvent.interactiveIdentity;
   const resuming = Boolean(fast?.resume || resumeExisting);
   const verifyExistingPayment = resuming || statusOnly;
   const checkingDirectPayment = verifyExistingPayment && usesStrictDirectCheckout(offerKey);
