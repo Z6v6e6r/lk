@@ -1469,7 +1469,8 @@ test('request-invalid diagnostics cover each first failed predicate with only it
     assert.deepEqual(msg.payload,{error:{code:'PRICE_PREVIEW_REQUEST_INVALID'}});
     assert.equal(ctx.auth,undefined);assert.equal(ctx.target,undefined);
     assert(!JSON.stringify(event).includes('SYNTHETIC_PRIVATE'));
-    assert(!JSON.stringify(event).includes('2099-'));
+    // A server-minted UUID may contain the same four digits; the input includes a calendar date.
+    assert.doesNotMatch(JSON.stringify(event), /2099-\d{2}-\d{2}(?:T|\b)/);
     assert(!JSON.stringify(event).includes(validationUuid(1)));
     assert.deepEqual(sanitizeEvent(event),event);
   }
