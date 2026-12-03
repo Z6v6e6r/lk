@@ -72,9 +72,13 @@ test('scoped admission cannot submit to PostgreSQL before the Mongo authority re
     req: request, payload: { command: 'JOIN_GAME' },
   });
   assert.equal(stopped[1].payload.code, 'LEGACY_GAME_WRITER_HOLD');
-  const candidate = run('prepare', 'fn_legacy_roster_bridge_prepare.js', {
+  const [, missingFence] = run('prepare', 'fn_legacy_roster_bridge_prepare.js', {
     req: request, payload: { command: 'JOIN_GAME' },
   }, { ...env, PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED: 'true' });
+  assert.equal(missingFence.payload.code, 'LEGACY_GAME_WRITER_HOLD');
+  const candidate = run('prepare', 'fn_legacy_roster_bridge_prepare.js', {
+    req: request, payload: { command: 'JOIN_GAME' },
+  }, { ...env, PADLHUB_LEGACY_ROSTER_FENCE_ENABLED: 'true', PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED: 'true' });
   assert.equal(candidate[0], null);
   assert.equal(candidate[1], null);
   assert.deepEqual(candidate[2].payload, {

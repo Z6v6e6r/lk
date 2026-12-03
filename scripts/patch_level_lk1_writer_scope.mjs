@@ -16,7 +16,7 @@ function replace(source, anchor, replacement) {
 
 const guardLegacy = `
 const levelRequestGame = String(msg.req?.params?.gameId || "").trim();
-if (levelScopeRaw && (!levelScope || levelGame(levelRequestGame))) {
+if (levelEnv("PADLHUB_LEGACY_ROSTER_FENCE_ENABLED") === "true" && (!levelScope || levelGame(levelRequestGame))) {
   msg.statusCode = 409;
   msg.headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
   msg.payload = { code: "LEGACY_GAME_WRITER_HOLD", error: "Операция ожидает сверки владельца состава." };
@@ -46,6 +46,7 @@ const prepare = (source) => {
   const allowed = isRead
     ? levelEnv("PADLHUB_LEGACY_ROSTER_CONTINUATION_ENABLED") === "true"
     : command === "JOIN_GAME" && !invitationId &&
+      levelEnv("PADLHUB_LEGACY_ROSTER_FENCE_ENABLED") === "true" &&
       levelEnv("PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED") === "true";
   if (!scopeGame || !allowed || !levelTransport(baseUrl)) {
     return respond(503, "LEGACY_GAME_WRITER_HOLD", "Каноническая операция ожидает допуска.");
