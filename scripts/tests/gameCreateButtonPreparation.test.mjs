@@ -56,6 +56,7 @@ function harness(stage) {
     buildBaseRedirectUrl: () => 'synthetic-url', PAYMENT_REF_QUERY_KEY: 'ref', activeSplitPaymentPromoConfig: { enabled: false },
     paymentAmount: 8000, splitShareCount: 4, DEFAULT_PADEL_SPLIT_PAYMENT_PROMO_CONFIG: { baseShareAmount: 2000 },
     resolveSplitBaseShareAmount: () => 2000, splitHasEligibleSubscriptions: true,
+    splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {} },
     SPLIT_OPEN_GAME_DIRECTION_ID: 4588, SPLIT_OPEN_GAME_EXERCISE_TYPE_ID: 1613,
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
@@ -346,4 +347,23 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   owner.abort();
   read.resolve({ data: [] });
   await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('new Residency CREATE requires a confirmed quote and forwards the selected ID once', async () => {
+  const h = harness('slot');
+  h.context.apiFetchMasterServiceTimeslots = async () => ({ data: [] });
+  h.context.splitSubscriptions = [{ subscriptionId: 'subscription', residencyGameCandidate: true }];
+  await h.submit();
+  assert.equal(h.state.writes, 0);
+  assert.match(h.state.error, /Цена по резидентству не подтверждена/);
+  h.context.publicSplitPricePreview.bySubscriptionId.subscription = { state: 'available', amountMinor: 61250 };
+  h.context.apiCreatePadelSplitGamePayment = async parameters => {
+    assert.equal(parameters.clientSubscriptionId, 'subscription');
+    assert.equal(parameters.paymentMode, 'subscription');
+    assert.equal(parameters.shareAmount, 2000);
+    h.state.writes++;
+    return { error: { message: 'synthetic stop' } };
+  };
+  await h.submit();
+  assert.equal(h.state.writes, 1);
 });

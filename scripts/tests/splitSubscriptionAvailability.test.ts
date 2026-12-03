@@ -12,6 +12,12 @@ import {
   resolveSplitSubscriptionUnavailableMessage,
 } from "../../src/components/games/splitSubscriptionAvailability.ts";
 
+import { includeResidencyGameSubscriptions } from "../../src/components/games/residencyGameDiscovery.ts";
+import type { Subscription } from "../../src/utils/apiClient.ts";
+import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
+import { createJoinSubscriptionPriceTarget, createSubscriptionPriceTarget,
+  subscriptionPricePreview, subscriptionPriceSelectionKey } from "../../src/components/games/subscriptionPricePreview.ts";
+
 const openGameCategory = {
   hasStudioLimitation: false,
   availableStudios: [],
@@ -337,4 +343,85 @@ test("unsupported and inconsistent lifecycle states stay fail-closed", () => {
     visitsLeft: 30,
     availableMinutes: null,
   }, "2026-08-01"), "UNAVAILABLE");
+});
+
+const gameDate = "2026-12-10";
+const residencyRow = (n: number, patch: Partial<Subscription> & { productId?: string } = {}) => ({
+  ...openGameCategory,
+  hasTypeLimitation: true,
+  availableTypes: [],
+  hasDirectionLimitation: true,
+  availableDirections: [],
+  subscriptionId: `93c5a63d-a14c-43ab-bd61-${String(n).padStart(12, "0")}`,
+  name: null,
+  status: "ACTIVE",
+  expirationDate: "2026-12-30",
+  visitsLeft: 0,
+  availableMinutes: 0,
+  ...patch,
+}) as Subscription;
+
+test("verified paid and legacy Residency reach CREATE and JOIN quotes even without Viva category or visits", async () => {
+  const paid = residencyRow(1, { status: "NEW", cost: 79000, productId: RESIDENCY_PRODUCT_ID });
+  const legacy = residencyRow(2, { cost: 0, expirationDate: null });
+  const categoryIds = buildSplitComparableIdSet([1613]);
+  const directions = buildSplitComparableIdSet([4588]);
+  const targets = [createSubscriptionPriceTarget({ slotId: "slot", stationId: "station", roomId: "room", masterServiceId: "master",
+    subServiceIds: ["service"], date: gameDate, fromTime: "10:00", durationMinutes: 60, shareCount: 4 }),
+  createJoinSubscriptionPriceTarget({ gameId: "game", date: gameDate, fromTime: "10:00", durationMinutes: 60 })];
+  for (const [index, target] of targets.entries()) {
+    assert.ok(target);
+    for (const row of [paid, legacy]) {
+      const ordinary = index === 0
+        ? filterSplitEligibleSubscriptions([row], categoryIds, directions, "station", 1, 60, gameDate)
+        : filterSplitCategoryCompatibleSubscriptions([row], categoryIds, directions, "station");
+      assert.deepEqual(ordinary, []);
+      const lookedUp: string[] = [];
+      const choices = await includeResidencyGameSubscriptions([row], ordinary, async id => {
+        lookedUp.push(id);
+        return RESIDENCY_PRODUCT_ID;
+      }, () => true);
+      assert.deepEqual(lookedUp, [row.subscriptionId]);
+      assert.equal(choices[0]?.residencyGameCandidate, true);
+      const selectionKey = subscriptionPriceSelectionKey(target);
+      const input = { selectionKey, subscriptionIds: choices.map(choice => choice.subscriptionId), durationMinutes: 60,
+        loading: false, now: 1000 };
+      const quote = { subscriptionId: row.subscriptionId, selectionKey, status: "AVAILABLE" as const,
+        basePriceMinor: 87500, amountMinor: 61250, paidMinutes: 60, freeMinutes: 0,
+        reasonCode: "", evaluatedAt: 1000, expiresAt: 2000 };
+      assert.equal(subscriptionPricePreview({ ...input, quotes: [quote] }).amountMinor, 61250);
+      assert.equal(subscriptionPricePreview({ ...input, quotes: null }).amountMinor, null);
+      assert.equal(subscriptionPricePreview({ ...input, quotes: [{ ...quote, status: "UNAVAILABLE", amountMinor: null }] }).state, "unavailable");
+    }
+  }
+});
+
+test("expired, refunded and absent rights leave ordinary options intact", async () => {
+  const ordinary = residencyRow(10, { ...openGameCategory, name: "Абонемент", visitsLeft: 2, productId: "ordinary" });
+  const expired = residencyRow(11, { status: "EXPIRED", expirationDate: "2026-12-09", productId: RESIDENCY_PRODUCT_ID });
+  const refunded = residencyRow(12, { status: "REFUNDED", productId: RESIDENCY_PRODUCT_ID });
+  const missing = residencyRow(13, { name: "Резидентство" });
+  const lookedUp: string[] = [];
+  const choices = await includeResidencyGameSubscriptions([ordinary, expired, refunded, missing], [ordinary], async id => {
+    lookedUp.push(id);
+    return undefined;
+  }, () => true);
+  assert.deepEqual(lookedUp, [missing.subscriptionId]);
+  assert.deepEqual(choices, [ordinary]);
+  const afterFailure = await includeResidencyGameSubscriptions([missing], [ordinary], async () => {
+    throw new Error("metadata unavailable");
+  }, () => true);
+  assert.deepEqual(afterFailure, [ordinary]);
+});
+
+test("a Residency candidate never displaces a full ordinary quote batch", async () => {
+  const ordinary = Array.from({ length: 20 }, (_, n) => residencyRow(100 + n));
+  const residency = residencyRow(5, { productId: RESIDENCY_PRODUCT_ID });
+  assert.deepEqual(await includeResidencyGameSubscriptions([residency], ordinary, async () => RESIDENCY_PRODUCT_ID,
+    () => true), ordinary);
+});
+
+test("explicit Residency cannot fall through as a Viva visit product when verification is unavailable", async () => {
+  const residency = residencyRow(6, { ...openGameCategory, visitsLeft: 2, productId: RESIDENCY_PRODUCT_ID });
+  assert.deepEqual(await includeResidencyGameSubscriptions([residency], [residency], async () => undefined, () => true), []);
 });

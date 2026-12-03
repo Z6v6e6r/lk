@@ -50,6 +50,9 @@ import {
   buildSplitComparableIdSet,
   filterSplitCategoryCompatibleSubscriptions,
 } from "./splitSubscriptionAvailability";
+import { excludeDeclaredResidencyFromVisitOptions } from "./residencyGameDiscovery";
+import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
+import { readAuthToken } from "../../utils/authTokenStorage";
 import { shouldSkipRecentSplitGameRosterSync } from "./recentPaidGameStability";
 import {
   resolveSubscriptionCategoryDailyLimitErrorMessage,
@@ -1018,6 +1021,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
 
   const loadSplitSubscriptionOptions = useCallback(async () => {
     const requestId = ++subscriptionOptionsRequestRef.current;
+    const auth = readAuthToken();
+    const isCurrent = () => subscriptionOptionsRequestRef.current === requestId && readAuthToken() === auth;
     if (subscriptionUsageShadowEnabled) {
       setSplitSubscriptionsLoading(false);
       setSplitSubscriptionsError(null);
@@ -1045,7 +1050,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     setSplitSubscriptionsError(null);
     try {
       const subscriptionsResult = await apiFetchSubscriptions();
-      if (subscriptionOptionsRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setSplitSubscriptionOptions([]);
         setSplitSubscriptionsError(
@@ -1057,13 +1062,14 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       const subscriptions = Array.isArray(subscriptionsResult.data?.content)
         ? subscriptionsResult.data.content
         : [];
-      const eligible = filterSplitCategoryCompatibleSubscriptions(
+      const ordinary = excludeDeclaredResidencyFromVisitOptions(filterSplitCategoryCompatibleSubscriptions(
         subscriptions,
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_EXERCISE_TYPE_ID]),
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
         studioId,
-      );
-      const options = await Promise.all(eligible.map(async (subscription) => {
+      ));
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent);
+      const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
         let resolvedName = String(subscription.name || "").trim();
@@ -1081,16 +1087,25 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           balanceLabel: formatSplitJoinSubscriptionBalance(subscription),
         };
       }));
-      if (subscriptionOptionsRequestRef.current !== requestId) return;
-      setSplitSubscriptionOptions(
-        options.filter((option): option is SplitJoinSubscriptionOption => Boolean(option)),
-      );
+      if (!isCurrent()) return;
+      const existing = options.filter((option): option is SplitJoinSubscriptionOption => Boolean(option));
+      setSplitSubscriptionOptions(existing);
+      if (existing.length > 0) setSplitSubscriptionsLoading(false);
+      const confirmed = await discovered;
+      if (!isCurrent()) return;
+      const shown = new Set(existing.map(option => option.subscriptionId));
+      const added = confirmed.filter(item => item.residencyGameCandidate && !shown.has(item.subscriptionId));
+      setSplitSubscriptionOptions([...existing, ...added.map(item => ({
+        subscriptionId: item.subscriptionId,
+        name: item.name || "Резидентство ПадлхАБ",
+        balanceLabel: "Скидка без списания посещения",
+      }))]);
     } catch {
-      if (subscriptionOptionsRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       setSplitSubscriptionOptions([]);
       setSplitSubscriptionsError("Не удалось получить абонементы");
     } finally {
-      if (subscriptionOptionsRequestRef.current === requestId) setSplitSubscriptionsLoading(false);
+      if (isCurrent()) setSplitSubscriptionsLoading(false);
     }
   }, [game, myDecision, profile, subscriptionUsageShadowEnabled]);
 
