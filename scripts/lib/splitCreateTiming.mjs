@@ -33,6 +33,33 @@ export const SPLIT_CREATE_RECEIPT_FIELD = `
         deadlineAt: msg._splitCtx.deadlineAt, assembleDeadlineAt: msg._splitCtx.assembleDeadlineAt }
     } : {}),
     // SPLIT_CREATE_RECEIPT_V1_END`;
+
+function splitCreateBusinessSourceBounds(source) {
+  const marker = '// SPLIT_CREATE_TIMING_V1\n';
+  if (!source.startsWith(marker)) return [0, source.length];
+  const call = '(' + splitCreateTiming.toString() + ')(msg, global, node, ';
+  const prefix = marker + call + 'false, ';
+  const open = ", typeof splitCreateTimingCrypto === 'undefined' ? null : splitCreateTimingCrypto);\ntry {\n";
+  const end = source.indexOf(open, prefix.length);
+  if (!source.startsWith(prefix) || end < 0) throw Error('Split create timing source drift');
+  const stages = source.slice(prefix.length, end);
+  const close = '\n} finally {\n' + call + 'true, ' + stages
+    + ", typeof splitCreateTimingCrypto === 'undefined' ? null : splitCreateTimingCrypto);\n}\n";
+  if (!/^\["(?:split|subscription):[a-z0-9_]+"(?:,"(?:split|subscription):[a-z0-9_]+")*\]$/.test(stages)
+    || !source.endsWith(close)) throw Error('Split create timing source drift');
+  return [end + open.length, source.length - close.length];
+}
+
+export function readSplitCreateBusinessSource(source) {
+  const [start, end] = splitCreateBusinessSourceBounds(source);
+  return source.slice(start, end);
+}
+
+export function patchSplitCreateBusinessSource(source, patch) {
+  const [start, end] = splitCreateBusinessSourceBounds(source);
+  return source.slice(0, start) + patch(source.slice(start, end)) + source.slice(end);
+}
+
 export function instrumentSplitCreateTimings(flow) {
   const sources = SPLIT_CREATE_TIMING_TARGETS.map(id => {
     const n = flow.find(n => n.id === id);

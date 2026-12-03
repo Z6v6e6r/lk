@@ -7,6 +7,7 @@ import { TRIAL_BOOKING_ID } from './prepare_trial_group_eligibility_candidate.mj
 import { SPLIT_CREATE_RESULT_IDS, splitCreateResultFunctionSource } from './lib/splitCreateResultFlow.mjs';
 import { composeLevelGamePreviewCandidate } from './prepare_level_game_preview_candidate.mjs';
 import { FUTURE_VISIBILITY_NODE_IDS } from './patch_live_game_future_visibility.mjs';
+import { patchSplitCreateBusinessSource } from './lib/splitCreateTiming.mjs';
 
 const gamePatches = {
   create: patchLevelGameCreate,
@@ -45,7 +46,8 @@ export function composeLevelIntegrationCandidate(flow, expected) {
       || node.disabled === true || node.d === true || originalGameNodes.has(node.id) || sha(node.func) !== pin.sha256) {
       throw new Error('LEVEL game writer drift: ' + role);
     }
-    const func = patch(node.func, role === 'splitRouter' && resultReader ? node.outputs : undefined);
+    const func = patchSplitCreateBusinessSource(node.func, source =>
+      patch(source, role === 'splitRouter' && resultReader ? node.outputs : undefined));
     new Function('msg', 'global', 'flow', 'node', 'env', func);
     originalGameNodes.set(node.id, func);
   }
@@ -72,7 +74,7 @@ export function composeLevelIntegrationCandidate(flow, expected) {
       return { ...node, func: splitCreateResultFunctionSource() };
     }
     if (node.id !== TRIAL_BOOKING_ID) return node;
-    const func = patchLevelHubCreateRange(node.func);
+    const func = patchSplitCreateBusinessSource(node.func, patchLevelHubCreateRange);
     if (func === node.func) return node;
     new Function('msg', 'global', 'flow', 'node', 'env', func);
     return { ...node, func };

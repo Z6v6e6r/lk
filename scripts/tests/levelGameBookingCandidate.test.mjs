@@ -6,6 +6,8 @@ import { composePaidJoinRouter } from '../patch_live_paid_join_recovery.mjs';
 import { composeLevelIntegrationCandidate } from '../prepare_level_integration_candidate.mjs';
 import { trialGroupNodes, TRIAL_BOOKING_ID } from '../prepare_trial_group_eligibility_candidate.mjs';
 import { patchLevelGameCreate, patchLevelSplitCreatePrepare, patchLevelSplitRouter } from '../lib/levelGameBookingSources.mjs';
+import { readSplitCreateBusinessSource } from '../lib/splitCreateTiming.mjs';
+import { buildExactGraphContract, validateReviewedFlowContract } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
 const read = name => fs.readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const source = name => read('nodered_games_nodes/' + name + '.js');
@@ -118,7 +120,7 @@ function splitFixture(fn, action, paymentMode, patch = {}) {
 function splitDecision(fn, msg, code, patch = {}) {
   msg.responseUrl = msg.url;
   msg.statusCode = 200;
-  msg.payload = { id: 'synthetic-actor', phone: '79990000000' };
+  msg.payload = { id: msg._splitCtx.clientId, phone: '79990000000' };
   const result = fn(msg);
   assert.ok(result[0]);
   assert.match(msg.url, /internal\/game-eligibility\/evaluate$/);
@@ -350,4 +352,96 @@ test('the combined candidate pins game, group and paid recovery source without u
   assert.equal(withPreview.find(node => node.url === '/lk/games/:gameId/level-eligibility').method, 'get');
   assert.throws(() => composeLevelIntegrationCandidate(flow, { ...pins,
     games: { ...pins.games, preview: { ...preview, gameFindId: operationRead.id } } }), /canonical/);
+});
+
+const diskCapture = process.env.LK_LEVEL_147_DISK_CAPTURE;
+
+test('captured 147 graph composes with the existing residency and SPLIT CREATE owners', { skip: !diskCapture }, () => {
+  const liveBytes = fs.readFileSync(diskCapture);
+  assert.equal(sha(liveBytes), '339b1cb39b9245d984a2c0ba57c766aaa2b39dbdc3b4649bfd832d33d263f03c');
+  const input = JSON.parse(liveBytes);
+  const expected = {
+    graphSha256: 'a22cb2cf7daa0390a76ea8af7bcecbe8788927996d7e7a94b20f4cf5b4e12745',
+    games: {
+      create: { id: 'e656cff36a8cd210', sha256: '04fe048cc48ffb7034f3c4f0eac56fb68ccf8e1d7a3f7fafcef6074301ffed0a' },
+      patch: { id: 'e0d7883bc1a9fa8c', sha256: 'c35d0d3c92e85cacd8b2eed3cb71a1f18adad31943571b923080677593824f21' },
+      splitCreate: { id: 'f3f9a60354d394da', sha256: 'c30cd6a761c258331b36a59d287c3170b916b534bf0326aa28d0783c981a7a33' },
+      splitJoin: { id: 'e92e68bf3f08a70c', sha256: '8b312b97a75112d8e10d13642be649cd795f77a506c4925152338b6854c2b074' },
+      splitRouter: { id: '8f7bd5b482fe9763', sha256: '3ae07c4d384cefb089c0ce03abf9c47ab55542f4a67fb2277e662da54f27dd1e' },
+      preview: { gameFindId: '8b64bb43086a39e1', operationFindId: 'lk_split_create_result_find_20261113' },
+    },
+    training: { managed: '3cc9084d248b071214701a4ee7011ffe34895f479d9ac04959a1c1e25dc51765',
+      trial: '0023725f5fb81f3ca60baae9df94906fd8a55059318cba7780bae4f166781378' },
+  };
+  const candidate = composeLevelIntegrationCandidate(input, expected);
+  const original = new Map(input.map(n => [n.id, n]));
+  const composed = new Map(candidate.map(n => [n.id, n]));
+  const allowedChanges = [
+    ...Object.entries(expected.games).filter(([role]) => role !== 'preview')
+      .map(([role, { id }]) => ({ id, fields: role === 'splitRouter' ? ['func', 'outputs', 'wires'] : ['func'] })),
+    ...[TRIAL_BOOKING_ID, 'lk_trial_group_20261002_router', 'lk_split_create_result_handler_20261113']
+      .map(id => ({ id, fields: ['func'] })),
+  ];
+  const added = candidate.filter(n => !original.has(n.id));
+  assert.equal(added.length, 21);
+  assert.ok(added.every(n => /^lk_level_(?:group_local|cash_split_create|game_preview)_/.test(n.id)));
+  const candidateBytes = Buffer.from(JSON.stringify(candidate, null, 2) + '\n');
+  const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId: 'local-level-b3-20261203',
+    allowedChanges, allowedAdditionIds: added.map(n => n.id) });
+  validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
+  const restore = new Set(allowedChanges.map(n => n.id));
+  const reverse = candidate.filter(n => original.has(n.id)).map(n => restore.has(n.id) ? original.get(n.id) : n);
+  assert.equal(sha(JSON.stringify(reverse)), expected.graphSha256);
+  assert.throws(() => composeLevelIntegrationCandidate([...input].reverse(), expected), /base graph drift/);
+
+  const hub = composed.get(TRIAL_BOOKING_ID).func;
+  const hubSource = readSplitCreateBusinessSource(hub);
+  const originalHub = readSplitCreateBusinessSource(original.get(TRIAL_BOOKING_ID).func);
+  for (const [start, end] of [
+    ['// SPLIT_CREATE_RECEIPT_V1_BEGIN', '// SPLIT_CREATE_RECEIPT_V1_END'],
+    ["if (ctx.step==='residency_context') {", '// Read-only payment recovery for a Friendship'],
+  ]) {
+    const a = originalHub.indexOf(start), b = originalHub.indexOf(end, a + 1);
+    assert.ok(a >= 0 && b > a, start);
+    assert.ok(hubSource.includes(originalHub.slice(a, b + end.length)), start);
+  }
+  assert.throws(() => readSplitCreateBusinessSource(hub.replace('finally', 'catch (err)')), /timing source drift/);
+
+  const prepare = testRuntime(composed.get(expected.games.splitCreate.id).func);
+  const mismatch = prepare({ req: { query: { operationId: 'lk-split-create-aaa' },
+    headers: { 'idempotency-key': 'lk-split-create-bbb' } }, payload: {} });
+  assert.equal(mismatch[1].payload.details.code, 'LEVEL_OPERATION_MISMATCH');
+  const malformed = prepare({ payload: { settings: { levelRestriction: { minLevel: 6 } } } });
+  assert.equal(malformed[1].payload.details.code, 'LEVEL_RULE_INVALID');
+
+  const router = composed.get(expected.games.splitRouter.id);
+  const run = testRuntime(router.func);
+  const [actor, station, room] = [1, 2, 3].map(n => `11111111-1111-4111-8111-00000000000${n}`);
+  const binding = { clientId: actor, studioId: station, roomId: room, operationId: 'lk-split-create-captured',
+    paymentRef: 'fixture-captured-payment', totalAmount: 400 };
+  const denied = splitFixture(run, 'create', 'one_time', binding);
+  assert.equal(splitDecision(run, denied, 'OUT_OF_RANGE')[1].payload.details.code, 'LEVEL_NOT_ALLOWED');
+  const unavailable = splitFixture(run, 'create', 'one_time', binding);
+  assert.equal(splitDecision(run, unavailable, 'SOURCE_UNAVAILABLE')[1].statusCode, 503);
+
+  const cash = splitFixture(run, 'create', 'one_time', binding);
+  const claim = splitDecision(run, cash, 'ELIGIBLE');
+  assert.equal(claim[0], null);
+  const journalOutput = original.get(expected.games.splitRouter.id).outputs;
+  const write = claim[journalOutput];
+  assert.equal(write.payload[2].writeConcern.w, 'majority');
+  assert.deepEqual(write.payload[1].$setOnInsert.levelRestriction, rule);
+  const duplicate = run({ ...structuredClone(write), payload: { acknowledged: true, upsertedCount: 0, matchedCount: 1 } });
+  assert.equal(duplicate[1].statusCode, 202);
+  assert.equal(duplicate[0], null);
+  const ack = run({ ...write, payload: { acknowledged: true, upsertedCount: 1, matchedCount: 0, upsertedId: write.payload[0]._id } });
+  assert.equal(ack[0].method, 'POST');
+  assert.match(ack[0].url, /\/exercises$/);
+
+  const subscription = splitFixture(run, 'create', 'subscription', binding);
+  const routed = splitDecision(run, subscription, 'ELIGIBLE');
+  assert.equal(routed[0], null);
+  assert.equal(routed[3]._subscriptionBooking.caller, 'split_create_readonly_preflight');
+  assert.equal(routed[3]._subscriptionBooking.operationId, binding.operationId);
+  assert.equal(routed[3]._subscriptionBooking.exerciseId, 'preflight:' + binding.operationId);
 });

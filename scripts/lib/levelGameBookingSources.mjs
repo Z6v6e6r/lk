@@ -87,8 +87,17 @@ if (!levelGameRange) {
 }`);
   source = replace(source, '  action: "create",\n  step: "token",',
     '  action: "create",\n  levelGameRange, levelGameTenant: readEnv("PADLHUB_PLATFORM_TENANT_KEY") || readEnv("VIVA_TENANT_KEY"),\n  step: "token",');
-  source = replace(source, '  operationId: toStr(msg.req?.query?.operationId) || paymentRef,',
-    '  operationId: levelHeaderOperation || levelQueryOperation || paymentRef,');
+  const legacyOperation = '  operationId: toStr(msg.req?.query?.operationId) || paymentRef,';
+  const operation = '  operationId: levelHeaderOperation || levelQueryOperation || paymentRef,';
+  if (source.includes(legacyOperation)) {
+    source = replace(source, legacyOperation, operation);
+  } else {
+    // The deployed variant assigns the operation in the subscription gateway, after pricing.
+    // Bind that same operation before the LEVEL check without altering the later gateway.
+    const opening = 'msg._splitCtx = {\n  action: "create",';
+    if (/^\s*operationId\s*:/m.test(source)) throw new Error('LEVEL split CREATE operation source drift');
+    source = replace(source, opening, opening + '\n' + operation);
+  }
   return read('rule') + '\n' + source;
 }
 
@@ -112,10 +121,17 @@ export function patchLevelSplitRouter(source, cashCreateDbOutput) {
   source = replace(source, 'const buildBookingRequest = (ctx) => {',
     'const buildBookingRequest = (ctx) => {\n  if (ctx.action === "join") {'
     + '\n    const level = levelGameSplitGate(ctx, "join");\n    if (level) return level;\n  }');
-  source = replace(source, '    const preflight = ctx.managedCreateBinding',
-    '    if (!ctx.managedCreateReservation && !(ctx.lk1CreateBinding && typeof lk1CreateDispatchBound === "function")) {'
+  const managedPreflight = '    const preflight = ctx.managedCreateBinding';
+  const legacyPreflight = '// Read-only preflight is advisory. Never skip the real-exercise booking gateway.';
+  const createGate = '    if (!ctx.managedCreateReservation && !(ctx.lk1CreateBinding && typeof lk1CreateDispatchBound === "function")) {'
     + '\n      const level = levelGameSplitGate(ctx, "create");'
-    + '\n      if (level) return level;\n    }\n    const preflight = ctx.managedCreateBinding');
+    + '\n      if (level) return level;\n    }';
+  if (source.includes(managedPreflight)) {
+    source = replace(source, managedPreflight, createGate + '\n' + managedPreflight);
+  } else {
+    const opening = 'const continueSplitAfterVerifiedPrice = (ctx) => {\n  if (ctx.action === "create") {\n';
+    source = replace(source, opening + legacyPreflight, opening + createGate + '\n' + legacyPreflight);
+  }
   const hubAck = '      if (!lk1CreateDispatchBound(ctx)) return fail(409, "HUB CREATE requires durable confirmation");';
   if (source.includes('const lk1CreateDispatchBound =')) {
     source = replace(source, hubAck, hubAck
@@ -176,7 +192,10 @@ ${replay}`);
           details: { code: "SPLIT_CREATE_RESULT_READBACK_REQUIRED" } };
         return emit(OUTPUT_FINAL);
       }`);
-  const insert = '  const record = { _id: ctx.operationKey, tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,';
+  const inlineInsert = '  const record = { _id: ctx.operationKey, tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,';
+  const multilineInsert = '  const record = {\n    _id: ctx.operationKey, tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,\n'
+    + '    clientSubscriptionId: ctx.clientSubscriptionId, operationId: ctx.operationId,';
+  const insert = source.includes(inlineInsert) ? inlineInsert : multilineInsert;
   source = replace(source, insert,
     '  if (ctx.lk1BeforeCreate === true) {\n'
     + '    ctx.levelCreateAdmission = levelGameHubCreateAdmission(ctx, msg._splitCtx);\n'
@@ -190,13 +209,19 @@ ${replay}`);
     + '    if (!levelGameCreateProofFresh(msg._splitCtx ?? {}, levelGameCreateTarget(msg._splitCtx ?? {}))) return lk1Stop(ctx, "LK1_CREATE_LEVEL_ADMISSION_NOT_OWNED");\n'
     + '    ctx.lk1.createAttemptedAt = now.toISOString();');
   const prepared = '    if (operation.state === "PREPARED") return preparePreaccept(ctx);';
-  source = replace(source, prepared, '    if (operation.state === "PREPARED") {\n'
+  const recover = '    if (operation.state === "PREPARED") {\n'
     + '      if (ctx.lk1BeforeCreate === true) {\n'
     + '        ctx.levelCreateAdmission = levelGameRecoverHubCreateAdmission(ctx, msg._splitCtx, operation.levelCreateAdmission);\n'
     + '        if (!ctx.levelCreateAdmission) return lk1Stop(ctx, "LK1_CREATE_LEVEL_ADMISSION_NOT_OWNED");\n'
     + '      }\n'
     + '      return preparePreaccept(ctx);\n'
-    + '    }');
+    + '    }';
+  if (source.includes('if (ctx.step === "lk1_operation_find") {')) {
+    const confirmedCheckout = '      return lk1Checkout(ctx);\n    }\n';
+    source = replace(source, confirmedCheckout + prepared, confirmedCheckout + recover);
+  } else {
+    source = replace(source, prepared, recover);
+  }
   const claimQuery = '      "lk1.createAttemptedAt": { $exists: false },';
   source = replace(source, claimQuery, claimQuery + '\n      levelCreateAdmission: ctx.levelCreateAdmission,');
   return [read('rule'), read('d04'), read('createRange'), source].join('\n');

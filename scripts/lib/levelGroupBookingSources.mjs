@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { extractSubscriptionPricePreviewSource } from './subscriptionPricePreviewSources.mjs';
+import { readSplitCreateBusinessSource } from './splitCreateTiming.mjs';
 
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const eligibility = () => read('../nodered_level_group_nodes/eligibility.js');
@@ -18,7 +19,7 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
   let categorySource = '';
   const checkoutSource = checkout();
   if (managedSource !== null) {
-    const category = extractSubscriptionPricePreviewSource({ source: managedSource,
+    const category = extractSubscriptionPricePreviewSource({ source: readSplitCreateBusinessSource(managedSource),
       label: 'LEVEL group checkout owner classification', roots: ['resolveCategory'] });
     categorySource = `const levelGroupResolveCategory = (() => {\n${category.source}\nreturn resolveCategory;\n})();`;
     source = replace(source, "['one-time', 'client-one-time'].includes(body.source)",
