@@ -54,8 +54,14 @@ export function createResidencyGroupCheckout({ operations, orders, store, now = 
     const exact = seal(data);
     // Let the native booking history decide whether an earlier completed
     // operation still has an active booking. An unresolved legacy write holds the target.
-    const previous = await operations.findOne({ tenantKey: scope.tenantId, actorClientId: scope.providerClientId,
-      exerciseId: scope.target.exerciseId, state: { $nin: ["CONFIRMED", "FAILED", "RELEASED"] } }, READ);
+    const previous = await operations.findOne({
+      tenantKey: scope.tenantId, actorClientId: scope.providerClientId, exerciseId: scope.target.exerciseId,
+      $or: [
+        { state: { $nin: ["CONFIRMED", "FAILED", "RELEASED"] } },
+        { state: "CONFIRMED", "lk1.transactionAttemptedAt": { $exists: true },
+          "lk1.checkout.transactionId": { $in: [null, ""] } },
+      ],
+    }, READ);
     if (previous) return null;
     let inserted;
     try {

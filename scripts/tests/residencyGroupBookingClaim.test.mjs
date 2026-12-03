@@ -1,11 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createMongoResidencyLifecycleStore } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle-store.mjs";
+import { createResidencyGroupCheckout } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-group-checkout.mjs";
 import { createGroupClaimFixtureLifecycle, groupClaimFixture } from "./fixtures/residencyGroupBookingClaim.mjs";
 import { receiptDigest } from "./fixtures/residencyGroupBookingReceipt.mjs";
 
 const now = Date.parse("2030-01-02T03:04:05.000Z");
 const competingOperation = "lk-subscription-abc123def457";
+
+test("GROUP keeps a prior invoice attempt pending even when its booking was confirmed", async () => {
+  const { order, proof, scope } = groupClaimFixture(31, now);
+  const checkout = createResidencyGroupCheckout({ now: () => now, store: { async getOrder() { return order; } },
+    operations: {
+      async findOne(query) {
+        assert.deepEqual(query, {
+          tenantKey: scope.tenantId, actorClientId: scope.providerClientId, exerciseId: scope.target.exerciseId,
+          $or: [
+            { state: { $nin: ["CONFIRMED", "FAILED", "RELEASED"] } },
+            { state: "CONFIRMED", "lk1.transactionAttemptedAt": { $exists: true },
+              "lk1.checkout.transactionId": { $in: [null, ""] } },
+          ],
+        });
+        return { state: "CONFIRMED", lk1: { transactionAttemptedAt: new Date(now).toISOString() } };
+      },
+      insertOne() { assert.fail("An unresolved legacy effect must not admit another attempt"); },
+    },
+  });
+  assert.equal(await checkout.begin(proof, order.revision), null);
+});
 
 function harness(sample, { serverNow = now, ...lifecycle } = {}) {
   const observed = [];

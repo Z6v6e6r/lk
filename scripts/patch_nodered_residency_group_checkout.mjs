@@ -12,10 +12,16 @@ export function addGroupExistingBookingCheck(source) {
   if (source.split(anchor).length !== 2 || source.includes("RESIDENCY_GROUP_ALREADY_BOOKED")) {
     throw new Error("GROUP booking history check preimage changed");
   }
-  const candidate = source.replace(anchor, `    if (msg._residencyGroupCheckout && ctx.managedAction === "BOOK_GROUP_TRAINING"
-      && [...extractItems(activeBookingsPayload), ...bookings].some(booking =>
-        !isInactiveBooking(booking) && normalizeId(bookingExerciseId(booking)) === normalizeId(ctx.exerciseId))) {
-      return finishError(ctx, 409, "Вы уже записаны на эту тренировку", { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
+  const candidate = source.replace(anchor, `    if (msg._residencyGroupCheckout && ctx.managedAction === "BOOK_GROUP_TRAINING") {
+      const currentGroupBookings = [...extractItems(activeBookingsPayload), ...bookings]
+        .filter(booking => !isExplicitlyCancelledBooking(booking));
+      const bookedExerciseIds = currentGroupBookings.map(booking => normalizeId(bookingExerciseId(booking)));
+      if (bookedExerciseIds.includes(normalizeId(ctx.exerciseId))) {
+        return finishError(ctx, 409, "Вы уже записаны на эту тренировку", { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
+      }
+      if (bookedExerciseIds.some(id => !id)) {
+        return finishPending(ctx, "Не удалось определить занятие в существующей записи Viva");
+      }
     }
 ${anchor}`);
   new Function("msg", "global", "node", "env", candidate);

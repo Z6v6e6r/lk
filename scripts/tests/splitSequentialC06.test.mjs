@@ -60,6 +60,7 @@ test('GROUP checks the complete Viva booking lists before starting a new discoun
     }
     for (const [active, history] of [
       [[booking], []],
+      [[{ ...booking, transactionStatus: { cardPaymentStatus: { status: 'DECLINED' } } }], []],
       [[], [{ ...booking, paymentType: 'SUBSCRIPTION', clientSubscriptionId: id(90) }]],
       [[booking], [{ ...booking, isCancelled: true }]],
     ]) {
@@ -68,6 +69,10 @@ test('GROUP checks the complete Viva booking lists before starting a new discoun
       assert.equal(outputs[4]?.statusCode, 409);
       assert.equal(outputs[4]?.payload.details.code, 'RESIDENCY_GROUP_ALREADY_BOOKED');
     }
+    const unresolved = check([{ ...booking, exerciseId: undefined }], []);
+    assert.equal(unresolved[0], null);
+    assert.equal(unresolved[4]?.statusCode, 202);
+    assert.equal(unresolved[4]?.payload.operationId, operationId);
     for (const outputs of [
       check([{ ...booking, exerciseId: id(90) }], []),
       check([], [{ ...booking, isCancelled: true }]),
