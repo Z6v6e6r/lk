@@ -66,12 +66,15 @@ export async function resolveResidencyJoinTarget(raw, sources, now) {
   const subServiceIds = agreedServices([booking.subServiceIds, metadata.subServiceIds]);
   if (![booking.timeFrom, booking.timeTo].every(value => typeof value === "string" && /^\d{2}:\d{2}(?::00)?$/.test(value))) return null;
   const slotStart = String(booking.date) + "T" + String(booking.timeFrom).slice(0, 5) + ":00+03:00";
-  const slotEnd = String(booking.date) + "T" + String(booking.timeTo).slice(0, 5) + ":00+03:00";
-  const start = Date.parse(target.startsAt), end = Date.parse(slotEnd);
+  const start = Date.parse(target.startsAt);
+  const end = start + target.durationMinutes * 60_000;
+  const localEnd = toMoscow(end);
+  const endClock = localEnd.slice(11, 16);
   const shareCount = split.shareCount ?? game.maxPlayers;
   if (!exerciseId || !stationId || !roomId || !masterServiceId || !subServiceIds || ![2, 4].includes(shareCount)
     || (game.maxPlayers != null && game.maxPlayers !== shareCount)
-    || slotStart !== target.startsAt || end - start !== target.durationMinutes * 60_000
+    || slotStart !== target.startsAt || booking.timeTo.slice(0, 5) !== endClock
+    || (localEnd.slice(0, 10) !== booking.date && endClock !== "00:00")
     || (booking.durationMinutes != null && booking.durationMinutes !== target.durationMinutes)) return null;
 
   const exercise = await sources.exercise(exerciseId);

@@ -40,6 +40,27 @@ test("JOIN resolution reads the exact game, Viva exercise and verified holder", 
     /RESIDENCY_JOIN_PRICE_UNVERIFIED/);
 });
 
+test("JOIN binds the stored midnight game to the exact Viva exercise and start-day tariff", async () => {
+  const target = { ...selection, startsAt: "2030-12-31T23:00:00+03:00", durationMinutes: 60 };
+  const midnightGame = { ...game, booking: { ...game.booking, date: "2030-12-31", timeFrom: "23:00", timeTo: "00:00" } };
+  const midnightExercise = { ...exercise, timeFrom: "2030-12-31T20:00:00Z", timeTo: "2031-01-01T00:00:00+03:00" };
+  const priceReads = [];
+  const resolveTarget = (selected, row, detail) => resolveResidencyJoinTarget(selected, {
+    ...sources,
+    readGames: async () => [row],
+    exercise: async () => detail,
+    async price(window) { priceReads.push(window); return sources.price(); },
+  }, () => now);
+  assert.deepEqual(await resolveTarget(target, midnightGame, midnightExercise), { ...snapshot, ...target });
+  assert.deepEqual(priceReads, [{ stationId: studioId, roomId, masterServiceId, subServiceId: subServiceIds[0],
+    date: "2030-12-31", fromTime: "23:00", toTime: "00:00" }]);
+  assert.equal(await resolveTarget(target, midnightGame, { ...midnightExercise, timeTo: "2030-12-31T00:00:00+03:00" }), null);
+  assert.equal(await resolveTarget({ ...target, durationMinutes: 90 },
+    { ...midnightGame, booking: { ...midnightGame.booking, timeTo: "00:30" } },
+    { ...midnightExercise, timeTo: "2031-01-01T00:30:00+03:00" }), null);
+  assert.equal(priceReads.length, 1);
+});
+
 test("JOIN purchase stores the immutable server target before payment dispatch and repeats the same order", async () => {
   let persisted;
   let total = 5500;
