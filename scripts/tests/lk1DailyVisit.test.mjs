@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
+import { ORBIT_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
+import { patchOrbitV7Evaluator } from '../patch_live_lk1_orbit_v7.mjs';
 import { patchDailyVisitUsage, patchDailyVisitEvaluator, patchDailyVisitGateway,
   composeDailyVisitArtifacts } from '../patch_live_lk1_daily_visit.mjs';
 
@@ -110,6 +112,62 @@ test('all special visit-capable evaluator branches respect the common day', () =
     assert.equal(d.subscriptionVisitCount, 0);
     assert.equal(d.gameMinutes?.freeMinutes || d.courtMinutes?.freeMinutes || 0, 0);
   }
+});
+
+const orbitEvaluator = new Function('msg', patchOrbitV7Evaluator(evaluator));
+function orbitQuote(category, eventType, changes = {}) {
+  const { duration = 90, used = 0, visitsToday = 0, visitsLeft = 30, active = 0, enabled = true, overage = 30 } = changes;
+  const input = usage(category);
+  input.target.externalEventTypeId = eventType;
+  input.target.durationMinutes = duration;
+  input.target.basePriceMinor = 400000;
+  input.lk1Policy.gameOverageDiscountPercent = overage;
+  input.lk1ProductBinding = { ...input.lk1ProductBinding, orbitV7: enabled,
+    policyProductId: ORBIT_PRODUCT_ID, ownedProductId: ORBIT_PRODUCT_ID };
+  Object.assign(input.usage, { usedOrReservedFreeMinutesToday: used, usedOrReservedVisitsToday: visitsToday,
+    subscriptionVisitsLeft: visitsLeft, activeServices: active, freeFirstEvent: { covered: false } });
+  const result = orbitEvaluator({ _managedSubscriptionPolicyInput: input });
+  return (result[0] || result[1])._managedSubscriptionPolicyDecision;
+}
+
+test('Orbit v7 prices the remaining duration at the selected format discount', () => {
+  for (const [category, type, charged] of [
+    ['GAME', 'viva:direction:4588:type:1613', 93334],
+    ['GROUP_TRAINING', 'viva:direction:2680:type:847', 66667],
+    ['TOURNAMENT', 'viva:direction:5280:type:1013', 66667],
+  ]) {
+    const decision = orbitQuote(category, type);
+    assert.equal(decision.eligible, true);
+    assert.equal(decision.gameMinutes.freeMinutes, 60);
+    assert.equal(decision.gameMinutes.paidOverageMinutes, 30);
+    assert.equal(decision.subscriptionVisitCount, 1);
+    assert.equal(decision.benefit.finalPriceMinor, charged);
+    assert.equal(orbitQuote(category, type, { duration: 60 }).benefit.finalPriceMinor, 0);
+  }
+  assert.equal(orbitQuote('TOURNAMENT', 'viva:direction:2617:type:839', { duration: 240 }).benefit.finalPriceMinor, 150000);
+});
+
+test('Orbit v7 preserves the daily visit guard and discounts when free minutes are unavailable', () => {
+  for (const scenario of [{ visitsToday: 1 }, { used: 60 }, { visitsLeft: 0 }, { visitsLeft: null }, { active: 8 }]) {
+    const decision = orbitQuote('GROUP_TRAINING', 'viva:direction:3685:type:605', scenario);
+    assert.equal(decision.eligible, true);
+    assert.equal(decision.gameMinutes.freeMinutes, 0);
+    assert.equal(decision.benefit.finalPriceMinor, 200000);
+    assert.equal(decision.subscriptionVisitCount, 0);
+  }
+});
+
+test('Orbit v7 rejects incorrect direction/type pairs and preserves the disabled policy', () => {
+  for (const [category, type] of [
+    ['GROUP_TRAINING', 'viva:direction:2468:type:605'],
+    ['GROUP_TRAINING', 'viva:direction:3685:type:847'],
+    ['TOURNAMENT', 'viva:direction:6306:type:2349'],
+    ['GROUP_TRAINING', 'viva:direction:5280:type:1013'],
+  ]) assert.equal(orbitQuote(category, type).eligible, false);
+  assert.equal(orbitQuote('GAME', 'viva:direction:4588:type:1613', { overage: 40 }).eligible, false);
+  const old = orbitQuote('GROUP_TRAINING', 'viva:direction:3685:type:605', { enabled: false });
+  assert.equal(old.benefit.finalPriceMinor, 200000);
+  assert.equal(old.subscriptionVisitCount, 0);
 });
 
 const context = (operationId, changes = {}) => ({ tenantKey: 'fixture', actorClientId: 'actor',

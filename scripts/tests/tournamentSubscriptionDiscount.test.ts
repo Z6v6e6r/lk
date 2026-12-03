@@ -464,8 +464,9 @@ test("automatic tournament offer prefers free then cheapest and keeps the exact 
 
 test('Friends direction in the corporate schedule uses tournament quotes without widening other pairs', () => {
   assert.equal(isGroupScheduleTournament({ directionId: 5278, typeId: 839 }), true);
+  assert.equal(isGroupScheduleTournament({ directionId: 5280, typeId: 1013 }), true);
   assert.equal(isGroupScheduleTournament({ directionId: 6306, typeId: 2349 }), true);
-  for (const target of [null, { directionId: 5278, typeId: 2349 }, { directionId: 6975, typeId: 2349 }, { directionId: 6152, typeId: 2349 }]) {
+  for (const target of [null, { directionId: 5280, typeId: 839 }, { directionId: 5278, typeId: 2349 }, { directionId: 6975, typeId: 2349 }, { directionId: 6152, typeId: 2349 }]) {
     assert.equal(isGroupScheduleTournament(target), false);
   }
 });

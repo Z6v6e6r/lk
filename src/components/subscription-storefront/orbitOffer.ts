@@ -1,3 +1,4 @@
+import { ORBIT_V7_DIRECTIONS } from '../../consts/orbitEventScope.ts';
 import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds.ts';
 
 export const ORBIT_OFFER_KEY = 'orbit';
@@ -7,7 +8,6 @@ const ORBIT_CHECKOUT_RETURN_PARAM = 'phCheckoutReturn';
 export const ORBIT_V7_TERMS = import.meta.env?.VITE_ORBIT_V7_TERMS === 'true';
 const ORBIT_LEGACY_PRICE_MINOR = 1_490_000;
 const ORBIT_V7_PRICE_MINOR = 1_480_000;
-const ORBIT_V7_DIRECTIONS = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 5278, 5280, 5549, 5550, 5551];
 export const ORBIT_PRICE_MINOR = ORBIT_V7_TERMS ? ORBIT_V7_PRICE_MINOR : ORBIT_LEGACY_PRICE_MINOR;
 export const ORBIT_STUDIOS = [
   { id: '0ee051b1-53e2-443f-941c-9168e7b22245', name: 'Люберцы' },
