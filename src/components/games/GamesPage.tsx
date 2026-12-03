@@ -6222,9 +6222,7 @@ export default function GamesPage({
     if (!paymentRef) return;
     const bookingIdsFromUrl = extractBookingIdsFromUrl(url);
     const parsedDraft: PendingPaidGameDraft | null = getPendingPaidGameDraft(paymentRef);
-    const pendingSplitConfirmation = LEGACY_ROSTER_BRIDGE_ENABLED
-      ? getPendingSplitRosterPaymentConfirmation(paymentRef)
-      : null;
+    const pendingSplitConfirmation = getPendingSplitRosterPaymentConfirmation(paymentRef);
 
     let alive = true;
     setRestoringPaidGame(true);

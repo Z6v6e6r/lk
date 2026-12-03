@@ -1,5 +1,4 @@
 const STORAGE_KEY = "padlhub.split-roster-payment-confirmations.v1";
-const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface PendingSplitRosterPaymentConfirmation {
   gameId: string;
@@ -10,6 +9,7 @@ export interface PendingSplitRosterPaymentConfirmation {
   bookingId: string;
   clientId: string | null;
   createdAt: string;
+  idempotencyKey?: string;
 }
 
 function readAll(): Record<string, PendingSplitRosterPaymentConfirmation> {
@@ -17,7 +17,6 @@ function readAll(): Record<string, PendingSplitRosterPaymentConfirmation> {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "{}");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const now = Date.now();
     return Object.fromEntries(
       Object.entries(parsed).filter((entry): entry is [string, PendingSplitRosterPaymentConfirmation] => {
         const value = entry[1] as Partial<PendingSplitRosterPaymentConfirmation> | null;
@@ -31,7 +30,7 @@ function readAll(): Record<string, PendingSplitRosterPaymentConfirmation> {
           && typeof value.operationId === "string"
           && typeof value.bookingId === "string"
           && Number.isFinite(createdAt)
-          && now - createdAt <= MAX_AGE_MS,
+          && (value.idempotencyKey === undefined || typeof value.idempotencyKey === "string"),
         );
       }),
     );

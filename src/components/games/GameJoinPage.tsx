@@ -1119,8 +1119,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       setConfirmingSplitPaymentRef(paymentRef);
       setDecisionError(null);
 
-      if (LEGACY_ROSTER_BRIDGE_ENABLED) {
-        const pending = getPendingSplitRosterPaymentConfirmation(paymentRef);
+      const pending = getPendingSplitRosterPaymentConfirmation(paymentRef);
+      if (pending || LEGACY_ROSTER_BRIDGE_ENABLED) {
         if (!pending || pending.gameId !== game.id) {
           setConfirmingSplitPaymentRef(null);
           setDecisionError("Не найдены защищённые данные платежа. Вернитесь к игре и повторите проверку.");
@@ -1132,6 +1132,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           operationId: pending.operationId,
           bookingId: pending.bookingId,
           clientId: pending.clientId,
+          ...(pending.idempotencyKey ? { idempotencyKey: pending.idempotencyKey } : {}),
         });
         if (confirmation.error) {
           setConfirmingSplitPaymentRef(null);

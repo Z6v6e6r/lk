@@ -8347,13 +8347,6 @@ export async function apiConfirmPadelGameRosterPayment(
       status: 400,
     };
   }
-  if (!LEGACY_ROSTER_BRIDGE_ENABLED) {
-    return {
-      data: null,
-      error: { status: 503, message: "Каноническое подтверждение оплаты пока не включено" },
-      status: 503,
-    };
-  }
   const response = await request<unknown>(
     `/lk/games/${encodeURIComponent(gameId)}/roster-payment-confirm`,
     {
@@ -8362,7 +8355,7 @@ export async function apiConfirmPadelGameRosterPayment(
       baseUrl: getServ2Origin() || "",
       retries: 0,
       headers: {
-        "Idempotency-Key": input.idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
+        "Idempotency-Key": input.idempotencyKey?.trim() || `legacy-roster-payment:${input.reservationId.trim().toLowerCase()}`,
       },
       body: JSON.stringify({
         reservationId: input.reservationId.trim(),

@@ -65,7 +65,7 @@ test("split payment confirmation survives a payment redirect and can be consumed
   }
 });
 
-test("split payment confirmation drops stale redirect state", () => {
+test("split payment confirmation retains pending identity after the prior 24-hour limit", () => {
   const mock = installStorageMock();
   try {
     savePendingSplitRosterPaymentConfirmation({
@@ -79,7 +79,9 @@ test("split payment confirmation drops stale redirect state", () => {
       createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
     });
 
-    assert.equal(getPendingSplitRosterPaymentConfirmation("payment-ref-expired"), null);
+    const pending = getPendingSplitRosterPaymentConfirmation("payment-ref-expired");
+    assert.equal(pending?.operationId, "booking-expired");
+    assert.equal(pending?.reservationId, "238df6f5-fec4-44dd-ad8c-39e98ade8366");
   } finally {
     mock.restore();
   }
