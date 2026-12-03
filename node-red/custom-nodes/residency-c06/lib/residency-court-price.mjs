@@ -24,9 +24,9 @@ export function readResidencyCourtPriceRubles(raw, serviceId, scopedCurrency) {
       || !supportedCurrency(calculation.currency) || !supportedCurrency(base.currency)
       || base.valueFrom !== rubles || base.valueTo != null
       || (calculation.impacts != null && (!Array.isArray(calculation.impacts) || calculation.impacts.length))
-      || (base.applied != null && (!Array.isArray(base.applied)
-        || !base.applied.every(item => record(item) && item.valueFrom === rubles && item.valueTo == null
-          && supportedCurrency(item.currency))))) return null;
+      || !Array.isArray(base.applied) || base.applied.length === 0
+      || !base.applied.every(item => record(item) && item.valueFrom === rubles && item.valueTo == null
+        && supportedCurrency(item.currency))) return null;
   }
   return rubles;
 }

@@ -42,7 +42,7 @@ test("JOIN resolution reads the exact game, Viva exercise and verified holder", 
 
 test("JOIN uses the game's persisted share and only cross-checks the scoped Viva court tariff", async () => {
   const price = async () => ({ [subServiceIds[0]]: { from: 5500, to: null,
-    calculation: { [subServiceIds[0]]: { basePrice: { valueFrom: 5500, valueTo: null } } } } });
+    calculation: { [subServiceIds[0]]: { basePrice: { valueFrom: 5500, valueTo: null, applied: [{ valueFrom: 5500 }] } } } } });
   assert.deepEqual(await resolve({ price, priceCurrency: "RUB" }), snapshot);
   for (const value of [undefined, 125000]) {
     const row = { ...game, metadata: { splitPayment: { ...game.metadata.splitPayment, shareAmountMinor: value } } };

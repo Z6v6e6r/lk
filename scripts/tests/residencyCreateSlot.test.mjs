@@ -54,15 +54,19 @@ test("CREATE verifies a positive Viva NO_TRAINER window without assuming catalog
   const row = { timeFrom: target.startsAt, timeTo: "2030-12-03T11:30:00+03:00",
     subServiceId, studioId: target.stationId, roomId: target.roomId, trainerId: null, roomPartGroupId: null,
     availableDuration: "PT1H30M" };
+  const second = { ...row, timeFrom: "2030-12-03T11:30:00+03:00", timeTo: "2030-12-03T12:00:00+03:00", availableDuration: "PT1H" };
+  const last = { ...row, timeFrom: "2030-12-03T12:00:00+03:00", timeTo: "2030-12-03T12:30:00+03:00", availableDuration: "PT30M" };
+  const window = [row, second, last];
   const envelope = rows => ({ byTrainer: { NO_TRAINER: { slots: [rows] } } });
   const price = { [subServiceId]: { from: 5500, to: null, calculation: {
-    [subServiceId]: { basePrice: { valueFrom: 5500, valueTo: null } },
+    [subServiceId]: { basePrice: { valueFrom: 5500, valueTo: null, applied: [{ valueFrom: 5500 }] } },
   } } };
-  const available = await fixture({ slots: envelope([row]), price, tenantKey: "iSkq6G" }).resolve();
+  const available = await fixture({ slots: envelope(window), price, tenantKey: "iSkq6G" }).resolve();
   assert.equal(available.state, "AVAILABLE");
   assert.equal(available.basePriceMinor, 137500);
-  for (const rows of [[], [row, row], [{ ...row, availableDuration: "PT1H" }],
-    [{ ...row, roomPartGroupId: "split-room" }], [{ ...row, subServiceId: uuid(8) }]]) {
+  for (const rows of [[], [row, last], [row, second, second], [row, { ...second, available: false }, last],
+    [row, { ...second, availableDuration: "PT30M" }, last], [row, { ...second, roomPartGroupId: "split-room" }, last],
+    [row, second, { ...last, subServiceId: uuid(8) }]]) {
     const denied = fixture({ slots: envelope(rows), price, tenantKey: "iSkq6G" });
     assert.equal((await denied.resolve()).state, "UNKNOWN");
     assert.ok(denied.calls.every(call => !call.url.pathname.endsWith("/price")));
@@ -73,14 +77,15 @@ test("CREATE verifies a positive Viva NO_TRAINER window without assuming catalog
     { [subServiceId]: { ...tariff, currency: "RUB", to: 6000 } },
     { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice, impacts: [{ discount: 10 }] } } } },
     { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice: { ...basePrice, currency: "USD" } } } } },
+    { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice: { ...basePrice, applied: undefined } } } } },
     { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice: {
       ...basePrice, applied: [{ valueFrom: 5500, currency: "USD" }],
     } } } } },
     { [subServiceId]: { ...tariff, calculation: { [subServiceId]: { basePrice: {
       ...basePrice, applied: [{ valueFrom: 6000, valueTo: null }],
     } } } } },
-  ]) assert.equal((await fixture({ slots: envelope([row]), price: disputed, tenantKey: "iSkq6G" }).resolve()).state, "UNKNOWN");
-  assert.equal((await fixture({ slots: envelope([row]), price }).resolve()).state, "UNKNOWN");
+  ]) assert.equal((await fixture({ slots: envelope(window), price: disputed, tenantKey: "iSkq6G" }).resolve()).state, "UNKNOWN");
+  assert.equal((await fixture({ slots: envelope(window), price }).resolve()).state, "UNKNOWN");
 });
 
 test("cancelled or proven absent CREATE slots differ from ambiguous observations", async () => {

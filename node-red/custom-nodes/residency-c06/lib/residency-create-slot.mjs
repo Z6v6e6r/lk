@@ -57,18 +57,25 @@ function scopedProviderWindow(body, selection, startsAt, endsAt) {
   if (groups.reduce((count, group) => count + group.length, 0) > 1000) return false;
   const rows = groups.flat();
   if (rows.some(row => room(row) === null)) return false;
-  const matching = rows.filter(row => room(row) === selection.roomId
-    && readStartEnd([row.timeFrom, row.startTime, row.startsAt, row.time], null) === startsAt);
-  if (matching.length !== 1) return false;
-  const [row] = matching;
-  const end = readStartEnd([row.timeTo, row.endTime, row.endsAt], null);
-  const duration = typeof row.availableDuration === "string" && /^PT(?:(\d{1,2})H)?(?:(\d{1,2})M)?$/.exec(row.availableDuration);
-  const minutes = duration && Number(duration[1] ?? 0) * 60 + Number(duration[2] ?? 0);
-  const available = [row.available, row.isAvailable].filter(value => value != null);
-  const agrees = available.every(value => value === true) && (row.booked == null || row.booked === false);
-  return row.studioId === selection.stationId && row.roomPartGroupId === null && row.trainerId === null
-    && exactServices(row, selection.subServiceIds) && end === startsAt + 30 * MINUTE
-    && Boolean(minutes) && minutes >= (endsAt - startsAt) / MINUTE && agrees;
+  const cellDuration = 30 * MINUTE;
+  if ((endsAt - startsAt) % cellDuration !== 0) return false;
+  const selectedRows = rows.filter(row => room(row) === selection.roomId).map(row => ({
+    row, start: readStartEnd([row.timeFrom, row.startTime, row.startsAt, row.time], null),
+    end: readStartEnd([row.timeTo, row.endTime, row.endsAt], null),
+  }));
+  if (selectedRows.some(({ start, end }) => start === null || end === null || end <= start)) return false;
+  const windowRows = selectedRows.filter(({ start, end }) => start < endsAt && end > startsAt);
+  if (windowRows.length !== (endsAt - startsAt) / cellDuration) return false;
+  windowRows.sort((left, right) => left.start - right.start);
+  return windowRows.every(({ row, start, end }, index) => {
+    const duration = typeof row.availableDuration === "string" && /^PT(?:(\d{1,2})H)?(?:(\d{1,2})M)?$/.exec(row.availableDuration);
+    const minutes = duration && Number(duration[1] ?? 0) * 60 + Number(duration[2] ?? 0);
+    const available = [row.available, row.isAvailable].filter(value => value != null);
+    const agrees = available.every(value => value === true) && (row.booked == null || row.booked === false);
+    return start === startsAt + index * cellDuration && end === start + cellDuration
+      && row.studioId === selection.stationId && row.roomPartGroupId === null && row.trainerId === null
+      && exactServices(row, selection.subServiceIds) && Boolean(minutes) && minutes >= (endsAt - start) / MINUTE && agrees;
+  });
 }
 
 export async function resolveResidencyCreateSlot(raw, sources, now) {
