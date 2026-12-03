@@ -98,7 +98,7 @@ const response = (source) => {
   const stockStart = source.lastIndexOf('const isObj =');
   return source.slice(0, stockStart) + replace(
   replace(source.slice(stockStart), '  || !canonicalGameId', `  || !canonicalGameId
-  || (levelScopeRaw && (ctx?.levelHandoff !== levelScope?.handoffId
+  || ((levelScopeRaw || ctx?.levelHandoff) && (ctx?.levelHandoff !== levelScope?.handoffId
     || levelGame(ctx?.gameId)?.canonicalId !== canonicalGameId))`),
   'msg.payload = { id: legacyGameId, archived: { $ne: true } };',
   'msg.payload = { id: legacyGameId, archived: { $ne: true }, ...levelMarker(legacyGameId) };',
@@ -107,7 +107,7 @@ const response = (source) => {
 
 const build = (source) => replace(
   replace(source, 'const metadata =', `const ownerMarker = levelMarker(ctx.gameId);
-if (levelScopeRaw && (!ownerMarker || ctx.levelHandoff !== levelScope.handoffId ||
+if ((levelScopeRaw || ctx.levelHandoff) && (!ownerMarker || ctx.levelHandoff !== levelScope.handoffId ||
   levelGame(ctx.gameId).canonicalId !== projection.canonicalGameId ||
   Object.entries(ownerMarker).some(([path, value]) => game.metadata?.levelRosterOwner?.[path.split(".").at(-1)] !== value))) {
   return fail(409, "LEGACY_GAME_WRITER_HOLD", "Владелец состава изменился.");
@@ -120,7 +120,12 @@ const metadata =`),
 const ack = (source) => replace(
   source,
   'msg.payload = { id: ctx.gameId, archived: { $ne: true } };',
-  'msg.payload = { id: ctx.gameId, archived: { $ne: true }, ...levelMarker(ctx.gameId) };',
+  `const marker = levelMarker(ctx.gameId);
+  if ((levelScopeRaw || ctx.levelHandoff) && (!marker || ctx.levelHandoff !== levelScope.handoffId)) {
+    const error = fail(409, "LEGACY_GAME_WRITER_HOLD", "Владелец состава изменился.");
+    return [null, null, error, null];
+  }
+  msg.payload = { id: ctx.gameId, archived: { $ne: true }, ...marker };`,
 );
 
 const changes = new Map([
