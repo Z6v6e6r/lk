@@ -1,37 +1,199 @@
 .ph-orbit {
-  box-sizing: border-box;
-  max-width: 62rem;
-  margin: 0 auto;
-  padding: clamp(1.25rem, 5vw, 4rem);
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: clamp(2rem, 6vw, 5rem);
-  border-radius: 1.5rem;
-  background: #171d19;
-  color: #f3f5eb;
-  font: 1rem/1.5 system-ui, sans-serif;
+  max-inline-size: 67.5rem;
+  margin-inline: auto;
+  container-type: inline-size;
+  color: #353436;
+  font: 400 1rem/1.3 'Subscription RF Dewi', 'Subscription Inter', sans-serif;
 }
-.ph-orbit h1, .ph-orbit h2, .ph-orbit p { margin: 0 0 .75rem; }
-.ph-orbit h1 { font-size: clamp(2.75rem, 9vw, 5.5rem); line-height: 1; letter-spacing: -.06em; }
-.ph-orbit h2 { font-size: 1.5rem; }
-.ph-orbit__terms { font-size: 1.25rem; }
-.ph-orbit .ph-orbit__price { margin-top: 1.5rem; font-size: 2rem; font-weight: 700; }
-.ph-orbit button {
-  margin-top: .75rem;
+
+.ph-orbit,
+.ph-orbit * {
+  box-sizing: border-box;
+}
+
+.ph-orbit__canvas {
+  padding: 7.22cqw 5.18cqw;
+  background: #000;
+  font-size: clamp(.875rem, 3.2cqw, 2.125rem);
+}
+
+.ph-orbit__card {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 163.2cqw;
+  padding: 20.25cqw 5.56cqw 6.85cqw;
+  border-radius: 2.78cqw;
+  background: #fdfdfd;
+}
+
+.ph-orbit__heading {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ph-orbit__header {
+  margin-inline: -1cqw;
+  padding: 0 1cqw 9.7cqw;
+  border-block-end: 1px solid #a48afa;
+}
+
+.ph-orbit__brand {
+  display: flex;
+  inline-size: 57cqw;
+  margin-inline-start: -2.5cqw;
+  --subscription-tag-tone: #9371ee;
+}
+
+.ph-orbit__brand .subscription-card__badge {
+  --subscription-badge-height: 9.26cqw;
+  inline-size: 100%;
+}
+
+.ph-orbit__brand .subscription-card__badge-text {
+  flex: 1;
+  min-inline-size: 0;
+  padding-inline: 4.2cqw .5cqw;
+  font-size: 7.3cqw;
+  letter-spacing: .045em;
+}
+
+.ph-orbit .ph-orbit__price {
+  display: flex;
+  align-items: baseline;
+  gap: 2.8cqw;
+  margin: 5.3cqw 0 0;
+  white-space: nowrap;
+}
+
+.ph-orbit__price strong {
+  color: #000;
+  font: 700 10.63cqw/.98 'Subscription RF Dewi Expanded', 'Subscription RF Dewi', sans-serif;
+  letter-spacing: -.025em;
+}
+
+.ph-orbit__price span {
+  color: #858487;
+  font: 600 3.85cqw/1 'Subscription RF Dewi', sans-serif;
+}
+
+.ph-orbit__details {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4.8cqw;
+  padding-block: 3.5cqw 6.6cqw;
+}
+
+.ph-orbit__details h2 {
+  margin: 0 0 1.65cqw;
+  color: #1f1e20;
+  font-size: clamp(.6875rem, 2.5cqw, 1.6875rem);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.ph-orbit .ph-orbit__benefit {
+  display: flex;
+  align-items: flex-start;
+  gap: 2.65cqw;
+  margin: 0;
+}
+
+.ph-orbit__icon {
+  flex: 0 0 auto;
+  inline-size: max(.875rem, 3.35cqw);
+  block-size: max(.875rem, 3.35cqw);
+  margin-block-start: .2em;
+}
+
+.ph-orbit .ph-orbit__terms {
+  margin: 2.4cqw 0 0 calc(max(.875rem, 3.35cqw) + 2.65cqw);
+  color: #565456;
+  font-size: .85em;
+}
+
+.ph-orbit__discount {
+  flex: 0 0 auto;
+  padding: .18em .5em;
+  border-radius: 1em;
+  background: #ebf6fb;
+  color: #086589;
+  font-size: .75em;
+  line-height: 1.2;
+}
+
+.ph-orbit__stations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25cqw 3cqw;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ph-orbit .ph-orbit__note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.55cqw;
+  margin: 0;
+  color: #737174;
+  font-size: clamp(.6875rem, 2.7cqw, 1.8125rem);
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.ph-orbit__note .subscription-card__note-icon {
+  flex: 0 0 auto;
+  inline-size: max(.875rem, 3.2cqw);
+  block-size: max(.875rem, 3.2cqw);
+}
+
+.ph-orbit__actions:not(:empty) {
+  display: grid;
+  justify-items: center;
+  gap: .75rem;
+  margin-block-start: clamp(1rem, 7.22cqw, 4.875rem);
+  color: #fff;
+  text-align: center;
+}
+
+.ph-orbit__actions p {
+  margin: 0;
+}
+
+.ph-orbit__actions button {
+  width: min(100%, 24rem);
   min-height: 3rem;
-  padding: .5rem 1.1rem;
-  color: #171d19;
-  background: #d6f392;
+  padding: .65rem 1.25rem;
   border: 0;
-  border-radius: .6rem;
-  font: inherit;
-  font-weight: 700;
+  border-radius: .75rem;
+  background: #782cbc;
+  color: #fff;
+  font: 700 clamp(1rem, 2.1cqw, 1.375rem)/1.3 'Subscription RF Dewi', sans-serif;
   cursor: pointer;
 }
-.ph-orbit button:disabled { opacity: .7; cursor: default; }
-.ph-orbit button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
-.ph-orbit ul { padding: 0; margin: 0; list-style: none; }
-.ph-orbit li { padding: .45rem 0; border-bottom: 1px solid #555e56; }
-@media (max-width: 36rem) {
-  .ph-orbit { grid-template-columns: minmax(0, 1fr); }
+
+.ph-orbit__actions button:disabled {
+  opacity: .7;
+  cursor: default;
+}
+
+.ph-orbit__actions button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+@container (max-width: 42rem) {
+  .ph-orbit__price span { color: #757376; }
 }

@@ -124,7 +124,7 @@ function PlanProgress(props: {
   );
 }
 
-function PlanTagBadge({ label }: { readonly label: string }): React.JSX.Element {
+export function PlanTagBadge({ label }: { readonly label: string }): React.JSX.Element {
   const tone = 'var(--subscription-tag-tone, var(--subscription-accent))';
   return (
     <div className="subscription-card__badge">
@@ -154,7 +154,7 @@ function PlanTagBadge({ label }: { readonly label: string }): React.JSX.Element 
 }
 
 /** Circled exclamation used by the compact «До 8 активных записей…» footer line. */
-function PlanNoteIcon(): React.JSX.Element {
+export function PlanNoteIcon(): React.JSX.Element {
   return (
     <svg className="subscription-card__note-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.2" />
