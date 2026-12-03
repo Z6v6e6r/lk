@@ -28,6 +28,7 @@ async function invoke(params, response = { error: { status: 503, message: 'Fixtu
     groupTrainingLevelWriterEnabled: levelWriterEnabled,
     API_BASE: 'https://viva.example.test', TENANT_KEY: 'fixture',
     getServ2Origin: () => 'https://lk.example.test',
+    resolveConfiguredAuthMode: () => 'legacy',
     apiCreateTournamentVivaBookingFromSubscription: async (value, baseUrl) => ({ routedSubscription: value, baseUrl }),
     createVivaPaymentWatcher: async () => ({ close() { closed = true; } }),
     buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
@@ -84,13 +85,42 @@ test('LEVEL local group checkout makes one managed request with no direct Viva f
   assert.match(ordinary.calls[0].url, /^\/lk\/level-group-bookings\?operationId=trial-/);
   assert.equal(ordinary.calls[0].options.baseUrl, local);
   assert.deepEqual(Object.keys(JSON.parse(ordinary.calls[0].options.body)).sort(),
-    ['exerciseId', 'productId', 'promoCode', 'source']);
+    ['exerciseId', 'productId', 'promoCode', 'returnAuthMode', 'source']);
+  assert.equal(JSON.parse(ordinary.calls[0].options.body).returnAuthMode, 'legacy');
   assert.equal(ordinary.closed, false);
   assert.equal(ordinary.result.status, 503);
   const trial = await invoke(params(), unavailable, true, local);
   assert.equal(trial.calls.length, 1);
   assert.match(trial.calls[0].url, /^\/lk\/trial-group-bookings\?operationId=trial-/);
   assert.equal(trial.calls[0].options.baseUrl, local);
+});
+
+test('enabled group writer selects the existing SERV2 ingress and reuses the attempt after renewal', async () => {
+  const config = read('../../src/utils/groupTrainingLevel.ts').replace(/^import .*$/gm, '')
+    .replaceAll('import.meta.env.', 'settings.');
+  const transpiled = ts.transpileModule(config, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const setup = new Function('exports', 'settings', 'SERV2', transpiled + '\nreturn exports;');
+  const ingress = 'https://lk.example.test/seliger';
+  const settings = { VITE_LK_LEVEL_GROUP_WRITER_ENABLED: 'true' };
+  const { groupTrainingLevelOrigin, groupTrainingLevelWriterEnabled } = setup({}, settings, ingress);
+  assert.equal(groupTrainingLevelOrigin, ingress);
+  assert.equal(groupTrainingLevelWriterEnabled, true);
+  assert.equal(setup({}, { ...settings, VITE_LK_LEVEL_GROUP_LOCAL_ORIGIN: 'https://elsewhere.invalid' },
+    ingress).groupTrainingLevelOrigin, null);
+  assert.equal(setup({}, settings, 'http://lk.example.test').groupTrainingLevelOrigin, null);
+  const exercise = { ...params(false), groupLevelCheckout: true };
+  const rejected = await invoke(exercise, { error: { status: 401 }, status: 401 }, false, ingress);
+  const renewed = await invoke(exercise, { data: { state: 'PENDING_CONFIRMATION' }, status: 202 }, false, ingress);
+  assert.equal(rejected.calls.length, 1);
+  assert.equal(renewed.calls.length, 1);
+  assert.equal(renewed.calls[0].url, rejected.calls[0].url);
+  for (const call of [rejected.calls[0], renewed.calls[0]]) {
+    assert.equal(call.options.baseUrl, ingress);
+    assert.equal(call.options.retries, 0);
+    assert.match(call.url, /^\/lk\/level-group-bookings\?operationId=trial-/);
+  }
 });
 
 test('enabled LEVEL route stops before any write if its origin is missing', async () => {

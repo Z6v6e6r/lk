@@ -32,7 +32,7 @@ import { readAuthToken } from "./authTokenStorage";
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin";
 import { isTrialGroupTraining, trialGroupCheckoutOperationId, clearTrialGroupCheckoutOperations } from "./trialGroupTraining";
 import { groupTrainingLevelOrigin, groupTrainingLevelPath, groupTrainingLevelWriterEnabled } from "./groupTrainingLevel";
-import { appendCurrentAuthModeToNavigableUrl } from "./authMode";
+import { appendCurrentAuthModeToNavigableUrl, resolveConfiguredAuthMode } from "./authMode";
 import { buildProjectUrlCandidates } from "./lkApiBaseUrls";
 import {
   findBookingCancellationActionByRefundMethod,
@@ -3565,6 +3565,7 @@ export async function apiCreateTournamentVivaTransaction(
       body: JSON.stringify(managedOperationId ? {
         exerciseId: params.exerciseId, productId: params.product.id,
         source: params.product.source, promoCode: params.promoCode ?? null,
+        ...(groupManaged ? { returnAuthMode: resolveConfiguredAuthMode() } : {}),
       } : payload),
     },
   );

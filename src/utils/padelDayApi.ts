@@ -56,17 +56,34 @@ export async function apiFetchPadelDayBookings() {
   return apiFetchBookings(false, { size: 1000 });
 }
 
+const guardReauthentication = new Map<string, string>();
+
 export async function apiAcquirePadelDayGuard(params: {
   exerciseId: string;
   eventDate: string;
-  idempotencyKey: string;
+  actorId: string;
 }) {
-  return request<PadelDayGuard>(buildGuardUrl(), {
+  const { exerciseId, eventDate, actorId } = params;
+  const key = "lk-padel-day-guard-reauth:" + JSON.stringify([TENANT_KEY, actorId, eventDate, exerciseId]);
+  let savedKey = guardReauthentication.get(key);
+  guardReauthentication.delete(key);
+  try {
+    savedKey ||= globalThis.sessionStorage?.getItem(key) || undefined;
+    globalThis.sessionStorage?.removeItem(key);
+  } catch { /* The same open page can still restore the operation. */ }
+  const idempotencyKey = savedKey || createPadelDayIdempotencyKey(exerciseId);
+  const result = await request<PadelDayGuard>(buildGuardUrl(), {
     method: "POST",
     auth: true,
     retries: 0,
-    body: JSON.stringify(params),
+    body: JSON.stringify({ exerciseId, eventDate, idempotencyKey }),
   });
+  // The guard returns 401 before its first Mongo write. No retry is inferred for an ambiguous result.
+  if (result.status === 401) {
+    guardReauthentication.set(key, idempotencyKey);
+    try { globalThis.sessionStorage?.setItem(key, idempotencyKey); } catch { /* Use the open-page copy. */ }
+  }
+  return { ...result, idempotencyKey };
 }
 
 export async function apiConfirmPadelDayGuard(

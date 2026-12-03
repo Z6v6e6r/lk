@@ -25,6 +25,7 @@ function levelGroupOtherCategory(target) {
   return target && ['open_game', 'tournament', 'court_rental'].includes(target.category);
 }
 function levelGroupPreacceptedCategoryChange(ctx, nextCategory) {
+  if (levelGroupMode() === 'shadow') return null;
   const dispatch = ctx.levelGroupDispatch;
   if (ctx.action !== 'book' || ctx.category !== 'group_training' || nextCategory === ctx.category
     || !dispatch || dispatch.exerciseId !== ctx.exerciseId || dispatch.operationId !== ctx.operationId
@@ -67,7 +68,9 @@ function levelGroupManagedEffect(index, value) {
   const target = ctx.levelGroupTarget;
   const outsideTraining = levelGroupOtherCategory(target);
   if (outsideTraining && ctx.category !== 'group_training') return null;
+  const shadow = levelGroupMode() === 'shadow';
   if (ctx.step === 'booking_create') {
+    if (shadow) return null;
     // Preaccept already established the attempt. A later inconclusive check must
     // not turn a pending operation into a new attempt or a terminal level denial.
     if (outsideTraining || !levelGroupProofMatches(ctx, target, ctx.levelGroupDispatch, config, 30000)) {
@@ -78,13 +81,15 @@ function levelGroupManagedEffect(index, value) {
     levelGroupManagedSaveEffect(ctx, index, value);
     return levelGroupManagedEvaluate(ctx, target, 'dispatch');
   }
-  if (outsideTraining) return levelGroupManagedFailure(ctx);
+  if (outsideTraining || (target && (!config || config.tenantKey !== ctx.tenantKey))) {
+    if (!shadow) return levelGroupManagedFailure(ctx);
+    levelGroupObserveUnavailable();
+    return null;
+  }
   if (levelGroupProofMatches(ctx, target, ctx.levelGroupProof, config, 10000)) {
     if (ctx.step === 'operation_preaccept') ctx.levelGroupDispatch = { ...ctx.levelGroupProof, readAt: Date.now() };
     return null;
   }
-  if (target && (!config || config.tenantKey !== ctx.tenantKey)) return levelGroupManagedFailure(ctx);
-
   levelGroupManagedSaveEffect(ctx, index, value);
   if (!target) {
     return prepareUserGet(ctx, 'level_group_managed_target',
@@ -93,7 +98,7 @@ function levelGroupManagedEffect(index, value) {
   return levelGroupManagedEvaluate(ctx, target);
 }
 function levelGroupManagedSaveEffect(ctx, index, value) {
-  ctx.levelGroupSavedEffect = { index, step: ctx.step,
+  ctx.levelGroupSavedEffect = { index, step: ctx.step, mode: levelGroupMode(),
     fields: Object.fromEntries(['payload', 'headers', 'url', 'method', 'statusCode', 'error', 'responseUrl',
       'followRedirects', 'maxRedirects', 'requestTimeout'].map(key => [key, value[key]])) };
 }
@@ -107,47 +112,56 @@ function levelGroupManagedEvaluate(ctx, target, resume = 'managed') {
   const requestId = dispatch
     ? (typeof msg._msgid === 'string' && /^[A-Za-z0-9._:-]{1,71}$/.test(msg._msgid) ? 'dispatch:' + msg._msgid : null)
     : ctx.operationId;
-  return levelGroupBegin(ctx, target, requestId, resume, (url, payload, headers) => {
+  const output = levelGroupBegin(ctx, target, requestId, resume, (url, payload, headers) => {
     if (dispatch) ctx.levelGroupRead.startedAt = Date.now();
     return prepareManagedHttp(ctx, 'level_group_managed_evaluate', 'POST', url, payload, headers);
-  })
-    || (resume === 'dispatch' ? levelGroupManagedDispatchPending(ctx) : levelGroupManagedFailure(ctx));
+  });
+  if (output) return output;
+  return levelGroupManagedUnavailable(ctx, resume);
 }
-function levelGroupManagedResume(ctx) {
+function levelGroupManagedUnavailable(ctx, resume) {
+  if (levelGroupCanResumeObservation(ctx.levelGroupSavedEffect?.mode)) {
+    levelGroupObserveUnavailable();
+    return levelGroupManagedResume(ctx, true);
+  }
+  return resume === 'dispatch' ? levelGroupManagedDispatchPending(ctx) : levelGroupManagedFailure(ctx);
+}
+function levelGroupManagedResume(ctx, levelObserved = false) {
   const saved = ctx.levelGroupSavedEffect;
   if (!saved) return levelGroupManagedFailure(ctx);
   delete ctx.levelGroupSavedEffect;
   ctx.step = saved.step;
   Object.assign(msg, saved.fields);
-  return emit(saved.index);
+  return emit(saved.index, msg, levelObserved);
 }
 function levelGroupManagedContinue(ctx) {
   if (ctx.step === 'level_group_managed_target') {
     const target = levelGroupManagedCapture(ctx);
     const config = levelGroupConfig();
-    if (!target) return levelGroupManagedFailure(ctx);
+    if (!target) return levelGroupManagedUnavailable(ctx);
     ctx.levelGroupTarget = target;
     if (levelGroupOtherCategory(target)) {
-      return ctx.category === 'group_training' ? levelGroupManagedFailure(ctx) : levelGroupManagedResume(ctx);
+      return ctx.category === 'group_training' ? levelGroupManagedUnavailable(ctx) : levelGroupManagedResume(ctx);
     }
-    if (!config || config.mode === 'off' || config.tenantKey !== ctx.tenantKey) return levelGroupManagedFailure(ctx);
+    if (!config || config.mode === 'off' || config.tenantKey !== ctx.tenantKey) return levelGroupManagedUnavailable(ctx);
     return levelGroupManagedEvaluate(ctx, target);
   }
   if (ctx.step === 'level_group_managed_evaluate') {
     const outcome = levelGroupReadResult(ctx);
     const read = ctx.levelGroupRead;
     delete ctx.levelGroupRead;
-    if (outcome.code && read?.mode === 'shadow') node.warn({ code: outcome.code, mode: 'shadow' });
+    const shadow = levelGroupCanResumeObservation(read?.mode);
+    if (outcome.code && shadow) node.warn({ code: outcome.code, mode: 'shadow' });
     if (read?.resume === 'dispatch') {
       const stamp = msg.payload?.evaluatedAt;
       const evaluatedAt = typeof stamp === 'string' ? Date.parse(stamp) : NaN;
       const age = Date.now() - evaluatedAt;
-      if (read.mode !== 'shadow' && (outcome.status !== 200 || evaluatedAt < read.startedAt - 1000
+      if (!shadow && (outcome.status !== 200 || evaluatedAt < read.startedAt - 1000
         || !(age >= -1000 && age < 10000))) return levelGroupManagedDispatchPending(ctx);
       ctx.levelGroupDispatchApproval = { ...read, operationId: ctx.operationId, readAt: Date.now() };
       return levelGroupManagedResume(ctx);
     }
-    if (read?.resume !== 'managed' || (outcome.status !== 200 && read.mode !== 'shadow')) {
+    if (read?.resume !== 'managed' || (outcome.status !== 200 && !shadow)) {
       return levelGroupManagedFailure(ctx, outcome.status === 200 ? levelGroupUnavailable() : outcome);
     }
     const saved = ctx.levelGroupSavedEffect;

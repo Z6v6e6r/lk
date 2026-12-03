@@ -15,7 +15,13 @@ function replace(source, anchor, replacement) {
 
 export function levelGroupCheckoutSource(original, managedSource = null) {
   if (original.includes('levelGroupBegin(')) throw new Error('LEVEL group checkout already composed');
-  let source = original;
+  let source = replace(original, "if (ctx.step === 'checkout_profile') {",
+    "if (ctx.step === 'checkout_profile') {\n"
+    + '  const profileUrl = `https://api.vivacrm.ru/end-user/api/v1/${ctx.tenantKey}/profile`;\n'
+    + "  if (!msg.error && msg.statusCode === 401 && msg.method === 'GET' && msg.url === profileUrl\n"
+    + "    && (msg.responseUrl === undefined || msg.responseUrl === profileUrl)\n"
+    + "    && msg.followRedirects === false && msg.maxRedirects === 0) {\n"
+    + "    return trialFinish(401, 'TRIAL_CHECKOUT_AUTH_REQUIRED');\n  }");
   let categorySource = '';
   const checkoutSource = checkout();
   if (managedSource !== null) {
@@ -26,9 +32,12 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
       "['one-time', 'client-one-time', 'subscription'].includes(body.source)");
     source = replace(source, "const action = body.action || 'checkout';",
       "const action = body.action || 'checkout';\n"
-      + "  if (!levelGroupLocalReady(envTenantForLevel())) return trialFinish(503, 'LEVEL_GROUP_CHECKOUT_DISABLED');\n"
-      + "  if (Object.keys(body).some(key => !['action', 'exerciseId', 'productId', 'source', 'promoCode'].includes(key)))"
+      + "  if (!levelGroupWriterReady(envTenantForLevel())) return trialFinish(503, 'LEVEL_GROUP_CHECKOUT_DISABLED');\n"
+      + "  if (Object.keys(body).some(key => !['action', 'exerciseId', 'productId', 'source', 'promoCode', 'returnAuthMode'].includes(key))\n"
+      + "    || (body.returnAuthMode !== undefined && !['viva', 'legacy'].includes(body.returnAuthMode)))"
       + " return trialFinish(400, 'LEVEL_GROUP_CHECKOUT_REQUEST_INVALID');");
+    source = replace(source, '    promoCode: body.promoCode || null };',
+      "    promoCode: body.promoCode || null, returnAuthMode: body.returnAuthMode || 'viva' };");
     source = replace(source, '&& exercise.id === ctx.exerciseId && isTrialGroupExercise(exercise)',
       '&& exercise.id === ctx.exerciseId && levelGroupOrdinaryTarget(exercise, ctx.exerciseId)');
     source = replace(source, 'ctx.checkoutPolicy = trialReadPolicy();\n  const gated = trialBeginGate(ctx, exercise, \'checkout\');\n  return gated || trialCheckoutContinue(ctx);',
@@ -52,7 +61,7 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
       "name: product.name, type: types[0], count: 1, ...levelGroupSubscriptionFields(product, ctx.source),");
     source = replace(source, 'successUrl: `https://padlhub.ru/group?exerciseId=${encodeURIComponent(ctx.exerciseId)}`,\n'
       + '  failUrl: `https://padlhub.ru/group?exerciseId=${encodeURIComponent(ctx.exerciseId)}`',
-    '...levelGroupReturnUrls(ctx.exerciseId)');
+    '...levelGroupReturnUrls(ctx.exercise, ctx.returnAuthMode)');
     source = replace(source, "  return trialHttp(ctx, 'checkout_exercise',\n"
       + '    `${levelGroupVivaOrigin()}/end-user/api/v1/${ctx.tenantKey}/exercises/${encodeURIComponent(ctx.exerciseId)}`);\n}\n'
       + "if (ctx.step === 'checkout_exercise') {",
@@ -93,8 +102,8 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
     + "function levelGroupCheckoutRecheck(ctx) {");
   source = replace(source, '  // _id uniqueness is the concurrency boundary. No lease can reopen an attempt.',
     "  const config = levelGroupConfig();\n"
-    + "  if (!config) return levelGroupCheckoutFailure(levelGroupUnavailable());\n"
-    + "  if (config.mode === 'off') return levelGroupCheckoutInsert(ctx);\n"
+    + "  if (!config && levelGroupMode() !== 'shadow') return levelGroupCheckoutFailure(levelGroupUnavailable());\n"
+    + "  if (config?.mode === 'off') return levelGroupCheckoutInsert(ctx);\n"
     + "  return levelGroupCheckoutEvaluate(ctx, msg.payload, 'checkout');\n}\n"
     + "function levelGroupCheckoutInsert(ctx) {\n"
     + '  // _id uniqueness is the concurrency boundary. No lease can reopen an attempt.');
@@ -108,9 +117,11 @@ export function levelGroupCheckoutSource(original, managedSource = null) {
 export function patchLevelManagedBookingSource(original) {
   if (original.includes('levelGroupBegin(')) throw new Error('LEVEL group booking already composed');
   let source = replace(original, 'const emit = (index, value = msg) => {',
-    eligibility() + '\n' + managed() + '\nconst emit = (index, value = msg) => {\n'
-    + '  const levelGate = levelGroupManagedEffect(index, value);\n'
-    + '  if (levelGate) return levelGate;');
+    eligibility() + '\n' + managed() + '\nconst emit = (index, value = msg, levelObserved = false) => {\n'
+    + '  if (!levelObserved) {\n'
+    + '    const levelGate = levelGroupManagedEffect(index, value);\n'
+    + '    if (levelGate) return levelGate;\n'
+    + '  }');
   const context = 'const ctx = isObj(msg._subscriptionBooking) ? msg._subscriptionBooking : null;';
   source = replace(source, context, context + '\nlevelGroupManagedObserveTarget(ctx);');
   source = replace(source, 'if (ctx.managedCreateBinding !== undefined) {',

@@ -1,9 +1,16 @@
-const levelGroupVivaOrigin = () => env.get('LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN');
+const levelGroupProductionOrigin = 'https://api.vivacrm.ru';
+function levelGroupVivaOrigin() {
+  const fixture = env.get('LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN');
+  if (env.get('LK_TRAINING_LEVEL_SERVER_WRITER_ENABLED') === 'true') {
+    return fixture ? null : levelGroupProductionOrigin;
+  }
+  return /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(fixture || '') ? fixture : null;
+}
 const envTenantForLevel = () => trialId(env.get('VIVA_TENANT_KEY'));
-function levelGroupLocalReady(tenantKey) {
+function levelGroupWriterReady(tenantKey) {
   return typeof tenantKey === 'string' && /^[A-Za-z0-9_-]+$/.test(tenantKey)
     && env.get('LK_TRAINING_LEVEL_VIVA_TENANT') === tenantKey && levelGroupTypes().length > 0
-    && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(levelGroupVivaOrigin() || '');
+    && Boolean(levelGroupVivaOrigin());
 }
 function levelGroupOrdinaryTarget(exercise, exerciseId) {
   const target = levelGroupTarget(exercise, exerciseId);
@@ -13,7 +20,8 @@ function levelGroupOrdinaryTarget(exercise, exerciseId) {
 }
 function levelGroupOrdinaryPolicy() {
   const tenantKey = envTenantForLevel();
-  return levelGroupLocalReady(tenantKey) ? { tenantKey, mode: 'off', checkoutMode: 'enabled' }
+  return levelGroupWriterReady(tenantKey)
+    ? { tenantKey, vivaOrigin: levelGroupVivaOrigin(), mode: 'off', checkoutMode: 'enabled' }
     : { code: 'LEVEL_GROUP_CHECKOUT_DISABLED' };
 }
 function levelGroupCheckoutFailure(outcome) {
@@ -21,10 +29,14 @@ function levelGroupCheckoutFailure(outcome) {
   msg.payload = { message: outcome.message, details: { code: outcome.code }, range: outcome.range ?? null };
   return response;
 }
-function levelGroupReturnUrls(exerciseId) {
-  const base = levelGroupVivaOrigin() + '/group?exerciseId=' + encodeURIComponent(exerciseId);
-  const successUrl = base + '&payment=success';
-  const failUrl = base + '&payment=failed';
+function levelGroupReturnUrls(exercise, authMode) {
+  const provider = levelGroupVivaOrigin();
+  const origin = provider === levelGroupProductionOrigin ? 'https://padlhub.ru' : provider;
+  const date = typeof exercise.timeFrom === 'string' ? exercise.timeFrom.match(/^\d{4}-\d{2}-\d{2}/)?.[0] : null;
+  const base = origin + '/group?groupExerciseId=' + encodeURIComponent(exercise.id)
+    + (date ? '&date=' + date : '') + '&authMode=' + (authMode === 'legacy' ? 'legacy' : 'viva');
+  const successUrl = base + '&groupPaymentSuccess=true';
+  const failUrl = base + '&groupPaymentFailed=true';
   return { successUrl, baseRedirectUrl: successUrl, redirectUrl: successUrl, returnUrl: successUrl,
     successRedirectUrl: successUrl, failUrl, failRedirectUrl: failUrl, failureRedirectUrl: failUrl };
 }
@@ -90,15 +102,19 @@ function levelGroupCheckoutEvaluate(ctx, exercise, resume) {
     delete msg.statusCode;
     return outputs;
   });
-  return output || levelGroupCheckoutFailure(levelGroupUnavailable());
+  if (output) return output;
+  if (levelGroupMode() !== 'shadow') return levelGroupCheckoutFailure(levelGroupUnavailable());
+  levelGroupObserveUnavailable();
+  return resume === 'check' ? trialCheckoutResponse({ range: null, allowed: true }) : levelGroupCheckoutInsert(ctx);
 }
 function levelGroupCheckoutResult(ctx) {
   const read = ctx.levelGroupRead;
   const resume = read?.resume;
   const outcome = levelGroupReadResult(ctx);
   delete ctx.levelGroupRead;
-  if (outcome.code && read?.mode === 'shadow') node.warn({ code: outcome.code, mode: 'shadow' });
-  if (outcome.status !== 200 && read?.mode !== 'shadow') return levelGroupCheckoutFailure(outcome);
+  const shadow = levelGroupCanResumeObservation(read?.mode);
+  if (outcome.code && shadow) node.warn({ code: outcome.code, mode: 'shadow' });
+  if (outcome.status !== 200 && !shadow) return levelGroupCheckoutFailure(outcome);
   if (resume === 'check') return trialCheckoutResponse({ range: outcome.range ?? null, allowed: true });
   if (resume === 'checkout') {
     ctx.levelGroupAdmission = { typeId: read.typeId, directionId: read.directionId, mode: read.mode,

@@ -8,7 +8,6 @@ import {
   apiFetchPadelDaySlots,
   apiJoinPadelDayWaitlist,
   apiReleasePadelDayGuard,
-  createPadelDayIdempotencyKey,
   extractPadelDayTransactionId,
   PADEL_DAY_TARGET_DATE,
 } from "../../utils/padelDayApi";
@@ -230,11 +229,10 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
     setPurchaseLoading(true);
     setError(null);
     setNotice(null);
-    const idempotencyKey = createPadelDayIdempotencyKey(selectedSlot.id);
     const guardResult = await apiAcquirePadelDayGuard({
       exerciseId: selectedSlot.id,
       eventDate: PADEL_DAY_TARGET_DATE,
-      idempotencyKey,
+      actorId: profile.profile.id,
     });
     if (guardResult.error || !guardResult.data?.guardId) {
       setPurchaseLoading(false);
@@ -244,6 +242,7 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
     }
 
     const guardId = guardResult.data.guardId;
+    const idempotencyKey = guardResult.idempotencyKey;
     const transactionResult = await apiCreateTournamentVivaTransaction({
       exerciseId: selectedSlot.id,
       studioId: profile.studioId,

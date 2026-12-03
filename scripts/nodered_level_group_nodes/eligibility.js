@@ -3,6 +3,11 @@ const levelGroupUnavailable = () => ({
   status: 503, code: 'PARTICIPATION_LEVEL_UNAVAILABLE',
   message: 'Не удалось проверить допуск к тренировке. Повторите попытку позже.',
 });
+const levelGroupMode = () => env.get('LK_TRAINING_LEVEL_MODE') || 'off';
+const levelGroupCanResumeObservation = mode => mode === 'shadow' && ['shadow', 'off'].includes(levelGroupMode());
+function levelGroupObserveUnavailable() {
+  node.warn({ code: levelGroupUnavailable().code, mode: 'shadow' });
+}
 const levelGroupRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const levelGroupNumber = value => {
   if (typeof value !== 'number' && !(typeof value === 'string' && /^[1-9]\d*$/.test(value))) return null;
@@ -23,7 +28,7 @@ function levelGroupTypes() {
   return typeIds.length && !typeIds.includes(null) && new Set(typeIds).size === typeIds.length ? typeIds : [];
 }
 function levelGroupConfig() {
-  const mode = env.get('LK_TRAINING_LEVEL_MODE') || 'off';
+  const mode = levelGroupMode();
   if (mode === 'off') return { mode };
   if (!['shadow', 'enforce'].includes(mode)) return null;
   const origin = env.get('LK_TRAINING_LEVEL_CUP_ORIGIN');

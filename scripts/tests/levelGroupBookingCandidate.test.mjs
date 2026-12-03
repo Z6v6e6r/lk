@@ -15,8 +15,11 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const managedSource = read('nodered_subscription_booking_nodes/fn_subscription_booking_router.js');
 const trialNodes = trialGroupNodes('test-tab', 'test-client');
 const trial = trialNodes.find(node => node.id.endsWith('_router'));
+const managedHttp = { id: 'lk_subscription_booking_http_20260804', type: 'http request',
+  z: 'test-tab', senderr: true, wires: [[TRIAL_BOOKING_ID]] };
 const source = [{ id: 'test-tab', type: 'tab' }, { id: 'test-client', type: 'mongodb4-client' },
-  { id: TRIAL_BOOKING_ID, type: 'function', func: managedSource }, ...trialNodes];
+  { id: TRIAL_BOOKING_ID, type: 'function', z: 'test-tab', func: managedSource,
+    wires: [[managedHttp.id], [], [], [], [], [], []] }, managedHttp, ...trialNodes];
 const pins = { managed: sha(managedSource), trial: sha(trial.func) };
 const graph = composeLevelGroupBookingCandidate(source, pins);
 const candidateOrdinary = graph.find(node => node.id === 'lk_level_group_local_v1_router').func;
@@ -49,10 +52,30 @@ const command = (fields = {}) => ({ _msgid: 'synthetic-preview',
   req: { headers: { authorization: 'Bearer fixture' }, query: { operationId: 'synthetic-operation' } },
   payload: { exerciseId: exercise.id, productId: 'synthetic-product', source: 'one-time', ...fields } });
 
-function prepareOrdinary(sourceName = 'one-time', promoCode = null, fields = {}, writer = ordinary) {
+test('only LEVEL reads enter dedicated HTTP and return through its scoped catch', () => {
+  const byId = new Map(graph.map(node => [node.id, node]));
+  for (const router of [TRIAL_BOOKING_ID, trial.id, 'lk_level_group_local_v1_router']) {
+    const routing = byId.get(byId.get(router).wires[0][0]);
+    const send = run(routing.func, { LK_TRAINING_LEVEL_MODE: 'shadow' });
+    const [separate, previous] = routing.wires.map(([id]) => byId.get(id));
+    const privateRead = { _subscriptionBooking: { step: 'level_group_managed_evaluate' } };
+    const providerWrite = { _subscriptionBooking: { step: 'booking_create' } };
+    assert.deepEqual(send(privateRead), [privateRead, null]);
+    assert.equal(privateRead.requestTimeout, 1200);
+    assert.deepEqual(send(providerWrite), [null, providerWrite]);
+    assert.equal(providerWrite.requestTimeout, undefined);
+    assert.equal(previous.wires[0][0], router);
+    assert.equal(separate.wires[0][0], router);
+    assert.ok(graph.some(node => node.type === 'catch' && node.scope?.[0] === separate.id
+      && node.wires?.[0]?.[0] === router));
+  }
+});
+
+function prepareOrdinary(sourceName = 'one-time', promoCode = null, fields = {}, writer = ordinary,
+  provider = 'http://127.0.0.1:21002') {
   const msg = command({ source: sourceName, promoCode });
   assert.ok(writer(msg)[0]);
-  assert.match(msg.url, /^http:\/\/127\.0\.0\.1:21002\/.*\/profile$/);
+  assert.equal(msg.url, provider + '/end-user/api/v1/synthetic/profile');
   assert.ok(reply(writer, msg, actor)[1]);
   assert.ok(reply(writer, msg, [])[1]);
   assert.ok(reply(writer, msg, [])[0]);
@@ -351,15 +374,76 @@ test('ordinary shadow allows the existing transaction path after CUP outages and
   }
 });
 
-test('replays an existing transaction before querying CUP even after a level change', () => {
+test('ordinary SHADOW with unavailable evaluation preserves the OFF transaction payload', () => {
+  const runCheckout = (mode, source) => {
+    const writer = run(candidateOrdinary, { ...env, LK_TRAINING_LEVEL_MODE: mode,
+      LK_TRAINING_LEVEL_CUP_TOKEN: '' });
+    const { msg, target } = prepareOrdinary(source, 'same-promo', {}, writer);
+    const out = reply(writer, msg, target);
+    assert.ok(out[2]);
+    assert.equal(out[0], null);
+    const [row] = msg.payload;
+    assert.equal(row.operationId, 'synthetic-operation');
+    assert.ok(reply(writer, msg, { acknowledged: true, insertedId: row._id })[0]);
+    assert.equal(msg.method, 'POST');
+    return { url: msg.url, payload: msg.payload };
+  };
+  for (const source of ['one-time', 'client-one-time', 'subscription']) {
+    assert.deepEqual(runCheckout('shadow', source), runCheckout('off', source));
+  }
+});
+
+test('ordinary server writer pins Viva transport and sends payment returns to the group schedule', () => {
+  const server = { ...env, LK_TRAINING_LEVEL_MODE: 'off', LK_TRAINING_LEVEL_SERVER_WRITER_ENABLED: 'true',
+    LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN: undefined };
+  const writer = run(candidateOrdinary, server);
+  const { msg, target } = prepareOrdinary('one-time', 'fixture-promo', {}, writer, 'https://api.vivacrm.ru');
+  assert.ok(reply(writer, msg, target)[2]);
+  const [row] = msg.payload;
+  assert.ok(reply(writer, msg, { acknowledged: true, insertedId: row._id })[0]);
+  assert.equal(msg.url, 'https://api.vivacrm.ru/end-user/api/v2/synthetic/transactions');
+  const success = new URL(msg.payload.successUrl);
+  const failure = new URL(msg.payload.failUrl);
+  assert.equal(success.origin + success.pathname, 'https://padlhub.ru/group');
+  assert.equal(failure.origin + failure.pathname, 'https://padlhub.ru/group');
+  assert.equal(success.searchParams.get('groupExerciseId'), exercise.id);
+  assert.equal(success.searchParams.get('authMode'), 'viva');
+  assert.equal(success.searchParams.get('groupPaymentSuccess'), 'true');
+  assert.equal(failure.searchParams.get('groupPaymentFailed'), 'true');
+  assert.equal(msg.payload.promoCode, 'fixture-promo');
+  const unsafeReturn = command({ returnAuthMode: 'https://elsewhere.invalid' });
+  assert.ok(writer(unsafeReturn)[4]);
+  assert.equal(unsafeReturn.statusCode, 400);
+  assert.equal(unsafeReturn.url, undefined);
+  for (const fixture of ['http://127.0.0.1:21002', 'https://elsewhere.invalid']) {
+    const conflicting = run(candidateOrdinary, { ...server, LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN: fixture });
+    const blocked = command();
+    assert.ok(conflicting(blocked)[4]);
+    assert.equal(blocked.statusCode, 503);
+    assert.equal(blocked.url, undefined);
+  }
+});
+
+test('ordinary checkout preserves the original read-only recovery after a bearer refresh', () => {
+  const expired = command();
+  expired.req.headers.authorization = 'Bearer expired-fixture';
+  assert.ok(ordinary(expired)[0]);
+  const unauthorized = reply(ordinary, expired, {}, 401);
+  assert.deepEqual(unauthorized.map(Boolean), [false, false, false, false, true, false, false]);
+  assert.equal(expired.statusCode, 401);
+  assert.equal(expired.payload.details.code, 'TRIAL_CHECKOUT_AUTH_REQUIRED');
+
   const msg = command();
+  msg.req.headers.authorization = 'Bearer renewed-fixture';
   assert.ok(ordinary(msg)[0]);
   assert.ok(reply(ordinary, msg, actor)[1]);
   const ctx = msg._subscriptionBooking;
-  assert.ok(reply(ordinary, msg, [{
+  assert.equal(ctx.operationId, expired.req.query.operationId);
+  const original = {
     _id: ctx.targetKey, tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId, exerciseId: ctx.exerciseId,
-    state: 'CREATED', fingerprint: ctx.fingerprint, transactionId: 'existing-transaction',
-  }])[0]);
+    operationId: ctx.operationId, state: 'CREATED', fingerprint: ctx.fingerprint, transactionId: 'existing-transaction',
+  };
+  assert.ok(reply(ordinary, msg, [original])[0]);
   assert.equal(msg.method, 'GET');
   assert.match(msg.url, /transactions\/existing-transaction\/status$/);
   assert.ok(reply(ordinary, msg, { id: 'existing-transaction', clientId: actor.id })[4]);
@@ -442,6 +526,46 @@ test('legacy managed ingress must evaluate a fresh target before the first opera
   assert.equal(deny[0], null);
   assert.equal(deny[2], null);
   assert.equal(msg.statusCode, 409);
+});
+
+test('managed SHADOW preserves OFF on target outage, missing evaluator, CUP denial and STOP', () => {
+  const input = () => ({ payload: [], _subscriptionBooking: { step: 'operation_find', caller: 'http',
+    action: 'book', tenantKey: 'synthetic', actorClientId: actor.id, actorPhone: actor.phone,
+    authHeader: 'Bearer fixture', operationId: 'managed-attempt', operationKey: 'managed-key',
+    clientSubscriptionId: 'synthetic-subscription', exerciseId: exercise.id, serviceDate: '2099-12-01',
+    category: 'group_training', managedEnforcement: { enabled: false },
+    dailyLimitBookings: [], cancelledSubscriptionBookings: [] } });
+  const observe = (mode, scenario) => {
+    const environment = { ...env, LK_TRAINING_LEVEL_MODE: mode,
+      ...(scenario === 'config' ? { LK_TRAINING_LEVEL_CUP_TOKEN: '' } : {}) };
+    const writer = run(candidateManaged, environment);
+    const msg = input();
+    let out = writer(msg);
+    if (mode === 'shadow') {
+      assert.ok(out[0]);
+      assert.equal(out[2], null);
+      assert.match(msg.url, /exercises\/synthetic-exercise$/);
+      if (scenario === 'stop') environment.LK_TRAINING_LEVEL_MODE = 'off';
+      out = scenario === 'target' ? reply(writer, msg, {}, 503) : reply(writer, msg, exercise);
+      if (scenario === 'deny') {
+        assert.ok(out[0]);
+        assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+        out = reply(writer, msg, decision(msg, { enforced: false, shadow: true,
+          decision: 'DENY', code: 'OUT_OF_RANGE' }));
+      }
+    }
+    assert.ok(out[2]);
+    assert.equal(out[0], null);
+    const row = Array.isArray(msg.payload) ? msg.payload[0] : msg.payload;
+    const { levelAdmission, createdAt, updatedAt, leaseUntil, ...commercial } = row;
+    assert.equal(commercial.operationId, 'managed-attempt');
+    if (scenario === 'deny') assert.equal(levelAdmission.code, 'LEVEL_NOT_ALLOWED');
+    return { ...commercial, leaseDurationMs: Date.parse(leaseUntil) - Date.parse(createdAt) };
+  };
+  const baseline = observe('off');
+  for (const scenario of ['target', 'config', 'deny', 'stop']) {
+    assert.deepEqual(observe('shadow', scenario), baseline);
+  }
 });
 
 

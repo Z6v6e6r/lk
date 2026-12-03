@@ -28,8 +28,8 @@ const config = {
   LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '2349', LK_TRAINING_LEVEL_CUP_ORIGIN: new URL(cup).origin,
 };
 const code = 'x-cup-training-eligibility-token';
-const invoke = (msg, cupToken) => execute(msg, { get() {} }, { get() {} }, { warn() {} },
-  { get: key => key === 'LK_TRAINING_LEVEL_CUP_TOKEN' ? cupToken : config[key] });
+const invoke = (msg, cupToken, mode = 'enforce') => execute(msg, { get() {} }, { get() {} }, { warn() {} },
+  { get: key => ({ ...config, LK_TRAINING_LEVEL_MODE: mode, LK_TRAINING_LEVEL_CUP_TOKEN: cupToken })[key] });
 const reply = (msg, payload) => Object.assign(msg, { payload, statusCode: 200, responseUrl: msg.url });
 
 test('native HUB keeps the exercise binding through an ownership continuation and fences the booking POST', async t => {
@@ -80,4 +80,14 @@ test('native HUB keeps the exercise binding through an ownership continuation an
       }
     });
   }
+
+  await t.test('SHADOW resumes a preaccepted provider dispatch without fresh LEVEL proof', () => {
+    const msg = make();
+    delete msg._subscriptionBooking.levelGroupDispatch;
+    assert.ok(invoke(msg, '', 'shadow')[0]);
+    const dispatch = invoke(reply(msg, []), '', 'shadow');
+    assert.ok(dispatch[0]);
+    assert.equal(msg.url, 'https://api.vivacrm.ru/fixture/bookings');
+    assert.deepEqual(msg.payload, { exerciseId: exercise.id });
+  });
 });

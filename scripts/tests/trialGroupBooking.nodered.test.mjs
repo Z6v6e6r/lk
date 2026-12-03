@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { patchTrialGroupBookingSource, trialGroupCheckoutSource } from '../lib/trialGroupSources.mjs';
+import { levelGroupCheckoutSource } from '../lib/levelGroupBookingSources.mjs';
 import { TRIAL_GROUP_HISTORY_CONTRACT } from '../lib/trialGroupEligibility.mjs';
 
 const base = fs.readFileSync(new URL('../nodered_subscription_booking_nodes/fn_subscription_booking_router.js', import.meta.url), 'utf8');
@@ -184,6 +185,21 @@ test('wrong event/product or missing auth cannot dispatch a provider write', () 
   assert.equal(msg.statusCode, 409);
   const badProduct = begin(); reply(badProduct, exercise()); reply(badProduct, history(0));
   reply(badProduct, [{ id: 'fixture-product', type: 'SUBSCRIPTION', name: 'Bad' }]); assert.equal(badProduct.statusCode, 409);
+});
+test('only a pinned profile 401 asks the trial caller to renew its session', () => {
+  const levelCheckout = levelGroupCheckoutSource(checkout);
+  for (const [responseUrl, expectedStatus] of [[undefined, 401], ['https://unrelated.invalid/profile', 503]]) {
+    const msg = { req: { headers: { authorization: 'Bearer expired-fixture' },
+      query: { operationId: 'fixture-operation' } },
+    payload: { exerciseId: 'fixture-event', productId: 'fixture-product', source: 'one-time' } };
+    assert.ok(run(levelCheckout, msg)[0]);
+    msg.responseUrl = responseUrl ?? msg.url;
+    const out = reply(msg, {}, 401, levelCheckout);
+    assert.deepEqual(out.map(Boolean), [false, false, false, false, true, false, false]);
+    assert.equal(msg.statusCode, expectedStatus);
+    assert.equal(msg.payload.details.code,
+      expectedStatus === 401 ? 'TRIAL_CHECKOUT_AUTH_REQUIRED' : 'TRIAL_CHECKOUT_PROFILE_UNVERIFIED');
+  }
 });
 test('disabled checkout returns before profile, Mongo, or provider access', () => {
   const msg = { req: { headers: { authorization: 'Bearer fixture' }, query: { operationId: 'fixture-operation' } },
