@@ -2,6 +2,7 @@ import { parseZeroOperationLink } from '../../src/components/subscription-storef
 import { hasVerifiedCheckoutReset, parseZeroAttempt } from '../../src/components/subscription-storefront/zeroCheckoutCustody.ts';
 import { ORBIT_PRODUCT_ID, RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import * as orbitOffer from '../../src/components/subscription-storefront/orbitOffer.ts';
+import { ORBIT_PRODUCT_ID as BACKEND_ORBIT_PRODUCT_ID, ORBIT_STUDIOS as BACKEND_ORBIT_STUDIOS } from '../patch_live_lk1_orbit.mjs';
 import { fastOfferKey } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
 import * as storefrontCatalog from '../../src/components/subscription-storefront/catalog.ts';
 const { isSubHabCatalogue } = storefrontCatalog;
@@ -1462,6 +1463,8 @@ test('a rendered payment check cannot create a purchase after the attempt clears
 });
 
 test('Orbit checkout resolves a fixed product and creates at most one exact invoice', async () => {
+  assert.equal(ORBIT_PRODUCT_ID, BACKEND_ORBIT_PRODUCT_ID);
+  assert.deepEqual(orbitOffer.ORBIT_STUDIOS.map(studio => studio.id), BACKEND_ORBIT_STUDIOS);
   const f = zeroFixture({ ORBIT_SALE_ENABLED: true });
   assert.equal(f.adapter.canOpenZeroOffer('orbit'), false);
   f.globals.window.location.href = 'https://padlhub.ru/orbit?buy=1';

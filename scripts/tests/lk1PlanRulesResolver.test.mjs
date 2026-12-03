@@ -432,8 +432,6 @@ test('the policy binding carries the rule product id, never a hardcoded HUB id',
 
 test('Orbit inherits the active RA rule only on its five studios and keeps separate usage identity', async () => {
   const { ORBIT_PRODUCT_ID, ORBIT_STUDIOS: expected, patchOrbitPlanResolver } = await import('../patch_live_lk1_orbit.mjs');
-  const { ORBIT_STUDIOS } = await import('../../src/components/subscription-storefront/orbitOffer.ts');
-  assert.deepEqual(expected, ORBIT_STUDIOS.map(studio => studio.id));
   const liveRa = { ...planRule(RA), maxActiveBookings: 8 };
   const host = new Function('collectSubscriptionPurchaseDateEvidence',
     patchOrbitPlanResolver(source) + '\nreturn resolveLk1Rule;'
