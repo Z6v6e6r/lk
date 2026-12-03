@@ -18,7 +18,8 @@ function levelCashCreateWrite(ctx, step, filter, update, upsert) {
 function levelCashCreateClaim(ctx) {
   if (!levelGameCreateProofFresh(ctx, levelGameCreateTarget(ctx))) return levelGameSplitFailure();
   const vivaTenantId = readEnv('LK_GAME_LEVEL_VIVA_TENANT');
-  if (!levelGameBindingId(vivaTenantId) || !levelGameBindingId(ctx.paymentRef)
+  if (!levelGameBindingId(vivaTenantId) || vivaTenantId !== ctx.levelGameTenant
+    || vivaTenantId !== readEnv('VIVA_TENANT_KEY') || !levelGameBindingId(ctx.paymentRef)
     || !/^lk-split-create-[a-z0-9]{1,100}$/.test(ctx.operationId)
     || ![ctx.clientId, ctx.verifiedStudioId, ctx.verifiedRoomId].every(levelGameInvitationId)) return levelGameSplitFailure();
   const clock = time => time.length === 5 ? time + ':00' : time;

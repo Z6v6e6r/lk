@@ -86,7 +86,7 @@ if (!levelGameRange) {
   return fail(400, "Укажите обе границы уровня от 1 до 7.", { code: "LEVEL_RULE_INVALID" });
 }`);
   source = replace(source, '  action: "create",\n  step: "token",',
-    '  action: "create",\n  levelGameRange, levelGameTenant: readEnv("PADLHUB_PLATFORM_TENANT_KEY") || readEnv("VIVA_TENANT_KEY"),\n  step: "token",');
+    '  action: "create",\n  levelGameRange, levelGameTenant: readEnv("VIVA_TENANT_KEY"),\n  step: "token",');
   const legacyOperation = '  operationId: toStr(msg.req?.query?.operationId) || paymentRef,';
   const operation = '  operationId: levelHeaderOperation || levelQueryOperation || paymentRef,';
   if (source.includes(legacyOperation)) {

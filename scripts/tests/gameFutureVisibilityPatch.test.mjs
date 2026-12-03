@@ -6,12 +6,15 @@ import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  buildEcp60FutureVisibilityCandidate,
   buildFutureVisibilityCandidate,
+  ECP60_FUTURE_VISIBILITY_CONTRACT,
   FUTURE_VISIBILITY_CONTRACT,
   FUTURE_VISIBILITY_NODE_IDS,
   patchPaymentRouter,
 } from "../patch_live_game_future_visibility.mjs";
 import { buildExactGraphContract } from "../nodered_reviewed_flow_deploy/runtime_contract.mjs";
+import { composeLevelIntegrationCandidate } from "../prepare_level_integration_candidate.mjs";
 
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const nodeSource = (name) => fs.readFileSync(path.resolve("scripts/nodered_games_nodes", name), "utf8");
@@ -27,6 +30,255 @@ test("frontend game record writes forward the current bearer", () => {
   const end = source.indexOf("async function hydratePadelGameRecordAfterWrite(", start);
   assert.ok(start >= 0 && end > start);
   assert.match(source.slice(start, end), /method: candidate\.method,\s*auth: true,/);
+});
+
+const ecp60Fixture = process.env.FUTURE_GAME_ECP60_FLOW_FIXTURE;
+test("ECP60 FutureVisibility preserves five outputs, old callbacks and the verified draft state", {
+  skip: ecp60Fixture ? false : "Set FUTURE_GAME_ECP60_FLOW_FIXTURE to the private retained ECP60 snapshot",
+}, () => {
+  const raw = fs.readFileSync(ecp60Fixture);
+  const source = JSON.parse(raw);
+  const contract = ECP60_FUTURE_VISIBILITY_CONTRACT;
+  const result = buildEcp60FutureVisibilityCandidate(raw, { notBefore: "2026-09-06T00:00:00.000Z" });
+  assert.throws(() => buildEcp60FutureVisibilityCandidate(Buffer.concat([raw, Buffer.from(" ")]), {
+    notBefore: "2026-09-06T00:00:00.000Z",
+  }), /whole-flow source SHA mismatch/);
+  const find = (graph, id) => graph.find(node => node.id === id);
+  const protectionIds = [contract.receiptGateId, contract.listNormalizeId, contract.detailResponseId];
+  for (const graph of [result.candidate, result.recovery]) {
+    assert.equal(graph.length, source.length + 13);
+    for (const [index, item] of source.entries()) {
+      if (protectionIds.includes(item.id)) {
+        assert.deepEqual({ ...graph[index], func: item.func }, item, item.id);
+        assert.notEqual(graph[index].func, item.func);
+      } else {
+        assert.deepEqual(graph[index], Object.hasOwn(contract.ordinaryRoutes, item.id)
+          ? { ...item, wires: [[FUTURE_VISIBILITY_NODE_IDS.authPrepare]] } : item, item.id);
+      }
+    }
+    assert.deepEqual(find(graph, FUTURE_VISIBILITY_CONTRACT.createNodeId).wires[4], [contract.receiptGateId]);
+    assert.equal(find(graph, contract.nodes.insert).operation, "insertOne");
+    for (const node of graph.slice(source.length).filter(node => node.type === "function")) {
+      assert.doesNotThrow(() => new Function("msg", "env", "crypto", node.func), node.id);
+    }
+  }
+  assert.deepEqual(result.report.candidateBrokenReferences, { brokenWires: 0, brokenLinks: 0 });
+  const integration = composeLevelIntegrationCandidate(result.candidate, {
+    graphSha256: sha256(JSON.stringify(result.candidate)),
+    games: {
+      create: { id: FUTURE_VISIBILITY_CONTRACT.createNodeId, sha256: contract.sourceCreateFuncSha256 },
+      patch: { id: "e0d7883bc1a9fa8c", sha256: "c35d0d3c92e85cacd8b2eed3cb71a1f18adad31943571b923080677593824f21" },
+      splitCreate: { id: "f3f9a60354d394da", sha256: "c30cd6a761c258331b36a59d287c3170b916b534bf0326aa28d0783c981a7a33" },
+      splitJoin: { id: "e92e68bf3f08a70c", sha256: "8b312b97a75112d8e10d13642be649cd795f77a506c4925152338b6854c2b074" },
+      splitRouter: { id: "8f7bd5b482fe9763", sha256: "b429fdba66a29a32fd30a8ea9a5aa5adaedd851b4a164e9ceebf04f451aa2ca8" },
+    },
+    training: {
+      managed: "8842904e2976d700981506ab17e001b9a26bc8797fbfb5f0dced6262ca7ebf14",
+      trial: "0023725f5fb81f3ca60baae9df94906fd8a55059318cba7780bae4f166781378",
+    },
+  });
+  for (const id of [FUTURE_VISIBILITY_CONTRACT.createNodeId, ...Object.values(contract.nodes), ...source
+    .filter(node => node.id.startsWith("ecp60_confirm_receipt") || [
+      "/lk/games/payment/confirm", "/lk/games/confirm",
+    ].includes(node.url)).map(node => node.id)]) {
+    assert.deepEqual(find(integration, id), find(result.candidate, id), id);
+  }
+
+  const nodes = new Map(result.candidate.map(node => [node.id, node]));
+  const vivaTenant = "fixture-viva-tenant";
+  const envValues = {
+    VIVA_TENANT_KEY: vivaTenant, PADLHUB_PLATFORM_TENANT_KEY: "local-padel",
+    LK_CONFIRM_RECEIPT_CONTROL_FILE: "/fixture",
+  };
+  const env = { get: key => envValues[key] };
+  const globals = new Map();
+  const global = { get: key => globals.get(key), set: (key, value) => globals.set(key, value) };
+  const fixtureFs = {
+    constants: fs.constants,
+    openSync: () => 1,
+    fstatSync: () => ({ isFile: () => true, nlink: 1, uid: 0, mode: 0o600, size: 4 }),
+    readFileSync: () => "run\n",
+    closeSync: () => {},
+  };
+  const run = (id, msg, graph = nodes) => new Function(
+    "msg", "env", "global", "crypto", "fs", graph.get(id).func,
+  )(structuredClone(msg), env, global, crypto, fixtureFs);
+  const integrated = new Map(integration.map(node => [node.id, node]));
+  const clockDate = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+  const splitPrepare = new Function("msg", "env", "global", "node", integrated.get("f3f9a60354d394da").func);
+  const splitMessage = {
+    req: { query: { operationId: "lk-split-create-tenant-fixture" }, headers: { authorization: "Bearer fixture" } },
+    payload: { date: clockDate, fromTime: "18:00", toTime: "19:30", studioId: "studio-1", roomId: "room-1",
+      clientPhone: "79990000001", clientId: "client-1", paymentRef: "fixture-split-payment", settings: { levelRestriction: null } },
+  };
+  splitPrepare(splitMessage, env, global, { warn() {} });
+  assert.equal(splitMessage._splitCtx.levelGameTenant, vivaTenant);
+  const originalOperationId = "fixture-existing-owner-operation";
+  const originalPaymentRef = "fixture-original-checkout";
+  const rule = { schemaVersion: 1, minLevel: 3.25, maxLevel: 5.75 };
+  const draftRequest = authPayload({
+    id: "fixture-draft", status: "PAID", archived: true,
+    payment: { amount: 1500, paid: true, paymentRef: originalPaymentRef },
+    metadata: { bookingId: "booking-actor", paymentRef: originalPaymentRef, levelRosterOwner: { handoffId: "untrusted" } },
+    settings: { payMode: "split", levelRestriction: rule },
+  });
+  const draftReceipt = {
+    kind: "LEVEL_CASH_SPLIT_CREATE_V1", state: "RECEIPTED", operationId: originalOperationId,
+    tenantKey: vivaTenant, actorClientId: "client-1", paymentRef: originalPaymentRef,
+    studioId: "studio-1", roomId: "room-1", fromTime: "2026-09-10T18:00:00+03:00",
+    toTime: "2026-09-10T19:30:00+03:00", levelRestriction: rule,
+    receipt: { exerciseId: "exercise-1", bookingId: "booking-actor" },
+  };
+  const prepareOrdinary = (body, attempt, { draft = false, journal = [] } = {}) => {
+    const prepared = run(FUTURE_VISIBILITY_NODE_IDS.authPrepare, {
+      _msgid: attempt, payload: body,
+      req: { path: draft ? "/lk/games/drafts" : "/lk/games", query: {}, headers: { authorization: "Bearer fixture" } },
+    })[0];
+    assert.equal(prepared.method, "GET");
+    assert.match(prepared.url, new RegExp("/" + vivaTenant + "/profile$"));
+    const gotProfile = run(FUTURE_VISIBILITY_NODE_IDS.authResolve, {
+      ...prepared, statusCode: 200, payload: { id: "client-1", phone: "79990000001" },
+    })[0];
+    assert.equal(gotProfile.method, "GET");
+    assert.match(gotProfile.url, new RegExp("/" + vivaTenant + "/bookings\\?"));
+    const gotBookings = run(FUTURE_VISIBILITY_NODE_IDS.authResolve, {
+      ...gotProfile, statusCode: 200,
+      payload: { content: [providerBooking(draft ? {
+        cost: 150000, transactionStatus: { transactionStatus: "PENDING" },
+      } : {})], number: 0, totalPages: 1, last: true },
+    })[1];
+    const lookup = run(contract.nodes.range, gotBookings)[2];
+    const bound = run(contract.nodes.range, { ...lookup, payload: journal })[0];
+    return run(contract.nodes.create, bound);
+  };
+  const prepared = prepareOrdinary(draftRequest, "fixture-draft-attempt", { draft: true, journal: [draftReceipt] })[0];
+  const insert = run(contract.nodes.persist, { ...prepared, payload: [] })[0];
+  const [draft] = insert.payload;
+  assert.equal(draft.status, "PAYMENT_PENDING");
+  assert.equal(draft.archived, false);
+  assert.equal(draft.payment.paid, false);
+  assert.equal(draft.tenantKey, vivaTenant);
+  assert.equal(draft.booking.timeFromIso, "2026-09-10T18:00:00+03:00");
+  assert.equal(draft.booking.timeToIso, "2026-09-10T19:30:00+03:00");
+  assert.equal(draft.booking.vivaExerciseId, "exercise-1");
+  assert.equal(draft.metadata.exerciseId, "exercise-1");
+  assert.equal(draft.metadata.levelRosterOwner, undefined);
+  assert.equal(draft.futureVisibilityWrite.operationId, originalOperationId);
+  assert.deepEqual(draft.settings.levelRestriction, rule);
+  assert.equal(insert.payload[1].writeConcern.w, "majority");
+  const read = run(contract.nodes.persist, { ...insert, error: { code: "synthetic-ack-lost" } })[1];
+  assert.equal(read.payload[0]._id, draft._id);
+  assert.equal(read.payload[1].readConcern.level, "majority");
+  const recovered = run(contract.nodes.persist, { ...read, payload: [draft] });
+  assert.equal(recovered[2].statusCode, 200);
+  assert.equal(recovered[4], null);
+  assert.equal(recovered[2].payload.futureVisibilityWrite, undefined);
+  const retry = prepareOrdinary(draftRequest, "fixture-new-http-attempt", { draft: true, journal: [draftReceipt] })[0];
+  const replay = run(contract.nodes.persist, { ...retry, payload: [draft] });
+  assert.equal(replay[2].payload.id, draft.id);
+  assert.equal(replay[0], null);
+  assert.equal(replay[4], null);
+  const recoveryGraph = new Map(result.recovery.map(node => [node.id, node]));
+  assert.equal(run(contract.nodes.persist, { ...retry, payload: [] }, recoveryGraph)[2].payload.code,
+    "GAME_FUTURE_WRITE_READBACK_ONLY");
+  assert.equal(run(contract.nodes.persist, { ...retry, payload: [draft] }, recoveryGraph)[2].statusCode, 200);
+  const mismatchedRow = { ...draft, futureVisibilityWrite: { ...draft.futureVisibilityWrite, operationId: "other" } };
+  assert.equal(run(contract.nodes.persist, { ...retry, payload: [mismatchedRow] })[2].statusCode, 409);
+
+  const legacyDraft = { ...draft };
+  delete legacyDraft.futureVisibilityWrite;
+  const storedOwner = { handoffId: "proven-owner", tenantKey: "local-padel", phase: "CANONICAL" };
+  draft.metadata = { ...draft.metadata, levelRosterOwner: storedOwner };
+  const pendingRows = [draft, { ...legacyDraft, _id: "fixture-existing-legacy-id" }];
+  for (const path of ["/lk/games/payment/confirm", "/lk/games/confirm"]) {
+    for (const pending of pendingRows) {
+      const callbackPayload = { ...draftRequest, tenantKey: pending.tenantKey, action: "confirm", status: "PAID",
+        archived: false, settings: { payMode: "self", minRating: "1", maxRating: "2" },
+        booking: { ...draftRequest.booking, timeFrom: "13:00", timeTo: "15:00", exerciseId: "foreign-exercise" },
+        organizer: { id: "foreign-organizer", name: "Other organizer" },
+        metadata: { ...draftRequest.metadata, exerciseId: "foreign-exercise", levelRosterOwner: { handoffId: "foreign" } },
+      };
+      const confirm = run(FUTURE_VISIBILITY_CONTRACT.createNodeId, {
+        payload: callbackPayload, req: { path, query: {} },
+      });
+      assert.ok(confirm.slice(0, 4).every(item => item === null));
+      assert.equal(confirm[4]._confirmReceiptPlan.operationKey, originalPaymentRef);
+      const binding = run(contract.receiptGateId, confirm[4])[2];
+      assert.equal(binding.payload[1].readConcern.level, "majority");
+      if (pending === draft) {
+        const invalid = { ...draft, futureVisibilityWrite: { ...draft.futureVisibilityWrite, version: 2 } };
+        assert.equal(run(contract.receiptGateId, { ...binding, payload: [invalid] })[5].payload.code,
+          "LK_CONFIRM_TARGET_UNVERIFIED");
+      }
+      const claim = run(contract.receiptGateId, { ...binding, payload: [pending] })[0];
+      assert.equal(claim._confirmReceipt.business[0]._id, pending._id);
+      const receiptId = claim._confirmReceipt.id;
+      const write = run(contract.receiptGateId, {
+        ...claim, payload: { acknowledged: true, upsertedCount: 1, upsertedId: receiptId },
+      })[1];
+      assert.equal(write.payload[0]._id, pending._id);
+      assert.equal(write.payload[2].upsert, false);
+      const update = write.payload[1].$set;
+      if (pending === draft) {
+        assert.deepEqual(write.payload[0].futureVisibilityWrite, draft.futureVisibilityWrite);
+        assert.deepEqual(write.payload[0].settings, draft.settings);
+        assert.deepEqual(write.payload[0].booking, draft.booking);
+        assert.deepEqual(write.payload[0].organizer, draft.organizer);
+        assert.deepEqual(write.payload[0]["metadata.levelRosterOwner"], storedOwner);
+        assert.equal(Object.hasOwn(update, "settings"), false);
+        assert.equal(Object.hasOwn(update, "booking"), false);
+        assert.equal(Object.hasOwn(update, "organizer"), false);
+        assert.equal(update.metadata.exerciseId, draft.booking.exerciseId);
+        assert.deepEqual(update.metadata.levelRosterOwner, storedOwner);
+        assert.deepEqual({ ...draft, ...update }.settings, draft.settings);
+        assert.deepEqual({ ...draft, ...update }.booking, draft.booking);
+        const ack = run(contract.receiptGateId, {
+          ...write, payload: { acknowledged: true, matchedCount: 1, modifiedCount: 1 },
+        })[3];
+        const response = run(contract.receiptGateId, {
+          ...ack, payload: { acknowledged: true, matchedCount: 1, modifiedCount: 1 },
+        })[5];
+        assert.deepEqual(response.payload.settings, draft.settings);
+        assert.deepEqual(response.payload.booking, draft.booking);
+        assert.equal(response.payload.organizer.id, draft.organizer.id);
+        assert.equal(Object.hasOwn(response.payload.organizer, "phone"), false);
+        assert.equal(response.payload.futureVisibilityWrite, undefined);
+      } else {
+        assert.deepEqual(update.settings, {
+          ratingGame: null, minRating: "1", maxRating: "2", isPrivate: null, payMode: "self",
+        });
+        assert.equal(update.booking.timeFrom, "13:00");
+      }
+    }
+  }
+  for (const drift of [
+    { booking: { ...authPayload().booking, timeFromIso: "2026-09-10T18:00:00Z" } },
+    { metadata: { bookingId: "booking-actor", exerciseId: "foreign-exercise" } },
+  ]) {
+    const unsafe = prepareOrdinary(authPayload(drift), "fixture-unverified-alias");
+    assert.equal(unsafe[0], null);
+    assert.equal(unsafe[1].payload.code, "GAME_AUTH_BOOKING_SLOT_MISMATCH");
+  }
+  const paid = prepareOrdinary(authPayload({ id: "fixture-paid" }), "fixture-first-create")[0];
+  const paidInsert = run(contract.nodes.persist, { ...paid, payload: [] })[0];
+  const [game] = paidInsert.payload;
+  const paidRead = run(contract.nodes.persist, {
+    ...paidInsert, payload: { acknowledged: true, insertedId: game._id },
+  })[1];
+  assert.ok(run(contract.nodes.persist, { ...paidRead, payload: [game] })[4]);
+  const racingInsert = run(contract.nodes.persist, {
+    ...prepareOrdinary(authPayload({ id: "fixture-paid" }), "fixture-second-create")[0], payload: [],
+  })[0];
+  const raceRead = run(contract.nodes.persist, { ...racingInsert, error: { code: "fixture-duplicate-key" } })[1];
+  const race = run(contract.nodes.persist, { ...raceRead, payload: [game] });
+  assert.equal(race[2].statusCode, 200);
+  assert.equal(race[4], null);
+  const list = run(contract.listNormalizeId, { _lkIncludePast: true, _lkPaymentRef: originalPaymentRef, payload: [draft] })[0];
+  assert.equal(list.payload.games[0].id, draft.id);
+  assert.equal(list.payload.games[0].futureVisibilityWrite, undefined);
+  const detail = run(contract.detailResponseId, { payload: [draft] })[0];
+  assert.equal(detail.payload.id, draft.id);
+  assert.equal(detail.payload.futureVisibilityWrite, undefined);
 });
 
 const persistentId = "lk_game_v1:6:iSkq6G:dedupe:8:slot:one";

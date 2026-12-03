@@ -335,8 +335,11 @@ test('the combined candidate pins game, group and paid recovery source without u
   const gameRead = { id: 'game-read', type: 'mongodb4', collection: 'lk_games', operation: 'find',
     mode: 'collection', clientNode: 'synthetic-mongo' };
   const operationRead = { ...gameRead, id: 'operation-read', collection: 'lk_subscription_daily_booking_ops' };
+  const managedHttp = { id: 'lk_subscription_booking_http_20260804', type: 'http request',
+    z: 'synthetic-tab', senderr: true, wires: [[TRIAL_BOOKING_ID]] };
   const flow = [{ id: 'synthetic-tab', type: 'tab' }, { id: 'synthetic-mongo', type: 'mongodb4-client' },
-    { id: TRIAL_BOOKING_ID, type: 'function', func: managed }, ...trial, gameRead, operationRead,
+    { id: TRIAL_BOOKING_ID, type: 'function', z: 'synthetic-tab', func: managed, wires: [[managedHttp.id]] },
+    managedHttp, ...trial, gameRead, operationRead,
     ...Object.entries(gameSources).map(([id, func]) => ({ id, type: 'function', func }))];
   const pins = { graphSha256: sha(JSON.stringify(flow)), training: { managed: sha(managed),
     trial: sha(trial.find(node => node.id.endsWith('_router')).func) },
@@ -390,15 +393,20 @@ test('captured 147 graph composes with the existing residency and SPLIT CREATE o
   const candidate = composeLevelIntegrationCandidate(input, expected);
   const original = new Map(input.map(n => [n.id, n]));
   const composed = new Map(candidate.map(n => [n.id, n]));
+  const hasPadelDay = original.has('pd5245_guard_in');
   const allowedChanges = [
     ...Object.entries(expected.games).filter(([role]) => role !== 'preview')
       .map(([role, { id }]) => ({ id, fields: role === 'splitRouter' ? ['func', 'outputs', 'wires'] : ['func'] })),
-    ...[TRIAL_BOOKING_ID, 'lk_trial_group_20261002_router', 'lk_split_create_result_handler_20261113']
-      .map(id => ({ id, fields: ['func'] })),
+    ...[TRIAL_BOOKING_ID, 'lk_trial_group_20261002_router'].map(id => ({ id, fields: ['func', 'wires'] })),
+    { id: 'lk_split_create_result_handler_20261113', fields: ['func'] },
+    ...(hasPadelDay ? [{ id: 'pd5245_profile_resolve', fields: ['func'] },
+      { id: 'pd5245_exercise_resolve', fields: ['func', 'outputs', 'wires'] }] : []),
   ];
   const added = candidate.filter(n => !original.has(n.id));
-  assert.equal(added.length, 21);
-  assert.ok(added.every(n => /^lk_level_(?:group_local|cash_split_create|game_preview)_/.test(n.id)));
+  assert.equal(added.length, 30 + (hasPadelDay ? 2 : 0));
+  assert.ok(added.every(n => /^lk_level_(?:group_local|cash_split_create|game_preview)_/.test(n.id)
+    || /^lk_(?:subscription_booking_router_20260804|trial_group_20261002_router)_training_observe(?:_request|_catch)?$/.test(n.id)
+    || /^pd5245_level_evaluate(?:_catch)?$/.test(n.id)));
   const candidateBytes = Buffer.from(JSON.stringify(candidate, null, 2) + '\n');
   const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId: 'local-level-b3-20261203',
     allowedChanges, allowedAdditionIds: added.map(n => n.id) });

@@ -70,8 +70,10 @@ function lockArgs(h, msg) {
   const adapted = h.run(candidate, 'lock_adapt', msg);
   const [query, update, options] = adapted.payload;
   assert.deepEqual(options, { upsert: true });
-  const { guardId, createdAt, expiresAt, updatedAt, ...stable } = update.$set;
+  const { guardId, expiresAt, updatedAt, ...stable } = update.$set;
   assert.match(guardId, /.+/);
+  assert.equal(new Date(expiresAt).getTime() - updatedAt.getTime(), 5 * 60 * 1000);
+  assert.equal(update.$setOnInsert.createdAt.getTime(), updatedAt.getTime());
   assert.equal(stable.idempotencyKey, operationId);
   assert.equal(stable.clientId, fixture.clientId);
   assert.equal(stable.status, 'LOCKED');

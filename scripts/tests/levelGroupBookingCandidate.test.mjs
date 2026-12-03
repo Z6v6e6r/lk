@@ -559,6 +559,7 @@ test('managed SHADOW preserves OFF on target outage, missing evaluator, CUP deni
     const row = Array.isArray(msg.payload) ? msg.payload[0] : msg.payload;
     const { levelAdmission, createdAt, updatedAt, leaseUntil, ...commercial } = row;
     assert.equal(commercial.operationId, 'managed-attempt');
+    assert.equal(updatedAt, createdAt);
     if (scenario === 'deny') assert.equal(levelAdmission.code, 'LEVEL_NOT_ALLOWED');
     return { ...commercial, leaseDurationMs: Date.parse(leaseUntil) - Date.parse(createdAt) };
   };

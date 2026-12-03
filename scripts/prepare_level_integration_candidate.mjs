@@ -6,7 +6,7 @@ import { patchLevelGameCreate, patchLevelGamePatch, patchLevelSplitCreatePrepare
 import { TRIAL_BOOKING_ID } from './prepare_trial_group_eligibility_candidate.mjs';
 import { SPLIT_CREATE_RESULT_IDS, splitCreateResultFunctionSource } from './lib/splitCreateResultFlow.mjs';
 import { composeLevelGamePreviewCandidate } from './prepare_level_game_preview_candidate.mjs';
-import { FUTURE_VISIBILITY_NODE_IDS } from './patch_live_game_future_visibility.mjs';
+import { ECP60_FUTURE_VISIBILITY_CONTRACT, FUTURE_VISIBILITY_NODE_IDS } from './patch_live_game_future_visibility.mjs';
 import { patchSplitCreateBusinessSource } from './lib/splitCreateTiming.mjs';
 
 const gamePatches = {
@@ -27,7 +27,20 @@ export function composeLevelIntegrationCandidate(flow, expected) {
   const resultReader = flow.find(node => node.id === SPLIT_CREATE_RESULT_IDS.find);
   const splitRouter = expected.games.splitRouter && flow.find(node => node.id === expected.games.splitRouter.id);
   const futureAuth = flow.find(node => node.id === FUTURE_VISIBILITY_NODE_IDS.authResolve);
-  if (futureAuth && (!resultReader || futureAuth.type !== 'function' || futureAuth.outputs !== 4
+  const ordinaryFuture = ECP60_FUTURE_VISIBILITY_CONTRACT.nodes;
+  const ecp60Future = flow.find(node => node.id === ordinaryFuture.range);
+  const legacyFutureAuth = ecp60Future ? null : futureAuth;
+  if (ecp60Future) {
+    const callback = flow.find(node => node.id === expected.games.create.id);
+    if (callback?.outputs !== 5 || callback.wires[4]?.[0] !== ECP60_FUTURE_VISIBILITY_CONTRACT.receiptGateId
+      || futureAuth?.wires?.[1]?.length !== 1 || futureAuth.wires[1][0] !== ecp60Future.id
+      || ecp60Future.wires?.[0]?.length !== 1 || ecp60Future.wires[0][0] !== ordinaryFuture.create
+      || !flow.some(node => node.id === ordinaryFuture.persist && node.type === 'function')
+      || !flow.some(node => node.id === ordinaryFuture.create && node.type === 'function')) {
+      throw new Error('LEVEL ECP60 FutureVisibility graph drift');
+    }
+  }
+  if (legacyFutureAuth && (!resultReader || futureAuth.type !== 'function' || futureAuth.outputs !== 4
     || futureAuth.wires?.[1]?.length !== 1 || futureAuth.wires[1][0] !== expected.games.create.id
     || !futureAuth.wires?.[2]?.length || futureIds.some(id => flow.some(node => node.id === id)))) {
     throw new Error('LEVEL FutureVisibility authorization graph drift');
@@ -46,6 +59,7 @@ export function composeLevelIntegrationCandidate(flow, expected) {
       || node.disabled === true || node.d === true || originalGameNodes.has(node.id) || sha(node.func) !== pin.sha256) {
       throw new Error('LEVEL game writer drift: ' + role);
     }
+    if (role === 'create' && ecp60Future) continue;
     const func = patchSplitCreateBusinessSource(node.func, source =>
       patch(source, role === 'splitRouter' && resultReader ? node.outputs : undefined));
     new Function('msg', 'global', 'flow', 'node', 'env', func);
@@ -57,7 +71,7 @@ export function composeLevelIntegrationCandidate(flow, expected) {
       ...(resultReader && node.id === splitRouter.id
         ? { outputs: node.outputs + 1, wires: [...node.wires, [cashWriteId]] } : {}),
     };
-    if (node.id === futureAuth?.id) {
+    if (node.id === legacyFutureAuth?.id) {
       return { ...node, wires: node.wires.map((wires, index) => index === 1 ? [futureIds[0]] : wires) };
     }
     if (node.id === FUTURE_VISIBILITY_NODE_IDS.writeAck) {
@@ -85,7 +99,7 @@ export function composeLevelIntegrationCandidate(flow, expected) {
     { id: cashCatchId, type: 'catch', z: splitRouter.z, name: 'Hold uncertain cash split CREATE',
       scope: [cashWriteId], uncaught: false, wires: [[splitRouter.id]] });
   }
-  if (futureAuth) {
+  if (legacyFutureAuth) {
     const [router, find, catchId] = futureIds;
     const func = levelFutureGameRangeSource();
     new Function('msg', func);

@@ -10,6 +10,33 @@ import {
   CONTRACT as BASE_PAYMENT_CONTRACT,
   PAYMENT_NODE_IDS,
 } from "./patch_live_game_payment_confirmation.mjs";
+import { levelFutureGameRangeSource } from "./lib/levelGameBookingSources.mjs";
+
+const ECP60_ORDINARY_ROUTES = Object.freeze({
+  "80cb234f44506bc6": "/lk/games",
+  e21acf182f861df9: "/lk/games/records",
+  d495ad3a75867661: "/lk/games/drafts",
+  "38ad5b5ccb3e5b39": "/lk/games/draft",
+});
+export const ECP60_FUTURE_VISIBILITY_CONTRACT = Object.freeze({
+  sourceFlowSha256: "4886a34263f7e1d953d8c7a0773042df74e923c491759e20c85bb4770d63101f",
+  sourceNodeCount: 5868,
+  sourceCreateFuncSha256: "04fe048cc48ffb7034f3c4f0eac56fb68ccf8e1d7a3f7fafcef6074301ffed0a",
+  receiptGateId: "ecp60_confirm_receipt_game_gate",
+  rangeReaderId: "lk_split_create_result_find_20261113",
+  listNormalizeId: "0485dea01865b2dd",
+  detailResponseId: "d44d0fcf9250927f",
+  ordinaryRoutes: ECP60_ORDINARY_ROUTES,
+  nodes: Object.freeze({
+    range: "lk_game_future_ecp60_range",
+    rangeFind: "lk_game_future_ecp60_range_find",
+    rangeCatch: "lk_game_future_ecp60_range_catch",
+    create: "lk_game_future_ecp60_create",
+    persist: "lk_game_future_ecp60_persist",
+    insert: "lk_game_future_ecp60_insert",
+    catch: "lk_game_future_ecp60_catch",
+  }),
+});
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_DIR = path.join(SCRIPT_DIR, "nodered_games_nodes");
@@ -45,6 +72,7 @@ export const FUTURE_VISIBILITY_NODE_IDS = Object.freeze({
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const fail = (message) => { throw new Error(message); };
 const readFn = (name) => fs.readFileSync(path.join(SOURCE_DIR, name), "utf8");
+const levelRangeRuleSource = () => fs.readFileSync(path.join(SCRIPT_DIR, "nodered_level_game_nodes", "rule.js"), "utf8");
 const exactNode = (flow, id, type) => {
   const matches = flow.filter((node) => node.id === id);
   if (matches.length !== 1 || matches[0].type !== type) fail(`Expected exact ${type} node ${id}`);
@@ -726,6 +754,193 @@ if (mode === "confirm") {
   return recovery;
 }
 
+function ecp60CreateSource(source, notBefore) {
+  const projection = "const dbMsg = Object.assign({}, msg, {";
+  if (sha256(source) !== ECP60_FUTURE_VISIBILITY_CONTRACT.sourceCreateFuncSha256
+    || source.split(projection).length !== 2) fail("ECP60 CREATE projection drift");
+  let next = source.slice(0, source.indexOf(projection));
+  next = replaceOnce(next, "const booking = isObj(body.booking) ? body.booking : {};",
+    `const FUTURE_GAME_WRITES_NOT_BEFORE = "${notBefore}";
+if (mode === "confirm" || !Object.values(${JSON.stringify(ECP60_ORDINARY_ROUTES)}).includes(reqPath.split("?")[0].replace(/\\/$/, ""))) {
+  return [null, Object.assign({}, msg, { statusCode: 400, payload: { code: "GAME_AUTH_ROUTE_INVALID" } }), null, null];
+}
+const booking = isObj(body.booking) ? body.booking : {};`, "ECP60 ordinary route fence");
+  const statusStart = next.indexOf('const incomingPaid = ');
+  const statusEnd = next.indexOf('const metadataForRecord = ');
+  if (statusStart < 0 || statusEnd <= statusStart) fail("ECP60 CREATE status projection drift");
+  next = next.slice(0, statusStart) + `const resolvedPaid = mode === "create";
+const resolvedStatus = resolvedPaid ? "PAID" : "PAYMENT_PENDING";
+
+` + next.slice(statusEnd);
+  next = replaceOnce(next, `const studioId = toStr(booking.studioId || body.studioId);
+const roomId = toStr(booking.roomId || body.roomId);
+const date = toStr(booking.date || body.fromDate);
+const timeFrom = toStr(booking.timeFrom || body.fromTime);
+const timeTo = toStr(booking.timeTo || body.toTime);`, readFn("fn_future_game_ecp60_verify_slot.js"), "verified booking tuple");
+  const callerTimestamps = next.indexOf("const toIso = (baseDate, baseTime, explicitIso) => {");
+  const slotIdentity = next.indexOf("const slotKey = [studioId, roomId, date, timeFrom, timeTo, subServiceIds.join");
+  if (callerTimestamps < 0 || slotIdentity <= callerTimestamps) fail("ECP60 CREATE caller slot alias drift");
+  next = next.slice(0, callerTimestamps) + next.slice(slotIdentity);
+  next = replaceOnce(next, `  vivaExerciseId: metadataForRecord.vivaExerciseId || vivaExerciseId || null,
+  exerciseId: metadataForRecord.exerciseId || vivaExerciseId || null,`,
+  "  vivaExerciseId,\n  exerciseId: vivaExerciseId,", "verified metadata exercise aliases");
+  next = replaceOnce(next, `    durationMinutes: Number.isFinite(Number(booking.durationMinutes))
+      ? Number(booking.durationMinutes)
+      : null,`, "    durationMinutes,", "verified booking duration");
+  const archived = "  archived: Boolean(body.archived),";
+  if (next.split(archived).length !== 3) fail("ECP60 CREATE archive projection drift");
+  next = next.split(archived).join("  archived: false,");
+  return levelRangeRuleSource() + "\n" + next + readFn("fn_future_game_ecp60_insert.js");
+}
+
+function ecp60AuthSources() {
+  const prepare = replaceOnce(readFn("fn_future_game_auth_prepare.js"), 'msg._futureGameAuth = {',
+    `const vivaTenantKey = toStr(env.get("VIVA_TENANT_KEY"));
+if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(vivaTenantKey || "")) {
+  return fail(503, "GAME_TENANT_CONFIG_MISMATCH", "Viva temporarily unavailable");
+}
+msg._futureGameAuth = {`, "ECP60 Viva tenant configuration");
+  const withTenant = replaceOnce(prepare, '  tenantKey: "iSkq6G",', "  tenantKey: vivaTenantKey,", "ECP60 auth tenant");
+  const profile = replaceOnce(withTenant, 'msg.url = "https://api.vivacrm.ru/end-user/api/v1/iSkq6G/profile";',
+    'msg.url = "https://api.vivacrm.ru/end-user/api/v1/" + vivaTenantKey + "/profile";', "ECP60 profile route");
+  const resolveSource = readFn("fn_future_game_auth_resolve.js");
+  const firstPage = replaceOnce(resolveSource, 'msg.url = "https://api.vivacrm.ru/end-user/api/v2/iSkq6G/bookings?page=0&size=200";',
+    'msg.url = "https://api.vivacrm.ru/end-user/api/v2/" + ctx.tenantKey + "/bookings?page=0&size=200";', "ECP60 bookings route");
+  const pages = replaceOnce(firstPage, 'https://api.vivacrm.ru/end-user/api/v2/iSkq6G/bookings?page=${ctx.bookingsPage}',
+    'https://api.vivacrm.ru/end-user/api/v2/${ctx.tenantKey}/bookings?page=${ctx.bookingsPage}', "ECP60 bookings pagination");
+  const pinnedRead = replaceOnce(pages, "if (msg.error) return fail(ctx, 503,",
+    `const vivaTenantKey = toStr(env.get("VIVA_TENANT_KEY"));
+const expectedReadUrl = ctx.step === "profile"
+  ? "https://api.vivacrm.ru/end-user/api/v1/" + vivaTenantKey + "/profile"
+  : "https://api.vivacrm.ru/end-user/api/v2/" + vivaTenantKey + "/bookings?page=" + ctx.bookingsPage + "&size=200";
+if (ctx.tenantKey !== vivaTenantKey || msg.method !== "GET" || msg.url !== expectedReadUrl
+  || (msg.responseUrl != null && msg.responseUrl !== expectedReadUrl)
+  || msg.followRedirects !== false || msg.maxRedirects !== 0) {
+  return fail(ctx, 503, "GAME_AUTH_PROVIDER_UNAVAILABLE", "Viva временно недоступна");
+}
+if (msg.error) return fail(ctx, 503,`, "ECP60 exact provider reply route");
+  const resolve = replaceOnce(pinnedRead, "    ...expectedTuple,", "    ...authoritativeTuples[0],", "ECP60 provider readback authority");
+  return { prepare: profile, resolve };
+}
+
+function ecp60ProtectedFunctions(source) {
+  const { receiptGateId, listNormalizeId, detailResponseId } = ECP60_FUTURE_VISIBILITY_CONTRACT;
+  const receiptGate = exactNode(source, receiptGateId, "function");
+  const bindRead = replaceOnce(receiptGate.func, '"payment.paymentRef": 1, "metadata.paymentRef": 1 } }];',
+    '"payment.paymentRef": 1, "metadata.paymentRef": 1, "metadata.exerciseId": 1, "metadata.vivaExerciseId": 1,\n'
+    + '       "metadata.levelRosterOwner": 1, organizer: 1, booking: 1, settings: 1, dedupeKey: 1, createdByFlow: 1,\n'
+    + '       resultRosterSnapshot: 1, futureVisibilityWrite: 1 } }];', "ECP60 receipt bind projection");
+  const bindWrite = replaceOnce(bindRead, "  return claim(row._id);",
+    readFn("fn_future_game_ecp60_bind_confirm.js") + "  return claim(row._id);", "ECP60 exact FutureVisibility compare-and-swap");
+  const gate = replaceOnce(bindWrite, "  const response = context.response;",
+    `  const response = context.response;
+  if (current && Object.hasOwn(current, "futureVisibilityWrite")) {
+    const { futureVisibilityWrite: _write, organizer, ...publicGame } = current;
+    const { phone: _phone, phoneNorm: _phoneNorm, ...publicOrganizer } = organizer || {};
+    current = { ...publicGame, organizer: publicOrganizer };
+  }`, "ECP60 confirmation response sanitization");
+  const listNormalize = exactNode(source, listNormalizeId, "function");
+  const list = replaceOnce(listNormalize.func, "  return redactPhoneData(withoutHeavyPhotos);",
+    "  const { futureVisibilityWrite: _write, ...publicGame } = withoutHeavyPhotos;\n"
+    + "  return redactPhoneData(publicGame);", "ECP60 list sanitization");
+  const detailResponse = exactNode(source, detailResponseId, "function");
+  const detail = replaceOnce(detailResponse.func, "msg.payload = redactPhoneData(selected);",
+    "const { futureVisibilityWrite: _write, ...publicGame } = selected;\n"
+    + "msg.payload = redactPhoneData(publicGame);", "ECP60 detail sanitization");
+  return new Map([[receiptGateId, gate], [listNormalizeId, list], [detailResponseId, detail]]);
+}
+
+export function buildEcp60FutureVisibilityCandidate(sourceBytes, { notBefore: notBeforeInput } = {}) {
+  const contract = ECP60_FUTURE_VISIBILITY_CONTRACT;
+  const sourceSha256 = sha256(sourceBytes);
+  if (sourceSha256 !== contract.sourceFlowSha256) fail("ECP60 whole-flow source SHA mismatch");
+  const notBefore = normalizeNotBefore(notBeforeInput);
+  const source = JSON.parse(sourceBytes.toString("utf8"));
+  if (!Array.isArray(source) || source.length !== contract.sourceNodeCount
+    || new Set(source.map(node => node.id)).size !== source.length) fail("ECP60 source shape drift");
+  const base = FUTURE_VISIBILITY_CONTRACT;
+  const ids = FUTURE_VISIBILITY_NODE_IDS;
+  const ordinary = contract.nodes;
+  const [http, debug, autojoin] = [base.responseNodeId, base.debugNodeId, base.autojoinNodeId];
+  const create = exactNode(source, base.createNodeId, "function");
+  const legacyWrite = exactNode(source, base.mongoWriteNodeId, "mongodb4");
+  const rangeReader = exactNode(source, contract.rangeReaderId, "mongodb4");
+  if (create.outputs !== 5 || !isDeepStrictEqual(create.wires, [
+    [base.upsertArgsNodeId], [http], [debug], [autojoin], [contract.receiptGateId],
+  ]) || legacyWrite.collection !== "lk_games" || legacyWrite.operation !== "updateOne"
+    || rangeReader.collection !== "lk_subscription_daily_booking_ops" || rangeReader.operation !== "find"
+    || rangeReader.clientNode !== legacyWrite.clientNode) fail("ECP60 writer topology drift");
+  const protectedFunctions = ecp60ProtectedFunctions(source);
+  exactNode(source, legacyWrite.clientNode, "mongodb4-client");
+  for (const [id, url] of Object.entries(contract.ordinaryRoutes)) {
+    const node = exactNode(source, id, "http in");
+    if (node.method !== "post" || node.url !== url || node.z !== create.z
+      || !isDeepStrictEqual(node.wires, [[create.id]])) fail(`ECP60 ordinary route drift: ${id}`);
+  }
+  const sourceIds = new Set(source.map(node => node.id));
+  const authSources = ecp60AuthSources();
+  const additions = [
+    functionNode(ids.authPrepare, "Prepare future game Viva authorization", authSources.prepare,
+      3, [[ids.authRequest], [http], [debug]], 430, 2580),
+    httpRequestNode(ids.authRequest, "Verify future game in Viva", [[ids.authResolve]], 700, 2580),
+    functionNode(ids.authResolve, "Resolve future game Viva authorization", authSources.resolve,
+      4, [[ids.authRequest], [ordinary.range], [http], [debug]], 960, 2580),
+    {
+      id: ids.authCatch, type: "catch", z: create.z, scope: [ids.authRequest],
+      name: "Catch future game Viva authorization errors", uncaught: false, wires: [[ids.authResolve]],
+    },
+    functionNode(ordinary.range, "Bind ordinary publication to the original LEVEL CREATE",
+      replaceOnce(levelFutureGameRangeSource(), "  body.settings = { ...body.settings, levelRestriction: saved.rule };",
+        "  body.settings = { ...body.settings, levelRestriction: saved.rule };\n  msg._futureGameOperationId = operation.operationId;",
+        "original CREATE operation ID"), 3, [[ordinary.create], [http], [ordinary.rangeFind]], 1050, 2660),
+    { ...rangeReader, id: ordinary.rangeFind, wires: [[ordinary.range]] },
+    {
+      id: ordinary.rangeCatch, type: "catch", z: create.z, scope: [ordinary.rangeFind],
+      name: "Hold if original CREATE cannot be read", uncaught: false, wires: [[ordinary.range]],
+    },
+    {
+      ...functionNode(ordinary.create, "Prepare ordinary game insert", ecp60CreateSource(create.func, notBefore),
+        4, [[ids.identityFind], [http], [debug], []], 1150, 2700),
+      libs: [{ var: "crypto", module: "crypto" }],
+    },
+    { ...mongoFindNode(ids.identityFind, "Read ordinary game identity", [[ordinary.persist]], 1380, 2700),
+      clientNode: legacyWrite.clientNode },
+    functionNode(ordinary.persist, "Resolve ordinary game insert and readback",
+      "const FUTURE_GAME_ALLOW_NEW_WRITES = true;\n" + readFn("fn_future_game_ecp60_persist.js"),
+      5, [[ordinary.insert], [ids.writeReadback], [http], [debug], [autojoin]], 1560, 2700),
+    { ...legacyWrite, id: ordinary.insert, operation: "insertOne", name: "Insert unused ordinary game identity",
+      wires: [[ordinary.persist]], x: 1800, y: 2700 },
+    { ...mongoFindNode(ids.writeReadback, "Read back ordinary game insert", [[ordinary.persist]], 1800, 2760),
+      clientNode: legacyWrite.clientNode },
+    {
+      id: ordinary.catch, type: "catch", z: create.z, scope: [ids.identityFind, ordinary.insert, ids.writeReadback],
+      name: "Reconcile ordinary game persistence errors", uncaught: false, wires: [[ordinary.persist]],
+    },
+  ];
+  const addedIds = new Set(additions.map(node => node.id));
+  if (addedIds.size !== additions.length || additions.some(node => sourceIds.has(node.id))) fail("ECP60 future node collision");
+  const candidate = source.map(node => Object.hasOwn(contract.ordinaryRoutes, node.id)
+    ? { ...node, wires: [[ids.authPrepare]] }
+    : protectedFunctions.has(node.id) ? { ...node, func: protectedFunctions.get(node.id) } : node).concat(additions);
+  const recovery = candidate.map(node => node.id === ordinary.persist ? {
+    ...node, func: replaceOnce(node.func, "const FUTURE_GAME_ALLOW_NEW_WRITES = true;",
+      "const FUTURE_GAME_ALLOW_NEW_WRITES = false;", "ordinary recovery write fence"),
+  } : node);
+  const candidateBrokenReferences = brokenReferences(candidate);
+  if (candidateBrokenReferences.brokenWires || candidateBrokenReferences.brokenLinks) fail("ECP60 candidate broken references");
+  return {
+    foundation: recovery, candidate, recovery,
+    report: {
+      ok: true, sourceSha256, sourceNodeCount: source.length, httpRouteCount: routes(source).length,
+      foundationNodeCount: recovery.length, candidateNodeCount: candidate.length, recoveryNodeCount: recovery.length,
+      notBefore, changedOrdinaryRouteIds: Object.keys(contract.ordinaryRoutes), addedFutureNodeIds: [...addedIds],
+      changedProtectionFunctionIds: [...protectedFunctions.keys()],
+      ecp60ReceiptGateId: contract.receiptGateId, candidateBrokenReferences,
+      recoveryPolicy: "Read back existing ordinary operations and keep both existing ECP60 confirmations active",
+    },
+  };
+}
+
 export function buildFutureVisibilityCandidate(sourceFlow, sourceSha256, options = {}) {
   const contract = FUTURE_VISIBILITY_CONTRACT;
   const notBefore = normalizeNotBefore(options.notBefore);
@@ -857,7 +1072,10 @@ function main() {
     fail("Future write not-before must be at least 30 minutes after artifact generation");
   }
   const sourceBytes = fs.readFileSync(inputPath);
-  const result = buildFutureVisibilityCandidate(JSON.parse(sourceBytes.toString("utf8")), sha256(sourceBytes), { notBefore });
+  const sourceSha256 = sha256(sourceBytes);
+  const result = sourceSha256 === ECP60_FUTURE_VISIBILITY_CONTRACT.sourceFlowSha256
+    ? buildEcp60FutureVisibilityCandidate(sourceBytes, { notBefore })
+    : buildFutureVisibilityCandidate(JSON.parse(sourceBytes.toString("utf8")), sourceSha256, { notBefore });
   const foundationBytes = Buffer.from(`${JSON.stringify(result.foundation, null, 2)}\n`);
   const candidateBytes = Buffer.from(`${JSON.stringify(result.candidate, null, 2)}\n`);
   const recoveryBytes = Buffer.from(`${JSON.stringify(result.recovery, null, 2)}\n`);

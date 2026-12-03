@@ -29,9 +29,10 @@ function levelGameSplitGate(ctx, resume) {
   ctx.levelGameRequestSequence = (ctx.levelGameRequestSequence ?? 0) + 1;
   const requestId = levelGameBindingId(msg._msgid) ? msg._msgid + ':' + ctx.levelGameRequestSequence : null;
   const activityId = create ? 'split-create:' + ctx.operationId : toStr(ctx.gameId);
-  const gameTenant = readEnv('PADLHUB_PLATFORM_TENANT_KEY') || tenantId;
+  const gameTenant = create ? readEnv('VIVA_TENANT_KEY') : readEnv('PADLHUB_PLATFORM_TENANT_KEY') || tenantId;
   const continuingReservation = !create && ctx.levelGameReservationId;
-  if (!tenantId || gameTenant !== ctx.levelGameTenant || !/^Bearer\s+\S+$/i.test(ctx.userAuthHeader || '')
+  if (!tenantId || (create && tenantId !== gameTenant) || gameTenant !== ctx.levelGameTenant
+    || !/^Bearer\s+\S+$/i.test(ctx.userAuthHeader || '')
     || !/^[A-Za-z0-9._:-]{1,200}$/.test(requestId || '') || !/^[A-Za-z0-9._:-]{1,200}$/.test(activityId || '')
     || (!continuingReservation
       && (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cupOrigin || '') || !adapterToken || adapterToken.length < 24))
