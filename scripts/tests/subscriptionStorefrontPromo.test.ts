@@ -236,9 +236,17 @@ const raBoostProductFixture = () => liveProductFixture('ra-boost', {
   availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
 });
 
+const vivaOrbitStudioIds = [
+  '0ee051b1-53e2-443f-941c-9168e7b22245',
+  '1ea77cbf-bc36-49a1-96d6-f35c216a409b',
+  '3b52e87f-33bb-436b-a1e3-19a3b62b4ed2',
+  '588b6151-f4f5-47d9-9449-80edf8cbc748',
+  'b44f9ebe-8f2d-47d0-abc5-7fdafaabc86f',
+];
+
 const orbitProductFixture = () => liveProductFixture('orbit', {
-  id: ORBIT_PRODUCT_ID, cost: orbitOffer.ORBIT_PRICE_MINOR, validityMonths: null, freezingDays: 0,
-  hasStudioLimitation: true, availableStudios: orbitOffer.ORBIT_STUDIOS.map(({ id }) => ({ id })),
+  id: '0812fb95-970a-43ad-8475-eb3c1f48f5dd', cost: 1490000, validityMonths: null, freezingDays: 0,
+  hasStudioLimitation: true, availableStudios: vivaOrbitStudioIds.map(id => ({ id })),
   availableDirections: [{ id: 4588 }],
   availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
 });
@@ -1501,6 +1509,9 @@ test('Orbit fails closed on sale flag, quote drift, foreign paths and incomplete
   for (const drift of [
     { cost: 1600000 }, { activationDays: 2 }, { visits: 29 }, { hasStudioLimitation: false },
     { availableStudios: orbitOffer.ORBIT_STUDIOS.slice(1) }, { availableDirections: [{ id: 4588 }, { id: 5278 }] },
+    { availableStudios: vivaOrbitStudioIds.map(id => ({
+      id: id === '588b6151-f4f5-47d9-9449-80edf8cbc748' ? '588b6151-f4f5-47d8-9449-80edf8cbc748' : id,
+    })) },
   ]) assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...orbitProductFixture(), ...drift }));
   for (const data of [
     { toPay: 1490000, paymentUrl: 'https://bank.example/orbit' },

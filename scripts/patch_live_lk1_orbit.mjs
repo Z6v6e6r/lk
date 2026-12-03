@@ -12,7 +12,7 @@ export const ORBIT_STUDIOS = Object.freeze([
   '0ee051b1-53e2-443f-941c-9168e7b22245',
   '1ea77cbf-bc36-49a1-96d6-f35c216a409b',
   '3b52e87f-33bb-436b-a1e3-19a3b62b4ed2',
-  '588b6151-f4f5-47d8-9449-80edf8cbc748',
+  '588b6151-f4f5-47d9-9449-80edf8cbc748',
   'b44f9ebe-8f2d-47d0-abc5-7fdafaabc86f',
 ]);
 const RA_PRODUCT_ID = 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759';

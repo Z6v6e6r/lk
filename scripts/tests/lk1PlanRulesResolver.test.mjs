@@ -442,7 +442,11 @@ test('Orbit inherits the active RA rule only on its five studios and keeps separ
     assert.equal(resolved.legacy, false);
     assert.deepEqual(resolved.rule, { ...liveRa, productId: ORBIT_PRODUCT_ID, planKey: 'orbit' });
   }
-  for (const stationId of [undefined, 'unknown', OTHER]) {
+  const yasenevo = host({
+    owned: owned(ORBIT_PRODUCT_ID), stationId: '588b6151-f4f5-47d9-9449-80edf8cbc748', planRules: rule,
+  });
+  assert.equal(yasenevo.rule?.planKey, 'orbit');
+  for (const stationId of [undefined, 'unknown', OTHER, '588b6151-f4f5-47d8-9449-80edf8cbc748']) {
     const resolved = host({ owned: owned(ORBIT_PRODUCT_ID), stationId, planRules: rule });
     assert.equal(resolved.code, 'LK1_ORBIT_STATION_UNAVAILABLE');
     assert.equal(resolved.rule, undefined);
