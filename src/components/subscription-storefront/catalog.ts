@@ -20,6 +20,7 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
 
 export const RA_BOOST_PRICE_MINOR = 880000;
 export const RA_BOOST_SALE_ENABLED = import.meta.env?.VITE_SUB_HAB_RA_BOOST_SALE === 'true';
+export const ORBIT_SALE_ENABLED = import.meta.env?.VITE_ORBIT_SALE === 'true';
 
 /** A catalogue price is informational until the checkout validates the product terms. */
 export function readSubHabProductPrice(payload: unknown, productId: string, validityDays: number): number | null {

@@ -11,6 +11,7 @@ import {composeResidencyFlow,RESIDENCY_TARGETS,assertResidencyOutputPath} from '
 import {residencyFixture} from './fixtures/residency-booking-context.mjs';
 import {composeResidencyRefreshFlow,refreshResidencyFunction} from '../patch_nodered_residency_refresh.mjs';
 import {composeFriendshipSpecialArtifacts} from '../patch_live_friendship_special_residency_preview.mjs';
+import {composeResidencyGroupDiscoveryArtifacts,includeFirstUseResidencyInGroupDiscovery} from '../patch_live_residency_group_quote_discovery.mjs';
 const evaluator=composeResidencyEvaluator(fs.readFileSync(new URL('../nodered_lk1_hub_nodes/evaluator.js',import.meta.url),'utf8'));
 function input(category='GAME',durationMinutes=60,basePriceMinor=100000) {
   const now=Date.now(),evidence=residencyFixture({now,tournaments:category==='TOURNAMENT'});
@@ -25,6 +26,124 @@ function input(category='GAME',durationMinutes=60,basePriceMinor=100000) {
     usage:{activeServiceScope:'SUBSCRIPTION_BENEFIT_ONLY',activeServices:0,usedOrReservedFreeMinutesToday:0,dailyBucketLocalDate:new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(target.startsAt)),freeFirstEvent:{covered:false}}};
 }
 const decide=i=>{const msg={_managedSubscriptionPolicyInput:i};new Function('msg',evaluator)(msg);return msg._managedSubscriptionPolicyDecision;};
+const testUuid = (number) => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
+
+test('ordinary group discovery includes only the exact, owned, unactivated Residency product', () => {
+  const source = fs.readFileSync(new URL('../nodered_subscription_price_preview_nodes/router.js', import.meta.url), 'utf8');
+  const booking = fs.readFileSync(new URL('../nodered_subscription_booking_nodes/fn_subscription_booking_router.js', import.meta.url), 'utf8');
+  const roots = ['isObj', 'collectExactProductIds'];
+  const helpers = extractSubscriptionPricePreviewSource({ source: booking, roots }).source;
+  const canonical = new Function(`${helpers}; return {${roots.join(',')}};`)();
+  canonical.identityMoneyOwned = () => assert.fail('discovery must stop before entitlement evaluation');
+  const run = new Function('msg', 'global', 'canonical', 'RESIDENCY_PRODUCT_ID', includeFirstUseResidencyInGroupDiscovery(source));
+  assert.throws(() => includeFirstUseResidencyInGroupDiscovery('different router'), /anchor drift/);
+  assert.throws(() => composeResidencyGroupDiscoveryArtifacts(Buffer.from('[]')), /graph preimage drift/);
+  const actorClientId = testUuid(1);
+  const residency = { clientId: actorClientId, subscriptionId: testUuid(2), status: 'NEW', activationDate: null,
+    product: { id: RESIDENCY_PRODUCT_ID } };
+  const active = { ...residency, subscriptionId: testUuid(3), status: 'ACTIVE', product: { id: testUuid(20) } };
+  const list = [residency, active, { ...residency, subscriptionId: testUuid(4), product: { id: testUuid(20) } },
+    { ...residency, subscriptionId: testUuid(5), productId: testUuid(20) },
+    { ...residency, subscriptionId: testUuid(6), product: undefined },
+    { ...residency, subscriptionId: testUuid(7), activationDate: '2026-12-01T10:00:00Z' },
+    { ...residency, subscriptionId: testUuid(8), status: 'REFUNDED' }];
+  const execute = (category, rows, requestedIds) => {
+    const ctx = { step: 'subscriptions', startedAt: Date.now(), tenantKey: 'fixture', actorClientId,
+      eventCategory: category, requestedIds };
+    const msg = { payload: { content: rows, totalElements: rows.length, last: true }, statusCode: 200,
+      _subscriptionPricePreview: ctx };
+    run(msg, { get: () => undefined }, canonical, RESIDENCY_PRODUCT_ID);
+    return ctx;
+  };
+  assert.deepEqual(execute('GROUP_TRAINING', list).requestedIds, [residency.subscriptionId, active.subscriptionId]);
+  assert.deepEqual(execute('TOURNAMENT', list).requestedIds, [active.subscriptionId]);
+  assert.deepEqual(execute('GROUP_TRAINING', list, [active.subscriptionId]).requestedIds, [active.subscriptionId]);
+  assert.equal(execute('GROUP_TRAINING', [{ ...residency, clientId: testUuid(30) }]).error, 'PRICE_PREVIEW_OWNERSHIP_UNRESOLVED');
+  assert.equal(execute('GROUP_TRAINING', [residency, residency]).error, 'PRICE_PREVIEW_OWNERSHIP_UNRESOLVED');
+});
+
+const groupDiscoveryFlow = process.env.LK_RESIDENCY_GROUP_DISCOVERY_FLOW;
+test('ordinary LK group request quotes a NEW residency only after an exact CUP context',
+  { skip: !groupDiscoveryFlow }, () => {
+    const before = fs.readFileSync(groupDiscoveryFlow);
+    const packet = composeResidencyGroupDiscoveryArtifacts(before);
+    const graph = JSON.parse(packet.candidateBytes);
+    const original = JSON.parse(before);
+    const changed = graph.filter((row, index) => JSON.stringify(row) !== JSON.stringify(original[index]));
+    assert.deepEqual(changed.map(row => row.id), ['lk_subscription_price_preview_20260908_router']);
+    const fn = name => new Function('msg', 'global', 'env', 'node', graph.find(row =>
+      row.id === 'lk_subscription_price_preview_20260908_' + name).func);
+    const entry = fn('entry'), router = fn('router'), final = fn('final');
+    const settings = { subscriptions_residency_preview_enabled: true, subscriptions_runtime_environment: 'PROD',
+      subscriptions_runtime_api_base_url: 'https://padlhub.su/api', subscriptions_runtime_context_integration_token: 'fixture-token-'.repeat(4) };
+    const runtime = { get: key => settings[key] };
+    const env = { get: () => undefined };
+    const node = { log() {}, warn() {} };
+    const tenantKey = 'iSkq6G', actorClientId = testUuid(1), subscriptionId = testUuid(2);
+    const exerciseId = testUuid(3), studioId = testUuid(4), roomId = testUuid(5), tariffId = testUuid(6);
+    const evidence = residencyFixture({ clientSubscriptionId: subscriptionId });
+    const startsAt = evidence.startsAt;
+    delete evidence.startsAt;
+    const owned = { clientId: actorClientId, subscriptionId, product: { id: RESIDENCY_PRODUCT_ID },
+      status: 'NEW', activationDate: null, purchaseDate: evidence.purchasedAt };
+    const exercise = { id: exerciseId, studioId, roomId, directionId: 6307, typeId: 2349, timeFrom: startsAt,
+      timeTo: new Date(Date.parse(startsAt) + 3600000).toISOString(), availableClientSubscriptions: [] };
+    const key = (...parts) => JSON.stringify(parts);
+    const reads = {
+      profile: { id: actorClientId }, groupExercise: exercise, subscriptions: [owned],
+      metadata: [{ _id: key('instance', tenantKey, actorClientId, subscriptionId), tenantKey,
+        kind: 'instance', actorClientId, subscriptionId, productId: RESIDENCY_PRODUCT_ID }],
+      catalog: [{ _id: key('product', tenantKey, RESIDENCY_PRODUCT_ID), tenantKey,
+        kind: 'product', productId: RESIDENCY_PRODUCT_ID, name: 'Резидентство' }],
+      activeBookings: [], historyBookings: [], operations: [],
+      groupTariff: [{ id: tariffId, productType: 'SERVICE', cost: 550000 }],
+    };
+    function quote(approved) {
+      const request = { req: { headers: { authorization: 'Bearer fixture' } },
+        payload: { target: { targetKind: 'GROUP_TRAINING', exerciseId } } };
+      let msg = entry(request, runtime, env, node);
+      assert.equal(msg._subscriptionPricePreview.requestedIds, undefined);
+      let cupReads = 0;
+      for (let hop = 0; hop < 40; hop++) {
+        const outputs = router(msg, runtime, env, node);
+        const output = outputs.findIndex(Boolean);
+        msg = outputs[output];
+        if (output === 4) return { response: final(msg, runtime, env, node), cupReads };
+        const { step } = msg._subscriptionPricePreview;
+        if (step === 'residency_context') {
+          assert.equal(output, 0);
+          assert.equal(msg.method, 'POST');
+          assert.equal(new URL(msg.url).pathname, '/api/internal/subscriptions/residency-booking-refresh');
+          assert.deepEqual(msg.payload, { clientSubscriptionId: subscriptionId });
+          cupReads++;
+          msg.statusCode = approved ? 200 : 503;
+          msg.payload = approved ? evidence : {};
+          msg.responseUrl = msg.url;
+          continue;
+        }
+        assert.ok(Object.hasOwn(reads, step), `unexpected read stage ${step}`);
+        if (output === 0) {
+          assert.equal(msg.method, 'GET', 'the preview may only read Viva');
+          msg.statusCode = 200;
+          msg.responseUrl = msg.url;
+        } else assert.ok(output === 1 || output === 2);
+        msg.payload = reads[step];
+      }
+      assert.fail('group quote did not complete');
+    }
+    const allowed = quote(true);
+    assert.equal(allowed.cupReads, 1);
+    assert.equal(allowed.response.statusCode, 200);
+    const [discount] = allowed.response.payload.quotes;
+    assert.equal(discount.subscriptionId, subscriptionId);
+    assert.equal(discount.amountMinor, 275000);
+    assert.equal(discount.discountPercent, 50);
+    assert.equal(discount.freeMinutes, 0);
+    const denied = quote(false);
+    assert.equal(denied.cupReads, 1);
+    assert.equal(denied.response.payload.quotes[0].status, 'UNAVAILABLE');
+    assert.equal(denied.response.payload.quotes[0].amountMinor, null);
+  });
 test('residency prices all supported durations without a visit, including rounded minor amounts',()=>{
   for(const category of ['GAME','GROUP_TRAINING','TOURNAMENT']) for(const minutes of [60,90,120]) for(const price of [100000,12345]) {
     const i=input(category,minutes,price),r=decide(i);

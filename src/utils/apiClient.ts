@@ -6164,6 +6164,21 @@ export async function apiUpdateAmericanoResults(payload: AmericanoResultsPayload
   });
 }
 
+export async function apiCancelFprProtocol(tournamentId: string, generation: string) {
+  const result = await request<{ ok: boolean; tournamentId: string }>(
+    `${getServ2Origin()}/lk/tournaments/fpr/cancel`,
+    { method: "POST", auth: true, retries: 0, body: JSON.stringify({ tournamentId, generation }) },
+  );
+  prodTournamentHistoryCache.delete(tournamentId);
+  return result;
+}
+
+export function apiFetchFprCancelledGeneration(tournamentId: string) {
+  const query = new URLSearchParams({ tournamentId });
+  return request<{ generation: string | null }>(`${getServ2Origin()}/lk/tournaments/fpr/cancel?${query}`,
+    { method: "GET", retries: 0 });
+}
+
 export async function apiFetchTournamentBroadcastState(
   tournamentId: string,
   stationId?: string | null,

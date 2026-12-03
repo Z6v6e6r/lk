@@ -1,4 +1,5 @@
 import {composeResidencyPreview, optimizeResidencyPreviewUsageReads} from '../lib/residencyBookingSources.mjs';
+import { ORBIT_PRODUCT_ID, ORBIT_STUDIOS, patchOrbitPreview } from '../patch_live_lk1_orbit.mjs';
 import { RA_BOOST_PRODUCT_ID, buildRaBoostPlanRulesTransition } from '../patch_live_lk1_ra_boost_parity.mjs';
 import {RESIDENCY_PRODUCT_ID} from '../lib/residencyBookingContext.mjs';
 import {residencyFixture} from './fixtures/residency-booking-context.mjs';
@@ -396,7 +397,7 @@ function preview(options = {}) {
     metadata: instances, catalog, operations: options.operations || [],
     groupExercise: options.exercise || options.groupExercise,
     groupTariff: [{ id: options.exercise ? uuid(99) : service, productType: 'SERVICE', cost: options.exercise ? 600000 : 550000 }],
-    room: { id: room }, studios: [{ id: station }], subservices: [{ id: service }],
+    room: { id: room }, studios: [{ id: options.target?.stationId || station }], subservices: [{ id: service }],
     // Viva scopes the exact tariff by sub-service id; the canonical extractor
     // reads that envelope (major units) and the router converts to minor ones.
     price: options.price || { [service]: { calculation: { fixture: { basePrice: { valueFrom: 2800 }, impacts: [] } } } },
@@ -1204,4 +1205,26 @@ test('weekly RA uses the same quote and booking decision at 7/8 active bookings'
     assert.equal(decision.benefit.finalPriceMinor, weekly.amountMinor);
     assert.equal(decision.subscriptionVisitCount, count === 7 ? 1 : 0);
   }
+});
+
+test('Orbit preview refuses only that subscription at other stations or for singles', () => {
+  const full = patchOrbitPreview(composed.router);
+  const orbitComposition = makeComposition({ ...composed, router: full }, full.slice(full.indexOf('// Diagnostic observer:')));
+  const subscriptions = [subscription(ORBIT_PRODUCT_ID), subscription(RA, { subscriptionId: uuid(87) })];
+  const base = { subscriptions, planProducts: [RA], composition: orbitComposition };
+  const excluded = preview(base);
+  assert.equal(excluded.statusCode, 200);
+  assert.equal(excluded.quotes.length, 2);
+  assert.equal(excluded.quotes[0].reasonCode, 'LK1_ORBIT_STATION_UNAVAILABLE');
+  assert.equal(excluded.quotes[1].reasonCode, null);
+
+  const singles = preview({ ...base, target: { stationId: ORBIT_STUDIOS[0], shareCount: 2 } });
+  assert.equal(singles.statusCode, 200);
+  assert.equal(singles.quotes[0].reasonCode, 'LK1_ORBIT_EVENT_UNAVAILABLE');
+  assert.equal(singles.quotes[1].reasonCode, null);
+
+  const included = preview({ ...base, target: { stationId: ORBIT_STUDIOS[0], shareCount: 4 } });
+  assert.equal(included.statusCode, 200);
+  assert.equal(included.quotes[0].reasonCode, null);
+  assert.equal(included.findings[0].input.lk1ProductBinding.policyProductId, ORBIT_PRODUCT_ID);
 });

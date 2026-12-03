@@ -9,7 +9,8 @@ import { CABINET_URL } from '../../consts/api_config';
 import { StorefrontPaymentError } from './payment';
 import { resolvePromoCabinetUrl } from './promo';
 import { PATRIOTS_PLAN_ID } from './catalog';
-import { confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, isSubHabDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
+import { ORBIT_OFFER_KEY } from './orbitOffer';
+import { confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
 import './zero-checkout.css';
 
 export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExisting = false, statusOnly = false }: {
@@ -19,9 +20,10 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const auth = useAuth();
   const offer = useMemo(() => resolveZeroOffer(offerKey)!, [offerKey]);
   const authEvent = useCheckoutAuthEvent();
+  const checkoutIdentity = authEvent.restoredIdentity ?? authEvent.interactiveIdentity;
   const resuming = Boolean(fast?.resume || resumeExisting);
   const verifyExistingPayment = resuming || statusOnly;
-  const checkingDirectPayment = verifyExistingPayment && isSubHabDirectCheckout(offerKey);
+  const checkingDirectPayment = verifyExistingPayment && usesStrictDirectCheckout(offerKey);
   const [fastActive, setFastActive] = useState(Boolean(fast) || resumeExisting);
   const fastStarted = useRef(false);
   const [foreground, setForeground] = useState(!document.hidden);
@@ -95,7 +97,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       if (verifyExistingPayment && !session) throw new StorefrontPaymentError('Войдите в аккаунт, чтобы проверить оплату.');
       if (automatic) {
         if (!session || !fast) throw new StorefrontPaymentError('Войдите в аккаунт перед оплатой.');
-        await verifyFastCheckoutSession(fast, authEvent.interactiveIdentity);
+        await verifyFastCheckoutSession(fast, checkoutIdentity);
         if (checkoutSessionToken() !== session || !alive.current || !authReady.current || document.hidden) {
           throw new StorefrontPaymentError('Аккаунт изменился. Подтвердите покупку в текущем аккаунте.');
         }
@@ -144,10 +146,15 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         if (dismissMessage) dismissCheckout(dismissMessage);
       }
     }
-  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, authEvent.interactiveIdentity, resuming, checkingDirectPayment, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
+  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
 
   useEffect(() => {
-    if (!fast || !fastActive || fastStarted.current || !fast.resume && (blocked || loading || !quote)) return;
+    if (!fast || !fastActive || fastStarted.current) return;
+    if (!fast.resume && blocked && offerKey === ORBIT_OFFER_KEY) {
+      dismissCheckout(ZERO_PENDING_MESSAGE);
+      return;
+    }
+    if (!fast.resume && (blocked || loading || !quote)) return;
     try {
       if (fast.resume) { if (!armFastResume(fast.id)) throw new Error('Нажмите кнопку покупки заново.'); }
       else bindFastQuote(fast.id, quote!);
@@ -157,13 +164,13 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       dismissCheckout(failure instanceof Error ? failure.message : 'Подтвердите предложение заново.'); return;
     }
     if (!authenticated || authEvent.pending || !foreground) return;
-    if (!fast.initialIdentity && !fast.sessionBinding && !authEvent.interactiveIdentity) {
+    if (!fast.initialIdentity && !fast.sessionBinding && !checkoutIdentity) {
       cancelFastIntent(fast.id); setFastActive(false); dismissCheckout('Войдите заново и нажмите кнопку оплаты.'); return;
     }
     if (!fast.resume && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms) return;
     fastStarted.current = true;
     void submit(false, true);
-  }, [fast, fastActive, blocked, loading, quote, authenticated, authEvent.pending, authEvent.interactiveIdentity, foreground, submit, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
+  }, [fast, fastActive, blocked, loading, quote, authenticated, authEvent.pending, checkoutIdentity, foreground, submit, offerKey, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
 
   // A saved same-page purchase may resume on reload; this path can only read it.
   useEffect(() => {
@@ -194,10 +201,15 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         <span>Я понимаю, что бесплатный час и скидки пока не действуют, а дата запуска не определена.</span>
       </label>}
       {fastActive && <p role="status">{processing ? (checkingDirectPayment ? 'Проверяем статус счёта…' : 'Готовим ссылку банка…') : !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия — затем откроется банк.' : 'Проверяем предложение и вход…'}</p>}
-      {!blocked && !fastActive && <button className="auth-btn" type="button" disabled={loading || price === null || processing || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)} onClick={() => { void submit(); }}>
+      {!blocked && !fastActive && <button className="auth-btn" type="button" disabled={loading || price === null || processing || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)} onClick={event => {
+        if (offerKey !== ORBIT_OFFER_KEY || event.nativeEvent.isTrusted) void submit();
+      }}>
         {processing ? 'Создаём оплату…' : fast ? `Оплатить ${new Intl.NumberFormat('ru-RU').format((price || 0) / 100)} ₽` : 'Перейти к оплате'}
       </button>}
-      {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={() => { void submit(true); }}>
+      {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={() => {
+        // A pending Orbit attempt always goes through the account-bound status path.
+        if (offerKey !== ORBIT_OFFER_KEY || verifyExistingPayment) void submit(true);
+      }}>
         {processing ? 'Проверяем статус…' : 'Проверить статус оплаты'}
       </button>}
     </>}
