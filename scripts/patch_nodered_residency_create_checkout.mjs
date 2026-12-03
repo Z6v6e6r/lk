@@ -10,6 +10,18 @@ function replaceOnce(source, anchor, replacement) {
 export function composeResidencyCreateCheckout(sourceBytes) {
   const split = composeSplitSequentialC06(sourceBytes);
   const flow = JSON.parse(split.candidateBytes);
+  const { nodes, resultId } = addResidencyCreateCheckout(flow);
+  const candidateBytes = Buffer.from(JSON.stringify(flow.concat(nodes), null, 2) + "\n");
+  const changes = [...split.contract.allowedChanges, { id: resultId, fields: ["func"] }];
+  const contract = buildExactGraphContract({
+    liveBytes: sourceBytes, candidateBytes, deploymentId: "residency-create-checkout",
+    allowedChanges: changes, allowedAdditionIds: [...split.nodes, ...nodes].map(node => node.id),
+  });
+  validateReviewedFlowContract({ liveBytes: sourceBytes, candidateBytes, contract });
+  return { candidateBytes, contract };
+}
+
+export function addResidencyCreateCheckout(flow) {
   const find = id => flow.find(node => node.id === id);
   const route = find("lk_c06_sequential_split_create_20261202");
   const marker = find("lk_c06_sequential_split_create_20261202_marker");
@@ -52,12 +64,5 @@ ${readOnly}`);
     { id: responseId, z: route.z, type: "http response", name: "CREATE order decision", x: marker.x + 150,
       y: route.y + 40, wires: [] },
   ];
-  const candidateBytes = Buffer.from(JSON.stringify(flow.concat(nodes), null, 2) + "\n");
-  const changes = [...split.contract.allowedChanges, { id: result.id, fields: ["func"] }];
-  const contract = buildExactGraphContract({
-    liveBytes: sourceBytes, candidateBytes, deploymentId: "residency-create-checkout",
-    allowedChanges: changes, allowedAdditionIds: [...split.nodes, ...nodes].map(node => node.id),
-  });
-  validateReviewedFlowContract({ liveBytes: sourceBytes, candidateBytes, contract });
-  return { candidateBytes, contract };
+  return { nodes, resultId: result.id };
 }

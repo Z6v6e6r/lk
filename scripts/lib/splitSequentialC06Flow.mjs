@@ -4,6 +4,7 @@ import { createSplitSequentialJoinResultProtocol, splitSequentialJoinReceipt, sp
 import { buildExactGraphContract, validateReviewedFlowContract } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
 export const C06_GRAPH_PREIMAGE = 'efb33ff7e281b351f352902aa89eeb809590982d432fd193ae8014f71dcfabf5';
+const FPR_CANCELLATION_PREIMAGE = 'b0162bb7648d67dfc0d6be3b30edf3ced1b22cf2a98cb1c4fcbbe41cfea5558e';
 export const JOIN_RESULT_PATH = '/lk/games/split/join-result';
 const targets = {
   createPrepare: 'f3f9a60354d394da', joinPrepare: 'e92e68bf3f08a70c', split: '8f7bd5b482fe9763',
@@ -64,7 +65,9 @@ function sequentialIngress(route, action, url) {
 }
 
 export function composeSplitSequentialC06(liveBytes) {
-  if (sha(liveBytes) !== C06_GRAPH_PREIMAGE) throw Error('C06 flow preimage does not equal the exact #60 graph');
+  if (![C06_GRAPH_PREIMAGE, FPR_CANCELLATION_PREIMAGE].includes(sha(liveBytes))) {
+    throw Error('C06 flow preimage does not match a reviewed graph');
+  }
   const flow = JSON.parse(liveBytes);
   const byId = new Map(flow.map(node => [node.id, node]));
   const createPath = '/lk/games/split/sequential-create';

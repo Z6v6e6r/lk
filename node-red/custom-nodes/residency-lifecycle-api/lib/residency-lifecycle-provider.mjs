@@ -9,6 +9,7 @@ import { RESIDENCY_PRODUCT_ID } from "./residency-lifecycle.mjs";
 import { resolveResidencyJoinTarget } from "./residency-join-target.mjs";
 
 import { resolveResidencyCreateSlot } from "./residency-create-slot.mjs";
+import { resolveResidencyTournamentTarget } from "./residency-tournament-target.mjs";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_TTL_MS = 20 * 60 * 1000;
@@ -323,6 +324,7 @@ export function createVivaCupResidencyPorts({
   actorToken,
   getAdminToken,
   readGames,
+  readTournament,
   now = () => new Date(),
 }) {
   if (typeof fetchImpl !== "function") throw new Error("RESIDENCY_FETCH_REQUIRED");
@@ -335,6 +337,12 @@ export function createVivaCupResidencyPorts({
     { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c)
     .then(validateProfile));
 
+  async function readExercise(exerciseId) {
+    return unwrap(await requestJson(fetchImpl,
+      c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/exercises/" + encodeURIComponent(exerciseId),
+      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c));
+  }
+
   async function resolveGameJoin(selection) {
     return resolveResidencyJoinTarget(selection, {
       profile,
@@ -345,11 +353,15 @@ export function createVivaCupResidencyPorts({
           + "/products/master-services/" + encodeURIComponent(masterServiceId) + "/price?" + query,
         { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c);
       },
-      async exercise(exerciseId) {
-        return unwrap(await requestJson(fetchImpl,
-          c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/exercises/" + encodeURIComponent(exerciseId),
-          { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c));
-      },
+      exercise: readExercise,
+    }, () => now().getTime());
+  }
+
+  async function resolveTournament(selection) {
+    return resolveResidencyTournamentTarget(selection, {
+      profile,
+      readTournament,
+      exercise: readExercise,
     }, () => now().getTime());
   }
 
@@ -744,7 +756,7 @@ export function createVivaCupResidencyPorts({
 
   return {
     catalog: { read: catalogRead },
-    targets: { ...(typeof readGames === "function" ? { resolveGameJoin } : {}), ...(config.createOriginalTarget === true ? { resolveGameCreate } : {}), resolveTraining, readGroupBooking, readGroupCheckoutPayment, readGroupTargetAvailability, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
+    targets: { ...(typeof readGames === "function" ? { resolveGameJoin } : {}), ...(config.createOriginalTarget === true ? { resolveGameCreate } : {}), ...(typeof readTournament === "function" ? { resolveTournament } : {}), resolveTraining, readGroupBooking, readGroupCheckoutPayment, readGroupTargetAvailability, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
     activation: { findInstance, activate, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
       return cupContext({ clientSubscriptionId, refresh: false, includeEvidence: true });
