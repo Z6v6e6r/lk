@@ -92,7 +92,7 @@ function cryptoRandomId() {
  * @param {function} [deps.createPolicy] Authorization for a new lifecycle order.
  * @param {function} [deps.pilotPolicy] Authorization for entry to the pilot screen.
  */
-export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, sequentialCreateReturn = false, readRaBoostContext }) {
+export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, sequentialCreateReturn = false, sequentialTournament = false, readRaBoostContext }) {
   if (typeof createLifecycle !== "function") throw new Error("RESIDENCY_CREATE_LIFECYCLE_REQUIRED");
   if (typeof allowOrigin !== "string" || !allowOrigin) throw new Error("RESIDENCY_ORIGIN_INVALID");
   // Missing policy is a closed gate, never "allow everyone". Only the Node-RED transport
@@ -140,7 +140,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       return respond(401, { code: "RESIDENCY_AUTH_REQUIRED", message: "Authentication required" }, correlation, origin);
     }
     const returnTarget = headers["x-residency-return-target"];
-    if (route.name === "order" && returnTarget === "lk1game" && rawPath.includes("?")) {
+    if (route.name === "order" && ["lk1game", "lk1tournament"].includes(returnTarget) && rawPath.includes("?")) {
       return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
     }
     if (route.name === "order" && query.getAll("state").includes("ra-boost")) {
@@ -198,6 +198,9 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         if (headers["x-residency-return-target"] === "lk1training" && !sequentialTraining) {
           throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential training is not configured");
         }
+        if (returnTarget === "lk1tournament" && !sequentialTournament) {
+          throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential tournament is not configured");
+        }
         const result = await lifecycle.createOrder({
           tenantId: actor.tenantId, userId: actor.userId,
           idempotencyKey: readIdempotencyKey(headers),
@@ -245,12 +248,12 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
             orderId: params.orderId, operationId: operationIds[0] });
           return respond(result.state === "UNKNOWN" ? 202 : 200, result, correlation, origin);
         }
-        if (returnTarget === "lk1training" || returnTarget === "lk1game") {
+        if (["lk1training", "lk1game", "lk1tournament"].includes(returnTarget)) {
           const createReturn = returnTarget === "lk1game";
           const activity = await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,
             orderId: params.orderId, returnTarget, ...(createReturn ? { verifyCreateRight: sequentialCreateReturn === true } : {}) });
-          // The CREATE bank return is a status view and must not hand out checkout links.
-          const view = createReturn ? { ...activity, payment: { ...activity.payment, paymentUrl: null, instruction: null } } : activity;
+          const bankStatus = createReturn || returnTarget === "lk1tournament";
+          const view = bankStatus ? { ...activity, payment: { ...activity.payment, paymentUrl: null, instruction: null } } : activity;
           return respond(200, view, correlation, origin);
         }
         const result = await lifecycle.getOrder({ tenantId: actor.tenantId, userId: actor.userId, orderId: params.orderId });

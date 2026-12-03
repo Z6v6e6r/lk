@@ -12,6 +12,7 @@
 // refused before any provider POST instead of failing after the money is taken.
 
 import { residencyCreateSelection } from "./residency-create-target.mjs";
+import { residencyTournamentSelection, validResidencyTournamentSnapshot } from "./residency-tournament-target.mjs";
 import { readGroupBookingAck, readGroupBookingBinding, validGroupOperationId } from "./residency-group-booking-receipt.mjs";
 
 export const RESIDENCY_LIFECYCLE_VERSION = 1;
@@ -57,6 +58,7 @@ const CONFIRMED_TERMINAL_PAYMENT = ["FAILED"];
 export const RESIDENCY_ORDER_RETURN_PARAM = "phResidencyOrder";
 const TRAINING_RETURN_TARGET = "lk1training";
 const GAME_RETURN_TARGET = "lk1game";
+const TOURNAMENT_RETURN_TARGET = "lk1tournament";
 const GROUP_ORDER_READ = Object.freeze({ readConcern: { level: "majority" }, maxTimeMS: 2000 });
 
 const hasControls = (value) => Array.from(value).some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
@@ -152,13 +154,36 @@ export function createResidencyLifecycle(deps) {
       && Number.isSafeInteger(target.directionId) && target.directionId > 0);
   }
 
-  const publicSelection = target => target?.targetKind === "NEW_GAME" ? residencyCreateSelection(target) : trainingSelection(target);
+  function publicSelection(target) {
+    if (target?.targetKind === "NEW_GAME") return residencyCreateSelection(target);
+    if (target?.targetKind === "TOURNAMENT") return residencyTournamentSelection(target);
+    return trainingSelection(target);
+  }
+
+  function selectionReturnTarget(selection) {
+    if (selection.targetKind === "NEW_GAME") return GAME_RETURN_TARGET;
+    if (selection.targetKind === "TOURNAMENT") return TOURNAMENT_RETURN_TARGET;
+    return TRAINING_RETURN_TARGET;
+  }
+
   const createTargetDigest = (selection, providerClientId) => sha256(stable({ selection, providerClientId }));
 
   function validCreateTarget(target) {
     const selection = residencyCreateSelection(target);
     return Boolean(selection && uuid(target.providerClientId)
       && target.targetDigest === createTargetDigest(selection, target.providerClientId));
+  }
+
+  function validTournamentTarget(target) {
+    if (!validResidencyTournamentSnapshot(target)) return false;
+    const { targetDigest, ...snapshot } = target;
+    return targetDigest === sha256(stable(snapshot));
+  }
+
+  function validOwnedTarget(order) {
+    if (order.returnTarget === GAME_RETURN_TARGET) return validCreateTarget(order.originalTarget);
+    if (order.returnTarget === TOURNAMENT_RETURN_TARGET) return validTournamentTarget(order.originalTarget);
+    return order.returnTarget === TRAINING_RETURN_TARGET && validOriginalTarget(order.originalTarget);
   }
 
   async function ownsOriginalTarget(order) {
@@ -197,7 +222,7 @@ export function createResidencyLifecycle(deps) {
     return sha256(stable({
       contract: RESIDENCY_LIFECYCLE_CONTRACT, productId, mode,
       expectedTotalMinor, expectedProductId,
-      ...(selection ? { returnTarget: selection.targetKind === "NEW_GAME" ? GAME_RETURN_TARGET : TRAINING_RETURN_TARGET, selection } : {}),
+      ...(selection ? { returnTarget: selectionReturnTarget(selection), selection } : {}),
     }));
   }
 
@@ -208,8 +233,7 @@ export function createResidencyLifecycle(deps) {
       || !Number.isSafeInteger(order.revision) || order.revision < 1) {
       throw new Error("RESIDENCY_ORDER_STORAGE_INVALID");
     }
-    if (order.originalTarget != null && (!(order.returnTarget === GAME_RETURN_TARGET
-      ? validCreateTarget(order.originalTarget) : order.returnTarget === TRAINING_RETURN_TARGET && validOriginalTarget(order.originalTarget))
+    if (order.originalTarget != null && (!validOwnedTarget(order)
       || order.mode !== "NEW"
       || order.requestHash !== requestHash(order.mode, order.consent?.expectedTotalMinor,
         order.consent?.productId, publicSelection(order.originalTarget)))) {
@@ -598,9 +622,16 @@ export function createResidencyLifecycle(deps) {
     }
     const keyHash = sha256(tenantId + "\n" + userId + "\n" + idempotencyKey);
     const isBoundTraining = returnTarget === TRAINING_RETURN_TARGET && config.trainingOriginalTarget === true;
+    const isBoundTournament = returnTarget === TOURNAMENT_RETURN_TARGET && config.tournamentOriginalTarget === true;
+    if (returnTarget === TOURNAMENT_RETURN_TARGET && !isBoundTournament) {
+      fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Ordinary tournament purchase is unavailable");
+    }
     const isBoundCreate = returnTarget === GAME_RETURN_TARGET && config.createOriginalTarget === true;
     let selection = null;
-    if (isBoundCreate) {
+    if (isBoundTournament) {
+      selection = residencyTournamentSelection(command.selection, true);
+      if (!selection || mode !== "NEW") fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "Confirm a specific ordinary tournament");
+    } else if (isBoundCreate) {
       selection = residencyCreateSelection(command.selection, true);
       if (!selection || mode !== "NEW") fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "Confirm a specific original CREATE slot");
     } else if (isBoundTraining) {
@@ -707,7 +738,18 @@ export function createResidencyLifecycle(deps) {
     }
 
     let originalTarget = null;
-    if (isBoundCreate) {
+    if (isBoundTournament) {
+      if (typeof targets?.resolveTournament !== "function" || typeof targets.owns !== "function"
+        || !returnTargets?.[returnTarget]?.successUrl || !returnTargets?.[returnTarget]?.failUrl) {
+        fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
+      }
+      const verified = await targets.resolveTournament(selection);
+      if (!validResidencyTournamentSnapshot(verified) || stable(residencyTournamentSelection(verified)) !== stable(selection)
+        || !await targets.owns(verified.providerClientId) || Date.parse(verified.cutoffAt) <= clock.now()) {
+        fail(409, "RESIDENCY_ORIGINAL_TARGET_CHANGED", "The selected tournament has changed or is no longer available");
+      }
+      originalTarget = { ...verified, targetDigest: sha256(stable(verified)) };
+    } else if (isBoundCreate) {
       if (typeof targets?.resolveGameCreate !== "function" || typeof targets.owns !== "function"
         || !returnTargets?.[returnTarget]?.successUrl || !returnTargets?.[returnTarget]?.failUrl) {
         fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
@@ -1077,7 +1119,8 @@ export function createResidencyLifecycle(deps) {
     const view = publicOrder(order);
     const originalTarget = publicSelection(original);
     const create = order.returnTarget === GAME_RETURN_TARGET;
-    const resolveTarget = create ? targets?.resolveGameCreate : targets?.resolveTraining;
+    const tournament = order.returnTarget === TOURNAMENT_RETURN_TARGET;
+    const resolveTarget = create ? targets?.resolveGameCreate : tournament ? targets?.resolveTournament : targets?.resolveTraining;
     let activeSubscriptionId = null, confirmedActivation = null;
     if ((!create || query.verifyCreateRight !== false)
       && Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
@@ -1095,10 +1138,12 @@ export function createResidencyLifecycle(deps) {
         ]);
         const now = clock.now();
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
+        const cutoff = tournament ? Date.parse(original.cutoffAt) : Date.parse(original.startsAt);
         const sameTarget = create
           ? target?.providerClientId === original.providerClientId && stable(residencyCreateSelection(target)) === stable(originalTarget)
-          : stable(target) === stable(original);
-        if (sameTarget && Date.parse(original.startsAt) > now
+          : tournament ? validResidencyTournamentSnapshot(target) && sha256(stable(target)) === original.targetDigest
+            : stable(target) === stable(original);
+        if (sameTarget && cutoff > now
           && payment?.status === "PAID" && payment.paidAt === order.payment.paidAt
           && payment.providerTransactionId === order.payment.providerTransactionId
           && payment.amountMinor === order.pricing.totalMinor
@@ -1116,7 +1161,7 @@ export function createResidencyLifecycle(deps) {
   }
 
   async function readPurchaseAttempt({ tenantId, userId, idempotencyKey, returnTarget = "lk1training" }) {
-    if (!["lk1training", "lk1game"].includes(returnTarget)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    if (![TRAINING_RETURN_TARGET, GAME_RETURN_TARGET, TOURNAMENT_RETURN_TARGET].includes(returnTarget)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     const keyHash = sha256(tenantId + "\n" + userId + "\n" + validateIdempotencyKey(idempotencyKey));
     const order = await store.findOrderByKey(tenantId, keyHash);
     if (!order || order.tenantId !== tenantId || order.userId !== userId || order.returnTarget !== returnTarget) {
