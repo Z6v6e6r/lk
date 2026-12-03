@@ -27,7 +27,7 @@ const promoteCommandId = uid(6);
 const otherUserId = uid(7);
 const legacyGameId = 'fixture-game';
 const recipient = { userId, legacyClientId: 'viva-recipient', displayName: 'Fixture Player',
-  phoneE164: '+79990000001', levelLabel: 'C', levelValue: 3 };
+  phoneE164: null, levelLabel: 'C', levelValue: 3 };
 const env = { get: key => ({ PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED: 'true',
   PADLHUB_PLATFORM_INTERNAL_API_BASE_URL: 'http://127.0.0.1:19000/internal/api/v1', PADLHUB_PLATFORM_TENANT_KEY: 'synthetic',
   PADLHUB_LEGACY_ROSTER_TOKEN: 'synthetic-fixture-server-token-at-least-32-chars' })[key] };
@@ -41,7 +41,7 @@ const observed = (command, overrides = {}) => ({ _legacyRosterBridge: { gameId: 
     projection: { legacyGameId, canonicalGameId, waitlistEntryId: entryId, player: recipient,
       aggregateRevision: command === 'JOIN_WAITLIST' ? 8 : 10,
       relation: command === 'JOIN_WAITLIST' ? 'WAITLISTED' : 'PARTICIPANT', ...overrides } } });
-const other = { id: 'existing-member', phone: '79990000002', status: 'WAITLIST' };
+const other = { id: 'existing-member', status: 'WAITLIST' };
 const unwaited = () => ({ id: legacyGameId, status: 'PAID', revision: 3, updatedAt: '2026-12-03T12:00:00.000Z',
   participants: [], waitlist: [other], invite: { waitlistEnabled: true } });
 const applyFixtureAck = (before, updateMsg) => ({ ...before, ...updateMsg.payload[1].$set,
@@ -158,7 +158,7 @@ for (const [label, path, withInvitation] of [['captured LK1', capture, false], [
     assert.equal(retriedRead[1].statusCode, 204);
 
     const [otherWrite] = project('JOIN_GAME', [waitlisted], { waitlistEntryId: undefined, player: {
-      ...recipient, userId: otherUserId, phoneE164: '+79990000003', legacyClientId: 'different-person',
+      ...recipient, userId: otherUserId, phoneE164: null, legacyClientId: 'different-person',
     } });
     assert.equal(otherWrite.payload[1].$set.metadata.canonicalRosterProjection.playerRevisions[userId], 8);
     if (withInvitation) {
