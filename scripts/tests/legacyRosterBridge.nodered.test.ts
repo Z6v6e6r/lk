@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 
+import { buildLegacyInvitationResponseSource } from '../patch_level_lk1_invitation_bridge.mjs';
+
 function run(
   file: string,
   msg: Record<string, any>,
@@ -481,7 +483,7 @@ test("confirms an existing addressed invitation without writing the legacy proje
     payload: { command: "CONFIRM_LEGACY_PERSONAL_INVITATION", recipientClientId: "viva-recipient" },
   };
   const prepare = "scripts/nodered_games_nodes/fn_legacy_roster_bridge_prepare.js";
-  const process = "scripts/nodered_games_nodes/fn_legacy_roster_bridge_response.js";
+  const handleResponse = new Function("msg", buildLegacyInvitationResponseSource());
   const [forward, denied] = run(prepare, structuredClone(request), enabledEnv) as any[];
   assert.equal(denied, null);
   assert.deepEqual(forward.payload, request.payload);
@@ -492,16 +494,16 @@ test("confirms an existing addressed invitation without writing the legacy proje
     legacyGameId: "lk1-game", canonicalGameId: "6418f90b-0fa6-4c04-a3da-57707e2f0ae2",
     recipientClientId: "viva-recipient", invitationId: "238df6f5-fec4-44dd-ad8c-39e98ade8366",
   };
-  const [writer, result] = run(process, { ...forward, statusCode: 200, payload }) as any[];
+  const [writer, result] = handleResponse( { ...forward, statusCode: 200, payload }) as any[];
   assert.equal(writer, null);
   assert.deepEqual(result.payload, payload);
   assert.equal(result.headers["Cache-Control"], "no-store");
-  const [wrongWriter, wrongResult] = run(process, {
+  const [wrongWriter, wrongResult] = handleResponse( {
     ...forward, statusCode: 200, payload: { ...payload, recipientClientId: "different-client" },
   }) as any[];
   assert.equal(wrongWriter, null);
   assert.equal(wrongResult.statusCode, 503);
-  const [, timeout] = run(process, { ...forward, statusCode: "ETIMEDOUT", payload: null }) as any[];
+  const [, timeout] = handleResponse( { ...forward, statusCode: "ETIMEDOUT", payload: null }) as any[];
   assert.equal(timeout.statusCode, 503);
   const [, direct] = run(prepare, structuredClone(request), {
     ...enabledEnv,

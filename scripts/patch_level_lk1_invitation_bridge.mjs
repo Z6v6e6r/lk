@@ -33,8 +33,19 @@ const pins = {
 const command = 'CONFIRM_LEGACY_PERSONAL_INVITATION';
 const sha = value => createHash('sha256').update(value).digest('hex');
 
+export function buildLegacyInvitationResponseSource() {
+  const ordinary = readFileSync(new URL('./nodered_games_nodes/fn_legacy_roster_bridge_response.js', import.meta.url), 'utf8');
+  const reply = readFileSync(new URL('./nodered_games_nodes/fn_level_lk1_invitation_reply.js', import.meta.url), 'utf8');
+  const anchor = 'const projection =';
+  const parts = ordinary.split(anchor);
+  if (parts.length !== 2) throw Error('LEVEL invitation response source drift');
+  return parts[0] + reply + '\n' + anchor + parts[1];
+}
+
 function scopeInvitationFunction(filename, original, condition) {
-  const source = readFileSync(new URL('./nodered_games_nodes/' + filename, import.meta.url), 'utf8');
+  const source = filename === 'fn_legacy_roster_bridge_response.js'
+    ? buildLegacyInvitationResponseSource()
+    : readFileSync(new URL('./nodered_games_nodes/' + filename, import.meta.url), 'utf8');
   if (!source.includes(JSON.stringify(command))) throw Error('LEVEL invitation function source drift: ' + filename);
   // The captured projection writer predates the #592 promotion CAS. Use the current source for
   // the new command only. Existing commands still execute the captured functions and projection.
