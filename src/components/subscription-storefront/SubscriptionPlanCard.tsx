@@ -124,7 +124,7 @@ function PlanProgress(props: {
   );
 }
 
-export function PlanTagBadge({ label }: { readonly label: string }): React.JSX.Element {
+function PlanTagBadge({ label }: { readonly label: string }): React.JSX.Element {
   const tone = 'var(--subscription-tag-tone, var(--subscription-accent))';
   return (
     <div className="subscription-card__badge">

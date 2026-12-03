@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { PlanNoteIcon, PlanTagBadge } from './SubscriptionPlanCard';
+import { PlanNoteIcon } from './SubscriptionPlanCard';
 import { subscriptionBenefitIconUrls } from './assets/benefit-icons';
+import orbitLogoUrl from './assets/plan-art/orbit.png';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 import { openCheckoutStatus, resumeCheckout, startCheckout, startOrbitLinkCheckout } from './zeroCheckoutMount';
 import { canOpenZeroOffer, hasZeroAttempt, loadZeroOfferQuote, orbitSaleEnabled } from './zeroCheckoutPayment';
@@ -65,7 +66,7 @@ export function OrbitSubscriptionPage() {
       <article className="ph-orbit__card">
         <header className="ph-orbit__header">
           <h1 id="ph-orbit-title" className="ph-orbit__heading">Орбита</h1>
-          <div className="ph-orbit__brand" aria-hidden="true"><PlanTagBadge label="Орбита" /></div>
+          <img className="ph-orbit__brand" src={orbitLogoUrl} width="617" height="104" alt="" />
           <p className="ph-orbit__price">
             <strong>{formatPrice(ORBIT_PRICE_MINOR)}</strong>
             <span>/ 30 дней</span>

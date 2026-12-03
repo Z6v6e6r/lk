@@ -2,8 +2,10 @@
   max-inline-size: 67.5rem;
   margin-inline: auto;
   container-type: inline-size;
-  color: #353436;
-  font: 400 1rem/1.3 'Subscription RF Dewi', 'Subscription Inter', sans-serif;
+  color: #343434;
+  color-scheme: light;
+  font: 400 1rem/1.25 'Subscription RF Dewi', 'Subscription Inter', sans-serif;
+  font-synthesis: none;
 }
 
 .ph-orbit,
@@ -12,18 +14,21 @@
 }
 
 .ph-orbit__canvas {
-  padding: 7.22cqw 5.18cqw;
+  /* The reference uses a 1080px canvas. Scale its artwork to the widget width. */
+  --orbit-unit: calc(100cqw / 1080);
+
+  padding: calc(78 * var(--orbit-unit)) calc(56 * var(--orbit-unit));
   background: #000;
-  font-size: clamp(.875rem, 3.2cqw, 2.125rem);
+  font-size: clamp(.875rem, calc(36 * var(--orbit-unit)), 2.25rem);
 }
 
 .ph-orbit__card {
   display: flex;
   flex-direction: column;
-  min-block-size: 163.2cqw;
-  padding: 20.25cqw 5.56cqw 6.85cqw;
-  border-radius: 2.78cqw;
-  background: #fdfdfd;
+  min-block-size: calc(1763 * var(--orbit-unit));
+  padding: calc(218 * var(--orbit-unit)) calc(60 * var(--orbit-unit)) calc(74 * var(--orbit-unit));
+  border-radius: calc(24 * var(--orbit-unit));
+  background: #fff;
 }
 
 .ph-orbit__heading {
@@ -38,48 +43,41 @@
 }
 
 .ph-orbit__header {
-  margin-inline: -1cqw;
-  padding: 0 1cqw 9.7cqw;
-  border-block-end: 1px solid #a48afa;
+  margin-inline: calc(-11 * var(--orbit-unit));
+  padding: 0 calc(11 * var(--orbit-unit)) calc(93 * var(--orbit-unit));
+  border-block-end: max(1px, var(--orbit-unit)) solid #9d96c1;
 }
 
 .ph-orbit__brand {
-  display: flex;
-  inline-size: 57cqw;
-  margin-inline-start: -2.5cqw;
-  --subscription-tag-tone: #9371ee;
-}
-
-.ph-orbit__brand .subscription-card__badge {
-  --subscription-badge-height: 9.26cqw;
-  inline-size: 100%;
-}
-
-.ph-orbit__brand .subscription-card__badge-text {
-  flex: 1;
-  min-inline-size: 0;
-  padding-inline: 4.2cqw .5cqw;
-  font-size: 7.3cqw;
-  letter-spacing: .045em;
+  display: block;
+  inline-size: calc(617 * var(--orbit-unit));
+  block-size: auto;
+  margin-inline-start: calc(-28 * var(--orbit-unit));
 }
 
 .ph-orbit .ph-orbit__price {
-  display: flex;
-  align-items: baseline;
-  gap: 2.8cqw;
-  margin: 5.3cqw 0 0;
+  position: relative;
+  margin: calc(50 * var(--orbit-unit)) 0 0 calc(5 * var(--orbit-unit));
   white-space: nowrap;
 }
 
 .ph-orbit__price strong {
+  display: block;
+  inline-size: max-content;
   color: #000;
-  font: 700 10.63cqw/.98 'Subscription RF Dewi Expanded', 'Subscription RF Dewi', sans-serif;
-  letter-spacing: -.025em;
+  font: 700 calc(128 * var(--orbit-unit))/1 'Subscription RF Dewi', sans-serif;
+  transform: scaleX(1.106);
+  transform-origin: left top;
 }
 
 .ph-orbit__price span {
-  color: #858487;
-  font: 600 3.85cqw/1 'Subscription RF Dewi', sans-serif;
+  position: absolute;
+  inset-block-start: calc(79 * var(--orbit-unit));
+  inset-inline-start: calc(613 * var(--orbit-unit));
+  color: #858585;
+  font: 500 calc(40 * var(--orbit-unit))/1 'Subscription Inter Display', sans-serif;
+  transform: scaleX(1.165);
+  transform-origin: left top;
 }
 
 .ph-orbit__details {
@@ -106,6 +104,7 @@
   align-items: flex-start;
   gap: 2.65cqw;
   margin: 0;
+  font-weight: 600;
 }
 
 .ph-orbit__icon {
@@ -122,13 +121,14 @@
 }
 
 .ph-orbit__discount {
-  flex: 0 0 auto;
-  padding: .18em .5em;
+  display: grid;
+  flex: 0 0 max(2rem, calc(82 * var(--orbit-unit)));
+  min-block-size: max(1.05rem, calc(42 * var(--orbit-unit)));
+  place-items: center;
   border-radius: 1em;
-  background: #ebf6fb;
+  background: #eff8fa;
   color: #086589;
-  font-size: .75em;
-  line-height: 1.2;
+  font: 700 .75em/1 'Subscription Inter Display', sans-serif;
 }
 
 .ph-orbit__stations {
@@ -178,7 +178,7 @@
   padding: .65rem 1.25rem;
   border: 0;
   border-radius: .75rem;
-  background: #782cbc;
+  background: #7a30c4;
   color: #fff;
   font: 700 clamp(1rem, 2.1cqw, 1.375rem)/1.3 'Subscription RF Dewi', sans-serif;
   cursor: pointer;
