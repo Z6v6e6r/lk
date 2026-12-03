@@ -53,6 +53,12 @@ function moscowLocal(instant) {
   return new Date(instant + 180 * 60000).toISOString().slice(0, 19) + "+03:00";
 }
 
+export function gameCreateSlotId(roomId, startsAt, endsAt) {
+  return createHash("sha256")
+    .update(JSON.stringify([roomId, moscowLocal(startsAt), moscowLocal(endsAt)]))
+    .digest("hex");
+}
+
 function minutesOfDay(value, day) {
   if (typeof value !== "string") return null;
   if (/^(?:[01]\d|2[0-3]):[0-5]\d(?::00(?:\.0{1,3})?)?$/.test(value))
@@ -183,9 +189,7 @@ function normalizeSlots(payload, day, startOfDay, duration, subServiceId, now) {
       if (covered < until) continue;
       const startsAt = moscowLocal(start);
       const endsAt = moscowLocal(start + duration * 60000);
-      const key = createHash("sha256")
-        .update(JSON.stringify([roomId, startsAt, endsAt]))
-        .digest("hex");
+      const key = gameCreateSlotId(roomId, start, start + duration * 60000);
       slots.set(key, {
         id: key,
         roomId,
@@ -367,7 +371,7 @@ function discountedGameQuote(quote, expected, shareMinor, duration, now) {
 /** LK1 owns resolution of the service and the provider reads. The selection carries no caller price. */
 export async function readGameCreateSchedule(
   { query, authorization, correlationId, signal },
-  { fetchImpl = fetch, now = Date.now } = {},
+  { fetchImpl = fetch, now = Date.now, wholeCourtOnly = false } = {},
 ) {
   if (!tokenPattern.test(authorization ?? ""))
     throw new GameCreateScheduleReadError(
@@ -486,6 +490,7 @@ export async function readGameCreateSchedule(
         error.message !== "GAME_CREATE_SCHEDULE_UPSTREAM_FORBIDDEN"
       )
         throw error;
+      if (wholeCourtOnly) throw error;
       // The price denial and the account's residency status are independent reads.
       const evidence = (await readResidencyStatus(slot)) ?? {
         status: "UNAVAILABLE",
@@ -505,6 +510,12 @@ export async function readGameCreateSchedule(
     const observedAt = now();
     let expiresAt = observedAt + 30000;
     const shareMinor = Math.round(wholeCourtMinor / 4);
+    if (wholeCourtOnly) return {
+      wholeCourtMinor,
+      currency: "RUB",
+      observedAt: new Date(observedAt).toISOString(),
+      expiresAt: new Date(expiresAt).toISOString(),
+    };
     let residency = { status: "UNAVAILABLE" };
     try {
       const { active: activeResidency, complete, legacyIds } = ownedResidency(

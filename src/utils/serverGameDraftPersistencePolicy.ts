@@ -3,6 +3,8 @@ import type {
   PadelGameRecordPayload,
 } from "./apiClient";
 
+import type { GameLevelRestriction } from "./gameLevelRestriction";
+
 export interface ServerGameDraftApiResult {
   data: PadelGameRecord | null;
   error: { message: string } | null;
@@ -71,10 +73,16 @@ export function isExactServerGameDraftReadback(
   record: PadelGameRecord | null | undefined,
   paymentRefRaw: string,
   expectedBookingIdsRaw: string[],
+  expectedLevelRestriction?: GameLevelRestriction | null,
 ): record is PadelGameRecord {
   if (!record?.id) return false;
   const paymentRef = paymentRefRaw.trim();
   if (!paymentRef || !recordPaymentRefs(record).includes(paymentRef)) return false;
+
+  const saved = record.settings?.levelRestriction;
+  if (expectedLevelRestriction === null && saved !== null) return false;
+  if (expectedLevelRestriction && (saved?.minLevel !== expectedLevelRestriction.minLevel
+    || saved?.maxLevel !== expectedLevelRestriction.maxLevel)) return false;
 
   const expectedBookingIds = uniqueStrings(expectedBookingIdsRaw);
   if (expectedBookingIds.length === 0) return true;
@@ -108,7 +116,7 @@ export async function persistServerGameDraftWithReadback(
   for (const delayMs of readbackDelaysMs) {
     if (delayMs > 0) await wait(delayMs);
     const lookupResult = await dependencies.lookupDraft(paymentRef, bookingIds);
-    if (isExactServerGameDraftReadback(lookupResult.data, paymentRef, bookingIds)) {
+    if (isExactServerGameDraftReadback(lookupResult.data, paymentRef, bookingIds, payload.settings?.levelRestriction)) {
       return { record: lookupResult.data, error: null };
     }
     lastLookupError = lookupResult.error?.message || lastLookupError;

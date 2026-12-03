@@ -19,6 +19,7 @@ import {
   type GroupTrainingSummary,
 } from "../../utils/groupScheduleApi";
 import { buildGroupScheduleReturnUrl, normalizeGroupScheduleDate } from "../../utils/groupScheduleEntry";
+import { fetchGroupTrainingLevel, groupTrainingLevelOrigin, type GroupTrainingLevelDisplay } from "../../utils/groupTrainingLevel";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isGamePlusTrainerSummary } from "../../utils/groupScheduleModel";
 import { isTrialGroupTraining } from "../../utils/trialGroupTraining";
@@ -386,6 +387,8 @@ export default function GroupSchedulePage({
   const [checkoutLoadError, setCheckoutLoadError] = useState<string | null>(null);
   const [trialEligibility, setTrialEligibility] = useState<(TrialGroupEligibilityDecision & { key: string }) | null>(null);
   const [trialEligibilityRetry, setTrialEligibilityRetry] = useState(0);
+  const [levelDisplay, setLevelDisplay] = useState<(GroupTrainingLevelDisplay & { key: string }) | null>(null);
+  const [levelRetry, setLevelRetry] = useState(0);
   const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean } | null>(null);
   const [discountQuotes, setDiscountQuotes] = useState<GroupScheduleSubscriptionQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
@@ -778,6 +781,21 @@ export default function GroupSchedulePage({
     && (discountLoading || discountResolvedFor !== discountContextKey));
   const currentDiscountQuotes = !spanishTrainingSelected && !kidsAcademyTrainingSelected && discountResolvedFor === discountContextKey ? discountQuotes : [];
   const isRegistered = Boolean(registration && registration.status !== "NONE");
+  const levelTargetId = groupTrainingLevelOrigin && !patriotsTournamentSelected && selectedTraining?.id === selectedId
+    && isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled ? selectedId : null;
+  const levelKey = levelTargetId ? JSON.stringify([levelTargetId, phone, levelRetry]) : null;
+  const currentLevel = levelKey && levelDisplay?.key === levelKey ? levelDisplay : null;
+  const levelRegistrationBlocked = Boolean(levelTargetId && (!currentLevel || currentLevel.blockedReason));
+
+  useEffect(() => {
+    if (!levelKey || !levelTargetId) return;
+    const controller = new AbortController();
+    void fetchGroupTrainingLevel(levelTargetId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setLevelDisplay({ ...result, key: levelKey });
+    });
+    return () => controller.abort();
+  }, [levelKey, levelTargetId]);
+
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
   const ownedOneTimes = checkout?.purchasedProducts.filter(product => product.source === "client-one-time") ?? [];
   const requiresTrialEligibility = TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(selectedTraining);
@@ -940,6 +958,7 @@ export default function GroupSchedulePage({
       setDetailError("Тренировка изменилась. Дождитесь обновления вариантов записи.");
       return;
     }
+    if (levelRegistrationBlocked) return;
     if (TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(training)
       && (trialBookingBlocked || trialEligibilityKey !== `${activeCheckout.profile.id}:${training.id}`)) {
       setDetailError(currentTrialEligibility?.message || "Дождитесь проверки возможности пробной тренировки.");
@@ -951,6 +970,7 @@ export default function GroupSchedulePage({
     setActionMessage(null);
     const returnUrls = buildPaymentReturnUrls(training);
     const result = await apiCreateTournamentVivaTransaction({
+      groupLevelCheckout: !isGroupScheduleTournament(training),
       exerciseId: training.id,
       studioId: activeCheckout.studioId,
       clientPhone: activeCheckout.profile.phone,
@@ -991,6 +1011,7 @@ export default function GroupSchedulePage({
   }, [
     loadList,
     loadRegistrationState,
+    levelRegistrationBlocked,
     previewSubscriptionDiscount,
     selectedId,
     subscriptionUsageShadowEnabled,
@@ -1266,6 +1287,13 @@ export default function GroupSchedulePage({
             <>
               <div className="details-card group-schedule-details-card group-schedule-details-card--trainer">
                 <GroupTrainingInfo training={selectedTraining} />
+                {currentLevel?.range && (
+                  <p className="tournament-signup-muted">
+                    Уровень для записи {currentLevel.range.minLevel.toLocaleString("ru-RU", { maximumFractionDigits: 5 })}
+                    {"–"}{currentLevel.range.maxLevel.toLocaleString("ru-RU", { maximumFractionDigits: 5 })}
+                  </p>
+                )}
+
 
                 {detailDescription && (
                   <div className="group-schedule-trainer-description">
@@ -1368,6 +1396,16 @@ export default function GroupSchedulePage({
                         </button>
                       </div>
                     )}
+                    {levelTargetId && !isRegistered && levelRegistrationBlocked && (
+                      <div className="tournament-signup-muted" role="status">
+                        {currentLevel?.blockedReason || "Проверяем допуск по уровню…"}
+                        {currentLevel?.blockedReason && (
+                          <button type="button" className="section-cta" onClick={() => setLevelRetry(value => value + 1)}>
+                            Повторить проверку
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {!subscriptionUsageShadowEnabled && requiresTrialEligibility && !isRegistered && checkout && !registrationLoading && (
                       <div className="tournament-signup-muted" role="status" aria-live="polite">
                         {!currentTrialEligibility && "Проверяем возможность пробной тренировки…"}
@@ -1422,6 +1460,7 @@ export default function GroupSchedulePage({
                       && !registrationLoading
                       && !isRegistered
                       && !trialBookingBlocked
+                      && !levelRegistrationBlocked
                       && checkout && (
                       <div className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (

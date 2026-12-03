@@ -1,0 +1,64 @@
+const levelGamePolicyContract = 'level-game-range-expansion-v2';
+const levelGameBindingId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+const levelGameTimestamp = value => typeof value === 'string'
+  && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) && Number.isFinite(Date.parse(value))
+  && new Date(value).toISOString() === (value.length === 20 ? value.replace('Z', '.000Z') : value);
+
+function levelGameStoredJoinContext(game, stored = levelGameReadRule(game?.settings)) {
+  const individualRuleState = stored ? 'RESOLVED' : 'UNRESOLVED';
+  // Legacy rows without a revision still bind D04 to their exact persisted range.
+  const range = stored?.rule;
+  const revision = Number.isSafeInteger(game?.revision) && game.revision >= 0
+    ? String(game.revision) : levelGameTimestamp(game?.updatedAt) ? game.updatedAt
+      : range ? 'legacy:' + range.minLevel + ':' + range.maxLevel : 'legacy:' + individualRuleState;
+  return { revision, individualRuleState };
+}
+
+function levelGameD04Range(value) {
+  return levelGameRecord(value) && levelGameNumber(value.minLevel) && levelGameNumber(value.maxLevel)
+    && value.minLevel <= value.maxLevel;
+}
+
+function levelGameD04Result(result, request, startedAt, now) {
+  const elapsed = now - Date.parse(result?.evaluatedAt);
+  if (result?.schemaVersion !== 1 || result.policyContract !== levelGamePolicyContract
+    || result.policySource !== 'SETTINGS' || !Number.isSafeInteger(result.policyRevision) || result.policyRevision < 0
+    || result.gameContextRevision !== request.gameContext.revision || result.clientId !== request.clientId
+    || result.individualRuleState !== request.gameContext.individualRuleState
+    || result.requestId !== request.requestId || result.activityId !== request.activityId
+    || result.tenantId !== request.tenantId || result.action !== request.action
+    || !levelGameTimestamp(result.evaluatedAt) || !(elapsed >= -1000 && elapsed < 10000)
+    || Date.parse(result.evaluatedAt) < startedAt - 1000
+    || result.enforced !== (result.mode === 'ENFORCE') || result.shadow !== (result.mode === 'SHADOW')
+    || result.anchor !== null) return null;
+
+  const saved = result.individualRange;
+  if (request.minLevel === null ? saved !== null
+    : !levelGameD04Range(saved) || saved.minLevel !== request.minLevel || saved.maxLevel !== request.maxLevel) return null;
+
+  const range = result.rule;
+  const noRange = range === null && result.effectiveRange === null && result.networkRange === null
+    && result.corridorApplied === false;
+  const hasRange = levelGameD04Range(range) && saved !== null && result.corridorApplied === true
+    && range.minLevel <= saved.minLevel && range.maxLevel >= saved.maxLevel
+    && result.effectiveRange?.minLevel === range.minLevel && result.effectiveRange?.maxLevel === range.maxLevel
+    && result.networkRange?.minLevel === range.minLevel && result.networkRange?.maxLevel === range.maxLevel
+    && result.networkRange?.organizerLevel === null;
+  if (!noRange && !hasRange) return null;
+
+  if (result.mode === 'OFF') return result.decision === 'ALLOW' && result.code === 'GUARD_DISABLED'
+    && result.retryable === false && noRange ? { allow: true } : null;
+  if (!['ENFORCE', 'SHADOW'].includes(result.mode)) return null;
+
+  const resolved = request.gameContext.individualRuleState === 'RESOLVED';
+  const unrestricted = resolved && saved === null;
+  const allow = result.decision === 'ALLOW' && result.retryable === false
+    && ((result.code === 'UNRESTRICTED' && noRange && unrestricted)
+      || (result.code === 'ELIGIBLE' && hasRange && resolved && !unrestricted));
+  const deny = result.decision === 'DENY'
+    && ((result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true)
+      || (['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code)
+        && result.retryable === false && hasRange && resolved && !unrestricted));
+  if (!allow && !deny) return null;
+  return { allow: allow || result.mode === 'SHADOW', code: deny ? result.code : null };
+}

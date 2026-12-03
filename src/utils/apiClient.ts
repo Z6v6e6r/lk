@@ -1,3 +1,4 @@
+import { readGameLevelRestriction, type GameLevelRestriction } from "./gameLevelRestriction";
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { CUSTOM_FIELD_IDS } from "./customFields";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
@@ -3133,6 +3134,7 @@ export interface AmericanoResultsResponse {
 
 export interface PadelGamePlayer {
   memberKey?: string | null;
+  canonicalUserId?: string | null;
   membershipId?: string | null;
   vivaBookingId?: string | null;
   membershipGeneration?: number | null;
@@ -3142,7 +3144,7 @@ export interface PadelGamePlayer {
   photo?: string | null;
   rating?: string | null;
   ratingNumeric?: number | null;
-  source?: "ORGANIZER" | "INVITE_LINK" | "MANUAL_LIST" | "MANUAL_PHONE" | "ADMIN" | "PARTNER_API";
+  source?: "ORGANIZER" | "INVITE_LINK" | "MANUAL_LIST" | "MANUAL_PHONE" | "ADMIN" | "PARTNER_API" | "CANONICAL_ROSTER";
   status?: "CONFIRMED" | "WAITLIST" | "PENDING";
 }
 
@@ -3192,6 +3194,7 @@ export interface PadelGameRecordPayload {
   };
   settings?: {
     ratingGame?: boolean;
+    levelRestriction?: GameLevelRestriction | null;
     minRating?: string | null;
     maxRating?: string | null;
     isPrivate?: boolean;
@@ -3234,6 +3237,7 @@ export interface PadelGameRecord {
   } | null;
   settings?: {
     ratingGame: boolean | null;
+    levelRestriction?: GameLevelRestriction | null;
     minRating: string | null;
     maxRating: string | null;
     isPrivate: boolean | null;
@@ -3933,6 +3937,7 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  settings?: { levelRestriction: GameLevelRestriction | null };
   date: string;
   fromTime: string;
   toTime: string;
@@ -3976,6 +3981,7 @@ export interface PadelSplitPaymentModeOption {
 }
 
 export interface PadelSplitPaymentResult {
+  levelRestriction?: GameLevelRestriction | null;
   paymentRef: string | null;
   checkoutStored?: true;
   operationId?: string | null;
@@ -6388,6 +6394,7 @@ function normalizePadelGamePlayer(item: unknown): PadelGamePlayer | null {
 
   return {
     memberKey: memberKey ?? null,
+    canonicalUserId: pickString(item, ["canonicalUserId"]),
     membershipId: membershipId ?? null,
     vivaBookingId: pickString(item, ["vivaBookingId", "bookingId"]) ?? null,
     membershipGeneration: pickNumeric(item, ["membershipGeneration"]) ?? null,
@@ -6451,6 +6458,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
       : dataPayload && isRecord(dataPayload.settings)
         ? dataPayload.settings
         : null;
+    const levelRestriction = readGameLevelRestriction(settingsPayload?.levelRestriction);
     const metadataPayload = isRecord(payload.metadata)
       ? payload.metadata
       : dataPayload && isRecord(dataPayload.metadata)
@@ -6595,6 +6603,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
       organizer,
       settings: settingsPayload
         ? {
+            ...(levelRestriction !== undefined ? { levelRestriction } : {}),
             ratingGame:
               toBoolean(settingsPayload.ratingGame) ??
               toBoolean(settingsPayload.rating) ??
@@ -7325,6 +7334,28 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
     error: response.error,
     status: response.status,
   };
+}
+
+export type PadelGameLevelPreview = {
+  gameId: string;
+  eligibility: {
+    previewOnly: true;
+    mode: "OFF" | "SHADOW" | "ENFORCE";
+    effectiveRange: { minLevel: number; maxLevel: number } | null;
+    code: string;
+    blocksByLevel: boolean;
+  };
+};
+
+export function apiFetchPadelGameLevelPreview(gameId: string, signal: AbortSignal) {
+  return request<PadelGameLevelPreview>(`/lk/games/${encodeURIComponent(gameId)}/level-eligibility`, {
+    method: "GET",
+    auth: true,
+    baseUrl: getServ2Origin() || "",
+    retries: 0,
+    cache: "no-store",
+    signal,
+  });
 }
 
 export async function apiFetchPadelGameRecord(
@@ -8166,6 +8197,13 @@ async function hydratePadelGameRecordAfterWrite(
 
 export type PadelGameRosterCommand = "JOIN_GAME" | "JOIN_WAITLIST";
 
+export function readPadelGameInvitationId(value: string | null | undefined): string | null {
+  const id = value?.trim() || "";
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+    ? id.toLowerCase()
+    : null;
+}
+
 export interface PadelGameRosterCommandResult {
   commandId: string;
   replayed: boolean;
@@ -8242,6 +8280,27 @@ export async function apiCommandPadelGameRoster(
       status: 503,
     };
   }
+  return executePadelGameRosterCommand(gameId, {
+    command,
+    ...(options.invitationId?.trim() ? { invitationId: options.invitationId.trim() } : {}),
+  }, options.idempotencyKey);
+}
+
+export async function apiReadPadelGameRosterPromotion(
+  gameIdRaw: string,
+): Promise<ApiResult<PadelGameRosterCommandResult>> {
+  const gameId = gameIdRaw.trim();
+  if (!gameId || !LEGACY_ROSTER_BRIDGE_ENABLED) {
+    return { data: null, error: null, status: 204 };
+  }
+  return executePadelGameRosterCommand(gameId, { command: "READ_OWN_PROMOTION" });
+}
+
+async function executePadelGameRosterCommand(
+  gameId: string,
+  body: { command: PadelGameRosterCommand | "READ_OWN_PROMOTION"; invitationId?: string },
+  idempotencyKey?: string,
+): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const response = await request<unknown>(
     `/lk/games/${encodeURIComponent(gameId)}/roster-command`,
     {
@@ -8250,14 +8309,14 @@ export async function apiCommandPadelGameRoster(
       baseUrl: getServ2Origin() || "",
       retries: 0,
       headers: {
-        "Idempotency-Key": options.idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
+        "Idempotency-Key": idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
       },
-      body: JSON.stringify({
-        command,
-        ...(options.invitationId?.trim() ? { invitationId: options.invitationId.trim() } : {}),
-      }),
+      body: JSON.stringify(body),
     },
   );
+  if (body.command === "READ_OWN_PROMOTION" && response.status === 204) {
+    return { data: null, error: null, status: 204 };
+  }
   return parsePadelGameRosterCommandResult(response, gameId);
 }
 
@@ -8991,7 +9050,9 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
       .filter((item) => item.id.length > 0)
     : [];
 
+  const levelRestriction = readGameLevelRestriction(data.levelRestriction);
   return {
+    ...(levelRestriction !== undefined ? { levelRestriction } : {}),
     paymentRef: pickString(data, ["paymentRef", "ref"]) ?? null,
     ...(data.checkoutStored === true ? { checkoutStored: true as const } : {}),
     operationId: pickString(data, ["operationId"]) ?? null,
@@ -9361,7 +9422,10 @@ async function requestPadelSplitCreateWithPendingPoll(
     throw error;
   }
   if (readAuthToken() !== session || options?.signal?.aborted) return stopped();
-  if (!isAmbiguousSplitCreate(response)) {
+  const responseData = isRecord(response.data) && isRecord(response.data.data) ? response.data.data : response.data;
+  const needsRangeReadback = params.settings !== undefined && !response.error
+    && (!isRecord(responseData) || readGameLevelRestriction(responseData.levelRestriction) === undefined);
+  if (!isAmbiguousSplitCreate(response) && !needsRangeReadback) {
     if (response.error) splitCreateAttempts.complete(splitRequest.operationId);
     return response;
   }
@@ -9442,6 +9506,14 @@ export async function apiCreatePadelSplitGamePayment(
         raw: response.data,
       },
       status: response.status,
+    };
+  }
+  if (params.settings !== undefined && parsed.levelRestriction === undefined) {
+    return {
+      data: null,
+      error: { status: 409, message: "Сервер не подтвердил диапазон исходной операции",
+        raw: { code: "SPLIT_CREATE_RANGE_UNVERIFIED" } },
+      status: 409 as ApiStatus,
     };
   }
   if (!hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {

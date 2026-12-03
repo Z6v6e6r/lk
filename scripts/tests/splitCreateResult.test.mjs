@@ -67,6 +67,24 @@ test('late confirmed free create: only profile/exercise/bookings GETs and majori
   }
   assert.doesNotMatch(JSON.stringify(r.body), /PRIVATE_PHONE|fingerprint|purchaseDate|actorClientId|Bearer/);
 });
+test('LEVEL recovery returns only the original zero-HUB range and holds if custody drifted', () => {
+  const f = fixture();
+  const levelRestriction = { schemaVersion: 1, minLevel: 1.5, maxLevel: 2.5 };
+  f.op.levelCreateAdmission = { schemaVersion: 1, tenantKey: f.op.tenantKey, actorClientId: f.op.actorClientId,
+    operationId: f.op.operationId, paymentRef: f.binding.paymentRef, stationId: f.binding.studioId,
+    roomId: f.binding.roomId, startsAt: f.binding.fromTime, endsAt: f.binding.toTime, levelRestriction };
+  const recovered = run(f);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.body.levelRestriction, levelRestriction);
+  assert.equal(recovered.body.toPayMinor, 0);
+  assert.ok(recovered.effects.every(effect => effect.kind !== 'http' || effect.method === 'GET'));
+  assert.equal(run(f, (stage, event) => {
+    if (stage === 'operation_recheck') event.body[0].levelCreateAdmission.levelRestriction.maxLevel = 4;
+  }).status, 202);
+  f.op.levelCreateAdmission.roomId = 'different-room';
+  assert.equal(run(f).status, 202);
+});
+
 test('paid overage returns only the persisted bound checkout', () => {
   const r = run(fixture(75000));
   assert.equal(r.status, 200);

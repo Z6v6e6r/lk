@@ -45,12 +45,32 @@ test('native Node-RED 4.0.9 PATCH pipeline preserves private data and organizer 
       assert.equal(deploy.status, 200); const { rev } = await deploy.json();
       for (let i = 0; i < 500 && !deployed.has(rev); i++) await new Promise(resolve => setTimeout(resolve, 10));
       assert.ok(deployed.has(rev)); assert.deepEqual(counters, { writes: 0, followups: 0 });
+      const requestPatch = body => request('/api/lk/games/fixture-game', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
       const patch = async body => {
-        const response = await request('/api/lk/games/fixture-game', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const response = await requestPatch(body);
+        assert.match(response.headers.get('content-type') ?? '', /^application\/json\b/);
         return { status: response.status, body: await response.json() };
       };
       const projected = getPublic(game);
-      assert.equal((await patch({ organizer: projected.organizer })).status, 409);
+      // The deploy event can precede HTTP route registration. This rejected write probes with no mutation.
+      const readinessProbe = { organizer: projected.organizer };
+      let ready = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const response = await requestPatch(readinessProbe);
+        const contentType = response.headers.get('content-type') ?? '';
+        await response.body?.cancel();
+        if (response.status === 404 && /^text\/html\b/.test(contentType)) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          continue;
+        }
+        assert.equal(response.status, 409);
+        assert.match(contentType, /^application\/json\b/);
+        ready = true;
+        break;
+      }
+      assert.ok(ready, 'Node-RED PATCH route was not registered');
       const good = await patch({ expectedUpdatedAt: game.updatedAt, participants: projected.participants, waitlist: projected.waitlist, metadata: projected.metadata });
       assert.equal(good.status, 200); assert.ok(!JSON.stringify(good.body).includes(phone(2)));
       assert.equal(game.participants[1].phone, phone(2)); assert.equal(game.organizer.phone, phone(1));
