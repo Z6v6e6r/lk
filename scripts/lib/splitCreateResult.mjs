@@ -3,6 +3,21 @@ export function createSplitCreateResultProtocol() {
   const tenant = 'iSkq6G';
   const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
   const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
+  const rangeFrom = op => {
+    const saved = op.levelCreateAdmission;
+    if (!saved) return undefined;
+    const target = op.lk1.target;
+    if (saved.schemaVersion !== 1 || saved.tenantKey !== op.tenantKey || saved.actorClientId !== op.actorClientId
+      || saved.operationId !== op.operationId || saved.stationId !== target.stationId || saved.roomId !== target.roomId
+      || Date.parse(saved.startsAt) !== Date.parse(target.startsAt)
+      || Date.parse(saved.endsAt) !== Date.parse(op.lk1.createPayload.timeTo)
+      || !text(saved.paymentRef) || (op.createReceipt && saved.paymentRef !== op.createReceipt.paymentRef)) return undefined;
+    const range = saved.levelRestriction;
+    if (range === null) return null;
+    const bound = value => typeof value === 'number' && value >= 1 && value <= 7 && Number(value.toFixed(5)) === value;
+    return record(range) && range.schemaVersion === 1 && bound(range.minLevel) && bound(range.maxLevel)
+      && range.minLevel <= range.maxLevel ? { schemaVersion: 1, minLevel: range.minLevel, maxLevel: range.maxLevel } : undefined;
+  };
   const text = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 200 && !/[\r\n]/.test(value);
   const instant = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : NaN;
   const moscow = value => Number.isFinite(instant(value))
@@ -90,14 +105,19 @@ export function createSplitCreateResultProtocol() {
       if (s.stage === 'operation') return http({ ...s, op }, 'exercise', `/api/v1/exercises/${encodeURIComponent(op.exerciseId)}`);
       if (op.updatedAt !== s.op.updatedAt || op.bookingId !== s.op.bookingId || op.exerciseId !== s.op.exerciseId
         || JSON.stringify(op.lk1) !== JSON.stringify(s.op.lk1)
-        || JSON.stringify(op.createReceipt) !== JSON.stringify(s.op.createReceipt)) return pending(s, 'SPLIT_CREATE_RESULT_CHANGED');
+        || JSON.stringify(op.createReceipt) !== JSON.stringify(s.op.createReceipt)
+        || JSON.stringify(op.levelCreateAdmission) !== JSON.stringify(s.op.levelCreateAdmission)) return pending(s, 'SPLIT_CREATE_RESULT_CHANGED');
       const amount = op.lk1.decision.benefit.finalPriceMinor;
       const checkout = op.lk1.checkout;
+      const levelRestriction = rangeFrom(op);
+      if (op.levelCreateAdmission && levelRestriction === undefined) return pending(s, 'SPLIT_CREATE_RESULT_RANGE_UNVERIFIED');
+      const paymentRef = op.createReceipt?.paymentRef || (levelRestriction !== undefined ? op.levelCreateAdmission.paymentRef : null);
       // Whitelist only. No actor data, quote, credentials, raw provider row or headers.
       return { state: null, effect: { kind: 'reply', status: 200, body: {
         schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'CONFIRMED', mode: 'create',
-        operationId: s.binding.operationId, paymentRef: op.createReceipt?.paymentRef || null,
-        referenceSource: op.createReceipt ? 'STORED_RECEIPT' : 'LEGACY_OPERATION',
+        operationId: s.binding.operationId, paymentRef,
+        referenceSource: paymentRef ? 'STORED_RECEIPT' : 'LEGACY_OPERATION',
+        ...(levelRestriction !== undefined ? { levelRestriction } : {}),
         clientSubscriptionId: s.binding.clientSubscriptionId, studioId: s.binding.studioId, roomId: s.binding.roomId,
         fromTime: s.binding.fromTime, toTime: s.binding.toTime,
         exerciseId: op.exerciseId, bookingId: op.bookingId, spot: s.booking.spot || null,

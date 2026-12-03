@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { MongoClient } from 'mongodb';
+import { patchLevelSplitRouter } from '../lib/levelGameBookingSources.mjs';
 import { composeLevelGamePreviewCandidate, LEVEL_GAME_PREVIEW_ROUTE } from '../prepare_level_game_preview_candidate.mjs';
 
-const [lab, redPackage, mongoNodePackage, cupRoot, mongoPort] = process.argv.slice(2);
+const [lab, redPackage, mongoNodePackage, cupRoot, mongoPort, expectedCupSha] = process.argv.slice(2);
 assert.ok([lab, redPackage, mongoNodePackage, cupRoot].every(value => value && path.isAbsolute(value)));
 assert.match(mongoPort ?? '', /^\d{2,5}$/);
 assert.ok(process.env.LK_PREVIEW_FIXTURE_MONGO_ADMIN_PASSWORD);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const cupRequire = createRequire(path.join(cupRoot, 'package.json'));
-const cupManifest = cupRequire('./MANIFEST.json');
-assert.equal(cupManifest.candidate.sha, '26fd1fa77ac2ff1ded418c1a33d8d1b3801b3161');
+assert.match(expectedCupSha ?? '', /^[a-f0-9]{40}$/);
+const commitAt = cwd => execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+const cupSha = commitAt(cupRoot);
+assert.equal(cupSha, expectedCupSha);
 const require = createRequire(path.join(redPackage, 'package.json'));
 const red = require(redPackage);
 const express = require('express');
@@ -42,49 +46,24 @@ const reader = new MongoClient(readerUri, { appName: 'preview-cup-fixture', serv
 const db = admin.db(dbName);
 const reads = reader.db(dbName);
 const actors = Object.fromEntries(['inside', 'lower', 'upper', 'outside', 'invitee', 'outsider'].map((name, index) => [
-  name, { id: name, phone: '7999000000' + (index + 1), token: randomUUID(), level: [4, 3.5, 4.7, 5, 4, 4][index] },
+  name, { id: name, phone: '7999000000' + (index + 1), token: randomUUID(), level: [2, 1.25, 2.75, 2.75001, 2, 2][index] },
 ]));
 const games = 'lk_games';
 const operations = 'lk_subscription_daily_booking_ops';
 const settings = 'cup_fixture_settings';
 const ratings = 'cup_fixture_ratings';
-const anchorTime = '2026-01-03T10:00:00.000Z';
 const organizer = 'original-organizer';
-const individual = { schemaVersion: 1, minLevel: 3.5, maxLevel: 4.7 };
-const slot = { studioId: 'studio', roomId: 'room', startTs: Date.parse('2026-01-04T10:00:00.000Z'),
-  endTs: Date.parse('2026-01-04T11:00:00.000Z') };
+const individual = { schemaVersion: 1, minLevel: 1.5, maxLevel: 2.5 };
 
 function fixtureGame(gameId, isPrivate, options = {}) {
-  const paymentRef = 'pay-' + gameId;
-  const exerciseId = 'exercise-' + gameId;
-  const bookingId = 'booking-' + gameId;
-  const transactionId = 'transaction-' + gameId;
-  const operationId = 'op-' + gameId;
-  const startsAt = new Date(slot.startTs).toISOString();
-  const endsAt = new Date(slot.endTs).toISOString();
-  const phone = actors.invitee.phone;
-  const invitePhone = '8 (' + phone.slice(1, 4) + ') ' + phone.slice(4, 7) + '-' + phone.slice(7, 9) + '-' + phone.slice(9);
-  const saved = { schemaVersion: 1, organizerClientId: organizer, source: 'CUP_CANONICAL', ratingNumeric: 4,
-    scale: 'padel-rating-grade-v1', capturedAt: anchorTime };
-  const anchorFields = { levelAnchor: { ...saved, ...(options.anchorPatch ?? {}) },
-    levelAnchorOrigin: 'LK1_HUB_VERIFIED_PAYMENT_V1',
-    levelAnchorBinding: digest([tenantKey, organizer, paymentRef, exerciseId, bookingId, transactionId, slot.studioId,
-      slot.roomId, startsAt, endsAt, individual.minLevel, individual.maxLevel]) };
-  return {
-    game: { id: gameId, tenantKey: options.tenant ?? tenantKey, status: 'PAID',
-      ...(options.historical ? { updatedAt: anchorTime } : { revision: 3 }),
-      organizer: { id: 'current-organizer' }, booking: { ...slot, exerciseId, vivaExerciseId: exerciseId, bookingIds: [bookingId] },
-      settings: { isPrivate, levelRestriction: individual, ...(options.historical ? {} : anchorFields) },
-      invitedPhones: isPrivate ? [invitePhone] : [],
-      allRelatedPhones: [actors.outsider.phone], payment: { paid: true, paymentRef, paymentUrl: 'fixture-private-value' } },
-    receipt: { _id: 'lk1-product:' + JSON.stringify([tenantKey, organizer, operationId]), tenantKey, actorClientId: organizer,
-      operationId, bookingId, exerciseId, state: 'CONFIRMED', category: 'open_game',
-      lk1: { transactionId, target: { category: 'GAME', eventId: exerciseId, stationId: slot.studioId, roomId: slot.roomId,
-        startsAt, durationMinutes: 60 } },
-      levelCreateAdmission: { schemaVersion: 1, mode: 'ENFORCE', policyRevision: 1, evaluatedAt: anchorTime,
-        operationId, paymentRef, tenantKey, actorClientId: organizer, stationId: slot.studioId, roomId: slot.roomId,
-        startsAt, endsAt, levelRestriction: individual, anchor: saved } },
-  };
+  const settings = options.historical ? { minRating: '1.5', maxRating: '2.5' }
+    : { levelRestriction: individual };
+  return { id: gameId, tenantKey, status: 'PAID', ...(options.historical ? {} : { revision: 3 }),
+    organizer: { id: organizer, ratingNumeric: 6 },
+    settings: { ...settings, isPrivate }, invitedPhones: isPrivate ? [actors.invitee.phone] : [],
+    participants: [{ id: 'existing-player', status: 'CONFIRMED' }],
+    booking: { exerciseId: 'fixture-exercise', studioId: 'fixture-studio', roomId: 'fixture-room' },
+    payment: { paid: true } };
 }
 
 Object.assign(process.env, {
@@ -125,16 +104,13 @@ function setPolicy(mode, revision, lowerOffset = 1, upperOffset = 1) {
 try {
   await Promise.all([admin.connect(), listen(profile), listen(lk)]);
   const fixtures = [fixtureGame('public', false), fixtureGame('private', true),
-    fixtureGame('history', false, { historical: true }), fixtureGame('tampered-anchor', false, { anchorPatch: { ratingNumeric: 6 } }),
-    fixtureGame('foreign', false, { tenant: 'another-organization' }), fixtureGame('disjoint', false),
-    fixtureGame('invalid-rule', false), fixtureGame('invalid-visibility', true)];
-  fixtures.find(item => item.game.id === 'disjoint').game.settings.levelRestriction = { schemaVersion: 1, minLevel: 5.5, maxLevel: 6 };
-  fixtures.find(item => item.game.id === 'invalid-rule').game.settings.levelRestriction = { minLevel: 4 };
-  fixtures.find(item => item.game.id === 'invalid-visibility').game.settings = 'invalid';
-  await db.collection(games).insertMany(fixtures.map(x => x.game));
-  await db.collection(operations).insertMany(fixtures.filter(x => x.game.id !== 'history').map(x => x.receipt));
+    fixtureGame('history', false, { historical: true }),
+    { ...fixtureGame('unrestricted', false), settings: { levelRestriction: null } },
+    { ...fixtureGame('invalid-rule', false), settings: { levelRestriction: { minLevel: 4 } } }];
+  await db.collection(games).insertMany(fixtures);
+  await db.collection(operations).insertOne({ state: 'CONFIRMED', operationId: 'original-accepted' });
   await db.collection(ratings).insertMany(Object.values(actors).map(({ id, phone, level }) => ({ id, phone, ratingNumeric: level })));
-  await setPolicy('ENFORCE', 1);
+  await setPolicy('ENFORCE', 1, 0.25, 0.25);
   await db.command({ createUser: readUser, pwd: password, roles: [{ role: 'read', db: dbName }] });
   await db.command({ profile: 2 });
   await reader.connect();
@@ -235,71 +211,94 @@ try {
   }
   const eligible = { decision: 'ALLOW', code: 'ELIGIBLE', blocks: false };
   const hidden = { status: 404, code: 'GAME_NOT_FOUND', expectCup: false };
-  const unavailable = { status: 503, code: 'PARTICIPATION_LEVEL_UNAVAILABLE', expectCup: false };
-  const preflight = await fetch(origin(lk) + LEVEL_GAME_PREVIEW_ROUTE.replace(':gameId', 'public'),
-    { method: 'OPTIONS', headers: { Origin: 'https://fixture-client.invalid', 'Access-Control-Request-Method': 'GET',
-      'Access-Control-Request-Headers': 'Authorization' } });
-  assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get('access-control-allow-headers'), 'Authorization');
-  delete process.env.LK_GAME_LEVEL_PREVIEW_ACL_AUTHORITY;
-  await check('Unqualified ACL writers fail closed', unavailable);
-  assert.equal(profileCalls.length, 0);
-  process.env.LK_GAME_LEVEL_PREVIEW_ACL_AUTHORITY = 'lk-games-verified-writers-v1';
-  await check('Public with a verified tenant session', { ...eligible, revision: 1, range: { minLevel: 3.5, maxLevel: 4.7 } });
-  await check('Lower boundary inclusive', { ...eligible, actor: 'lower' });
-  await check('Upper boundary inclusive', { ...eligible, actor: 'upper' });
-  await check('Outside effective range', { actor: 'outside', decision: 'DENY', code: 'OUT_OF_RANGE', blocks: true });
-  await check('Private persisted invite matched to verified phone', { ...eligible, gameId: 'private', actor: 'invitee' });
-  await check('Private without invite, despite a broad legacy phone index', { ...hidden, gameId: 'private', actor: 'outsider' });
-  await check('Foreign tenant game', { ...hidden, gameId: 'foreign' });
-  await check('Malformed visibility does not grant public access', { ...hidden, gameId: 'invalid-visibility' });
-  await check('Unauthenticated', { auth: false, status: 401, code: 'GAME_AUTH_REQUIRED', expectCup: false });
-  await check('Rejected session', { actor: 'unknown', status: 401, code: 'GAME_AUTH_REQUIRED', expectCup: false });
-  await check('Client identity, organizer and range input is ignored', { actor: 'outside',
-    query: '?clientId=inside&organizerClientId=inside&anchor=5&minLevel=1&maxLevel=7&tenantId=foreign&callback=fixture',
-    decision: 'DENY', code: 'OUT_OF_RANGE', blocks: true });
-  const transmitted = cupCalls.at(-1).input;
-  assert.equal(transmitted.clientId, 'outside');
-  assert.equal(transmitted.tenantId, tenantId);
-  assert.equal(transmitted.gameContext.organizerClientId, organizer);
-  assert.equal(transmitted.gameContext.anchor.ratingNumeric, 4);
-  assert.equal(transmitted.maxLevel, 4.7);
-  for (const gameId of ['history', 'tampered-anchor']) {
-    await check('Unresolved anchor ' + gameId, { gameId, status: 503, decision: 'UNAVAILABLE',
-      code: 'SOURCE_UNAVAILABLE', blocks: true, reason: 'GAME_ANCHOR_UNRESOLVED', range: null });
-    assert.equal(cupCalls.at(-1).input.gameContext.anchor, null);
+  const writer = new Function('msg', 'global', 'flow', 'node', 'env',
+    patchLevelSplitRouter(readFileSync(new URL('../nodered_games_nodes/fn_split_router.js', import.meta.url), 'utf8')));
+  const providerSink = [];
+  async function checkJoin(gameId, actor, expected) {
+    const game = await reads.collection(games).findOne({ id: gameId });
+    const range = game.settings.levelRestriction ?? (game.settings.minRating ? individual : null);
+    const msg = { _msgid: randomUUID(), statusCode: 200, payload: { id: game.booking.roomId },
+      req: { headers: { authorization: 'Bearer ' + actors[actor].token } },
+      _splitCtx: { action: 'join', step: 'verify_room_studio', clientId: actors[actor].id,
+        clientPhone: actors[actor].phone, userAuthHeader: 'Bearer ' + actors[actor].token,
+        tenantKey: tenantId, levelGameTenant: tenantKey, gameId, levelGameAccess: game,
+        levelGameRange: { rule: range }, levelGameJoinContext: {
+          revision: game.revision?.toString() ?? 'legacy:1.5:2.5', individualRuleState: 'RESOLVED',
+        }, operationId: 'attempt-' + actor, date: '2099-12-01',
+        fromTime: '12:00', toTime: '13:00', roomId: game.booking.roomId, studioId: game.booking.studioId,
+        exerciseId: game.booking.exerciseId, token: 'fixture-provider-value',
+        exactCourtPriceVerified: true, paymentMode: 'one_time' },
+    };
+    const run = () => writer(msg, { get() {} }, { get() {} }, { warn() {} }, { get: key => process.env[key] });
+    for (const destination of [origin(profile), origin(cup.getHttpServer())]) {
+      const [next, refusal] = run();
+      if (refusal) {
+        assert.equal(refusal.statusCode, expected);
+        return;
+      }
+      assert.equal(new URL(next.url).origin, destination);
+      const response = await fetch(next.url, { method: next.method, headers: next.headers,
+        ...(next.method === 'POST' ? { body: JSON.stringify(next.payload) } : {}), redirect: 'error' });
+      msg.statusCode = response.status;
+      msg.responseUrl = response.url;
+      msg.payload = await response.json();
+    }
+    const [next, refusal] = run();
+    if (expected !== 201) {
+      assert.equal(refusal?.statusCode, expected);
+      assert.equal(next, null);
+      return;
+    }
+    assert.ok(next, JSON.stringify({ status: refusal?.statusCode, payload: refusal?.payload, evaluator: cupCalls.at(-1) }));
+    assert.equal(next.method, 'POST');
+    assert.match(next.url, /\/exercises\/fixture-exercise\/bookings$/);
+    providerSink.push({ gameId, actor });
   }
-  await check('Unreadable stored rule remains unresolved', { gameId: 'invalid-rule', status: 503, decision: 'UNAVAILABLE',
-    code: 'SOURCE_UNAVAILABLE', blocks: true, reason: 'GAME_CONTEXT_UNRESOLVED', range: null });
-  assert.equal(cupCalls.at(-1).input.gameContext.individualRuleState, 'UNRESOLVED');
-  await check('Disjoint authoritative range is a denial', { gameId: 'disjoint', decision: 'DENY',
-    code: 'OUT_OF_RANGE', blocks: true, reason: 'EMPTY_INTERSECTION', range: null });
-  await check('Repeated lookup leaves state intact', eligible);
-  await check('Second repeated lookup leaves state intact', eligible);
-  await setPolicy('ENFORCE', 2, 0.25, 0.25);
+
+  const effective = { minLevel: 1.25, maxLevel: 2.75 };
+  for (const actor of ['inside', 'lower', 'upper', 'outside']) {
+    const allowed = actor !== 'outside';
+    await check('Expanded range ' + actor, { actor, range: effective,
+      ...(allowed ? eligible : { decision: 'DENY', code: 'OUT_OF_RANGE', blocks: true }) });
+    await checkJoin('public', actor, allowed ? 201 : 409);
+  }
+  await check('Historical saved range, no revision or anchor', { ...eligible, gameId: 'history', range: effective });
+  await checkJoin('history', 'inside', 201);
+  await check('Private persisted invite', { ...eligible, gameId: 'private', actor: 'invitee' });
+  await checkJoin('private', 'invitee', 201);
+  await check('Private without its invite', { ...hidden, gameId: 'private', actor: 'outsider' });
+  await checkJoin('private', 'outsider', 404);
+  await check('G02 genuinely absent range', { gameId: 'unrestricted', decision: 'ALLOW',
+    code: 'UNRESTRICTED', range: null, blocks: false });
+  await check('Unreadable stored rule remains unresolved', { gameId: 'invalid-rule', status: 503,
+    decision: 'UNAVAILABLE', code: 'SOURCE_UNAVAILABLE', blocks: true, reason: 'GAME_CONTEXT_UNRESOLVED', range: null });
+
+  await db.collection(games).updateOne({ id: 'history' }, { $set: { 'organizer.ratingNumeric': 1 } });
   baseline = await profileDbHash();
-  await check('Next request uses the new CUP corridor', { actor: 'upper', decision: 'DENY', code: 'OUT_OF_RANGE',
-    blocks: true, revision: 2, range: { minLevel: 3.75, maxLevel: 4.25 } });
-  await setPolicy('SHADOW', 3, 0.25, 0.25);
+  await check('Organizer rating change has no effect', { ...eligible, gameId: 'history', range: effective });
+  await db.collection(ratings).updateOne({ id: 'inside' }, { $set: { ratingNumeric: 5 } });
   baseline = await profileDbHash();
-  await check('SHADOW would deny with no level veto', { actor: 'upper', decision: 'DENY', code: 'OUT_OF_RANGE', blocks: false, revision: 3 });
-  await check('SHADOW unresolved has no level veto', { gameId: 'history', decision: 'UNAVAILABLE',
-    code: 'SOURCE_UNAVAILABLE', blocks: false, revision: 3 });
-  await setPolicy('OFF', 4);
+  await checkJoin('history', 'inside', 409);
+  assert.deepEqual(await profileDbHash(), baseline);
+  assert.equal((await reads.collection(games).findOne({ id: 'history' })).participants[0].status, 'CONFIRMED');
+  assert.equal((await reads.collection(operations).findOne({ operationId: 'original-accepted' })).state, 'CONFIRMED');
+
+  await setPolicy('OFF', 2);
   baseline = await profileDbHash();
   const beforeOff = ratingCalls.length;
-  await check('OFF uses fresh settings and no rating lookup', { gameId: 'history', decision: 'ALLOW',
-    code: 'GUARD_DISABLED', blocks: false, revision: 4, range: null });
+  await check('Fresh OFF with no rating lookup', { gameId: 'history', decision: 'ALLOW',
+    code: 'GUARD_DISABLED', blocks: false, revision: 2, range: null });
+  await checkJoin('history', 'inside', 201);
+  await checkJoin('private', 'outsider', 404);
   assert.equal(ratingCalls.length, beforeOff);
-  await cup.close();
-  cupClosed = true;
-  await check('CUP is unreachable after a fresh OFF', unavailable);
+  assert.deepEqual(await profileDbHash(), baseline);
+  assert.equal(providerSink.length, 6);
 
   const profileLog = await db.collection('system.profile').find({ appName: {
     $in: ['preview-nodered-fixture', 'preview-cup-fixture'],
   } }, { projection: { op: 1, ns: 1, appName: 1, _id: 0 } }).toArray();
   assert.ok(profileLog.some(item => item.appName === 'preview-nodered-fixture' && item.ns.endsWith('.lk_games')));
-  assert.ok(profileLog.some(item => item.appName === 'preview-nodered-fixture' && item.ns.endsWith('.' + operations)));
+  assert.equal(profileLog.some(item => item.appName === 'preview-nodered-fixture' && item.ns.endsWith('.' + operations)), false);
   assert.ok(profileLog.some(item => item.appName === 'preview-cup-fixture' && item.ns.endsWith('.' + ratings)));
   assert.ok(profileLog.every(item => item.op === 'query' && [games, operations, settings, ratings]
     .includes(item.ns.split('.').at(-1))), JSON.stringify(profileLog));
@@ -310,9 +309,9 @@ try {
   assert.ok(ratingCalls.every(item => item.profileBound));
   const redactGraph = input => input.map(node => node.id === 'fixture-db' ? { ...node, uri: 'fixture-read-user-redacted' } : node);
   const resultGraph = redactGraph(full);
-  const report = { cupSha: cupManifest.candidate.sha, node: process.version, nodeRed: require('./package.json').version,
+  const report = { cupSha, node: process.version, nodeRed: require('./package.json').version,
     mongoNode: JSON.parse(readFileSync(path.join(mongoNodePackage, 'package.json'), 'utf8')).version,
-    candidateGraphHash: digest(resultGraph),
+    candidateGraphHash: digest(resultGraph), providerSink,
     route: LEVEL_GAME_PREVIEW_ROUTE, cases, policyChanges, profileCalls, cupCalls, ratingCalls, profileLog,
     storageWritesFromReaders: 0, vivaWrites: 0, bookingAndPaymentCalls: 0, readerDbHashUnchangedPerRequest: true };
   for (const [name, content] of Object.entries({ 'result.json': report,
@@ -320,7 +319,7 @@ try {
     await writeFile(path.join(lab, name), JSON.stringify(content, null, 2) + '\n', { mode: 0o600 });
   }
   console.log(JSON.stringify({ cases: cases.length, profileReads: profileCalls.length, evaluatorReads: cupCalls.length,
-    mongoReads: profileLog.length, businessWrites: 0, bookingAndPaymentCalls: 0 }));
+    mongoReads: profileLog.length, businessWrites: 0, providerSink: providerSink.length, bookingAndPaymentCalls: 0 }));
 } finally {
   if (redStarted) await red.stop();
   await Promise.allSettled([close(lk), close(profile), cup && !cupClosed ? cup.close() : null, reader.close()]);

@@ -71,7 +71,7 @@ export function createLevelPublicWholeCourtPreparation(readers) {
 }
 
 // The isolated payment owner must atomically compare the bound draft revision,
-// claim the court window, persist the quote/admission/anchor and enqueue once.
+// claim the court window, persist the quote and admission and enqueue once.
 // The worker rechecks freshness before first dispatch and retains the original
 // operation ID through settlement or UNKNOWN recovery.
 export function createIsolatedLevelPublicWholeCourtPayment(readers, paymentOwner) {
@@ -193,8 +193,7 @@ function createWholeCourtRoute({ authenticate, readDraft, readQuote, readAdmissi
 
       if (paymentOwner) {
         if (!['OFF', 'SHADOW', 'ENFORCE'].includes(admission.mode) || !Number.isSafeInteger(admission.policyRevision)
-          || admission.policyRevision < 0 || !Object.hasOwn(admission, 'anchor')
-          || (admission.mode === 'ENFORCE' && !admission.anchor)) return unavailable();
+          || admission.policyRevision < 0) return unavailable();
         let payment;
         try {
           payment = await paymentOwner.enqueue({ actor, draft, quote, admission }, request.signal);

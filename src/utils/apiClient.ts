@@ -3981,6 +3981,7 @@ export interface PadelSplitPaymentModeOption {
 }
 
 export interface PadelSplitPaymentResult {
+  levelRestriction?: GameLevelRestriction | null;
   paymentRef: string | null;
   checkoutStored?: true;
   operationId?: string | null;
@@ -7320,6 +7321,28 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
   };
 }
 
+export type PadelGameLevelPreview = {
+  gameId: string;
+  eligibility: {
+    previewOnly: true;
+    mode: "OFF" | "SHADOW" | "ENFORCE";
+    effectiveRange: { minLevel: number; maxLevel: number } | null;
+    code: string;
+    blocksByLevel: boolean;
+  };
+};
+
+export function apiFetchPadelGameLevelPreview(gameId: string, signal: AbortSignal) {
+  return request<PadelGameLevelPreview>(`/lk/games/${encodeURIComponent(gameId)}/level-eligibility`, {
+    method: "GET",
+    auth: true,
+    baseUrl: getServ2Origin() || "",
+    retries: 0,
+    cache: "no-store",
+    signal,
+  });
+}
+
 export async function apiFetchPadelGameRecord(
   gameId: string,
   options: Pick<RequestOptions, "retries" | "cache"> = {},
@@ -9012,7 +9035,9 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
       .filter((item) => item.id.length > 0)
     : [];
 
+  const levelRestriction = readGameLevelRestriction(data.levelRestriction);
   return {
+    ...(levelRestriction !== undefined ? { levelRestriction } : {}),
     paymentRef: pickString(data, ["paymentRef", "ref"]) ?? null,
     ...(data.checkoutStored === true ? { checkoutStored: true as const } : {}),
     operationId: pickString(data, ["operationId"]) ?? null,
@@ -9382,7 +9407,10 @@ async function requestPadelSplitCreateWithPendingPoll(
     throw error;
   }
   if (readAuthToken() !== session || options?.signal?.aborted) return stopped();
-  if (!isAmbiguousSplitCreate(response)) {
+  const responseData = isRecord(response.data) && isRecord(response.data.data) ? response.data.data : response.data;
+  const needsRangeReadback = params.settings !== undefined && !response.error
+    && (!isRecord(responseData) || readGameLevelRestriction(responseData.levelRestriction) === undefined);
+  if (!isAmbiguousSplitCreate(response) && !needsRangeReadback) {
     if (response.error) splitCreateAttempts.complete(splitRequest.operationId);
     return response;
   }
@@ -9463,6 +9491,14 @@ export async function apiCreatePadelSplitGamePayment(
         raw: response.data,
       },
       status: response.status,
+    };
+  }
+  if (params.settings !== undefined && parsed.levelRestriction === undefined) {
+    return {
+      data: null,
+      error: { status: 409, message: "Сервер не подтвердил диапазон исходной операции",
+        raw: { code: "SPLIT_CREATE_RANGE_UNVERIFIED" } },
+      status: 409 as ApiStatus,
     };
   }
   if (!hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {

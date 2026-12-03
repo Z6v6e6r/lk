@@ -25,17 +25,18 @@ function levelGameSplitGate(ctx, resume) {
   const tenantId = readEnv('LK_GAME_LEVEL_VIVA_TENANT');
   const cupOrigin = readEnv('LK_GAME_LEVEL_CUP_ORIGIN');
   const adapterToken = readEnv('LK_GAME_LEVEL_CUP_TOKEN');
-  const profileOrigin = readEnv('LK_GAME_LEVEL_VIVA_FIXTURE_ORIGIN');
+  const profileOrigin = readEnv('LK_GAME_LEVEL_VIVA_FIXTURE_ORIGIN') || 'https://api.vivacrm.ru';
   ctx.levelGameRequestSequence = (ctx.levelGameRequestSequence ?? 0) + 1;
   const requestId = levelGameBindingId(msg._msgid) ? msg._msgid + ':' + ctx.levelGameRequestSequence : null;
   const activityId = create ? 'split-create:' + ctx.operationId : toStr(ctx.gameId);
-  if (!tenantId || tenantId !== ctx.levelGameTenant || !/^Bearer\s+\S+$/i.test(ctx.userAuthHeader || '')
+  const gameTenant = readEnv('PADLHUB_PLATFORM_TENANT_KEY') || tenantId;
+  if (!tenantId || gameTenant !== ctx.levelGameTenant || !/^Bearer\s+\S+$/i.test(ctx.userAuthHeader || '')
     || !/^[A-Za-z0-9._:-]{1,200}$/.test(requestId || '') || !/^[A-Za-z0-9._:-]{1,200}$/.test(activityId || '')
     || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cupOrigin || '') || !adapterToken || adapterToken.length < 24
-    || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(profileOrigin || '')) {
+    || (profileOrigin !== 'https://api.vivacrm.ru' && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(profileOrigin))) {
     return levelGameSplitFailure();
   }
-  ctx.levelGameRead = { resume, createTarget, previousStep: ctx.step, tenantId, requestId, activityId, operationId: ctx.operationId,
+  ctx.levelGameRead = { resume, createTarget, previousStep: ctx.step, tenantId, gameTenant, requestId, activityId, operationId: ctx.operationId,
     action: create ? 'CREATE_GAME' : 'JOIN_GAME',
     profileUrl: `${profileOrigin}/end-user/api/v1/${tenantId}/profile`,
     cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate',
@@ -60,7 +61,7 @@ function levelGameSplitRead(ctx) {
   const read = ctx.levelGameRead;
   if (!read || (read.resume === 'create'
     && (read.createTarget !== levelGameCreateTarget(ctx) || read.operationId !== ctx.operationId
-      || read.tenantId !== ctx.levelGameTenant))) return levelGameSplitFailure();
+      || read.gameTenant !== ctx.levelGameTenant))) return levelGameSplitFailure();
   const response = msg.payload;
   const profileStep = ctx.step === 'level_game_profile';
   const expected = profileStep ? read.profileUrl : read.cupUrl;
@@ -73,21 +74,33 @@ function levelGameSplitRead(ctx) {
     const profile = levelGameRecord(response.data) ? response.data : response;
     const clientId = toStr(profile.id || profile.clientId);
     const phone = normalizePhone(profile.phone || profile.phoneNumber);
+    const phoneKey = phone?.slice(1);
     if (!clientId || !phone || (ctx.clientId && ctx.clientId !== clientId) || normalizePhone(ctx.clientPhone) !== phone) {
       msg.statusCode = 403;
       msg.headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
       msg.payload = { error: 'Профиль Viva не соответствует участнику.', details: { code: 'LEVEL_PLAYER_IDENTITY_UNVERIFIED' } };
       return [null, msg, null];
     }
+    if (read.resume === 'join') {
+      const game = ctx.levelGameAccess;
+      const privateAuthority = readEnv('LK_GAME_LEVEL_PREVIEW_ACL_AUTHORITY') === 'lk-games-verified-writers-v1';
+      if (game?.id !== ctx.gameId || !levelGameVisible(game)
+        || !levelGameCanView(game, { clientId, phone: phoneKey }, privateAuthority)) {
+        msg.statusCode = 404;
+        msg.headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        msg.payload = { error: 'Игра недоступна.' };
+        return [null, msg, null];
+      }
+    }
     ctx.clientId = clientId;
     const token = readEnv('LK_GAME_LEVEL_CUP_TOKEN');
     if (!token || token.length < 24) return levelGameSplitFailure();
     const gameContext = read.resume === 'create'
-      ? { revision: read.operationId, organizerClientId: clientId, anchor: null, individualRuleState: 'RESOLVED' }
+      ? { revision: read.operationId, individualRuleState: 'RESOLVED' }
       : read.joinContext;
     if (!gameContext) return levelGameSplitFailure();
     const request = { tenantId: read.tenantId, activityId: read.activityId, action: read.action, requestId: read.requestId,
-      clientId, phone, minLevel: read.rule?.minLevel ?? null, maxLevel: read.rule?.maxLevel ?? null,
+      clientId, phone: phoneKey, minLevel: read.rule?.minLevel ?? null, maxLevel: read.rule?.maxLevel ?? null,
       policyContract: levelGamePolicyContract, gameContext };
     read.request = request;
     read.startedAt = Date.now();
@@ -106,9 +119,9 @@ function levelGameSplitRead(ctx) {
   if (!verdict.allow) return levelGameSplitFailure(code);
   if (verdict.code) node.warn({ code: verdict.code, mode: 'shadow' });
   ctx.levelGameProof = { resume: read.resume, evaluatedAt: Date.parse(response.evaluatedAt),
-    tenantId: read.tenantId, clientId: read.request.clientId, operationId: read.operationId,
+    tenantId: ctx.levelGameTenant, clientId: read.request.clientId, operationId: read.operationId,
     ...(read.resume === 'create' ? { createTarget: read.createTarget, mode: response.mode,
-      policyRevision: response.policyRevision, anchor: verdict.anchor ? { schemaVersion: 1, ...verdict.anchor } : null }
+      policyRevision: response.policyRevision }
       : { gameId: read.activityId, revision: read.request.gameContext.revision }) };
   if (read.resume !== 'create') return buildBookingRequest(ctx);
   ctx.step = read.previousStep;

@@ -1,22 +1,12 @@
 function wholeCourtLevelMayDispatch() {
-  const mode = levelGameMode();
-  if (mode === 'off' || mode === 'shadow') return true;
   const age = Date.now() - op.levelProofAt;
-  return mode === 'enforce' && op.levelMode === mode && Number.isFinite(age) && age >= 0 && age < 10000;
+  return !Object.hasOwn(b, 'levelRestriction')
+    ? levelGameMode() === 'off'
+    : Number.isFinite(age) && age >= -1000 && age < 10000;
 }
 
-function wholeCourtLevelContinue(next, mode) {
-  op.levelMode = mode;
+function wholeCourtLevelContinue(next) {
   return next === 'admission' ? wholeCourtLevelWriteAdmission() : wholeCourtLevelClaim();
-}
-
-function wholeCourtLevelObserve(next, code) {
-  if (typeof node !== 'undefined') node.warn({ code, mode: 'shadow' });
-  return wholeCourtLevelContinue(next, 'shadow');
-}
-
-function wholeCourtLevelReadUnavailable(next, mode) {
-  return mode === 'shadow' ? wholeCourtLevelObserve(next, 'PARTICIPATION_LEVEL_UNAVAILABLE') : unavailable();
 }
 
 function wholeCourtLevelProfilePhone(profile) {
@@ -33,25 +23,20 @@ function wholeCourtLevelProfilePhone(profile) {
 }
 
 function wholeCourtLevelGate(next) {
-  const mode = levelGameMode();
-  if (mode === 'invalid') return unavailable();
-  if (mode === 'off' || (op.levelMode === mode && wholeCourtLevelMayDispatch())) {
-    return wholeCourtLevelContinue(next, mode);
-  }
   if (!Object.hasOwn(b, 'levelRestriction')) {
-    return mode === 'shadow' ? wholeCourtLevelObserve(next, 'WHOLE_COURT_LEVEL_RULE_REQUIRED')
+    return levelGameMode() === 'off' ? wholeCourtLevelContinue(next)
       : reply(409, { code: 'WHOLE_COURT_LEVEL_RULE_REQUIRED' });
   }
-  if (op.levelProfilePhone === null) return wholeCourtLevelReadUnavailable(next, mode);
+  if (wholeCourtLevelMayDispatch()) return wholeCourtLevelContinue(next);
+  if (op.levelProfilePhone === null) return unavailable();
   const origin = bookedOperationEnv(env, 'LK_GAME_LEVEL_CUP_ORIGIN');
   const token = bookedOperationEnv(env, 'LK_GAME_LEVEL_CUP_TOKEN');
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin || '') || !token || token.length < 24) {
-    return wholeCourtLevelReadUnavailable(next, mode);
+    return unavailable();
   }
   clean();
   op.phase = 'wholeCourtLevel';
   op.levelNext = next;
-  op.levelReadMode = mode;
   op.expectedUrl = origin + '/api/internal/game-eligibility/evaluate';
   msg.url = op.expectedUrl;
   msg.method = 'POST';
@@ -69,7 +54,11 @@ function wholeCourtLevelGate(next) {
     ...(op.levelProfilePhone ? { phone: op.levelProfilePhone } : {}),
     minLevel: b.levelRestriction?.minLevel ?? null,
     maxLevel: b.levelRestriction?.maxLevel ?? null,
+    policyContract: levelGamePolicyContract,
+    gameContext: { revision: b.draftId, individualRuleState: 'RESOLVED' },
   };
+  op.levelRequest = msg.payload;
+  op.levelStartedAt = Date.now();
   msg.followRedirects = false;
   msg.maxRedirects = 0;
   msg.requestTimeout = 5000;
@@ -77,30 +66,14 @@ function wholeCourtLevelGate(next) {
 }
 
 if (op.phase === 'wholeCourtLevel') {
-  const mode = levelGameMode();
   const next = op.levelNext;
-  if (mode === 'invalid' || !['admission', 'claim'].includes(next)) return unavailable();
-  if (mode === 'off') return wholeCourtLevelContinue(next, mode);
-  if (mode !== op.levelReadMode) return wholeCourtLevelReadUnavailable(next, mode);
-  if (!payloadOk() || msg.method !== 'POST' || msg.followRedirects !== false || msg.maxRedirects !== 0) {
-    return wholeCourtLevelReadUnavailable(next, mode);
-  }
+  if (!['admission', 'claim'].includes(next) || !payloadOk() || msg.method !== 'POST'
+    || msg.followRedirects !== false || msg.maxRedirects !== 0 || !op.levelRequest) return unavailable();
   const result = msg.payload;
-  const rule = b.levelRestriction;
-  const evaluatedAt = gcIso(result.evaluatedAt) ? Date.parse(result.evaluatedAt) : NaN;
-  const age = Date.now() - evaluatedAt;
-  if (result.schemaVersion !== 1 || result.tenantId !== c.tenant_key || result.activityId !== b.draftId
-    || result.requestId !== b.operationId || result.action !== b.action || result.enforced !== (mode === 'enforce')
-    || result.shadow !== (mode === 'shadow') || !Number.isFinite(age) || age < 0 || age >= 10000
-    || (rule ? result.rule?.minLevel !== rule.minLevel || result.rule?.maxLevel !== rule.maxLevel : result.rule !== null)) {
-    return wholeCourtLevelReadUnavailable(next, mode);
-  }
-  if (result.decision === 'DENY' && result.retryable === false
-    && ['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code)) {
-    return mode === 'shadow' ? wholeCourtLevelObserve(next, result.code) : reply(409, { code: result.code });
-  }
-  if (result.decision !== 'ALLOW' || result.retryable !== false
-    || result.code !== (rule ? 'ELIGIBLE' : 'UNRESTRICTED')) return wholeCourtLevelReadUnavailable(next, mode);
-  op.levelProofAt = evaluatedAt;
-  return wholeCourtLevelContinue(next, mode);
+  const verdict = levelGameD04Result(result, op.levelRequest, op.levelStartedAt, Date.now());
+  delete op.levelRequest;
+  if (!verdict || (!verdict.allow && verdict.code === 'SOURCE_UNAVAILABLE')) return unavailable();
+  if (!verdict.allow) return reply(409, { code: verdict.code });
+  op.levelProofAt = Date.parse(result.evaluatedAt);
+  return wholeCourtLevelContinue(next);
 }

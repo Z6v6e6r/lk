@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { composeLevelGroupBookingCandidate } from './prepare_level_group_booking_candidate.mjs';
 import { patchLevelGameCreate, patchLevelGamePatch, patchLevelSplitCreatePrepare,
-  patchLevelSplitJoinPrepare, patchLevelSplitRouter, patchLevelHubCreateAnchor } from './lib/levelGameBookingSources.mjs';
+  patchLevelSplitJoinPrepare, patchLevelSplitRouter, patchLevelHubCreateRange } from './lib/levelGameBookingSources.mjs';
 import { TRIAL_BOOKING_ID } from './prepare_trial_group_eligibility_candidate.mjs';
-import { composeLevelGameAnchorPublication } from './lib/levelGameAnchorPublication.mjs';
+import { SPLIT_CREATE_RESULT_IDS, splitCreateResultFunctionSource } from './lib/splitCreateResultFlow.mjs';
 import { composeLevelGamePreviewCandidate } from './prepare_level_game_preview_candidate.mjs';
 
 const gamePatches = {
@@ -32,18 +32,20 @@ export function composeLevelIntegrationCandidate(flow, expected) {
   }
   const candidate = composeLevelGroupBookingCandidate(flow, expected.training).map(node => {
     if (originalGameNodes.has(node.id)) return { ...node, func: originalGameNodes.get(node.id) };
+    if (node.id === SPLIT_CREATE_RESULT_IDS.handler) {
+      if (node.type !== 'function' || node.disabled === true || node.d === true
+        || !node.func?.includes('createSplitCreateResultProtocol')) throw new Error('LEVEL split result reader drift');
+      return { ...node, func: splitCreateResultFunctionSource() };
+    }
     if (node.id !== TRIAL_BOOKING_ID) return node;
-    const func = patchLevelHubCreateAnchor(node.func);
+    const func = patchLevelHubCreateRange(node.func);
     if (func === node.func) return node;
     new Function('msg', 'global', 'flow', 'node', 'env', func);
     return { ...node, func };
   });
-  const withAnchorPublication = expected.games.anchorPublication
-    ? composeLevelGameAnchorPublication(candidate, expected.games.create.id, expected.games.anchorPublication)
-    : candidate;
-  if (!expected.games.preview) return withAnchorPublication;
-  // The full composition pinned the original graph above. Previous stages preserve the canonical readers.
-  return composeLevelGamePreviewCandidate(withAnchorPublication, {
-    ...expected.games.preview, graphSha256: sha(JSON.stringify(withAnchorPublication)),
+  if (!expected.games.preview) return candidate;
+  // The full composition pinned the original graph above. Previous stages preserve the canonical game reader.
+  return composeLevelGamePreviewCandidate(candidate, {
+    ...expected.games.preview, graphSha256: sha(JSON.stringify(candidate)),
   });
 }

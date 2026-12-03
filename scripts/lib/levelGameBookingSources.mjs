@@ -12,21 +12,12 @@ const replace = (source, anchor, replacement) => {
 export function patchLevelGameCreate(source) {
   source = replace(source, 'if (reqPath.includes("/payment/confirm")) mode = "confirm";',
     'if (/\\/(?:payment\\/)?confirm(?:[/?]|$)/.test(reqPath)) mode = "confirm";');
-  source = replace(source, 'const settings = isObj(body.settings) ? body.settings : {};', `
-const settings = isObj(body.settings) ? body.settings : {};
-const levelSubmitted = mode !== "confirm" && hasOwn(settings, "levelRestriction");
-const levelRange = levelSubmitted ? levelGameExplicit(settings.levelRestriction) : null;
-if (levelSubmitted && !levelRange) {
+  source = replace(source, 'const invitedPhonesFromPayload = uniq([', `
+const levelRange = mode === "confirm" ? null : levelGameReadRule(settings);
+if (mode !== "confirm" && !levelRange && (hasOwn(settings, "levelRestriction") || expectedRevision === null)) {
   const err = Object.assign({}, msg, { statusCode: 400,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
     payload: { error: "Укажите обе границы уровня от 1 до 7.", details: { code: "LEVEL_RULE_INVALID" } } });
-  return [null, err, null, null];
-}`);
-  source = replace(source, 'const invitedPhonesFromPayload = uniq([', `
-if (mode !== "confirm" && expectedRevision === null && !levelSubmitted && !levelGameReadRule(settings)) {
-  const err = Object.assign({}, msg, { statusCode: 400,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
-    payload: { error: "Укажите обе границы уровня.", details: { code: "LEVEL_RULE_INVALID" } } });
   return [null, err, null, null];
 }
 const invitedPhonesFromPayload = uniq([`);
@@ -47,32 +38,11 @@ const dbMsg = Object.assign({}, msg, {`);
       ...(levelRange && expectedRevision === null ? { "settings.levelRestriction": levelRange.rule } : {}),
     },
     $push:`);
-  source = replace(source, 'const responseMsg = Object.assign({}, msg, {', `
-// Only a server-verified payment confirmation can resolve an anchor from storage.
-const verifiedActor = toStr(msg._gamePaymentConfirmCtx?.clientId);
-const storedGame = msg._gamePaymentConfirmCtx?.record;
-const storedPaidStatus = storedGame?.tenantKey === tenantKey && storedGame.id === gameId
-  && storedGame.revision === expectedRevision && storedGame.payment?.paid === true
-  && ["PAID", "PAYED"].includes(storedGame.status) ? storedGame.status : null;
-const originalRule = levelGameReadRule(settings);
-if (mode === "confirm" && expectedRevision !== null && paymentVerification?.verified === true
-  && paymentVerification.source === "viva_transaction_readback"
-  && verifiedActor && verifiedActor === organizerNorm.id && originalRule
-  && !hasOwn(settings, "levelAnchor") && Number.isFinite(startTs) && Number.isFinite(endTs)
-  && vivaExerciseId === toStr(paymentVerification.exerciseId)
-  && bookingIds.includes(toStr(paymentVerification.bookingId))) {
-  dbMsg._levelCreatePublish = { tenantKey, actorClientId: verifiedActor, paymentRef,
-    transactionId: toStr(paymentVerification.transactionId), exerciseId: vivaExerciseId,
-    bookingId: toStr(paymentVerification.bookingId), stationId: studioId, roomId,
-    startsAt: new Date(startTs).toISOString(), endsAt: new Date(endTs).toISOString(),
-    levelRestriction: originalRule.rule, storedPaidStatus };
-}
-const responseMsg = Object.assign({}, msg, {`);
   return read('rule') + '\n' + source;
 }
 
-export function levelGameAnchorSecuritySource() {
-  return [read('rule'), read('d04'), read('createAnchor')].join('\n');
+export function levelGamePolicySource() {
+  return [read('rule'), read('d04'), read('access')].join('\n');
 }
 
 export function patchLevelGamePatch(source) {
@@ -101,7 +71,7 @@ if (!levelGameRange) {
   return fail(400, "Укажите обе границы уровня от 1 до 7.", { code: "LEVEL_RULE_INVALID" });
 }`);
   source = replace(source, '  action: "create",\n  step: "token",',
-    '  action: "create",\n  levelGameRange, levelGameTenant: readEnv("VIVA_TENANT_KEY"),\n  step: "token",');
+    '  action: "create",\n  levelGameRange, levelGameTenant: readEnv("PADLHUB_PLATFORM_TENANT_KEY") || readEnv("VIVA_TENANT_KEY"),\n  step: "token",');
   source = replace(source, '  operationId: toStr(msg.req?.query?.operationId) || paymentRef,',
     '  operationId: levelHeaderOperation || levelQueryOperation || paymentRef,');
   return read('rule') + '\n' + source;
@@ -111,11 +81,18 @@ export function patchLevelSplitJoinPrepare(source) {
   source = replace(source, '  action: "join",\n  step: "token",',
     '  action: "join",\n  levelGameRange: rows.length === 1 ? levelGameReadRule(game.settings) : null,'
     + '\n  levelGameJoinContext: rows.length === 1 ? levelGameStoredJoinContext(game) : null,'
+    + '\n  levelGameAccess: rows.length === 1 ? game : null,'
     + '\n  levelGameTenant: toStr(game.tenantKey),\n  step: "token",');
   return [read('rule'), read('d04'), source].join('\n');
 }
 
 export function patchLevelSplitRouter(source) {
+  source = replace(source, '    gameId: toStr(ctx.gameId) || null,\n    paymentRef: ctx.paymentRef,',
+    '    gameId: toStr(ctx.gameId) || null,\n    paymentRef: ctx.paymentRef,'
+    + '\n    ...(ctx.action === "create" && ctx.levelGameRange ? { levelRestriction: ctx.levelGameRange.rule } : {}),');
+  source = replace(source, '      toPayMinor: 0,\n      toPay: 0,',
+    '      toPayMinor: 0,\n      toPay: 0,'
+    + '\n      ...(ctx.action === "create" && ctx.levelGameRange ? { levelRestriction: ctx.levelGameRange.rule } : {}),');
   source = replace(source, 'const buildBookingRequest = (ctx) => {',
     'const buildBookingRequest = (ctx) => {\n  if (ctx.action === "join") {'
     + '\n    const level = levelGameSplitGate(ctx, "join");\n    if (level) return level;\n  }');
@@ -139,15 +116,35 @@ export function patchLevelSplitRouter(source) {
       + '\n    ctx.levelGameRange = levelGameReadRule(game.settings);'
       + '\n    ctx.levelGameJoinContext = levelGameStoredJoinContext(game);'
       + '\n    ctx.levelGameTenant = toStr(game.tenantKey);'
+      + '\n    ctx.levelGameAccess = game;'
       + '\n    delete ctx.levelGameProof;');
     source = replace(source, '    if (!claimed) return paidJoinPending();\n    ctx.step = "create_booking";',
       '    if (!claimed || !levelGameJoinProofFresh(ctx)) return paidJoinPending();\n    ctx.step = "create_booking";');
   }
-  return [read('rule'), read('d04'), read('createAnchor'), read('split'), source].join('\n');
+  return [levelGamePolicySource(), read('createRange'), read('split'), source].join('\n');
 }
 
-export function patchLevelHubCreateAnchor(source) {
+export function patchLevelHubCreateRange(source) {
   if (!source.includes('if (ctx.step === "lk1_create_attempt_saved")')) return source;
+  const replay = '    ctx.lk1 = JSON.parse(JSON.stringify(quote));';
+  source = replace(source, replay, `
+    if (ctx.managedAction === "CREATE_GAME"
+      && ["split", "split_create_readonly_preflight"].includes(ctx.caller)) {
+      // Only the authenticated readback can return the original range and reference.
+      msg.statusCode = 202;
+      msg.payload = { ok: true, state: "PENDING_CONFIRMATION", operationId: ctx.operationId,
+        details: { code: "SPLIT_CREATE_RESULT_READBACK_REQUIRED" } };
+      return emit(OUTPUT_FINAL);
+    }
+${replay}`);
+  const race = '      if (ctx.lk1BeforeCreate === true) ctx.exerciseId = operation.exerciseId;';
+  source = replace(source, race, `
+      if (ctx.lk1BeforeCreate === true) {
+        msg.statusCode = 202;
+        msg.payload = { ok: true, state: "PENDING_CONFIRMATION", operationId: ctx.operationId,
+          details: { code: "SPLIT_CREATE_RESULT_READBACK_REQUIRED" } };
+        return emit(OUTPUT_FINAL);
+      }`);
   const insert = '  const record = { _id: ctx.operationKey, tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,';
   source = replace(source, insert,
     '  if (ctx.lk1BeforeCreate === true) {\n'
@@ -159,7 +156,7 @@ export function patchLevelHubCreateAnchor(source) {
     + '\n    ...(ctx.lk1BeforeCreate === true ? { levelCreateAdmission: ctx.levelCreateAdmission } : {}),');
   const claim = 'if (ctx.lk1 && ctx.lk1BeforeCreate === true) {\n    ctx.lk1.createAttemptedAt = now.toISOString();';
   source = replace(source, claim, 'if (ctx.lk1 && ctx.lk1BeforeCreate === true) {\n'
-    + '    if (!levelGameCreateAdmissionFresh(ctx.levelCreateAdmission)) return lk1Stop(ctx, "LK1_CREATE_LEVEL_ADMISSION_NOT_OWNED");\n'
+    + '    if (!levelGameCreateProofFresh(msg._splitCtx ?? {}, levelGameCreateTarget(msg._splitCtx ?? {}))) return lk1Stop(ctx, "LK1_CREATE_LEVEL_ADMISSION_NOT_OWNED");\n'
     + '    ctx.lk1.createAttemptedAt = now.toISOString();');
   const prepared = '    if (operation.state === "PREPARED") return preparePreaccept(ctx);';
   source = replace(source, prepared, '    if (operation.state === "PREPARED") {\n'
@@ -171,5 +168,5 @@ export function patchLevelHubCreateAnchor(source) {
     + '    }');
   const claimQuery = '      "lk1.createAttemptedAt": { $exists: false },';
   source = replace(source, claimQuery, claimQuery + '\n      levelCreateAdmission: ctx.levelCreateAdmission,');
-  return [read('rule'), read('d04'), read('createAnchor'), source].join('\n');
+  return [read('rule'), read('d04'), read('createRange'), source].join('\n');
 }

@@ -70,14 +70,8 @@ function boundQuote(actor, draft, quote, admission) {
     && quote.currency === 'RUB';
 }
 
-function currentAdmission(admission, actor, draft, now) {
-  const anchor = admission.anchor;
-  const validAnchor = anchor?.schemaVersion === 1 && anchor.source === 'CUP_CANONICAL'
-    && anchor.scale === 'padel-rating-grade-v1' && anchor.organizerClientId === actor.providerClientId
-    && typeof anchor.ratingNumeric === 'number' && anchor.ratingNumeric >= 1 && anchor.ratingNumeric <= 7
-    && Number(anchor.ratingNumeric.toFixed(5)) === anchor.ratingNumeric && iso(anchor.capturedAt);
+function currentAdmission(admission, draft, now) {
   return admission.decision === 'ALLOW' && ['OFF', 'SHADOW', 'ENFORCE'].includes(admission.mode)
-    && (validAnchor || (anchor === null && admission.mode !== 'ENFORCE'))
     && Number.isSafeInteger(admission.policyRevision) && admission.policyRevision >= 0
     && Number.isSafeInteger(admission.expiresAt) && admission.expiresAt > now
     && isDeepStrictEqual(draft.levelRestriction, admission.levelRestriction);
@@ -204,7 +198,7 @@ export function createLevelWholeCourtOperationStore({ mongoClient, db, now = Dat
               || !isDeepStrictEqual(pick(current, draftFields), pick(draft, draftFields))
               || window.start <= observedAt || !draftIsCurrent(current, observedAt)
               || !Number.isSafeInteger(quote.expiresAt) || quote.expiresAt <= observedAt
-              || !currentAdmission(admission, actor, draft, observedAt)) return null;
+              || !currentAdmission(admission, draft, observedAt)) return null;
             if (Object.hasOwn(current, 'draftClaimId') && !await draftHasIssueClaim(current, { session })) return null;
 
             // Every competing writer for the same provider court and day contends on
@@ -218,11 +212,7 @@ export function createLevelWholeCourtOperationStore({ mongoClient, db, now = Dat
             const payment = { _id: query._id, ...pick(current, draftFields), state: 'QUEUED',
               amountMinor: quote.amountMinor, currency: quote.currency, queuedAt: new Date(observedAt).toISOString(),
               quote: pick(quote, ['quoteId', 'expiresAt']),
-              admission: {
-                ...pick(admission, ['mode', 'policyRevision', 'expiresAt']),
-                anchor: admission.anchor === null ? null : pick(admission.anchor,
-                  ['schemaVersion', 'source', 'scale', 'organizerClientId', 'ratingNumeric', 'capturedAt']),
-              },
+              admission: pick(admission, ['mode', 'policyRevision', 'expiresAt']),
             };
             const held = await drafts.updateOne({ ...query, revision: current.revision, paymentOperationId: { $exists: false } },
               { $set: { paymentOperationId: draft.operationId } }, { session });

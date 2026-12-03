@@ -20,8 +20,7 @@ const testRuntime = (body, config = gameEnv) => {
   return msg => fn(msg, { get() {}, set() {} }, { get() {} }, { warn() {} }, { get: key => config[key] });
 };
 const rule = { schemaVersion: 1, minLevel: 5.5, maxLevel: 7 };
-const anchor = { ratingNumeric: 6, scale: 'padel-rating-grade-v1', capturedAt: '2026-01-01T10:00:00.000Z' };
-const gameContext = { revision: '2', organizerClientId: 'synthetic-organizer', anchor, individualRuleState: 'RESOLVED' };
+const gameContext = { revision: '2', individualRuleState: 'RESOLVED' };
 const future = new Date(Date.now() + 86400000 * 10).toISOString().slice(0, 10);
 
 test('the v1.1 parser handles explicit null, historical exact numeric and inclusive coarse bounds', () => {
@@ -76,7 +75,7 @@ function splitContext(action, paymentMode) {
     action, step: 'verify_room_studio', clientId: 'synthetic-actor', clientPhone: '79990000000',
     userAuthHeader: 'Bearer fixture', tenantKey: 'synthetic', levelGameTenant: 'synthetic',
     levelGameRange: { rule }, operationId: 'synthetic-operation', gameId: 'synthetic-game',
-    ...(action === 'join' ? { levelGameJoinContext: gameContext } : {}),
+    ...(action === 'join' ? { levelGameJoinContext: gameContext, levelGameAccess: { id: 'synthetic-game', settings: {} } } : {}),
     studioId: 'synthetic-studio', roomId: 'synthetic-court', date: future, fromTime: '12:00', toTime: '13:00',
     exerciseId: 'synthetic-exercise', token: 'fixture-admin', shareCount: 4, maxClientsCount: 4, shareAmount: 100,
     exactCourtPriceVerified: true, paymentMode,
@@ -102,27 +101,24 @@ function splitDecision(fn, msg, code, patch = {}) {
   const input = msg.payload;
   msg.responseUrl = msg.url;
   msg.statusCode = 200;
+  const saved = input.minLevel === null ? null : { minLevel: input.minLevel, maxLevel: input.maxLevel };
+  const effective = input.action !== 'CREATE_GAME' && saved && ['ELIGIBLE', 'OUT_OF_RANGE'].includes(code)
+    ? { minLevel: 5.25, maxLevel: 7 } : null;
   msg.payload = { schemaVersion: 1, activityId: input.activityId, action: input.action, requestId: input.requestId,
     tenantId: input.tenantId, enforced: true, shadow: false,
-    decision: code === 'ELIGIBLE' ? 'ALLOW' : 'DENY', code, retryable: code === 'SOURCE_UNAVAILABLE',
-    rule: { minLevel: input.minLevel, maxLevel: input.maxLevel },
-    ...(input.policyContract ? {
-      policyContract: input.policyContract, policySource: 'SETTINGS', policyRevision: 4, mode: 'ENFORCE',
-      gameContextRevision: input.gameContext.revision, clientId: input.clientId,
-      anchor: { ...(input.gameContext.anchor ?? { ...anchor, capturedAt: new Date().toISOString() }),
-        organizerClientId: input.gameContext.organizerClientId, source: 'CUP_CANONICAL' }, evaluatedAt: new Date().toISOString(),
-      individualRuleState: input.gameContext.individualRuleState,
-      individualRange: input.minLevel === null ? null : { minLevel: input.minLevel, maxLevel: input.maxLevel },
-      corridorApplied: true, networkRange: { minLevel: 5.75, maxLevel: 6.25 }, rule: { minLevel: 5.75, maxLevel: 6.25 },
-      player: { level: 6, grade: 'A' },
-    } : {}),
-    ...patch };
+    decision: ['ELIGIBLE', 'UNRESTRICTED'].includes(code) ? 'ALLOW' : 'DENY',
+    code, retryable: code === 'SOURCE_UNAVAILABLE', policyContract: input.policyContract,
+    policySource: 'SETTINGS', policyRevision: 4, mode: 'ENFORCE',
+    gameContextRevision: input.gameContext.revision, clientId: input.clientId,
+    evaluatedAt: new Date().toISOString(), individualRuleState: input.gameContext.individualRuleState,
+    individualRange: saved, anchor: null, networkRange: null, corridorApplied: Boolean(effective),
+    rule: effective, effectiveRange: effective, ...patch };
   return fn(msg);
 }
 
-test('split checks new organizer and new JOIN ahead of the provider or subscription dispatch', () => {
+test('split checks a new JOIN before provider or subscription dispatch', () => {
   const fn = testRuntime(patchLevelSplitRouter(source('fn_split_router')));
-  for (const [action, pay] of [['create', 'one_time'], ['join', 'one_time'], ['join', 'subscription']]) {
+  for (const [action, pay] of [['join', 'one_time'], ['join', 'subscription']]) {
     const denied = splitFixture(fn, action, pay);
     const stop = splitDecision(fn, denied, 'OUT_OF_RANGE');
     assert.equal(stop[0], null);
@@ -146,12 +142,9 @@ test('split checks new organizer and new JOIN ahead of the provider or subscript
 test('D04 split JOIN obtains the CUP mode even without an individual range and binds the verdict', () => {
   const body = patchLevelSplitRouter(source('fn_split_router'));
   const writer = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'off' });
-  const historical = { levelGameRange: { rule: null }, levelGameJoinContext: { ...gameContext, anchor: null } };
+  const historical = { levelGameRange: { rule: null }, levelGameJoinContext: gameContext };
   const enforce = splitFixture(writer, 'join', 'one_time', historical);
-  const denied = splitDecision(writer, enforce, 'SOURCE_UNAVAILABLE', { reason: 'GAME_ANCHOR_UNRESOLVED',
-    corridorApplied: false, anchor: null, networkRange: null, rule: null });
-  assert.equal(denied[0], null);
-  assert.equal(denied[1].statusCode, 503);
+  assert.match(splitDecision(writer, enforce, 'UNRESTRICTED')[0].url, /\/bookings$/);
 
   const locallyEnforced = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'enforce' });
   const off = splitFixture(locallyEnforced, 'join', 'one_time', historical);
@@ -180,9 +173,8 @@ test('D04 split JOIN obtains the CUP mode even without an individual range and b
     { policyContract: undefined }, { policySource: 'SETTINGS_CACHED' }, { policyRevision: -1 },
     { evaluatedAt: '2026-01-01T00:00:00.000Z' }, { requestId: 'other-request' },
     { gameContextRevision: '3' }, { clientId: 'other-player' }, { corridorApplied: false },
-    { anchor: { ...anchor, ratingNumeric: 7 } }, { rule: { minLevel: 5, maxLevel: 7 } },
+    { anchor: { ratingNumeric: 7 } }, { rule: { minLevel: 5, maxLevel: 7 } },
     { rule: { minLevel: 5.8, maxLevel: 6 } }, { individualRuleState: 'UNRESOLVED' },
-    { player: null }, { player: { level: 7, grade: 'A' } },
   ]) {
     const msg = splitFixture(writer, 'join', 'one_time');
     const out = splitDecision(writer, msg, 'ELIGIBLE', patch);
@@ -196,7 +188,7 @@ test('D04 split CREATE uses persisted CUP mode and the verified operation and sl
   const writer = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'off' });
   const nr = { levelGameRange: { rule: null } };
   const stopped = splitFixture(writer, 'create', 'one_time', nr);
-  assert.equal(splitDecision(writer, stopped, 'OUT_OF_RANGE')[1].statusCode, 409);
+  assert.equal(splitDecision(writer, stopped, 'OUT_OF_RANGE')[1].statusCode, 503);
 
   const off = splitFixture(testRuntime(body), 'create', 'one_time', nr);
   const continued = splitDecision(testRuntime(body), off, 'GUARD_DISABLED', { decision: 'ALLOW', enforced: false,
@@ -237,7 +229,7 @@ test('a delayed first HUB dispatch ACK cannot use an expired split CREATE verdic
   const writer = testRuntime(patchLevelSplitRouter(withHubAck));
   for (const expired of [false, true]) {
     const msg = splitFixture(writer, 'create', 'one_time', { lk1ReadOnlyApproval: true });
-    assert.equal(splitDecision(writer, msg, 'ELIGIBLE')[0], null);
+    assert.equal(splitDecision(writer, msg, 'UNRESTRICTED')[0], null);
     const ctx = msg._splitCtx;
     if (expired) ctx.levelGameProof.evaluatedAt -= 11_000;
     Object.assign(ctx, { lk1CreateBinding: { synthetic: true }, step: 'managed_create_preflight_complete',
@@ -255,21 +247,17 @@ test('a delayed first HUB dispatch ACK cannot use an expired split CREATE verdic
   }
 });
 
-test('D04 split context accepts only the organizer-bound canonical snapshot from the game row', () => {
+test('D04 split context uses the persisted game revision and no organizer data', () => {
   const resolve = new Function(read('nodered_level_game_nodes/rule.js') + '\n'
     + read('nodered_level_game_nodes/d04.js') + '\nreturn levelGameStoredJoinContext;')();
-  const stored = { schemaVersion: 1, source: 'CUP_CANONICAL', organizerClientId: gameContext.organizerClientId, ...anchor };
-  const game = { revision: 2, organizer: { id: gameContext.organizerClientId },
-    settings: { levelAnchor: stored } };
+  const game = { revision: 2, organizer: { id: 'original', ratingNumeric: 6 },
+    settings: { levelRestriction: rule } };
   assert.deepEqual(resolve(game), gameContext);
-  assert.deepEqual(resolve({ ...game, organizer: { id: 'later-owner' } }), gameContext);
+  assert.deepEqual(resolve({ ...game, organizer: { id: 'later-owner', ratingNumeric: 1.5 } }), gameContext);
+  assert.deepEqual(resolve({ settings: { minRating: '1.5', maxRating: '2.5' } }),
+    { revision: 'legacy:1.5:2.5', individualRuleState: 'RESOLVED' });
   assert.deepEqual(resolve({ revision: 3, settings: { levelRestriction: { minLevel: 4 } } }),
-    { revision: '3', organizerClientId: null, anchor: null, individualRuleState: 'UNRESOLVED' });
-  for (const patch of [
-    { source: 'VIVA' }, { organizerClientId: null }, { ratingNumeric: 7.000001 }, { capturedAt: '2026-02-31T10:00:00Z' },
-  ]) {
-    assert.deepEqual(resolve({ ...game, settings: { levelAnchor: { ...stored, ...patch } } }), { ...gameContext, anchor: null });
-  }
+    { revision: '3', individualRuleState: 'UNRESOLVED' });
 });
 
 test('D04 split JOIN resumes the original lost-ACK reconciliation with CUP unavailable', () => {
@@ -333,5 +321,5 @@ test('the combined candidate pins game, group and paid recovery source without u
   assert.deepEqual(withPreview.slice(0, result.length), result);
   assert.equal(withPreview.find(node => node.url === '/lk/games/:gameId/level-eligibility').method, 'get');
   assert.throws(() => composeLevelIntegrationCandidate(flow, { ...pins,
-    games: { ...pins.games, preview: { ...preview, operationFindId: gameRead.id } } }), /canonical/);
+    games: { ...pins.games, preview: { ...preview, gameFindId: operationRead.id } } }), /canonical/);
 });

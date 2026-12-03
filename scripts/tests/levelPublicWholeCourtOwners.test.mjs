@@ -25,8 +25,6 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
   const cupToken = randomUUID();
   const events = [];
   const evaluatedAt = new Date(clock).toISOString();
-  const anchor = { organizerClientId: actor.providerClientId, ratingNumeric: 4, scale: 'padel-rating-grade-v1',
-    capturedAt: evaluatedAt, source: 'CUP_CANONICAL' };
   let activeDraft = draft;
   let resultOverrides = {};
   let priceStatus = 200;
@@ -49,21 +47,20 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
       assert.deepEqual(command, {
         requestId, activityId: draft.draftId, tenantId: actor.tenantKey,
         action: 'CREATE_GAME', clientId: actor.providerClientId, phone: actor.providerPhone, minLevel: 3, maxLevel: 5.5,
-        policyContract: 'level-game-corridor-v1',
-        gameContext: { revision: draft.revision, organizerClientId: actor.providerClientId, anchor: null,
-          individualRuleState: 'RESOLVED' },
+        policyContract: 'level-game-corridor-v2',
+        gameContext: { revision: draft.revision, individualRuleState: 'RESOLVED' },
       });
       events.push('admission');
       res.writeHead(200, { 'content-type': 'application/json' });
       const oldRequestId = previousRequestId;
       previousRequestId = requestId;
       res.end(JSON.stringify({ schemaVersion: 1, requestId, activityId, tenantId, action,
-        evaluatedAt, decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, clientId: actor.providerClientId,
+        evaluatedAt, decision: 'ALLOW', code: 'UNRESTRICTED', retryable: false, clientId: actor.providerClientId,
         policyContract: command.policyContract, policySource: 'SETTINGS', mode: 'ENFORCE', policyRevision: 3,
         gameContextRevision: command.gameContext.revision, individualRuleState: 'RESOLVED',
-        enforced: true, shadow: false, anchor, player: { level: 4, grade: 'B' },
-        individualRange: { minLevel: 3, maxLevel: 5.5 }, networkRange: { minLevel: 3.5, maxLevel: 4.5 },
-        corridorApplied: true, rule: { minLevel: 3.5, maxLevel: 4.5 }, ...resultOverrides,
+        enforced: true, shadow: false, anchor: null, player: null,
+        individualRange: { minLevel: 3, maxLevel: 5.5 }, networkRange: null,
+        corridorApplied: false, rule: null, effectiveRange: null, ...resultOverrides,
         ...(resultOverrides.requestId === 'previous' ? { requestId: oldRequestId } : {}) }));
     } catch (error) {
       res.writeHead(500).end();
@@ -128,11 +125,10 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
     [{ enforced: false, shadow: true }, 503],
     [{ policyContract: undefined }, 503],
     [{ gameContextRevision: 'old-revision' }, 503],
-    [{ anchor: { ...anchor, organizerClientId: 'other-organizer' } }, 503],
-    [{ anchor: { ...anchor, capturedAt: new Date(clock - 2000).toISOString() } }, 503],
-    [{ anchor: { ...anchor, ratingNumeric: 4.25 } }, 503],
+    [{ anchor: { ratingNumeric: 4.25 } }, 503],
+    [{ individualRange: { minLevel: 3, maxLevel: 6 } }, 503],
     [{ code: 'SOURCE_UNAVAILABLE', decision: 'DENY', retryable: true }, 503],
-    [{ code: 'OUT_OF_RANGE', decision: 'DENY' }, 409],
+    [{ code: 'OUT_OF_RANGE', decision: 'DENY' }, 503],
     [{ mode: 'SHADOW', enforced: false, shadow: true, code: 'SOURCE_UNAVAILABLE', decision: 'DENY',
       retryable: true, anchor: null, player: null, corridorApplied: false, networkRange: null, rule: null }, 200],
     [{ mode: 'OFF', enforced: false, code: 'GUARD_DISABLED', anchor: null, player: null,
@@ -169,7 +165,7 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
       const current = read(identity, snapshot.draftId);
       if (current) return current;
       const record = { ...identity, draftId: snapshot.draftId, operationId: snapshot.operationId, state: 'QUEUED',
-        amountMinor: quote.amountMinor, currency: quote.currency, anchor: admission.anchor,
+        amountMinor: quote.amountMinor, currency: quote.currency, levelRestriction: snapshot.levelRestriction,
         policyRevision: admission.policyRevision };
       ledger.prepare('INSERT INTO payment VALUES (?, ?, ?)').run(snapshot.draftId, snapshot.slotId, JSON.stringify(record));
       if (loseEnqueueAck) throw new Error('synthetic acknowledgement lost');
@@ -193,21 +189,21 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
   });
   const paymentCount = () => ledger.prepare('SELECT count(*) AS count FROM payment').get().count;
   assert.equal((await payCall({}, 'Bearer ' + randomUUID())).status, 401);
-  assert.equal((await payCall({ anchor })).status, 400);
+  assert.equal((await payCall({ anchor: { ratingNumeric: 4 } })).status, 400);
   assert.equal((await payCall({ acceptedAmountMinor: 1 })).status, 409);
-  for (const [overrides, status] of [[{ code: 'OUT_OF_RANGE', decision: 'DENY' }, 409], [{ policySource: undefined }, 503]]) {
+  for (const [overrides, status] of [[{ code: 'OUT_OF_RANGE', decision: 'DENY' }, 503], [{ policySource: undefined }, 503]]) {
     resultOverrides = overrides;
     assert.equal((await payCall()).status, status);
     assert.equal(paymentCount(), 0);
   }
-  resultOverrides = { anchor: { ...anchor, schemaVersion: 2, extraField: 'ignored' } };
+  resultOverrides = {};
   loseEnqueueAck = true;
   const simultaneous = await Promise.all([payCall(), payCall()]);
   assert.deepEqual(simultaneous.map(result => result.status), [202, 202]);
   const responses = await Promise.all(simultaneous.map(result => result.json()));
   assert.deepEqual(responses.map(result => result.state).sort(), ['QUEUED', 'UNKNOWN']);
   assert.equal(paymentCount(), 1);
-  assert.deepEqual(read(actor, draft.draftId).anchor, { schemaVersion: 1, ...anchor });
+  assert.deepEqual(read(actor, draft.draftId).levelRestriction, draft.levelRestriction);
   assert.equal(read(actor, draft.draftId).policyRevision, 3);
 
   ledger.close();

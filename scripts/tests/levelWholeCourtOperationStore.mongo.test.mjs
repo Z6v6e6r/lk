@@ -17,7 +17,7 @@ if (mongoUri && !/^mongodb:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(mongoUri)) {
   throw new Error('Whole-court test requires a disposable loopback Mongo replica');
 }
 
-test('whole-court route commits one overlap claim and keeps its original anchor through replay and a lost ACK', {
+test('whole-court route commits one overlap claim and keeps its original range through replay and a lost ACK', {
   skip: !mongoUri,
 }, async (t) => {
   const { MongoClient } = await import('mongodb');
@@ -76,9 +76,7 @@ test('whole-court route commits one overlap claim and keeps its original anchor 
   }
   function admission(draft) {
     return { ...binding(draft), levelRestriction: draft.levelRestriction, decision: 'ALLOW', mode: 'ENFORCE',
-      policyRevision: 7, expiresAt: fakeNow + 10_000, anchor: { schemaVersion: 1, source: 'CUP_CANONICAL',
-        scale: 'padel-rating-grade-v1', organizerClientId: draft.providerClientId,
-        ratingNumeric: 4.25, capturedAt: new Date(fakeNow).toISOString() } };
+      policyRevision: 7, expiresAt: fakeNow + 10_000 };
   }
   function seed(draft) {
     return db.collection(LEVEL_WHOLE_COURT_DRAFTS).insertOne({ _id: levelWholeCourtDraftKey(draft, draft.draftId), ...draft });
@@ -126,7 +124,6 @@ test('whole-court route commits one overlap claim and keeps its original anchor 
     [a, alteredRule, admission(alteredRule)],
     [a, invalidRule, admission(invalidRule)],
     [a, first, { ...admission(first), expiresAt: fakeNow }],
-    [a, first, { ...admission(first), anchor: admission(overlapping).anchor }],
     [invalidActor, invalidActorDraft, admission(invalidActorDraft)],
   ]) {
     assert.equal(await store.enqueue({ actor: identity, draft: snapshot, quote: quote(snapshot), admission: decision }), null);
@@ -142,7 +139,7 @@ test('whole-court route commits one overlap claim and keeps its original anchor 
   assert.deepEqual(await counts(), { operations: 1, claims: 2, draftClaims: 1 });
   const winnerKey = levelWholeCourtDraftKey(winner, winner.draftId);
   const persistedWinner = () => db.collection(LEVEL_WHOLE_COURT_OPERATIONS).findOne({ _id: winnerKey });
-  assert.deepEqual((await persistedWinner()).admission.anchor, admission(winner).anchor);
+  assert.deepEqual((await persistedWinner()).levelRestriction, winner.levelRestriction);
 
   for (const state of ['UNKNOWN', 'PENDING', 'PAID']) {
     await db.collection(LEVEL_WHOLE_COURT_OPERATIONS).updateOne({ _id: winnerKey }, { $set: { state } });
@@ -187,7 +184,7 @@ test('whole-court route commits one overlap claim and keeps its original anchor 
   assert.equal((await call(handle, c, lostAck, { acceptedAmountMinor: 400001 })).status, 409);
   assert.deepEqual([quoteReads, admissionReads], priorReads);
   assert.deepEqual(await counts(), { operations: 4, claims: 7, draftClaims: 3 });
-  assert.deepEqual((await persistedWinner()).admission.anchor, admission(winner).anchor);
+  assert.deepEqual((await persistedWinner()).levelRestriction, winner.levelRestriction);
 });
 
 test('local HTTP issues one authoritative draft per command and pays only its current binding', {
@@ -274,19 +271,15 @@ test('local HTTP issues one authoritative draft per command and pays only its cu
       const input = JSON.parse(options.body);
       const { requestId, activityId, tenantId, action, clientId } = input;
       assert.equal(clientId, actor.providerClientId);
-      assert.equal(input.gameContext.organizerClientId, clientId);
-      assert.equal(input.gameContext.anchor, null);
+      assert.deepEqual(input.gameContext, { revision: input.gameContext.revision, individualRuleState: 'RESOLVED' });
       reads.push('admission');
       const evaluatedAt = new Date(clock).toISOString();
       return responseAt({ schemaVersion: 1, requestId, activityId, tenantId, action, clientId, evaluatedAt,
-        decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, policyContract: input.policyContract,
+        decision: 'ALLOW', code: 'UNRESTRICTED', retryable: false, policyContract: input.policyContract,
         policySource: 'SETTINGS', mode: 'ENFORCE', policyRevision: 7, gameContextRevision: input.gameContext.revision,
         individualRuleState: 'RESOLVED', enforced: true, shadow: false,
-        anchor: { organizerClientId: clientId, ratingNumeric: 4, scale: 'padel-rating-grade-v1',
-          capturedAt: evaluatedAt, source: 'CUP_CANONICAL' },
-        player: { level: 4, grade: 'B' }, individualRange: { minLevel: 3, maxLevel: 5.5 },
-        networkRange: { minLevel: 3.5, maxLevel: 4.5 }, corridorApplied: true,
-        rule: { minLevel: 3.5, maxLevel: 4.5 } }, raw);
+        anchor: null, player: null, individualRange: { minLevel: input.minLevel, maxLevel: input.maxLevel },
+        networkRange: null, corridorApplied: false, rule: null, effectiveRange: null }, raw);
     },
   };
   const store = createLevelWholeCourtOperationStore({ mongoClient, db, now });
@@ -381,7 +374,7 @@ test('local HTTP issues one authoritative draft per command and pays only its cu
   const operation = await ops.findOne({ _id: draftKey });
   assert.equal(operation.operationId, issued.operationId);
   assert.equal(operation.revision, issued.draftRevision);
-  assert.equal(operation.admission.anchor.organizerClientId, actor.providerClientId);
+  assert.deepEqual(operation.levelRestriction, command.levelRestriction);
   reads.length = 0;
   assert.equal((await call(LEVEL_PUBLIC_WHOLE_COURT_PAY, binding)).status, 202);
   assert.equal((await call(LEVEL_PUBLIC_WHOLE_COURT_PAY, { ...binding, draftRevision: randomUUID() })).status, 409);

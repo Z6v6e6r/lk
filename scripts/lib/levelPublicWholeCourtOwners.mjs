@@ -79,8 +79,7 @@ async function readCupAdmission(actor, draft, levelRestriction, { fetchImpl, ori
     tenantId: actor.tenantKey, clientId: actor.providerClientId, ...(phone ? { phone } : {}),
     minLevel: levelRestriction?.minLevel ?? null, maxLevel: levelRestriction?.maxLevel ?? null,
     policyContract: levelGamePolicyContract,
-    gameContext: { revision: draft.revision, organizerClientId: actor.providerClientId,
-      anchor: null, individualRuleState: 'RESOLVED' },
+    gameContext: { revision: draft.revision, individualRuleState: 'RESOLVED' },
   };
   const url = origin + admissionPath;
   const startedAt = now();
@@ -94,7 +93,6 @@ async function readCupAdmission(actor, draft, levelRestriction, { fetchImpl, ori
   if (!verdict || (!verdict.allow && verdict.code === 'SOURCE_UNAVAILABLE')) return null;
   return { ...scope(actor, draft), levelRestriction, decision: verdict.allow ? 'ALLOW' : 'DENY',
     mode: result.mode, policyRevision: result.policyRevision,
-    anchor: verdict.anchor ? { schemaVersion: 1, ...verdict.anchor } : null,
     expiresAt: Date.parse(result.evaluatedAt) + maxAdmissionAge };
 }
 

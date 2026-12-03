@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { levelGameAnchorSecuritySource } from './lib/levelGameBookingSources.mjs';
+import { levelGamePolicySource } from './lib/levelGameBookingSources.mjs';
 
 export const LEVEL_GAME_PREVIEW_ROUTE = '/lk/games/:gameId/level-eligibility';
 const prefix = 'lk_level_game_preview_v1_';
 const id = name => prefix + name;
-const router = levelGameAnchorSecuritySource() + '\n' +
+const router = levelGamePolicySource() + '\n' +
   readFileSync(new URL('./nodered_level_game_nodes/preview.js', import.meta.url), 'utf8');
 
 export function composeLevelGamePreviewCandidate(flow, expected) {
@@ -24,29 +24,27 @@ export function composeLevelGamePreviewCandidate(flow, expected) {
     return node;
   };
   const games = source(expected.gameFindId, 'lk_games');
-  const operations = source(expected.operationFindId, 'lk_subscription_daily_booking_ops');
   const tab = id('tab');
   const find = (name, owner) => ({
     id: id(name), type: 'mongodb4', z: tab, name: 'LEVEL preview ' + name, mode: 'collection',
     collection: owner.collection, clientNode: owner.clientNode, operation: 'find',
     output: 'toArray', maxTimeMS: '2000', handleDocId: false, wires: [[id('router')]],
   });
-  new Function('msg', 'env', 'previewCrypto', router);
+  new Function('msg', 'env', router);
   return flow.concat([
     { id: tab, type: 'tab', label: 'LK LEVEL game preview', disabled: false },
     { id: id('get'), type: 'http in', z: tab, name: 'LEVEL game preview', url: LEVEL_GAME_PREVIEW_ROUTE,
       method: 'get', upload: false, swaggerDoc: '', wires: [[id('router')]] },
     { id: id('router'), type: 'function', z: tab, name: 'Authorize and evaluate LEVEL game preview', func: router,
-      libs: [{ var: 'previewCrypto', module: 'crypto' }], outputs: 4,
-      wires: [[id('http')], [id('game')], [id('anchor')], [id('response')]] },
+      outputs: 3, wires: [[id('http')], [id('game')], [id('response')]] },
     { id: id('http'), type: 'http request', z: tab, name: 'LEVEL preview profile / evaluator',
       method: 'use', ret: 'obj', paytoqs: 'ignore', url: '', requestTimeout: '4000', senderr: true,
       persist: false, authType: '', proxy: id('direct'), insecureHTTPParser: false, wires: [[id('router')]] },
     { id: id('direct'), type: 'http proxy', z: tab, name: 'Direct LEVEL preview transport',
       url: 'http://127.0.0.1:1', noproxy: ['127.0.0.1', 'api.vivacrm.ru'] },
-    find('game', games), find('anchor', operations),
+    find('game', games),
     { id: id('catch'), type: 'catch', z: tab, name: 'LEVEL preview transport errors',
-      scope: [id('http'), id('game'), id('anchor')], uncaught: false, wires: [[id('router')]] },
+      scope: [id('http'), id('game')], uncaught: false, wires: [[id('router')]] },
     { id: id('response'), type: 'http response', z: tab, name: 'LEVEL preview response', statusCode: '', headers: {}, wires: [] },
   ]);
 }

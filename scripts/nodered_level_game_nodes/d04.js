@@ -1,38 +1,22 @@
-const levelGamePolicyContract = 'level-game-corridor-v1';
-const levelGameScale = 'padel-rating-grade-v1';
+const levelGamePolicyContract = 'level-game-corridor-v2';
 const levelGameBindingId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
 const levelGameTimestamp = value => typeof value === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) && Number.isFinite(Date.parse(value))
   && new Date(value).toISOString() === (value.length === 20 ? value.replace('Z', '.000Z') : value);
 
-function levelGameStoredJoinContext(game) {
+function levelGameStoredJoinContext(game, stored = levelGameReadRule(game?.settings)) {
+  const individualRuleState = stored ? 'RESOLVED' : 'UNRESOLVED';
+  // Legacy rows without a revision still bind D04 to their exact persisted range.
+  const range = stored?.rule;
   const revision = Number.isSafeInteger(game?.revision) && game.revision >= 0
-    ? String(game.revision) : levelGameTimestamp(game?.updatedAt) ? game.updatedAt : null;
-  if (!revision) return null;
-  const organizer = game?.organizer?.id ?? game?.organizer?.clientId;
-  const saved = game.settings?.levelAnchor;
-  const anchor = saved?.schemaVersion === 1 && saved.source === 'CUP_CANONICAL'
-    && levelGameBindingId(saved.organizerClientId) && saved.scale === levelGameScale
-    && levelGameNumber(saved.ratingNumeric) && levelGameTimestamp(saved.capturedAt)
-    ? { ratingNumeric: saved.ratingNumeric, scale: saved.scale, capturedAt: saved.capturedAt } : null;
-  const organizerClientId = anchor ? saved.organizerClientId : levelGameBindingId(organizer) ? organizer : null;
-  const individualRuleState = levelGameReadRule(game.settings) ? 'RESOLVED' : 'UNRESOLVED';
-  return { revision, organizerClientId, anchor, individualRuleState };
+    ? String(game.revision) : levelGameTimestamp(game?.updatedAt) ? game.updatedAt
+      : range ? 'legacy:' + range.minLevel + ':' + range.maxLevel : 'legacy:' + individualRuleState;
+  return { revision, individualRuleState };
 }
 
 function levelGameD04Range(value) {
   return levelGameRecord(value) && levelGameNumber(value.minLevel) && levelGameNumber(value.maxLevel)
     && value.minLevel <= value.maxLevel;
-}
-function levelGameD04ConsistentAllowed(result, individual) {
-  const { networkRange, rule } = result;
-  const level = result.player?.level;
-  const center = result.anchor.ratingNumeric;
-  return result.corridorApplied === true && levelGameD04Range(rule) && levelGameD04Range(networkRange)
-    && center >= networkRange.minLevel && center <= networkRange.maxLevel
-    && rule.minLevel === Math.max(networkRange.minLevel, individual?.minLevel ?? 1)
-    && rule.maxLevel === Math.min(networkRange.maxLevel, individual?.maxLevel ?? 7)
-    && levelGameNumber(level) && level >= rule.minLevel && level <= rule.maxLevel;
 }
 
 function levelGameD04Result(result, request, startedAt, now) {
@@ -45,34 +29,33 @@ function levelGameD04Result(result, request, startedAt, now) {
     || result.tenantId !== request.tenantId || result.action !== request.action
     || !levelGameTimestamp(result.evaluatedAt) || !(elapsed >= -1000 && elapsed < 10000)
     || Date.parse(result.evaluatedAt) < startedAt - 1000
-    || result.enforced !== (result.mode === 'ENFORCE') || result.shadow !== (result.mode === 'SHADOW')) return null;
+    || result.enforced !== (result.mode === 'ENFORCE') || result.shadow !== (result.mode === 'SHADOW')
+    || result.anchor !== null || result.networkRange !== null) return null;
+
+  const saved = result.individualRange;
+  if (request.minLevel === null ? saved !== null
+    : !levelGameD04Range(saved) || saved.minLevel !== request.minLevel || saved.maxLevel !== request.maxLevel) return null;
+
+  const range = result.rule;
+  const noRange = range === null && result.effectiveRange === null && result.corridorApplied === false;
+  const hasRange = levelGameD04Range(range) && saved !== null && result.corridorApplied === true
+    && range.minLevel <= saved.minLevel && range.maxLevel >= saved.maxLevel
+    && result.effectiveRange?.minLevel === range.minLevel && result.effectiveRange?.maxLevel === range.maxLevel;
+  if (!noRange && !hasRange) return null;
 
   if (result.mode === 'OFF') return result.decision === 'ALLOW' && result.code === 'GUARD_DISABLED'
-    && result.retryable === false && result.corridorApplied === false && result.rule === null && result.networkRange === null
-    ? { allow: true, anchor: null } : null;
-  if (result.mode !== 'ENFORCE' && result.mode !== 'SHADOW') return null;
+    && result.retryable === false && noRange ? { allow: true } : null;
+  if (!['ENFORCE', 'SHADOW'].includes(result.mode)) return null;
 
-  const individual = result.individualRange;
-  if (request.minLevel === null ? individual !== null
-    : !levelGameD04Range(individual) || individual.minLevel !== request.minLevel || individual.maxLevel !== request.maxLevel) return null;
-  const saved = request.gameContext.anchor;
-  const anchor = result.anchor;
-  const canonicalAnchor = anchor?.source === 'CUP_CANONICAL' && anchor.scale === levelGameScale
-    && anchor.organizerClientId === request.gameContext.organizerClientId
-    && levelGameNumber(anchor.ratingNumeric) && levelGameTimestamp(anchor.capturedAt);
-  const matchingAnchor = canonicalAnchor && (saved
-    ? anchor.ratingNumeric === saved.ratingNumeric && anchor.capturedAt === saved.capturedAt
-    : request.action === 'CREATE_GAME' && Date.parse(anchor.capturedAt) >= startedAt - 1000
-      && Date.parse(anchor.capturedAt) <= Date.parse(result.evaluatedAt)
-      && anchor.ratingNumeric === result.player?.level);
-  const unavailable = result.decision === 'DENY' && result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true;
-  const denied = result.decision === 'DENY' && ['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code)
-    && result.retryable === false;
-  const eligible = result.decision === 'ALLOW' && result.code === 'ELIGIBLE' && result.retryable === false;
-  if (!unavailable && !denied && !eligible) return null;
-  if (eligible && (request.gameContext.individualRuleState !== 'RESOLVED'
-    || !matchingAnchor || !levelGameD04ConsistentAllowed(result, individual))) return null;
-  return { allow: eligible || result.mode === 'SHADOW', code: eligible ? null : result.code,
-    anchor: matchingAnchor ? { organizerClientId: anchor.organizerClientId, ratingNumeric: anchor.ratingNumeric,
-      scale: anchor.scale, capturedAt: anchor.capturedAt, source: anchor.source } : null };
+  const resolved = request.gameContext.individualRuleState === 'RESOLVED';
+  const unrestricted = resolved && (saved === null || request.action === 'CREATE_GAME');
+  const allow = result.decision === 'ALLOW' && result.retryable === false
+    && ((result.code === 'UNRESTRICTED' && noRange && unrestricted)
+      || (result.code === 'ELIGIBLE' && hasRange && resolved && !unrestricted));
+  const deny = result.decision === 'DENY'
+    && ((result.code === 'SOURCE_UNAVAILABLE' && result.retryable === true)
+      || (['OUT_OF_RANGE', 'LEVEL_UNKNOWN', 'LEVEL_IDENTITY_CONFLICT'].includes(result.code)
+        && result.retryable === false && hasRange && resolved && !unrestricted));
+  if (!allow && !deny) return null;
+  return { allow: allow || result.mode === 'SHADOW', code: deny ? result.code : null };
 }

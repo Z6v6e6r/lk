@@ -30,5 +30,5 @@ export function levelWholeCourtSource(name, source) {
   source = replace(source, "  return cas(\n    'claimed',", "  return wholeCourtLevelGate('claim');\n}\nfunction wholeCourtLevelClaim() {\n  return cas(\n    'claimed',");
   source = replace(source, "  const returnUrl = wholeCourtOrigin",
     "  if (!wholeCourtLevelMayDispatch()) return pending();\n  const returnUrl = wholeCourtOrigin");
-  return read('rule') + '\n' + source;
+  return [read('rule'), read('d04'), source].join('\n');
 }
