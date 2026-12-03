@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 
 import { composeLevelLk1PromotionBridge } from './patch_level_lk1_promotion_bridge.mjs';
 import { buildExactGraphContract, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
-const prefix = readFileSync(new URL('./nodered_games_nodes/legacy_roster_writer_scope.js', import.meta.url), 'utf8');
+import {
+  fenceLevelGameReceipt, levelPreEffectFences, levelRetryOwnerQuery, levelRetryOwnerVerify, levelWriterScopeSource as prefix,
+} from './lib/levelLk1PreEffectFence.mjs';
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 const owner = 'metadata.levelRosterOwner.phase';
 
@@ -148,12 +149,7 @@ const changes = new Map([
 const dbMsg = Object.assign({}, msg, {
   query: { id: gameId, archived: { $ne: true }, "${owner}": { $nin: ["DRAIN", "CANONICAL"] } },`,
   )],
-  ['lk_split_leave_game_update_build_20260801', (source) => replace(
-    source,
-    'if (game.updatedAt !== undefined)',
-    `query["${owner}"] = { $ne: "CANONICAL" };
-if (game.updatedAt !== undefined)`,
-  )],
+  ...levelPreEffectFences,
 ]);
 
 export function composeLevelLk1WriterScope(liveBytes) {
@@ -166,7 +162,14 @@ export function composeLevelLk1WriterScope(liveBytes) {
   const prepareId = 'legacy_roster_bridge_prepare_20260816';
   const readId = 'level_roster_authority_find_v1';
   const verifyId = 'level_roster_authority_verify_v1';
+  const retryQueryId = 'level_retry_owner_query_v1';
+  const retryFindId = 'level_retry_owner_find_v1';
+  const retryVerifyId = 'level_retry_owner_verify_v1';
+  const retrySelectId = 'lk_split_leave_retry_select_20260801';
+  const retryOperationFindId = 'lk_split_leave_retry_operation_find_20260801';
   const candidate = previous.map((node) => {
+    if (node.id === 'ecp60_confirm_receipt_game_gate') return { ...node, func: fenceLevelGameReceipt(node.func) };
+    if (node.id === retryOperationFindId) return { ...node, wires: [[retryQueryId]] };
     const patch = changes.get(node.id);
     if (!patch) return node;
     const func = prefix + '\n' + patch(node.func);
@@ -204,6 +207,19 @@ return [msg, null];
       ['legacy_roster_bridge_http_20260816'], ['legacy_roster_bridge_http_response_20260816'],
     ],
   });
+  const retryReader = original.get('lk_split_leave_retry_game_find_20260801');
+  const retrySelect = original.get(retrySelectId);
+  new Function('msg', 'env', levelRetryOwnerQuery);
+  new Function('msg', 'env', levelRetryOwnerVerify);
+  candidate.push({
+    id: retryQueryId, type: 'function', z: retryReader.z, name: 'Select legacy retry owner readback batch',
+    outputs: 2, func: levelRetryOwnerQuery, wires: [[retryFindId], retrySelect.wires[1]],
+  }, {
+    ...retryReader, id: retryFindId, name: 'Read legacy retry owner before claim', wires: [[retryVerifyId]],
+  }, {
+    id: retryVerifyId, type: 'function', z: retryReader.z, name: 'Verify legacy retry owner before claim',
+    outputs: 3, func: levelRetryOwnerVerify, wires: [[retrySelectId], [retryQueryId], retrySelect.wires[1]],
+  });
   const allowedChanges = candidate.flatMap((node) => {
     const before = original.get(node.id);
     if (!before) return [];
@@ -212,7 +228,7 @@ return [msg, null];
   });
   const candidateBytes = Buffer.from(JSON.stringify(candidate, null, 2) + '\n');
   const contract = buildExactGraphContract({
-    liveBytes, candidateBytes, deploymentId: 'local-level-lk1-writer-scope', allowedChanges, allowedAdditionIds: [readId, verifyId],
+    liveBytes, candidateBytes, deploymentId: 'local-level-lk1-writer-scope', allowedChanges, allowedAdditionIds: [readId, verifyId, retryQueryId, retryFindId, retryVerifyId],
   });
   validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
   return { candidateBytes, contract };

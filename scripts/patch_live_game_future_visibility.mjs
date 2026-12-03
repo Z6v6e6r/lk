@@ -11,6 +11,7 @@ import {
   PAYMENT_NODE_IDS,
 } from "./patch_live_game_payment_confirmation.mjs";
 import { levelFutureGameRangeSource } from "./lib/levelGameBookingSources.mjs";
+import { fenceLevelGameReceipt } from "./lib/levelLk1PreEffectFence.mjs";
 
 const ECP60_ORDINARY_ROUTES = Object.freeze({
   "80cb234f44506bc6": "/lk/games",
@@ -847,7 +848,7 @@ function ecp60ProtectedFunctions(source) {
   const detail = replaceOnce(detailResponse.func, "msg.payload = redactPhoneData(selected);",
     "const { futureVisibilityWrite: _write, ...publicGame } = selected;\n"
     + "msg.payload = redactPhoneData(publicGame);", "ECP60 detail sanitization");
-  return new Map([[receiptGateId, gate], [listNormalizeId, list], [detailResponseId, detail]]);
+  return new Map([[receiptGateId, fenceLevelGameReceipt(gate)], [listNormalizeId, list], [detailResponseId, detail]]);
 }
 
 export function buildEcp60FutureVisibilityCandidate(sourceBytes, { notBefore: notBeforeInput } = {}) {

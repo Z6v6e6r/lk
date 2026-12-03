@@ -187,7 +187,7 @@ test("ECP60 FutureVisibility preserves five outputs, old callbacks and the verif
 
   const legacyDraft = { ...draft };
   delete legacyDraft.futureVisibilityWrite;
-  const storedOwner = { handoffId: "proven-owner", tenantKey: "local-padel", phase: "CANONICAL" };
+  const storedOwner = { handoffId: "proven-owner", tenantKey: "local-padel", phase: "LEGACY" };
   draft.metadata = { ...draft.metadata, levelRosterOwner: storedOwner };
   const pendingRows = [draft, { ...legacyDraft, _id: "fixture-existing-legacy-id" }];
   for (const path of ["/lk/games/payment/confirm", "/lk/games/confirm"]) {
@@ -224,7 +224,7 @@ test("ECP60 FutureVisibility preserves five outputs, old callbacks and the verif
         assert.deepEqual(write.payload[0].settings, draft.settings);
         assert.deepEqual(write.payload[0].booking, draft.booking);
         assert.deepEqual(write.payload[0].organizer, draft.organizer);
-        assert.deepEqual(write.payload[0]["metadata.levelRosterOwner"], storedOwner);
+        assert.deepEqual(write.payload[0]["metadata.levelRosterOwner"], { $eq: storedOwner });
         assert.equal(Object.hasOwn(update, "settings"), false);
         assert.equal(Object.hasOwn(update, "booking"), false);
         assert.equal(Object.hasOwn(update, "organizer"), false);

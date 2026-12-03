@@ -7342,13 +7342,16 @@ export async function apiFetchPadelGameLevelEligibility(
   invitationId: string | null,
   intent: "join" | "waitlist",
   signal: AbortSignal,
+  managedBaseUrl?: string,
 ): Promise<"allowed" | "denied" | "unavailable"> {
   const query = new URLSearchParams({ intent });
   if (invitationId && intent === "join") query.set("invitationId", invitationId);
-  const result = await request<unknown>(`/lk/games/${encodeURIComponent(gameId)}/level-eligibility?${query}`, {
+  const route = `/lk/games/${encodeURIComponent(gameId)}/level-eligibility?${query}`;
+  // An absolute URL also keeps managed admission outside the generic LK read fallback.
+  const result = await request<unknown>(managedBaseUrl ? managedBaseUrl + route : route, {
     method: "GET",
     auth: true,
-    baseUrl: getServ2Origin() || "",
+    ...(managedBaseUrl ? { redirect: "error" } : { baseUrl: getServ2Origin() || "" }),
     cache: "no-store",
     retries: 0,
     signal,
@@ -8271,7 +8274,7 @@ function parsePadelGameRosterCommandResult(
 export async function apiCommandPadelGameRoster(
   gameIdRaw: string,
   command: PadelGameRosterCommand,
-  options: { invitationId?: string | null; idempotencyKey?: string } = {},
+  options: { invitationId?: string | null; idempotencyKey?: string; managedBaseUrl?: string } = {},
 ): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const gameId = gameIdRaw.trim();
   if (!gameId) {
@@ -8291,7 +8294,7 @@ export async function apiCommandPadelGameRoster(
   return executePadelGameRosterCommand(gameId, {
     command,
     ...(options.invitationId?.trim() ? { invitationId: options.invitationId.trim() } : {}),
-  }, options.idempotencyKey);
+  }, options.idempotencyKey, options.managedBaseUrl);
 }
 
 export async function apiReadPadelGameRosterPromotion(
@@ -8308,13 +8311,16 @@ async function executePadelGameRosterCommand(
   gameId: string,
   body: { command: PadelGameRosterCommand | "READ_OWN_PROMOTION"; invitationId?: string },
   idempotencyKey?: string,
+  managedBaseUrl?: string,
 ): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const response = await request<unknown>(
     `/lk/games/${encodeURIComponent(gameId)}/roster-command`,
     {
       method: "POST",
       auth: true,
-      baseUrl: getServ2Origin() || "",
+      ...(managedBaseUrl
+        ? { baseUrl: managedBaseUrl, redirect: "error" }
+        : { baseUrl: getServ2Origin() || "" }),
       retries: 0,
       headers: {
         "Idempotency-Key": idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
@@ -8338,6 +8344,7 @@ export async function apiConfirmPadelGameRosterPayment(
     clientId?: string | null;
     idempotencyKey?: string;
   },
+  managedBaseUrl?: string,
 ): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const gameId = gameIdRaw.trim();
   if (!gameId || !input.reservationId.trim() || !input.operationId.trim() || !input.bookingId.trim()) {
@@ -8352,7 +8359,9 @@ export async function apiConfirmPadelGameRosterPayment(
     {
       method: "POST",
       auth: true,
-      baseUrl: getServ2Origin() || "",
+      ...(managedBaseUrl
+        ? { baseUrl: managedBaseUrl, redirect: "error" }
+        : { baseUrl: getServ2Origin() || "" }),
       retries: 0,
       headers: {
         "Idempotency-Key": input.idempotencyKey?.trim() || `legacy-roster-payment:${input.reservationId.trim().toLowerCase()}`,
@@ -9363,6 +9372,7 @@ interface PadelSplitPendingPollOptions {
   wait?: (delayMs: number) => Promise<void>;
   signal?: AbortSignal;
   onRecovery?: () => void;
+  sessionStillCurrent?: () => boolean;
 }
 
 async function requestPadelSplitJoinWithPendingPoll(
@@ -9385,6 +9395,7 @@ async function requestPadelSplitJoinWithPendingPoll(
       return response;
     }
     await wait(delayMs);
+    if (resolvedOptions.sessionStillCurrent && !resolvedOptions.sessionStillCurrent()) return response;
     response = await requestPadelSplitPayment(splitRequest, baseUrl, params);
   }
   return response;
@@ -9566,9 +9577,10 @@ export async function apiCreatePadelSplitGamePayment(
 export async function apiCreatePadelSplitParticipantPayment(
   gameId: string,
   params: PadelSplitPaymentParams,
+  managedBaseUrl?: string,
 ) {
   const normalizedGameId = gameId.trim();
-  const baseUrl = getServ2Origin() || "";
+  const baseUrl = managedBaseUrl || getServ2Origin() || "";
   const exerciseId = params.exerciseId?.trim() || null;
   const studioId = params.studioId?.trim() || null;
   const clientPhone = params.clientPhone?.trim() || null;
@@ -9591,7 +9603,24 @@ export async function apiCreatePadelSplitParticipantPayment(
     params,
     normalizedGameId,
   );
-  const response = await requestPadelSplitJoinWithPendingPoll(splitRequest, baseUrl, params);
+  const boundRequest = managedBaseUrl
+    ? { ...splitRequest, options: { ...splitRequest.options, redirect: "error" as const } }
+    : splitRequest;
+  const managedSession = managedBaseUrl ? readAuthToken() : null;
+  const response = await requestPadelSplitJoinWithPendingPoll(
+    boundRequest,
+    baseUrl,
+    params,
+    managedBaseUrl ? { sessionStillCurrent: () => readAuthToken() === managedSession } : null,
+  );
+
+  if (managedBaseUrl && readAuthToken() !== managedSession) {
+    return {
+      data: null as PadelSplitPaymentResult | null,
+      error: { status: 401, message: "Сессия изменилась" },
+      status: 401 as ApiStatus,
+    };
+  }
 
   if (response.error) {
     if (params.paymentMode === "subscription") {
