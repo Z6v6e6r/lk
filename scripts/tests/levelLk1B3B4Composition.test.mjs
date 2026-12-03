@@ -79,7 +79,8 @@ test('joint graph keeps ECP60 five outputs and removes broad ordinary upsert rea
   assert.equal(contract.sourceNodeCount, 5868);
   assert.equal(contract.candidateNodeCount, 5886);
   assert.equal(contract.httpInputCount, 349);
-  assert.equal(contract.allowedChanges.length, 38);
+  assert.equal(contract.allowedChanges.length, 39);
+  assert.deepEqual(contract.allowedChanges.find(({ id }) => id === 'e92e68bf3f08a70c').fields, ['func']);
   assert.equal(contract.allowedAdditions.length, 18);
   const oldCreateId = FUTURE_VISIBILITY_CONTRACT.createNodeId;
   assert.equal(source.get(oldCreateId).outputs, 5);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-import { levelWriterScopeSource } from '../lib/levelLk1PreEffectFence.mjs';
+import { levelPreEffectFences, levelWriterScopeSource } from '../lib/levelLk1PreEffectFence.mjs';
 import { composeLevelLk1WriterScope } from '../patch_level_lk1_writer_scope.mjs';
 import { buildEcp60FutureVisibilityCandidate } from '../patch_live_game_future_visibility.mjs';
 
@@ -70,6 +70,109 @@ const invoke = (nodes, id, msg, envValues = settings) => {
   );
 };
 const isHold = (message) => assert.equal(message.payload.code, 'LEGACY_GAME_WRITER_HOLD');
+
+test('new SPLIT JOIN checks the bound Mongo row even when the scope no longer contains the game', () => {
+  const stock = readFileSync(new URL('../nodered_games_nodes/fn_split_join_prepare.js', import.meta.url), 'utf8');
+  const fence = levelPreEffectFences.get('e92e68bf3f08a70c');
+  const compile = (source) => new Function('msg', 'env', 'global', source);
+  const prepared = compile(levelWriterScopeSource + fence(stock));
+  const stale = {
+    ...settings,
+    PADLHUB_LEGACY_ROSTER_WRITER_SCOPE: JSON.stringify({
+      tenantKey, handoffId: 'stale-handoff-02', games: [{ legacyId: otherId, canonicalId }],
+    }),
+  };
+  const row = {
+    id: gameId, tenantKey,
+    booking: { studioId: 'fixture-studio', date: '2026-12-05', timeFrom: '12:00', timeTo: '14:00' },
+    metadata: { vivaExerciseId: 'fixture-exercise' },
+  };
+  const normal = {
+    _splitJoinGameId: gameId,
+    _splitJoinBody: {
+      clientPhone: '79990000001', paymentMode: 'subscription',
+      clientSubscriptionId: 'fixture-subscription', paymentRef: 'fixture-original-reference',
+      canonicalReservationId: 'fixture-claimed-reservation', levelRosterOwner: owner('DRAIN'),
+    },
+    req: { params: { gameId }, query: { operationId: 'fixture-original-operation' } },
+    payload: [row],
+  };
+  const marked = (marker) => ({ ...row, metadata: { ...row.metadata, levelRosterOwner: marker } });
+  const assertHeld = (message, environment) => {
+    const [http, response, debug, next] = prepared(structuredClone(message), asEnv(environment), {
+      get: () => { throw Error('SPLIT JOIN reached the token or pricing stage'); },
+      set: () => assert.fail('Unexpected global write'),
+    });
+    assert.deepEqual([http, debug, next], [null, null, null]);
+    assert.equal(response.statusCode, 409);
+    isHold(response);
+    assert.equal(response._splitCtx, undefined);
+  };
+  for (const phase of ['DRAIN', 'CANONICAL']) {
+    assertHeld({ ...normal, payload: [marked(owner(phase))] }, stale);
+    assertHeld({ ...normal, payload: [marked(owner(phase))] }, dormant);
+  }
+  const historicalOwner = { phase: 'LEGACY', tenantKey, handoffId: 'proven-owner' };
+  assertHeld({
+    ...normal, _splitJoinBody: { ...normal._splitJoinBody, levelRosterOwner: historicalOwner },
+    payload: [marked(owner('DRAIN'))],
+  }, dormant);
+  assertHeld({ ...normal, payload: [marked(null)] }, dormant);
+  assertHeld({ ...normal, payload: [marked({ phase: 'UNKNOWN' })] }, dormant);
+  for (const marker of [
+    { ...historicalOwner, tenantKey: 'foreign-tenant' },
+    { ...historicalOwner, tenantKey: undefined },
+    { ...historicalOwner, handoffId: undefined },
+    { ...historicalOwner, handoffId: 'not an epoch' },
+    { ...historicalOwner, canonicalId: 'not a canonical id' },
+  ]) {
+    assertHeld({ ...normal, payload: [marked(marker)] }, dormant);
+  }
+  assertHeld({ ...normal, payload: [{ ...marked(historicalOwner), tenantKey: undefined }] }, dormant);
+  assertHeld({ ...normal, payload: [marked(historicalOwner)] }, {});
+  const malformedTenant = 'not a tenant';
+  assertHeld({
+    ...normal, payload: [{ ...marked({ ...historicalOwner, tenantKey: malformedTenant }), tenantKey: malformedTenant }],
+  }, { PADLHUB_PLATFORM_TENANT_KEY: malformedTenant });
+  assertHeld({ ...normal, payload: [marked(historicalOwner)] }, settings);
+  assertHeld({ ...normal, payload: [{ ...row, id: otherId }] }, dormant);
+  assertHeld({ ...normal, payload: [{ ...row, tenantKey: 'foreign-tenant' }] }, dormant);
+  assertHeld({ ...normal, payload: [row, row] }, dormant);
+  assertHeld({ ...normal, _splitJoinGameId: undefined }, dormant);
+  assertHeld({ ...normal, error: { message: 'fixture read failed' } }, dormant);
+  assertHeld(normal, settings);
+
+  const mockCache = {
+    get: (name) => ({
+      vivacrm_access_token: 'fixture-service',
+      vivacrm_token_expires_at: Date.now() + 120_000,
+    })[name],
+    set: () => assert.fail('Unexpected global write'),
+  };
+  const ordinary = prepared(structuredClone(normal), asEnv(dormant), mockCache);
+  assert.equal(ordinary[3]._splitCtx.action, 'join');
+  assert.equal(ordinary[3]._splitCtx.operationId, 'fixture-original-operation');
+  for (const [marker, environment] of [[historicalOwner, dormant], [historicalOwner, stale], [owner('LEGACY'), stale]]) {
+    const restored = prepared(structuredClone({ ...normal, payload: [marked(marker)] }), asEnv(environment), mockCache);
+    assert.ok(restored[3], restored[1]?.payload?.code);
+    assert.equal(restored[3]._splitCtx.action, 'join');
+    assert.equal(restored[3]._splitCtx.operationId, normal.req.query.operationId);
+  }
+
+  const original = {
+    _legacyPaymentConfirmTrusted: true,
+    _legacyPaymentConfirm: {
+      gameId, operationId: 'fixture-admitted-original', operationType: 'SUBSCRIPTION_BOOKING',
+      reservationId: 'fixture-original-reservation', bookingId: 'fixture-original-booking',
+      clientId: 'fixture-original-actor',
+    },
+    payload: [marked(owner('CANONICAL'))],
+  };
+  const run = (fn) => fn(structuredClone(original), asEnv(stale), mockCache);
+  const continued = run(prepared);
+  assert.deepEqual(continued, run(compile(stock)));
+  assert.equal(continued[3]._splitCtx.operationId, 'fixture-admitted-original');
+});
 
 test('retained LK1 graph fences cleanup, staff and retries before their first effects', { skip: !fixture }, () => {
   const { candidateBytes } = composeLevelLk1WriterScope(readFileSync(fixture));

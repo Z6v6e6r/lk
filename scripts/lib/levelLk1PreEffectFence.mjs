@@ -155,7 +155,31 @@ const retryQuery = (source) => replace(source, '  $or: candidates,', `  $or: can
     ? { $type: "string", $ne: "", $nin: levelScope.games.map((game) => game.legacyId) }
     : { $in: [] } } : {}),`);
 
+// This anchor is in the new JOIN branch after the trusted original confirmation returns.
+const splitJoinOwnerFence = (source) => before(source,
+  'const body = msg._splitJoinBody && typeof msg._splitJoinBody === "object" ? msg._splitJoinBody : {};',
+  `const levelJoinGameId = msg._splitJoinGameId;
+const levelJoinTenant = levelEnv("PADLHUB_PLATFORM_TENANT_KEY");
+const levelJoinOwner = game.metadata?.levelRosterOwner;
+// Older LEGACY markers pin a tenant and handoff without a canonical mapping.
+const levelJoinLegacyOwner = typeof levelJoinTenant === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(levelJoinTenant)
+  && game.tenantKey === levelJoinTenant
+  && levelJoinOwner && typeof levelJoinOwner === "object" && !Array.isArray(levelJoinOwner)
+  && levelJoinOwner.phase === "LEGACY" && levelJoinOwner.tenantKey === levelJoinTenant
+  && typeof levelJoinOwner.handoffId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(levelJoinOwner.handoffId)
+  && (!Object.hasOwn(levelJoinOwner, "canonicalId")
+    || (typeof levelJoinOwner.canonicalId === "string"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(levelJoinOwner.canonicalId)));
+if (msg.error || rows.length !== 1 || typeof levelJoinGameId !== "string" || !levelJoinGameId
+    || game.id !== levelJoinGameId || game.archived === true
+    || (levelJoinTenant && game.tenantKey != null && game.tenantKey !== levelJoinTenant)
+    || levelLegacyWriterHeld(levelJoinGameId, game)
+    || (Object.hasOwn(game.metadata ?? {}, "levelRosterOwner") && !levelJoinLegacyOwner)) {
+  return [null, levelWriterHold(msg, levelJoinGameId), null, null];
+}`);
+
 export const levelPreEffectFences = new Map([
+  ['e92e68bf3f08a70c', splitJoinOwnerFence],
   ['dcd649158bd8df8e', cleanupQuery],
   ['9508f8e0ae8d282a', cleanupPrepare],
   ['bcc3dccf8d64f9bb', cleanupRouter],
