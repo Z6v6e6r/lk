@@ -353,6 +353,18 @@ test('the combined candidate pins game, group and paid recovery source without u
   const withPreview = composeLevelIntegrationCandidate(flow, { ...pins, games: { ...pins.games, preview } });
   assert.deepEqual(withPreview.slice(0, result.length), result);
   assert.equal(withPreview.find(node => node.url === '/lk/games/:gameId/level-eligibility').method, 'get');
+  const gameOnly = composeLevelIntegrationCandidate(flow, {
+    graphSha256: pins.graphSha256, games: { ...pins.games, preview },
+  }, { includeTraining: false });
+  assert.equal(gameOnly.find(node => node.url === '/lk/games/:gameId/level-eligibility').method, 'get');
+  assert.equal(gameOnly.some(node => node.url === '/lk/level-group-bookings'), false);
+  for (const original of [managedHttp, ...trial]) {
+    assert.deepEqual(gameOnly.find(node => node.id === original.id), original);
+  }
+  assert.deepEqual(gameOnly.find(node => node.id === TRIAL_BOOKING_ID).wires,
+    flow.find(node => node.id === TRIAL_BOOKING_ID).wires);
+  assert.equal(gameOnly.find(node => node.id === TRIAL_BOOKING_ID).func, managed);
+  assert.match(gameOnly.find(node => node.id === 'splitRouter').func, /levelGameSplitGate/);
   assert.throws(() => composeLevelIntegrationCandidate(flow, { ...pins,
     games: { ...pins.games, preview: { ...preview, gameFindId: operationRead.id } } }), /canonical/);
 });
@@ -393,6 +405,22 @@ test('captured 147 graph composes with the existing residency and SPLIT CREATE o
   const candidate = composeLevelIntegrationCandidate(input, expected);
   const original = new Map(input.map(n => [n.id, n]));
   const composed = new Map(candidate.map(n => [n.id, n]));
+  const gameOnly = composeLevelIntegrationCandidate(input, expected, { includeTraining: false });
+  const gameOnlyChanged = new Set([
+    ...Object.values(expected.games).flatMap(rule => rule.id ? [rule.id] : []),
+    TRIAL_BOOKING_ID, 'lk_split_create_result_handler_20261113',
+  ]);
+  assert.equal(gameOnly.some(node => node.url === '/lk/level-group-bookings'), false);
+  assert.equal(gameOnly.find(node => node.url === '/lk/games/:gameId/level-eligibility').method, 'get');
+  for (const node of gameOnly) {
+    if (!original.has(node.id)) {
+      assert.match(node.id, /^lk_level_(?:cash_split_create|game_preview)_/);
+    } else if (!gameOnlyChanged.has(node.id)) {
+      assert.deepEqual(node, original.get(node.id), node.id);
+    }
+  }
+  const gameOnlyHub = readSplitCreateBusinessSource(gameOnly.find(node => node.id === TRIAL_BOOKING_ID).func);
+  assert.match(gameOnlyHub, /levelCreateAdmission/);
   const hasPadelDay = original.has('pd5245_guard_in');
   const allowedChanges = [
     ...Object.entries(expected.games).filter(([role]) => role !== 'preview')

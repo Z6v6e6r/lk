@@ -19,7 +19,7 @@ const gamePatches = {
 const sha = value => createHash('sha256').update(value).digest('hex');
 
 // Composes reviewed local inputs only. No ingress, deployment or provider operations.
-export function composeLevelIntegrationCandidate(flow, expected) {
+export function composeLevelIntegrationCandidate(flow, expected, { includeTraining = true } = {}) {
   if (sha(JSON.stringify(flow)) !== expected.graphSha256) throw new Error('LEVEL base graph drift');
   const cashWriteId = 'lk_level_cash_split_create_write_v1';
   const cashCatchId = 'lk_level_cash_split_create_catch_v1';
@@ -65,7 +65,8 @@ export function composeLevelIntegrationCandidate(flow, expected) {
     new Function('msg', 'global', 'flow', 'node', 'env', func);
     originalGameNodes.set(node.id, func);
   }
-  const candidate = composeLevelGroupBookingCandidate(flow, expected.training).map(node => {
+  const base = includeTraining ? composeLevelGroupBookingCandidate(flow, expected.training) : flow;
+  const candidate = base.map(node => {
     if (originalGameNodes.has(node.id)) return {
       ...node, func: originalGameNodes.get(node.id),
       ...(resultReader && node.id === splitRouter.id
