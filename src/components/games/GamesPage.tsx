@@ -8777,8 +8777,10 @@ export default function GamesPage({
     const format = returnedCreateSlot.shareCount === 2 ? "singles" : "doubles";
     if (gameFormat !== format) { setGameFormat(format); return; }
     const from = returnedCreateSlot.startsAt.slice(11, 16);
-    if (loadingTimeslots || !durationScopedSlots.some(slot => slot.id === returnedCreateSlot.slotId
-      && slot.roomId === returnedCreateSlot.roomId && slot.time === from)) return;
+    if (loadingTimeslots || !durationScopedSlots.some(slot => slot.roomId === returnedCreateSlot.roomId && slot.time === from
+      && (!slot.date || slot.date === returnedCreateSlot.startsAt.slice(0, 10))
+      && (slot.durationMinutes == null || slot.durationMinutes >= returnedCreateSlot.durationMinutes)
+      && (slot.subServiceIds.length === 0 || returnedCreateSlot.subServiceIds.every(id => slot.subServiceIds.includes(id))))) return;
     restoredResidencySlot.current = true;
     setTime(from);
     setCourtId(returnedCreateSlot.roomId);

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { residencyLifecycleClient } from "./residencyLifecycleTransport";
 
-type PilotAccess = { state: "checking" | "closed" | "unavailable" } | { state: "open"; canCreate: boolean; sequentialTraining?: true; sequentialGames?: true };
+type PilotAccess = { state: "checking" | "closed" | "unavailable" } | { state: "open"; canCreate: boolean; sequentialTraining?: true; sequentialGames?: true; sequentialCreateOnly?: true };
 const CHECKING: PilotAccess = { state: "checking" };
 const CHECK_INTERVAL_MS = 5_000;
 

@@ -84,6 +84,7 @@ function readReturnTargets(env, successUrl, failUrl) {
   return { targets, error: null };
 }
 
+const CREATE_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleGameReturn=1";
 const TRAINING_BANK_RETURN = "https://padlhub.ru/lk_new?phResidencyLifecycleReturn=1&phResidencyLifecycleTrainingReturn=1";
 
 function readConfig(env) {
@@ -109,6 +110,10 @@ function readConfig(env) {
     createAudience: CREATE_AUDIENCES.has(createAudience) ? createAudience : null,
     pilotUsers: pilotUsers.users,
     pilotUsersError: pilotUsers.error,
+    createOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_CREATE_ORIGINAL_TARGET", "false") === "true"
+      && returnTargets.targets?.lk1game?.successUrl === CREATE_BANK_RETURN
+      && returnTargets.targets?.lk1game?.failUrl === CREATE_BANK_RETURN
+      && createAudience === "pilot",
     trainingOriginalTarget: readEnv(env, "LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_TRAINING_ORIGINAL_TARGET", "false") === "true",
     returnTargets: returnTargets.targets,
     returnTargetsError: returnTargets.error,
@@ -324,6 +329,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 fetch: globalThis.fetch,
                 config: {
                   vivaBaseUrl: config.vivaBaseUrl,
+                  createOriginalTarget: config.createOriginalTarget,
                   cupBaseUrl: config.cupBaseUrl,
                   cupIntegrationToken: config.cupIntegrationToken,
                   tenantKey: config.tenantKey,
@@ -352,10 +358,12 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 fetch: globalThis.fetch, cupBaseUrl: config.cupBaseUrl,
                 cupIntegrationToken: config.cupIntegrationToken, timeoutMs: config.timeoutMs,
                 ownsProviderClient: (actor, id) => createPorts(actor).targets.owns(id) }),
+              sequentialGames: config.createOriginalTarget && config.externalGuard,
+              sequentialCreateReturn: config.createOriginalTarget,
+              sequentialCreateOnly: config.createOriginalTarget,
               sequentialTraining: config.trainingOriginalTarget && config.externalGuard && config.createAudience === "pilot"
                 && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
                 && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
-              // Game checkout awaits its own owner-side slot or game resolver.
               createLifecycle: (actor) => {
                 const ports = createPorts(actor);
                 return core.createResidencyLifecycle({
@@ -364,6 +372,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                     returnTargets: config.returnTargets,
                     defaultReturnTarget: config.defaultReturnTarget,
                     trainingOriginalTarget: config.trainingOriginalTarget,
+                    createOriginalTarget: config.createOriginalTarget && config.externalGuard,
                     requireOriginalForSequentialReturn: true,
                     dispatchLeaseMs: config.dispatchLeaseMs,
                     externalGuardRequired: config.externalGuard,

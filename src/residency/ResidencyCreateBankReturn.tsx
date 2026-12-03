@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
-import { parseLifecycleOrder, type LifecycleOrder } from "./residencyLifecycleClient";
+import { parseLifecycleOrder, parseCreateActivity, type CreateActivity, type LifecycleOrder } from "./residencyLifecycleClient";
 import { residencyLifecycleTransport } from "./residencyLifecycleTransport";
-import { GAME_BANK_TARGET } from "./residencyTrainingSequence";
+import { GAME_BANK_TARGET, RESIDENCY_CREATE_ORDER_RETURN } from "./residencyTrainingSequence";
+import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
@@ -31,7 +32,7 @@ function readOriginalStart(value: unknown): string | null {
 }
 
 type View = { kind: "login" | "unavailable" | "retry" | "loading" } | {
-  kind: "order"; startsAt: string; state: LifecycleOrder["state"]; payment: LifecycleOrder["payment"]["status"]; active: boolean;
+  kind: "order"; startsAt: string; state: LifecycleOrder["state"]; payment: LifecycleOrder["payment"]["status"]; active: boolean; activity: CreateActivity | null;
 };
 
 async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
@@ -49,7 +50,7 @@ async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
     return { kind: "unavailable" };
   }
   return {
-    kind: "order", startsAt, state: order.state, payment: order.payment.status,
+    kind: "order", startsAt, state: order.state, payment: order.payment.status, activity: parseCreateActivity(body?.createActivity),
     active: isUuid(right) && order.state === "ACTIVE" && order.payment.status === "PAID" && !order.recovery.required,
   };
 }
@@ -69,6 +70,7 @@ function status(view: View): string {
   if (view.kind === "retry") return "Не удалось проверить заказ. Обновите страницу позже.";
   if (view.kind === "loading") return "Проверяем исходный заказ…";
   if (view.kind !== "order") return "";
+  if (view.state === "ACTIVE" && view.activity?.state === "UNAVAILABLE") return "Исходный слот недоступен. Резидентство действует.";
   if (view.active) return "Резидентство для выбранной игры подтверждено.";
   if (view.state === "ACTIVE") return "Право для выбранной игры пока не подтверждено.";
   if (view.payment === "UNKNOWN" || view.payment === "PENDING") return "Результат оплаты пока не подтверждён.";
@@ -98,6 +100,14 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
       <h1>Резидентство для игры</h1>
       {view.kind === "order" && <p>Исходное занятие <time dateTime={view.startsAt}>{moscowDate.format(new Date(view.startsAt))}</time></p>}
       <p role="status">{status(view)}</p>
+      {view.kind === "order" && view.active && view.activity?.state === "AVAILABLE" && orderId && <>
+        <p>Текущая стоимость доли {new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" })
+          .format(view.activity.basePriceMinor / 100)}</p>
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create?" +
+          new URLSearchParams({ [RESIDENCY_CREATE_ORDER_RETURN]: orderId })).href}>Вернуться к исходному слоту</a>
+      </>}
+      {view.kind === "order" && view.state === "ACTIVE" && view.activity?.state === "UNAVAILABLE" &&
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create").href}>Выбрать другой слот</a>}
     </article>
   </main>;
 }

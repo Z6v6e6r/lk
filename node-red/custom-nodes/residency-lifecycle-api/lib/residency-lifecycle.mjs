@@ -710,6 +710,7 @@ export function createResidencyLifecycle(deps) {
         fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
       }
       const verified = await targets.resolveGameCreate(selection);
+      if (verified?.state === "UNKNOWN") fail(503, "RESIDENCY_ORIGINAL_TARGET_UNAVAILABLE", "Original activity cannot be verified");
       if (!uuid(verified?.providerClientId) || stable(residencyCreateSelection(verified)) !== stable(selection)
         || !await targets.owns(verified.providerClientId)
         || Date.parse(selection.startsAt) <= clock.now()) {
@@ -952,7 +953,8 @@ export function createResidencyLifecycle(deps) {
   }
 
   async function getActivityReturn(query) {
-    const order = await requireOrder(query);
+    const noWriteRead = { readConcern: { level: "majority" }, maxTimeMS: 2000 };
+    const order = await requireOrder(query, query.returnTarget === GAME_RETURN_TARGET ? noWriteRead : undefined);
     const original = order.originalTarget;
     if (!original || order.returnTarget !== query.returnTarget) {
       fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
@@ -962,6 +964,8 @@ export function createResidencyLifecycle(deps) {
     const create = order.returnTarget === GAME_RETURN_TARGET;
     const resolveTarget = create ? targets?.resolveGameCreate : targets?.resolveTraining;
     let activeSubscriptionId = null;
+    let createActivity = create && view.state === ORDER_STATES.ACTIVE && view.payment.status === "PAID"
+      && Date.parse(original.startsAt) <= clock.now() ? { state: "UNAVAILABLE" } : undefined;
     if ((!create || query.verifyCreateRight !== false)
       && Date.parse(original.startsAt) > clock.now() && view.state === ORDER_STATES.ACTIVE
       && view.payment.status === "PAID" && !view.recovery.required && uuid(order.activation.clientSubscriptionId)
@@ -970,31 +974,40 @@ export function createResidencyLifecycle(deps) {
       const binding = { productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
         paidAt: order.payment.paidAt };
       try {
-        const [target, payment, instance, current] = await Promise.all([
-          resolveTarget(originalTarget),
+        const [training, payment, instance, current] = await Promise.all([
+          create ? null : resolveTarget(originalTarget),
           payments.read({ ...binding, amountMinor: order.pricing.totalMinor, requireCausalPayment: true }),
           activation.findInstance({ ...binding, requireCausalBinding: true }),
           activation.read({ ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
         ]);
-        const now = clock.now();
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
-        const sameTarget = create
-          ? target?.providerClientId === original.providerClientId && stable(residencyCreateSelection(target)) === stable(originalTarget)
-          : stable(target) === stable(original);
-        if (sameTarget && Date.parse(original.startsAt) > now
-          && payment?.status === "PAID" && payment.paidAt === order.payment.paidAt
-          && payment.providerTransactionId === order.payment.providerTransactionId
-          && payment.amountMinor === order.pricing.totalMinor
+        const now = clock.now();
+        const active = payment?.status === "PAID" && payment.paidAt === order.payment.paidAt
+          && payment.providerTransactionId === order.payment.providerTransactionId && payment.amountMinor === order.pricing.totalMinor
           && instance?.clientSubscriptionId === order.activation.clientSubscriptionId
           && current?.state === "ACTIVE" && current.validFrom === order.payment.paidAt
           && current.validFrom === view.residency?.validFrom && current.validUntil === view.residency?.validUntil
           && Date.parse(current.validFrom) <= now && Date.parse(current.validUntil) > now
-          && Date.parse(current.validUntil) >= activityEnd) {
+          && Date.parse(current.validUntil) >= activityEnd;
+        if (active && create) {
+          const slot = await resolveTarget(originalTarget);
+          const latest = await store.getOrder(order.tenantId, order.userId, order.orderId, noWriteRead);
+          if (latest && stable(latest) === stable(order) && Date.parse(current.validUntil) > clock.now()) {
+            if (slot?.state === "UNAVAILABLE" || slot?.state === "UNKNOWN") createActivity = { state: slot.state };
+            const sameTarget = slot?.providerClientId === original.providerClientId
+              && stable(residencyCreateSelection(slot)) === stable(originalTarget);
+            const cutoff = slot?.state === "AVAILABLE" ? Date.parse(slot.cutoffAt) : Date.parse(original.startsAt) - 1;
+            if (sameTarget && cutoff >= clock.now()) {
+              activeSubscriptionId = order.activation.clientSubscriptionId;
+              if (slot.state === "AVAILABLE") createActivity = { state: "AVAILABLE", basePriceMinor: slot.basePriceMinor, currency: "RUB" };
+            }
+          }
+        } else if (active && stable(training) === stable(original) && Date.parse(original.startsAt) > now) {
           activeSubscriptionId = order.activation.clientSubscriptionId;
         }
       } catch { /* Continue recovering the owned order without a booking entitlement. */ }
     }
-    return { ...view, originalTarget, activeSubscriptionId };
+    return { ...view, originalTarget, activeSubscriptionId, ...(createActivity ? { createActivity } : {}) };
   }
 
   async function readPurchaseAttempt({ tenantId, userId, idempotencyKey, returnTarget = "lk1training" }) {
