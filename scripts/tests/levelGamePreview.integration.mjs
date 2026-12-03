@@ -214,12 +214,12 @@ try {
   const writer = new Function('msg', 'global', 'flow', 'node', 'env',
     patchLevelSplitRouter(readFileSync(new URL('../nodered_games_nodes/fn_split_router.js', import.meta.url), 'utf8')));
   const providerSink = [];
-  async function checkJoin(gameId, actor, expected) {
+  async function checkJoin(gameId, actor, expected, action = 'join') {
     const game = await reads.collection(games).findOne({ id: gameId });
     const range = game.settings.levelRestriction ?? (game.settings.minRating ? individual : null);
     const msg = { _msgid: randomUUID(), statusCode: 200, payload: { id: game.booking.roomId },
       req: { headers: { authorization: 'Bearer ' + actors[actor].token } },
-      _splitCtx: { action: 'join', step: 'verify_room_studio', clientId: actors[actor].id,
+      _splitCtx: { action, step: 'verify_room_studio', clientId: actors[actor].id,
         clientPhone: actors[actor].phone, userAuthHeader: 'Bearer ' + actors[actor].token,
         tenantKey: tenantId, levelGameTenant: tenantKey, gameId, levelGameAccess: game,
         levelGameRange: { rule: range }, levelGameJoinContext: {
@@ -251,8 +251,8 @@ try {
     }
     assert.ok(next, JSON.stringify({ status: refusal?.statusCode, payload: refusal?.payload, evaluator: cupCalls.at(-1) }));
     assert.equal(next.method, 'POST');
-    assert.match(next.url, /\/exercises\/fixture-exercise\/bookings$/);
-    providerSink.push({ gameId, actor });
+    assert.match(next.url, action === 'join' ? /\/exercises\/fixture-exercise\/bookings$/ : /\/exercises$/);
+    providerSink.push({ action, gameId, actor });
   }
 
   const effective = { minLevel: 1.25, maxLevel: 2.75 };
@@ -262,6 +262,10 @@ try {
       ...(allowed ? eligible : { decision: 'DENY', code: 'OUT_OF_RANGE', blocks: true }) });
     await checkJoin('public', actor, allowed ? 201 : 409);
   }
+  // A split CREATE books the organizer as the first participant. The selected
+  // range stays authoritative and that first admission uses the same JOIN policy.
+  await checkJoin('public', 'inside', 201, 'create');
+  await checkJoin('public', 'outside', 409, 'create');
   await check('Historical saved range, no revision or anchor', { ...eligible, gameId: 'history', range: effective });
   await checkJoin('history', 'inside', 201);
   await check('Private persisted invite', { ...eligible, gameId: 'private', actor: 'invitee' });
@@ -271,7 +275,7 @@ try {
   await check('G02 genuinely absent range', { gameId: 'unrestricted', decision: 'ALLOW',
     code: 'UNRESTRICTED', range: null, blocks: false });
   await check('Unreadable stored rule remains unresolved', { gameId: 'invalid-rule', status: 503,
-    decision: 'UNAVAILABLE', code: 'SOURCE_UNAVAILABLE', blocks: true, reason: 'GAME_CONTEXT_UNRESOLVED', range: null });
+    decision: 'UNAVAILABLE', code: 'SOURCE_UNAVAILABLE', blocks: true, reason: 'GAME_RANGE_UNRESOLVED', range: null });
 
   await db.collection(games).updateOne({ id: 'history' }, { $set: { 'organizer.ratingNumeric': 1 } });
   baseline = await profileDbHash();
@@ -292,7 +296,7 @@ try {
   await checkJoin('private', 'outsider', 404);
   assert.equal(ratingCalls.length, beforeOff);
   assert.deepEqual(await profileDbHash(), baseline);
-  assert.equal(providerSink.length, 6);
+  assert.equal(providerSink.length, 7);
 
   const profileLog = await db.collection('system.profile').find({ appName: {
     $in: ['preview-nodered-fixture', 'preview-cup-fixture'],

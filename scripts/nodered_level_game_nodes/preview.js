@@ -49,7 +49,7 @@ function previewEvaluate(ctx) {
 
 function previewResult(ctx, result) {
   if (!levelGameD04Result(result, ctx.request, ctx.startedAt, Date.now())) return previewUnavailable();
-  const reason = result.reason === 'GAME_CONTEXT_UNRESOLVED'
+  const reason = ['GAME_CONTEXT_UNRESOLVED', 'GAME_RANGE_UNRESOLVED'].includes(result.reason)
     ? result.reason : null;
   const unavailable = result.code === 'SOURCE_UNAVAILABLE';
   return previewReply(unavailable && result.mode === 'ENFORCE' ? 503 : 200, {

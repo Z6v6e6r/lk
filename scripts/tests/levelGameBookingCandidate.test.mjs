@@ -111,7 +111,7 @@ function splitDecision(fn, msg, code, patch = {}) {
     policySource: 'SETTINGS', policyRevision: 4, mode: 'ENFORCE',
     gameContextRevision: input.gameContext.revision, clientId: input.clientId,
     evaluatedAt: new Date().toISOString(), individualRuleState: input.gameContext.individualRuleState,
-    individualRange: saved, anchor: null, networkRange: null, corridorApplied: Boolean(effective),
+    individualRange: saved, anchor: null, networkRange: effective ? { ...effective, organizerLevel: null } : null, corridorApplied: Boolean(effective),
     rule: effective, effectiveRange: effective, ...patch };
   return fn(msg);
 }
@@ -170,7 +170,7 @@ test('D04 split JOIN obtains the CUP mode even without an individual range and b
     corridorApplied: false, anchor: null, networkRange: null, rule: null })[0]);
 
   for (const patch of [
-    { policyContract: undefined }, { policySource: 'SETTINGS_CACHED' }, { policyRevision: -1 },
+    { policyContract: undefined }, { policyContract: 'level-game-corridor-v2' }, { policySource: 'SETTINGS_CACHED' }, { policyRevision: -1 },
     { evaluatedAt: '2026-01-01T00:00:00.000Z' }, { requestId: 'other-request' },
     { gameContextRevision: '3' }, { clientId: 'other-player' }, { corridorApplied: false },
     { anchor: { ratingNumeric: 7 } }, { rule: { minLevel: 5, maxLevel: 7 } },
@@ -187,8 +187,8 @@ test('D04 split CREATE uses persisted CUP mode and the verified operation and sl
   const body = patchLevelSplitRouter(source('fn_split_router'));
   const writer = testRuntime(body, { ...gameEnv, LK_GAME_LEVEL_MODE: 'off' });
   const nr = { levelGameRange: { rule: null } };
-  const stopped = splitFixture(writer, 'create', 'one_time', nr);
-  assert.equal(splitDecision(writer, stopped, 'OUT_OF_RANGE')[1].statusCode, 503);
+  const stopped = splitFixture(writer, 'create', 'one_time');
+  assert.equal(splitDecision(writer, stopped, 'OUT_OF_RANGE')[1].statusCode, 409);
 
   const off = splitFixture(testRuntime(body), 'create', 'one_time', nr);
   const continued = splitDecision(testRuntime(body), off, 'GUARD_DISABLED', { decision: 'ALLOW', enforced: false,
@@ -229,7 +229,7 @@ test('a delayed first HUB dispatch ACK cannot use an expired split CREATE verdic
   const writer = testRuntime(patchLevelSplitRouter(withHubAck));
   for (const expired of [false, true]) {
     const msg = splitFixture(writer, 'create', 'one_time', { lk1ReadOnlyApproval: true });
-    assert.equal(splitDecision(writer, msg, 'UNRESTRICTED')[0], null);
+    assert.equal(splitDecision(writer, msg, 'ELIGIBLE')[0], null);
     const ctx = msg._splitCtx;
     if (expired) ctx.levelGameProof.evaluatedAt -= 11_000;
     Object.assign(ctx, { lk1CreateBinding: { synthetic: true }, step: 'managed_create_preflight_complete',

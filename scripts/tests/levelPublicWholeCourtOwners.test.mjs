@@ -47,20 +47,24 @@ test('whole-court prepare and pay bind the quote and D04 verdict, including repl
       assert.deepEqual(command, {
         requestId, activityId: draft.draftId, tenantId: actor.tenantKey,
         action: 'CREATE_GAME', clientId: actor.providerClientId, phone: actor.providerPhone, minLevel: 3, maxLevel: 5.5,
-        policyContract: 'level-game-corridor-v2',
+        policyContract: 'level-game-range-expansion-v2',
         gameContext: { revision: draft.revision, individualRuleState: 'RESOLVED' },
       });
       events.push('admission');
       res.writeHead(200, { 'content-type': 'application/json' });
       const oldRequestId = previousRequestId;
       previousRequestId = requestId;
+      const mode = resultOverrides.mode ?? 'ENFORCE';
+      const hasRange = mode !== 'OFF' && !resultOverrides.code;
+      const bounds = hasRange ? { minLevel: 2.5, maxLevel: 6 } : null;
       res.end(JSON.stringify({ schemaVersion: 1, requestId, activityId, tenantId, action,
-        evaluatedAt, decision: 'ALLOW', code: 'UNRESTRICTED', retryable: false, clientId: actor.providerClientId,
-        policyContract: command.policyContract, policySource: 'SETTINGS', mode: 'ENFORCE', policyRevision: 3,
+        evaluatedAt, decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, clientId: actor.providerClientId,
+        policyContract: command.policyContract, policySource: 'SETTINGS', mode, policyRevision: 3,
         gameContextRevision: command.gameContext.revision, individualRuleState: 'RESOLVED',
         enforced: true, shadow: false, anchor: null, player: null,
-        individualRange: { minLevel: 3, maxLevel: 5.5 }, networkRange: null,
-        corridorApplied: false, rule: null, effectiveRange: null, ...resultOverrides,
+        individualRange: { minLevel: 3, maxLevel: 5.5 },
+        networkRange: bounds ? { ...bounds, organizerLevel: null } : null,
+        corridorApplied: Boolean(bounds), rule: bounds, effectiveRange: bounds, ...resultOverrides,
         ...(resultOverrides.requestId === 'previous' ? { requestId: oldRequestId } : {}) }));
     } catch (error) {
       res.writeHead(500).end();

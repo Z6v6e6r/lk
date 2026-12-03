@@ -37,7 +37,9 @@ function levelGameSplitGate(ctx, resume) {
     return levelGameSplitFailure();
   }
   ctx.levelGameRead = { resume, createTarget, previousStep: ctx.step, tenantId, gameTenant, requestId, activityId, operationId: ctx.operationId,
-    action: create ? 'CREATE_GAME' : 'JOIN_GAME',
+    // Split CREATE also books the first participant. Use the same admission as
+    // JOIN for that person. The separate CREATE draft writer only validates bounds.
+    action: 'JOIN_GAME',
     profileUrl: `${profileOrigin}/end-user/api/v1/${tenantId}/profile`,
     cupUrl: cupOrigin + '/api/internal/game-eligibility/evaluate',
     rule: ctx.levelGameRange?.rule ?? null, joinContext: ctx.levelGameJoinContext };

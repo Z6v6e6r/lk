@@ -10512,8 +10512,8 @@ export default function GamesPage({
   }, [syncPaidGameCommunityMembershipAndPublication]);
 
   useEffect(() => {
-    if (levelSplitEnabled) return;
     if (isBookingPresetMode) return;
+    if (levelSplitEnabled) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) {
       communityAutopublishRepairAttemptRef.current = null;
       return;

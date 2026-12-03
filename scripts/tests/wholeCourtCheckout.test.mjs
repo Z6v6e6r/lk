@@ -232,11 +232,14 @@ class Harness {
     else if (http.url.endsWith('/api/internal/game-eligibility/evaluate')) {
       assert.equal(http.headers.Authorization, undefined);
       const { action, activityId, requestId, tenantId, minLevel, maxLevel, clientId, policyContract, gameContext } = http.payload;
+      const hasRange = minLevel !== null && !this.levelResult.code;
+      const bounds = hasRange ? { minLevel, maxLevel } : null;
       payload = { schemaVersion: 1, action, activityId, requestId, tenantId,
-        decision: 'ALLOW', code: 'UNRESTRICTED', policyContract, clientId, policySource: 'SETTINGS',
+        decision: 'ALLOW', code: hasRange ? 'ELIGIBLE' : 'UNRESTRICTED', policyContract, clientId, policySource: 'SETTINGS',
         policyRevision: 7, gameContextRevision: gameContext.revision, individualRuleState: 'RESOLVED',
-        anchor: null, networkRange: null, corridorApplied: false, effectiveRange: null,
-        individualRange: minLevel === null ? null : { minLevel, maxLevel }, rule: null,
+        anchor: null, networkRange: bounds ? { ...bounds, organizerLevel: null } : null,
+        corridorApplied: hasRange, effectiveRange: bounds,
+        individualRange: minLevel === null ? null : { minLevel, maxLevel }, rule: bounds,
         enforced: true, shadow: false, mode: 'ENFORCE', retryable: false, evaluatedAt: new Date().toISOString(), ...this.levelResult };
     }
     else if (http.url.includes('/price?')) payload = { total: this.price, currency: 'RUB' };
@@ -351,7 +354,7 @@ test('LEVEL whole-court uses exact signed rule and verified actor before dispatc
     assert.deepEqual(evaluations(h)[0].payload, {
       requestId: idFor(hash('synthetic-key')), activityId: draftId, action: 'CREATE_GAME',
       tenantId: 'iSkq6G', clientId: providerClientId, phone: '7' + syntheticPhone.join(''),
-      minLevel: rule?.minLevel ?? null, maxLevel: rule?.maxLevel ?? null, policyContract: 'level-game-corridor-v2',
+      minLevel: rule?.minLevel ?? null, maxLevel: rule?.maxLevel ?? null, policyContract: 'level-game-range-expansion-v2',
       gameContext: { revision: draftId, individualRuleState: 'RESOLVED' },
     });
     h.levelResult = { decision: 'DENY', code: 'OUT_OF_RANGE' };
