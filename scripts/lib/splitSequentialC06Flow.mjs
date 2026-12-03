@@ -5,6 +5,7 @@ import { buildExactGraphContract, validateReviewedFlowContract } from '../nodere
 
 export const C06_GRAPH_PREIMAGE = 'efb33ff7e281b351f352902aa89eeb809590982d432fd193ae8014f71dcfabf5';
 const FPR_CANCELLATION_PREIMAGE = 'b0162bb7648d67dfc0d6be3b30edf3ced1b22cf2a98cb1c4fcbbe41cfea5558e';
+const CONFIRM_RECEIPT_PREIMAGE = '339b1cb39b9245d984a2c0ba57c766aaa2b39dbdc3b4649bfd832d33d263f03c';
 export const JOIN_RESULT_PATH = '/lk/games/split/join-result';
 const targets = {
   createPrepare: 'f3f9a60354d394da', joinPrepare: 'e92e68bf3f08a70c', split: '8f7bd5b482fe9763',
@@ -65,7 +66,7 @@ function sequentialIngress(route, action, url) {
 }
 
 export function composeSplitSequentialC06(liveBytes) {
-  if (![C06_GRAPH_PREIMAGE, FPR_CANCELLATION_PREIMAGE].includes(sha(liveBytes))) {
+  if (![C06_GRAPH_PREIMAGE, FPR_CANCELLATION_PREIMAGE, CONFIRM_RECEIPT_PREIMAGE].includes(sha(liveBytes))) {
     throw Error('C06 flow preimage does not match a reviewed graph');
   }
   const flow = JSON.parse(liveBytes);

@@ -11,9 +11,9 @@ const now = Date.parse("2030-12-03T07:00:00.000Z");
 const actor = { tenantId: "fixture-tenant", userId: "fixture-owner" };
 const bearer = uuid(2);
 const studioId = uuid(3), roomId = uuid(4), exerciseId = uuid(5);
-const mapping = { ...selection, stationId:studioId, roomId, exerciseId, directionId:2617, typeId:839,
-  checkoutKind:"ordinary", mappingRevision:12, cutoffAt:"2030-12-03T07:45:00.000Z", endsAt:"2030-12-03T09:30:00.000Z" };
-const { checkoutKind, ...publicMapping } = mapping;
+const publicMapping = { ...selection, stationId:studioId, roomId, exerciseId, directionId:2617, typeId:839,
+  mappingRevision:12, cutoffAt:"2030-12-03T07:45:00.000Z", endsAt:"2030-12-03T09:30:00.000Z" };
+const mapping = { ...publicMapping, checkoutKind: "ordinary" };
 const snapshot = { ...publicMapping, providerClientId: bearer, durationMinutes: 90 };
 const exercise = { id: exerciseId, studioId, roomId, timeFrom: selection.startsAt, timeTo: mapping.endsAt,
   typeId: 839, directionId: 2617 };

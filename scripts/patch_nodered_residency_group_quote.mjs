@@ -7,6 +7,8 @@ const SOURCE_SHAS = new Set([
   "66c64e44ea3ee971168e519203349e86bd4890799737e3aaa0e9a8d272174005",
   // The installed FPR cancellation graph retains all GROUP route and store nodes.
   "b0162bb7648d67dfc0d6be3b30edf3ced1b22cf2a98cb1c4fcbbe41cfea5558e",
+  // The confirmation-receipt release also leaves every GROUP input node intact.
+  "339b1cb39b9245d984a2c0ba57c766aaa2b39dbdc3b4649bfd832d33d263f03c",
 ]);
 const ROUTER_SHA = "3351a43c0fa18e2ad1a6971e697228b6b8854d7bbd195e1379cc78d297e5c2a0";
 const PATH = "/lk/subscriptions/game-price-preview";
