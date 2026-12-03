@@ -9,6 +9,8 @@ import { AuthForm } from "./components/auth/AuthForm";
 import { RemoteWidgetHost } from "./components/UI/RemoteWidgetHost";
 import { Cabinet } from "./components/cabinet/Cabinet";
 import CommunityJoinPage from "./components/communities/CommunityJoinPage";
+import BookingStorefront from "./components/booking-storefront/BookingStorefront";
+import { bookingStorefrontPath, readBookingStorefrontRoute } from "./components/booking-storefront/bookingStorefrontRoute";
 import FindGamePage from "./components/games/FindGamePage";
 import GamesPage from "./components/games/GamesPage";
 import TournamentsPage from "./components/tournaments/TournamentsPage";
@@ -930,8 +932,24 @@ function AppContent() {
     );
   }
 
+  const bookingStorefrontEnabled = !isAndroidTournamentMode
+    && !import.meta.env.VITE_PUBLIC_GAME_STATION_ID?.trim();
+  const bookingRoute = bookingStorefrontEnabled && typeof window !== "undefined"
+    ? readBookingStorefrontRoute(new URL(window.location.href), PAYMENT_REF_QUERY_KEY)
+    : null;
+  if (bookingRoute) {
+    return isAuthenticated ? <BookingStorefront route={bookingRoute} /> : <AuthForm onLogin={() => setView("cabinet")} />;
+  }
+
   if (view === "cabinet") {
     return (
+      <>
+        {bookingStorefrontEnabled && typeof window !== "undefined"
+          && window.location.pathname.replace(/\/+$/, "") === "/lk_new" && (
+            <div className="lk-booking-storefront"><div className="lk-booking-header">
+              <a href={appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-list")).href}>Запись на игры, тренировки и турниры</a>
+            </div></div>
+          )}
         <Cabinet
         onOpenGames={(options?: OpenGamesOptions) => {
           const directGameId = (options?.gameId || options?.joinGameId || "").trim();
@@ -1009,7 +1027,8 @@ function AppContent() {
             "LKWidgetOnboarding",
             data,
           )}
-      />
+        />
+      </>
     );
   }
 

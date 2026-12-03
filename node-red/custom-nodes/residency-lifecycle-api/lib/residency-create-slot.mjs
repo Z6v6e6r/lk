@@ -1,0 +1,108 @@
+import { residencyCreateSelection } from "./residency-create-target.mjs";
+
+const MINUTE = 60_000;
+const MOSCOW = 180 * MINUTE;
+const record = value => Boolean(value && typeof value === "object" && !Array.isArray(value));
+const moscowParts = time => new Date(time + MOSCOW).toISOString();
+const localTime = /^\d{2}:\d{2}(?::00)?$/;
+
+function agreed(values, shape = value => value) {
+  const present = values.filter(value => value != null);
+  const items = present.map(shape);
+  return items.length > 0 && items.every(value => value !== null && value === items[0]) ? items[0] : null;
+}
+
+function readStartEnd(values, date) {
+  return agreed(values, value => {
+    if (typeof value !== "string") return null;
+    const scoped = localTime.test(value) && date ? date + "T" + (value.length === 5 ? value + ":00" : value) + "+03:00" : value;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00(?:\.000)?(?:Z|[+-]\d{2}:\d{2})$/.test(scoped)) return null;
+    const parsed = Date.parse(scoped);
+    return Number.isFinite(parsed) ? parsed : null;
+  });
+}
+
+function slotList(body) {
+  if (Array.isArray(body)) return body.length <= 1000 && body.every(record) ? body : null;
+  if (!record(body)) return null;
+  const lists = ["timeslots", "slots", "content"].filter(key => Array.isArray(body[key]));
+  if (lists.length !== 1) return null;
+  const rows = body[lists[0]];
+  if (rows.length > 1000 || !rows.every(record) || body.complete === false || body.last === false || body.hasNext === true) return null;
+  if (lists[0] === "content" || "number" in body || "totalPages" in body || "totalElements" in body) {
+    if (body.number !== 0 || body.last !== true || body.totalElements !== rows.length || ![0, 1].includes(body.totalPages)) return null;
+  }
+  return rows;
+}
+
+function room(row) {
+  return agreed([row.roomId, row.resourceId, row.courtId, row.room?.id, row.resource?.id, row.masterServiceRoom?.id]);
+}
+
+function exactServices(row, ids) {
+  const expected = JSON.stringify(ids);
+  const aliases = [row.subServiceIds, row.subServiceId == null ? null : [row.subServiceId]].filter(value => value != null);
+  return aliases.length > 0 && aliases.every(value => Array.isArray(value) && JSON.stringify([...value].sort()) === expected);
+}
+
+function priceRubles(raw, ids) {
+  if (!record(raw) || ids.length !== 1) return null;
+  const envelopes = ["data", "payload", "result", "pricing"].filter(key => Object.hasOwn(raw, key));
+  if (envelopes.length > 1) return null;
+  const data = envelopes.length ? raw[envelopes[0]] : raw;
+  if (!record(data)) return null;
+  const row = data[ids[0]];
+  if (!record(row) || row.currency !== "RUB") return null;
+  return agreed(["appliedValueFrom", "appliedValue", "appliedAmount", "price", "cost", "amount", "fullPrice",
+    "total", "value", "finalPrice", "from", "valueFrom"].map(key => row[key]), value =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
+}
+
+export async function resolveResidencyCreateSlot(raw, sources, now) {
+  const selection = residencyCreateSelection(raw);
+  if (!selection) return { state: "UNKNOWN" };
+  const startsAt = Date.parse(selection.startsAt);
+  const endsAt = startsAt + selection.durationMinutes * MINUTE;
+  const date = selection.startsAt.slice(0, 10);
+  const fromTime = selection.startsAt.slice(11, 16);
+  const toTime = moscowParts(endsAt).slice(11, 16);
+  const cutoffAt = startsAt - 30 * MINUTE;
+  if (now() > cutoffAt) return { state: "UNAVAILABLE" };
+  const holder = await sources.profile();
+  const court = await sources.room(selection);
+  if (!record(court) || agreed([court.id, court.roomId]) !== selection.roomId
+    || agreed([court.studioId, court.stationId, court.studio?.id]) !== selection.stationId
+    || court.archived === true || court.disabled === true) return { state: "UNKNOWN" };
+  const rawSlots = await sources.timeslots(selection, date);
+  const rows = slotList(rawSlots);
+  if (!rows) return { state: "UNKNOWN" };
+  const guaranteedComplete = record(rawSlots) && (rawSlots.complete === true
+    || rawSlots.number === 0 && rawSlots.last === true && rawSlots.totalElements === rows.length);
+  const relevant = rows.filter(row => room(row) === selection.roomId);
+  const observations = relevant.map(row => {
+    const rowDate = row.date ?? null;
+    const start = readStartEnd([row.timeFrom, row.startTime, row.startsAt, row.time], rowDate);
+    const end = readStartEnd([row.timeTo, row.endTime, row.endsAt], rowDate);
+    if (start === null || end === null || end <= start) return null;
+    if (row.durationMinutes !== undefined && row.durationMinutes !== (end - start) / MINUTE) return null;
+    if (start !== startsAt || end !== endsAt) return "OTHER";
+    if ((rowDate != null && rowDate !== date) || (row.studioId != null && row.studioId !== selection.stationId)
+      || !exactServices(row, selection.subServiceIds)) return null;
+    const available = [row.available, row.isAvailable, typeof row.booked === "boolean" ? !row.booked : undefined]
+      .filter(value => value !== undefined);
+    if (available.some(value => typeof value !== "boolean") || new Set(available).size > 1) return null;
+    return available.length ? available[0] ? "AVAILABLE" : "UNAVAILABLE" : null;
+  });
+  const matching = observations.filter(value => value !== "OTHER");
+  if (rows.some(row => room(row) === null) || matching.includes(null) || matching.length > 1) return { state: "UNKNOWN" };
+  if (matching[0] !== "AVAILABLE") return { state: matching[0] === "UNAVAILABLE" || guaranteedComplete ? "UNAVAILABLE" : "UNKNOWN" };
+  if (!guaranteedComplete) return { state: "UNKNOWN" };
+  const price = await sources.price(selection, { fromDate: date, fromTime, toTime });
+  const rubles = priceRubles(price, selection.subServiceIds);
+  if (rubles === null || Number(rubles.toFixed(2)) !== rubles) return { state: "UNKNOWN" };
+  const basePriceMinor = Math.round(Math.round(rubles * 100) / selection.shareCount);
+  if (now() > cutoffAt) return { state: "UNAVAILABLE" };
+  if (!Number.isSafeInteger(basePriceMinor) || basePriceMinor <= 0 || basePriceMinor > 1_000_000) return { state: "UNKNOWN" };
+  return { ...selection, state: "AVAILABLE", providerClientId: holder.clientId,
+    basePriceMinor, cutoffAt: new Date(cutoffAt).toISOString() };
+}

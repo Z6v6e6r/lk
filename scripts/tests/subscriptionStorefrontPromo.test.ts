@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { isResidencyPurchaseRoute, RESIDENCY_PRODUCT_ID } from '../../src/residency/residencyPurchase.ts';
 import { buildVivaOAuthReturnUrl, readPendingVivaOAuth } from '../../src/utils/vivaOAuth.ts';
 import { getVivaOAuthStorageKey } from '../../src/utils/authMode.ts';
+import { FRIENDSHIP_TWO_HOURS_PRODUCT_ID, storefrontStatusProductId } from '../../src/components/subscription-storefront/catalog.ts';
 
 function loadModule<T>(file: string, stubs: Record<string, unknown> = {}, globals: Record<string, unknown> = {}): T {
   const source = readFileSync(new URL(`../../src/${file}`, import.meta.url), 'utf8')
@@ -227,6 +228,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   let confirmation: any = { data: { paid: true, failed: false, status: 'PAID' } };
   let price = 980000;
   let availability = true;
+  const counterProductOverrides = new Map<string, string | null>();
   const liveProducts = { vsk: liveProductFixture('vsk'), residency: liveProductFixture('residency'), 'friendship-two-hours': liveProductFixture('friendship-two-hours') };
   let twoHourStatus: Record<string, unknown> = { counterKey: 'friendship_two_hours', productId: liveProducts['friendship-two-hours'].id,
     priceMinor: 1980000, canPurchase: true, bindingReady: true, unlimited: true, totalLimit: 0, remainingCount: 0 };
@@ -259,6 +261,8 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
     PATRIOTS_PLAN_ID: 'patriots',
     PATRIOTS_PRODUCT_ID: '37ab3713-4431-4815-96ba-d7ece76a9241',
     VSK_PRODUCT_ID: '94e32355-1c69-462b-9f2a-77f2817cb24c',
+    FRIENDSHIP_TWO_HOURS_PRODUCT_ID,
+    storefrontStatusProductId,
     API_BASE: 'https://api.vivacrm.ru', TENANT_KEY: 'iSkq6G',
     canContinue: (row: any) => row.canPurchase && row.bindingReady && row.priceMinor > 0 && row.remainingCount > 0,
     appendCurrentAuthModeToNavigableUrl: (url: URL) => { url.searchParams.set('authMode', 'viva'); return url; },
@@ -269,7 +273,10 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
       if (live) return { data: live, error: null };
       if (path.includes('counterKey=friendship_two_hours')) return { data: { plans: [twoHourStatus] } };
       if (path.includes('/products/subscriptions/')) return { data: patriotProduct, error: null };
-      return { data: [{ counterKey: new URL(path, 'https://fixture.invalid').searchParams.get('counterKey'), priceMinor: price, canPurchase: availability, bindingReady: true, remainingCount: 2, totalLimit: 10, unlimited: false }] };
+      const counterKey = new URL(path, 'https://fixture.invalid').searchParams.get('counterKey');
+      const productId = counterKey && counterProductOverrides.has(counterKey)
+        ? counterProductOverrides.get(counterKey) : storefrontStatusProductId(counterKey);
+      return { data: [{ counterKey, productId, priceMinor: price, canPurchase: availability, bindingReady: true, remainingCount: 2, totalLimit: 10, unlimited: false }] };
     },
     apiBuySubscroption: async (...args: any[]) => { writes.push(args); if (broken) throw new Error('timeout'); return result; },
     apiCreateTournamentSubscriptionPurchase: async (...args: any[]) => { writes.push(args); if (broken) throw new Error('timeout'); return { ...result, data: result.data ? { toPayMinor: price, ...result.data } : result.data }; },
@@ -281,6 +288,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
     setLiveProduct: (key: 'vsk' | 'residency' | 'friendship-two-hours', changes: Record<string, unknown>) => { liveProducts[key] = { ...liveProducts[key], ...changes }; },
     setTwoHourStatus: (changes: Record<string, unknown>) => { twoHourStatus = { ...twoHourStatus, ...changes }; },
     setPatriotProduct: (value: Record<string, unknown>) => { patriotProduct = value; },
+    setCounterProduct: (key: string, value: string | null) => { counterProductOverrides.set(key, value); },
     unavailable: () => { availability = false; }, breakTransport: () => { broken = true; }, failWrite: () => { storageFails = true; } };
 }
 
@@ -638,6 +646,21 @@ test('new live products preserve residency-only and two-hour coverage and exact 
     await assert.rejects(f.adapter.loadZeroOfferPrice('friendship-two-hours'));
     await assert.rejects(f.adapter.createZeroPayment('friendship-two-hours', fixturePhone, 1980000, () => true, { priceMinor: 1980000, activationDays: 1 }));
     assert.equal(f.writes.length, 0); assert.equal(f.stored.size, 0);
+  }
+});
+
+test('C07 monthly Friendship and Energy 5 refuse a same-price status for another product before checkout', async () => {
+  for (const key of ['friendship', 'energy5']) {
+    const f = zeroFixture();
+    const quote = await f.adapter.loadZeroOfferQuote(key);
+    assert.equal(quote.priceMinor, 980000);
+    for (const productId of [null, FRIENDSHIP_TWO_HOURS_PRODUCT_ID]) {
+      f.setCounterProduct(key, productId);
+      await assert.rejects(f.adapter.loadZeroOfferQuote(key));
+      await assert.rejects(f.adapter.createZeroPayment(key, fixturePhone, quote.priceMinor, () => true, quote));
+      assert.equal(f.writes.length, 0);
+      assert.equal(f.stored.size, 0);
+    }
   }
 });
 

@@ -1,3 +1,4 @@
+import { bookingStorefrontPath } from "../booking-storefront/bookingStorefrontRoute";
 import { getProfileLevelNumericText, getProfileLevelGrade } from "../../utils/playerLevel";
 import { AvatarImage } from "../UI/AvatarImage";
 import type { CSSProperties } from "react";
@@ -51,6 +52,7 @@ import {
 } from "./gameAtlasAcceptanceModel";
 
 interface FindGamePageProps {
+  bookingStorefront?: boolean;
   onBack?: () => void;
   cabinetUrl?: string | null;
   presetStudioId?: string | null;
@@ -1190,6 +1192,7 @@ function AtlasMultiFilter({
 
 export default function FindGamePage({
   onBack,
+  bookingStorefront = false,
   cabinetUrl = DEFAULT_CABINET_URL,
   presetStudioId = null,
   presetStudioName = null,
@@ -1361,6 +1364,7 @@ export default function FindGamePage({
   }, [games, gamePlusTrainerTrainings, shouldIncludeGamePlusTrainer, statusFilterValues]);
 
   const buildCreateUrl = useCallback(() => {
+    if (bookingStorefront) return appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-booking")).href;
     const url = buildAbsolutePageUrl(DEFAULT_GAME_CREATE_PATH);
     const stationId = String(presetStudioId || "").trim();
     const stationName = String(presetStudioName || "").trim();
@@ -1380,9 +1384,10 @@ export default function FindGamePage({
     return appendCurrentAuthModeToNavigableUrl(
       appendCurrentSubscriptionUsageShadow(url),
     ).toString();
-  }, [cabinetUrl, presetStudioId, presetStudioName]);
+  }, [bookingStorefront, cabinetUrl, presetStudioId, presetStudioName]);
 
   const buildJoinUrl = useCallback((game: PadelGameRecord) => {
+    if (bookingStorefront) return appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-join", game.id)).href;
     const normalizedInvite = normalizeUrl(game.inviteUrl);
     if (normalizedInvite) {
       try {
@@ -1410,9 +1415,10 @@ export default function FindGamePage({
     return appendCurrentAuthModeToNavigableUrl(
       appendCurrentSubscriptionUsageShadow(url),
     ).toString();
-  }, [cabinetUrl]);
+  }, [bookingStorefront, cabinetUrl]);
 
   const buildGroupTrainingUrl = useCallback((training: GroupTrainingSummary) => {
+    if (bookingStorefront) return appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("training-join", training.id, training.date)).href;
     const url = buildAbsolutePageUrl(GAME_PLUS_TRAINER_GROUP_PATH);
     url.searchParams.set("exerciseId", training.id);
     url.searchParams.set("groupExerciseId", training.id);
@@ -1432,7 +1438,7 @@ export default function FindGamePage({
       url.searchParams.set("channel", "dev");
     }
     return appendCurrentAuthModeToNavigableUrl(url).toString();
-  }, [cabinetUrl]);
+  }, [bookingStorefront, cabinetUrl]);
 
   const handleBack = useCallback(() => {
     if (onBack) {

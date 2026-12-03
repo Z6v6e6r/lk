@@ -22,7 +22,8 @@ test("community ranking frontend requests and caches by period plus rating type"
   assert.match(communitiesSectionSource, /type CommunityRankingCacheKey = `\$\{CommunityRatingPeriod\}:\$\{CommunityRankingTypeId\}:\$\{number \| "all"\}`/);
   assert.match(communitiesSectionSource, /buildCommunityRankingCacheKey\(activeRankingPeriod, activeRankingType, rankingMonthStartTs\)/);
   assert.match(communitiesSectionSource, /activePeriod=\{activeRankingPeriod\}/);
-  assert.match(communitiesSectionSource, /onChangePeriod=\{setActiveRankingPeriod\}/);
+  assert.match(communitiesSectionSource, /onChangePeriod=\{period => \{\s*if \(leagueRankingEnabled\) setLeaguePeriodOverride\(\{ communityId: selectedCommunity\.id, period \}\);\s*else setOrdinaryRankingPeriod\(period\);\s*\}\}/);
+  assert.match(communitiesSectionSource, /const activeRankingPeriod = leagueRankingEnabled\s*\? \(leaguePeriodOverride\?\.communityId === selectedCommunityId \? leaguePeriodOverride\.period : "month"\)\s*: ordinaryRankingPeriod;/);
 });
 
 test("community ranking hides dynamics control and renders the latest change arrow on overall rows", () => {
