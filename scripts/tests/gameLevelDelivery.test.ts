@@ -16,11 +16,14 @@ test("managed game admission is bound to the selected HTTPS writer", () => {
 });
 
 test("insecure and ambiguous managed origins are unusable", () => {
+  const withCredentials = new URL(primary);
+  withCredentials.username = "user";
+  withCredentials.password = "pass";
   for (const url of [
     "",
     "/seliger",
     "http://127.0.0.1:1880",
-    "https://user:pass@games.example.invalid/seliger",
+    withCredentials.href,
     primary + "?fallback=1",
     primary + "#other",
   ]) {
