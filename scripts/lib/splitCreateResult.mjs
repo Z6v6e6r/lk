@@ -50,8 +50,8 @@ export function createSplitCreateResultProtocol() {
       || op.actorClientId !== s.actor || op.operationId !== s.binding.operationId || op.state !== 'RECEIPTED'
       || !text(op.paymentRef) || !bindingValid({ ...op, clientSubscriptionId: s.actor })
       || !record(receipt) || ![receipt.exerciseId, receipt.bookingId, receipt.transactionId].every(uuid)
-      || !Number.isSafeInteger(receipt.toPayMinor) || receipt.toPayMinor <= 0 || receipt.toPayMinor > 1000000
-      || !Number.isSafeInteger(receipt.shareAmountMinor) || receipt.shareAmountMinor < 0 || receipt.shareAmountMinor > 1000000
+      || !Number.isSafeInteger(receipt.toPayMinor) || receipt.toPayMinor <= 0
+      || !Number.isSafeInteger(receipt.shareAmountMinor) || receipt.shareAmountMinor < 0
       || !(instant(receipt.deadlineAt) > now) || typeof receipt.paymentUrl !== 'string' || receipt.paymentUrl.length > 2048
       || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:[/?#][^\s]*)?$/i.test(receipt.paymentUrl)
       || explicitRange(op.levelRestriction) === undefined) return null;

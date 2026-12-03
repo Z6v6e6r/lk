@@ -67,8 +67,8 @@ export function confirmedSplitCreateResult(value: unknown, binding: SplitCreateR
     || !uuid(value.exerciseId) || !uuid(value.bookingId)
     || typeof value.toPayMinor !== 'number' || !Number.isSafeInteger(value.toPayMinor)
     || typeof value.shareAmountMinor !== 'number' || !Number.isSafeInteger(value.shareAmountMinor)
-    || value.shareAmountMinor < 0 || value.shareAmountMinor > 1_000_000 || value.shareAmount !== value.shareAmountMinor / 100
-    || value.toPayMinor < 0 || value.toPayMinor > 1_000_000 || value.toPay !== value.toPayMinor / 100) return false;
+    || value.shareAmountMinor < 0 || (!cash && value.shareAmountMinor > 1_000_000) || value.shareAmount !== value.shareAmountMinor / 100
+    || value.toPayMinor < 0 || (!cash && value.toPayMinor > 1_000_000) || value.toPay !== value.toPayMinor / 100) return false;
   if (value.toPayMinor === 0) return !cash && value.settlementState === 'CONFIRMED' && !value.paymentUrl && !value.transactionId;
   try {
     const url = new URL(String(value.paymentUrl));

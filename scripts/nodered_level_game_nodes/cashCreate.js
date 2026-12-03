@@ -43,8 +43,8 @@ function levelCashCreateStore(ctx, payload) {
     || payload.selectedPaymentMode !== 'one_time' || payload.exerciseId !== ctx.exerciseId
     || payload.bookingId !== ctx.bookingId || payload.transactionId !== ctx.transactionId
     || ![payload.exerciseId, payload.bookingId, payload.transactionId].every(levelGameInvitationId)
-    || !Number.isSafeInteger(payload.toPayMinor) || !(payload.toPayMinor > 0) || payload.toPayMinor > 1000000
-    || !Number.isSafeInteger(payload.shareAmountMinor) || payload.shareAmountMinor < 0 || payload.shareAmountMinor > 1000000
+    || !Number.isSafeInteger(payload.toPayMinor) || !(payload.toPayMinor > 0)
+    || !Number.isSafeInteger(payload.shareAmountMinor) || payload.shareAmountMinor < 0
     || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:[/?#][^\s]*)?$/i.test(payload.paymentUrl || '')
     || payload.paymentUrl.length > 2048 || !(Date.parse(payload.deadlineAt) > Date.now())) {
     return levelCashCreatePending(ctx);
