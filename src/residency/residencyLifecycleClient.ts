@@ -384,15 +384,15 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
         ? { ok: true, value: { canCreate: body.canCreate, ...(body.sequentialTraining === true ? { sequentialTraining: true as const } : {}) } } : invalid(result);
     },
 
-    async readCatalog(signal?: AbortSignal): Promise<LifecycleResult<LifecycleCatalog>> {
-      const result = await call("/lk/residency/catalog", { method: "GET", signal });
+    async readCatalog(signal?: AbortSignal, returnTarget?: "lk1training"): Promise<LifecycleResult<LifecycleCatalog>> {
+      const result = await call("/lk/residency/catalog", { method: "GET", signal, returnTarget });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const parsed = parseLifecycleCatalog(result.data);
       return parsed ? { ok: true, value: parsed } : invalid(result);
     },
 
-    async readStatus(signal?: AbortSignal): Promise<LifecycleResult<LifecycleStatus>> {
-      const result = await call("/lk/residency/status", { method: "GET", signal });
+    async readStatus(signal?: AbortSignal, returnTarget?: "lk1training"): Promise<LifecycleResult<LifecycleStatus>> {
+      const result = await call("/lk/residency/status", { method: "GET", signal, returnTarget });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const parsed = parseLifecycleStatus(result.data);
       return parsed ? { ok: true, value: parsed } : invalid(result);

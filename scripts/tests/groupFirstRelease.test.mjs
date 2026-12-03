@@ -46,12 +46,14 @@ test("GROUP pilot admission grants only a training purchase and fences lifecycle
   });
   assert.equal((await request("POST", root, { mode: "NEW", selection: originalTarget }, "lk1training")).statusCode, 503);
   assert.deepEqual((await request("GET", "/lk/residency/catalog")).body, { preview: true });
+  assert.equal((await request("GET", "/lk/residency/catalog", undefined, "lk1training")).statusCode, 503);
   assert.equal((await request("GET", root + "/" + orderId)).statusCode, 404);
   assert.equal((await request("GET", root + "/" + orderId + "/payment")).statusCode, 404);
   assert.equal((await request("GET", root + "?state=attempt")).statusCode, 400);
   open = true;
   assert.equal((await request("GET", "/lk/residency/pilot-access")).body.canCreate, false);
   assert.equal((await request("GET", "/lk/residency/pilot-access?purpose=sequential")).body.sequentialTraining, true);
+  assert.equal((await request("GET", "/lk/residency/catalog", undefined, "lk1training")).statusCode, 200);
   assert.equal((await request("POST", root, { mode: "NEW" })).statusCode, 503);
   assert.equal((await request("POST", root, { mode: "NEW", selection: originalTarget }, "lk1game")).statusCode, 503);
   assert.equal((await request("POST", root, { mode: "RENEWAL", selection: originalTarget }, "lk1training")).statusCode, 503);

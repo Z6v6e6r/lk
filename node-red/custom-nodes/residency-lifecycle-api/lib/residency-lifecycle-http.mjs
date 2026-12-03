@@ -142,7 +142,11 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
     const returnTarget = headers["x-residency-return-target"];
     const groupReturn = groupOnly && returnTarget === "lk1training";
     const groupAttempt = groupReturn && route.name === "orders" && query.get("state") === "attempt";
-    const preservedPreview = groupOnly && !groupAttempt && ["catalog", "status", "orders"].includes(route.name);
+    const groupCatalogCheck = groupReturn && ["catalog", "status"].includes(route.name);
+    const preservedPreview = groupOnly && !groupAttempt && !groupCatalogCheck && ["catalog", "status", "orders"].includes(route.name);
+    if (groupCatalogCheck && !sequentialTraining) {
+      return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+    }
     if (groupOnly && ((route.name === "order" && !groupReturn) || route.name === "payment")) {
       return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
     }
@@ -165,10 +169,11 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         : respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
     }
     // In checkout mode, existing orders and bank returns bypass the hot admission switch.
-    if (previewOnly || preservedPreview || route.name === "create" || route.name === "pilotAccess") {
+    if (previewOnly || preservedPreview || groupCatalogCheck || route.name === "create" || route.name === "pilotAccess") {
       const policy = route.name === "create" ? createPolicy : pilotPolicy;
-      const sequential = route.name === "pilotAccess" && query.size === 1 && query.get("purpose") === "sequential"
-        && (sequentialTraining || sequentialGames || sequentialTournament);
+      const sequential = (groupCatalogCheck && sequentialTraining)
+        || (route.name === "pilotAccess" && query.size === 1 && query.get("purpose") === "sequential"
+          && (sequentialTraining || sequentialGames || sequentialTournament));
       let decision;
       try { decision = await (policy ?? unavailable)({ tenantId: actor.tenantId, userId: actor.userId }, { sequential }); }
       catch { decision = unavailable(); }

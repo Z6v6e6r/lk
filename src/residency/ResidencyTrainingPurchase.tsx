@@ -53,7 +53,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, orderReferenc
   useEffect(() => {
     if (!canCreate || !intent || purchaseKey) return;
     const controller = new AbortController();
-    void Promise.all([client.readCatalog(controller.signal), client.readStatus(controller.signal)]).then(([catalog, status]) => {
+    void Promise.all([client.readCatalog(controller.signal, TRAINING_BANK_TARGET), client.readStatus(controller.signal, TRAINING_BANK_TARGET)]).then(([catalog, status]) => {
       if (controller.signal.aborted) return;
       const available = catalog.ok && catalog.value.product.priceMinor === RESIDENCY_TRAINING_PRICE_MINOR
         && catalog.value.product.termDays === 30 && status.ok && ["NONE", "EXPIRED"].includes(status.value.state);
