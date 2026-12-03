@@ -423,6 +423,8 @@ jobs:
           scripts/tests/r3TrainingPaymentReplay.test.mjs
           scripts/tests/r3CombinedOrderContract.test.mjs
           scripts/tests/r3CommercialClient.test.mjs
+          scripts/tests/r3NativeCashJoin.test.mjs
+          scripts/tests/r3CombinedVivaReadback.test.mjs
 
       - name: Validate CASH provenance, LK1 JOIN roster and bank return recovery
         if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''

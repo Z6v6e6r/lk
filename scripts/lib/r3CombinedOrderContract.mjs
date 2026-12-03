@@ -26,9 +26,9 @@ export function buildR3CombinedOrder({ actorClientId, stationId, target, purchas
   };
 }
 
-export function matchesR3CombinedSettlement(order, receipt, { transactionId, bookingId }) {
+export function matchesR3CombinedTransaction(order, receipt, { transactionId, bookingId }) {
   if (!order || !receipt || !id(transactionId) || !id(bookingId)
-    || receipt.transactionId !== transactionId || receipt.state !== 'PAID'
+    || receipt.transactionId !== transactionId
     || receipt.currency !== order.currency || receipt.actorClientId !== order.actorClientId
     || receipt.stationId !== order.stationId || receipt.totalMinor !== order.totalMinor
     || receipt.refundedMinor !== 0 || !Array.isArray(receipt.lines) || receipt.lines.length !== 2) return false;
@@ -41,4 +41,8 @@ export function matchesR3CombinedSettlement(order, receipt, { transactionId, boo
     && booked[0].bookingId === bookingId
     && bought[0].productId === purchase.productId && bought[0].amountMinor === purchase.amountMinor
     && bought[0].bookingId == null;
+}
+
+export function matchesR3CombinedSettlement(order, receipt, binding) {
+  return receipt?.state === 'PAID' && matchesR3CombinedTransaction(order, receipt, binding);
 }

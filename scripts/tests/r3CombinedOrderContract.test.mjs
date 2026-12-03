@@ -6,7 +6,7 @@ const examples = [
   [46, 'GROUP_TRAINING', 'residency', null, 275000, 79000, 354000],
   [47, 'GAME', 'friendship', null, 35000, 980000, 1015000],
   [48, 'GAME', 'friendship2', null, 0, 1980000, 1980000],
-  [49, 'GROUP_TRAINING', 'ra', 'residency', 275000, 2380000, 2655000],
+  [49, 'GROUP_TRAINING', 'ra', null, 275000, 2380000, 2655000],
   [50, 'GAME', 'boost', 'residency', 35000, 880000, 915000],
 ];
 for (const [row, kind, productId, base, participation, purchase, total] of examples) {
