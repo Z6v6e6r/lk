@@ -5,7 +5,7 @@ import { CheckoutAuthProvider } from './CheckoutAuthProvider';
 import { ZeroCheckoutDialog } from './ZeroCheckoutDialog';
 import { captureCheckoutRefreshMatch, checkoutSessionIdentity, type FastCheckoutSession } from './zeroCheckoutSession';
 import { cancelFastIntent, createFastIntent, createOrbitLinkIntent, takeFastOAuthIntent } from './zeroCheckoutIntent';
-import { ORBIT_OFFER_KEY } from './orbitOffer';
+import { clearOrbitCheckoutReturn, ORBIT_OFFER_KEY } from './orbitOffer';
 import { canOpenZeroOffer, hasZeroAttempt, hasRecordedZeroAttempt, usesStrictDirectCheckout, orbitSaleEnabled, resolveZeroOffer, ZERO_CHECKOUT_RETURN } from './zeroCheckoutPayment';
 
 const SELECTION_KEY = 'padlhub_zero_checkout_selection_v1';
@@ -59,6 +59,13 @@ export function openCheckout(offerKey: string): boolean { return mountCheckout(o
 export function openCheckoutStatus(offerKey: string): boolean {
   return usesStrictDirectCheckout(offerKey) && hasRecordedZeroAttempt(offerKey)
     && mountCheckout(offerKey, undefined, 'status-only');
+}
+
+/** A visitor can only reopen an existing Orbit invoice through this action. */
+export function openOrbitPaymentResume(event: Event): boolean {
+  if (!event.isTrusted || !canOpenZeroOffer(ORBIT_OFFER_KEY) || !hasZeroAttempt(ORBIT_OFFER_KEY)) return false;
+  clearOrbitCheckoutReturn();
+  return mountCheckout(ORBIT_OFFER_KEY, undefined, 'resume');
 }
 
 /** A live trusted card gesture is the explicit purchase confirmation. */

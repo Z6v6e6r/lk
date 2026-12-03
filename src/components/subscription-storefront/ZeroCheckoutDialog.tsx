@@ -9,7 +9,7 @@ import { CABINET_URL } from '../../consts/api_config';
 import { StorefrontPaymentError } from './payment';
 import { resolvePromoCabinetUrl } from './promo';
 import { PATRIOTS_PLAN_ID } from './catalog';
-import { ORBIT_OFFER_KEY } from './orbitOffer';
+import { clearOrbitCheckoutReturn, ORBIT_OFFER_KEY } from './orbitOffer';
 import { confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
 import './zero-checkout.css';
 
@@ -86,7 +86,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     return () => { active = false; controller.abort(); clearTimeout(timeout); };
   }, [offerKey, revision, fast, verifyExistingPayment]);
 
-  const submit = useCallback(async (checkOnly = false, automatic = false) => {
+  const submit = useCallback(async (checkOnly = false, automatic = false, reopen = false) => {
     if (!authenticated || busy.current || (!checkOnly && !resuming && (blocked || loading || price === null || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)))) return;
     busy.current = true; onBusy(true); setProcessing(true); setError(null);
     let operationActive = true;
@@ -115,7 +115,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         && (!verifyExistingPayment || !!session && !document.hidden)
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
       let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
-        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, resuming ? 'resume' : 'status-only'))
+        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, resuming || reopen ? 'resume' : 'status-only'))
         : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote));
       if (!canProceed()) return;
       if (result.status === 'restart' && automatic && fast && !checkingDirectPayment) {
@@ -123,6 +123,10 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         if (!canProceed() || !claimFastRestart(fast.id, freshQuote)) throw new StorefrontPaymentError('Старая оплата закрыта. Нажмите «Оплатить» ещё раз, чтобы подтвердить актуальную цену.');
         result = await withZeroDeadline(createZeroPayment(offerKey, phone, freshQuote.priceMinor, canProceed, freshQuote));
         if (!canProceed()) return;
+      }
+      if (offerKey === ORBIT_OFFER_KEY && result.status === 'restart') {
+        clearOrbitCheckoutReturn();
+        dismissMessage = result.message;
       }
       setBlocked(true);
       if (result.status === 'redirect') { navigating = true; window.location.assign(result.paymentUrl); }
@@ -206,6 +210,9 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       }}>
         {processing ? 'Создаём оплату…' : fast ? `Оплатить ${new Intl.NumberFormat('ru-RU').format((price || 0) / 100)} ₽` : 'Перейти к оплате'}
       </button>}
+      {offerKey === ORBIT_OFFER_KEY && statusOnly && <button className="auth-btn" type="button" disabled={processing} onClick={event => {
+        if (event.nativeEvent.isTrusted) void submit(true, false, true);
+      }}>Продолжить оплату</button>}
       {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={() => {
         // A pending Orbit attempt always goes through the account-bound status path.
         if (offerKey !== ORBIT_OFFER_KEY || verifyExistingPayment) void submit(true);
@@ -214,7 +221,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       </button>}
     </>}
     {!blocked && !loading && !processing && <button className="ph-zero-refresh" type="button" onClick={() => { setError(null); setQuote(null); setPrice(null); setLoading(true); setRevision(value => value + 1); }}>Обновить данные</button>}
-    <p className="ph-zero-caption">{processing ? 'Дождитесь результата. Не закрывайте страницу.' : blocked && !fastActive ? 'Проверка статуса не создаёт новую покупку.' : checkingDirectPayment ? 'После проверки может открыться страница сохранённого счёта.' : fastActive ? 'После входа откроется защищённая страница банка для выбранной подписки.' : 'После подтверждения откроется защищённая страница банка.'}</p>
+    <p className="ph-zero-caption">{processing ? 'Дождитесь результата. Не закрывайте страницу.' : blocked && !fastActive ? 'Проверка статуса не создаёт новую покупку.' : checkingDirectPayment ? 'Можно вернуться к действующей ссылке на оплату сохранённого счёта.' : fastActive ? 'После входа откроется защищённая страница банка для выбранной подписки.' : 'После подтверждения откроется защищённая страница банка.'}</p>
     <a className="ph-zero-cabinet" href={resolvePromoCabinetUrl(window.location.href, CABINET_URL)}>Личный кабинет</a>
   </dialog>;
 }

@@ -2,8 +2,8 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
   const ctx=msg._directCheckoutRecovery;
   const respond=(status,payload)=>dcrResponse(msg,status,payload,2,5);
   const unavailable=()=>respond(409,{ok:false,code:'CHECKOUT_RECOVERY_UNAVAILABLE'});
-  if(!dcrObject(ctx)||(ctx.version!==1 && !(DCR_LIVE_RA_ENABLED && ctx.version===2))||!dcrProduct(ctx.productId)
-    ||ctx.version===2&&ctx.productId!==DCR_RA_PRODUCT||!dcrUUID(ctx.transactionId)||!Number.isSafeInteger(ctx.startedAt)
+  if(!dcrObject(ctx)||!dcrVersion(ctx.version)||!dcrProduct(ctx.productId)
+    ||ctx.version===2&&ctx.productId!==DCR_RA_PRODUCT||ctx.version===3&&ctx.productId!==DCR_ORBIT_PRODUCT||!dcrUUID(ctx.transactionId)||!Number.isSafeInteger(ctx.startedAt)
     ||Date.now()<ctx.startedAt||Date.now()-ctx.startedAt>15000||msg.error||Number(msg.statusCode)!==200
     ||msg.responseUrl!==ctx.expectedUrl||!dcrObject(msg.payload))return unavailable();
   const data=msg.payload;
@@ -27,8 +27,21 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
     const t=dcrObject(data.data)?data.data:data;
     const now=Date.now();
     if(t.id!==ctx.transactionId)return unavailable();
-    const closed=ctx.version===2?dcrExpiredInvoice(t,ctx.actor,now,DCR_RA_PRODUCT,true):dcrFacts(t,ctx.actor,ctx.proof,ctx.cutoff,now,ctx.productId);
+    if(ctx.version===3&&dcrUnpaidInvoice(t,ctx.actor,now,ctx.productId,true,true)) {
+      return respond(200,{ok:true,directCheckoutActive:{version:3,productId:ctx.productId,transactionId:ctx.transactionId,
+        state:'PROVIDER_CARD_ACTIVE_UNPAID',paid:false,expiresAt:t.paymentDueDate,paymentUrl:t.cardPaymentInfo.paymentUrl,
+        verifiedAt:new Date(now).toISOString()}});
+    }
+    const closed=ctx.version!==1?dcrUnpaidInvoice(t,ctx.actor,now,ctx.productId,true):dcrFacts(t,ctx.actor,ctx.proof,ctx.cutoff,now,ctx.productId);
     if(!closed)return unavailable();
+    if(ctx.version===3) {
+      const ownerBinding=dcrSha(dcrDomain(ctx.productId)+ctx.transactionId+'\0'+ctx.actor.id);
+      const identity={_id:ctx.transactionId,productId:ctx.productId,ownerBinding,amountMinor:t.toPay,state:'PROVIDER_CARD_EXPIRED_UNPAID'};
+      const verifiedAt=new Date(now).toISOString();
+      return [null,null,null,null,null,{_msgid:msg._msgid,req:msg.req,res:msg.res,
+        _orbitArchive:{transactionId:ctx.transactionId,productId:ctx.productId,verifiedAt},
+        payload:[identity,{$setOnInsert:{...identity,paymentDueDate:t.paymentDueDate,archivedAt:verifiedAt}},{upsert:true,writeConcern:{w:'majority',j:true}}]}];
+    }
     return respond(200,{ok:true,directCheckoutClosure:{version:ctx.version,productId:ctx.productId,transactionId:ctx.transactionId,
       state:'PROVIDER_CARD_EXPIRED_UNPAID',...(ctx.version===1?{operationId:ctx.operationId}:{}),paid:false,closed:true,verifiedAt:new Date(now).toISOString()}});
   }

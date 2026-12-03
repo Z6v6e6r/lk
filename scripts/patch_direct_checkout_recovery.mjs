@@ -17,6 +17,11 @@ const installedFrozenPrefix = {
   resolve: '58f0f7dd6a572cab612686e6a1ce27546050fb2caf52c7b7196cad47f8962db9',
   router: '9b76abe384a3953bae5966c43763846ddff5bd9ead6fb7ec8390e7a223d10c93',
 };
+const installedLiveRaPrefix = {
+  prepare: 'df05560edd1a8f1b4dd758aa4f81047e11230adbbc4980a81691a0bec0b81347',
+  resolve: '984bfc84cd8474968917bd35c7233f9049091b45e5bcbf4c8d5d2db45daf56fa',
+  router: 'baa2035f7fb8a3f1e308bf6c2979f8a048bb5780b05711cbf9b153f0408fbb2d',
+};
 const directory = new URL('./nodered_direct_checkout_recovery_nodes/', import.meta.url);
 export const DIRECT_RECOVERY_NODES = {
   prepare: { id: '1da9af2cb4f7db52', outputs: 3, preimage: '99bfb856eaef7891ac1fdd88c2421b12859527adb8011778bba5ee0e954a4873' },
@@ -67,9 +72,10 @@ export function validateDirectProofs(config) {
   }
   return config;
 }
-function recoveryPrefix(kind, liveRa, configs) {
+function recoveryPrefix(kind, liveRa, configs, liveOrbit = false) {
   if (!DIRECT_RECOVERY_NODES[kind]) throw Error('Unknown recovery stage');
-  const common = fs.readFileSync(new URL('common.js',directory),'utf8').replace('__DIRECT_CHECKOUT_LIVE_RA__', String(liveRa));
+  const common = fs.readFileSync(new URL('common.js',directory),'utf8').replace('__DIRECT_CHECKOUT_LIVE_RA__', String(liveRa))
+    .replace('__DIRECT_CHECKOUT_LIVE_ORBIT__', String(liveOrbit));
   let block = fs.readFileSync(new URL(kind+'.js',directory),'utf8');
   if (kind === 'resolve') block = block.replace('__DIRECT_CHECKOUT_PROOFS__', JSON.stringify(configs.map(validateDirectProofs)));
   return '// BEGIN bounded direct checkout recovery '+kind+'\n'+common+'\n'+block+'// END bounded direct checkout recovery '+kind+'\n';
@@ -82,13 +88,17 @@ export function liveRaRecoveryPrefix(kind, ...configs) {
   return recoveryPrefix(kind, true, configs);
 }
 
+export function liveOrbitRecoveryPrefix(kind, ...configs) {
+  return recoveryPrefix(kind, true, configs, true);
+}
+
 export function patchDirectRecoveryBody(kind,body,config,expected=DIRECT_RECOVERY_NODES[kind]?.preimage) {
   if (sha(body)!==expected || body.includes('// BEGIN bounded direct checkout recovery')) throw Error('Direct recovery source preimage drift');
   const result=directRecoveryPrefix(kind,config)+body;
   new Function('msg','env','global','node','flow',result);
   return result;
 }
-function readInstalledStage(kind, body, requireRa = false) {
+function readInstalledStage(kind, body, requireRa = false, requireLiveRa = false) {
   const end = '// END bounded direct checkout recovery ' + kind + '\n';
   const split = body.indexOf(end);
   if (split < 0) throw Error('Installed direct recovery prefix missing: ' + kind);
@@ -104,7 +114,10 @@ function readInstalledStage(kind, body, requireRa = false) {
   const historical = (!match || match[1] === 'config') && sha(normalized) === installedPrefix[kind];
   const frozen = sha(normalized) === installedFrozenPrefix[kind];
   const reviewed = frozen || historical && (!requireRa || kind === 'prepare');
-  if (!reviewed && prefix !== directRecoveryPrefix(kind, ...configs)) {
+  const liveRaNormalized = match ? prefix.replace(match[0], ',configs=__DIRECT_CHECKOUT_PROOFS__;') : prefix;
+  if (requireLiveRa && sha(liveRaNormalized) !== installedLiveRaPrefix[kind]
+    && prefix !== liveRaRecoveryPrefix(kind, ...configs)) throw Error('Installed live RA checkout recovery prefix drift: ' + kind);
+  if (!requireLiveRa && !reviewed && prefix !== directRecoveryPrefix(kind, ...configs)) {
     throw Error('Installed direct recovery prefix drift: ' + kind);
   }
   if (requireRa && sha(suffix)!==DIRECT_RECOVERY_NODES[kind].preimage) throw Error('Direct recovery legacy suffix drift: ' + kind);
@@ -132,31 +145,62 @@ export function extendDirectRecovery(flow, raConfig) {
   return flow.map(item => replacement.has(item.id) ? {...item,func:replacement.get(item.id)} : item);
 }
 
-export function enableLiveRaRecovery(flow) {
+function enableLiveRecovery(flow, orbit) {
   verifyDirectTopology(flow);
   const stages = new Map();
   for (const [kind, spec] of Object.entries(DIRECT_RECOVERY_NODES)) {
     const node = flow.find(item => item.id === spec.id);
     if (node?.type !== 'function' || node.outputs !== spec.outputs) throw Error('Direct recovery node contract drift');
-    stages.set(kind, readInstalledStage(kind, node.func, true));
+    stages.set(kind, readInstalledStage(kind, node.func, true, orbit));
   }
   const configs = stages.get('resolve').configs;
   const replacements = new Map();
   for (const [kind, stage] of stages) {
-    const func = liveRaRecoveryPrefix(kind, ...configs) + stage.suffix;
+    const prefix = orbit ? liveOrbitRecoveryPrefix : liveRaRecoveryPrefix;
+    const func = prefix(kind, ...configs) + stage.suffix;
     new Function('msg','env','global','node','flow',func);
     replacements.set(DIRECT_RECOVERY_NODES[kind].id, func);
   }
   return flow.map(node => replacements.has(node.id) ? { ...node, func: replacements.get(node.id) } : node);
 }
 
+export const enableLiveRaRecovery = flow => enableLiveRecovery(flow, false);
+
+export function enableLiveOrbitRecovery(flow) {
+  const withRecovery = enableLiveRecovery(flow, true);
+  const byId = new Map(flow.map(node => [node.id, node]));
+  const router = byId.get(DIRECT_RECOVERY_NODES.router.id);
+  const mongo = byId.get('a1ca8b5eca626475');
+  const archiveId = 'lk_orbit_checkout_archive_upsert';
+  const ackId = 'lk_orbit_checkout_archive_ack';
+  const catchId = 'lk_orbit_checkout_archive_error';
+  if ([archiveId, ackId, catchId].some(id => byId.has(id)) || mongo.clientNode !== '4e820638cc39c730') {
+    throw Error('Orbit archive topology drift');
+  }
+  const changedRouter = withRecovery.find(node => node.id === router.id);
+  changedRouter.outputs = 6;
+  changedRouter.wires = [...router.wires, [archiveId]];
+  const ack = fs.readFileSync(new URL('orbit_archive_ack.js', directory), 'utf8');
+  new Function('msg', ack);
+  return [...withRecovery,
+    { ...mongo, id: archiveId, name: 'Archive expired Orbit transaction', operation: 'updateOne',
+      collection: 'lk_orbit_checkout_archive', x: router.x, y: router.y + 80, wires: [[ackId]] },
+    { id: ackId, z: router.z, type: 'function', name: 'Confirm Orbit archive write', func: ack,
+      outputs: 1, noerr: 0, initialize: '', finalize: '', libs: [], x: router.x, y: router.y + 120,
+      wires: [['10fe94a32b8adc35']] },
+    { id: catchId, z: router.z, type: 'catch', name: 'Catch Orbit archive write error',
+      scope: [archiveId], uncaught: false, x: router.x, y: router.y + 160, wires: [[ackId]] },
+  ];
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const extend = args[0] === '--extend-ra';
-  const liveRa = args[0] === '--enable-ra-live';
+  const liveOrbit = args[0] === '--enable-orbit-live';
+  const liveRa = args[0] === '--enable-ra-live' || liveOrbit;
   const [workspace, proofPath, output] = liveRa ? [args[1], null, args[2]] : extend ? args.slice(1) : args;
   if (!workspace || !output || (!liveRa && !proofPath) || fs.existsSync(output)) {
-    throw Error('Usage: --enable-ra-live <fresh live workspace> <new candidate> OR [--extend-ra] <fresh live workspace> <private frozen proofs> <new candidate>');
+    throw Error('Usage: --enable-ra-live|--enable-orbit-live <fresh live workspace> <new candidate> OR [--extend-ra] <fresh live workspace> <private frozen proofs> <new candidate>');
   }
   let config;
   if (proofPath) {
@@ -168,7 +212,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const source=JSON.parse(fs.readFileSync(path.join(verified.workspace,'input/source.flow.json'),'utf8'));
   let flow;
   if (liveRa) {
-    flow=enableLiveRaRecovery(source);
+    flow=liveOrbit ? enableLiveOrbitRecovery(source) : enableLiveRaRecovery(source);
   } else if (extend) {
     flow=extendDirectRecovery(source,config);
   } else {

@@ -1,4 +1,4 @@
-import { isDirectRecoveryProduct, readClosedDirectCheckout } from './directCheckoutRecovery';
+import { isDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
 import { withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscriptionPromoAttemptKey } from './promoCodeAttempt';
@@ -520,22 +520,28 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
         || attempt.transactionId && shared.transactionId === attempt.transactionId)) return pending;
     }
     if (attempt.state === 'paid') return paid;
-    if (attempt.state !== 'pending') return pending;
-    if (isDirectRecoveryProduct(productId) && attempt.transactionId) {
+    const isOrbit = key === ORBIT_OFFER_KEY;
+    if (attempt.state !== 'pending' && !isOrbit) return pending;
+    const { transactionId, paymentRef } = attempt;
+    async function releaseClosedDirectAttempt(readClosed: (id: string, unchanged: () => boolean) => Promise<boolean>) {
+      if (!transactionId) return pending;
       const sharedRaw = window.localStorage.getItem(accountKey);
       let shared;
       try { shared = JSON.parse(sharedRaw || 'null'); } catch { return pending; }
-      if (shared && (shared.kind !== 'ordinary' || shared.paid === true || shared.transactionId && shared.transactionId !== attempt.transactionId
-        || !(shared.transactionId === attempt.transactionId || shared.paymentRef === attempt.paymentRef))) return pending;
+      if (shared && (shared.kind !== 'ordinary' || shared.paid === true || shared.transactionId && shared.transactionId !== transactionId
+        || !(shared.transactionId === transactionId || shared.paymentRef === paymentRef))) return pending;
       const unchanged = () => current() && window.localStorage.getItem(accountKey) === sharedRaw;
-      if (await readClosedDirectCheckout(productId, attempt.transactionId, unchanged) && unchanged()) {
-        return navigator.locks.request(accountKey, { ifAvailable: true }, lock => {
-          if (!lock || !unchanged()) return pending;
-          if (sharedRaw !== null) window.localStorage.removeItem(accountKey);
-          window.localStorage.removeItem(ATTEMPT_PREFIX + key);
-          return { status: 'restart' as const, message: 'Старая неоплаченная покупка закрыта. Можно оформить подписку заново.' };
-        });
-      }
+      if (!await readClosed(transactionId, unchanged) || !unchanged()) return pending;
+      return navigator.locks.request(accountKey, { ifAvailable: true }, lock => {
+        if (!lock || !unchanged()) return pending;
+        if (sharedRaw !== null) window.localStorage.removeItem(accountKey);
+        window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+        return { status: 'restart' as const, message: 'Старая неоплаченная покупка закрыта. Можно оформить подписку заново.' };
+      });
+    }
+    if (isDirectRecoveryProduct(productId) && transactionId) {
+      const result = await releaseClosedDirectAttempt((id, unchanged) => readClosedDirectCheckout(productId, id, unchanged));
+      if (result.status === 'restart' || !current()) return result;
     }
     if (offer.target && !offer.target.directProductId && !offer.liveProductId && !offer.promo) {
       const result = resetProbe || await apiConfirmTournamentSubscriptionPurchase(attempt.paymentRef, {
@@ -556,18 +562,34 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const state = await request<{ transactionStatus?: string }>(`${path}/transactions/${encodeURIComponent(attempt.transactionId)}/status`, {
       method: 'GET', auth: true, retries: 0, cache: 'no-store',
     });
-    if (!current() || state.error) return pending;
-    if (state.data?.transactionStatus === 'PAID') {
+    if (!current() || state.error && !isOrbit) return pending;
+    if (!state.error && state.data?.transactionStatus === 'PAID') {
       saveAttempt({ ...attempt, state: 'paid' });
       return paid;
     }
-    if (mode === 'status-only') return pending;
-    if (!['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(state.data?.transactionStatus || '')) return pending;
-    const operation = await request<unknown>(`${path}/operations/${encodeURIComponent(attempt.transactionId)}`, {
-      method: 'GET', auth: true, retries: 0, cache: 'no-store',
-    });
-    if (!current() || operation.error) return pending;
-    const paymentUrl = parseZeroOperationLink(operation.data);
-    return paymentUrl ? { status: 'redirect' as const, paymentUrl } : pending;
+    const activeStatus = ['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(state.data?.transactionStatus || '');
+    if (!isOrbit && mode === 'resume' && activeStatus) {
+      const operation = await request<unknown>(`${path}/operations/${encodeURIComponent(attempt.transactionId)}`, {
+        method: 'GET', auth: true, retries: 0, cache: 'no-store',
+      });
+      if (!current()) return pending;
+      const paymentUrl = operation.error ? null : parseZeroOperationLink(operation.data);
+      if (paymentUrl) return { status: 'redirect' as const, paymentUrl };
+    }
+    if (!isOrbit) return pending;
+    const sharedRawBeforeProof = window.localStorage.getItem(accountKey);
+    let custody;
+    try { custody = JSON.parse(sharedRawBeforeProof || 'null'); } catch { return pending; }
+    if (custody && (custody.kind !== 'ordinary' || custody.paid === true
+      || custody.transactionId && custody.transactionId !== transactionId
+      || !(custody.transactionId === transactionId || custody.paymentRef === paymentRef))) return pending;
+    const orbitCurrent = () => current() && window.localStorage.getItem(accountKey) === sharedRawBeforeProof;
+    const orbitState = await readOrbitCheckoutState(attempt.transactionId, orbitCurrent);
+    if (!orbitCurrent() || !orbitState) return pending;
+    if (orbitState.state === 'active') {
+      return attempt.state === 'pending' && (activeStatus || Boolean(state.error)) && mode === 'resume'
+        ? { status: 'redirect' as const, paymentUrl: orbitState.paymentUrl } : pending;
+    }
+    return releaseClosedDirectAttempt(async () => orbitCurrent());
   });
 }
