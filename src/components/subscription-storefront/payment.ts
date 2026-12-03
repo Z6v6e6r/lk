@@ -17,7 +17,7 @@ import {
 } from '../../utils/apiClient';
 import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
 import { resolveTournamentSubscriptionDirectProductId } from '../../utils/tournamentSubscriptionCatalog';
-import { ATLANTY_ANNUAL_PRODUCT_ID, ATLANTY_MONTHLY_PRODUCT_ID, FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRICE_MINOR, parseFriendshipTwoHoursProduct, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, TOPOCRATY_PLAN_ID, TOPOCRATY_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRODUCT_ID, ATLANTY_MONTHLY_PRODUCT_ID, FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRICE_MINOR, parseFriendshipTwoHoursProduct, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, scopedStorefrontStatuses, TOPOCRATY_PLAN_ID, TOPOCRATY_PRODUCT_ID } from './catalog';
 
 /** Query parameter used by LK1 to resolve the payment after returning from the bank. */
 export const PAYMENT_REF_QUERY_KEY = 'summerPaymentRef';
@@ -258,7 +258,7 @@ export async function validateStorefrontDirectPurchase(target: StorefrontBilling
       throw new StorefrontPaymentError('Стоимость подписки не подтверждена; оформление временно недоступно');
     }
     const readiness = await apiFetchTournamentSubscriptionStatus({ counterKey: 'friendship_two_hours' });
-    const exact = readiness.data?.find(status => status.counterKey === 'friendship_two_hours');
+    const [exact] = scopedStorefrontStatuses(readiness.data ?? [], target.counterKey);
     if (readiness.error || !exact || !exact.bindingReady || !exact.canPurchase
       || exact.priceMinor !== FRIENDSHIP_TWO_HOURS_PRICE_MINOR
       || (!exact.unlimited && exact.remainingCount <= 0)) {

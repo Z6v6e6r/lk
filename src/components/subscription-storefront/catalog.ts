@@ -1,4 +1,5 @@
 import type { SubscriptionPlanView } from './model';
+import { TOURNAMENT_SUBSCRIPTION_DIRECT_PRODUCT_IDS } from '../../utils/tournamentSubscriptionCatalog.ts';
 
 export const storefrontPlanKeys = ['friendship', 'ra', 'academy', 'energy5'] as const;
 export type StorefrontPlanKey = typeof storefrontPlanKeys[number];
@@ -100,6 +101,7 @@ export function subHabAdditionalPlans(
 
 export interface StorefrontStatus {
   counterKey: string | null;
+  productId?: string | null;
   priceMinor: number | null;
   canPurchase: boolean;
   bindingReady: boolean;
@@ -129,6 +131,16 @@ export const FRIENDSHIP_MONTHLY_PRODUCT_ID = 'b2e6a9d4-53b5-4f79-87ec-3fb076381e
 export const FRIENDSHIP_TWO_HOURS_PRODUCT_ID = '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e';
 export const FRIENDSHIP_TWO_HOURS_PRICE_MINOR = 1980000;
 export const FRIENDSHIP_TWO_HOURS_VALIDITY_DAYS = 30;
+
+/** Exact product identities for the three checkout contracts. */
+export function storefrontStatusProductId(counterKey: string | null): string | undefined {
+  switch (counterKey) {
+    case 'friendship': return FRIENDSHIP_MONTHLY_PRODUCT_ID;
+    case 'friendship_two_hours': return FRIENDSHIP_TWO_HOURS_PRODUCT_ID;
+    case 'energy5': return TOURNAMENT_SUBSCRIPTION_DIRECT_PRODUCT_IDS.energy5;
+    default: return undefined;
+  }
+}
 /**
  * The plan promises two free hours of open game a day and the 50 % formats on
  * top, so the Viva product has to carry both scopes: the open game
@@ -300,9 +312,14 @@ export const PATRIOTS_MONTHLY_PRICE_MINOR = 680000;
 
 /** Annual inventory is authoritative only when returned by its explicit request. */
 export function scopedStorefrontStatuses<T extends StorefrontStatus>(statuses: T[], counterKey?: string | null): T[] {
-  return statuses.filter(status => counterKey
+  const scoped = statuses.filter(status => counterKey
     ? status.counterKey === counterKey
     : status.counterKey !== 'network_friendship' && status.counterKey !== 'friendship_two_hours');
+  return scoped.filter(status => {
+    const productId = storefrontStatusProductId(status.counterKey);
+    return productId === undefined || (status.productId === productId
+      && scoped.filter(row => row.counterKey === status.counterKey).length === 1);
+  });
 }
 
 /** Exact monthly corporate product; annual VSK is intentionally unavailable. */
