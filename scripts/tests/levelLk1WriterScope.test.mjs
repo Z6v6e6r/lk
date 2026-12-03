@@ -56,7 +56,7 @@ test('late canonical callback uses its original locator with admissions stopped'
   msg._verifiedPaymentEvidence = {
     ...originalIds,
     exerciseId: 'original-exercise',
-    clientPhoneE164: '+79000000001',
+    clientPhoneE164: '+12025550123',
     verifiedAt: '2026-12-03T17:00:00Z',
   };
   const [forward] = run('paymentForward', 'fn_legacy_payment_confirm_to_canonical.js', msg);
