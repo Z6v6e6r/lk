@@ -105,6 +105,7 @@ function readConfig(env) {
   const pilotUsers = readPilotUsers(readEnv(env, "LK_RESIDENCY_LIFECYCLE_PILOT_USERS", ""), tenantKey);
   return {
     pilotControlFile: readEnv(env, "LK_RESIDENCY_LIFECYCLE_PILOT_CONTROL_FILE", ""),
+    groupPilotControlFile: readEnv(env, "LK_RESIDENCY_GROUP_PILOT_CONTROL_FILE", ""),
     previewOnly: readEnv(env, "LK_RESIDENCY_LIFECYCLE_PREVIEW_ONLY", "false") === "true",
     createEnabled: readEnv(env, "LK_RESIDENCY_LIFECYCLE_CREATE_ENABLED", "false") === "true",
     createAudience: CREATE_AUDIENCES.has(createAudience) ? createAudience : null,
@@ -184,17 +185,19 @@ function createAdmissionPolicies(config) {
   return {
     async pilotPolicy(actor, { sequential = false } = {}) {
       if (config.pilotUsersError) return policyInvalid;
-      const mode = await readPilotMode(config.pilotControlFile);
+      const groupPilot = config.groupOnly && sequential;
+      const mode = await readPilotMode(groupPilot ? config.groupPilotControlFile : config.pilotControlFile);
       const publicSequence = sequential && config.createAudience === "all" && actor.tenantId === config.tenantKey
         && !config.previewOnly && config.createEnabled && mode === "checkout";
       if (!pilotIncludes(actor) && !publicSequence) return notAllowed;
-      if (mode === "off" || (config.previewOnly && mode !== "preview")) {
+      if (mode === "off" || ((config.previewOnly || (config.groupOnly && !groupPilot)) && mode !== "preview")) {
         return { allowed: false, statusCode: 503, code: "RESIDENCY_PILOT_CLOSED", message: "Residency pilot is closed" };
       }
       return { allowed: true, canCreate: mode === "checkout" && config.createEnabled && Boolean(config.createAudience) };
     },
     async createPolicy(actor) {
-      if (!config.createEnabled || await readPilotMode(config.pilotControlFile) !== "checkout") {
+      const control = config.groupOnly ? config.groupPilotControlFile : config.pilotControlFile;
+      if (!config.createEnabled || await readPilotMode(control) !== "checkout") {
         return { allowed: false, statusCode: 503, code: "RESIDENCY_ORDERS_DISABLED",
           message: "New residency orders are disabled" };
       }

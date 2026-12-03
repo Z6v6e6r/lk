@@ -140,6 +140,13 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       return respond(401, { code: "RESIDENCY_AUTH_REQUIRED", message: "Authentication required" }, correlation, origin);
     }
     const returnTarget = headers["x-residency-return-target"];
+    const groupReturn = groupOnly && returnTarget === "lk1training";
+    const groupAttempt = groupReturn && route.name === "orders" && query.get("state") === "attempt";
+    const preservedPreview = groupOnly && !groupAttempt && ["catalog", "status", "orders"].includes(route.name);
+    if (groupOnly && ((route.name === "order" && !groupReturn) || route.name === "payment")) {
+      return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+    }
+
     if (route.name === "order" && ["lk1game", "lk1tournament"].includes(returnTarget) && rawPath.includes("?")) {
       return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
     }
@@ -158,7 +165,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         : respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
     }
     // In checkout mode, existing orders and bank returns bypass the hot admission switch.
-    if (previewOnly || route.name === "create" || route.name === "pilotAccess") {
+    if (previewOnly || preservedPreview || route.name === "create" || route.name === "pilotAccess") {
       const policy = route.name === "create" ? createPolicy : pilotPolicy;
       const sequential = route.name === "pilotAccess" && query.size === 1 && query.get("purpose") === "sequential"
         && (sequentialTraining || sequentialGames || sequentialTournament);
@@ -175,7 +182,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         const canCreate = !previewOnly && decision.canCreate === true && (!groupOnly || sequential);
         return respond(200, { schemaVersion: 1, canCreate,
           ...(canCreate && sequentialTraining ? { sequentialTraining: true } : {}),
-          ...(!previewOnly && sequentialGames && decision.canCreate === true ? { sequentialGames: true, ...(sequentialJoinOnly ? { sequentialJoinOnly: true } : {}), ...(sequentialCreateOnly ? { sequentialCreateOnly: true } : {}) } : {}) }, correlation, origin);
+          ...(!groupOnly && !previewOnly && sequentialGames && decision.canCreate === true ? { sequentialGames: true, ...(sequentialJoinOnly ? { sequentialJoinOnly: true } : {}), ...(sequentialCreateOnly ? { sequentialCreateOnly: true } : {}) } : {}) }, correlation, origin);
       }
     }
     let lifecycle;
@@ -232,7 +239,7 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "limit must be 20");
         }
         if (state === "attempt") {
-          if (previewOnly || query.getAll("state").length !== 1 || limit !== null) {
+          if (previewOnly || preservedPreview || query.getAll("state").length !== 1 || limit !== null) {
             throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Invalid purchase attempt request");
           }
           const result = await lifecycle.readPurchaseAttempt({

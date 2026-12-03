@@ -30,8 +30,10 @@ test("GROUP pilot admission grants only a training purchase and fences lifecycle
   const policy = async () => open ? { allowed: true, canCreate: true } : { allowed: false, statusCode: 503 };
   const makeResult = () => ({ order: { orderId, recovery: { state: "NONE" } } });
   const api = createResidencyLifecycleApi({
-    groupOnly: true, sequentialTraining: true, createPolicy: policy, pilotPolicy: policy,
+    groupOnly: true, sequentialTraining: true, createPolicy: policy,
+    pilotPolicy: async (_actor, { sequential }) => sequential ? policy() : { allowed: true, canCreate: false },
     createLifecycle: () => ({
+      catalog: async () => ({ preview: true }),
       createOrder: async command => { calls.push(["create", command]); return makeResult(); },
       reconcile: async command => { calls.push(["reconcile", command]); return makeResult(); },
       cancel: async command => { calls.push(["cancel", command]); return makeResult(); },
@@ -43,6 +45,10 @@ test("GROUP pilot admission grants only a training purchase and fences lifecycle
     headers: { "idempotency-key": "group-first-test-key", "x-residency-return-target": returnTarget },
   });
   assert.equal((await request("POST", root, { mode: "NEW", selection: originalTarget }, "lk1training")).statusCode, 503);
+  assert.deepEqual((await request("GET", "/lk/residency/catalog")).body, { preview: true });
+  assert.equal((await request("GET", root + "/" + orderId)).statusCode, 404);
+  assert.equal((await request("GET", root + "/" + orderId + "/payment")).statusCode, 404);
+  assert.equal((await request("GET", root + "?state=attempt")).statusCode, 400);
   open = true;
   assert.equal((await request("GET", "/lk/residency/pilot-access")).body.canCreate, false);
   assert.equal((await request("GET", "/lk/residency/pilot-access?purpose=sequential")).body.sequentialTraining, true);
