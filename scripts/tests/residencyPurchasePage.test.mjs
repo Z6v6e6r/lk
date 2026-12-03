@@ -12,9 +12,10 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-function harness(search = '?buyResidency=1', failure) {
+function harness(search = '?buyResidency=1', failure, options = {}) {
   let state;
-  const calls = [], resumes = [], effects = [];
+  const calls = [], resumes = [], effects = [], replaced = [];
+  const pathname = options.pathname ?? '/lk_new';
   const module = { exports: {} };
   const CheckoutAuthProvider = ({ children }) => children;
   const ZeroCheckoutDialog = ({ offerKey }) => React.createElement('dialog', { 'data-offer': offerKey });
@@ -33,12 +34,13 @@ function harness(search = '?buyResidency=1', failure) {
     // The predecessor's inline checkout must not count as the direct-payment owner.
     if (name.endsWith('/CheckoutAuthProvider')) return { CheckoutAuthProvider };
     if (name.endsWith('/ZeroCheckoutDialog')) return { ZeroCheckoutDialog };
-    if (name === './residencyPurchase') return { RESIDENCY_OFFER_KEY: 'residency' };
+    if (name === './residencyPurchase') return { RESIDENCY_OFFER_KEY: 'residency', residencyLegacyEntryHandover: () => options.handoverTo ?? null };
     if (name.endsWith('.css')) return {};
     return require(name);
   };
-  new Function('require', 'module', 'exports', 'window', compiled)(mockedRequire, module, module.exports, { location: { search } });
-  return { render: () => module.exports.ResidencyPurchasePage(), flush: () => effects.splice(0).forEach(effect => effect()), calls, resumes };
+  new Function('require', 'module', 'exports', 'window', compiled)(mockedRequire, module, module.exports,
+    { location: { search, pathname, replace: url => replaced.push(url) } });
+  return { render: () => module.exports.ResidencyPurchasePage(), flush: () => effects.splice(0).forEach(effect => effect()), calls, resumes, replaced };
 }
 function find(tree, predicate) {
   if (!React.isValidElement(tree)) return null;
@@ -91,4 +93,18 @@ test('a rejected gesture or disabled storage remains a visible error, never a ma
   assert.match(html, /role="alert"/);
   assert.ok(html.includes('Нажмите кнопку выбранной подписки ещё раз.'));
   assert.equal(h.calls.length, 0);
+});
+
+test('a legacy entry hands over to the single /sub_hab sale before any recovery read', () => {
+  const h = harness('?buyResidency=1', undefined, { handoverTo: '/sub_hab' });
+  h.render(); h.flush();
+  assert.deepEqual(h.replaced, ['/sub_hab']);
+  assert.equal(h.resumes.length, 0);
+});
+
+test('the approved entry resumes in place exactly once', () => {
+  const h = harness('?phCheckoutReturn=residency', undefined, { handoverTo: null });
+  h.render(); h.flush();
+  assert.deepEqual(h.replaced, []);
+  assert.deepEqual(h.resumes, ['residency']);
 });
