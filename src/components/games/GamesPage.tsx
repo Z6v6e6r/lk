@@ -14669,7 +14669,7 @@ export default function GamesPage({
         totalAmount,
         oneTimeBaseAmount,
         shareAmountIncludesDuration: true,
-        durationMinutes: bookingDurationMinutes,
+        durationMinutes: sequenceQuote?.durationMinutes ?? bookingDurationMinutes,
         maxClientsCount: Math.max(detailsMaxPlayers, detailsSplitShareCount),
         spot: null,
         vivaDirectionId: directionId != null ? Math.round(directionId) : SPLIT_OPEN_GAME_DIRECTION_ID,
