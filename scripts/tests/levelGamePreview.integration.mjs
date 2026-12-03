@@ -288,8 +288,10 @@ try {
     await checkJoin('public', actor, allowed ? 201 : 409);
   }
   const denied = { decision: 'DENY', code: 'OUT_OF_RANGE', blocks: true, range: effective };
+  const readsBeforeInvite = ratingCalls.length;
   await check('Addressed invitation allows an out-of-range JOIN', { actor: 'outside',
     query: '?invitationId=' + inviteId, decision: 'ALLOW', code: 'PERSONAL_INVITE_BYPASS', blocks: false, range: effective });
+  assert.equal(ratingCalls.length, readsBeforeInvite, 'CUP must honor proved D05 admission without reading the participant level');
   await check('A grant for another game does not bypass LEVEL', { ...denied, gameId: 'history', actor: 'outside',
     query: '?invitationId=' + inviteId });
   await check('An expired personal invitation does not bypass LEVEL', { ...denied, actor: 'outside',
