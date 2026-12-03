@@ -13,6 +13,10 @@ const OPERATION = /^lk-subscription-[a-z0-9]{2,14}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 type Reference = { orderId: string; operationId: string };
+
+export function residencyGroupReceiptUrl(orderId: string, operationId: string): string {
+  return "/group?" + new URLSearchParams({ [RESIDENCY_TRAINING_RETURN]: orderId, [OPERATION_PARAM]: operationId });
+}
 export function groupReceiptReference(location: Pick<Location, "pathname" | "search">): Reference | "invalid" | null {
   if (!/^\/group\/?$/.test(location.pathname)) return null;
   const query = new URLSearchParams(location.search);
@@ -24,7 +28,20 @@ export function groupReceiptReference(location: Pick<Location, "pathname" | "sea
     ? { orderId: orders[0].toLowerCase(), operationId: operations[0] } : "invalid";
 }
 
-type View = { kind: "login" | "missing" | "loading" | "unknown" | "unavailable" } | { kind: "confirmed"; bookingId: string };
+type Checkout = { paymentUrl: string; amountMinor: number; expiresAt: string };
+type View = { kind: "login" | "missing" | "loading" | "unknown" | "unavailable" }
+  | { kind: "confirmed"; bookingId: string; checkout: Checkout | null };
+
+function readCheckout(value: unknown): Checkout | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { paymentUrl, expiresAt, amountMinor } = value as Record<string, unknown>;
+  if (typeof paymentUrl !== "string" || typeof expiresAt !== "string" || !(Date.parse(expiresAt) > Date.now())
+    || typeof amountMinor !== "number" || !Number.isSafeInteger(amountMinor) || amountMinor <= 0) return null;
+  try {
+    const url = new URL(paymentUrl);
+    return url.protocol === "https:" && !url.username && !url.password ? { paymentUrl, amountMinor, expiresAt } : null;
+  } catch { return null; }
+}
 async function readReceipt(reference: Reference, token: string, signal: AbortSignal): Promise<View> {
   const { orderId, operationId } = reference;
   const baseUrl = (RESIDENCY_GATEWAY_BASE_URL || getServ2Origin() || "").trim();
@@ -44,7 +61,7 @@ async function readReceipt(reference: Reference, token: string, signal: AbortSig
     if (row.schemaVersion === 1 && row.orderId === orderId && row.operationId === operationId) {
       if (result.status === 202 && row.state === "UNKNOWN" && row.bookingId === undefined) return { kind: "unknown" };
       if (result.status === 200 && row.state === "BOOKING_CONFIRMED" && typeof row.bookingId === "string" && UUID.test(row.bookingId)) {
-        return { kind: "confirmed", bookingId: row.bookingId };
+        return { kind: "confirmed", bookingId: row.bookingId, checkout: readCheckout(row.checkout) };
       }
     }
   }
@@ -98,7 +115,12 @@ export function ResidencyGroupReceipt({ reference }: { reference: Reference | "i
     <article className="tournament-signup-header">
       <h1>Результат записи на тренировку</h1>
       <p role="status">{messages[view.kind]}</p>
-      {view.kind === "confirmed" && <p>Номер записи <code>{view.bookingId}</code>. Статус оплаты проверяется отдельно.</p>}
+      {view.kind === "confirmed" && <>
+        <p>Номер записи <code>{view.bookingId}</code>.</p>
+        {view.checkout && <a className="section-cta" href={view.checkout.paymentUrl}>Оплатить {new Intl.NumberFormat("ru-RU", {
+          style: "currency", currency: "RUB", maximumFractionDigits: 2,
+        }).format(view.checkout.amountMinor / 100)}</a>}
+      </>}
       {(view.kind === "unknown" || view.kind === "unavailable") && <button className="section-cta" type="button" data-analytics-ignore
         onClick={() => retry(previous => previous + 1)}>Проверить ещё раз</button>}
     </article>

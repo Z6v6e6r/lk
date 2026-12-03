@@ -65,6 +65,7 @@ export interface LifecycleActivityReturn {
   order: LifecycleOrder;
   originalTarget: LifecycleTrainingSelection;
   activeSubscriptionId: string | null;
+  groupOperationId?: string;
 }
 
 export interface LifecycleOrder {
@@ -440,8 +441,10 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       const body = record(result.data);
       const originalTarget = parseLifecycleTrainingSelection(body?.originalTarget);
       const id = body?.activeSubscriptionId;
+      const op = body?.groupOperationId;
       return order?.orderId === orderId && originalTarget && (id === null || typeof id === "string" && UUID.test(id))
-        ? { ok: true, value: { order, originalTarget, activeSubscriptionId: id } } : invalid(result);
+        && (op === undefined || typeof op === "string" && /^lk-subscription-[a-z0-9]{2,14}$/.test(op))
+        ? { ok: true, value: { order, originalTarget, activeSubscriptionId: id, groupOperationId: op } } : invalid(result);
     },
 
     async getOrder(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleOrder>> {

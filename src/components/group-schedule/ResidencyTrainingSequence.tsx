@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { checkoutSessionIdentity } from "../subscription-storefront/zeroCheckoutSession";
 import { appendCurrentAuthModeToNavigableUrl } from "../../utils/authMode";
-import type { GroupSubscriptionDiscountQuote } from "../../utils/groupSubscriptionDiscount";
-import { apiFetchGroupSubscriptionDiscounts, type TournamentVivaProduct } from "../../utils/tournamentSignupApi";
-import { residencyLifecycleClient as client } from "../../residency/residencyLifecycleTransport";
+import { residencyLifecycleClient as client, residencyLifecycleTransport } from "../../residency/residencyLifecycleTransport";
+import { residencyGroupReceiptUrl } from "./ResidencyGroupReceipt";
 import {
-  activeTrainingOrder, matchesTrainingSelection, matchReturnedTrainingQuote, readTrainingIntent,
+  activeTrainingOrder, matchesTrainingSelection, readTrainingIntent,
   saveTrainingTarget, trainingSequenceUrl, validOrderReturnReference, type TrainingTarget,
 } from "../../residency/residencyTrainingSequence";
 import { useResidencyPilotAccess } from "../../residency/useResidencyPilotAccess";
@@ -29,23 +28,43 @@ export function StartResidencyForTraining({ target }: { target: TrainingTarget }
   </>;
 }
 
-type Readback = { orderId: string; identity: string; quote: GroupSubscriptionDiscountQuote };
-export function ReturnedResidencyTraining({
-  reference, target, actorId, tariffs, book, busy,
-}: {
-  reference: string; target: TrainingTarget; actorId: string; tariffs: TournamentVivaProduct[];
-  book: (quote: GroupSubscriptionDiscountQuote) => Promise<void>; busy: boolean;
-}) {
-  const [readback, setReadback] = useState<Readback | null>(null);
-  const [message, setMessage] = useState("");
-  const [retry, setRetry] = useState(0);
-  const confirming = useRef(false);
-  const mounted = useRef(false);
+type Quote = { quoteId: string; amountMinor: number; expiresAt: number };
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const operationId = /^lk-subscription-[a-z0-9]{2,14}$/;
+const amount = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", minimumFractionDigits: 0 });
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function readQuote(raw: unknown, orderId: string): Quote | null {
+  const row = record(raw);
+  const quote = record(row.quote);
+  const { basePriceMinor, amountMinor } = quote;
+  const expiresAt = Date.parse(typeof quote.expiresAt === "string" ? quote.expiresAt : "");
+  return row.schemaVersion === 1 && row.orderId === orderId && typeof row.quoteId === "string" && uuid.test(row.quoteId)
+    && quote.kind === "GROUP_TRAINING_SUBSCRIPTION_DISCOUNT_V1" && quote.currency === "RUB" && quote.discountPercent === 50
+    && typeof basePriceMinor === "number" && Number.isSafeInteger(basePriceMinor) && basePriceMinor > 0
+    && typeof amountMinor === "number" && amountMinor === basePriceMinor - Math.floor(basePriceMinor / 2)
+    && expiresAt > Date.now() ? { quoteId: row.quoteId, amountMinor, expiresAt } : null;
+}
+
+function safePaymentLink(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
+export function ReturnedResidencyTraining({ reference, target }: { reference: string; target: TrainingTarget }) {
+  const [readback, setReadback] = useState<{ identity: string; quote: Quote } | null>(null);
+  const [message, setMessage] = useState("");
+  const [canChooseAnother, setCanChooseAnother] = useState(false);
+  const [payment, setPayment] = useState<{ href: string; receipt: string } | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const confirmation = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -53,24 +72,33 @@ export function ReturnedResidencyTraining({
       const identity = checkoutSessionIdentity();
       if (!identity || !validOrderReturnReference(reference)) return null;
       const read = await client.readTrainingReturn(reference, controller.signal);
-      const intent = { ...target, orderId: reference };
-      if (!read.ok || !read.value.activeSubscriptionId || !matchesTrainingSelection(target, read.value.originalTarget)
-        || !activeTrainingOrder(intent, read.value.order) || checkoutSessionIdentity() !== identity || controller.signal.aborted) return null;
-      const { order, activeSubscriptionId } = read.value;
-      const result = await apiFetchGroupSubscriptionDiscounts(target.exerciseId, controller.signal, activeSubscriptionId);
-      if (result.error || checkoutSessionIdentity() !== identity) return null;
-      const quote = matchReturnedTrainingQuote(result.data?.quotes, intent, order, activeSubscriptionId, actorId, tariffs);
-      return quote ? { orderId: reference, identity, quote } : null;
+      if (!read.ok || checkoutSessionIdentity() !== identity || controller.signal.aborted) return null;
+      if (read.value.groupOperationId) {
+        window.location.replace(appendCurrentAuthModeToNavigableUrl(residencyGroupReceiptUrl(reference, read.value.groupOperationId)));
+        return null;
+      }
+      if (!read.value.activeSubscriptionId || !matchesTrainingSelection(target, read.value.originalTarget)
+        || !activeTrainingOrder({ ...target, orderId: reference }, read.value.order)) {
+        if (read.value.order.state === "ACTIVE" && read.value.order.payment.status === "PAID") setCanChooseAnother(true);
+        return null;
+      }
+      setCanChooseAnother(true);
+      const result = await residencyLifecycleTransport({
+        method: "POST", path: "/lk/subscriptions/game-price-preview", body: { residencyOrderId: reference }, signal: controller.signal,
+      });
+      if (result.status !== 200 || checkoutSessionIdentity() !== identity) return null;
+      const quote = readQuote(result.data, reference);
+      return quote ? { identity, quote } : null;
     };
     void current().then(result => {
       if (controller.signal.aborted) return;
       setReadback(result);
-      if (!result) setMessage("Скидка для этой тренировки пока не подтверждена.");
+      if (!result) setMessage("Цена исходной тренировки пока не подтверждена.");
     }).catch(() => {
       if (!controller.signal.aborted) setMessage("Не удалось проверить цену тренировки.");
     });
     return () => controller.abort();
-  }, [reference, target, actorId, tariffs, retry]);
+  }, [reference, target, retry]);
 
   function refresh() {
     setReadback(null);
@@ -79,37 +107,53 @@ export function ReturnedResidencyTraining({
   }
 
   async function confirm() {
-    if (!readback || busy || confirming.current) return;
-    confirming.current = true;
+    if (!readback || confirmation.current || checkoutSessionIdentity() !== readback.identity) return;
+    if (readback.quote.expiresAt <= Date.now() || target.startsAt <= Date.now()) { refresh(); return; }
+    confirmation.current = true;
+    setBusy(true);
+    setReadback(null);
     try {
-      if (readback.orderId !== reference || readback.quote.exerciseId !== target.exerciseId
-        || Date.parse(readback.quote.startsAt) !== target.startsAt || readback.quote.actorClientId !== actorId
-        || !tariffs.some(tariff => tariff.source === "one-time" && tariff.id === readback.quote.productId
-          && tariff.cost === readback.quote.basePriceMinor)
-        || checkoutSessionIdentity() !== readback.identity
-        || readback.quote.expiresAt <= Date.now() || target.startsAt <= Date.now()) {
-        refresh();
+      const result = await residencyLifecycleTransport({
+        method: "POST", path: "/lk/subscription-bookings",
+        body: { residencyOrderId: reference, quoteId: readback.quote.quoteId },
+      });
+      if (checkoutSessionIdentity() !== readback.identity) return;
+      const row = record(result.data);
+      if (row.schemaVersion === 1 && typeof row.operationId === "string" && operationId.test(row.operationId)) {
+        const receipt = appendCurrentAuthModeToNavigableUrl(residencyGroupReceiptUrl(reference, row.operationId)).href;
+        const href = result.status === 200 && row.state === "PAYMENT_REQUIRED"
+          && row.amountMinor === readback.quote.amountMinor ? safePaymentLink(row.paymentUrl) : null;
+        if (href) {
+          window.history.replaceState(window.history.state, "", receipt);
+          setPayment({ href, receipt });
+        } else {
+          window.location.replace(receipt);
+        }
         return;
       }
-      const fresh = await client.readTrainingReturn(reference);
-      if (!fresh.ok || fresh.value.activeSubscriptionId !== readback.quote.subscriptionId
-        || !matchesTrainingSelection(target, fresh.value.originalTarget)
-        || checkoutSessionIdentity() !== readback.identity || readback.quote.expiresAt <= Date.now()) {
-        refresh();
-        return;
-      }
-      if (mounted.current) await book(readback.quote);
-    } catch { refresh(); }
-    finally { confirming.current = false; }
+      setMessage(result.status === 410 && row.code === "RESIDENCY_GROUP_TARGET_UNAVAILABLE"
+        ? "Исходная тренировка недоступна. Резидентство действует."
+        : result.status === 409 || result.status === 404
+          ? "Условия записи пока не подтверждены. Проверьте цену исходной тренировки."
+          : "Результат записи пока не подтверждён. Проверьте исходную попытку.");
+    } catch {
+      setMessage("Результат записи пока не подтверждён. Проверьте исходную попытку.");
+    } finally { confirmation.current = false; setBusy(false); }
   }
 
-  return <div className="tournament-signup-payment-options">
-    {readback
+  return <div className="tournament-signup-payment-options" aria-busy={busy}>
+    {payment ? <>
+      <a className="section-cta" href={payment.href}>Перейти к оплате тренировки</a>
+      <a href={payment.receipt}>Результат записи</a>
+    </> : readback
       ? <button className="tournament-signup-payment-option" type="button" disabled={busy} onClick={() => void confirm()}>
           <span>Записаться со скидкой резидента 50%</span>
-          <strong>{new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", minimumFractionDigits: 0 }).format(readback.quote.amountMinor! / 100)}</strong>
+          <strong>{amount.format(readback.quote.amountMinor / 100)}</strong>
         </button>
-      : <p role="status">{message || "Проверяем скидку для этой тренировки…"}</p>}
-    {message && <button className="section-cta" type="button" onClick={refresh}>Проверить цену ещё раз</button>}
+      : <p role="status">{message || (busy ? "Подтверждаем запись…" : "Проверяем скидку для этой тренировки…")}</p>}
+    {message && !payment && <>
+      <button className="section-cta" type="button" onClick={refresh}>Проверить исходную тренировку</button>
+      {canChooseAnother && <a href={appendCurrentAuthModeToNavigableUrl("/group").href}>Выбрать другую тренировку</a>}
+    </>}
   </div>;
 }

@@ -101,7 +101,7 @@ const fail = (statusCode, code, message, details) => { throw new ResidencyLifecy
  */
 export function createResidencyLifecycle(deps) {
   if (!deps || typeof deps !== "object") throw new Error("RESIDENCY_LIFECYCLE_DEPS_REQUIRED");
-  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external, targets, groupBookingQuote } = deps;
+  const { clock, ids, sha256, store, catalog, payments, activation, discounts, status, external, targets, groupBookingQuote, readGroupCheckout } = deps;
   for (const [name, value] of Object.entries({ clock, ids, sha256, store, catalog, payments, activation, discounts, status })) {
     if (!value || typeof value !== "object" && typeof value !== "function") throw new Error("RESIDENCY_LIFECYCLE_DEP_INVALID:" + name);
   }
@@ -1027,15 +1027,33 @@ export function createResidencyLifecycle(deps) {
         bookingId: receipt.bookingId,
       });
       if (confirmed !== true) return pending;
+      let checkout;
+      try { checkout = await readGroupCheckout?.(bound.binding, receipt); } catch { /* The verified booking is still readable. */ }
       const latest = await store.getOrder(query.tenantId, query.userId, query.orderId, findOptions);
       if (!latest || digest(latest) !== digest(order)) return pending;
+      return { ...pending, state: "BOOKING_CONFIRMED", bookingId: receipt.bookingId, ...(checkout ? { checkout } : {}) };
     } catch { return pending; }
-    return { ...pending, state: "BOOKING_CONFIRMED", bookingId: receipt.bookingId };
   }
 
   async function getActivityReturn(query) {
     const order = await requireOrder(query);
-    return (await resolveActivityReturn(order, query)).view;
+    const { view } = await resolveActivityReturn(order, query);
+    if (query.returnTarget !== TRAINING_RETURN_TARGET || !order.groupC06) return view;
+    const bound = readGroupBookingBinding(order, clock.now(), value => sha256(stable(value)));
+    return bound ? { ...view, groupOperationId: bound.binding.operationId } : view;
+  }
+
+  async function getGroupCheckoutStart(query) {
+    const order = await requireOrder(query, GROUP_ORDER_READ);
+    if (order.returnTarget !== TRAINING_RETURN_TARGET || !validOriginalTarget(order.originalTarget)) {
+      fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
+    }
+    const bound = readGroupBookingBinding(order, clock.now(), value => sha256(stable(value)));
+    if (bound) return { operationId: bound.binding.operationId };
+    if (Date.parse(order.originalTarget.startsAt) <= clock.now()) return { unavailable: true };
+    try {
+      return { unavailable: await targets.readGroupTargetAvailability?.(order.originalTarget) === "UNAVAILABLE" };
+    } catch { return {}; }
   }
 
   async function getGroupQuoteAuthority(query) {
@@ -1906,6 +1924,7 @@ export function createResidencyLifecycle(deps) {
     getActivityReturn,
     getGroupQuoteAuthority,
     getGroupBookingResult,
+    getGroupCheckoutStart,
     claimGroupBooking,
     getPayment,
     reconcile,

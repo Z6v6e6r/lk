@@ -235,7 +235,10 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
       {pendingBankUrl(order) && <button className="ph-residency-cta" type="button" disabled={busy}
         onClick={() => void openBank()}>Продолжить оплату заказа</button>}
       {order && ["PAID", "PAID_ACTIVATION_PENDING"].includes(order.state) && <p role="status">Оплата получена. Дождитесь активации резидентства.</p>}
-      {order?.state === "ACTIVE" && !returnUrl && <p role="status">Не удалось подтвердить возврат к исходному занятию.</p>}
+      {order?.state === "ACTIVE" && !returnUrl && <>
+        <p role="status">Резидентство действует. Исходное занятие сейчас не удалось подтвердить.</p>
+        {!game && <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/group").href}>Выбрать другую тренировку</a>}
+      </>}
       {order && ["ACTIVATION_FAILED", "PAID_REQUIRES_REVIEW", "PAYMENT_FAILED", "EXPIRED", "CANCELLED"].includes(order.state)
         && <p role="status">Заказ требует проверки. Обратитесь в поддержку клуба.</p>}
       {(purchaseKey || orderReference) && !returnUrl && <button className="ph-residency-pilot-secondary" type="button" onClick={() => void verify()} disabled={busy}>Проверить исходный заказ</button>}

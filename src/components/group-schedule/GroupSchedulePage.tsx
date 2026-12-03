@@ -1286,6 +1286,9 @@ function GroupScheduleDetails({
           {!detailLoading && !selectedTraining && !detailError && (
             <div className="tournament-signup-muted">Тренировка не найдена</div>
           )}
+          {returningWithResidency && !detailLoading && !selectedTraining && (
+            <p role="status">Резидентство сохранено. <a href="/group">Выбрать другую тренировку</a></p>
+          )}
           {selectedTraining && (
             <>
               <div className="details-card group-schedule-details-card group-schedule-details-card--trainer">
@@ -1449,10 +1452,8 @@ function GroupScheduleDetails({
                     {returningWithResidency && !registrationLoading && !isRegistered && (
                       residencyTrainingEligible && residencyTrainingTarget && residencyTrainingReference && checkout?.profile?.id
                         ? <ReturnedResidencyTraining key={JSON.stringify([residencyTrainingTarget, checkout.profile.id])}
-                            reference={residencyTrainingReference} target={residencyTrainingTarget}
-                            actorId={checkout.profile.id} tariffs={checkout.oneTimes} busy={actionLoading}
-                            book={quote => completeRegistration(selectedTraining, checkout, buildGroupScheduleSubscriptionDiscountProduct(quote))} />
-                        : <p role="status">Запись со скидкой на исходную тренировку пока недоступна.</p>
+                            reference={residencyTrainingReference} target={residencyTrainingTarget} />
+                        : <p role="status">Исходная тренировка недоступна для записи. Резидентство сохранено. <a href="/group">Выбрать другую тренировку</a></p>
                     )}
                     {!returningWithResidency && residencyTrainingEligible && residencyTrainingTarget
                       && checkout?.profile?.id && checkout.oneTimes.length > 0 && !registrationLoading && !isRegistered && (

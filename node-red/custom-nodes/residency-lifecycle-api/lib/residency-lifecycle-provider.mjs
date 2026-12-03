@@ -339,6 +339,25 @@ export function createVivaCupResidencyPorts({
     return trainingTarget(data, selection, holder.clientId, now().getTime());
   }
 
+  async function readGroupTargetAvailability(target) {
+    const holder = await profile();
+    if (holder.clientId !== target.providerClientId) return "UNKNOWN";
+    const raw = await requestJson(fetchImpl,
+      c.vivaBaseUrl + "/end-user/api/v1/" + encodeURIComponent(c.tenantKey) + "/exercises/" + encodeURIComponent(target.exerciseId),
+      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + actorToken } }, c);
+    const row = unwrap(raw);
+    if (!row || Array.isArray(row)) return "UNKNOWN";
+    const statuses = [row.status, row.state].filter(value => value != null);
+    const flags = [row.isCancelled, row.isCanceled, row.cancelled, row.canceled, row.archived]
+      .filter(value => value !== undefined);
+    const closedStatus = statuses.length > 0 && statuses.every(value => ["CANCELLED", "CANCELED", "ARCHIVED"].includes(value));
+    const closedFlags = flags.length > 0 && flags.every(value => value === true);
+    if (!(closedStatus && flags.every(value => value === true) || closedFlags && statuses.length === 0)) return "UNKNOWN";
+    const locus = { ...row, status: undefined, state: undefined, isCancelled: false, isCanceled: false,
+      cancelled: false, canceled: false, archived: false };
+    return matchesGroupQuoteTarget(locus, target, now().getTime()) ? "UNAVAILABLE" : "UNKNOWN";
+  }
+
   async function readGroupBooking({ providerClientId, exerciseId, startsAt, bookingId }) {
     if ((await profile()).clientId !== providerClientId) return false;
     const token = getAdminToken();
@@ -372,6 +391,38 @@ export function createVivaCupResidencyPorts({
         && ["clientSubscriptionId", "clientSubscription", "subscriptionId", "clientSubId", "subscription"]
           .every(key => value[key] == null) && value.transactionStatus == null
         && (!Object.hasOwn(value, "pendingPayments") || (Array.isArray(value.pendingPayments) && value.pendingPayments.length === 0)));
+  }
+
+  async function readGroupCheckoutPayment({ bookingId, transactionId, providerClientId, productId, amountMinor, paymentUrl }) {
+    if ((await profile()).clientId !== providerClientId) return null;
+    const token = getAdminToken();
+    if (!text(token, 8192) || !text(transactionId, 128)) return null;
+    const row = unwrap(await requestJson(fetchImpl, c.vivaBaseUrl + "/api/v1/transactions/" + encodeURIComponent(transactionId),
+      { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + token } }, c));
+    if (!row || Array.isArray(row)) return null;
+    const exact = (values, id) => {
+      const known = values.filter(value => value !== undefined);
+      return known.length > 0 && known.every(value => value === id);
+    };
+    const product = row.products?.[0];
+    const bookings = [row.bookingIds, product?.bookingIds].filter(value => value !== undefined);
+    const status = row.transactionStatus ?? row.status;
+    if (!exact([row.id, row.transactionId], transactionId)
+      || !exact([row.clientId, row.client?.id], providerClientId)
+      || !exact([row.toPay, row.toPayMinor], amountMinor)
+      || !exact([row.status, row.transactionStatus], status)
+      || !["UNPAID", "WAITING", "PENDING", "CREATED"].includes(status)
+      || (row.currency !== undefined && row.currency !== "RUB")
+      || (row.refundSum != null && row.refundSum !== 0)
+      || (row.transactionRefunds != null && (!Array.isArray(row.transactionRefunds) || row.transactionRefunds.length !== 0))
+      || row.products?.length !== 1 || product?.id !== productId || product.type !== "SERVICE" || product.count !== 1
+      || bookings.length === 0 || !bookings.every(ids => Array.isArray(ids) && ids.length === 1 && ids[0] === bookingId)) return null;
+    const due = isoMillis(row.paymentDueDate);
+    const url = httpsUrl(paymentUrl);
+    const links = [row.paymentUrl, row.paymentLink, row.cardPaymentInfo?.paymentUrl, row.cardPaymentInfo?.paymentLink,
+      row.cardPaymentStatus?.paymentUrl, row.cardPaymentStatus?.paymentLink].filter(value => value !== undefined);
+    if (!url || !exact(links.map(httpsUrl), url) || !(Date.parse(due) > now().getTime())) return null;
+    return { paymentUrl: url, amountMinor, expiresAt: due };
   }
 
   async function catalogRead() {
@@ -646,7 +697,7 @@ export function createVivaCupResidencyPorts({
 
   return {
     catalog: { read: catalogRead },
-    targets: { resolveTraining, readGroupBooking, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
+    targets: { resolveTraining, readGroupBooking, readGroupCheckoutPayment, readGroupTargetAvailability, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
     activation: { findInstance, activate, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
       return cupContext({ clientSubscriptionId, refresh: false, includeEvidence: true });
