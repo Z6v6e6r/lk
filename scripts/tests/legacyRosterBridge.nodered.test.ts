@@ -471,3 +471,41 @@ test("projection acknowledgement retries a CAS conflict before returning a stabl
   assert.equal(retry[1]._legacyRosterBridge.retryCount, 1);
   assert.deepEqual(retry[1].payload, { id: "pay_game", archived: { $ne: true } });
 });
+
+test("confirms an existing addressed invitation without writing the legacy projection", () => {
+  const request = {
+    req: {
+      params: { gameId: "lk1-game" },
+      headers: { authorization: "Bearer signed-organizer", "idempotency-key": "lk1-invite:fixture-001" },
+    },
+    payload: { command: "CONFIRM_LEGACY_PERSONAL_INVITATION", recipientClientId: "viva-recipient" },
+  };
+  const prepare = "scripts/nodered_games_nodes/fn_legacy_roster_bridge_prepare.js";
+  const process = "scripts/nodered_games_nodes/fn_legacy_roster_bridge_response.js";
+  const [forward, denied] = run(prepare, structuredClone(request), enabledEnv) as any[];
+  assert.equal(denied, null);
+  assert.deepEqual(forward.payload, request.payload);
+  assert.equal(forward.followRedirects, false);
+  assert.equal(forward.requestTimeout, 5000);
+  assert.equal(forward.headers.Authorization, "Bearer signed-organizer");
+  const payload = {
+    legacyGameId: "lk1-game", canonicalGameId: "6418f90b-0fa6-4c04-a3da-57707e2f0ae2",
+    recipientClientId: "viva-recipient", invitationId: "238df6f5-fec4-44dd-ad8c-39e98ade8366",
+  };
+  const [writer, result] = run(process, { ...forward, statusCode: 200, payload }) as any[];
+  assert.equal(writer, null);
+  assert.deepEqual(result.payload, payload);
+  assert.equal(result.headers["Cache-Control"], "no-store");
+  const [wrongWriter, wrongResult] = run(process, {
+    ...forward, statusCode: 200, payload: { ...payload, recipientClientId: "different-client" },
+  }) as any[];
+  assert.equal(wrongWriter, null);
+  assert.equal(wrongResult.statusCode, 503);
+  const [, timeout] = run(process, { ...forward, statusCode: "ETIMEDOUT", payload: null }) as any[];
+  assert.equal(timeout.statusCode, 503);
+  const [, direct] = run(prepare, structuredClone(request), {
+    ...enabledEnv,
+    PADLHUB_PLATFORM_INTERNAL_API_BASE_URL: "https://remote.invalid/internal/api/v1",
+  }) as any[];
+  assert.equal(direct.statusCode, 503);
+});

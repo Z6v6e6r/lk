@@ -60,13 +60,21 @@ if (
   return respond(400, "IDEMPOTENCY_KEY_INVALID", "Некорректный Idempotency-Key");
 }
 const body = isObj(msg.payload) ? msg.payload : null;
-const allowedKeys = new Set(["command", "invitationId"]);
-if (!body || Object.keys(body).some((key) => !allowedKeys.has(key))) {
+const command = toStr(body?.command)?.toUpperCase();
+const confirmation = command === "CONFIRM_LEGACY_PERSONAL_INVITATION";
+const allowedKeys = confirmation
+  ? new Set(["command", "recipientClientId"])
+  : new Set(["command", "invitationId"]);
+if (!body || Object.keys(body).some((key) => !allowedKeys.has(key))
+  || !["JOIN_GAME", "JOIN_WAITLIST", "READ_OWN_PROMOTION", "CONFIRM_LEGACY_PERSONAL_INVITATION"].includes(command)) {
   return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда записи");
 }
-const command = toStr(body.command)?.toUpperCase();
-if (!command || !["JOIN_GAME", "JOIN_WAITLIST", "READ_OWN_PROMOTION"].includes(command)) {
-  return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда записи");
+if (confirmation && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/internal\/api\/v1$/.test(baseUrl)) {
+  return respond(503, "LEGACY_INVITATION_TRANSPORT_UNAVAILABLE", "Подтверждение приглашений временно недоступно");
+}
+const recipientClientId = confirmation && typeof body.recipientClientId === "string" ? body.recipientClientId : null;
+if (confirmation && (!recipientClientId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(recipientClientId))) {
+  return respond(400, "LEGACY_INVITATION_RECIPIENT_INVALID", "Некорректный получатель приглашения");
 }
 const invitationId = toStr(body.invitationId);
 if (command === "READ_OWN_PROMOTION" && Object.prototype.hasOwnProperty.call(body, "invitationId")) {
@@ -76,7 +84,11 @@ if (invitationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
   return respond(400, "LEGACY_INVITATION_ID_INVALID", "Некорректное персональное приглашение");
 }
 
-msg._legacyRosterBridge = { gameId, idempotencyKey, command, retryCount: 0 };
+msg._legacyRosterBridge = { gameId, idempotencyKey, command, retryCount: 0,
+  ...(recipientClientId ? { recipientClientId } : {}) };
+// Keep bearer and service credentials at the reviewed bridge destination.
+msg.followRedirects = false;
+if (confirmation) msg.requestTimeout = 5000;
 msg.method = "POST";
 msg.url = `${baseUrl}/${encodeURIComponent(tenantKey)}/legacy-games/${encodeURIComponent(gameId)}/roster-commands`;
 msg.headers = {
@@ -86,5 +98,6 @@ msg.headers = {
   "X-Phub-Legacy-Roster-Token": integrationToken,
   "X-Correlation-ID": toStr(msg.req?.headers?.["x-correlation-id"]) || idempotencyKey,
 };
-msg.payload = { command, ...(invitationId ? { invitationId } : {}) };
+msg.payload = { command, ...(invitationId ? { invitationId } : {}),
+  ...(recipientClientId ? { recipientClientId } : {}) };
 return [msg, null];
