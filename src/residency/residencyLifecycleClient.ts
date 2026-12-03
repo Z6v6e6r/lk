@@ -55,6 +55,18 @@ export interface LifecycleRecovery {
   since: string | null;
 }
 
+export type LifecycleJoinSelection = { targetKind: "EXISTING_GAME"; gameId: string; startsAt: string; durationMinutes: 60 | 90 | 120 };
+
+export function parseLifecycleJoinSelection(value: unknown): LifecycleJoinSelection | null {
+  const row = record(value);
+  if (row?.targetKind !== "EXISTING_GAME" || typeof row.gameId !== "string" || !UUID.test(row.gameId)
+    || typeof row.startsAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+03:00$/.test(row.startsAt)
+    || (row.durationMinutes !== 60 && row.durationMinutes !== 90 && row.durationMinutes !== 120)) return null;
+  const start = Date.parse(row.startsAt);
+  return Number.isFinite(start) && new Date(start + 3 * 3600000).toISOString().slice(0, 19) === row.startsAt.slice(0, 19)
+    ? { targetKind: "EXISTING_GAME", gameId: row.gameId, startsAt: row.startsAt, durationMinutes: row.durationMinutes } : null;
+}
+
 export interface LifecycleTrainingSelection {
   kind: "GROUP_TRAINING";
   exerciseId: string;
@@ -375,12 +387,12 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
   }
 
   const client = {
-    async readPilotAccess(signal?: AbortSignal): Promise<LifecycleResult<{ canCreate: boolean; sequentialTraining?: true; sequentialGames?: true }>> {
+    async readPilotAccess(signal?: AbortSignal): Promise<LifecycleResult<{ canCreate: boolean; sequentialTraining?: true; sequentialGames?: true; sequentialJoinOnly?: true }>> {
       const result = await call("/lk/residency/pilot-access", { method: "GET", signal });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const body = record(result.data);
       return body?.schemaVersion === 1 && typeof body.canCreate === "boolean"
-        ? { ok: true, value: { canCreate: body.canCreate, ...(body.sequentialTraining === true ? { sequentialTraining: true as const } : {}), ...(body.sequentialGames === true ? { sequentialGames: true as const } : {}) } } : invalid(result);
+        ? { ok: true, value: { canCreate: body.canCreate, ...(body.sequentialTraining === true ? { sequentialTraining: true as const } : {}), ...(body.sequentialGames === true ? { sequentialGames: true as const, ...(body.sequentialJoinOnly === true ? { sequentialJoinOnly: true as const } : {}) } : {}) } } : invalid(result);
     },
 
     async readCatalog(signal?: AbortSignal): Promise<LifecycleResult<LifecycleCatalog>> {
@@ -444,6 +456,24 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
         ? { ok: true, value: { order, originalTarget, activeSubscriptionId: id } } : invalid(result);
     },
 
+    async readJoinReturn(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<{
+      order: LifecycleOrder; activeSubscriptionId: string | null; target: LifecycleJoinSelection; basePriceMinor: number | null;
+    }>> {
+      const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal, returnTarget: "lk1game" });
+      if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
+      const order = parseLifecycleOrder(result.data);
+      const body = record(result.data);
+      const target = parseLifecycleJoinSelection(body?.originalTarget);
+      const id = body?.activeSubscriptionId;
+      const activity = record(body?.joinActivity);
+      const price = activity?.basePriceMinor;
+      const basePriceMinor = activity?.state === "AVAILABLE" && activity.currency === "RUB"
+        && typeof price === "number" && Number.isSafeInteger(price) && price > 0 && price <= 1_000_000 ? price : null;
+      return order?.orderId === orderId && order.mode === "NEW" && target
+        && (id === null || typeof id === "string" && UUID.test(id) && basePriceMinor !== null)
+        ? { ok: true, value: { order, target, activeSubscriptionId: id, basePriceMinor } } : invalid(result);
+    },
+
     async getOrder(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleOrder>> {
       const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
@@ -464,7 +494,8 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       expectedProductId: string;
       idempotencyKey: string;
       returnTarget?: string;
-      selection?: LifecycleTrainingSelection;
+      selection?: LifecycleTrainingSelection | LifecycleJoinSelection;
+      expectedActivityPriceMinor?: number;
       signal?: AbortSignal;
     }): Promise<LifecycleResult<{ order: LifecycleOrder; idempotentReplay: boolean }>> {
       const result = await call("/lk/residency/orders", {
@@ -475,6 +506,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
         body: {
           mode: input.mode,
           expectedTotalMinor: input.expectedTotalMinor,
+          ...(input.expectedActivityPriceMinor === undefined ? {} : { expectedActivityPriceMinor: input.expectedActivityPriceMinor }),
           expectedProductId: input.expectedProductId,
           ...(input.selection ? { selection: input.selection } : {}),
         },

@@ -56,9 +56,25 @@ export function createSplitSequentialJoinResultProtocol() {
     query: { _id: key(s), tenantKey: tenant, actorClientId: s.actor, operationId: s.operationId },
     options: { limit: 2, readConcern: { level: 'majority' }, maxTimeMS: 2000 } } });
   const bookings = s => http(s, 'bookings', `/api/v1/exercises/${encodeURIComponent(s.op.exerciseId)}/bookings?showCancelled=true&page=${s.page}&size=200`);
+  const residencyProduct = '4037a3a3-e551-4f9a-a9db-1410e46b8635';
+  const validResidencyBinding = (binding, subscriptionId) => record(binding)
+    && Object.keys(binding).sort().join(',') === 'activeFrom,activeTo,clientSubscriptionId,mappingId,policyDigest,policyVersion,providerProductId,publicationId,subscriptionInstanceId'
+    && binding.providerProductId === residencyProduct && binding.clientSubscriptionId === subscriptionId
+    && safeId(binding.subscriptionInstanceId) && safeId(binding.mappingId) && safeId(binding.publicationId)
+    && Number.isSafeInteger(binding.policyVersion) && binding.policyVersion > 0
+    && /^sha256:[a-f0-9]{64}$/.test(binding.policyDigest)
+    && [30 * 86400000, 30 * 86400000 - 1].includes(time(binding.activeTo) - time(binding.activeFrom));
   function validOperation(s, op) {
     const q = op?.lk1, target = q?.target, receipt = op?.joinReceipt;
     const d = q?.decision, intent = q?.transactionIntent, charge = d?.benefit?.finalPriceMinor;
+    const residency = q?.rule?.productId === residencyProduct;
+    const c06 = op?.residencyJoinCustody;
+    if (residency ? !validResidencyBinding(q.residencyBinding, op.clientSubscriptionId)
+      || !record(c06) || c06.schemaVersion !== 1 || !uuid(c06.orderId) || c06.orderId !== receipt?.paymentRef
+      || c06.operationId !== s.operationId || c06.gameId !== receipt?.gameId || c06.exerciseId !== op.exerciseId
+      || c06.clientSubscriptionId !== op.clientSubscriptionId || c06.providerClientId !== s.actor
+      || c06.paymentRef !== receipt?.paymentRef || !uuid(c06.purchaseTransactionId) || !/^[a-f0-9]{64}$/.test(c06.targetDigest)
+      : q?.residencyBinding != null) return false;
     if (!record(op) || op._id !== key(s) || op.tenantKey !== tenant || op.actorClientId !== s.actor
       || op.operationId !== s.operationId || op.category !== 'open_game' || op.state !== 'CONFIRMED'
       || !uuid(op.exerciseId) || !uuid(op.bookingId) || (op.upstreamBookingId && op.upstreamBookingId !== op.bookingId)
@@ -76,7 +92,7 @@ export function createSplitSequentialJoinResultProtocol() {
       || q.cancelledAllowanceRelease || q.unpaidCancellation || q.freeCancellationReturn || op.releasedAt || op.releaseSource
       || q.fingerprint !== JSON.stringify({ tenantKey: tenant, actorClientId: s.actor,
         clientSubscriptionId: op.clientSubscriptionId, action: 'JOIN_GAME', rule: q.rule,
-        purchaseDate: q.purchaseDate, target })) return false;
+        purchaseDate: q.purchaseDate, ...(residency ? { residencyBinding: q.residencyBinding } : {}), target })) return false;
     if (charge === 0) return !q.checkout && !q.transactionAttemptedAt && !q.transactionId;
     return uuid(q.transactionId) && Number.isFinite(time(q.transactionAttemptedAt)) && record(intent)
       && uuid(intent.productId) && intent.bookingId === op.bookingId && intent.actorClientId === s.actor
@@ -97,6 +113,7 @@ export function createSplitSequentialJoinResultProtocol() {
     const rows = row?.products;
     const service = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
     if (!record(row) || cancelled(row)
+      || (q.rule.productId === residencyProduct && [row.refundSum, row.refundAmount].some(value => value != null && value !== 0))
       || !same([row.id, row.transactionId], q.transactionId)
       || !same([row.clientId, row.client?.id, row.client?.uuid, row.client?.clientId], s.actor)
       || !same([row.studioId, row.studio?.id, row.studio?.uuid, row.paymentStudio?.id, row.paymentStudio?.uuid], intent.studioId)
