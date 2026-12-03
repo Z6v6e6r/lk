@@ -5,6 +5,8 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 const inputProfiles = new Map([
   ['339b1cb39b9245d984a2c0ba57c766aaa2b39dbdc3b4649bfd832d33d263f03c', '147-disk-20261203T122732Z'],
   ['062d7b8864b1524d825b6e1c830b5fe1f40d0930413a8080bc224ab688f48a3e', '147-disk-20261203T122732Z-level-b3'],
+  ['4886a34263f7e1d953d8c7a0773042df74e923c491759e20c85bb4770d63101f', '147-disk-20261203T1349Z'],
+  ['7212cbe192a410d080a50dc7548a21740505019dfd399f9cc962133526eb3be2', '147-disk-20261203T1349Z-level-b3'],
 ]);
 const ids = {
   tab: '4b91e2a2413688db',

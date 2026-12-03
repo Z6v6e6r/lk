@@ -5,6 +5,8 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 
 const raw = '339b1cb39b9245d984a2c0ba57c766aaa2b39dbdc3b4649bfd832d33d263f03c';
 const b3 = '062d7b8864b1524d825b6e1c830b5fe1f40d0930413a8080bc224ab688f48a3e';
+const currentRaw = '4886a34263f7e1d953d8c7a0773042df74e923c491759e20c85bb4770d63101f';
+const currentB3 = '7212cbe192a410d080a50dc7548a21740505019dfd399f9cc962133526eb3be2';
 const ids = {
   post: 'legacy_roster_bridge_post_20260816',
   prepare: 'legacy_roster_bridge_prepare_20260816',
@@ -138,7 +140,7 @@ if (promotionRead) {
 
 export function composeLevelLk1PromotionBridge(liveBytes, { withInvitation = false } = {}) {
   const sourceSha256 = sha(liveBytes);
-  if (sourceSha256 !== raw && sourceSha256 !== b3) throw Error('LEVEL LK1 promotion graph preimage drift');
+  if (![raw, b3, currentRaw, currentB3].includes(sourceSha256)) throw Error('LEVEL LK1 promotion graph preimage drift');
   const source = JSON.parse(liveBytes);
   const original = new Map(source.map(node => [node.id, node]));
   for (const [role, id] of Object.entries(ids)) {

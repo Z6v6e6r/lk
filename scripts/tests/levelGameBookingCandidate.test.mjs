@@ -355,22 +355,36 @@ test('the combined candidate pins game, group and paid recovery source without u
 });
 
 const diskCapture = process.env.LK_LEVEL_147_DISK_CAPTURE;
+const reviewedDiskCaptures = new Map([
+  ['339b1cb39b9245d984a2c0ba57c766aaa2b39dbdc3b4649bfd832d33d263f03c', {
+    graph: 'a22cb2cf7daa0390a76ea8af7bcecbe8788927996d7e7a94b20f4cf5b4e12745',
+    splitRouter: '3ae07c4d384cefb089c0ce03abf9c47ab55542f4a67fb2277e662da54f27dd1e',
+    managed: '3cc9084d248b071214701a4ee7011ffe34895f479d9ac04959a1c1e25dc51765',
+  }],
+  ['4886a34263f7e1d953d8c7a0773042df74e923c491759e20c85bb4770d63101f', {
+    graph: '1545fccb6be98d8032b0842303fef57ce2517586c946f500d9d3ae5f22649daf',
+    splitRouter: 'b429fdba66a29a32fd30a8ea9a5aa5adaedd851b4a164e9ceebf04f451aa2ca8',
+    managed: '8842904e2976d700981506ab17e001b9a26bc8797fbfb5f0dced6262ca7ebf14',
+    orbit: true,
+  }],
+]);
 
 test('captured 147 graph composes with the existing residency and SPLIT CREATE owners', { skip: !diskCapture }, () => {
   const liveBytes = fs.readFileSync(diskCapture);
-  assert.equal(sha(liveBytes), '339b1cb39b9245d984a2c0ba57c766aaa2b39dbdc3b4649bfd832d33d263f03c');
+  const capture = reviewedDiskCaptures.get(sha(liveBytes));
+  assert.ok(capture, 'Unknown disk graph fixture');
   const input = JSON.parse(liveBytes);
   const expected = {
-    graphSha256: 'a22cb2cf7daa0390a76ea8af7bcecbe8788927996d7e7a94b20f4cf5b4e12745',
+    graphSha256: capture.graph,
     games: {
       create: { id: 'e656cff36a8cd210', sha256: '04fe048cc48ffb7034f3c4f0eac56fb68ccf8e1d7a3f7fafcef6074301ffed0a' },
       patch: { id: 'e0d7883bc1a9fa8c', sha256: 'c35d0d3c92e85cacd8b2eed3cb71a1f18adad31943571b923080677593824f21' },
       splitCreate: { id: 'f3f9a60354d394da', sha256: 'c30cd6a761c258331b36a59d287c3170b916b534bf0326aa28d0783c981a7a33' },
       splitJoin: { id: 'e92e68bf3f08a70c', sha256: '8b312b97a75112d8e10d13642be649cd795f77a506c4925152338b6854c2b074' },
-      splitRouter: { id: '8f7bd5b482fe9763', sha256: '3ae07c4d384cefb089c0ce03abf9c47ab55542f4a67fb2277e662da54f27dd1e' },
+      splitRouter: { id: '8f7bd5b482fe9763', sha256: capture.splitRouter },
       preview: { gameFindId: '8b64bb43086a39e1', operationFindId: 'lk_split_create_result_find_20261113' },
     },
-    training: { managed: '3cc9084d248b071214701a4ee7011ffe34895f479d9ac04959a1c1e25dc51765',
+    training: { managed: capture.managed,
       trial: '0023725f5fb81f3ca60baae9df94906fd8a55059318cba7780bae4f166781378' },
   };
   const candidate = composeLevelIntegrationCandidate(input, expected);
@@ -404,6 +418,14 @@ test('captured 147 graph composes with the existing residency and SPLIT CREATE o
     const a = originalHub.indexOf(start), b = originalHub.indexOf(end, a + 1);
     assert.ok(a >= 0 && b > a, start);
     assert.ok(hubSource.includes(originalHub.slice(a, b + end.length)), start);
+  }
+  if (capture.orbit) {
+    const start = originalHub.indexOf('const lk1OrbitExerciseRefusal =');
+    const end = originalHub.indexOf('const lk1Quote =', start);
+    assert.ok(start >= 0 && end > start);
+    assert.ok(hubSource.includes(originalHub.slice(start, end)));
+    const previewId = 'lk_subscription_price_preview_20260908_router';
+    assert.deepEqual(composed.get(previewId), original.get(previewId));
   }
   assert.throws(() => readSplitCreateBusinessSource(hub.replace('finally', 'catch (err)')), /timing source drift/);
 
@@ -444,4 +466,5 @@ test('captured 147 graph composes with the existing residency and SPLIT CREATE o
   assert.equal(routed[3]._subscriptionBooking.caller, 'split_create_readonly_preflight');
   assert.equal(routed[3]._subscriptionBooking.operationId, binding.operationId);
   assert.equal(routed[3]._subscriptionBooking.exerciseId, 'preflight:' + binding.operationId);
+  if (capture.orbit) assert.equal(routed[3]._subscriptionBooking.prospectiveTarget.maxClientsCount, 4);
 });
