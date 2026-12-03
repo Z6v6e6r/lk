@@ -15,7 +15,8 @@ test("create preserves lifecycle checks and joins delegate balances and lifecycl
   );
   assert.match(gamesSource, /Не удалось определить доступный абонемент\. Обновите список и попробуйте снова\./);
   for (const source of [gamesSource, standaloneJoinSource]) {
-    assert.match(source, /const eligible\s*=\s*filterSplitCategoryCompatibleSubscriptions\s*\(/);
+    assert.match(source, /const ordinary\s*=\s*excludeDeclaredResidencyFromVisitOptions\(filterSplitCategoryCompatibleSubscriptions\s*\(/);
+    assert.match(source, /discoverResidencyGameSubscriptions\(subscriptionsResult.data, ordinary, isCurrent\)/);
     assert.match(source, /createJoinSubscriptionPriceTarget/);
     assert.match(source, /<JoinSubscriptionOptions/);
     assert.match(source, /Сначала проверьте стоимость и лимиты по выбранной подписке/);
@@ -36,4 +37,21 @@ test("all split join entrypoints require an explicit client subscription selecti
 
   assert.match(gamesSource, /resolveSplitSubscriptionSelectionId\s*\(/);
   assert.match(gamesSource, /publicCreateNeedsSplitSubscriptionSelection/);
+});
+
+test("create uses the verified Residency quote for a new attempt and permits exact pending recovery", () => {
+  assert.match(gamesSource, /const ordinary = excludeDeclaredResidencyFromVisitOptions\(filterSplitEligibleSubscriptions\(/);
+  assert.match(gamesSource, /discoverResidencyGameSubscriptions\(result.data, ordinary, isCurrent\)/);
+  const checkout = gamesSource.slice(gamesSource.indexOf("const handleSplitGamePay = "), gamesSource.indexOf("const submitSplitGamePayment = "));
+  assert.match(checkout, /\.residencyGameCandidate\)[\s\S]*?\.state !== "available"[\s\S]*?!hasPendingPadelSplitCreate\(/);
+  assert.ok(checkout.indexOf("Цена по резидентству не подтверждена") < checkout.indexOf("await apiCreatePadelSplitGamePayment"));
+  assert.match(checkout, /clientSubscriptionId: resolvedClientSubscriptionId/);
+});
+
+test("Residency discovery refreshes even after a complete cached list and has its own failure path", () => {
+  const source = fs.readFileSync("src/components/games/residencyGameSubscriptions.ts", "utf8");
+  assert.match(source, /apiFetchSubscriptions\(\{ size: 1000, fresh: true \}\)/);
+  assert.match(source, /if \(freshList\?\.token === token\) return freshList.request/);
+  assert.match(source, /sanitizeSubscriptionSnapshot\(data\)/);
+  assert.match(source, /latest\?\.content \?\? sanitizeSubscriptionSnapshot\(snapshot\)\?\.content/);
 });
