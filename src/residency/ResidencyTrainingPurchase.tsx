@@ -10,7 +10,7 @@ import { useResidencyPilotAccess } from "./useResidencyPilotAccess";
 import {
   activeTrainingOrder, attachTrainingOrder, claimTrainingPurchase, ownsTrainingIntent,
   matchesTrainingSelection, readSequentialIntent, RESIDENCY_TRAINING_PRICE_MINOR, sequentialBankTarget,
-  trainingActivityReturnUrl, trainingOrderMatches, trainingSelection, type SequentialIntent,
+  sequentialPurchaseUrl, trainingActivityReturnUrl, trainingOrderMatches, trainingSelection, type SequentialIntent,
 } from "./residencyTrainingSequence";
 
 function pendingBankUrl(order: LifecycleOrder | null): URL | null {
@@ -80,8 +80,10 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
     const bound = attachTrainingOrder(current, next.orderId);
     if (!bound) return;
     setOrder(next);
-    setReturnUrl(result.value.activeSubscriptionId && result.value.originalTarget && activeTrainingOrder(bound, next)
-      ? trainingActivityReturnUrl(next.orderId, result.value.originalTarget) : null);
+    const ready = !!result.value.activeSubscriptionId && activeTrainingOrder(bound, next);
+    setReturnUrl(ready && bound.game?.targetKind === "NEW_GAME" && result.value.createActivity?.state === "AVAILABLE"
+      ? sequentialPurchaseUrl(bound, true)
+      : ready && result.value.originalTarget ? trainingActivityReturnUrl(next.orderId, result.value.originalTarget) : null);
     setMessage("");
     if (reconcile && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(next.state)) {
       const key = reconcileAttempt.current?.orderId === next.orderId
@@ -171,7 +173,8 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
         expectedTotalMinor: RESIDENCY_TRAINING_PRICE_MINOR,
         idempotencyKey: attempt.purchaseKey,
         returnTarget: sequentialBankTarget(attempt),
-        ...(!attempt.game ? { selection: trainingSelection(attempt) } : {}),
+        ...(!attempt.game ? { selection: trainingSelection(attempt) }
+          : attempt.game.targetKind === "NEW_GAME" ? { selection: attempt.game, expectedActivityPriceMinor: attempt.basePriceMinor } : {}),
       });
       if (!await ownsTrainingIntent(attempt, checkoutSessionIdentity)) return;
       if (result.ok && trainingOrderMatches(attempt, result.value.order)) {
@@ -239,7 +242,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
       {order && ["ACTIVATION_FAILED", "PAID_REQUIRES_REVIEW", "PAYMENT_FAILED", "EXPIRED", "CANCELLED"].includes(order.state)
         && <p role="status">Заказ требует проверки. Обратитесь в поддержку клуба.</p>}
       {(purchaseKey || orderReference) && !returnUrl && <button className="ph-residency-pilot-secondary" type="button" onClick={() => void verify()} disabled={busy}>Проверить исходный заказ</button>}
-      {returnUrl && <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(returnUrl).href}>Вернуться к выбранной тренировке</a>}
+      {returnUrl && <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(returnUrl).href}>{game ? "Вернуться к выбранной игре" : "Вернуться к выбранной тренировке"}</a>}
     </article>
   </main>;
 }

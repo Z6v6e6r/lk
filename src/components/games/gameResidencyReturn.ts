@@ -3,9 +3,11 @@ import { RESIDENCY_LIFECYCLE_PRODUCT_ID, type LifecycleOrder } from "../../resid
 import { activeTrainingOrder, sameResidencyGame, type GameIntent } from "../../residency/residencyTrainingSequence.ts";
 import { subscriptionPricePreview, subscriptionPriceSelectionKey, type SubscriptionPriceQuote, type SubscriptionPriceTarget } from "./subscriptionPricePreview.ts";
 
-export type VerifiedGamePurchase = { intent: GameIntent; order: LifecycleOrder; activeSubscriptionId: string };
+type RestoredGameIntent = Pick<GameIntent, "game" | "binding" | "basePriceMinor" | "orderId" | "startsAt" | "id">;
+export type VerifiedGamePurchase = { intent: GameIntent | RestoredGameIntent; order: LifecycleOrder;
+  activeSubscriptionId: string; restoredIdentity?: string };
 
-export function verifiedGamePurchase(intent: GameIntent, reference: string, read: {
+export function verifiedGamePurchase(intent: GameIntent | RestoredGameIntent, reference: string, read: {
   order: LifecycleOrder; activeSubscriptionId: string | null;
 }, now = Date.now()): VerifiedGamePurchase | null {
   return intent.id === reference && read.activeSubscriptionId && activeTrainingOrder(intent, read.order, now)

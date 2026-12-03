@@ -21,6 +21,7 @@ export type TrainingIntent = TrainingTarget & Attempt & { game?: never };
 export type GameIntent = Attempt & { game: SubscriptionPriceTarget; basePriceMinor: number; binding: string; startsAt: number };
 export type SequentialIntent = TrainingIntent | GameIntent;
 export const RESIDENCY_GAME_RETURN = "phResidencyGame";
+export const RESIDENCY_CREATE_ORDER_RETURN = "phResidencyCreateOrder";
 export const GAME_BANK_TARGET = "lk1game";
 export const GAME_BANK_RETURN = "phResidencyLifecycleGameReturn";
 
@@ -34,9 +35,12 @@ function validGameTarget(game: SubscriptionPriceTarget, basePriceMinor: number) 
       && game.subServiceIds.every(value => UUID.test(value)));
 }
 
-export function sameResidencyGame(intent: GameIntent, game: SubscriptionPriceTarget, basePriceMinor: number) {
+export function sameResidencyGame(intent: Pick<GameIntent, "game" | "basePriceMinor">, game: SubscriptionPriceTarget, basePriceMinor: number) {
+  const original = intent.game;
+  const left = original.targetKind === "NEW_GAME" ? { ...original, slotId: "" } : original;
+  const right = game.targetKind === "NEW_GAME" ? { ...game, slotId: "" } : game;
   return intent.basePriceMinor === basePriceMinor
-    && subscriptionPriceSelectionKey(intent.game) === subscriptionPriceSelectionKey(game);
+    && subscriptionPriceSelectionKey(left) === subscriptionPriceSelectionKey(right);
 }
 
 export function sequentialBankTarget(intent: SequentialIntent) {
