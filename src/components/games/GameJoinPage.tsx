@@ -784,7 +784,17 @@ function navigateBackFromGameJoin(cabinetUrl: string | null | undefined): void {
   window.location.href = buildCabinetHomeUrl(cabinetUrl);
 }
 
-export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJoinPageProps) {
+export default function GameJoinPage(props: GameJoinPageProps) {
+  const search = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  if (shouldHoldSplitRosterPaymentReturn(search)
+    || (LEGACY_ROSTER_BRIDGE_ENABLED && search.get(SPLIT_JOIN_QUERY_KEY) === "paid"
+      && search.get(PAYMENT_REF_QUERY_KEY)?.trim())) {
+    return <div className="game-empty game-pay-error" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>;
+  }
+  return <GameJoinPageContent {...props} />;
+}
+
+function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJoinPageProps) {
   const subscriptionUsageShadow = useSubscriptionUsageShadow();
   const subscriptionUsageShadowEnabled = subscriptionUsageShadow.enabled;
   const previewSubscriptionUsageShadow = subscriptionUsageShadow.preview;
@@ -1272,7 +1282,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         setDecisionError("Не удалось определить профиль или игру");
         return;
       }
-      if (target === "join" && isSplitPaymentGame(game)) {
+      if (target === "join") {
         const search = new URLSearchParams(window.location.search);
         const legacyRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
         if (shouldHoldSplitRosterPaymentReturn(search)
@@ -1330,6 +1340,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           ? existingSplitPayment.paymentUrl.trim()
           : "";
         setSubmitting(null);
+        if (LEGACY_ROSTER_BRIDGE_ENABLED && existingPaymentStatus === "PAYMENT_PENDING") {
+          setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+          return;
+        }
         if (existingPaymentStatus === "PAYMENT_PENDING" && existingPaymentUrl) {
           window.location.href = existingPaymentUrl;
           return;
@@ -1397,6 +1411,11 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         const existingPaymentUrl =
           typeof existingPayment?.paymentUrl === "string" ? existingPayment.paymentUrl.trim() : "";
 
+        if (LEGACY_ROSTER_BRIDGE_ENABLED && existingPaymentStatus === "PAYMENT_PENDING") {
+          setSubmitting(null);
+          setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+          return;
+        }
         if (existingPaymentStatus === "PAYMENT_PENDING" && existingPaymentUrl) {
           setSubmitting(null);
           window.location.href = existingPaymentUrl;
@@ -1590,6 +1609,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         if (paymentResult.data.checkoutStored) {
           const checkout = paymentResult.data;
           setSubmitting(null);
+          if (LEGACY_ROSTER_BRIDGE_ENABLED) {
+            setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+            return;
+          }
           if (!checkout.paymentUrl || !checkout.paymentRef || !checkout.bookingId) {
             setDecisionError("Не удалось открыть сохранённую оплату. Обновите карточку игры.");
             return;

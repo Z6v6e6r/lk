@@ -51,8 +51,10 @@ function compileExactFunction(path: string, name: string, bindings: Record<strin
   const declaration = source.statements.find((statement) =>
     ts.isFunctionDeclaration(statement) && statement.name?.text === name);
   assert.ok(declaration, `missing source function: ${name}`);
-  const code = ts.transpileModule(declaration.getText(source).replace(/^export /, ""), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  const definition = declaration.getText(source).replace(/^export (?:default )?/, "").replaceAll("import.meta.env", "buildEnv");
+  const code = ts.transpileModule(definition, {
+    fileName: path,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
   return new Function(...Object.keys(bindings), `${code}\nreturn ${name};`)(...Object.values(bindings));
 }
@@ -280,7 +282,7 @@ test("the two browser consumers retain only inline confirmation and exclude held
   assert.match(games, /shouldHoldSplitRosterPaymentReturn\(url.searchParams\)\)\s*\{[^}]*?return;[^]*?enqueuePendingPaymentSync\(paymentRef, bookingIdsFromUrl/);
   assert.match(games, /shouldHoldSplitRosterPaymentReturn\(new URLSearchParams\(window.location.search\)\)\)[^]*?return;[^]*?apiCommandPadelGameRoster\(gameRecordId, "JOIN_GAME"/);
   assert.match(invite, /LEGACY_ROSTER_BRIDGE_ENABLED \|\| shouldHoldSplitRosterPaymentRef\(paymentRef\)\)[^]*?return;[^]*?const freshRecordResult/);
-  assert.match(app, /shouldHoldSplitRosterPaymentReturn\(search\)\)[^]*?return;[^]*?processPendingPaymentSyncQueue\(\{/);
+  assert.match(app, /shouldHoldSplitRosterPaymentReturn\(search\)\) return;[^]*?processPendingPaymentSyncQueue\(\{/);
   assert.match(games, /apiConfirmPadelGameRosterPayment\(\s*gameRecordId, pendingConfirmation, managedGameLevelBaseUrl \?\? undefined,\s*\)/);
 });
 
@@ -297,7 +299,6 @@ test("the exact cabinet and Games callback bodies hold the original ref before a
     setRestoringPaidGame: (value: boolean) => assert.equal(value, false),
     setDecisionError: (message: string) => notices.push(message),
     setAutoOpenFromPaymentHandled: (value: boolean) => assert.equal(value, true),
-    setSplitRosterPaymentHeld: (value: boolean) => assert.equal(value, true),
     LEGACY_ROSTER_BRIDGE_ENABLED: false,
     shouldHoldSplitRosterPaymentRef,
     game: { id: "game-original" },
@@ -332,6 +333,51 @@ test("the exact cabinet and Games callback bodies hold the original ref before a
     }
   }
   assert.deepEqual(notices, Array(4).fill(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE));
+});
+
+test("recognized returns reach the read-only UI without mounting cabinet or writable game details", () => {
+  const mock = installStorageMock(new URLSearchParams({
+    [SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY]: "original-managed-ref",
+    joinGame: "game-original",
+    openGameId: "game-original",
+    splitJoin: "paid",
+  }).toString());
+  try {
+    const bindings = {
+      React: {
+        createElement: (type: unknown, props: unknown, content: unknown) => ({ type, props, content }),
+      },
+      shouldHoldSplitRosterPaymentReturn,
+      SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
+      LEGACY_ROSTER_BRIDGE_ENABLED: false,
+      SPLIT_JOIN_QUERY_KEY: "splitJoin",
+      PAYMENT_REF_QUERY_KEY,
+    };
+    for (const [path, name] of [
+      ["src/MyApp.tsx", "App"],
+      ["src/components/games/GamesPage.tsx", "GamesPage"],
+      ["src/components/games/GameJoinPage.tsx", "GameJoinPage"],
+    ]) {
+      const render = compileExactFunction(path, name, bindings);
+      const result = render({ gameId: "game-original", openGameId: "game-original" });
+      assert.equal(result.type, "div", path);
+      assert.equal(result.props.role, "status", path);
+      assert.equal(result.content, SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE, path);
+    }
+    assert.equal(mock.storage.size, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("stored bridge checkout URLs and projected pending links cannot re-enter payment", () => {
+  const games = readFileSync("src/components/games/GamesPage.tsx", "utf8");
+  const invite = readFileSync("src/components/games/GameJoinPage.tsx", "utf8");
+  for (const source of [games, invite]) {
+    assert.match(source, /if \(paymentResult.data.checkoutStored\) \{[^]*?if \(LEGACY_ROSTER_BRIDGE_ENABLED\)[^]*?SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE\);\s*return;/);
+    assert.match(source, /if \(LEGACY_ROSTER_BRIDGE_ENABLED && (?:pendingPaymentStatus|existingPaymentStatus) === "PAYMENT_PENDING"\) \{[^}]*?return;/);
+  }
+  assert.match(games, /LEGACY_ROSTER_BRIDGE_ENABLED \? \(\s*<div className="game-empty" role="status">\{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE\}<\/div>[^]*?navigateToExternalUrl\(detailsCurrentUserPendingSplitPaymentPaymentUrl\)/);
 });
 
 test("an inline original confirmation uses the provider tuple and the pinned managed endpoint once", async () => {

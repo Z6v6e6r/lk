@@ -80,7 +80,9 @@ export function shouldHoldSplitRosterPaymentRef(paymentRefRaw: string): boolean 
   return markedRef === paymentRef || Object.hasOwn(readAll(), paymentRef);
 }
 
-export function shouldHoldSplitRosterPaymentReturn(search: URLSearchParams): boolean {
+export function shouldHoldSplitRosterPaymentReturn(
+  search = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search),
+): boolean {
   return search.has(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)
     || shouldHoldSplitRosterPaymentRef(search.get(PAYMENT_REF_QUERY_KEY) ?? "");
 }

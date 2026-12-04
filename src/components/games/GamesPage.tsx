@@ -4893,7 +4893,14 @@ function getGeoErrorMessage(error: GeolocationPositionError): string {
   }
 }
 
-export default function GamesPage({
+export default function GamesPage(props: GamesPageProps) {
+  if (shouldHoldSplitRosterPaymentReturn()) {
+    return <div className="game-empty game-pay-error" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>;
+  }
+  return <GamesPageContent {...props} />;
+}
+
+function GamesPageContent({
   onBack,
   openGameId = null,
   openGameInvitationId = null,
@@ -14618,6 +14625,10 @@ export default function GamesPage({
       detailsSplitPaymentMetadata,
       splitPendingNowTs,
     );
+    if (LEGACY_ROSTER_BRIDGE_ENABLED && pendingPaymentStatus === "PAYMENT_PENDING") {
+      setGameRosterError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+      return;
+    }
     if (pendingPayment && isSplitPaymentReservationActive(pendingPayment.status) && !pendingPaymentExpired) {
       if (pendingPaymentStatus === "PAYMENT_PENDING" && pendingPaymentUrl) {
         navigateToExternalUrl(pendingPaymentUrl);
@@ -14798,13 +14809,15 @@ export default function GamesPage({
 
       if (paymentResult.data.checkoutStored) {
         const checkout = paymentResult.data;
+        if (LEGACY_ROSTER_BRIDGE_ENABLED) {
+          setGameRosterError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+          return;
+        }
         if (!checkout.paymentUrl || !checkout.paymentRef || !checkout.bookingId) {
           setGameRosterError("Не удалось открыть сохранённую оплату. Обновите карточку игры.");
           return;
         }
-        if (!LEGACY_ROSTER_BRIDGE_ENABLED) {
-          enqueuePendingPaymentSync(checkout.paymentRef, [checkout.bookingId], "details_split_join_pay_click");
-        }
+        enqueuePendingPaymentSync(checkout.paymentRef, [checkout.bookingId], "details_split_join_pay_click");
         if (!navigateToExternalUrl(checkout.paymentUrl)) {
           const refreshed = await apiFetchPadelGameRecord(gameRecordId, { cache: "no-store" });
           if (!isManagedJoinSessionCurrent()) return;
@@ -17648,17 +17661,21 @@ export default function GamesPage({
                         ? `Ожидаем оплату участия · осталось ${detailsCurrentUserPendingSplitPaymentCountdownLabel}`
                         : "Ожидаем оплату участия"}
                     </div>
-                    <button
-                      className="game-join-split-pay-option game-join-split-pay-option-primary"
-                      type="button"
-                      disabled={!detailsCurrentUserPendingSplitPaymentPaymentUrl}
-                      onClick={() => {
-                        if (!detailsCurrentUserPendingSplitPaymentPaymentUrl) return;
-                        navigateToExternalUrl(detailsCurrentUserPendingSplitPaymentPaymentUrl);
-                      }}
-                    >
-                      Оплатить
-                    </button>
+                    {LEGACY_ROSTER_BRIDGE_ENABLED ? (
+                      <div className="game-empty" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>
+                    ) : (
+                      <button
+                        className="game-join-split-pay-option game-join-split-pay-option-primary"
+                        type="button"
+                        disabled={!detailsCurrentUserPendingSplitPaymentPaymentUrl}
+                        onClick={() => {
+                          if (!detailsCurrentUserPendingSplitPaymentPaymentUrl) return;
+                          navigateToExternalUrl(detailsCurrentUserPendingSplitPaymentPaymentUrl);
+                        }}
+                      >
+                        Оплатить
+                      </button>
+                    )}
                     <button
                       data-lk-leave-action="GAME_LEAVE"
                       className="game-join-split-pay-option"

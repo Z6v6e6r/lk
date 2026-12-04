@@ -183,7 +183,6 @@ function AppContent() {
   const isAndroidTournamentMode = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
   const [view, setView] = useState<"auth" | "cabinet" | "tournaments">("auth");
   const [autoOpenFromPaymentHandled, setAutoOpenFromPaymentHandled] = useState(false);
-  const [splitRosterPaymentHeld, setSplitRosterPaymentHeld] = useState(false);
   const postAuthReturnUrl = useMemo(() => (
     typeof window === "undefined" ? null : readPostAuthReturnUrl(window.location.href)
   ), []);
@@ -712,7 +711,6 @@ function AppContent() {
       setView("auth");
       hideOverlay();
       setAutoOpenFromPaymentHandled(false);
-      setSplitRosterPaymentHeld(false);
     }
   }, [isAndroidTournamentMode, isAuthenticated, isRestoringSession]);
 
@@ -722,11 +720,7 @@ function AppContent() {
 
     const search = new URLSearchParams(window.location.search);
     const paymentRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
-    if (shouldHoldSplitRosterPaymentReturn(search)) {
-      setAutoOpenFromPaymentHandled(true);
-      setSplitRosterPaymentHeld(true);
-      return;
-    }
+    if (shouldHoldSplitRosterPaymentReturn(search)) return;
     if (!paymentRef) return;
 
     setAutoOpenFromPaymentHandled(true);
@@ -756,6 +750,7 @@ function AppContent() {
     if (typeof window === "undefined") return;
 
     const currentUrl = new URL(window.location.href);
+    if (shouldHoldSplitRosterPaymentReturn(currentUrl.searchParams)) return;
     const openGameId = currentUrl.searchParams.get(OPEN_GAME_QUERY_KEY)?.trim() || "";
     if (!openGameId) return;
 
@@ -771,11 +766,13 @@ function AppContent() {
   useEffect(() => {
     if (view !== "cabinet") return;
     if (typeof window === "undefined") return;
-    if (new URLSearchParams(window.location.search).get(PAYMENT_REF_QUERY_KEY)?.trim()) return;
+    const search = new URLSearchParams(window.location.search);
+    if (shouldHoldSplitRosterPaymentReturn(search) || search.get(PAYMENT_REF_QUERY_KEY)?.trim()) return;
 
     let cancelled = false;
 
     const runSync = async (source: string) => {
+      if (shouldHoldSplitRosterPaymentReturn()) return;
       const result = await processPendingPaymentSyncQueue({
         source,
         keepalive: true,
@@ -968,10 +965,6 @@ function AppContent() {
 
   if (view === "cabinet") {
     return (
-      <>
-        {splitRosterPaymentHeld && (
-          <div className="cabinet-flash-notice" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>
-        )}
         <Cabinet
         onOpenGames={(options?: OpenGamesOptions) => {
           const directGameId = (options?.gameId || options?.joinGameId || "").trim();
@@ -1049,8 +1042,7 @@ function AppContent() {
             "LKWidgetOnboarding",
             data,
           )}
-        />
-      </>
+      />
     );
   }
 
@@ -1061,6 +1053,9 @@ function AppContent() {
 }
 
 export default function App() {
+  if (shouldHoldSplitRosterPaymentReturn()) {
+    return <div className="cabinet-flash-notice" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>;
+  }
   const residencyPreviewOnly = import.meta.env.VITE_LK1_RESIDENCY_PREVIEW_ONLY === "true";
   if (!PUBLIC_GAME_STATION_ID && typeof window !== "undefined"
     && readResidencyLifecycleRoute(window.location.search, residencyPreviewOnly)) {
