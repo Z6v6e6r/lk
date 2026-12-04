@@ -85,6 +85,14 @@ export function isConfirmedPaymentReadbackBound(
   );
 }
 
+export function isResidencyParticipantPaymentRef(record: PadelGameRecord, paymentRef: string): boolean {
+  const metadata = record.metadata;
+  const split = metadata?.splitPayment;
+  if (!split || typeof split !== "object" || !("payments" in split) || !Array.isArray(split.payments)) return false;
+  return split.payments.some(row => row?.role === "PARTICIPANT" && row.paymentRef === paymentRef
+    && row.residencyOrderId === paymentRef);
+}
+
 export function isPersistedGamePaymentTerminal(record: PadelGameRecord): boolean {
   const status = toStringSafe(record.status)?.toUpperCase() ?? "";
   if (["CANCELLED", "CANCELED", "FAILED", "EXPIRED", "REJECTED"].includes(status)) return false;

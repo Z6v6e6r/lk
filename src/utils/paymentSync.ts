@@ -24,6 +24,7 @@ import {
   isConfirmedPaymentReadbackBound,
   isPaymentSyncRecordBoundToPaymentRef,
   isPersistedGamePaymentFailedTerminal,
+  isResidencyParticipantPaymentRef,
   isPersistedGamePaymentTerminal,
   resolvePaymentSyncExpectedGameId,
 } from "./paymentSyncDraftRecovery";
@@ -566,6 +567,12 @@ async function processPendingPaymentSyncQueueUnlocked(
           source,
           message: errorMessage,
         });
+        registerPendingPaymentSyncFailure(paymentRef, errorMessage);
+        failed.push({ paymentRef, error: errorMessage });
+        continue;
+      }
+      if (persistedRecord && isResidencyParticipantPaymentRef(persistedRecord, paymentRef)) {
+        const errorMessage = "Оплата участия ожидает подтверждения по исходной брони";
         registerPendingPaymentSyncFailure(paymentRef, errorMessage);
         failed.push({ paymentRef, error: errorMessage });
         continue;
