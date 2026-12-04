@@ -2,6 +2,7 @@ import type {
   PadelGameRecord,
   PadelGameRecordPayload,
 } from "./apiClient";
+import { moscowBookingEndIso } from "./bookingEndTime.ts";
 
 export interface RecoveredPendingPaidGameDraft {
   paymentRef: string;
@@ -203,7 +204,7 @@ export function buildPendingPaidGameDraftFromRecord(
         timeFrom,
         timeTo,
         timeFromIso: `${date}T${timeFrom}:00+03:00`,
-        timeToIso: `${date}T${timeTo}:00+03:00`,
+        timeToIso: moscowBookingEndIso(date, timeFrom, timeTo),
         durationMinutes: durationMinutes as number,
         slotId: null,
         bookingIds,

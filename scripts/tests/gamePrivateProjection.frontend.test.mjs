@@ -44,6 +44,7 @@ function scenario({ getFailure = 0, changedBinding = false, conflictPatch = 0, f
     detailsMaxPlayers: 8, detailsSplitShareCount: 4, detailsSplitPaymentMetadata: stale.metadata.splitPayment,
     profile: { clientId: ids.actor, clientPhone: phone(4) }, profileId: ids.actor, profilePhone: phone(4), profileName: 'Actor fixture', profilePhoto: null, profileGrade: 'D', profileRatingNumeric: 2,
     shareAmount: 0, paymentRef: 'fixture-payment', exerciseId: 'fixture-exercise',
+    sequential: false, recoveryOnly: false, residencyOrderId: undefined,
     SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES: 10,
     normalizePhoneForGame: value => value ? String(value).replace(/\D/g, '') : null,
     normalizeComparableId: value => typeof value === 'string' ? value.trim().toLowerCase() : null,

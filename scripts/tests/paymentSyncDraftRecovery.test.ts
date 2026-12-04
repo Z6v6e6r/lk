@@ -225,3 +225,13 @@ test("a Residency participant reference never confirms the organizer's paid draf
   assert.ok(participant > 0 && participant < organizer);
   assert.match(source.slice(participant, organizer), /registerPendingPaymentSyncFailure[\s\S]*continue;/);
 });
+
+test("an original draft closing at midnight keeps its start-day tariff and next-day end", () => {
+  const draft = buildPendingPaidGameDraftFromRecord({
+    ...pendingRecord,
+    booking: { ...pendingRecord.booking, timeFrom: "23:00", timeTo: "00:00", durationMinutes: 60 },
+  }, "pay-1");
+  assert.ok(draft);
+  assert.equal(draft.payload.booking.date, "2026-08-30");
+  assert.equal(draft.payload.booking.timeToIso, "2026-08-31T00:00:00+03:00");
+});
