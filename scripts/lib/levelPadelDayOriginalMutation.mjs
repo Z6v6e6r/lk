@@ -14,7 +14,10 @@ const writeOptions = { upsert: false, writeConcern: { w: "majority", j: true }, 
 
 function text(value, max = 180) {
   return typeof value === "string" && value.length > 0 && value.length <= max
-    && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+    && value.trim() === value && ![...value].some(character => {
+      const codePoint = character.codePointAt(0);
+      return codePoint < 32 || codePoint === 127;
+    });
 }
 
 function instant(value) {
