@@ -475,12 +475,12 @@ test("Piter selects, checks and stops its two projected screens", () => {
 test("the Piter projection maps the CUP key to the LK1 UUID without changing other stations", () => {
   const first = "a18eb91a-9c4a-48a5-b44e-fb890c1c5729";
   const second = "a18eb91a-9c4a-48a5-b44e-fb890c1c572a";
-  const stations = [{ stationId: "Piter", tournamentBroadcastTargets: {
+  const station = { stationId: "Piter", tournamentBroadcastTargets: {
     right_arena: first.toUpperCase(), left_arena: second,
-  } }];
+  } };
   const stationId = PITER_TOURNAMENT_BROADCAST_STATION_ID;
   const current = { [stationId]: first, "other-station": { boxId: "other-box" } };
-  assert.deepEqual(projectPiterBroadcastSettings(stations, current), {
+  assert.deepEqual(projectPiterBroadcastSettings(station, current), {
     "other-station": current["other-station"],
     [stationId]: {
       tournamentBroadcastBoxId: first,
@@ -488,11 +488,11 @@ test("the Piter projection maps the CUP key to the LK1 UUID without changing oth
     },
   });
   assert.equal(current[stationId], first);
-  assert.throws(() => projectPiterBroadcastSettings([...stations, ...stations], current));
-  assert.throws(() => projectPiterBroadcastSettings([{ stationId: stationId }], current));
-  assert.throws(() => projectPiterBroadcastSettings([{ stationId: "Piter", tournamentBroadcastTargets: {
+  assert.throws(() => projectPiterBroadcastSettings([station], current));
+  assert.throws(() => projectPiterBroadcastSettings({ stationId }, current));
+  assert.throws(() => projectPiterBroadcastSettings({ stationId: "Piter", tournamentBroadcastTargets: {
     right_arena: first, left_arena: first.toUpperCase(),
-  } }], current));
+  } }, current));
 });
 
 test("broadcast prepare requires Viva auth and accepts only a start target", () => {
