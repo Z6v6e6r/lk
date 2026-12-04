@@ -43,7 +43,9 @@ export function savePendingSplitRosterPaymentConfirmation(
 ): boolean {
   const paymentRef = value.paymentRef.trim();
   if (!paymentRef) return false;
-  return writeAll({ ...readAll(), [paymentRef]: { ...value, paymentRef } });
+  const records = readAll();
+  if (Object.hasOwn(records, paymentRef)) return false;
+  return writeAll({ ...records, [paymentRef]: { ...value, paymentRef } });
 }
 
 export function getPendingSplitRosterPaymentConfirmation(
@@ -77,7 +79,11 @@ export function shouldHoldSplitRosterPaymentRef(paymentRefRaw: string): boolean 
   const markedRef = typeof window !== "undefined" && window.location
     ? new URLSearchParams(window.location.search).get(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)?.trim()
     : null;
-  return markedRef === paymentRef || Object.hasOwn(readAll(), paymentRef);
+  return markedRef === paymentRef || hasSavedSplitRosterPaymentRef(paymentRef);
+}
+
+export function hasSavedSplitRosterPaymentRef(paymentRef: string): boolean {
+  return Object.hasOwn(readAll(), paymentRef);
 }
 
 export function shouldHoldSplitRosterPaymentReturn(

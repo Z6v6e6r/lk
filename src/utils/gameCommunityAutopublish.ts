@@ -16,6 +16,7 @@ import {
   getLetterGrade,
   parseNumericLevel,
 } from "./customFields";
+import { shouldHoldSplitRosterPaymentReturn } from "./splitRosterPaymentConfirmation";
 
 const inFlightAutopublishGameIds = new Set<string>();
 const RATING_LABELS = ["D", "D+", "C", "C+", "B", "B+", "A"] as const;
@@ -344,6 +345,7 @@ async function syncSingleGameCommunityAutopublish(
   record: PadelGameRecord,
   actor: CommunityActorPayload,
   communitiesById: Map<string, CommunityRecord>,
+  canStartPublication: () => boolean,
 ): Promise<void> {
   const baseMetadata = isRecordObject(record.metadata) ? { ...record.metadata } : {};
   const payload = getCommunityAutopublishPayload(baseMetadata) ?? {};
@@ -372,6 +374,7 @@ async function syncSingleGameCommunityAutopublish(
   });
 
   for (const communityId of pendingCommunityIds) {
+    if (!canStartPublication()) return;
     const response = await apiCreateCommunityFeedPost(communityId, {
       member: actor,
       kind: "GAME",
@@ -382,7 +385,7 @@ async function syncSingleGameCommunityAutopublish(
       ctaLabel: "Открыть игру",
       relatedGameId: record.id,
       relatedTournamentId: null,
-    });
+    }, canStartPublication);
 
     const communityName = getCommunityName(communityId, communitiesById, savedCommunitiesById);
     if (response.data?.id) {
@@ -431,6 +434,7 @@ async function syncSingleGameCommunityAutopublish(
     ...buildCommunityAutopublishMetadataFields(nextPayload),
   };
 
+  if (!canStartPublication()) return;
   await apiUpdatePadelGameRecord(record.id, {
     expectedUpdatedAt: record.updatedAt ?? null,
     metadata: nextMetadata,
@@ -439,7 +443,10 @@ async function syncSingleGameCommunityAutopublish(
 
 export async function syncGamesCommunityAutopublish(
   records: Array<PadelGameRecord | null | undefined>,
+  paymentContextCurrent: () => boolean = () => true,
 ): Promise<void> {
+  const canStartPublication = () => !shouldHoldSplitRosterPaymentReturn() && paymentContextCurrent();
+  if (!canStartPublication()) return;
   const eligibleRecords = Array.from(new Map(
     records
       .filter(shouldAutopublishGame)
@@ -454,6 +461,7 @@ export async function syncGamesCommunityAutopublish(
 
   try {
     const actor = await resolveCommunityActor(eligibleRecords[0]);
+    if (!canStartPublication()) return;
     const normalizedPhone = normalizePhoneForGame(actor.phone ?? null);
     const communitiesResult = (
       actor.id || normalizedPhone
@@ -469,7 +477,8 @@ export async function syncGamesCommunityAutopublish(
     );
 
     for (const record of eligibleRecords) {
-      await syncSingleGameCommunityAutopublish(record, actor, communitiesById);
+      if (!canStartPublication()) break;
+      await syncSingleGameCommunityAutopublish(record, actor, communitiesById, canStartPublication);
     }
   } finally {
     eligibleRecords.forEach((record) => {

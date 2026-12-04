@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import ts from "typescript";
 import {
   getPendingSplitRosterPaymentConfirmation,
+  hasSavedSplitRosterPaymentRef,
   PAYMENT_REF_QUERY_KEY,
   readCurrentGenericGamePaymentReturn,
   removePendingSplitRosterPaymentConfirmation,
@@ -86,6 +87,16 @@ function compileExactHookCallback(
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   return new Function(...Object.keys(bindings), `${code}\nreturn execute;`)(...Object.values(bindings));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((finish) => { resolve = finish; });
+  return { promise, resolve };
+}
+
+function showManagedReturn() {
+  window.location.search = new URLSearchParams({ [SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY]: "managed-B" }).toString();
 }
 
 test("split payment confirmation survives a payment redirect and can be consumed", () => {
@@ -245,6 +256,18 @@ test("old and incomplete rows stay held when no current confirmation tuple can b
     assert.equal(shouldHoldSplitRosterPaymentReturn(search), true);
     assert.equal(getPendingSplitRosterPaymentConfirmation(ref), null);
     assert.equal(mock.storage.get(STORAGE_KEY), saved);
+    assert.equal(hasSavedSplitRosterPaymentRef(ref), true);
+    assert.equal(savePendingSplitRosterPaymentConfirmation({
+      paymentRef: ref,
+      gameId: "game-next",
+      reservationId: "reserve-next",
+      operationType: "TRANSACTION",
+      operationId: "operation-next",
+      bookingId: "booking-next",
+      clientId: null,
+      createdAt: new Date().toISOString(),
+    }), false);
+    assert.equal(mock.storage.get(STORAGE_KEY), saved);
     assert.equal(shouldHoldSplitRosterPaymentReturn(new URLSearchParams({ [PAYMENT_REF_QUERY_KEY]: "ordinary-create-ref" })), false);
   } finally {
     mock.restore();
@@ -267,11 +290,316 @@ test("forced recovery and a retained queue item for the managed return do not cl
     const skipped = { processed: 0, pending: 1, resolved: [], failed: [] };
     const processQueue = compileExactFunction("src/utils/paymentSync.ts", "processPendingPaymentSyncQueueUnlocked", {
       toStringSafe: String,
-      shouldHoldSplitRosterPaymentRef,
+      readCurrentGenericGamePaymentReturn,
       buildSkippedPaymentSyncResult: () => skipped,
     });
     assert.deepEqual(await processQueue({ forcePaymentRef: ref }), skipped);
     assert.equal(mock.storage.size, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the forced callback cannot take a different pending ref when its own item is exhausted", () => {
+  const itemA = { paymentRef: "ordinary-A", nextAttemptTs: 0, createdAt: "2020", exhausted: true };
+  const itemB = { paymentRef: "ordinary-background", nextAttemptTs: 0, createdAt: "2020", exhausted: false };
+  const claim = compileExactFunction("src/utils/paymentSync.ts", "claimQueueItems", {
+    readQueue: () => ({ [itemA.paymentRef]: itemA, [itemB.paymentRef]: itemB }),
+    shouldHoldSplitRosterPaymentRef: () => false,
+    shouldClaimPaymentSyncItem: (item: { exhausted: boolean }) => !item.exhausted,
+    claimedPaymentRefs: new Set<string>(),
+  });
+  assert.deepEqual(claim(itemA.paymentRef, 1, ["booking-A"]), []);
+  assert.deepEqual(claim(null, 1), [itemB]);
+});
+
+test("generic recovery rechecks the context after lookup and exercise recovery and preserves dispatched originals", async () => {
+  const ref = "ordinary-A";
+  const scenarios = [
+    { changeAt: "lookup", action: "other-managed", forced: true, posts: 0, resolved: 0, returned: 0 },
+    { changeAt: "exercise", action: "other-managed", forced: true, posts: 0, resolved: 0, returned: 0 },
+    { changeAt: "exercise", action: "other-ordinary", forced: true, posts: 0, resolved: 0, returned: 0 },
+    { changeAt: "exercise", action: "other-managed", forced: false, posts: 0, resolved: 0, returned: 0 },
+    { changeAt: "exercise", action: "same-ref-row", forced: true, posts: 0, resolved: 0, returned: 0 },
+    { changeAt: "exercise", action: "unchanged", forced: true, posts: 1, resolved: 1, returned: 1 },
+    { changeAt: "confirm", action: "other-managed", forced: true, posts: 1, resolved: 0, returned: 0 },
+    { changeAt: "confirm", action: "same-ref-row", forced: true, posts: 1, resolved: 0, returned: 0 },
+    { changeAt: "confirmReadback", action: "other-managed", forced: true, posts: 1, resolved: 0, returned: 0 },
+    { changeAt: "concurrentReadback", action: "other-managed", forced: true, posts: 1, resolved: 0, returned: 0 },
+  ];
+  for (const scenario of scenarios) {
+    const mock = installStorageMock(scenario.forced ? new URLSearchParams({ [PAYMENT_REF_QUERY_KEY]: ref }).toString() : "");
+    try {
+      const stepStarted = deferred<void>();
+      const continueStep = deferred<void>();
+      const item = { paymentRef: ref, bookingIds: ["booking-A"], attempts: 4 };
+      const record = { id: "game-A", status: "PAYMENT_PENDING" };
+      const terminal = { ...record, status: "PAID" };
+      let lookups = 0;
+      const posts: string[] = [];
+      const resolved: string[] = [];
+      const failures: string[] = [];
+      const store = { [ref]: item };
+      const claims = new Set([ref]);
+      async function pause(step: string) {
+        if (scenario.changeAt !== step) return;
+        stepStarted.resolve();
+        await continueStep.promise;
+      }
+      const processQueue = compileExactFunction("src/utils/paymentSync.ts", "processPendingPaymentSyncQueueUnlocked", {
+        toStringSafe: (value: unknown) => value ?? null,
+        readCurrentGenericGamePaymentReturn,
+        shouldHoldSplitRosterPaymentRef,
+        shouldHoldSplitRosterPaymentReturn,
+        DEFAULT_MAX_BATCH: 4,
+        parseBookingIds: (value: string[]) => value,
+        enqueuePendingPaymentSync: () => {},
+        claimQueueItems: () => [item],
+        unique: (values: string[]) => [...new Set(values)],
+        resolvePaymentSyncLookupMode: () => "combined",
+        trackPaymentConfirmEvent: () => {},
+        apiFetchPadelGameByPaymentRef: async () => {
+          lookups += 1;
+          if (lookups === 1) {
+            await pause("lookup");
+            return { data: record };
+          }
+          await pause(scenario.changeAt === "concurrentReadback" ? "concurrentReadback" : "confirmReadback");
+          return { data: terminal };
+        },
+        isPaymentSyncRecordBoundToPaymentRef: () => true,
+        isPersistedGamePaymentTerminal: (game: typeof record) => game.status === "PAID",
+        isPersistedGamePaymentFailedTerminal: () => false,
+        buildPendingPaidGameDraftFromRecord: () => ({ payload: { gameId: record.id, paymentRef: ref } }),
+        getExistingBookingIdsFromPayload: () => ["booking-A"],
+        buildConfirmPayload: (draft: { payload: unknown }) => draft.payload,
+        collectPaymentSyncPayloadExerciseIds: () => [],
+        recoverGameExerciseId: async () => {
+          await pause("exercise");
+          return scenario.action === "same-ref-row" && scenario.changeAt === "exercise"
+            ? { ok: false, message: "Recovery unavailable" }
+            : { ok: true, exerciseId: "exercise-A", source: "viva_bookings", bookingIds: ["booking-A"] };
+        },
+        attachPaymentSyncExerciseId: (payload: unknown) => payload,
+        apiConfirmPadelGamePayment: async (payload: { paymentRef: string }) => {
+          posts.push(payload.paymentRef);
+          await pause("confirm");
+          if (scenario.changeAt === "concurrentReadback") {
+            return { data: null, error: { message: "Uncertain response" }, status: 503 };
+          }
+          return { data: terminal };
+        },
+        isConfirmedPaymentReadbackBound: (game: { id: string }, context: { paymentRef: string; gameId: string; bookingIds: string[] }) =>
+          game.id === context.gameId && context.paymentRef === ref && context.bookingIds.join() === "booking-A",
+        resolvePaymentSyncExpectedGameId: () => record.id,
+        registerPendingPaymentSyncFailure: (ref: string) => failures.push(ref),
+        markPendingPaymentSyncResolved: (ref: string) => { resolved.push(ref); delete store[ref]; },
+        claimedPaymentRefs: claims,
+        readQueue: () => store,
+        isPaymentSyncExhausted: () => false,
+      });
+      const resultPromise = processQueue(scenario.forced ? { forcePaymentRef: ref, maxItems: 1 } : undefined);
+      await stepStarted.promise;
+      if (scenario.action === "other-managed") showManagedReturn();
+      if (scenario.action === "other-ordinary") window.location.search = `?${PAYMENT_REF_QUERY_KEY}=ordinary-C`;
+      if (scenario.action === "same-ref-row") mock.storage.set(STORAGE_KEY, JSON.stringify({ [ref]: null }));
+      const before = window.location.href;
+      continueStep.resolve();
+      const result = await resultPromise;
+      assert.deepEqual(posts, scenario.posts ? [ref] : []);
+      assert.deepEqual(resolved, scenario.resolved ? [ref] : []);
+      assert.equal(result.resolved.length, scenario.returned);
+      assert.deepEqual(failures, []);
+      assert.equal(result.pending, scenario.resolved ? 0 : 1);
+      if (!scenario.resolved) assert.equal(store[ref].attempts, 4);
+      assert.equal(claims.size, 0);
+      assert.equal(window.location.href, before);
+      assert.deepEqual(mock.historyChanges, []);
+    } finally {
+      mock.restore();
+    }
+  }
+});
+
+test("the mounted game roster abandons a late Viva result before deriving a legacy PATCH", async () => {
+  const mock = installStorageMock();
+  try {
+    const viva = deferred<{ data: unknown }>();
+    let responseReads = 0;
+    const effect = compileExactHookCallback(
+      "src/components/games/GamesPage.tsx", "useEffect", 'reason: "recent_paid_create"', {
+        shouldHoldSplitRosterPaymentReturn,
+        levelGameJoinEnabled: false,
+        subscriptionUsageShadowEnabled: false,
+        step: "chat",
+        activeGameRecord: { id: "game-A" },
+        isReadOnlySyntheticGame: false,
+        detailsNeedsVivaRosterSync: true,
+        updatingGameRoster: false,
+        isDetailsSplitPaymentGame: true,
+        detailsSourceParticipants: [],
+        detailsLeaveEvents: [],
+        resolveGameVivaExerciseId: () => "exercise-A",
+        shouldSkipRecentSplitGameRosterSync: () => false,
+        trackRosterSyncEvent: () => {},
+        apiFetchTournamentParticipants: () => viva.promise,
+        extractExerciseBookingRows: () => { responseReads += 1; return []; },
+      },
+    );
+    const cleanup = effect();
+    showManagedReturn();
+    viva.resolve({ data: {} });
+    await setImmediate();
+    assert.equal(responseReads, 0);
+    cleanup();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("manual recovery and standalone JOIN suppress effects when the read finishes on a managed return", async () => {
+  const mock = installStorageMock();
+  try {
+    const awaitingViva = deferred<{ paid: boolean; paymentUrl: string }>();
+    let recoveryWrites = 0;
+    let redirects = 0;
+    const manualRecovery = compileExactHookCallback(
+      "src/components/games/GamesPage.tsx", "useCallback", "const paymentUrlToOpen =", {
+        shouldHoldSplitRosterPaymentReturn,
+        SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
+        retryingPayment: false,
+        setRetryingPayment: () => {},
+        setGameRecordError: () => {},
+        resolveGamePaymentByVivaBookings: () => awaitingViva.promise,
+        activeGameRecord: { id: "game-A" },
+        gamePaymentUrl: null,
+        gameSnapshot: null,
+        apiUpdatePadelGameRecord: () => { recoveryWrites += 1; },
+        navigateToExternalUrl: () => { redirects += 1; },
+      },
+    );
+    const recovery = manualRecovery();
+    showManagedReturn();
+    awaitingViva.resolve({ paid: false, paymentUrl: "https://checkout.invalid/original" });
+    await recovery;
+    assert.equal(recoveryWrites, 0);
+    assert.equal(redirects, 0);
+    assert.deepEqual(mock.historyChanges, []);
+
+    window.location.search = "";
+    const awaitingGame = deferred<{ data: { id: string } }>();
+    const join = compileExactHookCallback(
+      "src/components/games/GameJoinPage.tsx", "useCallback", "const stopForSplitReturn =", {
+        subscriptionUsageShadowEnabled: false,
+        game: { id: "game-A" },
+        profile: { phone: "fixture-actor" },
+        shouldHoldStandaloneSplitJoinReturn: shouldHoldSplitRosterPaymentReturn,
+        SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
+        setSubmitting: () => {},
+        setDecisionError: () => {},
+        normalizePhone: String,
+        apiFetchPadelGameRecord: () => awaitingGame.promise,
+        apiCommandPadelGameRoster: () => assert.fail("stale JOIN_GAME"),
+        apiCreatePadelSplitParticipantPayment: () => assert.fail("stale checkout"),
+      },
+    );
+    const pendingJoin = join("join");
+    showManagedReturn();
+    awaitingGame.resolve({ data: { id: "game-A" } });
+    await pendingJoin;
+    assert.equal(mock.storage.size, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a HOLD after the initiating checkout dispatch stops subsequent poll and transport attempts", async () => {
+  const mock = installStorageMock();
+  try {
+    const calls: string[] = [];
+    const request = compileExactFunction("src/utils/apiClient.ts", "requestPadelSplitJoinWithPendingPoll", {
+      requestPadelSplitPayment: async (split: { operationId: string }) => {
+        calls.push(split.operationId);
+        return { data: { pending: true }, status: 202 };
+      },
+      resolvePadelSplitPendingError: (payload: { pending?: boolean }) => payload.pending,
+    });
+    const result = await request(
+      { operationId: "original-op", path: "/synthetic-split" }, "https://checkout.invalid/",
+      { paymentMode: "subscription" }, {
+        delaysMs: [1, 2],
+        wait: async () => { showManagedReturn(); },
+        sessionStillCurrent: () => !shouldHoldSplitRosterPaymentReturn(),
+      },
+    );
+    assert.deepEqual(calls, ["original-op"]);
+    assert.equal(result.status, 202);
+
+    const raw = compileExactFunction("src/utils/apiClient.ts", "rawRequest", { API_BASE: "https://checkout.invalid/" });
+    const stopped = await raw("/synthetic-community", {
+      method: "POST",
+      canStartRequest: () => !shouldHoldSplitRosterPaymentReturn(),
+    });
+    assert.equal(stopped.status, 499);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("community publication stops new posts on HOLD and preserves an already accepted original receipt", async () => {
+  const mock = installStorageMock();
+  try {
+    for (const alreadyDispatched of [false, true]) {
+      window.location.search = "";
+      const feedStarted = deferred<void>();
+      const committedPost = deferred<{ data: { id: string } }>();
+      const actorRead = deferred<{ id: string }>();
+      const events: string[] = [];
+      const held = () => !shouldHoldSplitRosterPaymentReturn();
+      const single = compileExactFunction("src/utils/gameCommunityAutopublish.ts", "syncSingleGameCommunityAutopublish", {
+        isRecordObject: (value: unknown) => Boolean(value),
+        getCommunityAutopublishPayload: () => ({}),
+        extractCommunityAutopublishSelectionState: () => ({ selectedCommunityIds: ["one", "two"] }),
+        extractCommunityAutopublishPostsMap: () => ({}),
+        extractCommunityAutopublishSavedCommunities: () => [],
+        getCommunityName: String,
+        extractGameCustomTitle: () => null,
+        buildCommunityGamePostBody: () => "synthetic",
+        buildCommunityGamePreviewLabel: () => "synthetic",
+        buildCommunityAutopublishMetadataFields: (payload: unknown) => ({ publication: payload }),
+        apiCreateCommunityFeedPost: (communityId: string) => {
+          events.push(`post ${communityId}`);
+          feedStarted.resolve();
+          return committedPost.promise;
+        },
+        apiUpdatePadelGameRecord: (gameId: string, patch: { metadata: { publication: { posts: unknown } } }) => {
+          events.push(`receipt ${gameId}`);
+          assert.deepEqual(patch.metadata.publication.posts, { one: "original-post" });
+        },
+      });
+      if (alreadyDispatched) {
+        const run = single({ id: "game-A", metadata: {} }, { id: "actor-A" }, new Map(), held);
+        await feedStarted.promise;
+        showManagedReturn();
+        committedPost.resolve({ data: { id: "original-post" } });
+        await run;
+      assert.deepEqual(events, ["post one"]);
+      } else {
+        const run = compileExactFunction("src/utils/gameCommunityAutopublish.ts", "syncGamesCommunityAutopublish", {
+          shouldHoldSplitRosterPaymentReturn,
+          shouldAutopublishGame: () => true,
+          inFlightAutopublishGameIds: new Set<string>(),
+          resolveCommunityActor: () => actorRead.promise,
+          syncSingleGameCommunityAutopublish: single,
+          apiFetchCommunities: () => assert.fail("stale publication target lookup"),
+        });
+        const pending = run([{ id: "game-A", metadata: {} }]);
+        showManagedReturn();
+        actorRead.resolve({ id: "actor-A" });
+        await pending;
+        assert.deepEqual(events, []);
+      }
+    }
   } finally {
     mock.restore();
   }
@@ -365,7 +693,12 @@ test("recognized returns reach the read-only UI without mounting cabinet or writ
       ["src/components/games/GamesPage.tsx", "GamesPage"],
       ["src/components/games/GameJoinPage.tsx", "GameJoinPage"],
     ]) {
-      const render = compileExactFunction(path, name, bindings);
+      const render = compileExactFunction(path, name, {
+        ...bindings,
+        shouldHoldStandaloneSplitJoinReturn: compileExactFunction(
+          "src/components/games/GameJoinPage.tsx", "shouldHoldStandaloneSplitJoinReturn", bindings,
+        ),
+      });
       const result = render({ gameId: "game-original", openGameId: "game-original" });
       assert.equal(result.type, "div", path);
       assert.equal(result.props.role, "status", path);
@@ -412,7 +745,7 @@ test("stored bridge checkout URLs and projected pending links cannot re-enter pa
   const games = readFileSync("src/components/games/GamesPage.tsx", "utf8");
   const invite = readFileSync("src/components/games/GameJoinPage.tsx", "utf8");
   for (const source of [games, invite]) {
-    assert.match(source, /if \(paymentResult.data.checkoutStored\) \{[^]*?if \(LEGACY_ROSTER_BRIDGE_ENABLED\)[^]*?SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE\);\s*return;/);
+    assert.match(source, /if \(paymentResult.data.checkoutStored\) \{[^]*?if \(LEGACY_ROSTER_BRIDGE_ENABLED(?: \|\| !canContinueSplitJoin\(\))?\)[^]*?SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE\);\s*return;/);
     assert.match(source, /if \(LEGACY_ROSTER_BRIDGE_ENABLED && (?:pendingPaymentStatus|existingPaymentStatus) === "PAYMENT_PENDING"\) \{[^}]*?return;/);
   }
   assert.match(games, /LEGACY_ROSTER_BRIDGE_ENABLED \? \(\s*<div className="game-empty" role="status">\{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE\}<\/div>[^]*?navigateToExternalUrl\(detailsCurrentUserPendingSplitPaymentPaymentUrl\)/);

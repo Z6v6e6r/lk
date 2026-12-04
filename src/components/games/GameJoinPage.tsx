@@ -35,6 +35,7 @@ import {
 } from "../../utils/customFields";
 import { PAYMENT_REF_QUERY_KEY } from "../../utils/paymentSync";
 import {
+  hasSavedSplitRosterPaymentRef,
   readCurrentGenericGamePaymentReturn,
   removePendingSplitRosterPaymentConfirmation,
   savePendingSplitRosterPaymentConfirmation,
@@ -785,11 +786,15 @@ function navigateBackFromGameJoin(cabinetUrl: string | null | undefined): void {
   window.location.href = buildCabinetHomeUrl(cabinetUrl);
 }
 
-export default function GameJoinPage(props: GameJoinPageProps) {
+function shouldHoldStandaloneSplitJoinReturn(): boolean {
   const search = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-  if (shouldHoldSplitRosterPaymentReturn(search)
+  return shouldHoldSplitRosterPaymentReturn(search)
     || (LEGACY_ROSTER_BRIDGE_ENABLED && search.get(SPLIT_JOIN_QUERY_KEY) === "paid"
-      && search.get(PAYMENT_REF_QUERY_KEY)?.trim())) {
+      && Boolean(search.get(PAYMENT_REF_QUERY_KEY)?.trim()));
+}
+
+export default function GameJoinPage(props: GameJoinPageProps) {
+  if (shouldHoldStandaloneSplitJoinReturn()) {
     return <div className="game-empty game-pay-error" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>;
   }
   return <GameJoinPageContent {...props} />;
@@ -956,7 +961,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
     let alive = true;
     void apiFetchTournamentParticipants(exerciseId, { sanitize: false })
       .then((result) => {
-        if (!alive || !result.data) return;
+        if (!alive || shouldHoldStandaloneSplitJoinReturn() || !result.data) return;
 
         const vivaPlayers = extractExerciseBookingRows(result.data)
           .map((item) => normalizeVivaBookingParticipant(item))
@@ -995,7 +1000,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           ...(waitlistChanged ? { waitlist: nextWaitlist } : {}),
           ...(nextMetadata ? { metadata: nextMetadata } : {}),
         }).then(async (patchResult) => {
-          if (!alive) return;
+          if (!alive || shouldHoldStandaloneSplitJoinReturn()) return;
           const patchedRecord = patchResult.data;
           if (patchedRecord?.id) {
             setGame((prev) => (prev ? mergeRecord(prev, patchedRecord) : patchedRecord));
@@ -1004,7 +1009,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           const authoritative = patchResult.status === 409
             ? { data: patchResult.conflictRecord ?? null }
             : await apiFetchPadelGameRecord(game.id);
-          if (!alive || !authoritative.data?.id) return;
+          if (!alive || shouldHoldStandaloneSplitJoinReturn() || !authoritative.data?.id) return;
           const canonical = authoritative.data;
           setGame((prev) => (prev?.id === game.id ? canonical : prev));
         });
@@ -1293,15 +1298,13 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
         setDecisionError("Не удалось определить профиль или игру");
         return;
       }
-      if (target === "join") {
-        const search = new URLSearchParams(window.location.search);
-        const legacyRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
-        if (shouldHoldSplitRosterPaymentReturn(search)
-          || (LEGACY_ROSTER_BRIDGE_ENABLED && legacyRef && search.get(SPLIT_JOIN_QUERY_KEY) === "paid")) {
-          setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
-          return;
-        }
-      }
+      const stopForSplitReturn = () => {
+        if (!shouldHoldStandaloneSplitJoinReturn()) return false;
+        setSubmitting(null);
+        setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+        return true;
+      };
+      if (stopForSplitReturn()) return;
 
       if (target === "join" && explicitSplitPaymentMode === "subscription"
         && joinPricePreview.bySubscriptionId[String(explicitClientSubscriptionId || "")]?.state !== "available") {
@@ -1319,10 +1322,12 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
       setDecisionError(null);
 
       const freshRecordResult = await apiFetchPadelGameRecord(game.id);
+      if (stopForSplitReturn()) return;
       let actualGame = freshRecordResult.data ?? game;
 
       if (target === "decline") {
         const leaveResult = await apiLeavePadelGameAsCurrentUser(actualGame.id);
+        if (stopForSplitReturn()) return;
         setSubmitting(null);
         if (leaveResult.error || !leaveResult.data) {
           setDecisionError(leaveResult.error?.message || "Не удалось покинуть игру");
@@ -1389,12 +1394,14 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           actualGame.id,
           currentParticipants.length < maxPlayers ? "JOIN_GAME" : "JOIN_WAITLIST",
         );
+        if (stopForSplitReturn()) return;
         if (commandResult.error) {
           setSubmitting(null);
           setDecisionError(commandResult.error.message || "Не удалось обновить участие");
           return;
         }
         const reloaded = await apiFetchPadelGameRecord(actualGame.id);
+        if (stopForSplitReturn()) return;
         if (reloaded.data) {
           setGame(reloaded.data);
           notifyGameRecordUpdated(reloaded.data, "game_join_canonical_command");
@@ -1443,6 +1450,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
 
         if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
           const reservation = await apiCommandPadelGameRoster(actualGame.id, "JOIN_GAME");
+          if (stopForSplitReturn()) return;
           canonicalReservationId = reservation.data?.reservationId ?? null;
           if (
             reservation.error
@@ -1454,6 +1462,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
             return;
           }
           const reservedRecord = await apiFetchPadelGameRecord(actualGame.id);
+          if (stopForSplitReturn()) return;
           if (reservedRecord.data) {
             actualGame = reservedRecord.data;
             setGame(reservedRecord.data);
@@ -1564,6 +1573,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           }
           resolvedClientSubscriptionId = requestedClientSubscriptionId;
         }
+        if (stopForSplitReturn()) return;
         const paymentResult = await apiCreatePadelSplitParticipantPayment(actualGame.id, {
           date: bookingDate,
           fromTime: bookingFromTime,
@@ -1593,9 +1603,10 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           expectedPricingPolicy: isRecord(splitPaymentMeta.pricingPolicy)
             ? splitPaymentMeta.pricingPolicy
             : null,
-        });
+        }, undefined, () => !shouldHoldStandaloneSplitJoinReturn());
 
         if (paymentResult.error || !paymentResult.data) {
+          if (stopForSplitReturn()) return;
           setSubmitting(null);
           const dailyLimitMessage = resolvedPaymentMode === "subscription"
             ? resolveSubscriptionCategoryDailyLimitErrorMessage(paymentResult.error)
@@ -1620,6 +1631,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
         if (paymentResult.data.checkoutStored) {
           const checkout = paymentResult.data;
           setSubmitting(null);
+          if (stopForSplitReturn()) return;
           if (LEGACY_ROSTER_BRIDGE_ENABLED) {
             setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
             return;
@@ -1665,7 +1677,13 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
             createdAt: new Date().toISOString(),
           };
           const isPaidWithoutRedirect = !paymentResult.data.paymentUrl && paymentResult.data.toPay <= 0;
+          if (hasSavedSplitRosterPaymentRef(paymentRef)) {
+            setSubmitting(null);
+            setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+            return;
+          }
           const confirmationStored = savePendingSplitRosterPaymentConfirmation(pendingConfirmation);
+          if (stopForSplitReturn()) return;
           if (!confirmationStored && !isPaidWithoutRedirect) {
             setSubmitting(null);
             setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
@@ -1679,7 +1697,9 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
               return;
             }
             removePendingSplitRosterPaymentConfirmation(paymentRef);
+            if (stopForSplitReturn()) return;
             const confirmedRecord = await apiFetchPadelGameRecord(actualGame.id);
+            if (stopForSplitReturn()) return;
             if (confirmedRecord.data) {
               setGame(confirmedRecord.data);
               notifyGameRecordUpdated(confirmedRecord.data, "game_join_split_confirmed_canonical");
@@ -1700,7 +1720,9 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           return;
         }
 
+        if (stopForSplitReturn()) return;
         const confirmedBase = await apiFetchPadelGameRecord(actualGame.id, { retries: 0, cache: "no-store" });
+        if (stopForSplitReturn()) return;
         if (confirmedBase.error || confirmedBase.data?.id !== actualGame.id
           || resolveGameExerciseId(confirmedBase.data) !== (paymentResult.data.exerciseId || exerciseId)) {
           setSubmitting(null);
@@ -1817,6 +1839,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           waitlist,
           metadata,
         });
+        if (stopForSplitReturn()) return;
 
         if (updateResult.conflictRecord) {
           const canonical = updateResult.conflictRecord;

@@ -1330,6 +1330,9 @@ async function requestCommunityMutation<T>(
   options = {
     ...options,
     auth: Boolean(readAuthToken()),
+    ...(options.canStartRequest ? {
+      nonRetryableStatuses: [...(options.nonRetryableStatuses ?? []), 499],
+    } : {}),
     ...(!allowFallback ? { retries: 0 } : {}),
   };
   const baseUrls = buildCommunityMutationBaseUrls();
@@ -1665,7 +1668,9 @@ function eventRegistrationError(response: ApiResult<unknown>): ApiResult<Communi
   } : null);
 }
 
-export async function apiAddCommunityMember(communityId: string, payload: JoinCommunityPayload) {
+export async function apiAddCommunityMember(
+  communityId: string, payload: JoinCommunityPayload, canStartRequest?: () => boolean,
+) {
   const normalizedCommunityId = communityId.trim();
   if (!normalizedCommunityId) {
     return errorResult<CommunityActionResponse>(400, "Не указан communityId", null);
@@ -1674,6 +1679,7 @@ export async function apiAddCommunityMember(communityId: string, payload: JoinCo
   const response = await requestCommunityMutation<unknown>(`/lk/communities/${encodeURIComponent(normalizedCommunityId)}/add-member`, {
     method: "POST",
     retries: 1,
+    canStartRequest,
     body: JSON.stringify({
       member: buildMemberPayload(payload.member),
       eventRegistration: payload.eventRegistration,
@@ -1696,7 +1702,10 @@ export async function apiAddCommunityMember(communityId: string, payload: JoinCo
   };
 }
 
-export async function apiJoinCommunityByInvite(payload: JoinCommunityByInvitePayload, options: { allowFallback?: boolean } = {}) {
+export async function apiJoinCommunityByInvite(
+  payload: JoinCommunityByInvitePayload,
+  options: { allowFallback?: boolean; canStartRequest?: () => boolean } = {},
+) {
   const inviteCode = extractCommunityInviteCode(payload.inviteCode || payload.inviteLink || "") || null;
   const inviteLink = buildCommunityInviteLink(inviteCode) || payload.inviteLink?.trim() || null;
   if (!inviteCode && !inviteLink) {
@@ -1706,6 +1715,7 @@ export async function apiJoinCommunityByInvite(payload: JoinCommunityByInvitePay
   const response = await requestCommunityMutation<unknown>("/lk/communities/join-by-invite", {
     method: "POST",
     retries: 1,
+    canStartRequest: options.canStartRequest,
     body: JSON.stringify({
       inviteCode,
       inviteLink,
@@ -1834,6 +1844,7 @@ export async function apiFetchCommunityFeed(
 export async function apiCreateCommunityFeedPost(
   communityId: string,
   payload: CreateCommunityFeedPostPayload,
+  canStartRequest?: () => boolean,
 ) {
   const normalizedCommunityId = communityId.trim();
   if (!normalizedCommunityId) {
@@ -1846,6 +1857,7 @@ export async function apiCreateCommunityFeedPost(
       method: "POST",
       auth: true,
       retries: 1,
+      canStartRequest,
       body: JSON.stringify({
         member: buildMemberPayload(payload.member),
         kind: payload.kind,

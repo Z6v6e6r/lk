@@ -19,7 +19,11 @@ import {
   collectPaymentSyncPayloadExerciseIds,
 } from "./paymentSyncBookingResolution";
 import { recoverGameExerciseId } from "./gameExerciseIdRecovery";
-import { shouldHoldSplitRosterPaymentRef } from "./splitRosterPaymentConfirmation";
+import {
+  readCurrentGenericGamePaymentReturn,
+  shouldHoldSplitRosterPaymentRef,
+  shouldHoldSplitRosterPaymentReturn,
+} from "./splitRosterPaymentConfirmation";
 import {
   buildPendingPaidGameDraftFromRecord,
   isConfirmedPaymentReadbackBound,
@@ -495,11 +499,11 @@ function claimQueueItems(
         lastError: null,
       });
     }
+    return selected;
   }
 
   for (const item of items) {
     if (selected.length >= maxItems) break;
-    if (forcePaymentRef && item.paymentRef === forcePaymentRef) continue;
     if (shouldHoldSplitRosterPaymentRef(item.paymentRef)) continue;
     if (!shouldClaimPaymentSyncItem(item, now)) continue;
     if (claimedPaymentRefs.has(item.paymentRef)) continue;
@@ -514,7 +518,10 @@ async function processPendingPaymentSyncQueueUnlocked(
   options?: PaymentSyncProcessOptions,
 ): Promise<PaymentSyncProcessResult> {
   const forcePaymentRef = toStringSafe(options?.forcePaymentRef) ?? null;
-  if (forcePaymentRef && shouldHoldSplitRosterPaymentRef(forcePaymentRef)) {
+  const hasCurrentPaymentContext = () => forcePaymentRef
+    ? Boolean(readCurrentGenericGamePaymentReturn(forcePaymentRef))
+    : !shouldHoldSplitRosterPaymentReturn();
+  if (!hasCurrentPaymentContext()) {
     return buildSkippedPaymentSyncResult();
   }
   const maxItems = Number.isFinite(options?.maxItems)
@@ -535,8 +542,9 @@ async function processPendingPaymentSyncQueueUnlocked(
 
   for (const item of items) {
     const paymentRef = item.paymentRef;
+    const canStartConfirmation = () => hasCurrentPaymentContext() && !shouldHoldSplitRosterPaymentRef(paymentRef);
     try {
-      if (shouldHoldSplitRosterPaymentRef(paymentRef)) continue;
+      if (!canStartConfirmation()) continue;
       processed += 1;
       const bookingIds = unique([...item.bookingIds, ...forceBookingIds]);
       const attempt = (item.attempts ?? 0) + 1;
@@ -557,7 +565,7 @@ async function processPendingPaymentSyncQueueUnlocked(
       const byPaymentRef = await apiFetchPadelGameByPaymentRef(paymentRef, bookingIds, {
         mode: lookupMode,
       });
-      if (shouldHoldSplitRosterPaymentRef(paymentRef)) continue;
+      if (!canStartConfirmation()) continue;
       const lookupRecord = byPaymentRef.data?.id ? byPaymentRef.data : null;
       const persistedRecord = lookupRecord
         && isPaymentSyncRecordBoundToPaymentRef(lookupRecord, paymentRef)
@@ -655,6 +663,7 @@ async function processPendingPaymentSyncQueueUnlocked(
         exerciseIds: payloadExerciseIds,
         bookingIds: confirmBookingIds,
       });
+      if (!canStartConfirmation()) continue;
       if (!exerciseRecovery.ok) {
         trackPaymentConfirmEvent("failed", {
           stage: "exercise_restore",
@@ -679,7 +688,6 @@ async function processPendingPaymentSyncQueueUnlocked(
           source,
         });
       }
-      if (shouldHoldSplitRosterPaymentRef(paymentRef)) continue;
       trackPaymentConfirmEvent("requested", {
         stage: "confirm",
         paymentRef,
@@ -689,6 +697,8 @@ async function processPendingPaymentSyncQueueUnlocked(
         url: "/lk/games/payment/confirm",
       });
 
+      if (!canStartConfirmation()) continue;
+      // Let the dispatched confirmation finish its original readback. HOLD pauses local resolution.
       const confirmResult = await apiConfirmPadelGamePayment(confirmPayload, {
         keepalive,
         retries: 0,
@@ -709,12 +719,15 @@ async function processPendingPaymentSyncQueueUnlocked(
             bookingIds: confirmBookingIds,
           })
         ) {
+          if (!canStartConfirmation()) continue;
           const errorMessage = confirmedReadback.error?.message
             || "Сервер ещё не подтвердил сохранение оплаченной игры";
           registerPendingPaymentSyncFailure(paymentRef, errorMessage);
           failed.push({ paymentRef, error: errorMessage });
           continue;
         }
+        if (!canStartConfirmation()) continue;
+        markPendingPaymentSyncResolved(paymentRef);
         trackPaymentConfirmEvent("success", {
           stage: "confirm",
           paymentRef,
@@ -722,18 +735,19 @@ async function processPendingPaymentSyncQueueUnlocked(
           status: confirmResult.status ?? null,
           source,
         });
-        markPendingPaymentSyncResolved(paymentRef);
         resolved.push({ paymentRef, record: confirmedRecord });
         continue;
       }
 
-      trackPaymentConfirmEvent("failed", {
-        stage: "confirm",
-        paymentRef,
-        status: confirmResult.status ?? null,
-        source,
-        message: confirmResult.error?.message || "unknown",
-      });
+      if (canStartConfirmation()) {
+        trackPaymentConfirmEvent("failed", {
+          stage: "confirm",
+          paymentRef,
+          status: confirmResult.status ?? null,
+          source,
+          message: confirmResult.error?.message || "unknown",
+        });
+      }
 
       // A concurrent callback can win the CAS after this tab loaded the same
       // pending draft. Recover only through a fresh, exact terminal readback.
@@ -758,6 +772,8 @@ async function processPendingPaymentSyncQueueUnlocked(
           bookingIds: confirmBookingIds,
         })
       ) {
+        if (!canStartConfirmation()) continue;
+        markPendingPaymentSyncResolved(paymentRef);
         trackPaymentConfirmEvent("success", {
           stage: "confirm_concurrent_readback",
           paymentRef,
@@ -765,7 +781,6 @@ async function processPendingPaymentSyncQueueUnlocked(
           status: concurrentReadback.status ?? null,
           source,
         });
-        markPendingPaymentSyncResolved(paymentRef);
         resolved.push({ paymentRef, record: concurrentRecord });
         continue;
       }
@@ -776,6 +791,7 @@ async function processPendingPaymentSyncQueueUnlocked(
         || byPaymentRef.error?.message
         || "Не удалось подтвердить оплату";
 
+      if (!canStartConfirmation()) continue;
       registerPendingPaymentSyncFailure(paymentRef, errorMessage);
       failed.push({ paymentRef, error: errorMessage });
     } finally {

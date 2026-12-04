@@ -4130,6 +4130,7 @@ export interface RequestOptions extends RequestInit {
   auth?: boolean;
   retries?: number;
   nonRetryableStatuses?: readonly number[];
+  canStartRequest?: () => boolean;
   baseUrl?: string;
   signal?: AbortSignal;
   cacheTtlMs?: number;
@@ -4216,12 +4217,17 @@ async function rawRequest<T>(
     baseUrl = API_BASE,
     retries: _retries,
     nonRetryableStatuses: _nonRetryableStatuses,
+    canStartRequest,
     cacheTtlMs: _cacheTtlMs,
     dedupe: _dedupe,
     fallbackBaseUrls: _fallbackBaseUrls,
     fallbackTimeoutMs: _fallbackTimeoutMs,
     ...fetchOptions
   } = options;
+
+  if (canStartRequest && !canStartRequest()) {
+    return { data: null, error: { status: 499, message: "Контекст операции изменился" }, status: 499 };
+  }
 
   const headers = new Headers(fetchOptions.headers ?? {});
 
@@ -9578,6 +9584,7 @@ export async function apiCreatePadelSplitParticipantPayment(
   gameId: string,
   params: PadelSplitPaymentParams,
   managedBaseUrl?: string,
+  canContinue?: () => boolean,
 ) {
   const normalizedGameId = gameId.trim();
   const baseUrl = managedBaseUrl || getServ2Origin() || "";
@@ -9611,7 +9618,9 @@ export async function apiCreatePadelSplitParticipantPayment(
     boundRequest,
     baseUrl,
     params,
-    managedBaseUrl ? { sessionStillCurrent: () => readAuthToken() === managedSession } : null,
+    managedBaseUrl || canContinue
+      ? { sessionStillCurrent: () => (!managedBaseUrl || readAuthToken() === managedSession) && (canContinue?.() ?? true) }
+      : null,
   );
 
   if (managedBaseUrl && readAuthToken() !== managedSession) {

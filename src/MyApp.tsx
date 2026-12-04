@@ -741,7 +741,10 @@ function AppContent() {
       if (!readCurrentGenericGamePaymentReturn(paymentRef)) return;
       const resolvedRecords = result.resolved.map((item) => item.record);
       notifyGamesUpdated(resolvedRecords, "app_payment_callback");
-      await syncGamesCommunityAutopublish(resolvedRecords);
+      await syncGamesCommunityAutopublish(
+        resolvedRecords,
+        () => Boolean(readCurrentGenericGamePaymentReturn(paymentRef)),
+      );
       cleanupUrl();
     }).catch(cleanupUrl);
   }, [view, autoOpenFromPaymentHandled, openOverlayModule]);
