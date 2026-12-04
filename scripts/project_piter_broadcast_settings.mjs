@@ -7,12 +7,11 @@ const piterStationId = "1ea77cbf-bc36-49a1-96d6-f35c216a409b";
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-export function projectPiterBroadcastSettings(stations, currentProjection) {
-  if (!Array.isArray(stations) || !isRecord(currentProjection)) {
-    throw new Error("Ожидаются список станций ЦУП и объект настроек Node-RED");
+export function projectPiterBroadcastSettings(station, currentProjection) {
+  if (station?.stationId !== "Piter" || !isRecord(currentProjection)) {
+    throw new Error("Ожидаются настройки станции Piter из ЦУП и объект настроек Node-RED");
   }
-  const rows = stations.filter((station) => station?.stationId === "Piter");
-  const targets = rows.length === 1 ? rows[0].tournamentBroadcastTargets : null;
+  const targets = station.tournamentBroadcastTargets;
   const first = targets?.right_arena;
   const second = targets?.left_arena;
   if (typeof first !== "string" || typeof second !== "string"
@@ -35,12 +34,12 @@ export function projectPiterBroadcastSettings(stations, currentProjection) {
 
 async function main(args) {
   if (args.length !== 3) {
-    throw new Error("Укажите три файла: станции ЦУП, текущая проекция, новая проекция");
+    throw new Error("Укажите три файла: настройки Питера в ЦУП, текущая проекция, новая проекция");
   }
-  const [stationsPath, currentPath, outputPath] = args.map((path) => resolve(path));
+  const [stationPath, currentPath, outputPath] = args.map((path) => resolve(path));
   const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
-  const [stations, current] = await Promise.all([readJson(stationsPath), readJson(currentPath)]);
-  const snapshot = JSON.stringify(projectPiterBroadcastSettings(stations, current));
+  const [station, current] = await Promise.all([readJson(stationPath), readJson(currentPath)]);
+  const snapshot = JSON.stringify(projectPiterBroadcastSettings(station, current));
   const tempDir = await mkdtemp(resolve(dirname(outputPath), ".piter-broadcast-"));
   try {
     const candidatePath = resolve(tempDir, "candidate.json");
