@@ -35,6 +35,7 @@ import {
 } from "../../utils/customFields";
 import { PAYMENT_REF_QUERY_KEY } from "../../utils/paymentSync";
 import {
+  readCurrentGenericGamePaymentReturn,
   removePendingSplitRosterPaymentConfirmation,
   savePendingSplitRosterPaymentConfirmation,
   setSplitRosterPaymentReturnRef,
@@ -1141,6 +1142,11 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
       setDecisionError(null);
 
       const freshRecordResult = await apiFetchPadelGameRecord(game.id);
+      if (!readCurrentGenericGamePaymentReturn(paymentRef)) {
+        setConfirmingSplitPaymentRef(null);
+        if (shouldHoldSplitRosterPaymentReturn()) setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+        return;
+      }
       const actualGame = freshRecordResult.data ?? game;
       const myPlayer = buildMyPlayer(profile);
       let participants = dedupePlayers(actualGame.participants ?? []);
@@ -1217,6 +1223,11 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
         waitlist,
         metadata,
       });
+      if (!readCurrentGenericGamePaymentReturn(paymentRef)) {
+        setConfirmingSplitPaymentRef(null);
+        if (shouldHoldSplitRosterPaymentReturn()) setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+        return;
+      }
 
       if (updateResult.conflictRecord) {
         const canonical = updateResult.conflictRecord;

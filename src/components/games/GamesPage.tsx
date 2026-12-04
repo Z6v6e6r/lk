@@ -110,6 +110,7 @@ import {
 import { persistServerGameDraftBeforeRedirect } from "../../utils/serverGameDraftPersistence";
 import { isExactServerGameDraftReadback } from "../../utils/serverGameDraftPersistencePolicy";
 import {
+  readCurrentGenericGamePaymentReturn,
   removePendingSplitRosterPaymentConfirmation,
   savePendingSplitRosterPaymentConfirmation,
   setSplitRosterPaymentReturnRef,
@@ -6257,9 +6258,10 @@ function GamesPageContent({
     }
 
     const cleanupUrl = () => {
-      url.searchParams.delete(PAYMENT_REF_QUERY_KEY);
-      const search = url.searchParams.toString();
-      const nextUrl = `${url.pathname}${search ? `?${search}` : ""}`;
+      const currentUrl = readCurrentGenericGamePaymentReturn(paymentRef);
+      if (!currentUrl) return;
+      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
+      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
       window.history.replaceState({}, "", nextUrl);
     };
 
@@ -6392,6 +6394,11 @@ function GamesPageContent({
         maxItems: 1,
       });
       if (!alive) return;
+      if (!readCurrentGenericGamePaymentReturn(paymentRef)) {
+        if (shouldHoldSplitRosterPaymentReturn()) setGameRecordError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+        setRestoringPaidGame(false);
+        return;
+      }
 
       const resolvedItem = syncResult.resolved.find((item) => item.paymentRef === paymentRef)
         ?? syncResult.resolved[0]

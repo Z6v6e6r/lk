@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import ts from "typescript";
 import {
   getPendingSplitRosterPaymentConfirmation,
   PAYMENT_REF_QUERY_KEY,
+  readCurrentGenericGamePaymentReturn,
   removePendingSplitRosterPaymentConfirmation,
   savePendingSplitRosterPaymentConfirmation,
   setSplitRosterPaymentReturnRef,
@@ -18,6 +20,7 @@ const STORAGE_KEY = "padlhub.split-roster-payment-confirmations.v1";
 
 function installStorageMock(search = "") {
   const storage = new Map<string, string>();
+  const historyChanges: string[] = [];
   const href = new URL("https://cabinet.invalid/");
   href.search = search;
   const previousWindow = globalThis.window;
@@ -25,6 +28,9 @@ function installStorageMock(search = "") {
     configurable: true,
     value: {
       location: href,
+      history: {
+        replaceState: (_state: unknown, _unused: string, url: string) => historyChanges.push(url),
+      },
       localStorage: {
         getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => storage.set(key, value),
@@ -33,6 +39,7 @@ function installStorageMock(search = "") {
   });
   return {
     storage,
+    historyChanges,
     restore() {
       if (previousWindow === undefined) {
         delete (globalThis as typeof globalThis & { window?: unknown }).window;
@@ -367,6 +374,37 @@ test("recognized returns reach the read-only UI without mounting cabinet or writ
     assert.equal(mock.storage.size, 0);
   } finally {
     mock.restore();
+  }
+});
+
+test("a stale ordinary callback completion cannot clear a newly held ref or a newer return", async () => {
+  const ref = "ordinary-ref";
+  for (const change of ["registered", "replaced", "unchanged"]) {
+    const mock = installStorageMock(new URLSearchParams({ [PAYMENT_REF_QUERY_KEY]: ref }).toString());
+    try {
+      let finish: (result: { resolved: never[] }) => void = () => assert.fail("queue was not started");
+      let publications = 0;
+      const callback = compileExactHookCallback("src/MyApp.tsx", "useEffect", 'source: "app_payment_callback"', {
+        PAYMENT_REF_QUERY_KEY,
+        readCurrentGenericGamePaymentReturn,
+        shouldHoldSplitRosterPaymentReturn,
+        view: "cabinet",
+        autoOpenFromPaymentHandled: false,
+        setAutoOpenFromPaymentHandled: () => {},
+        notifyGamesUpdated: () => {},
+        syncGamesCommunityAutopublish: async () => { publications += 1; },
+        processPendingPaymentSyncQueue: () => new Promise((resolve) => { finish = resolve; }),
+      });
+      callback();
+      if (change === "registered") mock.storage.set(STORAGE_KEY, JSON.stringify({ [ref]: null }));
+      if (change === "replaced") window.location.search = `?${PAYMENT_REF_QUERY_KEY}=next-ref`;
+      finish({ resolved: [] });
+      await setImmediate();
+      assert.deepEqual(mock.historyChanges, change === "unchanged" ? ["/"] : []);
+      assert.equal(publications, change === "unchanged" ? 1 : 0);
+    } finally {
+      mock.restore();
+    }
   }
 });
 

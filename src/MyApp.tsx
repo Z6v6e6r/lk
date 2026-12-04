@@ -39,6 +39,7 @@ import { createOverlayLifecycle, type OverlaySession } from "./utils/overlayLife
 import { trackAnalyticsEvent, trackClientError } from "./utils/analytics";
 import { PAYMENT_REF_QUERY_KEY, processPendingPaymentSyncQueue } from "./utils/paymentSync";
 import {
+  readCurrentGenericGamePaymentReturn,
   shouldHoldSplitRosterPaymentReturn,
   SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
 } from "./utils/splitRosterPaymentConfirmation";
@@ -724,25 +725,25 @@ function AppContent() {
     if (!paymentRef) return;
 
     setAutoOpenFromPaymentHandled(true);
+    const cleanupUrl = () => {
+      const currentUrl = readCurrentGenericGamePaymentReturn(paymentRef);
+      if (!currentUrl) return;
+      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
+      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    };
     void processPendingPaymentSyncQueue({
       forcePaymentRef: paymentRef,
       source: "app_payment_callback",
       keepalive: true,
       maxItems: 1,
     }).then(async (result) => {
+      if (!readCurrentGenericGamePaymentReturn(paymentRef)) return;
       const resolvedRecords = result.resolved.map((item) => item.record);
       notifyGamesUpdated(resolvedRecords, "app_payment_callback");
       await syncGamesCommunityAutopublish(resolvedRecords);
-      const currentUrl = new URL(window.location.href);
-      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
-      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
-      window.history.replaceState({}, "", nextUrl);
-    }).catch(() => {
-      const currentUrl = new URL(window.location.href);
-      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
-      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
-      window.history.replaceState({}, "", nextUrl);
-    });
+      cleanupUrl();
+    }).catch(cleanupUrl);
   }, [view, autoOpenFromPaymentHandled, openOverlayModule]);
 
   useEffect(() => {
@@ -778,6 +779,7 @@ function AppContent() {
         keepalive: true,
         maxItems: 3,
       });
+      if (shouldHoldSplitRosterPaymentReturn()) return;
       const resolvedRecords = result.resolved.map((item) => item.record);
       notifyGamesUpdated(resolvedRecords, source);
       await syncGamesCommunityAutopublish(resolvedRecords);

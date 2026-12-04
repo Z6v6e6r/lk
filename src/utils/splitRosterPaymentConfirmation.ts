@@ -92,6 +92,13 @@ export function setSplitRosterPaymentReturnRef(search: URLSearchParams, paymentR
   search.set(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY, paymentRef);
 }
 
+export function readCurrentGenericGamePaymentReturn(paymentRef: string): URL | null {
+  if (typeof window === "undefined") return null;
+  const url = new URL(window.location.href);
+  return url.searchParams.get(PAYMENT_REF_QUERY_KEY)?.trim() === paymentRef
+    && !shouldHoldSplitRosterPaymentReturn(url.searchParams) ? url : null;
+}
+
 export function removePendingSplitRosterPaymentConfirmation(paymentRefRaw: string): void {
   const paymentRef = paymentRefRaw.trim();
   if (!paymentRef) return;
