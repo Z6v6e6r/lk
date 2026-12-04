@@ -300,7 +300,7 @@ test("forced recovery and a retained queue item for the managed return do not cl
   }
 });
 
-test("the forced callback cannot take a different pending ref when its own item is exhausted", () => {
+test("the forced callback cannot change an exhausted ref or take a different pending item", async () => {
   const itemA = { paymentRef: "ordinary-A", nextAttemptTs: 0, createdAt: "2020", exhausted: true };
   const itemB = { paymentRef: "ordinary-background", nextAttemptTs: 0, createdAt: "2020", exhausted: false };
   const claim = compileExactFunction("src/utils/paymentSync.ts", "claimQueueItems", {
@@ -311,6 +311,16 @@ test("the forced callback cannot take a different pending ref when its own item 
   });
   assert.deepEqual(claim(itemA.paymentRef, 1, ["booking-A"]), []);
   assert.deepEqual(claim(null, 1), [itemB]);
+  const skipped = { processed: 0, pending: 1, resolved: [], failed: [] };
+  const process = compileExactFunction("src/utils/paymentSync.ts", "processPendingPaymentSyncQueueUnlocked", {
+    toStringSafe: String,
+    readCurrentGenericGamePaymentReturn: () => new URL("https://cabinet.invalid/?phPaymentRef=ordinary-A"),
+    readQueue: () => ({ [itemA.paymentRef]: itemA, [itemB.paymentRef]: itemB }),
+    isPaymentSyncExhausted: (item: { exhausted: boolean }) => item.exhausted,
+    buildSkippedPaymentSyncResult: () => skipped,
+    enqueuePendingPaymentSync: () => assert.fail("exhausted item must not be rewritten"),
+  });
+  assert.deepEqual(await process({ forcePaymentRef: itemA.paymentRef, forceBookingIds: ["booking-A"] }), skipped);
 });
 
 test("generic recovery rechecks the context after lookup and exercise recovery and preserves dispatched originals", async () => {

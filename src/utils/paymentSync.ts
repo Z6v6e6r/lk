@@ -524,6 +524,10 @@ async function processPendingPaymentSyncQueueUnlocked(
   if (!hasCurrentPaymentContext()) {
     return buildSkippedPaymentSyncResult();
   }
+  const forcedItem = forcePaymentRef ? readQueue()[forcePaymentRef] : null;
+  if (forcedItem && isPaymentSyncExhausted(forcedItem)) {
+    return buildSkippedPaymentSyncResult();
+  }
   const maxItems = Number.isFinite(options?.maxItems)
     ? Math.max(1, Math.min(20, Math.floor(options?.maxItems as number)))
     : DEFAULT_MAX_BATCH;
