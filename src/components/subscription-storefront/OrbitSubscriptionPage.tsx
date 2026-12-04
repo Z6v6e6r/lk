@@ -3,12 +3,18 @@ import { PlanNoteIcon } from './SubscriptionPlanCard';
 import { subscriptionBenefitIconUrls } from './assets/benefit-icons';
 import orbitLogoUrl from './assets/plan-art/orbit.svg';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
-import { openCheckoutStatus, resumeCheckout, startCheckout, startOrbitLinkCheckout } from './zeroCheckoutMount';
+import { openOrbitPaymentResume, resumeCheckout, startCheckout, startOrbitLinkCheckout } from './zeroCheckoutMount';
 import { canOpenZeroOffer, hasZeroAttempt, loadZeroOfferQuote, orbitSaleEnabled } from './zeroCheckoutPayment';
-import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS } from './orbitOffer';
+import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS, ORBIT_V7_TERMS } from './orbitOffer';
 import './orbit.css';
 
 const formatPrice = (minor: number) => new Intl.NumberFormat('ru-RU').format(minor / 100) + ' ₽';
+const extraFormats = [
+  { icon: 'training', label: 'Игра + тренер' },
+  { icon: 'group', label: 'Групповые тренировки' },
+  { icon: 'tournament', label: 'Турниры ПадлхАБ' },
+  { icon: 'friends-time', label: 'Лига «Время на друзей»' },
+] as const;
 
 export function OrbitSubscriptionPage() {
   const [quoted, setQuoted] = useState(false);
@@ -79,10 +85,10 @@ export function OrbitSubscriptionPage() {
         <div className="subscription-card__body">
           {notice && <p className="subscription-card__availability" role="status">{notice}</p>}
           {pending && canOpenZeroOffer(ORBIT_OFFER_KEY)
-            ? <button className="subscription-card__cta" type="button" onClick={() => {
-              try { openCheckoutStatus(ORBIT_OFFER_KEY); }
-              catch (error) { setNotice(error instanceof Error ? error.message : 'Не удалось проверить оплату.'); }
-            }}>Проверить оплату</button>
+            ? <button className="subscription-card__cta" type="button" onClick={event => {
+              try { openOrbitPaymentResume(event.nativeEvent); }
+              catch (error) { setNotice(error instanceof Error ? error.message : 'Не удалось продолжить оплату.'); }
+            }}>Продолжить оплату</button>
             : saleEnabled && !returning
               ? <button className="subscription-card__cta" type="button" data-ph-buy={ORBIT_OFFER_KEY} disabled={!quoted && !quoteFailed} onClick={event => {
                 if (quoteFailed) {
@@ -92,7 +98,7 @@ export function OrbitSubscriptionPage() {
                 }
                 try { startCheckout(ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, event.nativeEvent); }
                 catch (error) { setNotice(error instanceof Error ? error.message : 'Не удалось начать оформление.'); }
-              }}>{quoteFailed ? 'Обновить условия' : quoted ? 'Перейти к оплате' : 'Проверяем условия…'}</button>
+              }}>{quoteFailed ? 'Обновить условия' : quoted ? 'Оформить подписку' : 'Проверяем условия…'}</button>
               : !returning && <p className="subscription-card__availability" role="status">Продажа пока закрыта.</p>}
 
           <div className="subscription-card__benefits">
@@ -103,6 +109,10 @@ export function OrbitSubscriptionPage() {
                   <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls.game} alt="" />
                   <span>Создание открытой игры на четверых или участие в ней</span>
                 </li>
+                {ORBIT_V7_TERMS && extraFormats.map(({ icon, label }) => <li key={icon}>
+                  <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls[icon]} alt="" />
+                  <span>{label}</span>
+                </li>)}
               </ul>
             </section>
 
@@ -110,8 +120,19 @@ export function OrbitSubscriptionPage() {
               <h2 id="ph-orbit-extra">Сверх 1 часа</h2>
               <ul>
                 <li><b>30%</b><span>Скидка на создание открытой игры или участие в ней</span></li>
+                {ORBIT_V7_TERMS && <li><b>50%</b><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>}
               </ul>
             </section>
+
+            {ORBIT_V7_TERMS && <section className="subscription-card__benefit-group ph-orbit__rental" aria-labelledby="ph-orbit-rental">
+              <h2 id="ph-orbit-rental">На время игры</h2>
+              <ul>
+                {['Ракетка', 'Полотенце'].map(item => <li key={item}>
+                  <span>{item}</span>
+                  <span className="ph-orbit__included" role="img" aria-label="Включено" />
+                </li>)}
+              </ul>
+            </section>}
 
             <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-stations">
               <h2 id="ph-orbit-stations">Станции</h2>

@@ -72,6 +72,29 @@
   display: block;
 }
 
+.ph-orbit .ph-orbit__rental li {
+  display: flex;
+  justify-content: space-between;
+}
+
+.ph-orbit__included {
+  position: relative;
+  flex: 0 0 34px;
+  height: 18px;
+  border-radius: 999px;
+  background: #802cbd;
+}
+
+.ph-orbit__included::after {
+  content: '';
+  position: absolute;
+  inset: 2px 2px auto auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+}
+
 .ph-orbit .ph-orbit__footer .subscription-card__note {
   padding: 10px 12px;
   border-radius: 12px;
