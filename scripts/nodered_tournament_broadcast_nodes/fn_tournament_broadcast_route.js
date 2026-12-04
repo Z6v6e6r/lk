@@ -34,6 +34,7 @@ const readCupStationSettings = () => {
 };
 const SKOLKOVO_STATION_ID = "0d5504f6-ea6f-44bb-a9e4-947faf0273ab";
 const NAGATINSKAYA_STATION_ID = "6b2d7e60-caff-4b22-89f6-6f19d7d311ab";
+const PITER_STATION_ID = "1ea77cbf-bc36-49a1-96d6-f35c216a409b";
 const TARGET_SELECTION_STATIONS = {
   [SKOLKOVO_STATION_ID]: {
     name: "Сколково",
@@ -47,6 +48,13 @@ const TARGET_SELECTION_STATIONS = {
     targets: {
       right_arena: { key: "right_arena", label: "Экран Корт №1" },
       left_arena: { key: "left_arena", label: "Экран Корт №7" },
+    },
+  },
+  [PITER_STATION_ID]: {
+    name: "Питер",
+    targets: {
+      right_arena: { key: "right_arena", label: "Экран 1" },
+      left_arena: { key: "left_arena", label: "Экран 2" },
     },
   },
 };
@@ -203,10 +211,26 @@ if (
 const stationId = storedStationId;
 if (!stationId) return respond(409, "TOURNAMENT_STATION_MISSING", "Для турнира не указана станция");
 
-const targetSelectionProfile = resolveTargetSelectionStation(stationId);
-const isTargetSelectionStation = Boolean(targetSelectionProfile);
 const savedActiveTargets = normalizeActiveTargets(savedBroadcast.activeTargets);
 const savedRequestedTarget = toStr(savedBroadcast.requestedTarget);
+const stationSelectionProfile = resolveTargetSelectionStation(stationId);
+const configuredTargets = stationSelectionProfile
+  ? resolveStationTargets(stationId, stationSelectionProfile)
+  : [];
+const piterLegacyBox = stationId === PITER_STATION_ID && !context.requestedTarget
+  ? resolveLegacyBoxId(stationId, context.tournamentId)
+  : null;
+const recoveringLegacyPiter = context.action !== "start" && savedBroadcastNeedsStation
+  && savedBroadcastStationId === stationId && !savedRequestedTarget && savedActiveTargets.length === 0;
+const usePiterLegacy = Boolean(piterLegacyBox) && (recoveringLegacyPiter
+  || (!savedBroadcastNeedsStation && configuredTargets.every((target) => !target.boxId)));
+const targetSelectionProfile = usePiterLegacy ? null : stationSelectionProfile;
+const isTargetSelectionStation = Boolean(targetSelectionProfile);
+// Old clients can start the same legacy device through the multi-screen claim.
+const compatibleStartTarget = piterLegacyBox && !usePiterLegacy && context.action === "start"
+  ? configuredTargets.find((target) => target.boxId?.toLowerCase() === piterLegacyBox.toLowerCase())?.key
+  : null;
+const startTarget = context.requestedTarget || compatibleStartTarget;
 const rawSavedStatus = savedBroadcastStatus;
 const savedStatus = ["active", "inactive", "partial", "starting", "stopping"].includes(rawSavedStatus)
   ? rawSavedStatus
@@ -264,16 +288,15 @@ if (context.action === "start" && isTargetSelectionStation && currentStationId !
     `Турнир должен быть привязан к станции ${targetSelectionProfile.name}`,
   );
 }
-if (context.action === "start" && isTargetSelectionStation && !context.requestedTarget) {
+if (context.action === "start" && isTargetSelectionStation && !startTarget) {
   return respond(400, "BROADCAST_TARGET_REQUIRED", "Выберите экран для запуска трансляции");
 }
 
 let commandTargets;
 let requestedTarget = null;
 if (isTargetSelectionStation) {
-  const configuredTargets = resolveStationTargets(stationId, targetSelectionProfile);
   const targetKeys = context.action === "start"
-    ? keysForTarget(context.requestedTarget)
+    ? keysForTarget(startTarget)
     : context.action === "status"
       ? ["right_arena", "left_arena"]
       : (savedActiveTargets.length > 0 ? savedActiveTargets : keysForTarget(safeRequestedTarget));
@@ -282,21 +305,25 @@ if (isTargetSelectionStation) {
     : ["right_arena", "left_arena"];
   commandTargets = configuredTargets.filter((target) => effectiveTargetKeys.includes(target.key));
   requestedTarget = context.action === "start"
-    ? context.requestedTarget
+    ? startTarget
     : (safeRequestedTarget || targetForKeys(effectiveTargetKeys));
 
-  if (commandTargets.length !== effectiveTargetKeys.length || commandTargets.some((target) => !target.boxId)) {
+  const targetsToValidate = stationId === PITER_STATION_ID ? configuredTargets : commandTargets;
+  if (commandTargets.length !== effectiveTargetKeys.length || targetsToValidate.some((target) => !target.boxId)) {
     return respond(
       409,
       "TOURNAMENT_BROADCAST_DEVICE_MISSING",
       `Для станции ${targetSelectionProfile.name} настроены не все выбранные приставки`,
     );
   }
-  if (new Set(commandTargets.map((target) => target.boxId)).size !== commandTargets.length) {
+  const comparedBoxIds = targetsToValidate.map((target) => (
+    stationId === PITER_STATION_ID ? target.boxId.toLowerCase() : target.boxId
+  ));
+  if (new Set(comparedBoxIds).size !== targetsToValidate.length) {
     return respond(409, "TOURNAMENT_BROADCAST_CONFIG_INVALID", "Для экранов должны быть настроены разные приставки");
   }
 } else {
-  const boxId = resolveLegacyBoxId(stationId, context.tournamentId);
+  const boxId = piterLegacyBox || resolveLegacyBoxId(stationId, context.tournamentId);
   if (!boxId) return respond(409, "TOURNAMENT_BROADCAST_DEVICE_MISSING", "Для станции не настроена приставка");
   commandTargets = [{ key: "default", label: null, boxId }];
 }
