@@ -1,9 +1,10 @@
 .subscription-storefront.ph-orbit {
   --subscription-page-pad: 0;
-  --subscription-card-frame: #9a74ef;
   --subscription-accent: #7632bc;
   --subscription-accent-strong: #6525a7;
   width: min(100% - 2rem, 488px);
+  min-height: 0;
+  background: transparent;
   margin-inline: auto;
   padding-block: 1.5rem;
 }
@@ -17,6 +18,9 @@
 
 .ph-orbit .ph-orbit__card {
   container: orbit-card / inline-size;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
 }
 
 .ph-orbit .subscription-card__panel {
@@ -87,5 +91,32 @@
 @container orbit-card (max-width: 355px) {
   .ph-orbit .subscription-card__benefit-group li {
     font-size: 14px;
+  }
+}
+
+@media (min-width: 760px) {
+  .subscription-storefront.ph-orbit {
+    width: min(100% - 3rem, 640px);
+    padding-block: 2rem;
+  }
+
+  .ph-orbit .subscription-card__panel {
+    padding: 24px 28px;
+    border-radius: 24px;
+    gap: 16px;
+  }
+
+  .ph-orbit .subscription-card__benefits {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 24px;
+  }
+
+  .ph-orbit .subscription-card__benefit-group:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .ph-orbit .ph-orbit__stations {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

@@ -216,12 +216,12 @@ test('direct Orbit link fixes the offer and price, then consumes the link before
     h.w.location.href = 'https://padlhub.ru/orbit?buy=1&utm_source=fixture&authMode=viva';
     const intent = createOrbitLinkIntent()!;
     assert.equal(intent.key, 'orbit');
-    assert.equal(intent.priceMinor, 1490000);
+    assert.equal(intent.priceMinor, 1480000);
     assert.equal(intent.returnPath, 'https://padlhub.ru/orbit');
     assert.equal(h.w.location.href, 'https://padlhub.ru/orbit?utm_source=fixture&authMode=viva');
     assert.equal(createOrbitLinkIntent(), null);
     assert.equal(takeFastOAuthIntent('orbit'), null);
-    assert.equal(claimFastIntent(intent.id, { priceMinor: 1490000, activationDays: 1 }), false);
+    assert.equal(claimFastIntent(intent.id, { priceMinor: 1480000, activationDays: 1 }), false);
   } finally { h.restore(); }
 });
 
@@ -253,7 +253,7 @@ test('Orbit continues once after a matching OAuth receipt; pending checkout can 
   try {
     h.w.location.href = 'https://padlhub.ru/orbit?buy=1';
     const intent = createOrbitLinkIntent()!;
-    const quote = { priceMinor: 1490000, activationDays: 1 };
+    const quote = { priceMinor: 1480000, activationDays: 1 };
     bindFastQuote(intent.id, quote);
     const callback = bindOAuthContinuation(intent.id, 'orbit-state', h.w.location.href)!;
     assert.equal(await completeOAuthContinuation(callback, 'wrong-state', h.w.location.href, 'buyer'), false);
