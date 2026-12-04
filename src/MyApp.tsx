@@ -38,6 +38,10 @@ import { loadWidget, type WidgetGlobalName, type WidgetModule } from "./utils/wi
 import { createOverlayLifecycle, type OverlaySession } from "./utils/overlayLifecycle";
 import { trackAnalyticsEvent, trackClientError } from "./utils/analytics";
 import { PAYMENT_REF_QUERY_KEY, processPendingPaymentSyncQueue } from "./utils/paymentSync";
+import {
+  shouldHoldSplitRosterPaymentReturn,
+  SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
+} from "./utils/splitRosterPaymentConfirmation";
 import { syncGamesCommunityAutopublish } from "./utils/gameCommunityAutopublish";
 import { resolveCommunityJoinRouteData } from "./utils/communityJoinRoute";
 import { appendCurrentAuthModeToNavigableUrl } from "./utils/authMode";
@@ -179,6 +183,7 @@ function AppContent() {
   const isAndroidTournamentMode = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
   const [view, setView] = useState<"auth" | "cabinet" | "tournaments">("auth");
   const [autoOpenFromPaymentHandled, setAutoOpenFromPaymentHandled] = useState(false);
+  const [splitRosterPaymentHeld, setSplitRosterPaymentHeld] = useState(false);
   const postAuthReturnUrl = useMemo(() => (
     typeof window === "undefined" ? null : readPostAuthReturnUrl(window.location.href)
   ), []);
@@ -707,6 +712,7 @@ function AppContent() {
       setView("auth");
       hideOverlay();
       setAutoOpenFromPaymentHandled(false);
+      setSplitRosterPaymentHeld(false);
     }
   }, [isAndroidTournamentMode, isAuthenticated, isRestoringSession]);
 
@@ -716,6 +722,11 @@ function AppContent() {
 
     const search = new URLSearchParams(window.location.search);
     const paymentRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
+    if (shouldHoldSplitRosterPaymentReturn(search)) {
+      setAutoOpenFromPaymentHandled(true);
+      setSplitRosterPaymentHeld(true);
+      return;
+    }
     if (!paymentRef) return;
 
     setAutoOpenFromPaymentHandled(true);
@@ -957,6 +968,10 @@ function AppContent() {
 
   if (view === "cabinet") {
     return (
+      <>
+        {splitRosterPaymentHeld && (
+          <div className="cabinet-flash-notice" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>
+        )}
         <Cabinet
         onOpenGames={(options?: OpenGamesOptions) => {
           const directGameId = (options?.gameId || options?.joinGameId || "").trim();
@@ -1034,7 +1049,8 @@ function AppContent() {
             "LKWidgetOnboarding",
             data,
           )}
-      />
+        />
+      </>
     );
   }
 

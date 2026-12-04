@@ -35,9 +35,13 @@ import {
 } from "../../utils/customFields";
 import { PAYMENT_REF_QUERY_KEY } from "../../utils/paymentSync";
 import {
-  getPendingSplitRosterPaymentConfirmation,
   removePendingSplitRosterPaymentConfirmation,
   savePendingSplitRosterPaymentConfirmation,
+  setSplitRosterPaymentReturnRef,
+  shouldHoldSplitRosterPaymentRef,
+  shouldHoldSplitRosterPaymentReturn,
+  SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
+  SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY,
 } from "../../utils/splitRosterPaymentConfirmation";
 import { appendCurrentAuthModeToNavigableUrl } from "../../utils/authMode";
 import { pushCabinetFlashNotice } from "../../utils/cabinetFlashNotice";
@@ -611,16 +615,19 @@ function findMySplitPayment(game: PadelGameRecord, profile: UserProfileType): Re
   return null;
 }
 
-function buildCurrentJoinUrl(extraParams: Record<string, string>): string | null {
+function buildSplitJoinReturnUrl(paymentRef: string): string | null {
   if (typeof window === "undefined") return null;
   try {
     const url = new URL(window.location.href);
-    Object.entries(extraParams).forEach(([key, value]) => {
-      url.searchParams.set(key, value);
-    });
+    if (LEGACY_ROSTER_BRIDGE_ENABLED) {
+      setSplitRosterPaymentReturnRef(url.searchParams, paymentRef);
+    } else {
+      url.searchParams.set(PAYMENT_REF_QUERY_KEY, paymentRef);
+    }
+    url.searchParams.set(SPLIT_JOIN_QUERY_KEY, "paid");
     return url.toString();
   } catch {
-    return window.location.href || null;
+    return LEGACY_ROSTER_BRIDGE_ENABLED ? null : window.location.href || null;
   }
 }
 
@@ -1109,6 +1116,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     async (paymentRef: string) => {
       if (subscriptionUsageShadowEnabled) return;
       if (!game || !profile || !isSplitPaymentGame(game)) return;
+      if (LEGACY_ROSTER_BRIDGE_ENABLED || shouldHoldSplitRosterPaymentRef(paymentRef)) {
+        setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+        return;
+      }
 
       const myPhoneNorm = normalizePhone(profile.phone);
       if (!myPhoneNorm) {
@@ -1118,38 +1129,6 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
 
       setConfirmingSplitPaymentRef(paymentRef);
       setDecisionError(null);
-
-      const pending = getPendingSplitRosterPaymentConfirmation(paymentRef);
-      if (pending || LEGACY_ROSTER_BRIDGE_ENABLED) {
-        if (!pending || pending.gameId !== game.id) {
-          setConfirmingSplitPaymentRef(null);
-          setDecisionError("Не найдены защищённые данные платежа. Вернитесь к игре и повторите проверку.");
-          return;
-        }
-        const confirmation = await apiConfirmPadelGameRosterPayment(game.id, {
-          reservationId: pending.reservationId,
-          operationType: pending.operationType,
-          operationId: pending.operationId,
-          bookingId: pending.bookingId,
-          clientId: pending.clientId,
-          ...(pending.idempotencyKey ? { idempotencyKey: pending.idempotencyKey } : {}),
-        });
-        if (confirmation.error) {
-          setConfirmingSplitPaymentRef(null);
-          setDecisionError(confirmation.error.message || "Не удалось проверить оплату участия");
-          return;
-        }
-        removePendingSplitRosterPaymentConfirmation(paymentRef);
-        const reloaded = await apiFetchPadelGameRecord(game.id);
-        if (reloaded.data) {
-          setGame(reloaded.data);
-          notifyGameRecordUpdated(reloaded.data, "game_join_split_confirmed_canonical");
-        }
-        cleanSplitJoinQuery();
-        setConfirmingSplitPaymentRef(null);
-        window.location.href = buildCabinetGameUrl(cabinetUrl, game.id);
-        return;
-      }
 
       const freshRecordResult = await apiFetchPadelGameRecord(game.id);
       const actualGame = freshRecordResult.data ?? game;
@@ -1263,7 +1242,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     try {
       const url = new URL(window.location.href);
       const splitJoin = url.searchParams.get(SPLIT_JOIN_QUERY_KEY);
-      const paymentRef = url.searchParams.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
+      const paymentRef = url.searchParams.get(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)?.trim()
+        || url.searchParams.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
       if (splitJoin === "paid" && paymentRef) {
         void confirmSplitJoinPayment(paymentRef);
       }
@@ -1291,6 +1271,15 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       if (!game || !profile) {
         setDecisionError("Не удалось определить профиль или игру");
         return;
+      }
+      if (target === "join" && isSplitPaymentGame(game)) {
+        const search = new URLSearchParams(window.location.search);
+        const legacyRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
+        if (shouldHoldSplitRosterPaymentReturn(search)
+          || (LEGACY_ROSTER_BRIDGE_ENABLED && legacyRef && search.get(SPLIT_JOIN_QUERY_KEY) === "paid")) {
+          setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+          return;
+        }
       }
 
       if (target === "join" && explicitSplitPaymentMode === "subscription"
@@ -1414,6 +1403,14 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           return;
         }
 
+        const paymentRef = generatePaymentRef();
+        const successUrl = buildSplitJoinReturnUrl(paymentRef);
+        if (LEGACY_ROSTER_BRIDGE_ENABLED && !successUrl) {
+          setSubmitting(null);
+          setDecisionError("Не удалось подготовить ссылку возврата к игре.");
+          return;
+        }
+
         if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
           const reservation = await apiCommandPadelGameRoster(actualGame.id, "JOIN_GAME");
           canonicalReservationId = reservation.data?.reservationId ?? null;
@@ -1474,11 +1471,6 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           storedShareAmount: getSplitShareAmount(actualGame),
           storedIsCanonical: hasCanonicalSplitSharePrice(splitPaymentMeta),
         }) ?? (shareCount === 2 ? 5000 : 2500);
-        const paymentRef = generatePaymentRef();
-        const successUrl = buildCurrentJoinUrl({
-          [PAYMENT_REF_QUERY_KEY]: paymentRef,
-          [SPLIT_JOIN_QUERY_KEY]: "paid",
-        });
         const splitPaymentTotalAmount = (() => {
           const value = splitPaymentMeta.totalAmount;
           if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -1642,7 +1634,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           const confirmationStored = savePendingSplitRosterPaymentConfirmation(pendingConfirmation);
           if (!confirmationStored && !isPaidWithoutRedirect) {
             setSubmitting(null);
-            setDecisionError("Не удалось сохранить защищённые данные оплаты. Разрешите локальное хранилище и повторите.");
+            setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
             return;
           }
           if (isPaidWithoutRedirect) {

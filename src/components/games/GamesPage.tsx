@@ -110,9 +110,11 @@ import {
 import { persistServerGameDraftBeforeRedirect } from "../../utils/serverGameDraftPersistence";
 import { isExactServerGameDraftReadback } from "../../utils/serverGameDraftPersistencePolicy";
 import {
-  getPendingSplitRosterPaymentConfirmation,
   removePendingSplitRosterPaymentConfirmation,
   savePendingSplitRosterPaymentConfirmation,
+  setSplitRosterPaymentReturnRef,
+  shouldHoldSplitRosterPaymentReturn,
+  SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
 } from "../../utils/splitRosterPaymentConfirmation";
 import { recoverGameExerciseId } from "../../utils/gameExerciseIdRecovery";
 import {
@@ -6226,10 +6228,14 @@ export default function GamesPage({
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     const paymentRef = url.searchParams.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
+    if (shouldHoldSplitRosterPaymentReturn(url.searchParams)) {
+      setGameRecordError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+      setRestoringPaidGame(false);
+      return;
+    }
     if (!paymentRef) return;
     const bookingIdsFromUrl = extractBookingIdsFromUrl(url);
     const parsedDraft: PendingPaidGameDraft | null = getPendingPaidGameDraft(paymentRef);
-    const pendingSplitConfirmation = getPendingSplitRosterPaymentConfirmation(paymentRef);
 
     let alive = true;
     setRestoringPaidGame(true);
@@ -6369,47 +6375,6 @@ export default function GamesPage({
     };
 
     (async () => {
-      if (pendingSplitConfirmation) {
-        const confirmation = await apiConfirmPadelGameRosterPayment(
-          pendingSplitConfirmation.gameId,
-          pendingSplitConfirmation,
-        );
-        if (!alive) return;
-        if (confirmation.error || !confirmation.data) {
-          setGameRecordError(
-            confirmation.error?.message || "Не удалось подтвердить оплату участия по данным Viva",
-          );
-          setRestoringPaidGame(false);
-          return;
-        }
-
-        removePendingSplitRosterPaymentConfirmation(paymentRef);
-        const refreshed = await apiFetchPadelGameRecord(pendingSplitConfirmation.gameId);
-        if (!alive) return;
-        if (refreshed.error || !refreshed.data) {
-          setGameRecordError(
-            refreshed.error?.message || "Оплата подтверждена, но не удалось обновить состав игры",
-          );
-          cleanupUrl();
-          setRestoringPaidGame(false);
-          return;
-        }
-
-        const record = refreshed.data;
-        setGameRecordId(record.id);
-        setGameRecordStatus(record.status ?? null);
-        setInviteLink(normalizeInviteUrl(record.inviteUrl ?? buildInviteFallbackUrl(record.id)));
-        setGameSnapshot(buildMatchSnapshotFromRecord(record));
-        setActiveGameRecordStore(record);
-        setParticipants(Array.isArray(record.participants) ? record.participants : []);
-        setWaitlistPlayers(Array.isArray(record.waitlist) ? record.waitlist : []);
-        upsertGameRecordInStores(record, { communityMode: "if_exists" });
-        setStep("details");
-        cleanupUrl();
-        setRestoringPaidGame(false);
-        return;
-      }
-
       enqueuePendingPaymentSync(paymentRef, bookingIdsFromUrl, "games_callback");
 
       const syncResult = await processPendingPaymentSyncQueue({
@@ -14605,6 +14570,10 @@ export default function GamesPage({
       return;
     }
     if (!canCurrentUserJoinSplitGameInDetails || !gameRecordId || !activeGameRecord) return;
+    if (shouldHoldSplitRosterPaymentReturn(new URLSearchParams(window.location.search))) {
+      setGameRosterError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
+      return;
+    }
     if (levelGameJoinEnabled && (!joinSession || readAuthToken() !== joinSession)) return;
     if (managedGameLevelEnabled && !managedGameLevelBaseUrl) {
       setGameRosterError("Не удалось связаться с сервером записи. Повторите попытку позже.");
@@ -14679,12 +14648,20 @@ export default function GamesPage({
       if (typeof window === "undefined") return null;
       try {
         const url = new URL(window.location.href);
-        url.searchParams.set(PAYMENT_REF_QUERY_KEY, paymentRef);
+        if (LEGACY_ROSTER_BRIDGE_ENABLED) {
+          setSplitRosterPaymentReturnRef(url.searchParams, paymentRef);
+        } else {
+          url.searchParams.set(PAYMENT_REF_QUERY_KEY, paymentRef);
+        }
         return url.toString();
       } catch {
-        return window.location.href || null;
+        return LEGACY_ROSTER_BRIDGE_ENABLED ? null : window.location.href || null;
       }
     })();
+    if (LEGACY_ROSTER_BRIDGE_ENABLED && !callbackUrl) {
+      setGameRosterError("Не удалось подготовить ссылку возврата к игре.");
+      return;
+    }
     const directionId = toFiniteNumber(
       detailsSplitPaymentMetadata?.directionId ?? detailsSplitPaymentMetadata?.vivaDirectionId,
     );
@@ -14825,7 +14802,9 @@ export default function GamesPage({
           setGameRosterError("Не удалось открыть сохранённую оплату. Обновите карточку игры.");
           return;
         }
-        enqueuePendingPaymentSync(checkout.paymentRef, [checkout.bookingId], "details_split_join_pay_click");
+        if (!LEGACY_ROSTER_BRIDGE_ENABLED) {
+          enqueuePendingPaymentSync(checkout.paymentRef, [checkout.bookingId], "details_split_join_pay_click");
+        }
         if (!navigateToExternalUrl(checkout.paymentUrl)) {
           const refreshed = await apiFetchPadelGameRecord(gameRecordId, { cache: "no-store" });
           if (!isManagedJoinSessionCurrent()) return;
@@ -14872,9 +14851,7 @@ export default function GamesPage({
         const isPaidWithoutRedirect = !paymentResult.data.paymentUrl && paymentResult.data.toPay <= 0;
         const confirmationStored = savePendingSplitRosterPaymentConfirmation(pendingConfirmation);
         if (!confirmationStored && !isPaidWithoutRedirect) {
-          setGameRosterError(
-            "Не удалось сохранить защищённые данные оплаты. Разрешите локальное хранилище и повторите.",
-          );
+          setGameRosterError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
           return;
         }
         if (isPaidWithoutRedirect) {

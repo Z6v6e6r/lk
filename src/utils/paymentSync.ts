@@ -19,6 +19,7 @@ import {
   collectPaymentSyncPayloadExerciseIds,
 } from "./paymentSyncBookingResolution";
 import { recoverGameExerciseId } from "./gameExerciseIdRecovery";
+import { shouldHoldSplitRosterPaymentRef } from "./splitRosterPaymentConfirmation";
 import {
   buildPendingPaidGameDraftFromRecord,
   isConfirmedPaymentReadbackBound,
@@ -34,7 +35,7 @@ export {
   isPersistedGamePaymentTerminal,
 } from "./paymentSyncDraftRecovery";
 
-export const PAYMENT_REF_QUERY_KEY = "phPaymentRef";
+export { PAYMENT_REF_QUERY_KEY } from "./splitRosterPaymentConfirmation";
 export const PENDING_GAME_DRAFT_KEY = "padlhub.pendingPaidGameDraft.v1";
 const PENDING_GAME_DRAFTS_MAP_KEY = "padlhub.pendingPaidGameDraft.map.v1";
 const PAYMENT_SYNC_QUEUE_KEY = "padlhub.pendingPaymentSyncQueue.v1";
@@ -372,7 +373,7 @@ export function enqueuePendingPaymentSync(
   reason = "enqueue",
 ): void {
   const paymentRef = paymentRefRaw.trim();
-  if (!paymentRef) return;
+  if (!paymentRef || shouldHoldSplitRosterPaymentRef(paymentRef)) return;
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const queue = readQueue();
@@ -499,6 +500,7 @@ function claimQueueItems(
   for (const item of items) {
     if (selected.length >= maxItems) break;
     if (forcePaymentRef && item.paymentRef === forcePaymentRef) continue;
+    if (shouldHoldSplitRosterPaymentRef(item.paymentRef)) continue;
     if (!shouldClaimPaymentSyncItem(item, now)) continue;
     if (claimedPaymentRefs.has(item.paymentRef)) continue;
     claimedPaymentRefs.add(item.paymentRef);
@@ -512,6 +514,9 @@ async function processPendingPaymentSyncQueueUnlocked(
   options?: PaymentSyncProcessOptions,
 ): Promise<PaymentSyncProcessResult> {
   const forcePaymentRef = toStringSafe(options?.forcePaymentRef) ?? null;
+  if (forcePaymentRef && shouldHoldSplitRosterPaymentRef(forcePaymentRef)) {
+    return buildSkippedPaymentSyncResult();
+  }
   const maxItems = Number.isFinite(options?.maxItems)
     ? Math.max(1, Math.min(20, Math.floor(options?.maxItems as number)))
     : DEFAULT_MAX_BATCH;
@@ -531,6 +536,7 @@ async function processPendingPaymentSyncQueueUnlocked(
   for (const item of items) {
     const paymentRef = item.paymentRef;
     try {
+      if (shouldHoldSplitRosterPaymentRef(paymentRef)) continue;
       processed += 1;
       const bookingIds = unique([...item.bookingIds, ...forceBookingIds]);
       const attempt = (item.attempts ?? 0) + 1;
@@ -551,6 +557,7 @@ async function processPendingPaymentSyncQueueUnlocked(
       const byPaymentRef = await apiFetchPadelGameByPaymentRef(paymentRef, bookingIds, {
         mode: lookupMode,
       });
+      if (shouldHoldSplitRosterPaymentRef(paymentRef)) continue;
       const lookupRecord = byPaymentRef.data?.id ? byPaymentRef.data : null;
       const persistedRecord = lookupRecord
         && isPaymentSyncRecordBoundToPaymentRef(lookupRecord, paymentRef)
@@ -672,6 +679,7 @@ async function processPendingPaymentSyncQueueUnlocked(
           source,
         });
       }
+      if (shouldHoldSplitRosterPaymentRef(paymentRef)) continue;
       trackPaymentConfirmEvent("requested", {
         stage: "confirm",
         paymentRef,

@@ -1,4 +1,8 @@
 const STORAGE_KEY = "padlhub.split-roster-payment-confirmations.v1";
+export const PAYMENT_REF_QUERY_KEY = "phPaymentRef";
+export const SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY = "phSplitRosterPaymentRef";
+export const SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE =
+  "Статус исходной оплаты требует сверки. Повторно оплачивать участие не нужно.";
 
 export interface PendingSplitRosterPaymentConfirmation {
   gameId: string;
@@ -12,34 +16,18 @@ export interface PendingSplitRosterPaymentConfirmation {
   idempotencyKey?: string;
 }
 
-function readAll(): Record<string, PendingSplitRosterPaymentConfirmation> {
+function readAll(): Record<string, unknown> {
   if (typeof window === "undefined") return {};
   try {
     const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "{}");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter((entry): entry is [string, PendingSplitRosterPaymentConfirmation] => {
-        const value = entry[1] as Partial<PendingSplitRosterPaymentConfirmation> | null;
-        const createdAt = value?.createdAt ? Date.parse(value.createdAt) : Number.NaN;
-        return Boolean(
-          value
-          && typeof value.gameId === "string"
-          && typeof value.paymentRef === "string"
-          && typeof value.reservationId === "string"
-          && ["TRANSACTION", "SUBSCRIPTION_BOOKING"].includes(String(value.operationType))
-          && typeof value.operationId === "string"
-          && typeof value.bookingId === "string"
-          && Number.isFinite(createdAt)
-          && (value.idempotencyKey === undefined || typeof value.idempotencyKey === "string"),
-        );
-      }),
-    );
+    return parsed as Record<string, unknown>;
   } catch {
     return {};
   }
 }
 
-function writeAll(value: Record<string, PendingSplitRosterPaymentConfirmation>): boolean {
+function writeAll(value: Record<string, unknown>): boolean {
   if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
@@ -62,14 +50,51 @@ export function getPendingSplitRosterPaymentConfirmation(
   paymentRefRaw: string,
 ): PendingSplitRosterPaymentConfirmation | null {
   const paymentRef = paymentRefRaw.trim();
-  return paymentRef ? readAll()[paymentRef] ?? null : null;
+  if (!paymentRef) return null;
+  const records = readAll();
+  if (!Object.hasOwn(records, paymentRef)) return null;
+  const value = records[paymentRef] as Partial<PendingSplitRosterPaymentConfirmation> | null;
+  if (
+    !value
+    || typeof value.gameId !== "string"
+    || value.paymentRef !== paymentRef
+    || typeof value.reservationId !== "string"
+    || !["TRANSACTION", "SUBSCRIPTION_BOOKING"].includes(String(value.operationType))
+    || typeof value.operationId !== "string"
+    || typeof value.bookingId !== "string"
+    || !value.createdAt
+    || !Number.isFinite(Date.parse(value.createdAt))
+    || (value.idempotencyKey !== undefined && typeof value.idempotencyKey !== "string")
+  ) return null;
+  return value as PendingSplitRosterPaymentConfirmation;
+}
+
+// A return URL or a saved browser entry can only hold this reference away from
+// payment writers. Neither proves admission or authorizes a confirmation.
+export function shouldHoldSplitRosterPaymentRef(paymentRefRaw: string): boolean {
+  const paymentRef = paymentRefRaw.trim();
+  if (!paymentRef) return false;
+  const markedRef = typeof window !== "undefined" && window.location
+    ? new URLSearchParams(window.location.search).get(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)?.trim()
+    : null;
+  return markedRef === paymentRef || Object.hasOwn(readAll(), paymentRef);
+}
+
+export function shouldHoldSplitRosterPaymentReturn(search: URLSearchParams): boolean {
+  return search.has(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)
+    || shouldHoldSplitRosterPaymentRef(search.get(PAYMENT_REF_QUERY_KEY) ?? "");
+}
+
+export function setSplitRosterPaymentReturnRef(search: URLSearchParams, paymentRef: string): void {
+  search.delete(PAYMENT_REF_QUERY_KEY);
+  search.set(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY, paymentRef);
 }
 
 export function removePendingSplitRosterPaymentConfirmation(paymentRefRaw: string): void {
   const paymentRef = paymentRefRaw.trim();
   if (!paymentRef) return;
   const records = readAll();
-  if (!records[paymentRef]) return;
+  if (!Object.hasOwn(records, paymentRef)) return;
   delete records[paymentRef];
   writeAll(records);
 }
