@@ -1924,6 +1924,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
         metadata,
       });
 
+      if (stopForSplitReturn()) return;
       if (updateResult.conflictRecord) {
         const canonical = updateResult.conflictRecord;
         setGame((prev) => (prev?.id === actualGame.id ? canonical : prev));
@@ -1935,6 +1936,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
       }
 
       const reloaded = await apiFetchPadelGameRecord(actualGame.id);
+      if (stopForSplitReturn()) return;
       if (reloaded.data) {
         setGame(reloaded.data);
         notifyGameRecordUpdated(reloaded.data, "game_join_update");
