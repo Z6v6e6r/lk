@@ -587,7 +587,9 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const orbitState = await readOrbitCheckoutState(attempt.transactionId, orbitCurrent);
     if (!orbitCurrent() || !orbitState) return pending;
     if (orbitState.state === 'active') {
-      return attempt.state === 'pending' && (activeStatus || Boolean(state.error)) && mode === 'resume'
+      const terminalStatus = !state.error
+        && ['CANCELLED', 'CANCELED', 'EXPIRED', 'REFUNDED', 'REJECTED'].includes(state.data?.transactionStatus || '');
+      return attempt.state === 'pending' && !terminalStatus && mode === 'resume'
         ? { status: 'redirect' as const, paymentUrl: orbitState.paymentUrl } : pending;
     }
     return releaseClosedDirectAttempt(async () => orbitCurrent());

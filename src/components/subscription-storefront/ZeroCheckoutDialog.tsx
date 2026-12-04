@@ -40,6 +40,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const dialog = useRef<HTMLDialogElement>(null);
   const alive = useRef(true);
   const busy = useRef(false);
+  const orbitBankRedirect = useRef(false);
   const authenticated = auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
   const authReady = useRef(authenticated);
   useEffect(() => { authReady.current = authenticated; }, [authenticated]);
@@ -47,6 +48,15 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     window.dispatchEvent(new CustomEvent('padlhub:checkout-notice', { detail: message }));
     onClose();
   }, [onClose]);
+
+  useEffect(() => {
+    if (offerKey !== ORBIT_OFFER_KEY) return;
+    const restoreFromBank = (event: PageTransitionEvent) => {
+      if (event.persisted && orbitBankRedirect.current) dismissCheckout(ZERO_PENDING_MESSAGE);
+    };
+    window.addEventListener('pageshow', restoreFromBank);
+    return () => window.removeEventListener('pageshow', restoreFromBank);
+  }, [offerKey, dismissCheckout]);
 
   useEffect(() => {
     alive.current = true;
@@ -129,7 +139,11 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         dismissMessage = result.message;
       }
       setBlocked(true);
-      if (result.status === 'redirect') { navigating = true; window.location.assign(result.paymentUrl); }
+      if (result.status === 'redirect') {
+        window.location.assign(result.paymentUrl);
+        navigating = true;
+        orbitBankRedirect.current = offerKey === ORBIT_OFFER_KEY;
+      }
       else { setFastActive(false); setMessage(result.message); if (resuming || automatic || checkingDirectPayment && result.status === 'paid') dismissMessage = result.message; }
     } catch (failure) {
       if (fast) cancelFastIntent(fast.id);

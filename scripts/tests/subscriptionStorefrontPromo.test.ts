@@ -245,7 +245,7 @@ const vivaOrbitStudioIds = [
 ];
 
 const orbitProductFixture = () => liveProductFixture('orbit', {
-  id: '0812fb95-970a-43ad-8475-eb3c1f48f5dd', cost: 1490000, validityMonths: null, freezingDays: 0,
+  id: '0812fb95-970a-43ad-8475-eb3c1f48f5dd', cost: 1480000, validityMonths: null, freezingDays: 0,
   hasStudioLimitation: true, availableStudios: vivaOrbitStudioIds.map(id => ({ id })),
   availableDirections: [{ id: 4588 }],
   availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
@@ -1479,10 +1479,10 @@ test('Orbit checkout resolves a fixed product and creates at most one exact invo
   assert.equal(f.adapter.canOpenZeroOffer('orbit'), true);
   assert.equal(f.adapter.resolveZeroOffer(ORBIT_PRODUCT_ID), null);
   const quote = await f.adapter.loadZeroOfferQuote('orbit');
-  assert.equal(quote.priceMinor, 1490000);
+  assert.equal(quote.priceMinor, 1480000);
   assert.equal(quote.activationDays, 1);
   assert.equal(f.writes.length, 0);
-  f.setResult({ data: { transactionId: 'orbit-fixture', toPay: 1490000, paymentUrl: 'https://bank.example/orbit' } });
+  f.setResult({ data: { transactionId: 'orbit-fixture', toPay: 1480000, paymentUrl: 'https://bank.example/orbit' } });
   assert.equal((await f.adapter.createZeroPayment('orbit', fixturePhone, quote.priceMinor, () => true, quote)).status, 'redirect');
   await assert.rejects(f.adapter.createZeroPayment('orbit', fixturePhone, quote.priceMinor, () => true, quote));
   assert.equal(f.writes.length, 1);
@@ -1497,7 +1497,7 @@ test('Orbit fails closed on sale flag, quote drift, foreign paths and incomplete
   const href = 'https://padlhub.ru/orbit';
   const disabled = zeroFixture();
   disabled.globals.window.location.href = href;
-  const quote = { priceMinor: 1490000, activationDays: 1 };
+  const quote = { priceMinor: 1480000, activationDays: 1 };
   await assert.rejects(disabled.adapter.createZeroPayment('orbit', fixturePhone, quote.priceMinor, () => true, quote));
   assert.equal(disabled.writes.length, 0);
   const enabled = zeroFixture({ ORBIT_SALE_ENABLED: true });
@@ -1507,14 +1507,14 @@ test('Orbit fails closed on sale flag, quote drift, foreign paths and incomplete
   }
   enabled.globals.window.location.href = href;
   for (const drift of [
-    { cost: 1600000 }, { activationDays: 2 }, { visits: 29 }, { hasStudioLimitation: false },
+    { cost: 1490000 }, { cost: 1600000 }, { activationDays: 2 }, { visits: 29 }, { hasStudioLimitation: false },
     { availableStudios: orbitOffer.ORBIT_STUDIOS.slice(1) }, { availableDirections: [{ id: 4588 }, { id: 5278 }] },
     { availableStudios: vivaOrbitStudioIds.map(id => ({
       id: id === '588b6151-f4f5-47d9-9449-80edf8cbc748' ? '588b6151-f4f5-47d8-9449-80edf8cbc748' : id,
     })) },
   ]) assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...orbitProductFixture(), ...drift }));
   for (const data of [
-    { toPay: 1490000, paymentUrl: 'https://bank.example/orbit' },
+    { toPay: 1480000, paymentUrl: 'https://bank.example/orbit' },
     { transactionId: 'orbit-fixture', toPay: 0, paid: true },
     { transactionId: 'orbit-fixture', toPay: 1500000, paymentUrl: 'https://bank.example/orbit' },
   ]) {
@@ -1533,6 +1533,7 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
   const zeroKey = 'padlhub_zero_checkout_attempt_v1:orbit';
   const accountKey = 'fixture:' + 'a'.repeat(64);
   let state = 'active';
+  let looseStatus: string | null = 'UNPAID';
   const fixture = zeroFixture({
     ORBIT_SALE_ENABLED: true,
     readOrbitCheckoutState: async (id: string, unchanged: () => boolean) => {
@@ -1542,14 +1543,14 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
     },
     request: async (path: string) => {
       if (path.includes('/status')) return state === 'closed' ? { error: { status: 404 } }
-        : { data: { transactionStatus: state === 'paid' ? 'PAID' : 'UNPAID' } };
+        : { data: { transactionStatus: state === 'paid' ? 'PAID' : looseStatus ?? undefined } };
       assert.ok(!path.includes('/operations/'), 'Orbit uses provider-verified active state');
       return { data: orbitProductFixture() };
     },
   });
   fixture.globals.window.location.href = 'https://padlhub.ru/orbit?phCheckoutReturn=orbit';
-  fixture.setResult({ data: { transactionId, toPay: 1490000, paymentUrl: 'https://pay.vivacrm.ru/fixture' } });
-  await fixture.adapter.createZeroPayment('orbit', fixturePhone, 1490000, () => true, { priceMinor: 1490000, activationDays: 1 });
+  fixture.setResult({ data: { transactionId, toPay: 1480000, paymentUrl: 'https://pay.vivacrm.ru/fixture' } });
+  await fixture.adapter.createZeroPayment('orbit', fixturePhone, 1480000, () => true, { priceMinor: 1480000, activationDays: 1 });
   const original = fixture.stored.get(zeroKey)!;
   fixture.stored.set(accountKey, JSON.stringify({ kind: 'ordinary', transactionId }));
   const resume = (mode: 'resume' | 'status-only', phone = fixturePhone) => fixture.adapter.resumeZeroPayment('orbit', phone, () => true, mode);
@@ -1557,6 +1558,11 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
   assert.equal((await resume('status-only')).status, 'pending');
   assert.equal((await resume('resume')).status, 'redirect');
   assert.equal((await resume('resume', 'different-account')).status, 'pending');
+  looseStatus = null;
+  assert.equal((await resume('resume')).status, 'redirect');
+  looseStatus = 'REFUNDED';
+  assert.equal((await resume('resume')).status, 'pending');
+  looseStatus = 'UNPAID';
 
   state = 'paid';
   assert.equal((await resume('resume')).status, 'paid');
@@ -1573,12 +1579,14 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
   assert.equal(fixture.writes.length, 1);
 });
 
-test('Orbit v7 requires the exact new price and direction scope', () => {
+test('Orbit requires the current price and exact direction scope for each offer version', () => {
   const current = orbitProductFixture();
   const revised = { ...current, cost: 1480000,
     availableDirections: [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 5278, 5280, 5549, 5550, 5551].map(id => ({ id })),
   };
   assert.deepEqual(orbitOffer.parseOrbitProductQuote(revised, true), { priceMinor: 1480000, activationDays: 1 });
+  assert.deepEqual(orbitOffer.parseOrbitProductQuote(current, false), { priceMinor: 1480000, activationDays: 1 });
+  assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...revised, cost: 1490000 }, true));
   assert.throws(() => orbitOffer.parseOrbitProductQuote(current, true));
   assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...revised, availableDirections: [...revised.availableDirections, { id: 6181 }] }, true));
   assert.throws(() => orbitOffer.parseOrbitProductQuote(revised, false));

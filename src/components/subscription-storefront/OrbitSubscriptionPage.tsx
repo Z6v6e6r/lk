@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import lightningUrl from './assets/icons/lightning.svg';
 import { PlanNoteIcon } from './SubscriptionPlanCard';
 import { subscriptionBenefitIconUrls } from './assets/benefit-icons';
 import orbitLogoUrl from './assets/plan-art/orbit.svg';
@@ -71,10 +70,6 @@ export function OrbitSubscriptionPage() {
   return <section className="subscription-storefront ph-orbit" aria-labelledby="ph-orbit-title">
     <p className="ph-orbit__scope">«Орбита» действует на отдельных станциях.</p>
     <article className="subscription-card subscription-card--featured ph-orbit__card">
-      <div className="subscription-card__progress">
-        <img src={lightningUrl} className="subscription-card__lightning" alt="" />
-        <span>Успей купить</span>
-      </div>
       <div className="subscription-card__panel">
         <header className="subscription-card__header">
           <h1 id="ph-orbit-title" className="subscription-visually-hidden">Орбита</h1>
@@ -88,6 +83,7 @@ export function OrbitSubscriptionPage() {
         </header>
 
         <div className="subscription-card__body">
+          {notice && <p className="subscription-card__availability" role="status">{notice}</p>}
           {pending && canOpenZeroOffer(ORBIT_OFFER_KEY)
             ? <button className="subscription-card__cta" type="button" onClick={event => {
               try { openOrbitPaymentResume(event.nativeEvent); }
@@ -104,15 +100,14 @@ export function OrbitSubscriptionPage() {
                 catch (error) { setNotice(error instanceof Error ? error.message : 'Не удалось начать оформление.'); }
               }}>{quoteFailed ? 'Обновить условия' : quoted ? 'Оформить подписку' : 'Проверяем условия…'}</button>
               : !returning && <p className="subscription-card__availability" role="status">Продажа пока закрыта.</p>}
-          {notice && <p className="subscription-card__availability" role="status">{notice}</p>}
 
           <div className="subscription-card__benefits">
-            <section className="subscription-card__benefit-group">
-              <h2>1 час в день</h2>
+            <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-included">
+              <h2 id="ph-orbit-included">1 час в день</h2>
               <ul>
                 <li>
                   <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls.game} alt="" />
-                  <span>{ORBIT_V7_TERMS ? 'Создание открытой игры или участие в ней' : 'Создание открытой игры на четверых или участие в ней'}</span>
+                  <span>Создание открытой игры на четверых или участие в ней</span>
                 </li>
                 {ORBIT_V7_TERMS && extraFormats.map(({ icon, label }) => <li key={icon}>
                   <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls[icon]} alt="" />
@@ -121,16 +116,16 @@ export function OrbitSubscriptionPage() {
               </ul>
             </section>
 
-            <section className="subscription-card__benefit-group">
-              <h2>Сверх 1 часа</h2>
+            <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-extra">
+              <h2 id="ph-orbit-extra">Сверх 1 часа</h2>
               <ul>
                 <li><b>30%</b><span>Скидка на создание открытой игры или участие в ней</span></li>
                 {ORBIT_V7_TERMS && <li><b>50%</b><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>}
               </ul>
             </section>
 
-            {ORBIT_V7_TERMS && <section className="subscription-card__benefit-group ph-orbit__rental">
-              <h2>На время игры</h2>
+            {ORBIT_V7_TERMS && <section className="subscription-card__benefit-group ph-orbit__rental" aria-labelledby="ph-orbit-rental">
+              <h2 id="ph-orbit-rental">На время игры</h2>
               <ul>
                 {['Ракетка', 'Полотенце'].map(item => <li key={item}>
                   <span>{item}</span>
@@ -139,8 +134,8 @@ export function OrbitSubscriptionPage() {
               </ul>
             </section>}
 
-            <section className="subscription-card__benefit-group">
-              <h2>Станции</h2>
+            <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-stations">
+              <h2 id="ph-orbit-stations">Станции</h2>
               <ul className="ph-orbit__stations">{ORBIT_STUDIOS.map(studio => <li key={studio.id}>{studio.name}</li>)}</ul>
             </section>
           </div>

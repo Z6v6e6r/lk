@@ -6,9 +6,7 @@ export const ORBIT_PATH = '/orbit';
 const ORBIT_CHECKOUT_RETURN_PARAM = 'phCheckoutReturn';
 // Keep the published terms until Viva scope and booking enforcement are installed together.
 export const ORBIT_V7_TERMS = import.meta.env?.VITE_ORBIT_V7_TERMS === 'true';
-const ORBIT_LEGACY_PRICE_MINOR = 1_490_000;
-const ORBIT_V7_PRICE_MINOR = 1_480_000;
-export const ORBIT_PRICE_MINOR = ORBIT_V7_TERMS ? ORBIT_V7_PRICE_MINOR : ORBIT_LEGACY_PRICE_MINOR;
+export const ORBIT_PRICE_MINOR = 1_480_000;
 export const ORBIT_STUDIOS = [
   { id: '0ee051b1-53e2-443f-941c-9168e7b22245', name: 'Люберцы' },
   { id: '1ea77cbf-bc36-49a1-96d6-f35c216a409b', name: 'Питер' },
@@ -28,7 +26,7 @@ function exactScope(rows: unknown, expected: readonly (string | number)[]): bool
 export function parseOrbitProductQuote(value: unknown, revisedTerms = ORBIT_V7_TERMS): { priceMinor: number; activationDays: number } {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Orbit unavailable');
   const product = value as Record<string, unknown>;
-  const priceMinor = revisedTerms ? ORBIT_V7_PRICE_MINOR : ORBIT_LEGACY_PRICE_MINOR;
+  const priceMinor = ORBIT_PRICE_MINOR;
   const directions = revisedTerms ? ORBIT_V7_DIRECTIONS : [4588];
   if (product.id !== ORBIT_PRODUCT_ID || product.cost !== priceMinor
     || (product.discountPrice ?? product.cost) !== priceMinor

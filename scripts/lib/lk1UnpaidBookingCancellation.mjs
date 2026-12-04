@@ -284,17 +284,28 @@ function expiredOrbitSurcharge(op, transaction, at) {
   if (state.reason !== 'DUE') return state;
   const card = transaction.cardPaymentInfo, product = transaction.products?.[0];
   const owner = [transaction.clientId, transaction.client?.id, transaction.client?.uuid];
+  const competingPayment = ['cardPaymentStatus', 'payments', 'cardPayments', 'paymentAttempts',
+    'payment', 'paymentInfo', 'processingStatus', 'acquiringAuthCode', 'acquiringRrnCode']
+    .some(field => transaction[field] != null);
   if (!owner.includes(op.actorClientId)
     || transaction.products?.length !== 1 || product?.id !== op.lk1.transactionIntent.productId
     || JSON.stringify(product.paymentBookingIds) !== JSON.stringify([op.bookingId])
     || card?.status !== 'REJECTED' || !['EXPIRED', 'CANCELLED'].includes(card.declineOutcome)
-    || transaction.possibleDoublePayment === true || transaction.deposit
-    || transaction.transactionRefunds?.length || transaction.paymentAttempts?.length
+    || competingPayment || transaction.possibleDoublePayment === true || transaction.deposit
+    || transaction.receiptPending === true || transaction.paid === true
+    || (transaction.transactionRefunds != null
+      && (!Array.isArray(transaction.transactionRefunds) || transaction.transactionRefunds.length > 0))
     || transaction.receipts?.some(receipt => receipt?.status !== 'new' || receipt.printedAt
       || receipt.closedAt || receipt.fiscalReceiptNumber || receipt.fiscalDocumentNumber || receipt.fiscalDocumentAttribute)) {
     return { reason: 'ORBIT_SURCHARGE_CLOSURE_UNVERIFIED' };
   }
   return state;
+}
+
+function classifyCancellableLk1Transaction(op, transaction, at) {
+  return op.lk1.rule?.productId === '0812fb95-970a-43ad-8475-eb3c1f48f5dd'
+    ? expiredOrbitSurcharge(op, transaction, at)
+    : classifyLk1Transaction(op, transaction, at);
 }
 
 async function claimOrbitVisitLock(operations, binding, intentId) {
@@ -494,7 +505,7 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   if (isOrbitVisitWithSurcharge(op)) {
     return reconcileOrbitVisitReturn({ op, operations, provider, mode, now, shouldStop });
   }
-  const tx = classifyLk1Transaction(op, await provider.readTransaction(op), now());
+  const tx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
   if (shouldStop()) return { state: prior ? 'STOPPED_AFTER_INTENT' : 'STOPPED' };
   if (prior) {
     if (tx.reason !== 'DUE') return markReview(op, operations, prior.attemptedAt, tx.reason, now, shouldStop);
@@ -531,7 +542,7 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
   // Re-read after the durable intent so a payment arriving during the first probe
   // prevents the provider write. Booking cancellation is a single-attempt command.
-  const freshTx = classifyLk1Transaction(op, await provider.readTransaction(op), now());
+  const freshTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
   if (freshTx.reason !== 'DUE') return markReview(op, operations, attemptedAt, freshTx.reason, now, shouldStop);
   const freshBooking = classifyLk1Booking(op, await provider.readBooking(op));
@@ -556,7 +567,7 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   const after = classifyLk1Booking(op, await provider.readBooking(op));
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
   if (after.reason !== 'CANCELLED') return markReview(op, operations, attemptedAt, 'CANCEL_OUTCOME_UNKNOWN', now, shouldStop);
-  const finalTx = classifyLk1Transaction(op, await provider.readTransaction(op), now());
+  const finalTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
   if (finalTx.reason !== 'DUE') return markReview(op, operations, attemptedAt, finalTx.reason, now, shouldStop);
   return releaseConfirmed(op, operations, attemptedAt, now, shouldStop);
@@ -574,7 +585,7 @@ export async function releaseAlreadyCancelledLk1Allowance({ op, operations, prov
     || op.serviceDate !== op.lk1.target.startsAt.slice(0, 10)
     || iso(op.updatedAt) === null) return { state: 'SKIPPED', reason: 'CANCELLED_RELEASE_BINDING_INVALID' };
   const verify = async () => {
-    const tx = classifyLk1Transaction(op, await provider.readTransaction(op), now());
+    const tx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
     if (tx.reason !== 'DUE') return tx.reason;
     const booking = classifyLk1Booking(op, await provider.readBooking(op));
     return booking.reason === 'CANCELLED' ? null : booking.reason;

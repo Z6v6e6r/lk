@@ -217,6 +217,9 @@ test('Orbit refuses paid, still-active or unbound checkout and respects another 
   for (const change of [
     f => { f.provider.state.transaction.status = 'PAID'; },
     f => { f.provider.state.transaction.cardPaymentInfo.status = 'NEW'; },
+    f => { f.provider.state.transaction.cardPaymentStatus = { status: 'NEW' }; },
+    f => { f.provider.state.transaction.cardPayments = [{ status: 'NEW' }]; },
+    f => { f.provider.state.transaction.processingStatus = 'PROCESSING'; },
     f => { f.provider.state.transaction.products[0].paymentBookingIds = ['another']; },
     f => { f.provider.state.booking.paid = true; },
     f => { f.provider.readCancelOptions = async () => ({ bookingId: f.op.bookingId,
@@ -232,6 +235,19 @@ test('Orbit refuses paid, still-active or unbound checkout and respects another 
     assert.equal(f.provider.calls.includes('SERVICE'), false);
     assert.equal(lk1OrbitVisitReturnVerified(f.store.row), false);
   }
+});
+
+test('Orbit without a visit debit still requires a provider-confirmed closed card', async () => {
+  const seed = fixture(), { op, transaction } = seed;
+  op.lk1.rule = { productId: '0812fb95-970a-43ad-8475-eb3c1f48f5dd' };
+  transaction.clientId = op.actorClientId;
+  transaction.products = [{ id: 'service', paymentBookingIds: [op.bookingId], discount: 275000 }];
+  const store = fakeStore(op), provider = fakeProvider(seed);
+  assert.deepEqual(await run(op, store, provider), { state: 'SKIPPED', reason: 'ORBIT_SURCHARGE_CLOSURE_UNVERIFIED' });
+  assert.equal(provider.calls.includes('cancel'), false);
+  provider.state.transaction.cardPaymentInfo = { status: 'REJECTED', declineOutcome: 'EXPIRED' };
+  assert.deepEqual(await run(op, store, provider), { state: 'CANCELLED' });
+  assert.equal(provider.calls.filter(call => call === 'cancel').length, 1);
 });
 
 test('Orbit reserves the visit while the provider return is missing or changed and never repeats SERVICE', async () => {
