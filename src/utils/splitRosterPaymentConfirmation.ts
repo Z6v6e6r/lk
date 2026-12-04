@@ -1,5 +1,8 @@
+import { LEGACY_ROSTER_BRIDGE_ENABLED } from "../consts/legacyRosterBridge.ts";
+
 const STORAGE_KEY = "padlhub.split-roster-payment-confirmations.v1";
 export const PAYMENT_REF_QUERY_KEY = "phPaymentRef";
+export const SPLIT_JOIN_QUERY_KEY = "splitJoin";
 export const SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY = "phSplitRosterPaymentRef";
 export const SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE =
   "Статус исходной оплаты требует сверки. Повторно оплачивать участие не нужно.";
@@ -73,13 +76,18 @@ export function getPendingSplitRosterPaymentConfirmation(
 
 // A return URL or a saved browser entry can only hold this reference away from
 // payment writers. Neither proves admission or authorizes a confirmation.
+function readLegacySplitJoinReturnRef(search: URLSearchParams): string | null {
+  if (!LEGACY_ROSTER_BRIDGE_ENABLED || search.get(SPLIT_JOIN_QUERY_KEY) !== "paid") return null;
+  return search.get(PAYMENT_REF_QUERY_KEY)?.trim() || null;
+}
+
 export function shouldHoldSplitRosterPaymentRef(paymentRefRaw: string): boolean {
   const paymentRef = paymentRefRaw.trim();
   if (!paymentRef) return false;
-  const markedRef = typeof window !== "undefined" && window.location
-    ? new URLSearchParams(window.location.search).get(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)?.trim()
-    : null;
-  return markedRef === paymentRef || hasSavedSplitRosterPaymentRef(paymentRef);
+  const search = new URLSearchParams(typeof window === "undefined" ? "" : window.location?.search);
+  return search.get(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)?.trim() === paymentRef
+    || readLegacySplitJoinReturnRef(search) === paymentRef
+    || hasSavedSplitRosterPaymentRef(paymentRef);
 }
 
 export function hasSavedSplitRosterPaymentRef(paymentRef: string): boolean {
@@ -89,8 +97,10 @@ export function hasSavedSplitRosterPaymentRef(paymentRef: string): boolean {
 export function shouldHoldSplitRosterPaymentReturn(
   search = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search),
 ): boolean {
+  const paymentRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
   return search.has(SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY)
-    || shouldHoldSplitRosterPaymentRef(search.get(PAYMENT_REF_QUERY_KEY) ?? "");
+    || Boolean(readLegacySplitJoinReturnRef(search))
+    || (paymentRef !== "" && hasSavedSplitRosterPaymentRef(paymentRef));
 }
 
 export function setSplitRosterPaymentReturnRef(search: URLSearchParams, paymentRef: string): void {

@@ -42,6 +42,7 @@ import {
   setSplitRosterPaymentReturnRef,
   shouldHoldSplitRosterPaymentRef,
   shouldHoldSplitRosterPaymentReturn,
+  SPLIT_JOIN_QUERY_KEY,
   SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
   SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY,
 } from "../../utils/splitRosterPaymentConfirmation";
@@ -86,7 +87,6 @@ const SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES = 10;
 const SPLIT_OPEN_GAME_EXERCISE_TYPE_ID = 1613;
 const SPLIT_OPEN_GAME_DIRECTION_ID = 4588;
 const OPEN_GAME_QUERY_KEY = "openGameId";
-const SPLIT_JOIN_QUERY_KEY = "splitJoin";
 const SPLIT_PAYMENT_MODE_QUERY_KEY = "splitPaymentMode";
 const SELF_REMOVE_SUCCESS_NOTICE = "Вы вышли из игры. 1 посещение вернули в абонемент.";
 const SELF_REMOVE_PENDING_NOTICE =
@@ -786,15 +786,8 @@ function navigateBackFromGameJoin(cabinetUrl: string | null | undefined): void {
   window.location.href = buildCabinetHomeUrl(cabinetUrl);
 }
 
-function shouldHoldStandaloneSplitJoinReturn(): boolean {
-  const search = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-  return shouldHoldSplitRosterPaymentReturn(search)
-    || (LEGACY_ROSTER_BRIDGE_ENABLED && search.get(SPLIT_JOIN_QUERY_KEY) === "paid"
-      && Boolean(search.get(PAYMENT_REF_QUERY_KEY)?.trim()));
-}
-
 export default function GameJoinPage(props: GameJoinPageProps) {
-  if (shouldHoldStandaloneSplitJoinReturn()) {
+  if (shouldHoldSplitRosterPaymentReturn()) {
     return <div className="game-empty game-pay-error" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>;
   }
   return <GameJoinPageContent {...props} />;
@@ -961,7 +954,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
     let alive = true;
     void apiFetchTournamentParticipants(exerciseId, { sanitize: false })
       .then((result) => {
-        if (!alive || shouldHoldStandaloneSplitJoinReturn() || !result.data) return;
+        if (!alive || shouldHoldSplitRosterPaymentReturn() || !result.data) return;
 
         const vivaPlayers = extractExerciseBookingRows(result.data)
           .map((item) => normalizeVivaBookingParticipant(item))
@@ -1000,7 +993,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           ...(waitlistChanged ? { waitlist: nextWaitlist } : {}),
           ...(nextMetadata ? { metadata: nextMetadata } : {}),
         }).then(async (patchResult) => {
-          if (!alive || shouldHoldStandaloneSplitJoinReturn()) return;
+          if (!alive || shouldHoldSplitRosterPaymentReturn()) return;
           const patchedRecord = patchResult.data;
           if (patchedRecord?.id) {
             setGame((prev) => (prev ? mergeRecord(prev, patchedRecord) : patchedRecord));
@@ -1009,7 +1002,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           const authoritative = patchResult.status === 409
             ? { data: patchResult.conflictRecord ?? null }
             : await apiFetchPadelGameRecord(game.id);
-          if (!alive || shouldHoldStandaloneSplitJoinReturn() || !authoritative.data?.id) return;
+          if (!alive || shouldHoldSplitRosterPaymentReturn() || !authoritative.data?.id) return;
           const canonical = authoritative.data;
           setGame((prev) => (prev?.id === game.id ? canonical : prev));
         });
@@ -1299,7 +1292,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
         return;
       }
       const stopForSplitReturn = () => {
-        if (!shouldHoldStandaloneSplitJoinReturn()) return false;
+        if (!shouldHoldSplitRosterPaymentReturn()) return false;
         setSubmitting(null);
         setDecisionError(SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE);
         return true;
@@ -1603,7 +1596,7 @@ function GameJoinPageContent({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJ
           expectedPricingPolicy: isRecord(splitPaymentMeta.pricingPolicy)
             ? splitPaymentMeta.pricingPolicy
             : null,
-        }, undefined, () => !shouldHoldStandaloneSplitJoinReturn());
+        }, undefined, () => !shouldHoldSplitRosterPaymentReturn());
 
         if (paymentResult.error || !paymentResult.data) {
           if (stopForSplitReturn()) return;

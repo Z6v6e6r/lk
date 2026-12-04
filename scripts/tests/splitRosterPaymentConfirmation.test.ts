@@ -13,6 +13,7 @@ import {
   setSplitRosterPaymentReturnRef,
   shouldHoldSplitRosterPaymentRef,
   shouldHoldSplitRosterPaymentReturn,
+  SPLIT_JOIN_QUERY_KEY,
   SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
   SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY,
 } from "../../src/utils/splitRosterPaymentConfirmation.ts";
@@ -503,7 +504,7 @@ test("manual recovery and standalone JOIN suppress effects when the read finishe
         subscriptionUsageShadowEnabled: false,
         game: { id: "game-A" },
         profile: { phone: "fixture-actor" },
-        shouldHoldStandaloneSplitJoinReturn: shouldHoldSplitRosterPaymentReturn,
+        shouldHoldSplitRosterPaymentReturn,
         SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
         setSubmitting: () => {},
         setDecisionError: () => {},
@@ -703,18 +704,115 @@ test("recognized returns reach the read-only UI without mounting cabinet or writ
       ["src/components/games/GamesPage.tsx", "GamesPage"],
       ["src/components/games/GameJoinPage.tsx", "GameJoinPage"],
     ]) {
-      const render = compileExactFunction(path, name, {
-        ...bindings,
-        shouldHoldStandaloneSplitJoinReturn: compileExactFunction(
-          "src/components/games/GameJoinPage.tsx", "shouldHoldStandaloneSplitJoinReturn", bindings,
-        ),
-      });
+      const render = compileExactFunction(path, name, bindings);
       const result = render({ gameId: "game-original", openGameId: "game-original" });
       assert.equal(result.type, "div", path);
       assert.equal(result.props.role, "status", path);
       assert.equal(result.content, SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE, path);
     }
     assert.equal(mock.storage.size, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the Tilda Games entry holds a legacy paid SPLIT return without storage only in bridge mode", async () => {
+  const reference = "original-split";
+  const search = new URLSearchParams({
+    joinGame: "game-original",
+    [SPLIT_JOIN_QUERY_KEY]: "paid",
+    [PAYMENT_REF_QUERY_KEY]: reference,
+  });
+  const mock = installStorageMock(search.toString());
+  try {
+    const tilda = readFileSync("docs/tilda-game-join.html", "utf8");
+    const overlay = readFileSync("src/games.tsx", "utf8");
+    assert.match(tilda, /url\.searchParams\.get\("joinGame"\)/);
+    assert.match(tilda, /window\.LKWidgetGames\.mount\(\{[^]*?data: data/);
+    const widgetSource = ts.createSourceFile("src/games.tsx", overlay, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TSX);
+    assert.ok(widgetSource.statements.some((statement) => ts.isImportDeclaration(statement)
+      && statement.importClause?.name?.text === "GamesPage"
+      && ts.isStringLiteral(statement.moduleSpecifier)
+      && statement.moduleSpecifier.text === "./components/games/GamesPage"));
+
+    const policyFile = "src/utils/splitRosterPaymentConfirmation.ts";
+    const flagSource = readFileSync("src/consts/legacyRosterBridge.ts", "utf8")
+      .replace("export const", "const").replaceAll("import.meta.env", "buildEnv");
+    const readConfiguredFlag = new Function("buildEnv", `${flagSource}\nreturn LEGACY_ROSTER_BRIDGE_ENABLED;`);
+    const React = {
+      Fragment: Symbol("Fragment"),
+      createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    };
+    const GamesPageContent = () => null;
+    for (const setting of ["true", "false"]) {
+      const LEGACY_ROSTER_BRIDGE_ENABLED = readConfiguredFlag({ VITE_LEGACY_ROSTER_BRIDGE_ENABLED: setting });
+      const readLegacySplitJoinReturnRef = compileExactFunction(policyFile, "readLegacySplitJoinReturnRef", {
+        LEGACY_ROSTER_BRIDGE_ENABLED,
+        SPLIT_JOIN_QUERY_KEY,
+        PAYMENT_REF_QUERY_KEY,
+      });
+      const policyBindings = {
+        readLegacySplitJoinReturnRef,
+        hasSavedSplitRosterPaymentRef,
+        PAYMENT_REF_QUERY_KEY,
+        SPLIT_ROSTER_PAYMENT_REF_QUERY_KEY,
+      };
+      const holdReturn = compileExactFunction(policyFile, "shouldHoldSplitRosterPaymentReturn", policyBindings);
+      const holdRef = compileExactFunction(policyFile, "shouldHoldSplitRosterPaymentRef", policyBindings);
+      const readOrdinary = compileExactFunction(policyFile, "readCurrentGenericGamePaymentReturn", {
+        shouldHoldSplitRosterPaymentReturn: holdReturn,
+        PAYMENT_REF_QUERY_KEY,
+      });
+      const render = compileExactFunction("src/components/games/GamesPage.tsx", "GamesPage", {
+        React,
+        GamesPageContent,
+        shouldHoldSplitRosterPaymentReturn: holdReturn,
+        SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
+      });
+      const renderWidget = compileExactFunction("src/games.tsx", "GamesContent", {
+        React,
+        GamesPage: render,
+        useAuth: () => ({ isAuthenticated: true, isRestoringSession: false }),
+        useState: () => [true, () => {}],
+        useRef: () => ({ current: 0 }),
+        useMemo: (compute: () => unknown) => compute(),
+        useCallback: (callback: unknown) => callback,
+        useEffect: () => {},
+        isPublicFindRoute: () => false,
+      });
+      assert.equal(holdReturn(), LEGACY_ROSTER_BRIDGE_ENABLED);
+      assert.equal(holdRef(reference), LEGACY_ROSTER_BRIDGE_ENABLED);
+      assert.equal(Boolean(readOrdinary(reference)), !LEGACY_ROSTER_BRIDGE_ENABLED);
+      const widget = renderWidget({ data: { joinGameId: "game-original" } });
+      const gamesPage = widget.children[1];
+      assert.equal(gamesPage.type, render);
+      assert.equal(gamesPage.props.openGameId, "game-original");
+      const rendered = gamesPage.type(gamesPage.props);
+      assert.equal(rendered.type, LEGACY_ROSTER_BRIDGE_ENABLED ? "div" : GamesPageContent);
+      if (LEGACY_ROSTER_BRIDGE_ENABLED) {
+        assert.deepEqual(rendered.children, [SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE]);
+        const skipped = { processed: 0, pending: 1, resolved: [], failed: [] };
+        const resumeQueue = compileExactFunction("src/utils/paymentSync.ts", "processPendingPaymentSyncQueueUnlocked", {
+          toStringSafe: String,
+          readCurrentGenericGamePaymentReturn: readOrdinary,
+          buildSkippedPaymentSyncResult: () => skipped,
+          enqueuePendingPaymentSync: () => assert.fail("legacy managed return reached enqueue"),
+        });
+        assert.deepEqual(await resumeQueue({ forcePaymentRef: reference }), skipped);
+      }
+
+      const ordinary = new URLSearchParams({ [PAYMENT_REF_QUERY_KEY]: "ordinary-unrelated" });
+      assert.equal(holdReturn(ordinary), false);
+      const incomplete = new URLSearchParams({ [SPLIT_JOIN_QUERY_KEY]: "paid" });
+      assert.equal(holdReturn(incomplete), false);
+      const failReturn = new URLSearchParams({
+        [SPLIT_JOIN_QUERY_KEY]: "failed",
+        [PAYMENT_REF_QUERY_KEY]: "ordinary-unrelated",
+      });
+      assert.equal(holdReturn(failReturn), false);
+    }
+    assert.equal(mock.storage.size, 0);
+    assert.deepEqual(mock.historyChanges, []);
   } finally {
     mock.restore();
   }
