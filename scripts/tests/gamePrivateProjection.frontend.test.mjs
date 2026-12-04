@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import ts from 'typescript';
 import { mergeRosterMetadata } from '../../src/components/games/rosterMetadata.ts';
+import {
+  SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE, shouldHoldSplitRosterPaymentReturn,
+} from '../../src/utils/splitRosterPaymentConfirmation.ts';
 import { fixture, getPublic, ids, phone, prepare, acknowledge, applyFixtureUpdate } from './helpers/gamePrivateProjectionFixture.mjs';
 
 const path = 'src/components/games/GamesPage.tsx';
@@ -42,6 +45,7 @@ function scenario({ getFailure = 0, changedBinding = false, conflictPatch = 0, f
     detailsMaxPlayers: 8, detailsSplitShareCount: 4, detailsSplitPaymentMetadata: stale.metadata.splitPayment,
     profile: { clientId: ids.actor, clientPhone: phone(4) }, profileId: ids.actor, profilePhone: phone(4), profileName: 'Actor fixture', profilePhoto: null, profileGrade: 'D', profileRatingNumeric: 2,
     shareAmount: 0, paymentRef: 'fixture-payment', exerciseId: 'fixture-exercise',
+    shouldHoldSplitRosterPaymentReturn,
     SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES: 10,
     normalizePhoneForGame: value => value ? String(value).replace(/\D/g, '') : null,
     normalizeComparableId: value => typeof value === 'string' ? value.trim().toLowerCase() : null,
@@ -95,6 +99,14 @@ function scenario({ getFailure = 0, changedBinding = false, conflictPatch = 0, f
   scope.buildDetailsRosterMetadata = runnable(callback('buildDetailsRosterMetadata').getText(source), scope);
   scope.patchGameRoster = runnable(callback('patchGameRoster').getText(source), scope);
   const handler = callback('handleSplitJoinCurrentUserFromDetails');
+  const continuationGuard = handler.body.statements.filter(ts.isVariableStatement)
+    .flatMap(node => [...node.declarationList.declarations])
+    .find(node => node.name.getText(source) === 'canContinueSplitJoin');
+  assert.ok(continuationGuard);
+  scope.canContinueSplitJoin = runnable(continuationGuard.initializer.getText(source), {
+    isManagedJoinSessionCurrent: () => true, // This fixture resumes the same legacy join.
+    shouldHoldSplitRosterPaymentReturn,
+  });
   const statements = handler.body.statements.find(node => ts.isTryStatement(node)).tryBlock.statements;
   const first = statements.findIndex(node => node.getText(source).startsWith('const pendingBaseResult ='));
   assert.ok(first >= 0);
@@ -158,6 +170,13 @@ test('a concurrent last seat is kept, and the paid actor is not silently truncat
 });
 
 const inviteText = fs.readFileSync('src/components/games/GameJoinPage.tsx', 'utf8');
+const inviteSource = ts.createSourceFile('GameJoinPage.tsx', inviteText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function findInviteStopGuard(node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(inviteSource) === 'stopForSplitReturn') return node.initializer;
+  return ts.forEachChild(node, findInviteStopGuard);
+}
+const inviteStopGuard = findInviteStopGuard(inviteSource);
+assert.ok(inviteStopGuard);
 const inviteContinuation = inviteText.slice(inviteText.indexOf('        const confirmedBase ='), inviteText.indexOf('\n      const localMembershipId ='));
 assert.ok(inviteContinuation.endsWith('      }\n'));
 const inviteBody = inviteContinuation.slice(0, inviteContinuation.lastIndexOf('      }'));
@@ -167,6 +186,7 @@ async function inviteScenario({ readError = false, changedBinding = false, confl
   const stale = getPublic(canonical); stale.participants = []; stale.metadata.bookingIds = [];
   const calls = [], errors = [], location = {};
   const scope = {
+    shouldHoldSplitRosterPaymentReturn, SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
     apiFetchPadelGameRecord: async (_id, options) => {
       calls.push({ type: 'GET', options });
       const data = getPublic(canonical); if (changedBinding) data.booking.exerciseId = 'other';
@@ -195,6 +215,7 @@ async function inviteScenario({ readError = false, changedBinding = false, confl
     notifyGameRecordUpdated: () => {}, pushCabinetFlashNotice: () => {}, subscriptionDecisionNotice: 'fixture confirmed',
     window: { location }, cabinetUrl: 'https://fixture.invalid/cabinet', buildCabinetGameUrl: () => 'https://fixture.invalid/game',
   };
+  scope.stopForSplitReturn = runnable(inviteStopGuard.getText(inviteSource), scope);
   await runnable(`async () => { let actualGame = initialGame, maxPlayers = 8, shareCount = 8, participants = [], waitlist = [], splitPaymentMeta = {}, currentPayments = [], appliedStatus = 'NONE'; ${inviteBody} }`, { ...scope, initialGame: stale })();
   return { canonical, calls, errors, location };
 }

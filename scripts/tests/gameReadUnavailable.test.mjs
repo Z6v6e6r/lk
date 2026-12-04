@@ -5,6 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { shouldHoldSplitRosterPaymentReturn } from '../../src/utils/splitRosterPaymentConfirmation.ts';
 
 const parse = file => ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 const api = parse('src/utils/apiClient.ts');
@@ -85,6 +86,7 @@ function lifecycle({step='details',id='fixture-game',status=404,deferred=false}=
     apiFetchPadelGameRecord:()=>{calls.push('game');return deferred ? new Promise(r=>{resolve=r;}) : Promise.resolve(result);},
     applyMatchResultActionResponse:()=>{calls.push('apply');},setCheckingGameStatus:()=>{},setGameRecordError:v=>errors.push(v),
     setStep:v=>transitions.push(v),
+    shouldHoldSplitRosterPaymentReturn,
     window:{setTimeout:(fn)=>{timers.set(++timerId,fn);return timerId;},clearTimeout:i=>timers.delete(i)},
     document:{hidden:false,addEventListener:(_name,fn)=>listeners.add(fn),removeEventListener:(_name,fn)=>listeners.delete(fn)},
   };

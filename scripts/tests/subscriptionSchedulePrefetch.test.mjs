@@ -7,7 +7,8 @@ import ts from 'typescript';
 // Execute the production hooks, including the actual request/error handling.
 const source = readFileSync('src/components/games/GamesPage.tsx', 'utf8');
 const ast = ts.createSourceFile('GamesPage.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const page = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'GamesPage');
+const page = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'GamesPageContent');
+assert.ok(page, 'GamesPageContent owns the schedule and subscription hooks');
 const statements = page.body.statements.map(node => node.getText(ast));
 const pick = text => {
   const found = statements.filter(statement => statement.includes(text));

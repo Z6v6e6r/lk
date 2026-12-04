@@ -8,10 +8,14 @@ import ts from "typescript";
 import { randomUUID } from "node:crypto";
 import { UUID } from "../../src/utils/errorDiagnosticsCore.mjs";
 import { gamePatchDiagnosticUrl } from "../../src/utils/gamePatchDiagnostics.mjs";
+import {
+  PAYMENT_REF_QUERY_KEY, SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE, shouldHoldSplitRosterPaymentReturn,
+} from "../../src/utils/splitRosterPaymentConfirmation.ts";
 
 const parse = (file) => ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, file.endsWith("tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 const apiSource = parse("src/utils/apiClient.ts");
 const pages = [parse("src/components/games/GamesPage.tsx"), parse("src/components/games/GameJoinPage.tsx")];
+const splitReturnPolicy = parse("src/utils/splitRosterPaymentConfirmation.ts");
 const functions = ["request", "executeRequestWithResolvedBaseUrls", "resolveRequestBaseUrlCandidates", "dedupeBaseUrls", "isServ2LkReadRequest", "getRequestMethod", "rawRequest", "withRetry", "writePadelGameRecord", "apiUpdatePadelGameRecord", "hydratePadelGameRecordAfterWrite", "apiFetchPadelGameRecord"];
 const compile = (source) => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
 const actualApi = compile(functions.map((name) => {
@@ -145,6 +149,7 @@ for (const name of ["patchGameRoster", "saveDetailsMetadata"]) {
       const api = client({ readBody });
       const records = [], errors = [], busy = [], optimistic = [];
       const invoke = callback(name, {
+        shouldHoldSplitRosterPaymentReturn,
         gameRecordId: stale.id, activeGameRecord: stale, detailsMaxPlayers: 4, waitlistEnabled: true,
         detailsOrganizerHasIdentity: false, detailsParticipants: stale.participants, detailsWaitlist: [],
         getPadelPlayerIdentityKey: (player) => player.id, excludePlayersAlreadyInRoster: (players) => players,
@@ -173,6 +178,7 @@ for (const [index, source] of pages.entries()) {
       const records = [];
       let current = stale;
       const invoke = background(source, {
+        shouldHoldSplitRosterPaymentReturn,
         alive, game: stale, activeGameRecord: stale, exerciseId: "fixture-exercise", syncStartedAt: Date.now(),
         detailsSourceParticipants: [], mergedParticipants: [], vivaPlayers: [], detailsLeaveEvents: [],
         reconciliation: { filteredSourcePlayersCount: 0 },
@@ -198,6 +204,13 @@ const inviteContinuations = matches(pages[1], (node) => ts.isBlock(node) && node
   ts.isVariableStatement(statement) && statement.declarationList.declarations.some((declaration) =>
     declaration.name.getText(pages[1]) === "updateResult" && declaration.initializer?.getText(pages[1]).startsWith("await apiUpdatePadelGameRecord("))));
 assert.equal(inviteContinuations.length, 3);
+const stopForSplitReturn = matches(pages[1], (node) => ts.isVariableDeclaration(node)
+  && node.name.getText(pages[1]) === "stopForSplitReturn")[0].initializer;
+const genericReturnReader = splitReturnPolicy.statements.find((node) => ts.isFunctionDeclaration(node)
+  && node.name?.text === "readCurrentGenericGamePaymentReturn");
+assert.ok(genericReturnReader);
+const bindGenericReturnReader = new Function("window", "URL", "PAYMENT_REF_QUERY_KEY", "shouldHoldSplitRosterPaymentReturn",
+  compile(genericReturnReader.getText(splitReturnPolicy).replace(/^export\s+/, "") + "\nreturn readCurrentGenericGamePaymentReturn;"));
 for (const [index, block] of inviteContinuations.entries()) {
   for (const navigate of [false, true]) {
     test(`invite continuation ${index + 1} reports conflict without success effects; navigation=${navigate}`, async () => {
@@ -210,9 +223,17 @@ for (const [index, block] of inviteContinuations.entries()) {
         && statement.declarationList.declarations.some((node) => node.name.getText(pages[1]) === "updateResult"));
       const scope = {
         updateResult, actualGame: stale, setGame: (update) => { current = update(current); },
+        shouldHoldSplitRosterPaymentReturn, SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
         setDecisionError: (value) => errors.push(value), setSubmitting: (value) => busy.push(value),
         setConfirmingSplitPaymentRef: (value) => busy.push(value),
       };
+      // The captured ordinary return remains current while the conflict is resolved.
+      scope.paymentRef = "ordinary-return-fixture";
+      const location = new URL("https://fixture.invalid/game");
+      location.searchParams.set(PAYMENT_REF_QUERY_KEY, scope.paymentRef);
+      scope.readCurrentGenericGamePaymentReturn = bindGenericReturnReader(
+        { location }, URL, PAYMENT_REF_QUERY_KEY, shouldHoldSplitRosterPaymentReturn);
+      scope.stopForSplitReturn = runnable(stopForSplitReturn, pages[1], scope);
       const code = compile(`return (async () => { ${block.statements.slice(start + 1).map((node) => node.getText(pages[1])).join("\n")} });`);
       await new Function(...Object.keys(scope), code)(...Object.values(scope))();
       assert.deepEqual(clone(current), navigate ? previous : fresh, "replace canonical state without switching to an old game");
