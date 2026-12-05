@@ -30,7 +30,10 @@ const prepare = (source) => {
   const position = source.lastIndexOf(stockStart);
   if (position === -1) throw Error('LEVEL writer prepare preimage drift');
   const invitation = source.slice(0, position);
-  const stock = replace(source.slice(position), 'if (!enabled) {', `if (levelScopeRaw
+  const stock = replace(source.slice(position), 'if (!enabled) {', `if (msg._levelGameStop === true && !levelScope) {
+  return respond(503, "LEGACY_GAME_WRITER_HOLD", "Сверка состава временно недоступна.");
+}
+if (levelScopeRaw
   ? (!levelScope || (levelEnv("PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED") !== "true"
     && levelEnv("PADLHUB_LEGACY_ROSTER_CONTINUATION_ENABLED") !== "true"))
   : !enabled) {`);
@@ -44,6 +47,8 @@ const prepare = (source) => {
     replace(stock, 'msg.method = "POST";', `if (levelScopeRaw) {
   const scopeGame = levelGame(gameId);
   const isRead = command === "READ_OWN_PROMOTION";
+  msg._legacyRosterBridge.levelReadOnly = isRead && (msg._levelGameStop === true
+    || levelEnv("PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED") !== "true");
   const allowed = isRead
     ? levelEnv("PADLHUB_LEGACY_ROSTER_CONTINUATION_ENABLED") === "true"
     : command === "JOIN_GAME" && !invitationId &&
@@ -98,17 +103,69 @@ msg._legacyPaymentEvidence = evidence;`),
 
 const response = (source) => {
   const stockStart = source.lastIndexOf('const isObj =');
-  return source.slice(0, stockStart) + replace(
-  replace(source.slice(stockStart), '  || !canonicalGameId', `  || !canonicalGameId
+  const readRecovery = `const levelRecovery = msg._legacyRosterBridge;
+if (msg._levelGameStop === true && !["READ_OWN_PROMOTION", "CONFIRM_PAYMENT"].includes(levelRecovery?.command)) {
+  return respond(503, "LEGACY_GAME_WRITER_HOLD", "Каноническая операция ожидает допуска.");
+}
+const stoppedPromotion = levelRecovery?.command === "READ_OWN_PROMOTION"
+  && (msg._levelGameStop === true || levelRecovery.levelReadOnly || (levelRecovery.levelHandoff
+    && levelEnv("PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED") !== "true"));
+if (stoppedPromotion) {
+  const game = levelGame(levelRecovery.gameId);
+  if (!game || levelRecovery.levelHandoff !== levelScope.handoffId
+    || levelEnv("PADLHUB_LEGACY_ROSTER_CONTINUATION_ENABLED") !== "true"
+    || statusCode !== 200 || payload?.recoveryOnly !== true || payload.projection !== undefined
+    || payload.legacyGameId !== levelRecovery.gameId || payload.canonicalGameId !== game.canonicalId
+    || payload.relation !== "PARTICIPANT" || !levelQueueUuid(payload.commandId)
+    || !levelQueueUuid(payload.waitlistEntryId) || !levelQueueUuid(payload.canonicalUserId)
+    || !Number.isSafeInteger(payload.aggregateRevision) || payload.aggregateRevision < 1) {
+    return respond(503, "LEGACY_GAME_BRIDGE_RESPONSE_INVALID", "Сверка состава временно недоступна.");
+  }
+  levelRecovery.levelReadOnly = true;
+  msg._legacyRosterProjection = {
+    commandId: payload.commandId, legacyGameId: payload.legacyGameId,
+    canonicalGameId: payload.canonicalGameId, aggregateRevision: payload.aggregateRevision,
+    relation: payload.relation, waitlistEntryId: payload.waitlistEntryId,
+    player: { userId: payload.canonicalUserId },
+  };
+  msg.payload = { id: levelRecovery.gameId, archived: { $ne: true }, ...levelMarker(levelRecovery.gameId) };
+  delete msg.statusCode;
+  return [msg, null];
+}
+`;
+  return source.slice(0, stockStart) + replace(replace(replace(
+    source.slice(stockStart), 'const projection = isObj(payload?.projection)',
+    readRecovery + 'const projection = isObj(payload?.projection)'),
+  '  || !canonicalGameId', `  || !canonicalGameId
   || ((levelScopeRaw || ctx?.levelHandoff) && (ctx?.levelHandoff !== levelScope?.handoffId
     || levelGame(ctx?.gameId)?.canonicalId !== canonicalGameId))`),
   'msg.payload = { id: legacyGameId, archived: { $ne: true } };',
-  'msg.payload = { id: legacyGameId, archived: { $ne: true }, ...levelMarker(legacyGameId) };',
-  );
+  'msg.payload = { id: legacyGameId, archived: { $ne: true }, ...levelMarker(legacyGameId) };');
 };
 
 const build = (source) => replace(
-  replace(source, 'const metadata =', `const ownerMarker = levelMarker(ctx.gameId);
+  replace(replace(source,
+    'if (queuePlan?.mode === "replay") return [null, response(), null];', `if (msg._levelGameStop === true
+  && !promotionRead && ctx.command !== "CONFIRM_PAYMENT") {
+  return fail(503, "LEGACY_GAME_WRITER_HOLD", "Каноническая операция ожидает допуска.");
+}
+if (promotionRead && (msg._levelGameStop === true || ctx.levelReadOnly
+  || (ctx.levelHandoff && levelEnv("PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED") !== "true"))) {
+  if (!ctx.levelReadOnly || levelEnv("PADLHUB_LEGACY_ROSTER_CONTINUATION_ENABLED") !== "true") {
+    return fail(503, "LEGACY_GAME_WRITER_HOLD", "Сверка состава временно недоступна.");
+  }
+  if (queuePlan?.mode === "promote" || queuePlan?.mode === "replay") {
+    const reply = response();
+    const { player, ...publicProjection } = reply.payload.projection;
+    reply.payload = { ...reply.payload, recoveryOnly: true, projection: publicProjection };
+    return [null, reply, null];
+  }
+  msg.statusCode = 204;
+  msg.headers = { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
+  msg.payload = "";
+  return [null, msg, null];
+}
+if (queuePlan?.mode === "replay") return [null, response(), null];`), 'const metadata =', `const ownerMarker = levelMarker(ctx.gameId);
 if ((levelScopeRaw || ctx.levelHandoff) && (!ownerMarker || ctx.levelHandoff !== levelScope.handoffId ||
   levelGame(ctx.gameId).canonicalId !== projection.canonicalGameId ||
   Object.entries(ownerMarker).some(([path, value]) => game.metadata?.levelRosterOwner?.[path.split(".").at(-1)] !== value))) {

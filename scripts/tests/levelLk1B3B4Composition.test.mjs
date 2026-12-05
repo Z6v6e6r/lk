@@ -262,3 +262,74 @@ test('existing unscoped ECP60 write stays with the original legacy owner in RUN'
     assert.equal(write.payload[2].upsert, false);
   }
 });
+
+test('stopped promotion is bound to the exact accepted queue and cannot write projection', { skip: !fixture }, () => {
+  const { stop } = graphs();
+  const stopped = fixtureRunner(stop, { flags: {
+    ...scopedFlags, PADLHUB_LEGACY_ROSTER_ADMISSION_ENABLED: 'false',
+  } });
+  const responseId = 'legacy_roster_bridge_response_20260816';
+  const buildId = 'legacy_roster_bridge_build_20260816';
+  const userId = '11111111-1111-4111-8111-000000000002';
+  const entryId = '11111111-1111-4111-8111-000000000003';
+  const promotionId = '11111111-1111-4111-8111-000000000004';
+  const request = { req: { params: { gameId }, headers: {
+    authorization: 'Bearer fixture', 'idempotency-key': 'isolated-stop-recovery-key',
+  } }, payload: { command: 'READ_OWN_PROMOTION' } };
+  const brokenAuthorization = structuredClone(request);
+  delete brokenAuthorization.req.headers.authorization;
+  assert.equal(stopped(bridgePrepare, brokenAuthorization)[1].statusCode, 401);
+
+  const stopWithStaleFlags = fixtureRunner(stop);
+  const unsafelyUnscoped = fixtureRunner(stop, { flags: {
+    ...scopedFlags, PADLHUB_LEGACY_ROSTER_WRITER_SCOPE: undefined, PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED: 'true',
+  } });
+  assert.equal(unsafelyUnscoped(bridgePrepare, request)[1].statusCode, 503);
+  const [dispatched] = stopWithStaleFlags(bridgePrepare, request);
+  assert.equal(dispatched._legacyRosterBridge.levelReadOnly, true);
+  assert.equal(dispatched.followRedirects, false);
+  assert.equal(dispatched.headers['X-Phub-Legacy-Roster-Handoff'], handoffId);
+  const promotion = { recoveryOnly: true, canonicalUserId: userId, legacyGameId: gameId,
+    canonicalGameId: canonicalId, commandId: promotionId, relation: 'PARTICIPANT',
+    waitlistEntryId: entryId, aggregateRevision: 5 };
+  const oldShape = { commandId: promotionId, projection: {
+    legacyGameId: gameId, canonicalGameId: canonicalId, relation: 'PARTICIPANT',
+  } };
+  for (const payload of [oldShape, { ...promotion, canonicalGameId: userId }]) {
+    const [dbRead, failed] = stopped(responseId, { ...dispatched, statusCode: 200, payload });
+    assert.equal(dbRead, null);
+    assert.equal(failed.statusCode, 503);
+  }
+  const [query] = stopped(responseId, { ...dispatched, statusCode: 200, payload: promotion });
+  assert.equal(query.payload['metadata.levelRosterOwner.handoffId'], handoffId);
+  const game = {
+    id: gameId, revision: 3, status: 'PAID',
+    metadata: {
+      levelRosterOwner: marker('CANONICAL'),
+      canonicalRosterProjection: { canonicalGameId: canonicalId, playerRevisions: { [userId]: 4 } },
+    },
+    waitlist: [{ waitlistEntryId: entryId, canonicalUserId: userId, userId,
+      source: 'CANONICAL_ROSTER', status: 'WAITLIST' }],
+    participants: [],
+  };
+  const [write, readback] = stopped(buildId, { ...query, payload: [game] });
+  assert.equal(write, null);
+  assert.equal(readback.statusCode, 200);
+  assert.equal(readback.payload.recoveryOnly, true);
+  assert.equal(readback.payload.projection.waitlistEntryId, entryId);
+  assert.equal(readback.payload.projection.player, undefined);
+  const wrongEntry = { ...game, waitlist: [{ ...game.waitlist[0], waitlistEntryId: promotionId }] };
+  const [foreignWrite, absent] = stopped(buildId, { ...query, payload: [wrongEntry] });
+  assert.equal(foreignWrite, null);
+  assert.equal(absent.statusCode, 204);
+
+  const unstoppedContext = { ...query._legacyRosterBridge, levelReadOnly: false };
+  const [staleRead, heldResponse] = stopWithStaleFlags(responseId,
+    { ...dispatched, _legacyRosterBridge: unstoppedContext, statusCode: 200, payload: oldShape });
+  assert.equal(staleRead, null);
+  assert.equal(heldResponse.statusCode, 503);
+  const [staleWrite, , heldBuild] = stopWithStaleFlags(buildId,
+    { ...query, _legacyRosterBridge: unstoppedContext, payload: [game] });
+  assert.equal(staleWrite, null);
+  assert.equal(heldBuild.statusCode, 503);
+});

@@ -902,3 +902,102 @@ test("an inline original confirmation uses the provider tuple and the pinned man
   assert.equal(call.options.headers["Idempotency-Key"], "legacy-roster-payment:reservation-original");
   assert.deepEqual(JSON.parse(call.options.body), original);
 });
+
+test("SPLIT JOIN STOP reads the exact original on the initiating base without another POST", async () => {
+  const operationId = "fixture-original-operation";
+  const stoppedCode = "SPLIT_JOIN_ORIGINAL_READBACK_REQUIRED";
+  const baseUrl = "https://checkout.invalid";
+  const requests: string[] = [];
+  let auth = "fixture-session";
+  let returnOperation = operationId;
+  let switchSessionBeforeResponse = false;
+  let postStatus = 503;
+  let postCode = stoppedCode;
+  const isRecord = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const readOriginal = compileExactFunction("src/utils/apiClient.ts", "readOriginalStoppedPadelSplitJoin", {
+    isRecord,
+    runWithAbortTimeout: async (_ms: number, call: (signal: AbortSignal) => Promise<unknown>) => call(
+      new AbortController().signal,
+    ),
+    rawRequest: async (path: string, options: {
+      method: string; baseUrl: string; auth: boolean; redirect: string; cache: string; canStartRequest: () => boolean;
+      headers: { Authorization: string };
+    }) => {
+      requests.push(options.method);
+      assert.equal(path, "/lk/games/fixture-game/split/join-result?operationId=fixture-original-operation");
+      assert.equal(options.baseUrl, baseUrl);
+      assert.equal(options.auth, true);
+      assert.equal(options.headers.Authorization, "Bearer fixture-session");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.cache, "no-store");
+      assert.equal(options.canStartRequest(), true);
+      if (switchSessionBeforeResponse) auth = "interleaved-session";
+      return { data: { state: "ORIGINAL_FOUND", operationId: returnOperation, reservationState: "ACTIVE" }, status: 200 };
+    },
+  });
+  const create = compileExactFunction("src/utils/apiClient.ts", "apiCreatePadelSplitParticipantPayment", {
+    isRecord,
+    getServ2Origin: () => baseUrl,
+    readAuthToken: () => auth,
+    buildPadelSplitRequest: () => ({ path: "/lk/games/fixture-game/split/join", operationId, options: {} }),
+    requestPadelSplitJoinWithPendingPoll: async () => {
+      requests.push("POST");
+      return { data: null, error: { status: postStatus, raw: { code: postCode } }, status: postStatus };
+    },
+    readOriginalStoppedPadelSplitJoin: readOriginal,
+    getSubscriptionRejoinTracker: () => assert.fail("STOP cannot change or release the original operation"),
+    markPadelSplitDecisionSettled: () => assert.fail("a readback is not a new successful booking"),
+  });
+  const params = {
+    exerciseId: "fixture-exercise", studioId: "fixture-studio", clientPhone: "000",
+    paymentRef: "fixture-pay", paymentMode: "subscription",
+  };
+  const confirmed = await create("fixture-game", params);
+  assert.deepEqual(requests.splice(0), ["POST", "GET"]);
+  assert.equal(confirmed.data, null);
+  assert.equal(confirmed.status, 503);
+  assert.match(confirmed.error.message, /Исходная заявка найдена/);
+  assert.equal(confirmed.error.raw.reservationState, "ACTIVE");
+
+  returnOperation = "other-fixture-operation";
+  const mismatch = await create("fixture-game", params, baseUrl);
+  assert.deepEqual(requests.splice(0), ["POST", "GET"]);
+  assert.equal(mismatch.data, null);
+  assert.match(mismatch.error.message, /пока не подтверждён/);
+
+  returnOperation = operationId;
+  switchSessionBeforeResponse = true;
+  const interleaved = await create("fixture-game", params, baseUrl);
+  assert.deepEqual(requests.splice(0), ["POST", "GET"]);
+  assert.equal(interleaved.data, null);
+  assert.match(interleaved.error.message, /пока не подтверждён/);
+
+  const suppressed = await create("fixture-game", params, baseUrl, () => false);
+  assert.deepEqual(requests.splice(0), ["POST"]);
+  assert.match(suppressed.error.message, /пока не подтверждён/);
+
+  postCode = "OTHER_UNAVAILABLE";
+  const ordinaryFailure = await create("fixture-game", { ...params, paymentMode: "one_time" });
+  assert.equal(ordinaryFailure.error.raw.code, "OTHER_UNAVAILABLE");
+  assert.deepEqual(requests.splice(0), ["POST"]);
+
+  postStatus = 409;
+  postCode = stoppedCode;
+  const otherStatus = await create("fixture-game", { ...params, paymentMode: "one_time" });
+  assert.equal(otherStatus.status, 409);
+  assert.deepEqual(requests.splice(0), ["POST"]);
+});
+
+test("SPLIT JOIN STOP presentation preserves the readback message and suppresses retry advice", async () => {
+  const { resolveSubscriptionDecisionPresentation } = await import("../../src/utils/subscriptionDecisionUi.ts");
+  const message = "Исходная заявка найдена. Запись приостановлена.";
+  const result = resolveSubscriptionDecisionPresentation({
+    action: "JOIN_GAME",
+    requestedPaymentMode: "subscription",
+    error: { status: 503, message, raw: { code: "SPLIT_JOIN_ORIGINAL_READBACK_REQUIRED" } },
+  });
+  assert.equal(result.kind, "ACTION_UNAVAILABLE");
+  assert.equal(result.message, message);
+  assert.equal(result.retryable, false);
+  assert.equal(result.continueWithoutSubscription, false);
+});

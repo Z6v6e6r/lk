@@ -11,7 +11,8 @@ import {
 
 const bridgePrepareId = 'legacy_roster_bridge_prepare_20260816';
 const bridgeVerifyId = 'level_roster_authority_verify_v1';
-const stopNodes = [futureContract.nodes.persist, bridgePrepareId, bridgeVerifyId];
+const bridgeProjectionIds = ['legacy_roster_bridge_response_20260816', 'legacy_roster_bridge_build_20260816'];
+const stopNodes = [futureContract.nodes.persist, bridgePrepareId, bridgeVerifyId, ...bridgeProjectionIds];
 const encode = (flow) => Buffer.from(JSON.stringify(flow, null, 2) + '\n');
 const index = (flow) => new Map(flow.map((node) => [node.id, node]));
 
@@ -43,6 +44,7 @@ function stopBridgePrepare(node) {
     func: `if (String(msg.payload?.command || "").trim().toUpperCase() !== "READ_OWN_PROMOTION") {
   ${stopResponse}
 }
+msg._levelGameStop = true;
 ` + node.func,
   };
 }
@@ -118,6 +120,7 @@ export function composeLevelLk1B3B4(liveBytes, { notBefore } = {}) {
     if (node.id === futureContract.nodes.persist) return ordinaryPersist(futureRecovery.get(node.id), true);
     if (node.id === bridgePrepareId) return stopBridgePrepare(node);
     if (node.id === bridgeVerifyId) return { ...node, func: stopResponse };
+    if (bridgeProjectionIds.includes(node.id)) return { ...node, func: 'msg._levelGameStop = true;\n' + node.func };
     return node;
   });
   const stopBytes = encode(stop);
