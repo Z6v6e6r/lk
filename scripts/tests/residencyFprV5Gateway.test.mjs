@@ -99,3 +99,17 @@ test("lost booking response stops payment and a quote never calls dispatch", asy
   assert.equal(quoteOutput.calls[0].path, "quote");
   assert.equal(quoteOutput.reply[1].payload.quoteDigest, quoteDigest);
 });
+
+test("an explicit same-key checkout resumes payment only after CUP proves the original booking ACK", async () => {
+  const prior = { body: { state: "PENDING_CONFIRMATION" } };
+  const booking = { body: { state: "BOOKING_ACKNOWLEDGED", bookingId: "booking-a" } };
+  const payment = { body: { state: "PAYMENT_PENDING", bookingId: "booking-a", transactionId: "tx-a" } };
+  const resumed = await run(input, [prior, booking, payment, payment]);
+  assert.deepEqual(resumed.calls.map(({ path, method, body }) => [path, method, body?.phase]), [
+    ["admit", "POST", undefined], ["status", "GET", undefined], ["dispatch", "POST", "PAYMENT"], ["status", "GET", undefined],
+  ]);
+  assert.equal(resumed.reply[1].payload.state, "PAYMENT_PENDING");
+  const closed = await run(input, [booking], { TOURNAMENT_OWNER_RECOVERY_ONLY: "true" });
+  assert.equal(closed.reply[1].payload.state, "BOOKING_ACKNOWLEDGED");
+  assert.deepEqual(closed.calls.map(call => call.method), ["GET"]);
+});

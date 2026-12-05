@@ -68,10 +68,11 @@ const call = (path, body) => new Promise((resolve, reject) => {
   request.once("close", () => clearTimeout(timer));
   request.end(serialized);
 });
-const status = async () => {
+const readStatus = async () => {
   const result = await call("status?" + new fprUrl.URLSearchParams(operation).toString());
-  if (result.status !== 200) return pending();
-  const data = result.data;
+  return result.status === 200 ? result.data : undefined;
+};
+const statusReply = data => {
   if (data?.state === "COMPLETED" && id(data.bookingId) && id(data.transactionId)) {
     return reply(200, { state: "COMPLETED", bookingId: data.bookingId, transactionId: data.transactionId });
   }
@@ -79,7 +80,15 @@ const status = async () => {
     return reply(202, { state: "PAYMENT_PENDING", bookingId: data.bookingId, transactionId: data.transactionId,
       paymentUrl: data.paymentUrl, paymentExpiresAt: data.paymentExpiresAt, toPayMinor: data.toPayMinor });
   }
+  if (data?.state === "BOOKING_ACKNOWLEDGED" && id(data.bookingId)) {
+    return reply(202, { state: "BOOKING_ACKNOWLEDGED", bookingId: data.bookingId });
+  }
   return pending();
+};
+const status = async () => statusReply(await readStatus());
+const startPayment = async () => {
+  await call("dispatch", { ...operation, quoteDigest, phase: "PAYMENT" });
+  return status();
 };
 try {
   if (action === "fpr-v5-status" || (action === "fpr-v5-start" && (!enabled || recoveryOnly))) return await status();
@@ -101,11 +110,20 @@ try {
   if (admitted.status === 409 && admitted.data?.code === "FPR_QUOTE_CHANGED") {
     return reply(409, { code: "FPR_QUOTE_CHANGED" });
   }
-  if (![200, 201].includes(admitted.status) || admitted.data?.state !== "RESERVED") return await status();
+  if (![200, 201].includes(admitted.status) || admitted.data?.state !== "RESERVED") {
+    const stored = await readStatus();
+    if ([200, 201].includes(admitted.status) && admitted.data?.state === "PENDING_CONFIRMATION"
+      && stored?.state === "BOOKING_ACKNOWLEDGED" && id(stored.bookingId)) {
+      // The first request may have stopped after CUP stored its booking ACK.
+      // CUP still owns the original-key payment claim and can win it once.
+      return await startPayment();
+    }
+    return statusReply(stored);
+  }
   if (admitted.data?.admission?.compatibilityDigest !== digest) return pending();
   const booked = await call("dispatch", { ...operation, quoteDigest, phase: "BOOKING" });
   if ([200, 201].includes(booked.status) && booked.data?.state === "BOOKING_ACKNOWLEDGED" && id(booked.data.bookingId)) {
-    await call("dispatch", { ...operation, quoteDigest, phase: "PAYMENT" });
+    return await startPayment();
   }
   return await status();
 } catch {
