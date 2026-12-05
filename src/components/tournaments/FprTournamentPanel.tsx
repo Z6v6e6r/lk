@@ -74,7 +74,7 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
   useEffect(() => {
     let active = true;
     setCommunityLoading(true); setCommunityError(null);
-    void apiFetchCommunities({ clientId: organizerId, phone: organizerPhone }).then(result => {
+    void apiFetchCommunities({ clientId: organizerId, phone: organizerPhone, includePlayerLevels: false }).then(result => {
       if (!active) return;
       if (result.error || !result.data) throw new Error(result.error?.message || "Не удалось загрузить сообщества");
       setCommunities(result.data.communities.map(c => ({ id: c.id, name: c.name })));
@@ -119,7 +119,9 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
         return result.data;
       },
       fetch: async period => {
-        const result = await apiFetchCommunityRanking(communityId, { clientId: organizerId, phone: organizerPhone, tab: "overall", period });
+        const result = await apiFetchCommunityRanking(communityId, {
+          clientId: organizerId, phone: organizerPhone, tab: "overall", period, includePlayerLevels: false,
+        });
         if (result.error || !result.data) throw new Error(result.error?.message || "Не удалось загрузить рейтинг сообщества");
         if (result.data.period !== period) throw new Error("Получен рейтинг другого периода");
         return { ...result.data, period };

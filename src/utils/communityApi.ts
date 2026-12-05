@@ -1455,6 +1455,7 @@ export async function apiFetchCommunities(params: {
   clientId?: string | null;
   forceFresh?: boolean;
   view?: "summary";
+  includePlayerLevels?: boolean;
 }) {
   const query = new URLSearchParams();
   const phone = normalizePhone(params.phone);
@@ -1466,7 +1467,8 @@ export async function apiFetchCommunities(params: {
     appendForceFreshCacheBuster(query);
   }
 
-  const cacheKey = [buildBaseUrl(), phone ?? "", clientId ?? "", "summary"].join("\u0000");
+  const includePlayerLevels = params.includePlayerLevels ?? true;
+  const cacheKey = [buildBaseUrl(), phone ?? "", clientId ?? "", "summary", includePlayerLevels].join("\u0000");
   return communityListReads.run(cacheKey, async () => {
     const response = await request<unknown>(`/lk/communities?${query.toString()}`, {
       method: "GET",
@@ -1481,8 +1483,12 @@ export async function apiFetchCommunities(params: {
       };
     }
 
+    const data = extractCommunityListResponse(response.data);
+    if (includePlayerLevels) {
+      data.communities = await hydrateCommunityLevels(data.communities);
+    }
     return {
-      data: { ...extractCommunityListResponse(response.data), communities: await hydrateCommunityLevels(extractCommunityListResponse(response.data).communities) },
+      data,
       error: null,
       status: response.status,
     };
@@ -2244,6 +2250,7 @@ export async function apiFetchCommunityRanking(
     clientId?: string | null;
     tab?: CommunityRatingTabInput | null;
     period?: CommunityRatingPeriod | null;
+    includePlayerLevels?: boolean;
   },
 ) {
   const normalizedCommunityId = communityId.trim();
@@ -2304,10 +2311,12 @@ export async function apiFetchCommunityRanking(
     return errorResult<CommunityRankingResponse>(409, "Рейтинг обновляется. Попробуйте ещё раз через минуту.", null);
   }
 
-  const levels = await canonicalCommunityLevels(parsed.items.map(row => row.playerId));
-  const apply = (row: CommunityRatingItem) => ({ ...row, currentLevel: (row.playerId ? levels.get(row.playerId)?.ratingNumeric : null) ?? 0 });
-  parsed = { ...parsed, items: parsed.items.map(apply), rows: parsed.rows.map(apply),
-    leagueTables: parsed.leagueTables?.map(table => ({ ...table, rows: table.rows.map(apply) })) };
+  if (params.includePlayerLevels !== false) {
+    const levels = await canonicalCommunityLevels(parsed.items.map(row => row.playerId));
+    const apply = (row: CommunityRatingItem) => ({ ...row, currentLevel: (row.playerId ? levels.get(row.playerId)?.ratingNumeric : null) ?? 0 });
+    parsed = { ...parsed, items: parsed.items.map(apply), rows: parsed.rows.map(apply),
+      leagueTables: parsed.leagueTables?.map(table => ({ ...table, rows: table.rows.map(apply) })) };
+  }
   return {
     data: parsed,
     error: null,
