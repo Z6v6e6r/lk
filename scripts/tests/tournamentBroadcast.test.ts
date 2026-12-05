@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { projectPiterBroadcastSettings } from "../project_piter_broadcast_settings.mjs";
 import {
   formatTournamentBroadcastTargets,
   getTournamentBroadcastTargetOptions,
@@ -12,6 +13,7 @@ import {
   NAGATINSKAYA_TOURNAMENT_BROADCAST_STATION_ID,
   NAGATINSKAYA_TOURNAMENT_BROADCAST_TARGET_OPTIONS,
   normalizeTournamentBroadcastTargets,
+  PITER_TOURNAMENT_BROADCAST_STATION_ID,
   resolveTournamentBroadcastStationId,
   SKOLKOVO_TOURNAMENT_BROADCAST_STATION_ID,
   TOURNAMENT_BROADCAST_TARGET_OPTIONS,
@@ -396,6 +398,101 @@ test("Nagatinskaya uses court 1, court 7 and both-screen labels with the same sa
     ),
     "Экран Корт №1, Экран Корт №7",
   );
+});
+
+test("Piter selects, checks and stops its two projected screens", () => {
+  const stationId = PITER_TOURNAMENT_BROADCAST_STATION_ID;
+  assert.deepEqual(getTournamentBroadcastTargetOptions(stationId), [
+    { value: "right_arena", label: "Экран 1" },
+    { value: "left_arena", label: "Экран 2" },
+    { value: "both", label: "Оба экрана" },
+  ]);
+  assert.deepEqual(getTournamentBroadcastTargetOptions("Piter"), []);
+
+  const environment = (right: string, left?: string, legacy = "box-old") => ({
+    ...integrationEnvironment,
+    CUP_STATION_SETTINGS_JSON: JSON.stringify({
+      [stationId]: {
+        tournamentBroadcastBoxId: legacy,
+        tournamentBroadcastTargets: { right_arena: right, left_arena: left },
+      },
+    }),
+  });
+  const route = (
+    action: "start" | "stop" | "status",
+    config: Record<string, string>,
+    requestedTarget?: "right_arena" | "left_arena" | "both",
+    broadcast: Record<string, unknown> = {},
+  ) => {
+    const message = buildSkolkovoRouteMessage(action, requestedTarget, broadcast);
+    message.payload[0].params.stationId = stationId;
+    message._tournamentBroadcast.requestedStationId = stationId;
+    return runFunctionNode("fn_tournament_broadcast_route.js", message, config);
+  };
+  const deviceIds = (requests: Array<Record<string, unknown>>) =>
+    requests.map((request) => String(request.url).match(/devices\/([^/]+)/)?.[1]);
+  const config = environment("box-screen-1", "box-screen-2");
+  for (const [target, devices] of [
+    ["right_arena", ["box-screen-1"]],
+    ["left_arena", ["box-screen-2"]],
+    ["both", ["box-screen-1", "box-screen-2"]],
+  ] as const) {
+    const launch = route("start", config, target);
+    assert.deepEqual(deviceIds(claimSkolkovoRouteResult(launch).requests), devices);
+  }
+  assert.deepEqual(deviceIds(dispatchRouteToDeviceRequests(route("status", config))), [
+    "box-screen-1", "box-screen-2",
+  ]);
+  const leftOnly = {
+    stationId, active: true, status: "active", requestedTarget: "left_arena", activeTargets: ["left_arena"],
+  };
+  assert.deepEqual(deviceIds(dispatchRouteToDeviceRequests(route("stop", config, undefined, leftOnly))), [
+    "box-screen-2",
+  ]);
+  assert.deepEqual(deviceIds(dispatchRouteToDeviceRequests(route("stop", config, undefined, {
+    ...leftOnly, requestedTarget: "both", activeTargets: ["right_arena", "left_arena"],
+  }))), ["box-screen-1", "box-screen-2"]);
+  const existingSingle = { stationId, active: true, status: "active", activeTargets: [] };
+  assert.deepEqual(
+    deviceIds(dispatchRouteToDeviceRequests(route("stop", config, undefined, existingSingle))),
+    ["box-old"],
+  );
+  const duplicate = route("start", environment("same-box", "same-box"), "right_arena");
+  assert.equal(duplicate[2].payload.code, "TOURNAMENT_BROADCAST_CONFIG_INVALID");
+  const incomplete = route("start", environment("box-screen-1"), "right_arena");
+  assert.equal(incomplete[2].payload.code, "TOURNAMENT_BROADCAST_DEVICE_MISSING");
+  assert.equal(route("start", config)[2].payload.code, "BROADCAST_TARGET_REQUIRED");
+
+  const compatible = route("start", environment("box-old", "box-screen-2"));
+  const { requests } = claimSkolkovoRouteResult(compatible);
+  assert.deepEqual(deviceIds(requests), ["box-old"]);
+  const uppercaseLegacy = route("start", environment("box-old", "box-screen-2", "BOX-OLD"));
+  assert.deepEqual(deviceIds(claimSkolkovoRouteResult(uppercaseLegacy).requests), ["box-old"]);
+  const alreadyActive = route("start", environment("box-old", "box-screen-2"), undefined, existingSingle);
+  assert.equal(alreadyActive[2].payload.code, "BROADCAST_ALREADY_ACTIVE");
+});
+
+test("the Piter projection maps the CUP key to the LK1 UUID without changing other stations", () => {
+  const first = "a18eb91a-9c4a-48a5-b44e-fb890c1c5729";
+  const second = "a18eb91a-9c4a-48a5-b44e-fb890c1c572a";
+  const station = { stationId: "Piter", tournamentBroadcastTargets: {
+    right_arena: first.toUpperCase(), left_arena: second,
+  } };
+  const stationId = PITER_TOURNAMENT_BROADCAST_STATION_ID;
+  const current = { [stationId]: first, "other-station": { boxId: "other-box" } };
+  assert.deepEqual(projectPiterBroadcastSettings(station, current), {
+    "other-station": current["other-station"],
+    [stationId]: {
+      tournamentBroadcastBoxId: first,
+      tournamentBroadcastTargets: { right_arena: first, left_arena: second },
+    },
+  });
+  assert.equal(current[stationId], first);
+  assert.throws(() => projectPiterBroadcastSettings([station], current));
+  assert.throws(() => projectPiterBroadcastSettings({ stationId }, current));
+  assert.throws(() => projectPiterBroadcastSettings({ stationId: "Piter", tournamentBroadcastTargets: {
+    right_arena: first, left_arena: first.toUpperCase(),
+  } }, current));
 });
 
 test("broadcast prepare requires Viva auth and accepts only a start target", () => {

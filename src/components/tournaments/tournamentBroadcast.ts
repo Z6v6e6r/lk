@@ -9,6 +9,9 @@ export const SKOLKOVO_TOURNAMENT_BROADCAST_STATION_ID =
 export const NAGATINSKAYA_TOURNAMENT_BROADCAST_STATION_ID =
   "6b2d7e60-caff-4b22-89f6-6f19d7d311ab";
 
+export const PITER_TOURNAMENT_BROADCAST_STATION_ID =
+  "1ea77cbf-bc36-49a1-96d6-f35c216a409b";
+
 export const TOURNAMENT_BROADCAST_TARGET_OPTIONS: ReadonlyArray<{
   value: TournamentBroadcastTarget;
   label: string;
@@ -33,6 +36,11 @@ const TOURNAMENT_BROADCAST_TARGET_OPTIONS_BY_STATION = new Map<string, ReadonlyA
 }>>([
   [SKOLKOVO_TOURNAMENT_BROADCAST_STATION_ID, TOURNAMENT_BROADCAST_TARGET_OPTIONS],
   [NAGATINSKAYA_TOURNAMENT_BROADCAST_STATION_ID, NAGATINSKAYA_TOURNAMENT_BROADCAST_TARGET_OPTIONS],
+  [PITER_TOURNAMENT_BROADCAST_STATION_ID, [
+    { value: "right_arena", label: "Экран 1" },
+    { value: "left_arena", label: "Экран 2" },
+    { value: "both", label: "Оба экрана" },
+  ]],
 ]);
 
 const TOURNAMENT_BROADCAST_TARGET_LABELS = new Map(

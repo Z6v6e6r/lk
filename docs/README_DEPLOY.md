@@ -961,9 +961,9 @@ TOURNAMENT_BROADCAST_BEARER_TOKEN=<server-only token>
 CUP_STATION_SETTINGS_JSON={"<station-id>":{"tournamentBroadcastBoxId":"<box-id>"}}
 ```
 
-`CUP_STATION_SETTINGS_JSON` — runtime-проекция настроек станций ЦУП, а не второй источник истины. ЦУП хранит поле `tournamentBroadcastBoxId`, а deployment/runtime sync публикует актуальный snapshot для Node-RED.
+`CUP_STATION_SETTINGS_JSON` — серверная проекция настроек станций для Node-RED. Для одной приставки ЦУП хранит `tournamentBroadcastBoxId`. Для Питера ЦУП хранит `tournamentBroadcastTargets` целиком в карточке `Piter`. При публикации снимка перенесите её пару под канонический UUID станции ЛК1. Сохранение карточки ЦУП само по себе не обновляет эту переменную Node-RED.
 
-Для Сколково (`0d5504f6-ea6f-44bb-a9e4-947faf0273ab`) и Нагатинской (`6b2d7e60-caff-4b22-89f6-6f19d7d311ab`) проекция должна содержать по две разные server-only привязки. Реальные UUID приставок подставляются в PM2/runtime env и не коммитятся:
+Для Сколково (`0d5504f6-ea6f-44bb-a9e4-947faf0273ab`), Нагатинской (`6b2d7e60-caff-4b22-89f6-6f19d7d311ab`) и Питера (`1ea77cbf-bc36-49a1-96d6-f35c216a409b`) проекция содержит по две разные server-only привязки. Реальные UUID приставок подставляются в PM2/runtime env и не коммитятся:
 
 ```json
 {
@@ -978,11 +978,25 @@ CUP_STATION_SETTINGS_JSON={"<station-id>":{"tournamentBroadcastBoxId":"<box-id>"
       "right_arena": "<court-1-screen-box-id>",
       "left_arena": "<court-7-screen-box-id>"
     }
+  },
+  "1ea77cbf-bc36-49a1-96d6-f35c216a409b": {
+    "tournamentBroadcastTargets": {
+      "right_arena": "<piter-screen-1-box-id>",
+      "left_arena": "<piter-screen-2-box-id>"
+    }
   }
 }
 ```
 
 Frontend отправляет только `target=right_arena|left_arena|both`. Node-RED повторно проверяет station ID сохранённого турнира, не принимает `boxId` из запроса и для `both` выполняет два upstream-вызова. Перед вызовами должен быть подтверждён атомарный `starting` claim; каждая device-команда должна нести `msg.requestTimeout=20000`, recovery lease — 60 секунд, finalize/cleanup — только по CAS.
+
+Для Питера после сохранения обоих UUID выгрузите настройки через авторизованный `GET /api/messenger/settings/stations/Piter/broadcast-targets` в закрытый рабочий каталог. Команда ниже формирует новый снимок с ключом UUID станции ЛК1, сохраняет остальные станции и выводит только контрольную сумму. Третий файл должен быть новым.
+
+```sh
+node scripts/project_piter_broadcast_settings.mjs cup-piter.json current-projection.json candidate-projection.json
+```
+
+Перед сменой или возвратом проекции убедитесь, что трансляции станции остановлены. Подготовьте прежние проекцию, маршрут и интерфейс для возврата. Сначала установите обновлённый маршрут LK Tournaments, затем опубликуйте проекцию и подтвердите её контрольную сумму на сервере. После этого опубликуйте интерфейс с выбором экрана. Если ранее использовали одну приставку, оставьте её UUID в прежнем поле проекции и включите в новую пару. Тогда старая версия интерфейса продолжит запускать тот же экран. Если одиночную приставку заменяют, для смены конфигурации потребуется остановить запуск трансляций на время публикации маршрута, проекции и интерфейса.
 
 Для ограниченного теста одной связки допустимы server-only overrides:
 
@@ -991,7 +1005,7 @@ TOURNAMENT_BROADCAST_TEST_TOURNAMENT_ID=<test-tournament-id>
 TOURNAMENT_BROADCAST_TEST_BOX_ID=<test-box-id>
 ```
 
-После обновления env перезапустить Node-RED штатным способом, импортировать `node-red/modular/imports/lk_tournament_broadcast.nodes.import.json` в enabled tab `LK Tournaments` и проверить status → start → status → stop → status. Status должен вызывать box-control `GET /integrations/v1/devices/{box_id}/status` и учитывать только точное совпадение `tournament_id`. Для Сколково и Нагатинской отдельно проверить каждый экран и `both`, конкурентный start, fresh/stale `starting`, повторное открытие manager/status, подтверждённую Mongo-запись и остановку всех сохранённых `activeTargets`. Терехово остаётся single-screen. Bearer и реальные UUID приставок нельзя добавлять в `.env` Vite, Tilda HTML, frontend source или flow JSON.
+После обновления env перезапустить Node-RED штатным способом, импортировать `node-red/modular/imports/lk_tournament_broadcast.nodes.import.json` в enabled tab `LK Tournaments` и проверить status → start → status → stop → status. Status должен вызывать box-control `GET /integrations/v1/devices/{box_id}/status` и учитывать только точное совпадение `tournament_id`. Для Сколково, Нагатинской и Питера отдельно проверить каждый экран и `both`, конкурентный start, fresh/stale `starting`, повторное открытие manager/status, подтверждённую Mongo-запись и остановку всех сохранённых `activeTargets`. Терехово остаётся single-screen. Bearer и реальные UUID приставок нельзя добавлять в `.env` Vite, Tilda HTML, frontend source или flow JSON.
 
 ## Viva User-Agent
 
