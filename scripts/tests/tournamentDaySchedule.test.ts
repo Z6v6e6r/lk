@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadTournamentDaySchedule, mergeTournamentDaySchedule } from "../../src/utils/tournamentDaySchedule.ts";
+import { isTournamentMechanicsExerciseCategory } from "../../src/utils/tournamentCategory.ts";
 import type { Exercise, ApiResult } from "../../src/utils/apiClient.ts";
 
 const date = "2026-11-10", now = Date.parse("2026-11-10T21:00:00+03:00");
@@ -35,6 +36,28 @@ test("read refresh retains omitted started tournaments but prunes disappeared fu
   const started = exercise("started"), future = exercise("future", "23:00"), yesterday = exercise("yesterday", "20:00", { timeFrom: "2026-11-09T20:00:00+03:00" });
   const result = mergeTournamentDaySchedule([], [started, future, yesterday], date, now);
   assert.deepEqual(result.map(item => item.id), ["started"]);
+});
+
+test("the mechanics list includes Padel Day and retains it after it starts", async () => {
+  const padelDay = exercise("padel-day", "20:00", {
+    direction: { id: 5245, name: "День падела" },
+    type: { id: 1279, name: "День падела", color: "#1F1F1F", format: "GROUP" },
+  });
+  const differentDirection = exercise("different-direction", "20:00", {
+    direction: { id: 9999, name: "Тренировка" },
+    type: padelDay.type,
+  });
+  const differentType = exercise("different-type", "20:00", {
+    direction: padelDay.direction,
+    type: { ...padelDay.type, id: 605, name: "Тренировка" },
+  });
+  const result = await load({
+    loadExercises: async () => ok([padelDay, differentDirection, differentType]),
+    loadSource: async () => ok([]),
+  });
+  assert.deepEqual(result.items.filter(isTournamentMechanicsExerciseCategory).map(item => item.id), [padelDay.id]);
+  assert.deepEqual(mergeTournamentDaySchedule([], result.items, date, now).map(item => item.id), [padelDay.id]);
+  assert.deepEqual(mergeTournamentDaySchedule([{ ...padelDay, cancelled: true }], [padelDay], date, now), []);
 });
 
 test("fresh cancellation, archival and rescheduling override retained started entries", () => {
