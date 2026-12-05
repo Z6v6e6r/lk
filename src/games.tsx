@@ -20,7 +20,8 @@ import {
 } from "./utils/analytics";
 import { appendCurrentAuthModeToNavigableUrl } from "./utils/authMode";
 import { mountDevReleaseBadge } from "./utils/devReleaseBadge";
-import { CABINET_URL, PUBLIC_GAME_FIND_PATH } from "./consts/api_config";
+import { CABINET_URL, PUBLIC_GAME_FIND_PATH, PUBLIC_INVITE_PATH } from "./consts/api_config";
+import { readPublicGameInvitationId } from "./utils/gameLevelDelivery";
 import type { GamesMountData } from "./types/gamesOverlay";
 import { ensureFreshRelease } from "./utils/releaseGuard";
 import type { PadelGameRecord } from "./utils/apiClient";
@@ -121,6 +122,9 @@ function GamesContent({ onClose, data }: { onClose?: () => void; data?: GamesMou
   const selfLeavePreviewAttemptRef = useRef(0);
   const requestedOpenGameId = (data?.openGameId || data?.joinGameId || "").trim() || null;
   const openGameId = selfLeavePreviewMode ? SELF_LEAVE_PREVIEW_GAME_ID : requestedOpenGameId;
+  const openGameInvitationId = !selfLeavePreviewMode && typeof window !== "undefined" && openGameId
+    ? readPublicGameInvitationId(new URL(window.location.href), PUBLIC_INVITE_PATH, openGameId)
+    : null;
   const selfLeavePreviewGame = useMemo(
     () => (selfLeavePreviewMode ? buildSelfLeavePreviewGame() : null),
     [selfLeavePreviewMode],
@@ -233,6 +237,7 @@ function GamesContent({ onClose, data }: { onClose?: () => void; data?: GamesMou
       <GamesPage
         onBack={handleBack}
         openGameId={openGameId}
+        openGameInvitationId={openGameInvitationId}
         openChat={data?.openChat === true}
         createFromBooking={data?.createFromBooking ?? null}
         initialGameRecord={selfLeavePreviewGame ?? data?.initialGameRecord ?? null}

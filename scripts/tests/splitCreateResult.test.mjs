@@ -44,7 +44,8 @@ function run(f, mutate = () => {}) {
     const stage = next.state.stage;
     let body = stage === 'profile' ? { id: id(1) } : ['operation', 'operation_recheck'].includes(stage)
       ? [structuredClone(f.op)] : stage === 'exercise' ? structuredClone(f.exercise)
-        : { content: [structuredClone(f.booking)], last: true, number: 0, totalElements: 1 };
+        : stage === 'cash_transaction' ? structuredClone(f.transaction)
+          : { content: [structuredClone(f.booking)], last: true, number: 0, totalElements: 1 };
     const event = { status: 200, body };
     mutate(stage, event, next.state);
     next = p.step(next.state, event, now + count);
@@ -67,11 +68,73 @@ test('late confirmed free create: only profile/exercise/bookings GETs and majori
   }
   assert.doesNotMatch(JSON.stringify(r.body), /PRIVATE_PHONE|fingerprint|purchaseDate|actorClientId|Bearer/);
 });
+test('LEVEL recovery returns only the original zero-HUB range and holds if custody drifted', () => {
+  const f = fixture();
+  const levelRestriction = { schemaVersion: 1, minLevel: 1.5, maxLevel: 2.5 };
+  f.op.levelCreateAdmission = { schemaVersion: 1, tenantKey: f.op.tenantKey, actorClientId: f.op.actorClientId,
+    operationId: f.op.operationId, paymentRef: f.binding.paymentRef, stationId: f.binding.studioId,
+    roomId: f.binding.roomId, startsAt: f.binding.fromTime, endsAt: f.binding.toTime, levelRestriction };
+  const recovered = run(f);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.body.levelRestriction, levelRestriction);
+  assert.equal(recovered.body.toPayMinor, 0);
+  assert.ok(recovered.effects.every(effect => effect.kind !== 'http' || effect.method === 'GET'));
+  assert.equal(run(f, (stage, event) => {
+    if (stage === 'operation_recheck') event.body[0].levelCreateAdmission.levelRestriction.maxLevel = 4;
+  }).status, 202);
+  f.op.levelCreateAdmission.roomId = 'different-room';
+  assert.equal(run(f).status, 202);
+});
+
 test('paid overage returns only the persisted bound checkout', () => {
   const r = run(fixture(75000));
   assert.equal(r.status, 200);
   assert.equal(r.body.toPayMinor, 75000);
   assert.equal(r.body.settlementState, 'PAYMENT_REQUIRED');
+});
+
+test('authenticated original HUB readback identifies older zero and paid operations with a stored receipt', () => {
+  for (const amount of [0, 75000]) {
+    const r = run(fixture(amount));
+    assert.equal(r.status, 200);
+    assert.equal(r.body.referenceSource, 'STORED_RECEIPT');
+    assert.equal(r.body.levelRestrictionSource, 'LEGACY_OPERATION');
+    assert.equal(r.body.levelRestriction, undefined);
+  }
+});
+
+test('cash readback restores the original receipt and tariff without dispatching', () => {
+  const f = fixture(75000);
+  const { operationId, paymentRef, studioId, roomId, fromTime, toTime } = f.binding;
+  const levelRestriction = { schemaVersion: 1, minLevel: 1.5, maxLevel: 2.5 };
+  const pricingPolicy = { id: 'fixture-price', pricingMode: 'PER_PARTICIPANT_HOUR', currency: 'RUB',
+    twoTeamsHourlyAmount: 1000, fourPlayersHourlyAmount: 750 };
+  const receipt = { exerciseId: f.op.exerciseId, bookingId: f.op.bookingId, ...f.op.lk1.checkout,
+    deadlineAt: f.op.createReceipt.deadlineAt, shareAmountMinor: 75000, baseShareAmountMinor: 100000,
+    discountAmountMinor: 25000, pricingPolicy };
+  f.op = { _id: `lk1-cash-create:${JSON.stringify(['iSkq6G', id(1), operationId])}`,
+    kind: 'LEVEL_CASH_SPLIT_CREATE_V1', tenantKey: 'iSkq6G', actorClientId: id(1),
+    state: 'RECEIPTED', operationId, paymentRef, studioId, roomId, fromTime, toTime, levelRestriction, receipt };
+  f.transaction = { id: receipt.transactionId, client: { id: id(1) }, status: 'UNPAID', toPay: 75000,
+    products: [{ paymentBookingIds: [receipt.bookingId] }], paymentDueDate: receipt.deadlineAt,
+    cardPaymentInfo: { status: 'NEW', paymentUrl: receipt.paymentUrl } };
+  const result = run(f);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.selectedPaymentMode, 'one_time');
+  assert.equal(result.body.paymentRef, paymentRef);
+  assert.deepEqual(result.body.levelRestriction, levelRestriction);
+  assert.deepEqual(result.body.pricingPolicy, pricingPolicy);
+  assert.equal(result.body.discountAmountMinor, 25000);
+  assert.ok(result.effects.filter(effect => effect.kind === 'http').every(effect => effect.method === 'GET'));
+  for (const [stage, update] of [
+    ['operation', body => { body[0].state = 'DISPATCHING'; }],
+    ['operation_recheck', body => { body[0].levelRestriction.maxLevel = 4; }],
+    ['cash_transaction', body => { body.client.id = id(2); }],
+    ['cash_transaction', body => { body.status = 'PAID'; }],
+    ['cash_transaction', body => { body.cardPaymentInfo.paymentUrl = 'https://payments.example.test/other'; }],
+  ]) {
+    assert.equal(run(f, (current, event) => { if (current === stage) update(event.body); }).status, 202);
+  }
 });
 for (const [name, change] of Object.entries({
   'foreign actor': f => { f.op.actorClientId = id(9); },

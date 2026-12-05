@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { gameCreateServiceTable } from './lib/gameCreatePreparationSource.mjs';
 import { parseVivaTimestamp } from './lib/vivaHistoricalEvidence.mjs';
+import { levelWholeCourtSource } from './lib/levelWholeCourtSource.mjs';
 import {
   buildExactGraphContract,
   validateReviewedFlowContract,
@@ -29,9 +30,9 @@ const libs = [
   { var: 'nodeUrl', module: 'url' },
 ];
 
-export function wholeCourtCheckoutSource(name) {
+export function wholeCourtCheckoutSource(name, { level = false } = {}) {
   if (!['verify', 'router'].includes(name)) throw new Error('WHOLE_COURT_NODE_UNKNOWN');
-  return [
+  const source = [
     read('./nodered_booked_operation_receiver_nodes/_booked_operation_delegation_prelude.js'),
     read('./nodered_game_create_preparation_nodes/_game_create_preparation_contract.js'),
     'const lk1CourtMasterServices = ' + JSON.stringify(gameCreateServiceTable) + ';',
@@ -39,9 +40,10 @@ export function wholeCourtCheckoutSource(name) {
     read('./nodered_whole_court_checkout_nodes/contract.js'),
     read('./nodered_whole_court_checkout_nodes/' + name + '.js'),
   ].join('\n');
+  return level ? levelWholeCourtSource(name, source) : source;
 }
 
-export function composeWholeCourtCheckout(liveBytes, deploymentId) {
+export function composeWholeCourtCheckout(liveBytes, deploymentId, options) {
   const source = JSON.parse(Buffer.from(liveBytes).toString('utf8'));
   const reserved = new Set(Object.values(ids));
   if (
@@ -101,7 +103,7 @@ export function composeWholeCourtCheckout(liveBytes, deploymentId) {
     ...properties,
   });
   const fn = (key, targets) => {
-    const func = wholeCourtCheckoutSource(key);
+    const func = wholeCourtCheckoutSource(key, options);
     new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl', func);
     return node(key, 'function', {
       func,

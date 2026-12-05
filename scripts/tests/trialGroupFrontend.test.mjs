@@ -1,5 +1,6 @@
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { resolveSubscriptionCategoryDailyLimitCategoryFromEvent } from "../../src/utils/subscriptionCategoryDailyLimit.ts";
 import { isSpanishTrainingExercise } from "../lib/spanishTrainingExclusion.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,13 +18,18 @@ const entry = source.statements.find(node => ts.isFunctionDeclaration(node) && n
 const compiled = ts.transpileModule(entry.getText(source).replace(/^export /, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
-async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 }, enabled = true) {
+async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 },
+  enabled = true, localTrainingOrigin = null, levelWriterEnabled = Boolean(localTrainingOrigin)) {
   const calls = []; let closed = false;
   const dependencies = { ...helpers, isSpanishTrainingExercise, isChildTournamentExercise, isKidsAcademyTraining,
-    TRIAL_GROUP_CHECKOUT_ENABLED: enabled,
+    TRIAL_GROUP_CHECKOUT_ENABLED: enabled, resolveSubscriptionCategoryDailyLimitCategoryFromEvent,
+    isResidentDayTournament: () => false,
+    groupTrainingLevelOrigin: localTrainingOrigin, groupTrainingLevelPath: "/lk/level-group-bookings",
+    groupTrainingLevelWriterEnabled: levelWriterEnabled,
     API_BASE: 'https://viva.example.test', TENANT_KEY: 'fixture',
     getServ2Origin: () => 'https://lk.example.test',
-    apiCreateTournamentVivaBookingFromSubscription: async value => ({ routedSubscription: value }),
+    resolveConfiguredAuthMode: () => 'legacy',
+    apiCreateTournamentVivaBookingFromSubscription: async (value, baseUrl) => ({ routedSubscription: value, baseUrl }),
     createVivaPaymentWatcher: async () => ({ close() { closed = true; } }),
     buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
     buildTournamentVivaTransactionPayload: input => ({ fixtureTransaction: true, ...(input.promoCode ? { promoCode: input.promoCode } : {}) }),
@@ -45,7 +51,7 @@ test('frontend and backend recognize the same catalogue aliases', () => {
     assert.equal(helpers.isTrialGroupTraining(value), isTrialGroupExercise(value));
   }
 });
-test('unprovisioned trial checkout preserves the existing one-time route', async () => {
+test('with both controlled routes disabled, the trial checkout keeps its previous one-time route', async () => {
   const { calls, result, closed } = await invoke(params(), { error: { status: 400, message: 'Fixture validation' }, status: 400 }, false);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, 'https://viva.example.test/end-user/api/v2/fixture/transactions');
@@ -71,6 +77,70 @@ test('trial one-time checkout never falls back to direct Viva after a failed gat
   assert.equal(calls[0].options.retries, 0); assert.equal(closed, true); assert.equal(result.status, 503);
   assert.deepEqual(JSON.parse(calls[0].options.body), { exerciseId: 'fixture-event', productId: 'fixture-product', source: 'one-time', promoCode: null });
 });
+test('LEVEL local group checkout makes one managed request with no direct Viva fallback', async () => {
+  const local = 'http://127.0.0.1:21000';
+  const unavailable = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 };
+  const ordinary = await invoke({ ...params(false), groupLevelCheckout: true }, unavailable, true, local);
+  assert.equal(ordinary.calls.length, 1);
+  assert.match(ordinary.calls[0].url, /^\/lk\/level-group-bookings\?operationId=trial-/);
+  assert.equal(ordinary.calls[0].options.baseUrl, local);
+  assert.deepEqual(Object.keys(JSON.parse(ordinary.calls[0].options.body)).sort(),
+    ['exerciseId', 'productId', 'promoCode', 'returnAuthMode', 'source']);
+  assert.equal(JSON.parse(ordinary.calls[0].options.body).returnAuthMode, 'legacy');
+  assert.equal(ordinary.closed, false);
+  assert.equal(ordinary.result.status, 503);
+  const trial = await invoke(params(), unavailable, true, local);
+  assert.equal(trial.calls.length, 1);
+  assert.match(trial.calls[0].url, /^\/lk\/trial-group-bookings\?operationId=trial-/);
+  assert.equal(trial.calls[0].options.baseUrl, local);
+});
+
+test('enabled group writer selects the existing SERV2 ingress and reuses the attempt after renewal', async () => {
+  const config = read('../../src/utils/groupTrainingLevel.ts').replace(/^import .*$/gm, '')
+    .replaceAll('import.meta.env.', 'settings.');
+  const transpiled = ts.transpileModule(config, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const setup = new Function('exports', 'settings', 'SERV2', transpiled + '\nreturn exports;');
+  const ingress = 'https://lk.example.test/seliger';
+  const settings = { VITE_LK_LEVEL_GROUP_WRITER_ENABLED: 'true' };
+  const { groupTrainingLevelOrigin, groupTrainingLevelWriterEnabled } = setup({}, settings, ingress);
+  assert.equal(groupTrainingLevelOrigin, ingress);
+  assert.equal(groupTrainingLevelWriterEnabled, true);
+  assert.equal(setup({}, { ...settings, VITE_LK_LEVEL_GROUP_LOCAL_ORIGIN: 'https://elsewhere.invalid' },
+    ingress).groupTrainingLevelOrigin, null);
+  assert.equal(setup({}, settings, 'http://lk.example.test').groupTrainingLevelOrigin, null);
+  const exercise = { ...params(false), groupLevelCheckout: true };
+  const rejected = await invoke(exercise, { error: { status: 401 }, status: 401 }, false, ingress);
+  const renewed = await invoke(exercise, { data: { state: 'PENDING_CONFIRMATION' }, status: 202 }, false, ingress);
+  assert.equal(rejected.calls.length, 1);
+  assert.equal(renewed.calls.length, 1);
+  assert.equal(renewed.calls[0].url, rejected.calls[0].url);
+  for (const call of [rejected.calls[0], renewed.calls[0]]) {
+    assert.equal(call.options.baseUrl, ingress);
+    assert.equal(call.options.retries, 0);
+    assert.match(call.url, /^\/lk\/level-group-bookings\?operationId=trial-/);
+  }
+});
+
+test('enabled LEVEL route stops before any write if its origin is missing', async () => {
+  for (const target of [params(false), params(), { ...params(false), groupLevelCheckout: true }]) {
+    const checkout = await invoke(target, undefined, false, null, true);
+    assert.deepEqual(checkout.calls, []);
+    assert.equal(checkout.result.status, 503);
+  }
+  const trial = await invoke(params(), undefined, false, 'http://127.0.0.1:21000');
+  assert.equal(trial.calls.length, 1);
+  assert.match(trial.calls[0].url, /^\/lk\/trial-group-bookings\?operationId=trial-/);
+  const owned = params(false);
+  owned.product.source = 'client-subscription';
+  const misconfigured = await invoke(owned, undefined, false, null, true);
+  assert.equal(misconfigured.result.status, 503);
+  assert.equal(misconfigured.result.routedSubscription, undefined);
+  const configured = await invoke(owned, undefined, false, 'http://127.0.0.1:21000');
+  assert.equal(configured.result.baseUrl, 'http://127.0.0.1:21000');
+});
+
 test('the trial schedule direction routes through the gate without a type or name marker', async () => {
   const target = params();
   target.exercise = { id: 'fixture-event', direction: { id: helpers.TRIAL_GROUP_DIRECTION_ID } };

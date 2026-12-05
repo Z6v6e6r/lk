@@ -1,3 +1,4 @@
+import { readGameLevelRestriction, type GameLevelRestriction } from "./gameLevelRestriction";
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { CUSTOM_FIELD_IDS } from "./customFields";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
@@ -3133,6 +3134,7 @@ export interface AmericanoResultsResponse {
 
 export interface PadelGamePlayer {
   memberKey?: string | null;
+  canonicalUserId?: string | null;
   membershipId?: string | null;
   vivaBookingId?: string | null;
   membershipGeneration?: number | null;
@@ -3142,7 +3144,7 @@ export interface PadelGamePlayer {
   photo?: string | null;
   rating?: string | null;
   ratingNumeric?: number | null;
-  source?: "ORGANIZER" | "INVITE_LINK" | "MANUAL_LIST" | "MANUAL_PHONE" | "ADMIN" | "PARTNER_API";
+  source?: "ORGANIZER" | "INVITE_LINK" | "MANUAL_LIST" | "MANUAL_PHONE" | "ADMIN" | "PARTNER_API" | "CANONICAL_ROSTER";
   status?: "CONFIRMED" | "WAITLIST" | "PENDING";
 }
 
@@ -3192,6 +3194,7 @@ export interface PadelGameRecordPayload {
   };
   settings?: {
     ratingGame?: boolean;
+    levelRestriction?: GameLevelRestriction | null;
     minRating?: string | null;
     maxRating?: string | null;
     isPrivate?: boolean;
@@ -3234,6 +3237,7 @@ export interface PadelGameRecord {
   } | null;
   settings?: {
     ratingGame: boolean | null;
+    levelRestriction?: GameLevelRestriction | null;
     minRating: string | null;
     maxRating: string | null;
     isPrivate: boolean | null;
@@ -3933,6 +3937,8 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  settings?: { levelRestriction: GameLevelRestriction | null };
+  canonicalReservationId?: string | null;
   date: string;
   fromTime: string;
   toTime: string;
@@ -3976,6 +3982,7 @@ export interface PadelSplitPaymentModeOption {
 }
 
 export interface PadelSplitPaymentResult {
+  levelRestriction?: GameLevelRestriction | null;
   paymentRef: string | null;
   checkoutStored?: true;
   operationId?: string | null;
@@ -4123,6 +4130,7 @@ export interface RequestOptions extends RequestInit {
   auth?: boolean;
   retries?: number;
   nonRetryableStatuses?: readonly number[];
+  canStartRequest?: () => boolean;
   baseUrl?: string;
   signal?: AbortSignal;
   cacheTtlMs?: number;
@@ -4209,12 +4217,17 @@ async function rawRequest<T>(
     baseUrl = API_BASE,
     retries: _retries,
     nonRetryableStatuses: _nonRetryableStatuses,
+    canStartRequest,
     cacheTtlMs: _cacheTtlMs,
     dedupe: _dedupe,
     fallbackBaseUrls: _fallbackBaseUrls,
     fallbackTimeoutMs: _fallbackTimeoutMs,
     ...fetchOptions
   } = options;
+
+  if (canStartRequest && !canStartRequest()) {
+    return { data: null, error: { status: 499, message: "Контекст операции изменился" }, status: 499 };
+  }
 
   const headers = new Headers(fetchOptions.headers ?? {});
 
@@ -6388,6 +6401,7 @@ function normalizePadelGamePlayer(item: unknown): PadelGamePlayer | null {
 
   return {
     memberKey: memberKey ?? null,
+    canonicalUserId: pickString(item, ["canonicalUserId"]),
     membershipId: membershipId ?? null,
     vivaBookingId: pickString(item, ["vivaBookingId", "bookingId"]) ?? null,
     membershipGeneration: pickNumeric(item, ["membershipGeneration"]) ?? null,
@@ -6451,6 +6465,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
       : dataPayload && isRecord(dataPayload.settings)
         ? dataPayload.settings
         : null;
+    const levelRestriction = readGameLevelRestriction(settingsPayload?.levelRestriction);
     const metadataPayload = isRecord(payload.metadata)
       ? payload.metadata
       : dataPayload && isRecord(dataPayload.metadata)
@@ -6595,6 +6610,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
       organizer,
       settings: settingsPayload
         ? {
+            ...(levelRestriction !== undefined ? { levelRestriction } : {}),
             ratingGame:
               toBoolean(settingsPayload.ratingGame) ??
               toBoolean(settingsPayload.rating) ??
@@ -7325,6 +7341,38 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
     error: response.error,
     status: response.status,
   };
+}
+
+export async function apiFetchPadelGameLevelEligibility(
+  gameId: string,
+  invitationId: string | null,
+  intent: "join" | "waitlist",
+  signal: AbortSignal,
+  managedBaseUrl?: string,
+): Promise<"allowed" | "denied" | "unavailable"> {
+  const query = new URLSearchParams({ intent });
+  if (invitationId && intent === "join") query.set("invitationId", invitationId);
+  const route = `/lk/games/${encodeURIComponent(gameId)}/level-eligibility?${query}`;
+  // An absolute URL also keeps managed admission outside the generic LK read fallback.
+  const result = await request<unknown>(managedBaseUrl ? managedBaseUrl + route : route, {
+    method: "GET",
+    auth: true,
+    ...(managedBaseUrl ? { redirect: "error" } : { baseUrl: getServ2Origin() || "" }),
+    cache: "no-store",
+    retries: 0,
+    signal,
+  });
+  if (result.status !== 200 || result.error || !isRecord(result.data) || result.data.gameId !== gameId) {
+    return "unavailable";
+  }
+  const value = result.data.eligibility;
+  if (!isRecord(value) || value.previewOnly !== true) return "unavailable";
+  if (value.mode === "ENFORCE" && value.decision === "DENY" && value.blocksByLevel === true) return "denied";
+  if (value.blocksByLevel !== false) return "unavailable";
+  if (value.mode === "OFF" && value.decision === "ALLOW" && value.code === "GUARD_DISABLED") return "allowed";
+  if (value.mode === "SHADOW" && ["ALLOW", "DENY"].includes(String(value.decision))) return "allowed";
+  if (value.mode === "ENFORCE" && value.decision === "ALLOW") return "allowed";
+  return "unavailable";
 }
 
 export async function apiFetchPadelGameRecord(
@@ -8166,6 +8214,13 @@ async function hydratePadelGameRecordAfterWrite(
 
 export type PadelGameRosterCommand = "JOIN_GAME" | "JOIN_WAITLIST";
 
+export function readPadelGameInvitationId(value: string | null | undefined): string | null {
+  const id = value?.trim() || "";
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+    ? id.toLowerCase()
+    : null;
+}
+
 export interface PadelGameRosterCommandResult {
   commandId: string;
   replayed: boolean;
@@ -8225,7 +8280,7 @@ function parsePadelGameRosterCommandResult(
 export async function apiCommandPadelGameRoster(
   gameIdRaw: string,
   command: PadelGameRosterCommand,
-  options: { invitationId?: string | null; idempotencyKey?: string } = {},
+  options: { invitationId?: string | null; idempotencyKey?: string; managedBaseUrl?: string } = {},
 ): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const gameId = gameIdRaw.trim();
   if (!gameId) {
@@ -8242,22 +8297,46 @@ export async function apiCommandPadelGameRoster(
       status: 503,
     };
   }
+  return executePadelGameRosterCommand(gameId, {
+    command,
+    ...(options.invitationId?.trim() ? { invitationId: options.invitationId.trim() } : {}),
+  }, options.idempotencyKey, options.managedBaseUrl);
+}
+
+export async function apiReadPadelGameRosterPromotion(
+  gameIdRaw: string,
+): Promise<ApiResult<PadelGameRosterCommandResult>> {
+  const gameId = gameIdRaw.trim();
+  if (!gameId || !LEGACY_ROSTER_BRIDGE_ENABLED) {
+    return { data: null, error: null, status: 204 };
+  }
+  return executePadelGameRosterCommand(gameId, { command: "READ_OWN_PROMOTION" });
+}
+
+async function executePadelGameRosterCommand(
+  gameId: string,
+  body: { command: PadelGameRosterCommand | "READ_OWN_PROMOTION"; invitationId?: string },
+  idempotencyKey?: string,
+  managedBaseUrl?: string,
+): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const response = await request<unknown>(
     `/lk/games/${encodeURIComponent(gameId)}/roster-command`,
     {
       method: "POST",
       auth: true,
-      baseUrl: getServ2Origin() || "",
+      ...(managedBaseUrl
+        ? { baseUrl: managedBaseUrl, redirect: "error" }
+        : { baseUrl: getServ2Origin() || "" }),
       retries: 0,
       headers: {
-        "Idempotency-Key": options.idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
+        "Idempotency-Key": idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
       },
-      body: JSON.stringify({
-        command,
-        ...(options.invitationId?.trim() ? { invitationId: options.invitationId.trim() } : {}),
-      }),
+      body: JSON.stringify(body),
     },
   );
+  if (body.command === "READ_OWN_PROMOTION" && response.status === 204) {
+    return { data: null, error: null, status: 204 };
+  }
   return parsePadelGameRosterCommandResult(response, gameId);
 }
 
@@ -8271,6 +8350,7 @@ export async function apiConfirmPadelGameRosterPayment(
     clientId?: string | null;
     idempotencyKey?: string;
   },
+  managedBaseUrl?: string,
 ): Promise<ApiResult<PadelGameRosterCommandResult>> {
   const gameId = gameIdRaw.trim();
   if (!gameId || !input.reservationId.trim() || !input.operationId.trim() || !input.bookingId.trim()) {
@@ -8280,22 +8360,17 @@ export async function apiConfirmPadelGameRosterPayment(
       status: 400,
     };
   }
-  if (!LEGACY_ROSTER_BRIDGE_ENABLED) {
-    return {
-      data: null,
-      error: { status: 503, message: "Каноническое подтверждение оплаты пока не включено" },
-      status: 503,
-    };
-  }
   const response = await request<unknown>(
     `/lk/games/${encodeURIComponent(gameId)}/roster-payment-confirm`,
     {
       method: "POST",
       auth: true,
-      baseUrl: getServ2Origin() || "",
+      ...(managedBaseUrl
+        ? { baseUrl: managedBaseUrl, redirect: "error" }
+        : { baseUrl: getServ2Origin() || "" }),
       retries: 0,
       headers: {
-        "Idempotency-Key": input.idempotencyKey?.trim() || generateRosterCommandIdempotencyKey(),
+        "Idempotency-Key": input.idempotencyKey?.trim() || `legacy-roster-payment:${input.reservationId.trim().toLowerCase()}`,
       },
       body: JSON.stringify({
         reservationId: input.reservationId.trim(),
@@ -8991,7 +9066,9 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
       .filter((item) => item.id.length > 0)
     : [];
 
+  const levelRestriction = readGameLevelRestriction(data.levelRestriction);
   return {
+    ...(levelRestriction !== undefined ? { levelRestriction } : {}),
     paymentRef: pickString(data, ["paymentRef", "ref"]) ?? null,
     ...(data.checkoutStored === true ? { checkoutStored: true as const } : {}),
     operationId: pickString(data, ["operationId"]) ?? null,
@@ -9047,6 +9124,8 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
   const normalizedSubscriptionId = params.subscriptionId?.trim() || null;
 
   return {
+    ...(params.settings ? { settings: params.settings } : {}),
+    ...(params.canonicalReservationId ? { canonicalReservationId: params.canonicalReservationId } : {}),
     date: params.date,
     fromTime: params.fromTime,
     toTime: params.toTime,
@@ -9130,6 +9209,15 @@ function buildPadelSplitRequest(
   params: PadelSplitPaymentParams,
   gameId?: string | null,
 ) {
+  const cashCreateKey = scope === "create" && params.paymentMode !== "subscription"
+    ? buildPadelSplitIdempotencyKey(scope, params, gameId) : null;
+  if (cashCreateKey && (params.settings || getSplitCreateAttempts().has(cashCreateKey))) {
+    return {
+      path: `${path}?operationId=${encodeURIComponent(cashCreateKey)}`,
+      options: { auth: true as const },
+      operationId: cashCreateKey,
+    };
+  }
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
       ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
@@ -9290,6 +9378,7 @@ interface PadelSplitPendingPollOptions {
   wait?: (delayMs: number) => Promise<void>;
   signal?: AbortSignal;
   onRecovery?: () => void;
+  sessionStillCurrent?: () => boolean;
 }
 
 async function requestPadelSplitJoinWithPendingPoll(
@@ -9312,6 +9401,7 @@ async function requestPadelSplitJoinWithPendingPoll(
       return response;
     }
     await wait(delayMs);
+    if (resolvedOptions.sessionStillCurrent && !resolvedOptions.sessionStillCurrent()) return response;
     response = await requestPadelSplitPayment(splitRequest, baseUrl, params);
   }
   return response;
@@ -9343,7 +9433,9 @@ async function requestPadelSplitCreateWithPendingPoll(
   params: PadelSplitPaymentParams,
   options: PadelSplitPendingPollOptions | null = null,
 ): Promise<ApiResult<unknown>> {
-  if (params.paymentMode !== "subscription") return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  if (params.paymentMode !== "subscription" && !splitRequest.path.includes("?operationId=")) {
+    return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  }
   const session = readAuthToken();
   const stopped = () => ({ data: null, status: 409, error: { status: 409,
     message: "Проверка остановлена. Откройте бронирования в личном кабинете.", raw: { code: "SPLIT_CREATE_RESULT_CANCELLED" } } });
@@ -9361,7 +9453,10 @@ async function requestPadelSplitCreateWithPendingPoll(
     throw error;
   }
   if (readAuthToken() !== session || options?.signal?.aborted) return stopped();
-  if (!isAmbiguousSplitCreate(response)) {
+  const responseData = isRecord(response.data) && isRecord(response.data.data) ? response.data.data : response.data;
+  const needsRangeReadback = params.settings !== undefined && !response.error
+    && (!isRecord(responseData) || readGameLevelRestriction(responseData.levelRestriction) === undefined);
+  if (!isAmbiguousSplitCreate(response) && !needsRangeReadback) {
     if (response.error) splitCreateAttempts.complete(splitRequest.operationId);
     return response;
   }
@@ -9444,6 +9539,18 @@ export async function apiCreatePadelSplitGamePayment(
       status: response.status,
     };
   }
+  const legacyRangeRecovery = isRecord(response.data) && response.data.recovery === "SPLIT_CREATE_RESULT_V1"
+    && response.data.selectedPaymentMode === "subscription"
+    && (response.data.levelRestrictionSource === "LEGACY_OPERATION"
+      || (response.data.referenceSource === "LEGACY_OPERATION" && response.data.toPayMinor === 0));
+  if (params.settings !== undefined && parsed.levelRestriction === undefined && !legacyRangeRecovery) {
+    return {
+      data: null,
+      error: { status: 409, message: "Сервер не подтвердил диапазон исходной операции",
+        raw: { code: "SPLIT_CREATE_RANGE_UNVERIFIED" } },
+      status: 409 as ApiStatus,
+    };
+  }
   if (!hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {
     action: "create",
     paymentRef: getSplitCreateAttempts().paymentRef(splitRequest.operationId) ?? paymentRef,
@@ -9476,9 +9583,11 @@ export async function apiCreatePadelSplitGamePayment(
 export async function apiCreatePadelSplitParticipantPayment(
   gameId: string,
   params: PadelSplitPaymentParams,
+  managedBaseUrl?: string,
+  canContinue?: () => boolean,
 ) {
   const normalizedGameId = gameId.trim();
-  const baseUrl = getServ2Origin() || "";
+  const baseUrl = managedBaseUrl || getServ2Origin() || "";
   const exerciseId = params.exerciseId?.trim() || null;
   const studioId = params.studioId?.trim() || null;
   const clientPhone = params.clientPhone?.trim() || null;
@@ -9501,7 +9610,26 @@ export async function apiCreatePadelSplitParticipantPayment(
     params,
     normalizedGameId,
   );
-  const response = await requestPadelSplitJoinWithPendingPoll(splitRequest, baseUrl, params);
+  const boundRequest = managedBaseUrl
+    ? { ...splitRequest, options: { ...splitRequest.options, redirect: "error" as const } }
+    : splitRequest;
+  const managedSession = managedBaseUrl ? readAuthToken() : null;
+  const response = await requestPadelSplitJoinWithPendingPoll(
+    boundRequest,
+    baseUrl,
+    params,
+    managedBaseUrl || canContinue
+      ? { sessionStillCurrent: () => (!managedBaseUrl || readAuthToken() === managedSession) && (canContinue?.() ?? true) }
+      : null,
+  );
+
+  if (managedBaseUrl && readAuthToken() !== managedSession) {
+    return {
+      data: null as PadelSplitPaymentResult | null,
+      error: { status: 401, message: "Сессия изменилась" },
+      status: 401 as ApiStatus,
+    };
+  }
 
   if (response.error) {
     if (params.paymentMode === "subscription") {

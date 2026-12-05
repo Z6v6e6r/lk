@@ -5,6 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { shouldHoldSplitRosterPaymentReturn } from '../../src/utils/splitRosterPaymentConfirmation.ts';
 
 const parse = file => ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 const api = parse('src/utils/apiClient.ts');
@@ -78,13 +79,14 @@ const flush = async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 function lifecycle({step='details',id='fixture-game',status=404,deferred=false}={}) {
   const timers=new Map(),listeners=new Set(),calls=[],transitions=[],errors=[];let timerId=0,resolve;
   const result={status,data:status===200 ? {} : null,error:status===200 ? null : {message:'fixture error'}};
-  const scope={step,gameRecordId:id,profilePhoneNorm:'synthetic-phone',profilePhone:'synthetic-phone',canCurrentUserFetchResultState:true,
+  const scope={step,levelSplitEnabled:false,gameRecordId:id,profilePhoneNorm:'synthetic-phone',profilePhone:'synthetic-phone',canCurrentUserFetchResultState:true,
     detailsMatchResultRatingWork:{status:'QUEUED'},resultStateFetchKeyRef:{current:null},isReadOnlySyntheticGame:false,
     MATCH_RESULT_RATING_POLL_MS:12000,MATCH_RESULT_RATING_RETRYABLE_POLL_MS:30000,
     apiFetchPadelGameResultState:()=>{calls.push('state');return deferred ? new Promise(r=>{resolve=r;}) : Promise.resolve(result);},
     apiFetchPadelGameRecord:()=>{calls.push('game');return deferred ? new Promise(r=>{resolve=r;}) : Promise.resolve(result);},
     applyMatchResultActionResponse:()=>{calls.push('apply');},setCheckingGameStatus:()=>{},setGameRecordError:v=>errors.push(v),
     setStep:v=>transitions.push(v),
+    shouldHoldSplitRosterPaymentReturn,
     window:{setTimeout:(fn)=>{timers.set(++timerId,fn);return timerId;},clearTimeout:i=>timers.delete(i)},
     document:{hidden:false,addEventListener:(_name,fn)=>listeners.add(fn),removeEventListener:(_name,fn)=>listeners.delete(fn)},
   };
@@ -114,13 +116,26 @@ test('temporary poll error schedules the next read; closing ignores a late 404',
   const late=lifecycle({deferred:true});const close=execute(poll,late.scope)();const [key,start]=[...late.timers][0];late.timers.delete(key);start();close();late.resolve({status:404,error:{}});await flush();
   assert.deepEqual(late.transitions,[]);assert.equal(late.timers.size,0);
 });
-test('terminal screen cannot restart game/state, chat, unread, cleanup, or roster effects',()=>{
-  const h=lifecycle({step:'unavailable'});Object.assign(h.scope,{isGameUnavailable:true,subscriptionUsageShadowEnabled:false,activeGameRecord:{id:'fixture-game'},isBookingPresetMode:false});
-  for(const node of [initial,poll,game,effect('loadChatMessages("initial")'),effect('await refreshUnreadChats();'),
-    effect('splitTimeoutCleanupInFlightRef.current'),effect('if (!detailsNeedsVivaRosterSync) return;')]) {
-    assert.equal(execute(node,h.scope)(),undefined);
+test('terminal screen cannot restart game/state, chat, unread, cleanup, or roster effects', () => {
+  for (const levelGameJoinEnabled of [false, true]) {
+    const h = lifecycle({ step: 'unavailable' });
+    Object.assign(h.scope, {
+      levelGameJoinEnabled,
+      isGameUnavailable: true,
+      subscriptionUsageShadowEnabled: false,
+      activeGameRecord: { id: 'fixture-game' },
+      isBookingPresetMode: false,
+    });
+    for (const node of [
+      initial, poll, game, effect('loadChatMessages("initial")'), effect('await refreshUnreadChats();'),
+      effect('splitTimeoutCleanupInFlightRef.current'), effect('if (!detailsNeedsVivaRosterSync) return;'),
+    ]) {
+      assert.equal(execute(node, h.scope)(), undefined);
+    }
+    assert.deepEqual(h.calls, []);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.listeners.size, 0);
   }
-  assert.deepEqual(h.calls,[]);assert.equal(h.timers.size,0);assert.equal(h.listeners.size,0);
 });
 test('closing resets the state-read guard; a different game or reopened view may read again',async()=>{
   const reset=effect('resultStateFetchKeyRef.current = null;');const h=lifecycle({status:200});

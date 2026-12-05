@@ -1,5 +1,6 @@
 import { isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, PADEL_KIDS_PRODUCT_ID, resolvePadelKidsVisits } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { resolveSubscriptionCategoryDailyLimitCategoryFromEvent } from "../../src/utils/subscriptionCategoryDailyLimit.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
 import assert from "node:assert/strict";
@@ -204,6 +205,8 @@ test("Resident Day purchase rechecks ownership, catalog, session and the provide
       readResidentDayMembershipOffer: () => scenario === "catalog-changed" ? null : freshOffer,
       residentDayMembershipUnavailable: () => ({ status: 409, data: null }),
       residentDayMembershipPaymentUnverified: () => ({ status: 202, data: null }),
+      groupTrainingLevelPath: "/lk/level-group-bookings",
+      groupTrainingLevelWriterEnabled: false,
       createVivaPaymentWatcher: async () => assert.fail("an actor-wide payment event cannot prove this purchase"),
       buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
       buildTournamentVivaTransactionPayload: ({ product: selectedProduct }) => ({ id: selectedProduct.id, name: selectedProduct.name }),
@@ -317,7 +320,7 @@ function paymentOptions(overrides = {}) {
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
-    trialBookingBlocked: false, checkout: current, selectedTraining: training,
+    trialBookingBlocked: false, levelRegistrationBlocked: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
     ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],
@@ -413,6 +416,7 @@ test("booking callback forwards the promo unchanged and cannot bypass trial elig
     const complete = callback("completeRegistration", {
       subscriptionUsageShadowEnabled: false, selectedId: training.id,
       TRIAL_GROUP_CHECKOUT_ENABLED: true, isTrialGroupTraining: () => true,
+      levelRegistrationBlocked: false, isGroupScheduleTournament: () => false,
       trialBookingBlocked: blocked, trialEligibilityKey: `${profile.id}:${training.id}`,
       currentTrialEligibility: { message: "fixture denial" },
       setDetailError: () => {}, setActionLoading: () => {}, setActionMessage: () => {},
@@ -435,6 +439,7 @@ test("actual trial transaction preserves the promo and owned visit source throug
     const calls = [];
     const create = evaluate(node.getText(api).replace(/^export /, ""), {
       isSpanishTrainingExercise: () => false, isKidsAcademyTraining, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: true,
+      isChildTournamentExercise, groupTrainingLevelOrigin: null, groupTrainingLevelWriterEnabled: false,
       createVivaPaymentWatcher: async () => ({ close() {} }),
       buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
       buildTournamentVivaTransactionPayload: () => ({}),
@@ -658,6 +663,9 @@ test("kids training transaction rejects stale adult discounts and keeps the orig
   const create = evaluate(node.getText(api).replace(/^export /, ""), {
     isKidsAcademyTraining, isPadelKidsProduct, isChildTournamentExercise,
     isSpanishTrainingExercise: () => false, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+    resolveSubscriptionCategoryDailyLimitCategoryFromEvent, groupTrainingLevelOrigin: null, groupTrainingLevelWriterEnabled: false,
+    groupTrainingLevelPath: "/lk/level-group-bookings", getServ2Origin: () => "https://lk.fixture.test",
+    trialGroupCheckoutOperationId,
     API_BASE: "https://fixture.invalid", TENANT_KEY: "fixture",
     createVivaPaymentWatcher: async () => ({ close() {} }),
     buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),

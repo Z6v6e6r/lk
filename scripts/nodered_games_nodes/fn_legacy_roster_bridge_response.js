@@ -3,7 +3,7 @@ const lkDiagnosticFailure = (statusCode, code) => {
   try {
     if (statusCode !== 503 || msg.req?.method !== "POST" || msg.req.path !== "/lk/subscription-bookings") return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "bc18bbb2240b5f7964b366db1bec51b32f2bae41a9e72925eb2c5e1f6b5f02d2", upstreamStatus: msg.statusCode });
+    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "74ce6c1a8569b0e80314326c888cbbba3e68c4f45de47e0d0984eed5a464d0e7", upstreamStatus: msg.statusCode });
   } catch { /* Observability cannot alter business execution. */ }
 };
 const isObj = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -33,6 +33,12 @@ if (typeof payload === "string") {
   }
 }
 const statusCode = Number(msg.statusCode);
+const ctx = isObj(msg._legacyRosterBridge) ? msg._legacyRosterBridge : null;
+if (statusCode === 204 && ctx?.command === "READ_OWN_PROMOTION") {
+  msg.headers = { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
+  msg.payload = "";
+  return [null, msg];
+}
 if (!Number.isInteger(statusCode) || statusCode < 200 || statusCode >= 300) {
   const safePayload = isObj(payload) ? payload : {};
   return respond(
@@ -51,13 +57,13 @@ const relation = toStr(projection?.relation)?.toUpperCase();
 const aggregateRevision = Number(projection?.aggregateRevision);
 const reservationId = toStr(projection?.reservationId);
 const userId = toStr(player?.userId);
+const legacyClientId = toStr(player?.legacyClientId);
 const displayName = toStr(player?.displayName);
 const phoneE164 = toStr(player?.phoneE164);
 const levelLabel = toStr(player?.levelLabel);
 const levelValue = player?.levelValue === null || player?.levelValue === undefined
   ? null
   : Number(player.levelValue);
-const ctx = isObj(msg._legacyRosterBridge) ? msg._legacyRosterBridge : null;
 if (
   !ctx
   || !commandId
@@ -65,9 +71,11 @@ if (
   || legacyGameId !== ctx.gameId
   || !canonicalGameId
   || !["SEAT_RESERVED", "PARTICIPANT", "WAITLISTED"].includes(relation || "")
+  || (ctx.command === "READ_OWN_PROMOTION" && (relation !== "PARTICIPANT" || reservationId))
   || !Number.isSafeInteger(aggregateRevision)
   || aggregateRevision < 1
   || !userId
+  || (legacyClientId && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(legacyClientId))
   || !displayName
   || ((relation === "SEAT_RESERVED" || ctx.command === "CONFIRM_PAYMENT")
     && (!reservationId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reservationId)))
@@ -86,7 +94,7 @@ msg._legacyRosterProjection = {
   aggregateRevision,
   relation,
   reservationId,
-  player: { userId, displayName, phoneE164, levelLabel, levelValue },
+  player: { userId, ...(legacyClientId ? { legacyClientId } : {}), displayName, phoneE164, levelLabel, levelValue },
 };
 msg.payload = { id: legacyGameId, archived: { $ne: true } };
 delete msg.statusCode;

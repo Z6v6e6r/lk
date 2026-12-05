@@ -296,6 +296,7 @@ test("split payment confirmation sends provider locators without a browser-owned
   assert.match(confirmationFunction, /operationId:\s*input\.operationId\.trim\(\)/);
   assert.match(confirmationFunction, /bookingId:\s*input\.bookingId\.trim\(\)/);
   assert.doesNotMatch(confirmationFunction, /\bpaid\s*:/);
+  assert.match(confirmationFunction, /baseUrl: managedBaseUrl, redirect: "error"/);
 });
 
 test("subscription create recovers with GET while join retains its existing idempotent retry contract", () => {
@@ -304,7 +305,8 @@ test("subscription create recovers with GET while join retains its existing idem
   const joinPollFunction = extractFunctionBlock("async function requestPadelSplitJoinWithPendingPoll");
   const createPollFunction = extractFunctionBlock("async function requestPadelSplitCreateWithPendingPoll");
 
-  assert.match(joinFunction, /requestPadelSplitJoinWithPendingPoll\(splitRequest, baseUrl, params\)/);
+  assert.match(joinFunction, /requestPadelSplitJoinWithPendingPoll\(\s*boundRequest,\s*baseUrl,\s*params,/);
+  assert.match(joinFunction, /:\s*splitRequest;/);
   assert.doesNotMatch(joinFunction, /await requestPadelSplitPayment\(splitRequest, baseUrl, params\)/);
   assert.match(createFunction, /requestPadelSplitCreateWithPendingPoll\(splitRequest, baseUrl, params, options\)/);
   assert.doesNotMatch(createFunction, /await requestPadelSplitPayment\(splitRequest, baseUrl, params\)/);
@@ -355,7 +357,11 @@ function buildPendingPoll(
     splitRequest: unknown,
     baseUrl: string,
     params: Record<string, unknown>,
-    options: { delaysMs?: number[]; wait?: (delayMs: number) => Promise<void> },
+    options: {
+      delaysMs?: number[];
+      wait?: (delayMs: number) => Promise<void>;
+      sessionStillCurrent?: () => boolean;
+    },
   ) => Promise<SplitPollResult>;
 }
 
@@ -390,6 +396,24 @@ test("pending subscription join is re-issued until the gateway confirms it", asy
   assert.equal(waits.join(","), "10,20");
   assert.deepEqual(result.data, { state: "CONFIRMED", bookingId: "booking-1" });
   assert.equal(result.error, null);
+});
+
+test("managed pending join does not resend after the initiating session changes", async () => {
+  let isInitiatingSession = true;
+  let requestCalls = 0;
+  const pending = { data: { state: "PENDING_CONFIRMATION" }, error: null, status: 202 };
+  const poll = buildPendingJoinPoll(async () => {
+    requestCalls += 1;
+    return pending;
+  });
+
+  const result = await poll(pendingJoinRequest, "", { paymentMode: "subscription" }, {
+    wait: async () => { isInitiatingSession = false; },
+    sessionStillCurrent: () => isInitiatingSession,
+  });
+
+  assert.equal(requestCalls, 1);
+  assert.deepEqual(result, pending);
 });
 
 test("definitive subscription join error is returned without any retry", async () => {
