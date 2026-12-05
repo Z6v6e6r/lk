@@ -17,6 +17,7 @@ const config = {
 };
 const input = { action: "fpr-v5-start", exerciseId: "exercise-a", clientSubscriptionId: "right-b",
   operationId: "original-op", quoteDigest: "sha256:" + "1".repeat(64) };
+const resume = { ...input, action: "fpr-v5-resume-payment", bookingId: "booking-a" };
 
 const run = async (payload, sequence, flags = {}) => {
   const calls = [];
@@ -53,6 +54,25 @@ const run = async (payload, sequence, flags = {}) => {
   };
   return { msg, reply: await execute(msg, env, transport, url), calls };
 };
+
+test("explicit browser continuation can send only payment for the original acknowledged booking", async () => {
+  const acknowledged = { body: { state: "BOOKING_ACKNOWLEDGED", bookingId: resume.bookingId } };
+  const pending = { body: { state: "PAYMENT_PENDING", bookingId: resume.bookingId, transactionId: "tx-a" } };
+  const output = await run(resume, [acknowledged, pending, pending]);
+  assert.deepEqual(output.calls.map(({ path, method, body }) => [path, method, body?.phase]), [
+    ["status", "GET", undefined], ["dispatch", "POST", "PAYMENT"], ["status", "GET", undefined],
+  ]);
+  assert.equal(output.calls[1].body.operationId, input.operationId);
+  assert.equal(output.calls[1].body.quoteDigest, input.quoteDigest);
+  for (const [payload, status, flags] of [
+    [resume, { body: { state: "BOOKING_ACKNOWLEDGED", bookingId: "other-booking" } }, {}],
+    [resume, { body: { state: "RESERVED" } }, {}],
+    [resume, acknowledged, { TOURNAMENT_OWNER_RECOVERY_ONLY: "true" }],
+  ]) {
+    const refused = await run(payload, [status], flags);
+    assert.deepEqual(refused.calls.map(call => call.method), ["GET"]);
+  }
+});
 
 test("LK1 routes legacy traffic through the original handler and rejects a different release graph", async () => {
   const ordinary = await run({ action: "book" }, []);

@@ -8,15 +8,19 @@ const reply = (statusCode, payload) => [null, {
     "Access-Control-Allow-Origin": "*", "Referrer-Policy": "no-referrer" },
 }];
 const pending = () => reply(202, { state: "PENDING_CONFIRMATION", code: "FPR_ORIGINAL_STATE_UNVERIFIED" });
-const operations = ["fpr-v5-quote", "fpr-v5-start", "fpr-v5-status"];
+const resumePayment = action === "fpr-v5-resume-payment";
+const startsPayment = action === "fpr-v5-start" || resumePayment;
+const operations = ["fpr-v5-quote", "fpr-v5-start", "fpr-v5-status", "fpr-v5-resume-payment"];
 const shape = ["action", "clientSubscriptionId", "exerciseId", "operationId"];
-if (action === "fpr-v5-start") shape.push("quoteDigest");
+if (startsPayment) shape.push("quoteDigest");
+if (resumePayment) shape.push("bookingId");
 const id = value => typeof value === "string" && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
-const { exerciseId, clientSubscriptionId, operationId, quoteDigest } = input;
+const { exerciseId, clientSubscriptionId, operationId, quoteDigest, bookingId } = input;
 if (msg.req?.method !== "POST" || !operations.includes(action)
   || Object.keys(input).sort().join(",") !== shape.sort().join(",")
   || ![exerciseId, clientSubscriptionId, operationId].every(id)
-  || (action === "fpr-v5-start" && !/^sha256:[a-f0-9]{64}$/.test(quoteDigest))) {
+  || (startsPayment && !/^sha256:[a-f0-9]{64}$/.test(quoteDigest))
+  || (resumePayment && !id(bookingId))) {
   return reply(400, { code: "FPR_OPERATION_INVALID" });
 }
 const bearer = msg.req.headers?.authorization;
@@ -91,8 +95,13 @@ const startPayment = async () => {
   return status();
 };
 try {
-  if (action === "fpr-v5-status" || (action === "fpr-v5-start" && (!enabled || recoveryOnly))) return await status();
+  if (action === "fpr-v5-status" || (startsPayment && (!enabled || recoveryOnly))) return await status();
   if (!enabled || recoveryOnly) return reply(200, { state: "UNAVAILABLE" });
+  if (resumePayment) {
+    const stored = await readStatus();
+    if (stored?.bookingId !== bookingId) return pending();
+    return stored.state === "BOOKING_ACKNOWLEDGED" ? await startPayment() : statusReply(stored);
+  }
   if (action === "fpr-v5-quote") {
     const quoted = await call("quote", operation);
     if ((quoted.status === 200 || quoted.status === 201) && quoted.data?.state === "QUOTED"

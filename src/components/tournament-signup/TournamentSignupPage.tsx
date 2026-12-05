@@ -29,7 +29,9 @@ import {
 import { getLetterGrade, normalizeLevelGradeLabel } from "../../utils/customFields";
 import {
   apiCancelTournamentVivaRegistration,
+  apiContinueTournamentFprPayment,
   apiCreateTournamentVivaTransaction,
+  apiFindTournamentFprContinuation,
   apiFetchTournamentMyRegistration,
   apiFetchTournamentSignupDetail,
   apiFetchTournamentSignupList,
@@ -1014,6 +1016,7 @@ export default function TournamentSignupPage({
   const [detail, setDetail] = useState<TournamentSignupDetail | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationSessionIdentity, setRegistrationSessionIdentity] = useState<string | null>(null);
+  const [fprContinuation, setFprContinuation] = useState<{ key: string; quote: TournamentSubscriptionDiscountQuote } | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [deepLinkLookupPending, setDeepLinkLookupPending] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -1069,6 +1072,11 @@ export default function TournamentSignupPage({
   const selectedExerciseId = (detail?.id === selectedId ? detail?.exerciseId : null)
     ?? selectedListTournament?.exerciseId ?? selectedId;
   const checkoutContextKey = `${selectedId}:${selectedExerciseId}:${isAuthenticated ? `auth:${phone}` : "public"}:${isRestoringSession}`;
+  const pendingBookingId = registrationResolvedFor === `${selectedId}:${selectedExerciseId}`
+    && registration?.status === "PAYMENT_PENDING" && !registration.paymentUrl
+    ? registration.bookingId : null;
+  const continuationKey = `${checkoutContextKey}:${registrationSessionIdentity}:${pendingBookingId}`;
+  const continuationQuote = fprContinuation?.key === continuationKey ? fprContinuation.quote : null;
   const checkout = checkoutResolvedFor === checkoutContextKey ? checkoutSnapshot : null;
   const checkoutTournament = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
   const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
@@ -1091,6 +1099,22 @@ export default function TournamentSignupPage({
       discountPrefetchRef.current?.abort();
     };
   }, [checkoutContextKey]);
+
+  useEffect(() => {
+    setFprContinuation(null);
+    if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
+      || !selectedExerciseId || !pendingBookingId || !registrationSessionIdentity
+      || registrationSessionIdentity !== tournamentPaymentSessionIdentity(readAuthToken())) return;
+    const controller = new AbortController();
+    void apiFindTournamentFprContinuation(selectedExerciseId, pendingBookingId, controller.signal).then(quote => {
+      if (quote && !controller.signal.aborted
+        && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken())) {
+        setFprContinuation({ key: continuationKey, quote });
+      }
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [continuationKey, isAuthenticated, isRestoringSession, pendingBookingId, registrationSessionIdentity,
+    selectedExerciseId, subscriptionUsageShadowEnabled]);
 
   useEffect(() => {
     setDiscountQuotes([]);
@@ -1757,6 +1781,40 @@ export default function TournamentSignupPage({
     }
     if (!navigateToExternalUrl(paymentUrl)) {
       setError("Не удалось открыть страницу оплаты");
+    }
+  };
+
+  const handleContinueFprPayment = async () => {
+    if (!selectedId || !selectedExerciseId || !pendingBookingId || !registration || !continuationQuote || actionLoading
+      || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled) return;
+    const token = readAuthToken();
+    const identity = tournamentPaymentSessionIdentity(token);
+    if (!identity || identity !== registrationSessionIdentity) return;
+    const requestId = checkoutRequestIdRef.current;
+    const isCurrent = () => checkoutRequestIdRef.current === requestId
+      && identity === tournamentPaymentSessionIdentity(readAuthToken());
+    setActionLoading(true);
+    setError(null);
+    try {
+      const { data, error: paymentError } = await apiContinueTournamentFprPayment(
+        selectedExerciseId, pendingBookingId, continuationQuote
+      );
+      if (!isCurrent()) return;
+      if (data?.bookingId !== pendingBookingId) {
+        await loadDetail(selectedId);
+        if (isCurrent()) setError(paymentError?.message || "Не удалось подтвердить оплату исходной записи. Обновите статус.");
+      } else if (data.paid) {
+        await loadDetail(selectedId);
+      } else if (data.paymentUrl) {
+        const nextRegistration = { ...registration, paymentUrl: data.paymentUrl, paymentExpiresAt: data.paymentExpiresAt };
+        setRegistration(nextRegistration);
+        void storeTournamentPendingPayment(token, selectedExerciseId, nextRegistration);
+        if (!navigateToExternalUrl(data.paymentUrl)) setError("Не удалось открыть страницу оплаты");
+      }
+    } catch {
+      if (isCurrent()) setError("Не удалось открыть оплату исходной записи. Обновите статус.");
+    } finally {
+      if (isCurrent()) setActionLoading(false);
     }
   };
 
@@ -2488,8 +2546,14 @@ export default function TournamentSignupPage({
                       </div>
                     )}
 
-                    {!subscriptionUsageShadowEnabled && (canPayPending || canCancel) && (
+                    {!subscriptionUsageShadowEnabled && (canPayPending || canCancel || continuationQuote) && (
                       <div className="tournament-signup-actions">
+                        {continuationQuote && (
+                          <button className="section-cta" type="button" disabled={actionLoading}
+                            onClick={() => void handleContinueFprPayment()}>
+                            Продолжить оплату · {formatMoneyMinor(continuationQuote.amountMinor)}
+                          </button>
+                        )}
                         {canPayPending && (
                           <button
                             className="section-cta"
