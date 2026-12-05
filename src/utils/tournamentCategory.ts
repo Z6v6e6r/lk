@@ -1,3 +1,5 @@
+import { PADEL_DAY_DIRECTION_ID, PADEL_DAY_TYPE_ID } from "./padelDayScheduleModel.ts";
+
 export type TournamentExerciseLike = {
   direction?: {
     id?: number | string | null;
@@ -59,5 +61,14 @@ export function isTournamentExerciseCategory(
   return (
     isTournamentCategoryName(exercise.direction?.name)
     || isTournamentCategoryName(exercise.type?.name)
+  );
+}
+
+export function isTournamentMechanicsExerciseCategory(
+  exercise: TournamentExerciseLike | null | undefined,
+): boolean {
+  return isTournamentExerciseCategory(exercise) || (
+    Number(exercise?.direction?.id) === PADEL_DAY_DIRECTION_ID
+    && Number(exercise?.type?.id) === PADEL_DAY_TYPE_ID
   );
 }
