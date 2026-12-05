@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import ts from "typescript";
+import { readPublicGameInvitationId } from "../../src/utils/gameLevelDelivery.ts";
 import {
   getPendingSplitRosterPaymentConfirmation,
   hasSavedSplitRosterPaymentRef,
@@ -772,6 +773,8 @@ test("the Tilda Games entry holds a legacy paid SPLIT return without storage onl
       const renderWidget = compileExactFunction("src/games.tsx", "GamesContent", {
         React,
         GamesPage: render,
+        readPublicGameInvitationId,
+        PUBLIC_INVITE_PATH: "/game_join",
         useAuth: () => ({ isAuthenticated: true, isRestoringSession: false }),
         useState: () => [true, () => {}],
         useRef: () => ({ current: 0 }),
@@ -787,6 +790,7 @@ test("the Tilda Games entry holds a legacy paid SPLIT return without storage onl
       const gamesPage = widget.children[1];
       assert.equal(gamesPage.type, render);
       assert.equal(gamesPage.props.openGameId, "game-original");
+      assert.equal(gamesPage.props.openGameInvitationId, null);
       const rendered = gamesPage.type(gamesPage.props);
       assert.equal(rendered.type, LEGACY_ROSTER_BRIDGE_ENABLED ? "div" : GamesPageContent);
       if (LEGACY_ROSTER_BRIDGE_ENABLED) {
@@ -810,6 +814,17 @@ test("the Tilda Games entry holds a legacy paid SPLIT return without storage onl
         [PAYMENT_REF_QUERY_KEY]: "ordinary-unrelated",
       });
       assert.equal(holdReturn(failReturn), false);
+
+      const callbackUrl = window.location.href;
+      window.location.href = "https://cabinet.invalid/game_join?joinGame=game-original&invitationId=invite-ref";
+      try {
+        const invite = renderWidget({ data: { joinGameId: "game-original" } });
+        assert.equal(invite.children[1].props.openGameInvitationId, "invite-ref");
+        const other = renderWidget({ data: { joinGameId: "other-game" } });
+        assert.equal(other.children[1].props.openGameInvitationId, null);
+      } finally {
+        window.location.href = callbackUrl;
+      }
     }
     assert.equal(mock.storage.size, 0);
     assert.deepEqual(mock.historyChanges, []);
