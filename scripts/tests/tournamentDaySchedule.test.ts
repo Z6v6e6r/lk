@@ -60,6 +60,28 @@ test("the mechanics list includes Padel Day and retains it after it starts", asy
   assert.deepEqual(mergeTournamentDaySchedule([{ ...padelDay, cancelled: true }], [padelDay], date, now), []);
 });
 
+test("the mechanics list includes only the exact Resident Day direction and type", async () => {
+  const residentDay = exercise("resident-day", "20:00", {
+    direction: { id: 7291, name: "Турнир Резидент" },
+    type: { id: 839, name: "Падел Турнир", color: "#1F1F1F", format: "TOURNAMENT" },
+  });
+  const unrelated = exercise("unrelated", "20:00", {
+    direction: { id: 9999, name: "Групповая тренировка" },
+    type: residentDay.type,
+  });
+  const differentType = exercise("different-type", "20:00", {
+    direction: residentDay.direction,
+    type: { ...residentDay.type, id: 605, name: "Тренировка" },
+  });
+  const result = await load({
+    loadSource: async () => ok([residentDay]),
+    loadExercises: async () => ok([unrelated, differentType]),
+  });
+  assert.deepEqual(result.items.filter(isTournamentMechanicsExerciseCategory).map(item => item.id), [residentDay.id]);
+  assert.deepEqual(mergeTournamentDaySchedule([], result.items, date, now).map(item => item.id), [residentDay.id]);
+  assert.deepEqual(mergeTournamentDaySchedule([{ ...residentDay, cancelled: true }], [residentDay], date, now), []);
+});
+
 test("fresh cancellation, archival and rescheduling override retained started entries", () => {
   for (const signal of [{ cancelled: true }, { status: "CANCELED" }, { archived: true }, { timeFrom: "2026-11-11T20:00:00+03:00" }]) {
     const result = mergeTournamentDaySchedule([exercise("started", "20:00", signal)], [exercise("started")], date, now);
