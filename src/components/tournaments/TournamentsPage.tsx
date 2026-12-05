@@ -1,5 +1,6 @@
 import { getProfileLevelNumericText, getProfileLevelGrade } from "../../utils/playerLevel";
 import { loadTournamentDaySchedule } from "../../utils/tournamentDaySchedule";
+import { isTournamentMechanicsExerciseCategory } from "../../utils/tournamentCategory";
 import { tournamentAutoFinishNotice } from "./tournamentAutoFinish";
 import { tournamentEventId, tournamentIdentityKeys } from "../../utils/tournamentEventIdentity";
 import { fprProjection, validateFprState } from "./fpr6x25";
@@ -21,7 +22,6 @@ import {
   apiFetchProfile,
   apiFetchTournamentHistory,
   apiFetchTournamentBroadcastState,
-  isTournamentExerciseCategory,
   apiSaveOnboardingLevel,
   apiSetTournamentBroadcastState,
   apiUpdateAmericanoResults,
@@ -7173,7 +7173,7 @@ export default function TournamentsPage({
         return;
       }
 
-      const countLabel = `турниров в списке: ${freshExercises.filter(isTournamentExerciseCategory).length}`;
+      const countLabel = `турниров в списке: ${freshExercises.filter(isTournamentMechanicsExerciseCategory).length}`;
       setVivaRefreshNotice(
         result.data.persisted === false
           ? `Из Viva ${countLabel}, но серверный снимок не сохранился.`
@@ -7231,7 +7231,7 @@ export default function TournamentsPage({
     [historyById, localDraftHistoryById],
   );
   const serverTournaments = useMemo(
-    () => items.filter((ex) => isTournamentExerciseCategory(ex)),
+    () => items.filter(isTournamentMechanicsExerciseCategory),
     [items],
   );
   const serverVisibleTournaments = useMemo(

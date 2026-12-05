@@ -1,6 +1,6 @@
 import type { ApiResult, Exercise } from "./apiClient";
 import { getTournamentMechanicsExerciseDateKey, mergeTournamentMechanicsExercises } from "./tournamentMechanicsExercises.ts";
-import { isTournamentExerciseCategory } from "./tournamentCategory.ts";
+import { isTournamentMechanicsExerciseCategory } from "./tournamentCategory.ts";
 import { isTournamentSignupPayloadCancelled } from "./tournamentSignupCancellation.ts";
 
 function cancelled(exercise: Exercise) {
@@ -11,7 +11,7 @@ function cancelled(exercise: Exercise) {
 export function mergeTournamentDaySchedule(fresh: Exercise[], previous: Exercise[], dateKey: string, now = Date.now()) {
   // Viva's public day feed omits already-started exercises even with includePast.
   // Omission is not a cancellation; explicit fresh cancellation still wins by ID.
-  const started = previous.filter(exercise => isTournamentExerciseCategory(exercise)
+  const started = previous.filter(exercise => isTournamentMechanicsExerciseCategory(exercise)
     && getTournamentMechanicsExerciseDateKey(exercise) === dateKey
     && Date.parse(exercise.timeFrom) <= now && !cancelled(exercise)
     && !fresh.some(item => item.id === exercise.id && getTournamentMechanicsExerciseDateKey(item) !== dateKey));
