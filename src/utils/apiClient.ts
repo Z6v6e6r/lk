@@ -9580,6 +9580,50 @@ export async function apiCreatePadelSplitGamePayment(
   };
 }
 
+async function readOriginalStoppedPadelSplitJoin(
+  gameId: string,
+  operationId: string,
+  baseUrl: string,
+  initialSession: string | null,
+  canRead: () => boolean,
+): Promise<ApiError> {
+  const unknown: ApiError = {
+    status: 503,
+    message: "Запись приостановлена. Статус исходной заявки пока не подтверждён.",
+    raw: { code: "SPLIT_JOIN_ORIGINAL_READBACK_REQUIRED" },
+  };
+  if (!operationId || !initialSession || !canRead()) return unknown;
+  const path = `/lk/games/${encodeURIComponent(gameId)}/split/join-result?${
+    new URLSearchParams({ operationId })
+  }`;
+  try {
+    const result = await runWithAbortTimeout(5000, (signal) => rawRequest<unknown>(path, {
+      method: "GET",
+      baseUrl,
+      auth: true,
+      headers: { Authorization: `Bearer ${initialSession}` },
+      redirect: "error",
+      cache: "no-store",
+      canStartRequest: canRead,
+      signal,
+    }));
+    if (!canRead() || result.error || result.status !== 200 || !isRecord(result.data)
+      || result.data.state !== "ORIGINAL_FOUND" || result.data.operationId !== operationId) return unknown;
+    const { originalState, reservationState } = result.data;
+    const knownOriginal = reservationState === undefined && (originalState === "PENDING" || originalState === "RECORDED");
+    const knownReservation = originalState === undefined && (reservationState === "ACTIVE"
+      || reservationState === "CONFIRMED" || reservationState === "CANCELLED" || reservationState === "EXPIRED");
+    if (!knownOriginal && !knownReservation) return unknown;
+    return {
+      status: 503,
+      message: "Исходная заявка найдена. Запись приостановлена.",
+      raw: { code: "SPLIT_JOIN_ORIGINAL_READBACK_REQUIRED", originalState, reservationState },
+    };
+  } catch {
+    return unknown;
+  }
+}
+
 export async function apiCreatePadelSplitParticipantPayment(
   gameId: string,
   params: PadelSplitPaymentParams,
@@ -9613,17 +9657,19 @@ export async function apiCreatePadelSplitParticipantPayment(
   const boundRequest = managedBaseUrl
     ? { ...splitRequest, options: { ...splitRequest.options, redirect: "error" as const } }
     : splitRequest;
-  const managedSession = managedBaseUrl ? readAuthToken() : null;
+  const initialSession = readAuthToken();
+  const canReadOriginal = () => Boolean(initialSession) && readAuthToken() === initialSession
+    && (canContinue?.() ?? true);
   const response = await requestPadelSplitJoinWithPendingPoll(
     boundRequest,
     baseUrl,
     params,
     managedBaseUrl || canContinue
-      ? { sessionStillCurrent: () => (!managedBaseUrl || readAuthToken() === managedSession) && (canContinue?.() ?? true) }
+      ? { sessionStillCurrent: () => (!managedBaseUrl || readAuthToken() === initialSession) && (canContinue?.() ?? true) }
       : null,
   );
 
-  if (managedBaseUrl && readAuthToken() !== managedSession) {
+  if (managedBaseUrl && readAuthToken() !== initialSession) {
     return {
       data: null as PadelSplitPaymentResult | null,
       error: { status: 401, message: "Сессия изменилась" },
@@ -9632,6 +9678,13 @@ export async function apiCreatePadelSplitParticipantPayment(
   }
 
   if (response.error) {
+    const raw = response.error.raw;
+    if (response.status === 503 && isRecord(raw) && raw.code === "SPLIT_JOIN_ORIGINAL_READBACK_REQUIRED") {
+      const error = await readOriginalStoppedPadelSplitJoin(
+        normalizedGameId, splitRequest.operationId, baseUrl, initialSession, canReadOriginal,
+      );
+      return { data: null, error, status: response.status };
+    }
     if (params.paymentMode === "subscription") {
       // A terminal release only prepares the NEXT user submission. Never advance
       // the operation inside the pending poll or repeat this call automatically.
