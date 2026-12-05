@@ -26,3 +26,16 @@ export function resolveManagedGameLevelBaseUrl(
   if (activePath && activePath !== configuredPath) return null;
   return active.origin + activePath;
 }
+
+export function readPublicGameInvitationId(url: URL, invitePath: string, openGameId: string): string | null {
+  const path = `/${(invitePath || "/game_join").trim().replace(/^\/+|\/+$/g, "")}`;
+  if (path === "/" || !url.pathname.replace(/\/+$/, "").endsWith(path)) return null;
+
+  // Match the Tilda entry's game selection before forwarding the untrusted invitation reference.
+  const hash = url.hash.slice(1);
+  const hashParams = new URLSearchParams(hash.slice(hash.indexOf("?") + 1));
+  const gameId = url.searchParams.get("joinGame") || hashParams.get("joinGame")
+    || url.searchParams.get("gameId") || hashParams.get("gameId")
+    || url.searchParams.get("id") || hashParams.get("id");
+  return openGameId && gameId?.trim() === openGameId ? url.searchParams.get("invitationId") : null;
+}

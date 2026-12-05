@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveManagedGameLevelBaseUrl } from "../../src/utils/gameLevelDelivery.ts";
+import { readPublicGameInvitationId, resolveManagedGameLevelBaseUrl } from "../../src/utils/gameLevelDelivery.ts";
 
 const primary = "https://games.example.invalid/seliger";
 
@@ -29,4 +29,18 @@ test("insecure and ambiguous managed origins are unusable", () => {
   ]) {
     assert.equal(resolveManagedGameLevelBaseUrl(url, url, true), null);
   }
+});
+
+test("public invitation follows the game selected by the Tilda entry", () => {
+  const url = new URL(primary + "/game_join/?gameId=other-game&invitationId=invite-ref#/route?joinGame=invited-game");
+  assert.equal(readPublicGameInvitationId(url, "/game_join", "invited-game"), "invite-ref");
+  assert.equal(readPublicGameInvitationId(url, "/game_join", "other-game"), null);
+});
+
+test("public invitation is absent for ordinary links and a different route or mounted game", () => {
+  assert.equal(readPublicGameInvitationId(new URL(primary + "/game_join?gameId=game-a"), "/game_join", "game-a"), null);
+  const url = new URL(primary + "/game_join?gameId=game-a&invitationId=invite-ref");
+  assert.equal(readPublicGameInvitationId(url, "/another-join", "game-a"), null);
+  assert.equal(readPublicGameInvitationId(url, "/game_join", "game-b"), null);
+  assert.equal(readPublicGameInvitationId(url, "/game_join", ""), null);
 });
