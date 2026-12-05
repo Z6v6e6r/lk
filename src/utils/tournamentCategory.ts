@@ -15,6 +15,8 @@ const TOURNAMENT_DIRECTION_IDS = new Set([2617, 4769, 5278]);
 // 1013 is Viva's dedicated special-tournament type. The broader 839 type is
 // intentionally excluded because it is also used by non-mechanics exercises.
 const TOURNAMENT_TYPE_IDS = new Set([1013]);
+const RESIDENT_DAY_DIRECTION_ID = "7291";
+const RESIDENT_DAY_TYPE_ID = "839";
 const TOURNAMENT_CATEGORY_NAMES = new Set([
   "вск турнир",
   "предприниматели-патриоты турнир",
@@ -67,8 +69,9 @@ export function isTournamentExerciseCategory(
 export function isTournamentMechanicsExerciseCategory(
   exercise: TournamentExerciseLike | null | undefined,
 ): boolean {
-  return isTournamentExerciseCategory(exercise) || (
-    Number(exercise?.direction?.id) === PADEL_DAY_DIRECTION_ID
-    && Number(exercise?.type?.id) === PADEL_DAY_TYPE_ID
-  );
+  const directionId = exercise?.direction?.id;
+  const typeId = exercise?.type?.id;
+  return isTournamentExerciseCategory(exercise)
+    || (String(directionId) === RESIDENT_DAY_DIRECTION_ID && String(typeId) === RESIDENT_DAY_TYPE_ID)
+    || (Number(directionId) === PADEL_DAY_DIRECTION_ID && Number(typeId) === PADEL_DAY_TYPE_ID);
 }
