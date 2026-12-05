@@ -1105,12 +1105,12 @@ export default function TournamentSignupPage({
     setDiscountLoading(true);
     const request = checkout.discountPreview?.kind === "TOURNAMENT"
       ? checkout.discountPreview.read(controller.signal)
-      : apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal);
+      : apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal, undefined, actorId);
     void request.then(result => {
       if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
-        setDiscountError("Не удалось проверить скидку по подписке. Обновите варианты записи.");
+        setDiscountError(result.error?.status === 202 ? result.error.message : "Не удалось проверить скидку по подписке. Обновите варианты записи.");
       } else {
         const available = quotes.filter(q => q?.status === "AVAILABLE");
         if (available.some(q => !isTournamentSubscriptionDiscountQuote(q, selectedExerciseId, actorId)
