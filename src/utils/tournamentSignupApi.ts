@@ -91,6 +91,7 @@ import { isChildTournamentExercise, isTournamentSubscriptionDiscountQuote, type 
 // enablement is separately approved; changing this constant requires review.
 // A DEV URL, owned subscription or client flag cannot prove backend readiness.
 const LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED = false;
+const LK1_FPR_V5_ENABLED = import.meta.env?.VITE_LK1_FPR_V5_ENABLED === "true";
 
 export type { TournamentSignupListSnapshotState } from "./tournamentSignupListSnapshot";
 
@@ -3544,10 +3545,142 @@ export async function apiFetchGroupSubscriptionDiscounts(
   });
 }
 
+async function requestTournamentFprV5(action: "quote" | "start" | "status" | "resume-payment",
+  exerciseId: string, actorClientId: string, clientSubscriptionId: string,
+  options: { signal?: AbortSignal; quoteDigest?: string; bookingId?: string; session?: string } = {},
+): Promise<ApiResult<unknown>> {
+  const identity = JSON.stringify([TENANT_KEY, actorClientId, clientSubscriptionId, exerciseId]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  const operationId = "lk1-fpr-v5-" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (options.session && options.session !== readAuthToken()) {
+    return { data: null, status: 409, error: { status: 409, message: "Сессия изменилась. Откройте карточку заново." } };
+  }
+  return request("/lk/subscription-bookings", { method: "POST", baseUrl: getServ2Origin(), auth: true,
+    retries: 0, dedupe: false, signal: options.signal, cache: "no-store",
+    ...(options.session ? { headers: { Authorization: `Bearer ${options.session}` } } : {}),
+    body: JSON.stringify({ action: "fpr-v5-" + action, exerciseId, clientSubscriptionId, operationId,
+      ...(options.quoteDigest ? { quoteDigest: options.quoteDigest } : {}),
+      ...(options.bookingId ? { bookingId: options.bookingId } : {}) }),
+  });
+}
+
+async function readOwnedTournamentFprRights(signal?: AbortSignal, subscriptionId?: string) {
+  const owned = await apiFetchSubscriptions({ size: 1000 });
+  if (owned.error || signal?.aborted) return [];
+  return [...new Set(extractItems(owned.data).flatMap(row => {
+    if (!isRecord(row)) return [];
+    const product = isRecord(row.product) ? row.product : null;
+    const refs = [row.productId, row.subscriptionProductId, row.templateId, product?.id, product?.productId]
+      .filter(ref => ref !== undefined && ref !== null);
+    const id = pickSubscriptionLookupId(row);
+    return id && (!subscriptionId || id === subscriptionId) && refs.length > 0
+      && refs.every(ref => ref === RESIDENCY_PRODUCT_ID) ? [id] : [];
+  }))];
+}
+
+async function fetchTournamentFprV5Quotes(
+  exerciseId: string, actorClientId: string, signal?: AbortSignal, subscriptionId?: string
+): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }>> {
+  const quotes: TournamentSubscriptionDiscountQuote[] = [];
+  for (const id of await readOwnedTournamentFprRights(signal, subscriptionId)) {
+    if (signal?.aborted) break;
+    const { data } = await requestTournamentFprV5("quote", exerciseId, actorClientId, id, { signal });
+    if (!isRecord(data)) continue;
+    if (data.state === "PAYMENT_PENDING" || data.state === "PENDING_CONFIRMATION") {
+      return { data: null, status: 202, error: { status: 202,
+        message: "Результат записи по резидентству уточняется. Проверяйте статус исходной записи." } };
+    }
+    if (data.state !== "QUOTED" || data.clientSubscriptionId !== id) continue;
+    const quote = {
+      kind: "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1", status: "AVAILABLE", discountPercent: 50,
+      exerciseId: data.exerciseId, subscriptionId: data.clientSubscriptionId, actorClientId: data.actorClientId,
+      subscriptionName: "Резидентство", productId: data.tariffId, basePriceMinor: data.baseMinor, amountMinor: data.priceMinor,
+      startsAt: data.startsAt, durationMinutes: data.durationMinutes, evaluatedAt: data.evaluatedAt,
+      expiresAt: data.expiresAt, fprV5QuoteDigest: data.quoteDigest,
+    };
+    if (typeof quote.fprV5QuoteDigest === "string"
+      && isTournamentSubscriptionDiscountQuote(quote, exerciseId, actorClientId)) quotes.push(quote);
+  }
+  return { data: { quotes }, error: null, status: 200 };
+}
+
+export async function apiFindTournamentFprContinuation(exerciseId: string, bookingId: string, signal: AbortSignal) {
+  if (!LK1_FPR_V5_ENABLED) return null;
+  const { data: profile } = await request<UserProfileType>(`/end-user/api/v1/${TENANT_KEY}/profile`, {
+    method: "GET", auth: true, retries: 0, signal,
+  });
+  if (!profile?.id || signal.aborted) return null;
+  for (const id of await readOwnedTournamentFprRights(signal)) {
+    if (signal.aborted) return null;
+    const { data } = await requestTournamentFprV5("status", exerciseId, profile.id, id, { signal });
+    if (!isRecord(data) || data.state !== "BOOKING_ACKNOWLEDGED" || data.bookingId !== bookingId) continue;
+    const { data: original } = await fetchTournamentFprV5Quotes(exerciseId, profile.id, signal, id);
+    if (signal.aborted) return null;
+    return original?.quotes.length === 1 ? original.quotes[0] : null;
+  }
+  return null;
+}
+
+export async function apiContinueTournamentFprPayment(
+  exerciseId: string, bookingId: string, quote: TournamentSubscriptionDiscountQuote,
+): Promise<ApiResult<TournamentVivaTransactionResult>> {
+  const session = readAuthToken();
+  if (!LK1_FPR_V5_ENABLED || !session || !quote.fprV5QuoteDigest
+    || !isTournamentSubscriptionDiscountQuote(quote, exerciseId, quote.actorClientId)) {
+    return { data: null, status: 409, error: { status: 409, message: "Статус записи изменился. Обновите карточку турнира." } };
+  }
+  const reply = await requestTournamentFprV5("resume-payment", exerciseId, quote.actorClientId, quote.subscriptionId,
+    { bookingId, quoteDigest: quote.fprV5QuoteDigest, session });
+  return readTournamentFprPaymentReply(reply, quote);
+}
+
+async function startTournamentFprV5(
+  params: CreateTournamentVivaTransactionParams,
+  quote: TournamentSubscriptionDiscountQuote,
+): Promise<ApiResult<TournamentVivaTransactionResult>> {
+  if (!LK1_FPR_V5_ENABLED || isResidentDayTournament(params.exercise, params.tournament)) {
+    return { data: null, error: { status: 409, message: "Скидка по резидентству сейчас недоступна." }, status: 409 };
+  }
+  let reply = await requestTournamentFprV5("start", params.exerciseId, quote.actorClientId, quote.subscriptionId,
+    { quoteDigest: quote.fprV5QuoteDigest });
+  if (reply.status !== 409 && (!isRecord(reply.data) || reply.data.state === "PENDING_CONFIRMATION")) {
+    reply = await requestTournamentFprV5("status", params.exerciseId, quote.actorClientId, quote.subscriptionId);
+  }
+  return readTournamentFprPaymentReply(reply, quote);
+}
+
+function readTournamentFprPaymentReply(
+  reply: ApiResult<unknown>, quote: TournamentSubscriptionDiscountQuote,
+): ApiResult<TournamentVivaTransactionResult> {
+  const data = isRecord(reply.data) ? reply.data : null;
+  const bookingId = pickString(data, ["bookingId"]);
+  if (data?.state === "COMPLETED" && bookingId) {
+    return { data: { bookingId, paid: true, paymentUrl: null, toPay: 0, paymentExpiresAt: null, raw: data },
+      error: null, status: 200 };
+  }
+  if (data?.state === "PAYMENT_PENDING" && bookingId && data.toPayMinor === quote.amountMinor
+    && typeof data.paymentUrl === "string" && typeof data.paymentExpiresAt === "string"
+    && Date.parse(data.paymentExpiresAt) > Date.now()) {
+    try {
+      const link = new URL(data.paymentUrl);
+      if (link.origin === "https://pay.vivacrm.ru" && !link.username && !link.password) {
+        return { data: { bookingId, paid: false, paymentUrl: link.toString(), toPay: quote.amountMinor,
+          paymentExpiresAt: data.paymentExpiresAt, raw: data }, error: null, status: 200 };
+      }
+    } catch { /* Continue with the pending state if navigation data is malformed. */ }
+  }
+  if (reply.status === 409) {
+    return { data: null, error: { status: 409, message: "Условия скидки изменились. Обновите варианты записи." }, status: 409 };
+  }
+  return { data: null, status: 202, error: { status: 202,
+    message: "Результат записи по резидентству уточняется. Повторно бронировать место не нужно." } };
+}
+
 export async function apiFetchTournamentSubscriptionDiscounts(
   exerciseId: string,
   signal?: AbortSignal,
   subscriptionId?: string,
+  actorClientId?: string,
 ): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }>> {
   const result = await request<{ quotes: TournamentSubscriptionDiscountQuote[] }>("/lk/subscriptions/game-price-preview", {
     method: "POST", baseUrl: getServ2Origin(), auth: true, retries: 0, signal,
@@ -3563,10 +3696,11 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   // transport failures and every other preview error stay fail-closed.
   const errorRaw = result.error?.raw;
   const errorBody = isRecord(errorRaw) && isRecord(errorRaw.error) ? errorRaw.error : null;
-  if (errorBody?.code === "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED") {
-    return { data: { quotes: [] }, error: null, status: result.status };
-  }
-  return result;
+  const legacy = errorBody?.code === "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"
+    ? { data: { quotes: [] }, error: null, status: result.status } : result;
+  if (!LK1_FPR_V5_ENABLED || !actorClientId || signal?.aborted || legacy.error
+    || legacy.data?.quotes?.some(quote => quote.status === "AVAILABLE")) return legacy;
+  return fetchTournamentFprV5Quotes(exerciseId, actorClientId, signal, subscriptionId);
 }
 
 const tournamentCheckoutRetryKeys = new Map<string, string>();
@@ -3629,7 +3763,7 @@ export async function apiCreateTournamentVivaTransaction(
       || params.product.cost !== displayed.amountMinor
       || params.product.id !== displayed.subscriptionId || pickSubscriptionLookupId(params.product.raw) !== displayed.subscriptionId
       || displayed.exerciseId !== params.exerciseId || displayed.actorClientId !== actorId
-      || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise) !== "tournament"
+      || (!displayed.fprV5QuoteDigest && resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise) !== "tournament")
       || Date.parse(displayed.startsAt) !== targetStart) {
       return { data: null, error: { status: 409, message: "Условия скидки изменились. Обновите варианты записи." }, status: 409 };
     }
@@ -3638,7 +3772,7 @@ export async function apiCreateTournamentVivaTransaction(
     if (!isTournamentSubscriptionDiscountQuote(displayed, params.exerciseId, actorId, displayed.evaluatedAt)) {
       return { data: null, error: { status: 409, message: "Не удалось подтвердить скидку. Обновите варианты записи." }, status: 409 };
     }
-    return apiCreateTournamentVivaBookingFromSubscription(params);
+    return displayed.fprV5QuoteDigest ? startTournamentFprV5(params, displayed) : apiCreateTournamentVivaBookingFromSubscription(params);
   }
   if (params.product.lk1MoneyDiscountCandidate === true && params.product.groupDiscountQuote) {
     const displayed = params.product.groupDiscountQuote;
