@@ -64,7 +64,7 @@ test("imported FPR final table awards exactly the same community formula and nev
   const result = facts(f, [imported], [f.post, { ...f.post, id: "discovery-copy" }]);
   assert.equal(result.length, 4);
   assert.deepEqual(result.map(row => row.id), facts(f, [imported]).map(row => row.id));
-  const reservation = { _id: "tournament:source-event", archived: true,
+  const reservation = { _id: "tournament:source-event", archived: true, tournamentType: "fpr_6x25",
     kind: "fpr_final_table_source_reservation", reservedFor: `tournament:${imported.tournamentId}` };
   assert.deepEqual(facts(f, [imported, reservation]), result);
   assert.equal(selectFprLevelSources([imported]).selected.size, 0);
