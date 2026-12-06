@@ -64,6 +64,11 @@
   line-height: 1.35;
 }
 
+.ph-orbit__coverage {
+  padding-top: 16px;
+  border-top: 1px solid #e8e4ed;
+}
+
 .ph-orbit .ph-orbit__stations {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -72,7 +77,31 @@
   display: block;
 }
 
-.ph-orbit .ph-orbit__footer .subscription-card__note {
+.ph-orbit .subscription-card__rental li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ph-orbit .subscription-card__included {
+  position: relative;
+  flex: 0 0 34px;
+  height: 18px;
+  border-radius: 999px;
+  background: #802cbd;
+}
+
+.ph-orbit .subscription-card__included::after {
+  content: '';
+  position: absolute;
+  inset: 2px 2px auto auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.ph-orbit .subscription-card__footer .subscription-card__note {
   padding: 10px 12px;
   border-radius: 12px;
   background: #f3f3f4;
@@ -110,10 +139,6 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px 24px;
-  }
-
-  .ph-orbit .subscription-card__benefit-group:last-child {
-    grid-column: 1 / -1;
   }
 
   .ph-orbit .ph-orbit__stations {
