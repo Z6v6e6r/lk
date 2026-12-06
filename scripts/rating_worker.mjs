@@ -1062,7 +1062,10 @@ export async function resolveIncrementalCommunityIds(db, sinceIso, firstRun) {
     }
   });
   const gameIds = unique(games.map((row) => toStr(row.id || row.gameId)));
-  const tournamentIds = unique(tournaments.map((row) => toStr(row.tournamentId || row.exerciseId || row.id)));
+  const tournamentIds = unique(tournaments.flatMap((row) => [
+    toStr(row.tournamentId || row.exerciseId || row.id),
+    row.tournamentType === "fpr_6x25" ? toStr(row.exerciseId) : "",
+  ]));
   events.forEach((event) => {
     if (event?.source?.domain === "GAME_RESULT") gameIds.push(toStr(event?.source?.sourceId));
     if (["TOURNAMENT", "TOURNAMENT_START"].includes(event?.source?.domain)) {

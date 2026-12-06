@@ -1,6 +1,7 @@
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { CUSTOM_FIELD_IDS } from "./customFields";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
+import { readFprFinalTable, type FprFinalTable } from "../components/tournaments/fprFinalTable";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
 import { restorePartnerBookingBindings } from "./partnerRosterProjection";
 import type { SubscriptionPriceQuote, SubscriptionPriceTarget } from "../components/games/subscriptionPricePreview.ts";
@@ -2908,6 +2909,7 @@ export interface TournamentPublishedCommunity {
 }
 
 export interface TournamentHistoryRecord {
+  fprFinalTable?: FprFinalTable | null;
   fprLevelResults?: FprLevelResults | null;
   fprLevelExcludedPlayerIds?: string[] | null;
   id: string;
@@ -5876,7 +5878,8 @@ function normalizeTournamentGenderLabel(value: string | null): string | null {
 function normalizeTournamentHistoryRecord(value: unknown): TournamentHistoryRecord | null {
   if (!isRecord(value)) return null;
 
-  const tournamentId = pickString(value, ["tournamentId", "exerciseId", "id"]);
+  const fprFinalTable = readFprFinalTable(value);
+  const tournamentId = fprFinalTable?.sourceExerciseId ?? pickString(value, ["tournamentId", "exerciseId", "id"]);
   if (!tournamentId) return null;
 
   const paramsPayload = isRecord(value.params) ? value.params : null;
@@ -5983,6 +5986,7 @@ function normalizeTournamentHistoryRecord(value: unknown): TournamentHistoryReco
     mixed,
     organizer: organizerPayload ? normalizeTournamentHistoryParticipant(organizerPayload, 0) : null,
     params: paramsPayload,
+    fprFinalTable,
     fprLevelResults: value.tournamentType === "fpr_6x25" ? readFprLevelResults(paramsPayload?.fpr6x25, value.fprLevelResults, fprLevelExcludedPlayerIds(paramsPayload?.fpr6x25, value.ratingExclusions), paramsPayload?.sourceExerciseId) : null,
     fprLevelExcludedPlayerIds: value.tournamentType === "fpr_6x25" ? fprLevelExcludedPlayerIds(paramsPayload?.fpr6x25, value.ratingExclusions) : [],
     rounds: Array.isArray(value.rounds) ? value.rounds : [],

@@ -1366,6 +1366,7 @@ function parseMexicanoOptions(value: unknown): MexicanoClassicOptions {
 function getTournamentProgressLabel(history: TournamentHistoryRecord | null | undefined): string | null {
   if (!history) return null;
   if (history.tournamentType === "fpr_6x25") {
+    if (history.fprFinalTable) return "ФПР проведён";
     const fpr = history.params?.fpr6x25 as { status?: string; testMode?: boolean } | undefined;
     return fpr?.status === "completed" ? `ФПР проведён${fpr.testMode ? " · тест" : ""}`
       : fpr?.status === "incomplete" ? "ФПР не завершён" : fpr?.testMode ? "ФПР · тестовый протокол" : "ФПР";
@@ -1403,6 +1404,7 @@ function formatCourtsCountLabel(count: number) {
 }
 
 function buildTournamentPayloadFromHistory(history: TournamentHistoryRecord): AmericanoTournamentPayload | null {
+  if (history.fprFinalTable) return null;
   const typeKey = normalizeTournamentTypeKey(history.tournamentType);
   if (
     typeKey !== "americano_padelhub"
@@ -7406,6 +7408,12 @@ export default function TournamentsPage({
             throw new Error(result.error.message);
           }
           const freshHistory = pickLatestTournamentHistory(result.data);
+          if (freshHistory?.fprFinalTable) {
+            setHistoryById((prev) => ({ ...prev, [tournamentId]: freshHistory }));
+            void saveCachedTournamentHistory(freshHistory);
+            setAutoOpenNotice("Турнир завершён. Итоговая таблица доступна в карточке турнира.");
+            return;
+          }
           const cachedGeneration = (currentHistory ?? cachedDraft?.payload)?.params?.fprProtocolGeneration;
           const replacedFpr = typeof cachedGeneration === "string" && Array.isArray(result.data)
             && freshHistory?.params?.fprProtocolGeneration !== cachedGeneration
@@ -7448,6 +7456,11 @@ export default function TournamentsPage({
             [tournamentId]: historyRecord,
           }));
         }
+      }
+
+      if (historyRecord?.fprFinalTable) {
+        setAutoOpenNotice("Турнир завершён. Итоговая таблица доступна в карточке турнира.");
+        return;
       }
 
       const shouldUseDraftFallback = Boolean(

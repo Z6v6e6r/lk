@@ -1,8 +1,10 @@
 import { validateFprState, fprCompletedRounds, type FprState } from "../../components/tournaments/fpr6x25.ts";
+import { readFprFinalTable, type FprFinalTable } from "../../components/tournaments/fprFinalTable.ts";
 
 type RecordValue = Record<string, unknown>;
+type FprResult = { state: FprState; finalTable?: never } | { state?: never; finalTable: FprFinalTable };
 export type FprCommunitySelection = { status: "ambiguous"; eventId: string }
-  | { status: "selected"; eventId: string; state: FprState; tournament: RecordValue; post: RecordValue; legacySource?: RecordValue };
+  | ({ status: "selected"; eventId: string; tournament: RecordValue; post: RecordValue; legacySource?: RecordValue } & FprResult);
 const text = (value: unknown) => value == null ? "" : String(value).trim();
 const record = (value: unknown): RecordValue => value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : {};
 
@@ -15,9 +17,22 @@ export function selectFprCommunityResults(input: {
 }): Map<string, FprCommunitySelection> {
   const posts = input.posts.filter(p => p.archived !== true && text(p.communityId) === input.communityId
     && text(p.kind || p.type).toUpperCase() === "TOURNAMENT");
-  const grouped = new Map<string, Array<{ state: FprState; tournament: RecordValue; posts: RecordValue[] }>>();
+  const grouped = new Map<string, Array<{ tournament: RecordValue; posts: RecordValue[] } & FprResult>>();
   for (const tournament of input.tournaments) {
     if (tournament.archived === true || tournament.tournamentType !== "fpr_6x25") continue;
+    const finalTable = readFprFinalTable(tournament);
+    if (finalTable) {
+      if (finalTable.communityId !== input.communityId) continue;
+      const eventId = finalTable.sourceExerciseId;
+      const matching = posts.filter(post => input.postLink(post) === eventId
+        && text(post.id ?? post._id) === finalTable.publicationId);
+      if (matching.length !== 1) continue;
+      const group = grouped.get(eventId) ?? [];
+      group.push({ finalTable, tournament, posts: matching });
+      grouped.set(eventId, group);
+      continue;
+    }
+    if (Object.hasOwn(tournament, "fprFinalTable")) continue;
     const state = record(record(tournament.params).fpr6x25);
     const binding = record(state.communityRating);
     if (state.testMode !== false || binding.policy !== "community-tournament-v1" || binding.communityId !== input.communityId) continue;
@@ -40,12 +55,17 @@ export function selectFprCommunityResults(input: {
       const role = (p: RecordValue) => text(p.publicationRole || p.ratingRole || record(p.details).publicationRole).toUpperCase() === "RATING_PRIMARY" ? 0 : 1;
       return role(a) - role(b) || text(a.id ?? a._id).localeCompare(text(b.id ?? b._id));
     })[0];
-    const selected: FprCommunitySelection = candidates.length !== 1 || legacy.length > 1
+    const importedCupId = candidate.finalTable?.cupTournamentId;
+    const tableConflict = importedCupId && input.tournaments.some(t => t !== candidate.tournament && t.archived !== true
+      && [t.tournamentId, t.id, t.exerciseId, t.sourceTournamentId, record(t.params).sourceExerciseId,
+        record(record(record(t.params).fpr6x25).communityRating).sourceExerciseId]
+        .some(id => [eventId, importedCupId].includes(text(id))));
+    const selected: FprCommunitySelection = candidates.length !== 1 || legacy.length > 1 || tableConflict
       ? { status: "ambiguous", eventId }
       : { status: "selected", eventId, ...candidate, post, legacySource: legacy[0] };
     // Cover all repeated publications of the event, including direct FPR links,
     // so a later discovery post cannot overwrite its selected result with legacy.
-    for (const linked of posts) if ([eventId, ...candidates.map(c => c.state.tournamentId)].includes(input.postLink(linked))) {
+    for (const linked of posts) if ([eventId, ...candidates.map(c => text(c.tournament.tournamentId))].includes(input.postLink(linked))) {
       const key = input.postLink(linked), previous = result.get(key);
       result.set(key, previous?.status === "ambiguous" ? previous
         : previous && previous.eventId !== eventId ? { status: "ambiguous", eventId } : selected);

@@ -30,7 +30,7 @@ function fixture(t) {
   return { baselineRoot, sourceRoot, outputRoot, contract, manifestPath };
 }
 
-test("FPR overlay includes all six runtime files and preserves installed bytes/modes", t => {
+test("FPR overlay includes the final table reader and preserves installed bytes/modes", t => {
   const f = fixture(t), result = buildFprRatingWorkerOverlay(f);
   assert.deepEqual(result.changedFiles, [...fprWorkerFiles].sort());
   assert.equal(fs.readFileSync(path.join(f.outputRoot, "deploy/run.sh"), "utf8"), "old lock/annulment/entrypoint bytes\n");
