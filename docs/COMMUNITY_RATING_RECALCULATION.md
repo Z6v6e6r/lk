@@ -92,8 +92,9 @@ The worker creates rating indexes before writes unless `--skip-indexes` is passe
 Use the operator-only `scripts/import_fpr_final_table.mjs` when a complete
 paper result can identify each registered player, final place, wins and points
 but the match pairings are unavailable. Both the CUP and exercise identifiers
-resolve to the same tournament, preventing either identifier from opening a
-second protocol. The input file stays outside Git in a
+resolve to the same tournament. The transaction also reserves both database
+keys to prevent a simultaneous protocol creation through a different alias.
+The input file stays outside Git in a
 root-owned private operation directory. It contains `operationId`,
 `evidenceSha256`, `cupTournamentId`, `title`, `stationId`, `startsAt`,
 `importedAt` and `table`.

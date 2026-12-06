@@ -21,8 +21,12 @@ const timestamp = (value) => typeof value === "string" && /(?:Z|[+-]\d{2}:\d{2})
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const eventAliases = ["tournamentId", "id", "exerciseId", "sourceTournamentId",
   "params.sourceExerciseId", "params.fpr6x25.communityRating.sourceExerciseId"];
+const resultReservation = (root) => ({
+  _id: `tournament:${root.exerciseId}`, archived: true,
+  kind: "fpr_final_table_source_reservation", reservedFor: root._id,
+});
 const resultFilter = (root, cupTournamentId) => ({
-  $or: [{ _id: root._id }, { _id: `tournament:${root.exerciseId}` },
+  $or: [{ _id: root._id }, { _id: resultReservation(root)._id },
     ...eventAliases.map(field => ({ [field]: { $in: [root.exerciseId, cupTournamentId] } }))],
 });
 
@@ -97,9 +101,11 @@ async function postcheck(db, receipt, session) {
   const { root, storage, calculationVersion, cupTournamentId } = receipt;
   const { sourceExerciseId: eventId, communityId } = root.fprFinalTable;
   const options = { ...(session ? { session } : { readConcern: { level: "majority" } }), maxTimeMS: 20000 };
-  const saved = await db.collection("tournaments").find(resultFilter(root, cupTournamentId), options).limit(2).toArray();
-  assert.equal(saved.length, 1, "IMPORTED_ROOT_COLLISION");
-  assert.equal(digest(saved[0]), digest(root), "IMPORTED_ROOT_MISMATCH");
+  const reservation = resultReservation(root);
+  const saved = await db.collection("tournaments").find(resultFilter(root, cupTournamentId), options).limit(3).toArray();
+  assert.equal(saved.length, 2, "IMPORTED_ROOT_COLLISION");
+  assert.equal(digest(saved.find(item => item._id === root._id)), digest(root), "IMPORTED_ROOT_MISMATCH");
+  assert.equal(digest(saved.find(item => item._id === reservation._id)), digest(reservation), "IMPORT_RESERVATION_MISMATCH");
   const levelFilter = { $or: ["source.sourceId", "source.tournamentId", "source.fprProtocolId"]
     .map(field => ({ [field]: { $in: [eventId, cupTournamentId] } })) };
   assert.equal(await db.collection("rating_events").countDocuments(levelFilter, options), 0);
@@ -178,8 +184,11 @@ async function run(db, session, mode, directory, packet, expectedSha256) {
       .find({ communityId, calculationVersion: receipt.calculationVersion }, options).toArray();
     saveReceipt(directory, "apply-intent.ejson", { ...receipt, previous, sha256, publication: post });
   }
-  const inserted = await db.collection("tournaments").insertOne(root, { session });
-  assert.equal(inserted.insertedId, root._id);
+  // The legacy writer can race the snapshot and upsert either deterministic
+  // ID. Reserve both Mongo IDs in the same transaction. The archived marker
+  // carries no tournament or exercise ID and is never a sporting result.
+  const inserted = await db.collection("tournaments").insertMany([root, resultReservation(root)], { session });
+  assert.equal(inserted.insertedCount, 2);
   await applyCommunityRatingPersistenceBatch(plan.batch, storageCollections);
   await postcheck(db, receipt, session);
   if (mode === "rehearse") return report;
