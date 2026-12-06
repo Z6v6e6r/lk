@@ -44,15 +44,14 @@ function fixture(caller = 'split_create_readonly_preflight') {
     hasStudioLimitation: false, hasTypeLimitation: true, availableTypes: [{ id: 839 }, { id: 2572 }],
     hasDirectionLimitation: true, availableDirections: [{ id: 7291 }],
   };
-  const { source, studioId, ...createPayload } = target;
   const ctx = {
     step: 'prospective_subscriptions', caller, ...(caller === 'split' ? { action: 'book' } : {}),
     managedAction: 'CREATE_GAME',
     tenantKey: 'fixture', actorClientId: owner, clientSubscriptionId: selectedId,
     operationId, exerciseId: `preflight:${operationId}`, authHeader: 'Bearer fixture-user',
     lk1BeforeCreate: caller === 'split', lk1ApprovedActor: owner,
-    lk1CreatePayload: { directionId: createPayload.directionId, typeId: createPayload.typeId,
-      timeFrom: createPayload.timeFrom, timeTo: createPayload.timeTo, maxClientsCount: 4,
+    lk1CreatePayload: { directionId: target.directionId, typeId: target.typeId,
+      timeFrom: target.timeFrom, timeTo: target.timeTo, maxClientsCount: 4,
       roomId: room, trainers: [], requirements: [] },
     prospectiveTarget: target, subscriptionVisitCount: 2,
     lk1ProductIdentity: { tenantKey: 'fixture', actorClientId: owner, subscriptionId: selectedId,
