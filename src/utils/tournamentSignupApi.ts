@@ -3547,11 +3547,14 @@ export async function apiFetchGroupSubscriptionDiscounts(
 
 async function requestTournamentFprV5(action: "quote" | "start" | "status" | "resume-payment",
   exerciseId: string, actorClientId: string, clientSubscriptionId: string,
-  options: { signal?: AbortSignal; quoteDigest?: string; bookingId?: string; session?: string } = {},
+  options: { signal?: AbortSignal; quoteDigest?: string; bookingId?: string; session?: string; operationId?: string } = {},
 ): Promise<ApiResult<unknown>> {
-  const identity = JSON.stringify([TENANT_KEY, actorClientId, clientSubscriptionId, exerciseId]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
-  const operationId = "lk1-fpr-v5-" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  let operationId = options.operationId;
+  if (!operationId) {
+    const identity = JSON.stringify([TENANT_KEY, actorClientId, clientSubscriptionId, exerciseId]);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+    operationId = "lk1-fpr-v5-" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  }
   if (options.session && options.session !== readAuthToken()) {
     return { data: null, status: 409, error: { status: 409, message: "Сессия изменилась. Откройте карточку заново." } };
   }
@@ -3596,7 +3599,7 @@ async function fetchTournamentFprV5Quotes(
       exerciseId: data.exerciseId, subscriptionId: data.clientSubscriptionId, actorClientId: data.actorClientId,
       subscriptionName: "Резидентство", productId: data.tariffId, basePriceMinor: data.baseMinor, amountMinor: data.priceMinor,
       startsAt: data.startsAt, durationMinutes: data.durationMinutes, evaluatedAt: data.evaluatedAt,
-      expiresAt: data.expiresAt, fprV5QuoteDigest: data.quoteDigest,
+      expiresAt: data.expiresAt, fprV5QuoteDigest: data.quoteDigest, fprV5OperationId: data.operationId,
     };
     if (typeof quote.fprV5QuoteDigest === "string"
       && isTournamentSubscriptionDiscountQuote(quote, exerciseId, actorClientId)) quotes.push(quote);
@@ -3610,13 +3613,12 @@ export async function apiFindTournamentFprContinuation(exerciseId: string, booki
     method: "GET", auth: true, retries: 0, signal,
   });
   if (!profile?.id || signal.aborted) return null;
-  for (const id of await readOwnedTournamentFprRights(signal)) {
+  const { data: original } = await fetchTournamentFprV5Quotes(exerciseId, profile.id, signal);
+  for (const quote of original?.quotes ?? []) {
     if (signal.aborted) return null;
-    const { data } = await requestTournamentFprV5("status", exerciseId, profile.id, id, { signal });
-    if (!isRecord(data) || data.state !== "BOOKING_ACKNOWLEDGED" || data.bookingId !== bookingId) continue;
-    const { data: original } = await fetchTournamentFprV5Quotes(exerciseId, profile.id, signal, id);
-    if (signal.aborted) return null;
-    return original?.quotes.length === 1 ? original.quotes[0] : null;
+    const { data } = await requestTournamentFprV5("status", exerciseId, profile.id, quote.subscriptionId,
+      { signal, operationId: quote.fprV5OperationId });
+    if (isRecord(data) && data.state === "BOOKING_ACKNOWLEDGED" && data.bookingId === bookingId) return quote;
   }
   return null;
 }
@@ -3630,7 +3632,7 @@ export async function apiContinueTournamentFprPayment(
     return { data: null, status: 409, error: { status: 409, message: "Статус записи изменился. Обновите карточку турнира." } };
   }
   const reply = await requestTournamentFprV5("resume-payment", exerciseId, quote.actorClientId, quote.subscriptionId,
-    { bookingId, quoteDigest: quote.fprV5QuoteDigest, session });
+    { bookingId, quoteDigest: quote.fprV5QuoteDigest, operationId: quote.fprV5OperationId, session });
   return readTournamentFprPaymentReply(reply, quote);
 }
 
@@ -3642,9 +3644,10 @@ async function startTournamentFprV5(
     return { data: null, error: { status: 409, message: "Скидка по резидентству сейчас недоступна." }, status: 409 };
   }
   let reply = await requestTournamentFprV5("start", params.exerciseId, quote.actorClientId, quote.subscriptionId,
-    { quoteDigest: quote.fprV5QuoteDigest });
+    { quoteDigest: quote.fprV5QuoteDigest, operationId: quote.fprV5OperationId });
   if (reply.status !== 409 && (!isRecord(reply.data) || reply.data.state === "PENDING_CONFIRMATION")) {
-    reply = await requestTournamentFprV5("status", params.exerciseId, quote.actorClientId, quote.subscriptionId);
+    reply = await requestTournamentFprV5("status", params.exerciseId, quote.actorClientId, quote.subscriptionId,
+      { operationId: quote.fprV5OperationId });
   }
   return readTournamentFprPaymentReply(reply, quote);
 }

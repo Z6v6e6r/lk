@@ -72,8 +72,8 @@ const call = (path, body) => new Promise((resolve, reject) => {
   request.once("close", () => clearTimeout(timer));
   request.end(serialized);
 });
-const readStatus = async () => {
-  const result = await call("status?" + new fprUrl.URLSearchParams(operation).toString());
+const readStatus = async (target = operation) => {
+  const result = await call("status?" + new fprUrl.URLSearchParams(target).toString());
   return result.status === 200 ? result.data : undefined;
 };
 const statusReply = data => {
@@ -109,9 +109,13 @@ try {
       const { quoteDigest, actorClientId, tariffId, baseMinor, priceMinor, startsAt,
         durationMinutes, evaluatedAt, expiresAt } = quoted.data;
       return reply(200, { state: "QUOTED", quoteDigest, actorClientId, tariffId, exerciseId, clientSubscriptionId,
-        baseMinor, priceMinor, startsAt, durationMinutes, evaluatedAt, expiresAt });
+        baseMinor, priceMinor, startsAt, durationMinutes, evaluatedAt, expiresAt,
+        ...(id(quoted.data.operationId) ? { operationId: quoted.data.operationId } : {}) });
     }
-    if ([200, 201].includes(quoted.status) && quoted.data?.state === "ALREADY_STARTED") return await status();
+    if ([200, 201].includes(quoted.status) && quoted.data?.state === "ALREADY_STARTED") {
+      const selected = id(quoted.data.operationId) ? { ...operation, operationId: quoted.data.operationId } : operation;
+      return statusReply(await readStatus(selected));
+    }
     if ([200, 201, 404, 409].includes(quoted.status)) return reply(200, { state: "UNAVAILABLE" });
     return reply(503, { code: "FPR_QUOTE_UNAVAILABLE" });
   }

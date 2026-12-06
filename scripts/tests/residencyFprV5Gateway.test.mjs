@@ -133,3 +133,19 @@ test("an explicit same-key checkout resumes payment only after CUP proves the or
   assert.equal(closed.reply[1].payload.state, "BOOKING_ACKNOWLEDGED");
   assert.deepEqual(closed.calls.map(call => call.method), ["GET"]);
 });
+
+test("quote selects a successor without changing exact-key status or dispatching", async () => {
+  const { quoteDigest, ...request } = input;
+  const successor = "fpr-rebook-sha256:" + "a".repeat(64);
+  const quote = { ...request, action: "fpr-v5-quote" };
+  const offered = await run(quote, [{ body: { state: "QUOTED", quoteDigest, operationId: successor,
+    exerciseId: request.exerciseId, subscriptionId: request.clientSubscriptionId } }]);
+  assert.equal(offered.calls[0].body.operationId, request.operationId);
+  assert.equal(offered.reply[1].payload.operationId, successor);
+  const paid = { body: { state: "COMPLETED", bookingId: "booking-new", transactionId: "tx-new" } };
+  const latest = await run(quote, [{ body: { state: "ALREADY_STARTED", operationId: successor } }, paid]);
+  assert.deepEqual(latest.calls.map(call => call.method), ["POST", "GET"]);
+  assert.equal(latest.calls[1].query.operationId, successor);
+  const exact = await run({ ...request, action: "fpr-v5-status" }, [paid]);
+  assert.equal(exact.calls[0].query.operationId, request.operationId);
+});
