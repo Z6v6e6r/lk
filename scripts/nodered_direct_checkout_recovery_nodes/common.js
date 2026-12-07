@@ -37,7 +37,7 @@ function dcrOwner(t) {
   const phones=values.map(dcrPhone),phone=phones[0];
   return dcrUUID(id)&&phone&&phones.every(x=>x===phone)?{id,phone}:null;
 }
-function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false,activeOrbit=false) {
+function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false) {
   if(!dcrProduct(productId)||!dcrObject(t)||!dcrUUID(t.id)||!dcrObject(actor))return false;
   const id=t.id,owner=dcrOwner(t),line=t.products?.[0],card=t.cardPaymentInfo;
   if(dcrExact([t.id,t.uuid,t.transactionId])!==id||dcrExact([t.status,t.state,t.paymentStatus,t.transactionStatus])!=='UNPAID')return false;
@@ -50,9 +50,7 @@ function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false,activeOrbit=false) 
   for(const key of ['paymentDate','paidAt','refundDate','refundedAt','refundSum','refundedAmount','paidAmount','paidAmountMinor','paidAmountKopecks','clientSubscriptionId'])if(t[key])return false;
   if(t.paid===true||line.used===true||line.refunded===true||line.clientSubscriptionId||t.clientSubscription?.id||line.clientSubscription?.id)return false;
   if(!dcrObject(card)||Object.keys(card).some(k=>!['paymentId','paymentUrl','status','declineOutcome','declineReason','declineMessage'].includes(k)))return false;
-  const cardMatches=activeOrbit?orbit&&['NEW','UNPAID'].includes(card.status)&&card.declineOutcome==null
-    &&card.declineReason==null&&card.declineMessage==null:
-    card.status==='REJECTED'&&card.declineOutcome==='EXPIRED'&&card.declineReason==='OTHER'&&card.declineMessage===null;
+  const cardMatches=card.status==='REJECTED'&&card.declineOutcome==='EXPIRED'&&card.declineReason==='OTHER'&&card.declineMessage===null;
   if(!cardMatches||typeof card.paymentId!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(card.paymentId))return false;
   if(typeof card.paymentUrl!=='string'||!/^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]+$/.test(card.paymentUrl)||card.paymentUrl.length>4096)return false;
   if(!['SMS','WIDGET','CARD'].includes(t.paymentMethod)||!Array.isArray(t.paymentLegs))return false;
@@ -66,7 +64,6 @@ function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false,activeOrbit=false) 
   for(const key of ['cardPaymentStatus','payments','cardPayments','paymentAttempts','payment','paymentInfo'])if(t[key]!=null)return false;
   if(!dcrDate(t.createDate)||!dcrDate(t.paymentDueDate)||Date.parse(t.paymentDueDate)<Date.parse(t.createDate))return false;
   const due=Date.parse(t.paymentDueDate);
-  if(activeOrbit)return Date.parse(t.createDate)<=now&&now<due;
   return orbit?now>=due:now>=Math.max(due,Date.parse(t.createDate)+25*60000)+60000;
 }
 function dcrFacts(t,actor,proof,cutoff,now,productId=DCR_PRODUCT) {

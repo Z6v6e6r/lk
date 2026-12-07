@@ -276,7 +276,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
     ...orbitOffer, ORBIT_PRODUCT_ID, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
-    isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
+    isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readClosedOrbitCheckout: async () => false,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
     ...regularPayment, ...promo, ...f.adapter,
     withSubscriptionPromoLock: async (_id: string, _phone: string, create: () => Promise<unknown>) => create(),
@@ -1528,23 +1528,24 @@ test('Orbit fails closed on sale flag, quote drift, foreign paths and incomplete
   }
 });
 
-test('Orbit recovers active invoices and archives only confirmed expiry without creating a replacement', async () => {
+test('Orbit status check releases only a confirmed archive and never creates a replacement', async () => {
   const transactionId = '00000000-0000-4000-8000-000000000057';
   const zeroKey = 'padlhub_zero_checkout_attempt_v1:orbit';
   const accountKey = 'fixture:' + 'a'.repeat(64);
   let state = 'active';
-  let looseStatus: string | null = 'UNPAID';
+  let archiveChecks = 0;
   const fixture = zeroFixture({
     ORBIT_SALE_ENABLED: true,
-    readOrbitCheckoutState: async (id: string, unchanged: () => boolean) => {
-      if (id !== transactionId || !unchanged()) return null;
-      if (state === 'active') return { state: 'active', paymentUrl: 'https://pay.vivacrm.ru/fixture' };
-      return state === 'closed' ? { state: 'closed' } : null;
+    readClosedOrbitCheckout: async (id: string, unchanged: () => boolean) => {
+      archiveChecks++;
+      return id === transactionId && unchanged() && state === 'closed';
     },
     request: async (path: string) => {
       if (path.includes('/status')) return state === 'closed' ? { error: { status: 404 } }
-        : { data: { transactionStatus: state === 'paid' ? 'PAID' : looseStatus ?? undefined } };
-      assert.ok(!path.includes('/operations/'), 'Orbit uses provider-verified active state');
+        : { data: { transactionStatus: state === 'paid' ? 'PAID' : 'UNPAID' } };
+      if (path.includes('/operations/')) {
+        return state === 'active' ? { data: { paymentUrl: 'https://pay.vivacrm.ru/fixture' } } : { error: { status: 404 } };
+      }
       return { data: orbitProductFixture() };
     },
   });
@@ -1556,23 +1557,21 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
   const resume = (mode: 'resume' | 'status-only', phone = fixturePhone) => fixture.adapter.resumeZeroPayment('orbit', phone, () => true, mode);
 
   assert.equal((await resume('status-only')).status, 'pending');
+  assert.equal(archiveChecks, 1);
   assert.equal((await resume('resume')).status, 'redirect');
-  assert.equal((await resume('resume', 'different-account')).status, 'pending');
-  looseStatus = null;
-  assert.equal((await resume('resume')).status, 'redirect');
-  looseStatus = 'REFUNDED';
-  assert.equal((await resume('resume')).status, 'pending');
-  looseStatus = 'UNPAID';
+  assert.equal((await resume('status-only', 'different-account')).status, 'pending');
+  assert.equal(archiveChecks, 1);
 
   state = 'paid';
   assert.equal((await resume('resume')).status, 'paid');
 
   fixture.stored.set(zeroKey, original);
   state = 'unknown';
-  assert.equal((await resume('resume')).status, 'pending');
+  assert.equal((await resume('status-only')).status, 'pending');
   assert.equal(fixture.stored.get(zeroKey), original);
 
   state = 'closed';
+  assert.equal((await resume('resume')).status, 'pending');
   assert.equal((await resume('status-only')).status, 'restart');
   assert.equal(fixture.stored.has(zeroKey), false);
   assert.equal(fixture.stored.has(accountKey), false);

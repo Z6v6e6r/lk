@@ -251,7 +251,8 @@ test('Orbit recovery accepts both issued prices only for a provider-confirmed ex
    active.cardPaymentInfo = { ...active.cardPaymentInfo, status: 'NEW', declineOutcome: null, declineReason: null };
    active.paymentDueDate = new Date(Date.now() + 60000).toISOString();
    const activeOutputs = stage('router', reply(request, active));
-   assert.equal(activeOutputs[2].payload.directCheckoutActive.paymentUrl, active.cardPaymentInfo.paymentUrl);
+   assert.deepEqual(activeOutputs[2].payload, {ok:false,code:'CHECKOUT_RECOVERY_UNAVAILABLE'});
+   assert.equal(activeOutputs[2].statusCode, 409);
    assert.equal(activeOutputs[5], undefined);
   }
   for (const mutation of [

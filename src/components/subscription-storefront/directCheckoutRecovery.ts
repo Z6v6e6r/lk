@@ -25,18 +25,10 @@ export function readClosedDirectCheckout(productId: string, transactionId: strin
   return readClosure(productId, transactionId, canProceed, productId === TOURNAMENT_SUBSCRIPTION_DIRECT_PRODUCT_IDS.ra ? 2 : 1);
 }
 
-export async function readOrbitCheckoutState(transactionId: string, canProceed: () => boolean) {
+/** Archive only the original Orbit invoice once Viva confirms expiry. */
+export async function readClosedOrbitCheckout(transactionId: string, canProceed: () => boolean): Promise<boolean> {
   const payload = await readProof(ORBIT_PRODUCT_ID, transactionId, canProceed, 3);
-  if (!canProceed()) return null;
-  if (isFreshDirectClosure(payload, ORBIT_PRODUCT_ID, transactionId, 3)) return { state: 'closed' as const };
-  if (!payload || typeof payload !== 'object') return null;
-  const body = payload as Record<string, unknown>, proof = body.directCheckoutActive as Record<string, unknown> | null;
-  if (body.ok !== true || !proof || Array.isArray(proof) || proof.version !== 3 || proof.productId !== ORBIT_PRODUCT_ID
-    || proof.transactionId !== transactionId || proof.state !== 'PROVIDER_CARD_ACTIVE_UNPAID' || proof.paid !== false
-    || !freshVerificationTime(proof.verifiedAt) || typeof proof.expiresAt !== 'string'
-    || !/(?:Z|[+-]\d\d:\d\d)$/.test(proof.expiresAt) || !(Date.parse(proof.expiresAt) > Date.now())
-    || typeof proof.paymentUrl !== 'string' || !/^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]+$/.test(proof.paymentUrl)) return null;
-  return { state: 'active' as const, paymentUrl: proof.paymentUrl };
+  return canProceed() && isFreshDirectClosure(payload, ORBIT_PRODUCT_ID, transactionId, 3);
 }
 
 function freshVerificationTime(value: unknown): boolean {

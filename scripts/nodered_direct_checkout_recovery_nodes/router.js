@@ -27,11 +27,6 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
     const t=dcrObject(data.data)?data.data:data;
     const now=Date.now();
     if(t.id!==ctx.transactionId)return unavailable();
-    if(ctx.version===3&&dcrUnpaidInvoice(t,ctx.actor,now,ctx.productId,true,true)) {
-      return respond(200,{ok:true,directCheckoutActive:{version:3,productId:ctx.productId,transactionId:ctx.transactionId,
-        state:'PROVIDER_CARD_ACTIVE_UNPAID',paid:false,expiresAt:t.paymentDueDate,paymentUrl:t.cardPaymentInfo.paymentUrl,
-        verifiedAt:new Date(now).toISOString()}});
-    }
     const closed=ctx.version!==1?dcrUnpaidInvoice(t,ctx.actor,now,ctx.productId,true):dcrFacts(t,ctx.actor,ctx.proof,ctx.cutoff,now,ctx.productId);
     if(!closed)return unavailable();
     if(ctx.version===3) {
