@@ -3,6 +3,7 @@ export type TournamentSignupParticipant = {
   name: string;
   level: string | null;
   ratingNumeric: number | null;
+  cupRating: { rating: string; ratingNumeric: number | null } | null;
   phone: string | null;
   avatarUrl: string | null;
   role: string | null;
@@ -144,11 +145,14 @@ export function normalizeTournamentSignupParticipant(item: unknown, index: numbe
     ?? pickNumber(item, ["ratingNumeric", "numericRating", "levelNumeric"])
     ?? parseNumericValue(level);
 
+  const cupRating = item.ratingSource === "cup" ? pickString(item, ["rating"]) : null;
+
   return {
     id,
     name,
     level,
     ratingNumeric,
+    cupRating: cupRating ? { rating: cupRating, ratingNumeric: parseNumericValue(cupRating) } : null,
     phone:
       normalizePhone(pickString(source, ["phone", "phoneNumber", "phoneNorm"]))
       || normalizePhone(pickString(item, ["phone", "phoneNumber", "phoneNorm"])),

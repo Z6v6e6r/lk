@@ -748,7 +748,7 @@ function normalizeLevelLabel(value: string | null | undefined, numeric: number |
   return `${token[1]}${token[3] || ""}${token[2] ? formatSuperscript(token[2]) : ""}`;
 }
 
-function getPlayerLevelMeta(liveRating: PadelLiveRatingItem | null) {
+function getPlayerLevelMeta(liveRating: Pick<PadelLiveRatingItem, "rating" | "ratingNumeric"> | null) {
   const numeric = liveRating?.ratingNumeric ?? null;
   const rawLevel = liveRating?.rating ?? null;
   const label = normalizeLevelLabel(rawLevel, numeric);
@@ -2307,7 +2307,11 @@ export default function TournamentSignupPage({
                         <div className="game-empty">Стань первым участником</div>
                       ) : (
                         detailParticipants.map((participant, index) => {
-                          const levelMeta = getPlayerLevelMeta(liveRatings.get(participant.id) ?? null);
+                          const liveRating = liveRatings.get(participant.id);
+                          const rosterRating = detailPublicRoster ? participant.cupRating : null;
+                          const levelMeta = getPlayerLevelMeta(
+                            liveRating?.rating || liveRating?.ratingNumeric != null ? liveRating : rosterRating,
+                          );
 
                           return (
                             <div className="details-roster-row" key={`${participant.id}-${index}`}>

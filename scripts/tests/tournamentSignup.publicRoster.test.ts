@@ -88,6 +88,20 @@ test("public tournament roster keeps confirmed participants and waitlist separat
   assert.equal(roster.participants[0]?.avatarUrl, "https://example.com/anna.png");
 });
 
+test("the roster carries only CUP-sourced rating values as a canonical display fallback", () => {
+  const roster = normalizeTournamentSignupPublicRoster([
+    { id: "cup", client: { id: "cup", rating: "2.5" }, ratingSource: "cup", rating: "3.03614" },
+    { id: "viva", client: { id: "viva" }, ratingSource: "viva", rating: "3.5" },
+    { id: "unrated", client: { id: "unrated" }, ratingSource: "cup_unrated", rating: null },
+  ]);
+
+  assert.deepEqual(roster.participants.map((participant) => participant.cupRating), [
+    { rating: "3.03614", ratingNumeric: 3.03614 },
+    null,
+    null,
+  ]);
+});
+
 test("public tournament page loads roster through anonymous participants endpoint", () => {
   const pageSource = fs.readFileSync("src/components/tournament-signup/TournamentSignupPage.tsx", "utf8");
   const apiClientSource = fs.readFileSync("src/utils/apiClient.ts", "utf8");
