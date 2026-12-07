@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { directRecoveryPrefix, liveRaRecoveryPrefix, patchDirectRecoveryBody, verifyDirectTopology } from '../patch_direct_checkout_recovery.mjs';
+import { directRecoveryPrefix, liveRaRecoveryPrefix, liveOrbitRecoveryPrefix, patchDirectRecoveryBody, verifyDirectTopology } from '../patch_direct_checkout_recovery.mjs';
 const common=fs.readFileSync(new URL('../nodered_direct_checkout_recovery_nodes/common.js',import.meta.url),'utf8');
-const tools=new Function('Buffer',common.replace('__DIRECT_CHECKOUT_LIVE_RA__','false')+'; return { dcrSha,dcrFacts,dcrOwner,dcrDomain,DCR_PRODUCT,DCR_RA_PRODUCT };')(Buffer);
+const tools=new Function('Buffer',common.replace('__DIRECT_CHECKOUT_LIVE_RA__','false').replace('__DIRECT_CHECKOUT_LIVE_ORBIT__','false')+'; return { dcrSha,dcrFacts,dcrOwner,dcrDomain,DCR_PRODUCT,DCR_RA_PRODUCT };')(Buffer);
 const id='00000000-0000-4000-8000-000000000001',client='00000000-0000-4000-8000-000000000002',operationId='00000000-0000-4000-8000-000000000003';
 const phone='+'+'7'+'9000000000';
 const transaction={id,status:'UNPAID',client:{id:client,phone},products:[{id:tools.DCR_PRODUCT,type:'SUBSCRIPTION',count:1,cost:1980000,discount:0,used:false,refunded:false}],sum:1980000,discount:0,toPay:1980000,deposit:0,createDate:'2026-10-31T00:00:00Z',paymentDueDate:'2026-10-31T00:20:00Z',processingStatus:null,possibleDoublePayment:false,receiptPending:false,acquiringAuthCode:null,acquiringRrnCode:null,paymentMethod:'WIDGET',paymentLegs:[{source:'CARD',amountKopecks:1980000}],purchasedServices:[],receipts:[],executedSurcharges:[],paidByOtherSaleBookingIds:[],transactionRefunds:[],cardPaymentInfo:{paymentId:'fixture-payment-1',paymentUrl:'https://pay.vivacrm.ru/SYNTHETICcheckout000000000',status:'REJECTED',declineOutcome:'EXPIRED',declineReason:'OTHER',declineMessage:null}};
@@ -208,5 +208,62 @@ test('new RA provider reads have a bounded process-wide admission budget', () =>
   assert.ok(runLive('resolve', prepared)[0]);
  } finally {
   Date.now = clock;
+ }
+});
+
+test('Orbit recovery accepts both issued prices only for a provider-confirmed expired invoice', () => {
+ const tx = {
+  ...transaction, transactionFormat: 'SUBSCRIPTION',
+  products: [{ ...transaction.products[0], id: '0812fb95-970a-43ad-8475-eb3c1f48f5dd' }],
+  paymentLegs: [{ source: 'CARD_ONLINE', amountKopecks: 0 }],
+ };
+ function stage(kind, msg) {
+  return new Function('msg', 'env', 'Buffer', 'context', liveOrbitRecoveryPrefix(kind,config))(
+   msg, { get: key => ({ VIVA_SERVICE_USERNAME: 'fixture', VIVA_SERVICE_PASSWORD: 'fixture' })[key] }, Buffer,
+   { get: () => undefined, set: () => {} });
+ }
+ const prepared = stage('prepare', incoming({ directCheckoutRecoveryVersion: 3, transactionId: id }))[0];
+ const profile = stage('resolve', {...prepared, payload: []})[0];
+ const service = stage('router', reply(profile, { id: client, phone }))[0];
+ const request = stage('router', reply(service, { access_token: 's'.repeat(32) }))[0];
+ assert.equal(request.method, 'GET');
+ for (const price of [1480000,1490000,1500000]) {
+  const invoice = structuredClone(tx);
+  invoice.sum = invoice.toPay = invoice.products[0].cost = invoice.paymentLegs[0].amountKopecks = price;
+  const routed = stage('router', reply(request, invoice));
+  if (price === 1500000) {
+   assert.equal(routed[2].statusCode, 409);
+  } else {
+   const write = routed[5];
+   assert.ok(routed.slice(0, 5).every(value => value === null));
+   assert.equal(write.payload[0]._id, id);
+   assert.equal(write.payload[0].amountMinor, price);
+   assert.deepEqual(write.payload[2], { upsert: true, writeConcern: { w: 'majority', j: true } });
+   assert.doesNotMatch(JSON.stringify(write.payload), /fixture-payment|pay\.vivacrm|9000000000/);
+   const ackSource = fs.readFileSync(new URL('../nodered_direct_checkout_recovery_nodes/orbit_archive_ack.js', import.meta.url), 'utf8');
+   const ack = new Function('msg', ackSource);
+   for (const payload of [
+    { acknowledged: true, matchedCount: 0, modifiedCount: 0, upsertedCount: 1, upsertedId: id },
+    { acknowledged: true, matchedCount: 1, modifiedCount: 0, upsertedCount: 0, upsertedId: null },
+   ]) assert.equal(ack({ ...write, payload }).payload.directCheckoutClosure.archived, true);
+   assert.equal(ack({ ...write, payload: { acknowledged: false } }).statusCode, 503);
+   const active = structuredClone(invoice);
+   active.cardPaymentInfo = { ...active.cardPaymentInfo, status: 'NEW', declineOutcome: null, declineReason: null };
+   active.paymentDueDate = new Date(Date.now() + 60000).toISOString();
+   const activeOutputs = stage('router', reply(request, active));
+   assert.equal(activeOutputs[2].payload.directCheckoutActive.paymentUrl, active.cardPaymentInfo.paymentUrl);
+   assert.equal(activeOutputs[5], undefined);
+  }
+  for (const mutation of [
+   value => { value.status = 'PAID'; },
+   value => { value.cardPaymentInfo.declineOutcome = 'DECLINED'; },
+   value => { value.paymentDueDate = new Date(Date.now() + 60000).toISOString(); },
+   value => { value.client.id = operationId; },
+   value => { value.products[0].id = tools.DCR_RA_PRODUCT; },
+  ]) {
+   const changed = structuredClone(invoice);
+   mutation(changed);
+   assert.equal(stage('router', reply(request, changed))[2].statusCode, 409);
+  }
  }
 });

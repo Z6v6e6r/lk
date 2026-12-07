@@ -2,6 +2,7 @@ import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds.ts';
 
 export const ORBIT_OFFER_KEY = 'orbit';
 export const ORBIT_PATH = '/orbit';
+const ORBIT_CHECKOUT_RETURN_PARAM = 'phCheckoutReturn';
 export const ORBIT_PRICE_MINOR = 1_480_000;
 export const ORBIT_STUDIOS = [
   { id: '0ee051b1-53e2-443f-941c-9168e7b22245', name: 'Люберцы' },
@@ -36,4 +37,14 @@ export function parseOrbitProductQuote(value: unknown): { priceMinor: number; ac
     throw new Error('Orbit product terms mismatch');
   }
   return { priceMinor: ORBIT_PRICE_MINOR, activationDays: 1 };
+}
+
+/** Remove only our bank-return marker after the buyer has acted on the saved payment. */
+export function clearOrbitCheckoutReturn(): void {
+  const url = new URL(window.location.href);
+  const values = url.searchParams.getAll(ORBIT_CHECKOUT_RETURN_PARAM);
+  if (values.length !== 1 || values[0] !== ORBIT_OFFER_KEY) return;
+  url.searchParams.delete(ORBIT_CHECKOUT_RETURN_PARAM);
+  url.searchParams.delete('buy');
+  window.history.replaceState(window.history.state, '', url.href);
 }

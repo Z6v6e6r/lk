@@ -1,6 +1,6 @@
 if (Object.prototype.hasOwnProperty.call(msg.payload || {}, 'directCheckoutRecoveryVersion')) {
   const body=msg.payload,authorization=msg.req?.headers?.authorization;
-  if(!dcrObject(body)||(body.directCheckoutRecoveryVersion!==1 && !(DCR_LIVE_RA_ENABLED && body.directCheckoutRecoveryVersion===2))||!dcrUUID(body.transactionId)
+  if(!dcrObject(body)||!dcrVersion(body.directCheckoutRecoveryVersion)||!dcrUUID(body.transactionId)
     ||Object.keys(body).some(k=>!['directCheckoutRecoveryVersion','transactionId'].includes(k)))
     return dcrResponse(msg,400,{ok:false,code:'INVALID_CHECKOUT_RECOVERY'},1,3);
   if(typeof authorization!=='string'||!/^Bearer [A-Za-z0-9._~-]{20,8000}$/.test(authorization))
