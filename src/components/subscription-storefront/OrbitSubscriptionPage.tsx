@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { PlanNoteIcon } from './SubscriptionPlanCard';
 import { subscriptionBenefitIconUrls } from './assets/benefit-icons';
+import lightningUrl from './assets/icons/lightning.svg';
 import orbitLogoUrl from './assets/plan-art/orbit.svg';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 import { openOrbitPaymentResume, resumeCheckout, startCheckout, startOrbitLinkCheckout } from './zeroCheckoutMount';
@@ -68,8 +69,11 @@ export function OrbitSubscriptionPage() {
   }, []);
 
   return <section className="subscription-storefront ph-orbit" aria-labelledby="ph-orbit-title">
-    <p className="ph-orbit__scope">«Орбита» действует только на отдельных станциях.</p>
     <article className="subscription-card subscription-card--featured ph-orbit__card">
+      {saleEnabled && !returning && <div className="subscription-card__progress">
+        <img className="subscription-card__lightning" src={lightningUrl} alt="" />
+        <span>Успей купить</span>
+      </div>}
       <div className="subscription-card__panel">
         <header className="subscription-card__header">
           <h1 id="ph-orbit-title" className="subscription-visually-hidden">Орбита</h1>
@@ -105,7 +109,7 @@ export function OrbitSubscriptionPage() {
 
           <div className="subscription-card__benefits">
             <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-included">
-              <h2 id="ph-orbit-included">1 час в день</h2>
+              <h2 id="ph-orbit-included">1 час в день:</h2>
               <ul>
                 <li>
                   <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls.game} alt="" />
@@ -119,7 +123,7 @@ export function OrbitSubscriptionPage() {
             </section>
 
             <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-extra">
-              <h2 id="ph-orbit-extra">Сверх 1 часа</h2>
+              <h2 id="ph-orbit-extra">Сверх 1 часа:</h2>
               <ul>
                 <li><b>30%</b><span>Скидка на создание открытой игры на четверых или участие в ней</span></li>
                 {ORBIT_V7_TERMS && <li><b>50%</b><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>}
@@ -127,17 +131,13 @@ export function OrbitSubscriptionPage() {
             </section>
 
             <section className="subscription-card__benefit-group subscription-card__rental" aria-labelledby="ph-orbit-rental">
-              <h2 id="ph-orbit-rental">На время игры</h2>
+              <h2 id="ph-orbit-rental">На время игры:</h2>
               <ul>
                 <li><span>Ракетка</span><span className="subscription-card__included" role="img" aria-label="Включено" /></li>
                 {ORBIT_V7_TERMS && <li><span>Полотенце</span><span className="subscription-card__included" role="img" aria-label="Включено" /></li>}
               </ul>
             </section>
           </div>
-          <section className="subscription-card__benefit-group ph-orbit__coverage" aria-labelledby="ph-orbit-stations">
-            <h2 id="ph-orbit-stations">Станции</h2>
-            <ul className="ph-orbit__stations">{ORBIT_STUDIOS.map(studio => <li key={studio.id}>{studio.name}</li>)}</ul>
-          </section>
           <div className="subscription-card__footer">
             <p className="subscription-card__note">
               <PlanNoteIcon />
@@ -145,6 +145,10 @@ export function OrbitSubscriptionPage() {
             </p>
             <p className="ph-orbit__terms">30 посещений. На активацию — 1 день.</p>
           </div>
+          <section className="subscription-card__benefit-group ph-orbit__coverage" aria-labelledby="ph-orbit-stations">
+            <h2 id="ph-orbit-stations">Станции</h2>
+            <ul className="ph-orbit__stations">{ORBIT_STUDIOS.map(studio => <li key={studio.id}>{studio.name}</li>)}</ul>
+          </section>
         </div>
       </div>
     </article>

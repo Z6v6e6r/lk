@@ -1,32 +1,33 @@
 .subscription-storefront.ph-orbit {
   --subscription-page-pad: 0;
-  --subscription-accent: #7632bc;
-  --subscription-accent-strong: #6525a7;
+  --subscription-accent: #805be3;
+  --subscription-accent-strong: #7048d1;
   width: min(100% - 2rem, 488px);
   min-height: 0;
   background: transparent;
   margin-inline: auto;
-  padding-block: 1.5rem;
-}
-
-.ph-orbit .ph-orbit__scope {
-  margin: 0 0 1rem;
-  color: #59565f;
-  font: 500 14px/1.5 'Subscription Inter Display', 'Subscription Inter', sans-serif;
-  text-align: center;
+  padding-block: 1rem;
 }
 
 .ph-orbit .ph-orbit__card {
   container: orbit-card / inline-size;
   min-height: 0;
-  padding: 0;
-  background: transparent;
+  padding: 0 4px 1px;
+  gap: 0;
+  background: linear-gradient(180deg, #8059d5 0 39px, #9c74ec 39px, #f8f8f8);
+}
+
+.ph-orbit .subscription-card__progress {
+  min-height: 39px;
+  color: #fff;
+  font-weight: 800;
 }
 
 .ph-orbit .subscription-card__panel {
   min-height: 0;
-  padding: clamp(18px, 6vw, 32px);
-  gap: 18px;
+  padding: 36px clamp(18px, 6vw, 32px) 32px;
+  gap: 24px;
+  border-radius: 24px;
 }
 
 .ph-orbit .subscription-card__header {
@@ -48,8 +49,13 @@
   gap: 20px;
 }
 
+.ph-orbit .subscription-card__cta {
+  min-height: 53px;
+  border-radius: 14px;
+}
+
 .ph-orbit .subscription-card__benefit-group h2 {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   color: var(--subscription-text);
   font: 800 12px/1.2 'Subscription RF Dewi', 'Subscription Inter', sans-serif;
   letter-spacing: .08em;
@@ -57,11 +63,17 @@
 }
 
 .ph-orbit .subscription-card__benefit-group ul {
-  gap: 10px;
+  gap: 8px;
 }
 
 .ph-orbit .subscription-card__benefit-group li {
   line-height: 1.35;
+}
+
+.ph-orbit .subscription-card__benefit-group li > b {
+  min-width: 48px;
+  height: 26px;
+  font-size: 15px;
 }
 
 .ph-orbit__coverage {
@@ -102,6 +114,7 @@
 }
 
 .ph-orbit .subscription-card__footer .subscription-card__note {
+  min-height: 42px;
   padding: 10px 12px;
   border-radius: 12px;
   background: #f3f3f4;
@@ -124,23 +137,6 @@
 }
 
 @media (min-width: 760px) {
-  .subscription-storefront.ph-orbit {
-    width: min(100% - 3rem, 640px);
-    padding-block: 2rem;
-  }
-
-  .ph-orbit .subscription-card__panel {
-    padding: 24px 28px;
-    border-radius: 24px;
-    gap: 16px;
-  }
-
-  .ph-orbit .subscription-card__benefits {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px 24px;
-  }
-
   .ph-orbit .ph-orbit__stations {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
