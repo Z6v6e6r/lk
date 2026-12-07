@@ -37,7 +37,8 @@ function levelGroupPreacceptedCategoryChange(ctx, nextCategory) {
   });
 }
 function levelGroupProofMatches(ctx, target, proof, config, maxAge) {
-  return target && proof && config && proof.typeId === target.typeId && proof.directionId === target.directionId
+  return target && config && proof?.schemaVersion === levelGroupDirectionContract
+    && proof.typeId === target.typeId && proof.directionId === target.directionId
     && proof.tenantKey === ctx.tenantKey && proof.actorClientId === ctx.actorClientId
     && proof.exerciseId === ctx.exerciseId && proof.operationId === ctx.operationId
     && proof.mode === config.mode && proof.url === config.url && Date.now() - proof.readAt < maxAge;
@@ -45,11 +46,13 @@ function levelGroupProofMatches(ctx, target, proof, config, maxAge) {
 function levelGroupPrivateReadAllowed(ctx) {
   const read = ctx.levelGroupRead;
   const config = levelGroupConfig();
-  return ctx.step === 'level_group_managed_evaluate' && read?.resume === 'managed' && config?.url === read.url
+  return ctx.step === 'level_group_managed_evaluate' && read?.resume === 'managed'
+    && read.schemaVersion === levelGroupDirectionContract && config?.url === read.url
     && msg.method === 'POST' && msg.url === read.url
     && msg.headers?.['x-cup-training-eligibility-token'] === config.token && !msg.headers?.Authorization
     && msg.followRedirects === false && msg.maxRedirects === 0
     && msg.payload?.clientId === ctx.actorClientId && msg.payload?.vivaTypeId === read.typeId
+    && msg.payload?.targetScope === 'DIRECTION' && msg.payload?.directionId === read.directionId
     && msg.payload?.requestId === read.requestId;
 }
 const levelGroupOperationUpdates = ['operation_reclaim', 'lk1_ingress_reclaim', 'operation_preaccept',

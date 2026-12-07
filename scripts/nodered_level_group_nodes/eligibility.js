@@ -1,4 +1,5 @@
-// Transport adapter for the CUP LEVEL v1.1 endpoint. CUP evaluates the level.
+// CUP owns the rule lookup. Version 1 echoes directionId but checks a type-wide rule.
+const levelGroupDirectionContract = 2;
 const levelGroupUnavailable = () => ({
   status: 503, code: 'PARTICIPATION_LEVEL_UNAVAILABLE',
   message: 'Не удалось проверить допуск к тренировке. Повторите попытку позже.',
@@ -43,13 +44,12 @@ function levelGroupConfig() {
 }
 function levelGroupBegin(ctx, target, requestId, resume, send) {
   const config = levelGroupConfig();
-  if (!config || !target || !ctx.actorClientId || !ctx.actorPhone || !requestId
+  if (!config || !levelGroupNumber(target?.directionId) || !ctx.actorClientId || !ctx.actorPhone || !requestId
     || config.mode === 'off' || ctx.tenantKey !== config.tenantKey || !config.typeIds.includes(target.typeId)) return null;
   ctx.levelGroupRead = { exerciseId: ctx.exerciseId, actorClientId: ctx.actorClientId, tenantKey: ctx.tenantKey,
-    mode: config.mode, url: config.url, requestId, resume, ...target };
+    mode: config.mode, url: config.url, requestId, resume, ...target, schemaVersion: levelGroupDirectionContract };
   return send(config.url, {
-    vivaTypeId: target.typeId,
-    ...(target.directionId === null ? {} : { directionId: target.directionId }),
+    targetScope: 'DIRECTION', vivaTypeId: target.typeId, directionId: target.directionId,
     clientId: ctx.actorClientId, phone: ctx.actorPhone, requestId,
   }, { 'Content-Type': 'application/json', 'x-cup-training-eligibility-token': config.token });
 }
@@ -57,13 +57,14 @@ function levelGroupReadResult(ctx) {
   const expected = ctx.levelGroupRead;
   const config = levelGroupConfig();
   const result = msg.payload;
-  if (!expected || !config || config.mode !== expected.mode || config.tenantKey !== expected.tenantKey
+  if (expected?.schemaVersion !== levelGroupDirectionContract
+    || !config || config.mode !== expected.mode || config.tenantKey !== expected.tenantKey
     || config.url !== expected.url || !config.typeIds.includes(expected.typeId)
     || expected.exerciseId !== ctx.exerciseId || expected.actorClientId !== ctx.actorClientId
     || expected.tenantKey !== ctx.tenantKey || msg.error || msg.statusCode !== 200 || msg.method !== 'POST'
     || msg.url !== expected.url || (msg.responseUrl !== undefined && msg.responseUrl !== expected.url)
     || msg.followRedirects !== false || msg.maxRedirects !== 0 || !levelGroupRecord(result)
-    || result.schemaVersion !== 1 || result.requestId !== expected.requestId || result.typeId !== expected.typeId
+    || result.schemaVersion !== expected.schemaVersion || result.requestId !== expected.requestId || result.typeId !== expected.typeId
     || result.directionId !== expected.directionId || result.tenantId !== expected.tenantKey
     || result.enforced !== (expected.mode === 'enforce') || result.shadow !== (expected.mode === 'shadow')
     || typeof result.evaluatedAt !== 'string' || !Number.isFinite(Date.parse(result.evaluatedAt))) return levelGroupUnavailable();

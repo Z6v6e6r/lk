@@ -44,7 +44,7 @@ const exercise = { id: 'synthetic-exercise', type: { id: 605 }, direction: { id:
   studio: { id: 'synthetic-station' }, timeFrom: new Date(Date.now() + 86400000).toISOString(),
   timeTo: new Date(Date.now() + 90000000).toISOString() };
 const actor = { id: 'synthetic-actor', phone: 'synthetic-profile-phone' };
-const decision = (msg, patch = {}) => ({ schemaVersion: 1, requestId: msg.payload.requestId,
+const decision = (msg, patch = {}) => ({ schemaVersion: 2, requestId: msg.payload.requestId,
   tenantId: 'synthetic', typeId: 605, directionId: 3700, enforced: true, shadow: false,
   decision: 'ALLOW', code: 'ELIGIBLE', retryable: false, rule: { minLevel: 3, maxLevel: 5.5 },
   evaluatedAt: new Date().toISOString(), ...patch });
@@ -72,7 +72,7 @@ test('only LEVEL reads enter dedicated HTTP and return through its scoped catch'
 });
 
 function prepareOrdinary(sourceName = 'one-time', promoCode = null, fields = {}, writer = ordinary,
-  provider = 'http://127.0.0.1:21002') {
+  provider = 'http://127.0.0.1:21002', targetFields = {}) {
   const msg = command({ source: sourceName, promoCode });
   assert.ok(writer(msg)[0]);
   assert.equal(msg.url, provider + '/end-user/api/v1/synthetic/profile');
@@ -83,7 +83,7 @@ function prepareOrdinary(sourceName = 'one-time', promoCode = null, fields = {},
   assert.ok(reply(writer, msg, { last: true, content: [], totalElements: 0 })[0]);
   const product = { id: 'synthetic-product', name: 'Synthetic product',
     type: sourceName === 'subscription' ? 'SUBSCRIPTION' : 'SERVICE', ...fields };
-  const target = { ...exercise, availableClientOneTimes: [product] };
+  const target = { ...exercise, availableClientOneTimes: [product], ...targetFields };
   assert.ok(reply(writer, msg, target)[0]);
   assert.match(msg.url, sourceName === 'subscription' ? /products\/subscriptions/ : /products\/one-times/);
   assert.ok(reply(writer, msg, [product])[0]);
@@ -314,12 +314,74 @@ test('ordinary purchase, owned visit, pack and promo dispatch only after exact A
   }
 });
 
+test('ordinary T05 enforces distinct inclusive ranges for two directions of one Viva type', async t => {
+  const directions = new Map([
+    [3700, { minLevel: 2, maxLevel: 3 }],
+    [3701, { minLevel: 4, maxLevel: 5 }],
+  ]);
+  for (const [directionId, level, allowed] of [[3700, 3, true], [3701, 3, false],
+    [3700, 4, false], [3701, 4, true]]) {
+    await t.test(`direction ${directionId}, player level ${level}`, () => {
+      const { msg, target } = prepareOrdinary('one-time', null, {}, ordinary, undefined, {
+        direction: { id: directionId },
+      });
+      const exerciseRead = reply(ordinary, msg, target);
+      assert.ok(exerciseRead[0]);
+      assert.equal(exerciseRead[2], null);
+      assert.match(msg.url, /internal\/training-eligibility\/evaluate$/);
+      assert.equal(msg.payload.vivaTypeId, 605);
+      assert.equal(msg.payload.targetScope, 'DIRECTION');
+      assert.equal(msg.payload.directionId, directionId);
+      const rule = directions.get(msg.payload.directionId);
+      const inRange = level >= rule.minLevel && level <= rule.maxLevel;
+      const out = reply(ordinary, msg, decision(msg, { directionId, rule,
+        decision: inRange ? 'ALLOW' : 'DENY', code: inRange ? 'ELIGIBLE' : 'OUT_OF_RANGE' }));
+      assert.equal(Boolean(out[2]), allowed);
+      assert.equal(out[0], null);
+      if (allowed) {
+        const [row] = msg.payload;
+        assert.equal(row.levelAdmission.directionId, directionId);
+        assert.ok(reply(ordinary, msg, { acknowledged: true, insertedId: row._id })[0]);
+        assert.equal(msg.method, 'POST');
+        assert.match(msg.url, /\/transactions$/);
+      } else {
+        assert.equal(msg.statusCode, 409);
+        assert.deepEqual(msg.payload.range, rule);
+      }
+    });
+  }
+});
+
+test('checkout rejects a caller-supplied direction before making a provider request', () => {
+  const msg = command({ directionId: 3701 });
+  const out = ordinary(msg);
+  assert.ok(out[4]);
+  assert.equal(out[0], null);
+  assert.equal(out[2], null);
+  assert.equal(msg.statusCode, 400);
+});
+
+test('T05 refuses admission when server direction is absent, invalid or ambiguous', () => {
+  for (const patch of [{ direction: null }, { direction: { id: 0 } }, { directionId: 3701 }]) {
+    const msg = command({ action: 'check' });
+    assert.ok(ordinary(msg)[0]);
+    assert.ok(reply(ordinary, msg, actor)[0]);
+    const out = reply(ordinary, msg, { ...exercise, ...patch });
+    assert.ok(out[4]);
+    assert.equal(out[0], null);
+    assert.equal(out[2], null);
+    assert.ok([409, 503].includes(msg.statusCode));
+  }
+});
+
 test('new provider writes are zero for missing level, malformed response, wrong binding or unavailable CUP', () => {
   for (const [patch, code, http] of [
     [{ decision: 'DENY', code: 'LEVEL_UNKNOWN' }, 'PLAYER_LEVEL_REQUIRED', 409],
     [{ decision: 'DENY', code: 'LEVEL_IDENTITY_CONFLICT' }, 'LEVEL_IDENTITY_CONFLICT', 409],
     [{ decision: 'DENY', code: 'SOURCE_UNAVAILABLE', retryable: true }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
     [{ typeId: 847 }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
+    [{ directionId: 3701 }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
+    [{ schemaVersion: 1 }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
     [{ requestId: 'unrelated' }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
     [{ code: 'GUARD_DISABLED', enforced: false }, 'PARTICIPATION_LEVEL_UNAVAILABLE', 503],
   ]) {
