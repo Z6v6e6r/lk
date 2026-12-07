@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { PlanNoteIcon } from './SubscriptionPlanCard';
+import { CheckoutAuthProvider } from './CheckoutAuthProvider';
+import { SubscriptionPromoCodeDialog } from './SubscriptionPromoCodeDialog';
 import { subscriptionBenefitIconUrls } from './assets/benefit-icons';
 import lightningUrl from './assets/icons/lightning.svg';
 import orbitLogoUrl from './assets/plan-art/orbit.svg';
@@ -23,6 +25,7 @@ export function OrbitSubscriptionPage() {
   const [revision, setRevision] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState(() => hasZeroAttempt(ORBIT_OFFER_KEY));
+  const [promoOpen, setPromoOpen] = useState(false);
   const resumedRef = useRef(false);
   const saleEnabled = orbitSaleEnabled();
   const returning = isCheckoutReturn();
@@ -144,6 +147,8 @@ export function OrbitSubscriptionPage() {
               <span>До 8 активных записей одновременно</span>
             </p>
             <p className="ph-orbit__terms">30 посещений. На активацию — 1 день.</p>
+            {saleEnabled && !returning && <button type="button" className="subscription-card__promo-trigger"
+              aria-haspopup="dialog" disabled={!quoted} onClick={() => setPromoOpen(true)}>У меня есть промокод</button>}
           </div>
           <section className="subscription-card__benefit-group ph-orbit__coverage" aria-labelledby="ph-orbit-stations">
             <h2 id="ph-orbit-stations">Станции</h2>
@@ -152,5 +157,8 @@ export function OrbitSubscriptionPage() {
         </div>
       </div>
     </article>
+    {promoOpen && <CheckoutAuthProvider>
+      <SubscriptionPromoCodeDialog mode="orbit-preview" title="Орбита · 30 дней" onClose={() => setPromoOpen(false)} />
+    </CheckoutAuthProvider>}
   </section>;
 }
