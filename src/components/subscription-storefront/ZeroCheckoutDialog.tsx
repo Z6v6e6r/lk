@@ -24,6 +24,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const resuming = Boolean(fast?.resume || resumeExisting);
   const verifyExistingPayment = resuming || statusOnly;
   const checkingDirectPayment = verifyExistingPayment && usesStrictDirectCheckout(offerKey);
+  const reopenSavedOrbit = offerKey === ORBIT_OFFER_KEY && statusOnly;
   const [fastActive, setFastActive] = useState(Boolean(fast) || resumeExisting);
   const fastStarted = useRef(false);
   const [foreground, setForeground] = useState(!document.hidden);
@@ -202,7 +203,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     <button type="button" className="subscription-auth-close" aria-label="Закрыть оформление" disabled={processing} onClick={onClose}>×</button>
     <h2 id="ph-zero-title">{checkingDirectPayment ? (authenticated ? 'Проверка оплаты' : 'Вход для проверки оплаты') : fastActive ? authenticated && !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия' : authenticated || auth.isRestoringSession ? 'Готовим оплату' : 'Вход для оплаты' : 'Оформление подписки'}</h2>
     <p className="ph-zero-summary">{offer.label} · {offer.period}</p>
-    <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
+    <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : reopenSavedOrbit ? 'Сохранённый счёт' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
     {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Автоматическая активация отключена.'
       : `Срок действия — ${offer.period}. На активацию — ${quote.activationDays} дн.`}</p>}
     {offer.promo && <p>Акционная цена. Применимость предложения проверяется при оформлении.</p>}
@@ -224,14 +225,12 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       }}>
         {processing ? 'Создаём оплату…' : fast ? `Оплатить ${new Intl.NumberFormat('ru-RU').format((price || 0) / 100)} ₽` : 'Перейти к оплате'}
       </button>}
-      {offerKey === ORBIT_OFFER_KEY && statusOnly && <button className="auth-btn" type="button" disabled={processing} onClick={event => {
-        if (event.nativeEvent.isTrusted) void submit(true, false, true);
-      }}>Продолжить оплату</button>}
-      {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={() => {
-        // A pending Orbit attempt always goes through the account-bound status path.
-        if (offerKey !== ORBIT_OFFER_KEY || verifyExistingPayment) void submit(true);
+      {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={event => {
+        if (reopenSavedOrbit) {
+          if (event.nativeEvent.isTrusted) void submit(true, false, true);
+        } else if (offerKey !== ORBIT_OFFER_KEY || verifyExistingPayment) void submit(true);
       }}>
-        {processing ? 'Проверяем статус…' : 'Проверить статус оплаты'}
+        {processing ? 'Проверяем статус…' : reopenSavedOrbit ? 'Проверить и открыть оплату' : 'Проверить статус оплаты'}
       </button>}
     </>}
     {!blocked && !loading && !processing && <button className="ph-zero-refresh" type="button" onClick={() => { setError(null); setQuote(null); setPrice(null); setLoading(true); setRevision(value => value + 1); }}>Обновить данные</button>}

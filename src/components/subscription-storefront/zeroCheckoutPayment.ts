@@ -559,15 +559,18 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     }
     if (!attempt.transactionId) return pending;
     const path = `${API_BASE}/end-user/api/v2/${TENANT_KEY}`;
-    const state = await request<{ transactionStatus?: string }>(`${path}/transactions/${encodeURIComponent(attempt.transactionId)}/status`, {
+    const statusRequest = request<{ transactionStatus?: string }>(`${path}/transactions/${encodeURIComponent(attempt.transactionId)}/status`, {
       method: 'GET', auth: true, retries: 0, cache: 'no-store',
     });
-    if (!current() || state.error && !isOrbit) return pending;
-    if (!state.error && state.data?.transactionStatus === 'PAID') {
+    // Leave time for the account-bound Orbit lookup when the public status probe stalls.
+    const state = await (isOrbit ? withZeroDeadline(statusRequest, 3000).catch(() => null) : statusRequest);
+    if (!current() || !isOrbit && state?.error) return pending;
+    const transactionStatus = state?.error ? undefined : state?.data?.transactionStatus;
+    if (transactionStatus === 'PAID') {
       saveAttempt({ ...attempt, state: 'paid' });
       return paid;
     }
-    const activeStatus = ['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(state.data?.transactionStatus || '');
+    const activeStatus = ['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(transactionStatus || '');
     if (!isOrbit && mode === 'resume' && activeStatus) {
       const operation = await request<unknown>(`${path}/operations/${encodeURIComponent(attempt.transactionId)}`, {
         method: 'GET', auth: true, retries: 0, cache: 'no-store',
@@ -587,8 +590,8 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const orbitState = await readOrbitCheckoutState(attempt.transactionId, orbitCurrent);
     if (!orbitCurrent() || !orbitState) return pending;
     if (orbitState.state === 'active') {
-      const terminalStatus = !state.error
-        && ['CANCELLED', 'CANCELED', 'EXPIRED', 'REFUNDED', 'REJECTED'].includes(state.data?.transactionStatus || '');
+      const terminalStatus = ['CANCELLED', 'CANCELED', 'EXPIRED', 'FAILED', 'REFUND', 'REFUNDED', 'REJECTED']
+        .includes(transactionStatus || '');
       return attempt.state === 'pending' && !terminalStatus && mode === 'resume'
         ? { status: 'redirect' as const, paymentUrl: orbitState.paymentUrl } : pending;
     }

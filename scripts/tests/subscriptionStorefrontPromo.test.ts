@@ -1534,6 +1534,7 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
   const accountKey = 'fixture:' + 'a'.repeat(64);
   let state = 'active';
   let looseStatus: string | null = 'UNPAID';
+  let statusUnavailable = false;
   const fixture = zeroFixture({
     ORBIT_SALE_ENABLED: true,
     readOrbitCheckoutState: async (id: string, unchanged: () => boolean) => {
@@ -1542,8 +1543,11 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
       return state === 'closed' ? { state: 'closed' } : null;
     },
     request: async (path: string) => {
-      if (path.includes('/status')) return state === 'closed' ? { error: { status: 404 } }
-        : { data: { transactionStatus: state === 'paid' ? 'PAID' : looseStatus ?? undefined } };
+      if (path.includes('/status')) {
+        if (statusUnavailable) return new Promise(() => {});
+        return state === 'closed' ? { error: { status: 404 } }
+          : { data: { transactionStatus: state === 'paid' ? 'PAID' : looseStatus ?? undefined } };
+      }
       assert.ok(!path.includes('/operations/'), 'Orbit uses provider-verified active state');
       return { data: orbitProductFixture() };
     },
@@ -1560,8 +1564,15 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
   assert.equal((await resume('resume', 'different-account')).status, 'pending');
   looseStatus = null;
   assert.equal((await resume('resume')).status, 'redirect');
-  looseStatus = 'REFUNDED';
-  assert.equal((await resume('resume')).status, 'pending');
+  statusUnavailable = true;
+  const delayedStatus = await resume('resume');
+  assert.equal(delayedStatus.status, 'redirect');
+  if (delayedStatus.status === 'redirect') assert.equal(delayedStatus.paymentUrl, 'https://pay.vivacrm.ru/fixture');
+  statusUnavailable = false;
+  for (const terminal of ['REFUND', 'REFUNDED', 'FAILED', 'REJECTED', 'CANCELLED', 'EXPIRED']) {
+    looseStatus = terminal;
+    assert.equal((await resume('resume')).status, 'pending', terminal);
+  }
   looseStatus = 'UNPAID';
 
   state = 'paid';
