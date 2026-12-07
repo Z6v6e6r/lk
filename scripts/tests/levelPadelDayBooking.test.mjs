@@ -61,7 +61,7 @@ function beforeExercise(h, options = {}) {
   return receive(msg, exerciseUrl, { ...exercise, ...options.exercise }, options.exerciseTransport);
 }
 function cupReply(msg, mode, patch = {}) {
-  return receive(msg, msg.url, { schemaVersion: 1, requestId: msg.payload.requestId, tenantId: fixture.tenant,
+  return receive(msg, msg.url, { schemaVersion: 2, requestId: msg.payload.requestId, tenantId: fixture.tenant,
     typeId: 1279, directionId: 5245, enforced: mode === 'enforce', shadow: mode === 'shadow',
     rule: { minLevel: 3, maxLevel: 4 }, decision: 'ALLOW', code: 'ELIGIBLE',
     retryable: false, evaluatedAt: '2026-07-26T13:00:00.000Z', ...patch });
@@ -102,7 +102,7 @@ test('Padel Day evaluates before LOCKED using provider actor, exact target and s
   const h = harness('enforce');
   const msg = beforeExercise(h);
   assert.deepEqual(h.run(candidate, 'exercise_resolve', msg).map(Boolean), [false, false, true]);
-  assert.deepEqual(msg.payload, { vivaTypeId: 1279, directionId: 5245, clientId: fixture.clientId,
+  assert.deepEqual(msg.payload, { targetScope: 'DIRECTION', vivaTypeId: 1279, directionId: 5245, clientId: fixture.clientId,
     phone: fixture.phone, requestId: 'padel-day:server-node-id-1' });
   assert.deepEqual(msg.headers, { 'Content-Type': 'application/json',
     'x-cup-training-eligibility-token': fixture.token });

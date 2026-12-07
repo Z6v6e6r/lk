@@ -39,7 +39,7 @@ test('native HUB keeps the exercise binding through an ownership continuation an
   const make = () => {
     const binding = { tenantKey: 'fixture', actorClientId: 'fixture-actor', exerciseId: exercise.id,
       operationId: 'fixture-operation', category: 'group_training' };
-    const proof = { ...binding, typeId: 2349, directionId: 6307, mode: 'enforce', readAt: Date.now(), url: cup };
+    const proof = { ...binding, typeId: 2349, directionId: 6307, schemaVersion: 2, mode: 'enforce', readAt: Date.now(), url: cup };
     const url = 'https://api.vivacrm.ru/end-user/api/v1/fixture/exercises/' + exercise.id;
     return { _msgid: randomUUID(), method: 'GET', url, responseUrl: url, statusCode: 200, payload: exercise,
       followRedirects: false, maxRedirects: 0,
@@ -60,7 +60,7 @@ test('native HUB keeps the exercise binding through an ownership continuation an
       assert.notEqual(msg.payload.requestId, msg._subscriptionBooking.operationId);
       const allowed = scenario !== 'range changed';
       const response = {
-        schemaVersion: 1, tenantId: 'fixture', requestId: scenario === 'previous request' ? 'fixture-operation' : msg.payload.requestId,
+        schemaVersion: 2, tenantId: 'fixture', requestId: scenario === 'previous request' ? 'fixture-operation' : msg.payload.requestId,
         typeId: 2349, directionId: 6307, enforced: true, shadow: false,
         rule: { minLevel: 3, maxLevel: allowed ? 5.5 : 3.5 }, decision: allowed ? 'ALLOW' : 'DENY',
         code: allowed ? 'ELIGIBLE' : 'OUT_OF_RANGE', retryable: false,
@@ -80,6 +80,17 @@ test('native HUB keeps the exercise binding through an ownership continuation an
       }
     });
   }
+
+  await t.test('a preaccepted booking with type-wide proof remains pending before dispatch', () => {
+    const msg = make();
+    msg._subscriptionBooking.levelGroupDispatch.schemaVersion = 1;
+    assert.ok(invoke(msg, 'fixture-token')[0]);
+    const out = invoke(reply(msg, []), 'fixture-token');
+    assert.ok(out[4]);
+    assert.equal(out[0], null);
+    assert.equal(msg.statusCode, 202);
+    assert.equal(msg.payload.state, 'PENDING_CONFIRMATION');
+  });
 
   await t.test('SHADOW resumes a preaccepted provider dispatch without fresh LEVEL proof', () => {
     const msg = make();
