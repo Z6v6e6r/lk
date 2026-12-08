@@ -76,6 +76,18 @@
   font-size: 15px;
 }
 
+.ph-orbit .ph-orbit__benefits--v7 .ph-orbit__discounts ul {
+  gap: 18px;
+}
+
+.ph-orbit .ph-orbit__benefits--v7 .ph-orbit__discounts li {
+  column-gap: 12px;
+}
+
+.ph-orbit .ph-orbit__benefits--v7 .subscription-card__rental ul {
+  gap: 10px;
+}
+
 .ph-orbit__coverage {
   padding-top: 16px;
   border-top: 1px solid #e8e4ed;

@@ -12,6 +12,7 @@ import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS, ORBIT_V7_TERMS } fro
 import './orbit.css';
 
 const formatPrice = (minor: number) => new Intl.NumberFormat('ru-RU').format(minor / 100) + ' ₽';
+const openGame = ORBIT_V7_TERMS ? 'открытой игры' : 'открытой игры на четверых';
 const extraFormats = [
   { icon: 'training', label: 'Игра + тренер' },
   { icon: 'group', label: 'Групповые тренировки' },
@@ -110,13 +111,13 @@ export function OrbitSubscriptionPage() {
               }}>{quoteFailed ? 'Обновить условия' : quoted ? 'Оформить подписку' : 'Проверяем условия…'}</button>
               : !returning && <p className="subscription-card__availability" role="status">Продажа пока закрыта.</p>}
 
-          <div className="subscription-card__benefits">
+          <div className={ORBIT_V7_TERMS ? 'subscription-card__benefits ph-orbit__benefits--v7' : 'subscription-card__benefits'}>
             <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-included">
               <h2 id="ph-orbit-included">1 час в день:</h2>
               <ul>
                 <li>
                   <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls.game} alt="" />
-                  <span>Создание открытой игры на четверых или участие в ней</span>
+                  <span>Создание {openGame} или участие в ней</span>
                 </li>
                 {ORBIT_V7_TERMS && extraFormats.map(({ icon, label }) => <li key={icon}>
                   <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls[icon]} alt="" />
@@ -125,10 +126,10 @@ export function OrbitSubscriptionPage() {
               </ul>
             </section>
 
-            <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-extra">
+            <section className="subscription-card__benefit-group ph-orbit__discounts" aria-labelledby="ph-orbit-extra">
               <h2 id="ph-orbit-extra">Сверх 1 часа:</h2>
               <ul>
-                <li><b>30%</b><span>Скидка на создание открытой игры на четверых или участие в ней</span></li>
+                <li><b>30%</b><span>Скидка на создание {openGame} или участие в ней</span></li>
                 {ORBIT_V7_TERMS && <li><b>50%</b><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>}
               </ul>
             </section>
