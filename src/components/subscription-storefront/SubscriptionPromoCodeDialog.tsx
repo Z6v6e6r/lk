@@ -1,25 +1,35 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AuthForm } from '../auth/AuthForm';
 import { useAuth } from '../../context/AuthContext';
 import { readAuthToken } from '../../utils/authTokenStorage';
 import { previewSubscriptionPromoCode, type SubscriptionPromoQuote } from '../../utils/subscriptionPromoCode';
+import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds';
+import { ORBIT_OFFER_KEY } from './orbitOffer';
 import { resolvePaymentPhone, resolveStorefrontPromoTarget, validateStorefrontDirectPurchase, type StorefrontBillingOptionId } from './payment';
 import { createSubscriptionPromoPayment } from './promoCodePayment';
-import { withZeroDeadline } from './zeroCheckoutPayment';
+import { loadZeroOfferQuote, withZeroDeadline } from './zeroCheckoutPayment';
+import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from './zeroCheckoutSession';
 import './promo-code.css';
 
 function money(amount: number): string {
   return new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 }).format(amount / 100);
 }
 
-export function SubscriptionPromoCodeDialog({ productId, title, planId, billingOptionId, onClose }: {
-  productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId; onClose: () => void;
-}) {
+type PromoCodeDialogProps = { title: string; onClose: () => void } & (
+  | { mode: 'orbit-preview' }
+  | { mode?: never; productId: string; planId: string; billingOptionId: StorefrontBillingOptionId }
+);
+
+export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
+  const { title, onClose } = props;
+  const productId = props.mode === 'orbit-preview' ? ORBIT_PRODUCT_ID : props.productId;
+  const annual = props.mode !== 'orbit-preview' && props.billingOptionId === 'annual';
   const auth = useAuth();
   const authenticated = auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
   const id = useId();
   const panel = useRef<HTMLElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
   const busy = useRef(false);
   const paying = useRef(false);
@@ -29,7 +39,8 @@ export function SubscriptionPromoCodeDialog({ productId, title, planId, billingO
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settled, setSettled] = useState(false);
-  const actor = readAuthToken();
+  const activeToken = props.mode === 'orbit-preview' ? checkoutSessionToken : readAuthToken;
+  const actor = activeToken();
   const currentQuote = authenticated && quote?.actor === actor ? quote : null;
 
   useEffect(() => {
@@ -44,42 +55,75 @@ export function SubscriptionPromoCodeDialog({ productId, title, planId, billingO
     };
   }, []);
 
-  function close() {
+  const close = useCallback(() => {
     if (paying.current) return;
     generation.current += 1;
     onClose();
-  }
+  }, [onClose]);
+
+  useEffect(() => {
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      close();
+    }
+    document.addEventListener('keydown', handleEscape);
+    return () => document.removeEventListener('keydown', handleEscape);
+  }, [close]);
+
+  useEffect(() => {
+    if (!processing && document.activeElement === document.body) field.current?.focus();
+  }, [processing]);
 
   async function apply() {
     if (busy.current || !authenticated) return;
     if (!draft.trim()) { setError('Введите промокод.'); return; }
+    const requestActor = activeToken();
+    if (!requestActor) return;
     const requestGeneration = ++generation.current;
-    const requestActor = readAuthToken();
+    let active = true;
+    const isCurrent = () => active && generation.current === requestGeneration && activeToken() === requestActor;
     busy.current = true; setProcessing(true); setQuote(null); setError(null);
     try {
-      const { phone, price } = await withZeroDeadline((async () => {
-        const phone = await resolvePaymentPhone();
-        const target = resolveStorefrontPromoTarget(planId, billingOptionId);
-        if (!target || target.directProductId !== productId) throw new Error('Предложение изменилось.');
-        await validateStorefrontDirectPurchase(target);
+      const result = await withZeroDeadline((async () => {
+        const phone = props.mode === 'orbit-preview'
+          ? await resolveCheckoutPhone(requestActor, true)
+          : await resolvePaymentPhone();
+        let basePrice: number | undefined;
+        let friendship = false;
+        if (props.mode === 'orbit-preview') {
+          basePrice = (await loadZeroOfferQuote(ORBIT_OFFER_KEY)).priceMinor;
+        } else {
+          const target = resolveStorefrontPromoTarget(props.planId, props.billingOptionId);
+          if (!target || target.directProductId !== productId) throw new Error('Предложение изменилось.');
+          await validateStorefrontDirectPurchase(target);
+          friendship = target.counterKey === 'friendship';
+        }
+        if (!isCurrent()) return null;
+        if (props.mode === 'orbit-preview' && !checkoutTransportMatches(requestActor)) {
+          throw new Error('Аккаунт изменился. Войдите заново.');
+        }
         const price = await previewSubscriptionPromoCode(productId, phone, draft);
-        if (target.counterKey === 'friendship' && price.toPayMinor <= 0) {
+        if (basePrice !== undefined && price.sumMinor !== basePrice) {
+          throw new Error('Цена подписки изменилась. Откройте витрину заново и проверьте промокод.');
+        }
+        if (friendship && price.toPayMinor <= 0) {
           throw new Error('Этот промокод нельзя использовать для выбранного варианта подписки.');
         }
         return { phone, price };
       })(), 12_000);
-      if (generation.current !== requestGeneration || readAuthToken() !== requestActor) return;
-      setQuote({ price, phone, actor: requestActor! });
+      if (result && isCurrent()) setQuote({ ...result, actor: requestActor });
     } catch (failure) {
-      if (generation.current === requestGeneration) setError(failure instanceof Error ? failure.message : 'Не удалось применить промокод.');
+      if (isCurrent()) setError(failure instanceof Error ? failure.message : 'Не удалось применить промокод.');
     } finally {
+      active = false;
       busy.current = false;
       if (generation.current === requestGeneration) setProcessing(false);
     }
   }
 
   async function pay() {
-    if (busy.current || !currentQuote || (billingOptionId === 'annual' && !annualTermsAccepted)) return;
+    if (props.mode === 'orbit-preview' || busy.current || !currentQuote || (annual && !annualTermsAccepted)) return;
     const selected = currentQuote;
     const requestGeneration = generation.current;
     let operationActive = true;
@@ -88,7 +132,7 @@ export function SubscriptionPromoCodeDialog({ productId, title, planId, billingO
       const result = await withZeroDeadline((async () => {
         const phone = await resolvePaymentPhone();
         if (phone !== selected.phone) throw new Error('Профиль изменился. Примените промокод снова.');
-        const target = resolveStorefrontPromoTarget(planId, billingOptionId);
+        const target = resolveStorefrontPromoTarget(props.planId, props.billingOptionId);
         if (!target || target.directProductId !== productId) throw new Error('Предложение изменилось.');
         await validateStorefrontDirectPurchase(target);
         return createSubscriptionPromoPayment(selected.price, phone,
@@ -106,7 +150,6 @@ export function SubscriptionPromoCodeDialog({ productId, title, planId, billingO
 
   return createPortal(<div className="subscription-storefront-runtime subscription-auth-overlay subscription-code-overlay" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
     onKeyDown={event => {
-      if (event.key === 'Escape') { event.preventDefault(); close(); }
       if (event.key !== 'Tab') return;
       const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]') ?? []);
       const first = controls[0], last = controls[controls.length - 1];
@@ -124,22 +167,22 @@ export function SubscriptionPromoCodeDialog({ productId, title, planId, billingO
             <form onSubmit={event => { event.preventDefault(); void apply(); }}>
               <label htmlFor={`${id}-code`}>Промокод</label>
               <div className="subscription-code-controls">
-                <input id={`${id}-code`} value={draft} placeholder="Введите промокод" autoComplete="off" disabled={processing}
+                <input ref={field} id={`${id}-code`} value={draft} placeholder="Введите промокод" autoComplete="off" disabled={processing}
                   aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined}
                   onChange={event => { generation.current += 1; setDraft(event.target.value); setQuote(null); setError(null); }} />
                 <button type="submit" className="auth-btn" disabled={processing || !draft.trim()}>{processing ? 'Проверяем…' : 'Применить'}</button>
               </div>
             </form>
             {currentQuote && <div className="subscription-code-price" role="status">
-              <p>Промокод применён. Скидка {money(currentQuote.price.discountMinor)}.</p>
-              <p><s>{money(currentQuote.price.sumMinor)}</s> <strong>К оплате {money(currentQuote.price.toPayMinor)}</strong></p>
-              {billingOptionId === 'annual' && <label className="subscription-consent">
+              <p>{props.mode === 'orbit-preview' ? 'Скидка по промокоду' : 'Промокод применён. Скидка'} {money(currentQuote.price.discountMinor)}.</p>
+              <p><s>{money(currentQuote.price.sumMinor)}</s> <strong>{props.mode === 'orbit-preview' ? 'Цена со скидкой' : 'К оплате'} {money(currentQuote.price.toPayMinor)}</strong></p>
+              {annual && <label className="subscription-consent">
                 <input type="checkbox" checked={annualTermsAccepted} disabled={processing} onChange={event => setAnnualTermsAccepted(event.target.checked)} />
                 <span>Я ознакомился(ась) и согласен(на) с условиями годовой подписки</span>
               </label>}
-              <button type="button" className="auth-btn" disabled={processing || (billingOptionId === 'annual' && !annualTermsAccepted)} onClick={() => { void pay(); }}>
+              {props.mode !== 'orbit-preview' && <button type="button" className="auth-btn" disabled={processing || (annual && !annualTermsAccepted)} onClick={() => { void pay(); }}>
                 {processing ? 'Создаём оплату…' : `Оформить за ${money(currentQuote.price.toPayMinor)}`}
-              </button>
+              </button>}
             </div>}
           </>}
       {error && <p id={`${id}-error`} className="auth-error" role="alert">{error}</p>}
