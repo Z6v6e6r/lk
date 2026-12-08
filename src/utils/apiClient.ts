@@ -59,7 +59,7 @@ import { isRequestTimeoutError, runWithAbortTimeout } from "./requestTimeout.ts"
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin.ts";
 import { nativeSubscriptionCancellationVerified, pollNativeSubscriptionCancellation, nativeCancellationRequestId } from "./nativeSubscriptionCancellation";
 import { SplitPaymentAmbiguityGuard } from "./splitPaymentAmbiguityGuard.ts";
-import { SplitCreateAttempts, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, recoverSplitCreateResult,
+import { SplitCreateAttempts, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal, recoverSplitCreateResult,
   pendingSplitCreateResult, type SplitCreateResultBinding } from "./splitCreateRecovery.ts";
 import { createTournamentParticipantReader } from "./tournamentParticipantRead.ts";
 import {
@@ -9261,7 +9261,7 @@ async function requestPadelSplitPayment(
         || (response.error != null && ((response.status ?? 0) >= 500 || response.status === null));
     if (ambiguous || response.error == null) {
       ambiguityGuard?.markAmbiguous(ambiguityScope, ambiguityIntent);
-    } else {
+    } else if (!isSplitCreatePreDispatchRefusal(response.error, splitRequest.operationId)) {
       ambiguityGuard?.markSettled(ambiguityScope, ambiguityIntent);
     }
     return response;
@@ -9290,6 +9290,7 @@ interface PadelSplitPendingPollOptions {
   wait?: (delayMs: number) => Promise<void>;
   signal?: AbortSignal;
   onRecovery?: () => void;
+  recoveryOnly?: boolean;
 }
 
 async function requestPadelSplitJoinWithPendingPoll(
@@ -9343,13 +9344,23 @@ async function requestPadelSplitCreateWithPendingPoll(
   params: PadelSplitPaymentParams,
   options: PadelSplitPendingPollOptions | null = null,
 ): Promise<ApiResult<unknown>> {
-  if (params.paymentMode !== "subscription") return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  const retryRequired = (): ApiResult<unknown> => ({ data: null, status: 409, error: {
+    status: 409, message: "Проверка этой попытки завершена. Нажмите кнопку создания игры ещё раз.",
+    raw: { code: "SPLIT_CREATE_RESULT_RETRY_REQUIRED" },
+  } });
+  if (params.paymentMode !== "subscription") {
+    if (options?.recoveryOnly) return retryRequired();
+    return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  }
   const session = readAuthToken();
   const stopped = () => ({ data: null, status: 409, error: { status: 409,
     message: "Проверка остановлена. Откройте бронирования в личном кабинете.", raw: { code: "SPLIT_CREATE_RESULT_CANCELLED" } } });
   if (!session || options?.signal?.aborted) return stopped();
   const splitCreateAttempts = getSplitCreateAttempts();
-  const attempt = splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
+  const attempt = options?.recoveryOnly
+    ? { paymentRef: splitCreateAttempts.paymentRef(splitRequest.operationId), recoveryOnly: true }
+    : splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
+  if (!attempt.paymentRef) return retryRequired();
   params = { ...params, paymentRef: attempt.paymentRef };
   let response: ApiResult<unknown>;
   try {
@@ -9362,7 +9373,9 @@ async function requestPadelSplitCreateWithPendingPoll(
   }
   if (readAuthToken() !== session || options?.signal?.aborted) return stopped();
   if (!isAmbiguousSplitCreate(response)) {
-    if (response.error) splitCreateAttempts.complete(splitRequest.operationId);
+    if (response.error && !splitCreateAttempts.completeIfMatches(splitRequest.operationId, attempt.paymentRef)) {
+      return pendingSplitCreateResult(splitRequest.operationId);
+    }
     return response;
   }
   options?.onRecovery?.();

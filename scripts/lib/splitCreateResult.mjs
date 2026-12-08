@@ -1,4 +1,6 @@
 // Embedded in a dedicated Node-RED GET reader. Effects are GET/find/reply only.
+import { RESIDENCY_PRODUCT_ID, residencyStoredBinding } from './residencyBookingContext.mjs';
+
 export function createSplitCreateResultProtocol() {
   const tenant = 'iSkq6G';
   const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
@@ -26,7 +28,7 @@ export function createSplitCreateResultProtocol() {
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+03:00$/.test(b.fromTime)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+03:00$/.test(b.toTime)
     && instant(b.toTime) > instant(b.fromTime) && instant(b.toTime) - instant(b.fromTime) <= 4 * 60 * 60_000;
-  function validOperation(s, op) {
+  function validOperation(s, op, now) {
     const b = s.binding, q = op?.lk1, t = q?.target, p = q?.createPayload, d = q?.decision;
     if (!record(op) || op._id !== `lk1-product:${JSON.stringify([tenant, s.actor, b.operationId])}`
       || op.tenantKey !== tenant || op.actorClientId !== s.actor || op.operationId !== b.operationId
@@ -49,13 +51,17 @@ export function createSplitCreateResultProtocol() {
     if (receipt && (!record(receipt) || receipt.schemaVersion !== 1 || !text(receipt.paymentRef)
       || !Number.isFinite(instant(receipt.deadlineAt))
       || instant(receipt.assembleDeadlineAt) !== instant(b.fromTime) - 24 * 60 * 60_000)) return false;
+    const residencyBinding = q.rule.productId === RESIDENCY_PRODUCT_ID ? residencyStoredBinding(q, b.clientSubscriptionId) : undefined;
+    if (residencyBinding === null || (residencyBinding && (d.subscriptionVisitCount !== 0
+      || instant(b.fromTime) < instant(residencyBinding.activeFrom)
+      || instant(b.toTime) > instant(residencyBinding.activeTo)))) return false;
     const fingerprint = JSON.stringify({ tenantKey: tenant, actorClientId: s.actor,
       clientSubscriptionId: b.clientSubscriptionId, action: 'CREATE_GAME', rule: q.rule,
-      purchaseDate: q.purchaseDate, createPayload: p, target: { ...t, eventId: `preflight:${b.operationId}` } });
+      purchaseDate: q.purchaseDate, residencyBinding, createPayload: p, target: { ...t, eventId: `preflight:${b.operationId}` } });
     if (q.fingerprint !== fingerprint) return false;
     const amount = d.benefit.finalPriceMinor, checkout = q.checkout, intent = q.transactionIntent;
     if (amount === 0) return !checkout && !q.transactionId && !q.transactionAttemptedAt && !q.visitJob;
-    if (!receipt) return false; // Legacy paid rows do not preserve the original payment window.
+    if (!receipt || (residencyBinding && instant(receipt.deadlineAt) <= now)) return false;
     const safeUrl = typeof checkout?.paymentUrl === 'string' && checkout.paymentUrl.length <= 2048
       && /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::443)?(?:[/?#][^\s]*)?$/i.test(checkout.paymentUrl);
     return record(checkout) && record(intent) && safeUrl
@@ -86,7 +92,7 @@ export function createSplitCreateResultProtocol() {
         clientSubscriptionId: op?.clientSubscriptionId, studioId: op?.lk1?.target?.stationId,
         roomId: op?.lk1?.target?.roomId, fromTime: moscow(op?.lk1?.createPayload?.timeFrom),
         toTime: moscow(op?.lk1?.createPayload?.timeTo) } };
-      if (!bindingValid(s.binding) || !validOperation(s, op)) return pending(s, 'SPLIT_CREATE_RESULT_NOT_CONFIRMED');
+      if (!bindingValid(s.binding) || !validOperation(s, op, now)) return pending(s, 'SPLIT_CREATE_RESULT_NOT_CONFIRMED');
       if (s.stage === 'operation') return http({ ...s, op }, 'exercise', `/api/v1/exercises/${encodeURIComponent(op.exerciseId)}`);
       if (op.updatedAt !== s.op.updatedAt || op.bookingId !== s.op.bookingId || op.exerciseId !== s.op.exerciseId
         || JSON.stringify(op.lk1) !== JSON.stringify(s.op.lk1)

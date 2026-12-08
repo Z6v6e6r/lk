@@ -45,6 +45,14 @@ export function isSplitCreateVivaTokenRefreshRefusal(error: ApiError | null): bo
     && raw.details.retryAfterSeconds === 1;
 }
 
+export function isSplitCreatePreDispatchRefusal(error: ApiError | null, operationId?: string): boolean {
+  const raw = error?.raw;
+  return error?.status === 409 && record(raw) && record(raw.details)
+    && raw.details.code === 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH'
+    && typeof raw.details.operationId === 'string'
+    && (!operationId || raw.details.operationId === operationId);
+}
+
 export function isAmbiguousSplitCreate(result: Result): boolean {
   if (result.status === 503 && isSplitCreateVivaTokenRefreshRefusal(result.error)) return false;
   if (result.status === null || (result.status >= 500) || result.status === 408) return true;
@@ -135,7 +143,7 @@ export class SplitCreateAttempts {
     if (!this.storage || !this.storageWritable) return;
     let raw: string | null;
     try { raw = this.storage.getItem(this.key + operationId); } catch { this.storageWritable = false; return; }
-    if (!raw) return;
+    if (!raw) { this.refs.delete(operationId); return; }
     if (raw.length > 512) throw new Error('SPLIT_CREATE_JOURNAL_INVALID');
     let value: unknown;
     try { value = JSON.parse(raw); } catch { throw new Error('SPLIT_CREATE_JOURNAL_INVALID'); }
@@ -164,6 +172,13 @@ export class SplitCreateAttempts {
     return { paymentRef, recoveryOnly: false };
   }
   complete(operationId: string): void { this.refs.delete(operationId); this.persist(operationId); }
+  completeIfMatches(operationId: string, paymentRef: string): boolean {
+    const currentRef = this.paymentRef(operationId);
+    if (currentRef === undefined) return true;
+    if (currentRef !== paymentRef) return false;
+    this.complete(operationId);
+    return true;
+  }
   adopt(operationId: string, paymentRef: string): void { this.refs.set(operationId, paymentRef); this.persist(operationId); }
   has(operationId: string): boolean { this.sync(operationId); return this.refs.has(operationId); }
   paymentRef(operationId: string): string | undefined { this.sync(operationId); return this.refs.get(operationId); }

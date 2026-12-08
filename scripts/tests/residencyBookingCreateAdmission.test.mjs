@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { RESIDENCY_PRODUCT_ID } from '../lib/residencyBookingContext.mjs';
 import { composeResidencyCreateAdmission, FINALIZE_ID, ROUTER_ID } from '../patch_nodered_residency_create_admission.mjs';
+import { composeResidencyCreateRecovery } from '../patch_nodered_residency_create_recovery.mjs';
 import { residencyFixture } from './fixtures/residency-booking-context.mjs';
 
 const refreshUrl = 'https://padlhub.su/api/internal/subscriptions/residency-booking-refresh';
@@ -24,11 +25,13 @@ const enabled = {
   subscriptions_runtime_context_integration_token: 'fixture-token-'.repeat(4),
 };
 
-function fixture(caller = 'split_create_readonly_preflight') {
+function fixture(caller = 'split_create_readonly_preflight', paidNew = false) {
+  const durationMinutes = paidNew ? 90 : 120;
+  const basePriceMinor = paidNew ? 150_000 : 250_000;
   const now = Date.now();
   const cup = residencyFixture({ now });
   const localStart = moscowClock(cup.startsAt);
-  const localEnd = moscowClock(new Date(Date.parse(cup.startsAt) + 120 * 60_000).toISOString());
+  const localEnd = moscowClock(new Date(Date.parse(cup.startsAt) + durationMinutes * 60_000).toISOString());
   const date = localStart.slice(0, 10);
   const fromTime = localStart.slice(11, 16);
   const toTime = localEnd.slice(11, 16);
@@ -39,8 +42,9 @@ function fixture(caller = 'split_create_readonly_preflight') {
   };
   const owned = {
     subscriptionId: selectedId, clientId: owner, productId: RESIDENCY_PRODUCT_ID,
-    purchaseDate: cup.purchasedAt, status: 'ACTIVE', activationDate: cup.context.instance.activeFrom,
-    expirationDate: cup.context.instance.activeTo, visitsLeft: 0,
+    purchaseDate: cup.purchasedAt, status: paidNew ? 'NEW' : 'ACTIVE',
+    activationDate: paidNew ? null : cup.context.instance.activeFrom,
+    expirationDate: paidNew ? null : cup.context.instance.activeTo, visitsLeft: 0,
     hasStudioLimitation: false, hasTypeLimitation: true, availableTypes: [{ id: 839 }, { id: 2572 }],
     hasDirectionLimitation: true, availableDirections: [{ id: 7291 }],
   };
@@ -56,8 +60,8 @@ function fixture(caller = 'split_create_readonly_preflight') {
     prospectiveTarget: target, subscriptionVisitCount: 2,
     lk1ProductIdentity: { tenantKey: 'fixture', actorClientId: owner, subscriptionId: selectedId,
       productId: RESIDENCY_PRODUCT_ID, name: 'Резидентство', purchaseDate: owned.purchaseDate },
-    lk1TariffProof: { source: 'VIVA_EXISTING_TARIFF', amountMinor: 250_000, stationId: station,
-      roomId: room, durationMinutes: 120, startsAt: target.timeFrom, observedAt: now },
+    lk1TariffProof: { source: 'VIVA_EXISTING_TARIFF', amountMinor: basePriceMinor, stationId: station,
+      roomId: room, durationMinutes, startsAt: target.timeFrom, observedAt: now },
   };
   delete cup.startsAt;
   return { ctx, target, owned, cup, msg: { _subscriptionBooking: ctx,
@@ -88,15 +92,19 @@ return residencyCreateProspective;`)(
   assert.throws(() => composeResidencyCreateAdmission([{ id: ROUTER_ID, type: 'function', func: 'return msg;' }]), /PREIMAGE_DRIFT/);
 });
 
-const snapshot = process.env.RESIDENCY_CREATE_ADMISSION_FIXTURE;
-test('exact LK Games graph admits a CUP-priced CREATE with no Viva visit', { skip: !snapshot }, () => {
+for (const paidNew of [false, true]) {
+const snapshot = paidNew ? process.env.RESIDENCY_CREATE_RECOVERY_FIXTURE : process.env.RESIDENCY_CREATE_ADMISSION_FIXTURE;
+test(`exact LK Games graph admits a CUP-priced CREATE with a Viva ${paidNew ? 'NEW' : 'ACTIVE'} subscription and no visit`, { skip: !snapshot }, () => {
   const original = JSON.parse(fs.readFileSync(snapshot));
-  const { candidate } = composeResidencyCreateAdmission(original);
-  assert.deepEqual(candidate.filter((node, i) => node !== original[i]).map(node => node.id).sort(),
-    [FINALIZE_ID, ROUTER_ID].sort());
+  const { candidate } = paidNew
+    ? composeResidencyCreateRecovery(fs.readFileSync(snapshot))
+    : composeResidencyCreateAdmission(original);
+  const changedNodes = [ROUTER_ID, paidNew ? 'lk_split_create_result_handler_20261113' : FINALIZE_ID];
+  assert.deepEqual(candidate.filter((node, i) => node.func !== original[i].func).map(node => node.id).sort(),
+    changedNodes.sort());
   const router = candidate.find(node => node.id === ROUTER_ID);
   const before = original.find(node => node.id === ROUTER_ID);
-  for (const id of [FINALIZE_ID, ROUTER_ID]) {
+  for (const id of changedNodes) {
     const old = original.find(node => node.id === id);
     const current = candidate.find(node => node.id === id);
     assert.deepEqual({ ...current, func: old.func }, old);
@@ -115,16 +123,52 @@ test('exact LK Games graph admits a CUP-priced CREATE with no Viva visit', { ski
   };
   const reply = (msg, payload, statusCode = 200) => ({ ...msg, payload, statusCode, responseUrl: msg.url });
 
-  const refused = step(fixture().msg, enabled, unpatched);
-  assert.equal(refused.index, 4);
-  assert.equal(refused.msg.payload.details.code, 'SUBSCRIPTION_NOT_OWNED_OR_UNAVAILABLE');
+  if (paidNew) {
+    const f = fixture('split', true);
+    const key = 'lk-split-create-abcd012345abcd';
+    f.ctx.operationId = f.msg._splitCtx.operationId = f.msg.req.query.operationId = key;
+    f.ctx.exerciseId = `preflight:${key}`;
+    let response = step(f.msg, enabled, unpatched);
+    assert.equal(f.ctx.step, 'residency_context');
+    response = step(reply(response.msg, f.cup), enabled, unpatched);
+    assert.equal(f.ctx.step, 'lk1_money_owned_subscriptions');
+    response = step(reply(response.msg, { content: [f.owned], totalElements: 1 }), enabled, unpatched);
+    assert.equal(f.ctx.step, 'residency_context');
+    response = step(reply(response.msg, f.cup), enabled, unpatched);
+    assert.equal(response.index, 4);
+    assert.equal(response.msg.statusCode, 202);
+    assert.equal(response.msg.payload.details.code, 'LK1_MONEY_SUBSCRIPTION_VALIDITY_UNPROVEN');
+    assert.equal(Buffer.byteLength(JSON.stringify(response.msg.payload)), 414);
 
-  const advisory = fixture();
+    for (const defect of [
+      { frozenAt: new Date().toISOString() },
+      { status: 'HOLD' },
+      { activationDate: new Date().toISOString() },
+    ]) {
+      const blocked = fixture('split', true);
+      let output = step(blocked.msg);
+      output = step(reply(output.msg, blocked.cup));
+      Object.assign(blocked.owned, defect);
+      output = step(reply(output.msg, { content: [blocked.owned], totalElements: 1 }));
+      output = step(reply(output.msg, blocked.cup));
+      assert.equal(output.index, 4);
+      assert.equal(output.msg.statusCode, 409);
+      assert.equal(output.msg.payload.details.code, 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH');
+      assert.equal(blocked.ctx.operationKey, undefined);
+    }
+  } else {
+    const refused = step(fixture().msg, enabled, unpatched);
+    assert.equal(refused.index, 4);
+    assert.equal(refused.msg.payload.details.code, 'SUBSCRIPTION_NOT_OWNED_OR_UNAVAILABLE');
+  }
+
+  const advisory = fixture('split_create_readonly_preflight', paidNew);
+  const expectedCharge = paidNew ? 105_000 : 175_000;
   const handoff = step(advisory.msg);
   assert.equal(handoff.index, 4);
   assert.equal(handoff.msg.payload.state, handoffState);
   assert.equal(handoff.msg.method, undefined, 'the advisory pass must not emit a provider or CUP request');
-  assert.equal(oldFinalize(structuredClone(handoff.msg), host, { get: () => undefined })[1].statusCode, 409);
+  if (!paidNew) assert.equal(oldFinalize(structuredClone(handoff.msg), host, { get: () => undefined })[1].statusCode, 409);
   const forgedHandoff = structuredClone(handoff.msg);
   forgedHandoff.payload.operationId = 'other';
   assert.equal(finalize(forgedHandoff, host, { get: () => undefined })[1].statusCode, 409);
@@ -177,7 +221,7 @@ test('exact LK Games graph admits a CUP-priced CREATE with no Viva visit', { ski
         case 'lk1_policy_decision':
           evaluator(current);
           assert.equal(current._managedSubscriptionPolicyDecision.subscriptionVisitCount, 0);
-          assert.equal(current._managedSubscriptionPolicyDecision.benefit.finalPriceMinor, 175_000);
+          assert.equal(current._managedSubscriptionPolicyDecision.benefit.finalPriceMinor, expectedCharge);
           output = step(current);
           break;
         default:
@@ -187,7 +231,7 @@ test('exact LK Games graph admits a CUP-priced CREATE with no Viva visit', { ski
     assert.ok(cupReads > 0);
     assert.equal(ctx.step, 'operation_insert', JSON.stringify(output.msg.payload));
     assert.equal(output.index, 2);
-    assert.equal(ctx.lk1.decision.benefit.finalPriceMinor, 175_000);
+    assert.equal(ctx.lk1.decision.benefit.finalPriceMinor, expectedCharge);
     assert.equal(ctx.subscriptionVisitCount, 0);
 
     const persisted = output.msg.payload[0];
@@ -269,16 +313,16 @@ test('exact LK Games graph admits a CUP-priced CREATE with no Viva visit', { ski
     assert.equal(ctx.step, 'lk1_transaction_create');
     assert.match(output.msg.url, /\/transactions$/);
     assert.deepEqual(output.msg.payload.products, [{ id: carrierId, count: 1, customAmount: null,
-      type: 'SERVICE', discount: 825_000, bookingIds: [booking.id] }]);
+      type: 'SERVICE', discount: 1_000_000 - expectedCharge, bookingIds: [booking.id] }]);
     output = step(reply(output.msg, { id: 'fixture:transaction' }, 201));
     output = step(reply(output.msg, cas(1)));
     assert.equal(output.msg.method, 'GET');
     output = step(reply(output.msg, { id: 'fixture:transaction', clientId: owner,
-      bookingIds: [booking.id], toPayMinor: 175_000, currency: 'RUB', paymentUrl: 'https://checkout.invalid/fixture-only' }));
+      bookingIds: [booking.id], toPayMinor: expectedCharge, currency: 'RUB', paymentUrl: 'https://checkout.invalid/fixture-only' }));
     output = step(reply(output.msg, cas(1)));
     const checkout = split(finalize(output.msg, host, { get: () => undefined })[0], host,
       { get: key => enabled[key] }, { get: () => undefined })[1];
-    assert.equal(checkout.payload.toPayMinor, 175_000);
+    assert.equal(checkout.payload.toPayMinor, expectedCharge);
     assert.equal(checkout.payload.subscriptionVisitCount, 0);
     assert.equal(checkout.payload.paid, false);
   }
@@ -303,5 +347,6 @@ test('exact LK Games graph admits a CUP-priced CREATE with no Viva visit', { ski
   }
   const disabled = step(fixture('split').msg, { ...enabled, subscriptions_residency_booking_enabled: false });
   assert.equal(disabled.index, 4);
-  assert.equal(disabled.msg.payload.details.code, 'RESIDENCY_BOOKING_NOT_CONFIGURED');
+  assert.equal(disabled.msg.payload.details.reasonCode ?? disabled.msg.payload.details.code, 'RESIDENCY_BOOKING_NOT_CONFIGURED');
 });
+}
