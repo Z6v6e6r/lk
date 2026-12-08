@@ -61,9 +61,7 @@ export function splitCreateResultNode(msg, global, protocol) {
 }
 export const splitCreateResultFunctionSource = () => `const RESIDENCY_PRODUCT_ID = ${JSON.stringify(RESIDENCY_PRODUCT_ID)};
 const residencyStoredBinding = ${residencyStoredBinding.toString()};
-const protocol = (${createSplitCreateResultProtocol.toString()})({
-  noWriteReceipt: typeof env === 'undefined' ? null : env.get('LK1_SPLIT_CREATE_NO_WRITE_RECEIPT')
-});
+const protocol = (${createSplitCreateResultProtocol.toString()})();
 return (${splitCreateResultNode.toString()})(msg, global, protocol);
 `;
 

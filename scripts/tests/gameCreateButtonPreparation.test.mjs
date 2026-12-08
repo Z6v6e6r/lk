@@ -236,8 +236,8 @@ test('the check button keeps the original subscription even if the organiser sel
     assert.equal(params.paymentMode, 'subscription');
     assert.equal(options.recoveryOnly, true);
     checks++;
-    return { data: null, status: 409, error: { status: 409, raw: {
-      code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', operationId: 'original-operation',
+    return { data: null, status: 409, error: { status: 409, message: 'Нажмите кнопку создания игры ещё раз.', raw: {
+      code: 'SPLIT_CREATE_RESULT_RETRY_REQUIRED',
     } } };
   };
   assert.equal(h.visual().label, 'Проверить создание игры');
@@ -245,7 +245,7 @@ test('the check button keeps the original subscription even if the organiser sel
   await flush();
   assert.equal(checks, 1);
   assert.equal(h.context.gameCreationPending, false);
-  assert.match(h.state.error, /нажмите «Создать игру» ещё раз/);
+  assert.match(h.state.error, /создания игры ещё раз/);
   assert.equal(h.state.cardPayloads.length, 0);
 });
 

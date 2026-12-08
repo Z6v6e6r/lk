@@ -36,8 +36,8 @@ function fixture(amount = 0) {
     paymentType: amount ? 'ON_PLACE' : 'SUBSCRIPTION', ...(amount ? {} : { clientSubscriptionId: id(2) }), spot: 1 };
   return { binding, op, exercise, booking };
 }
-function run(f, mutate = () => {}, options) {
-  const p = createSplitCreateResultProtocol(options), effects = [];
+function run(f, mutate = () => {}) {
+  const p = createSplitCreateResultProtocol(), effects = [];
   let next = p.begin({ operationId: f.binding.operationId }, now);
   for (let count = 0; count < 15; count++) {
     effects.push(next.effect);
@@ -96,29 +96,6 @@ test('paid Residency recovery preserves its bound checkout and refuses an expire
   }).status, 202);
   f.op.createReceipt.deadlineAt = new Date(now - 1).toISOString();
   assert.equal(run(f).status, 202);
-});
-test('only an exact unexpired pre-dispatch receipt can close an absent operation', () => {
-  const f = fixture();
-  const { paymentRef, ...binding } = f.binding;
-  assert.ok(paymentRef);
-  const receipt = { schemaVersion: 1, actorClientId: id(1), ...binding, validUntil: new Date(now + 60000).toISOString() };
-  const noOperation = (stage, event) => { if (stage === 'operation') event.body = []; };
-  const result = run(f, noOperation, { noWriteReceipt: JSON.stringify(receipt) });
-  assert.equal(result.status, 409);
-  assert.deepEqual(result.body, { schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'REJECTED_BEFORE_DISPATCH',
-    code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', ...binding });
-  assert.equal(result.effects.filter(effect => effect.kind === 'http').length, 1);
-  assert.equal(result.effects.find(effect => effect.kind === 'find').options.readPreference, 'primary');
-  for (const change of [{ actorClientId: id(9) }, { operationId: 'lk-split-create-foreign' }, { unrelated: true },
-    { validUntil: new Date(now - 1).toISOString() }, { validUntil: new Date(now + 3 * 3_600_000).toISOString() }]) {
-    assert.equal(run(f, noOperation, { noWriteReceipt: JSON.stringify({ ...receipt, ...change }) }).status, 202);
-  }
-  assert.equal(run(f, (stage, event) => {
-    if (stage === 'operation') { event.body = []; event.error = true; }
-  }, { noWriteReceipt: JSON.stringify(receipt) }).status, 202);
-  assert.equal(run(f, (stage, event) => {
-    if (stage === 'operation') event.body[0].state = 'PENDING_CONFIRMATION';
-  }, { noWriteReceipt: JSON.stringify(receipt) }).status, 202);
 });
 for (const [name, change] of Object.entries({
   'foreign actor': f => { f.op.actorClientId = id(9); },

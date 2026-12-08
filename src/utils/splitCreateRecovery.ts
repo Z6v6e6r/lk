@@ -47,19 +47,10 @@ export function isSplitCreateVivaTokenRefreshRefusal(error: ApiError | null): bo
 
 export function isSplitCreatePreDispatchRefusal(error: ApiError | null, operationId?: string): boolean {
   const raw = error?.raw;
-  if (error?.status !== 409 || !record(raw)) return false;
-  const details = record(raw.details) ? raw.details : raw;
-  return details.code === 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH'
-    && typeof details.operationId === 'string'
-    && (!operationId || details.operationId === operationId);
-}
-
-function isBoundPreDispatchReceipt(error: ApiError | null, binding: SplitCreateResultBinding): boolean {
-  const raw = error?.raw;
-  return isSplitCreatePreDispatchRefusal(error, binding.operationId) && record(raw)
-    && raw.schemaVersion === 1 && raw.recovery === 'SPLIT_CREATE_RESULT_V1'
-    && raw.state === 'REJECTED_BEFORE_DISPATCH'
-    && Object.entries(binding).filter(([key]) => key !== 'paymentRef').every(([key, expected]) => raw[key] === expected);
+  return error?.status === 409 && record(raw) && record(raw.details)
+    && raw.details.code === 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH'
+    && typeof raw.details.operationId === 'string'
+    && (!operationId || raw.details.operationId === operationId);
 }
 
 export function isAmbiguousSplitCreate(result: Result): boolean {
@@ -129,9 +120,6 @@ export async function recoverSplitCreateResult(
     catch { if (!current()) return stopped(); continue; }
     if (!current()) return stopped();
     if (result.status === 401 || result.status === 403) return result;
-    if (result.status === 409 && isBoundPreDispatchReceipt(result.error, binding)) {
-      return result;
-    }
     if (!result.error && result.status === 200 && confirmedSplitCreateResult(result.data, binding)) {
       const data = result.data as Record<string, unknown>;
       return { ...result, data: { ...data, paymentRef: data.referenceSource === 'STORED_RECEIPT' ? data.paymentRef : binding.paymentRef } };

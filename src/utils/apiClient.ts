@@ -9392,10 +9392,6 @@ async function requestPadelSplitCreateWithPendingPoll(
     }), options?.signal), {
     signal: options?.signal, session: readAuthToken, delaysMs: options?.delaysMs, wait: options?.wait,
   });
-  if (isSplitCreatePreDispatchRefusal(recovered.error, binding.operationId)
-    && !splitCreateAttempts.completeIfMatches(binding.operationId, attempt.paymentRef)) {
-    return pendingSplitCreateResult(binding.operationId);
-  }
   if (!recovered.error && recovered.status === 200 && isRecord(recovered.data)
     && typeof recovered.data.paymentRef === "string") splitCreateAttempts.adopt(splitRequest.operationId, recovered.data.paymentRef);
   return recovered;
