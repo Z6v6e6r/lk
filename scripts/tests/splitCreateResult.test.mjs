@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createSplitCreateResultProtocol } from '../lib/splitCreateResult.mjs';
+import { RESIDENCY_PRODUCT_ID } from '../lib/residencyBookingContext.mjs';
 import { composeSplitCreateResultFlow, splitCreateResultNode, SPLIT_CREATE_RESULT_IDS } from '../lib/splitCreateResultFlow.mjs';
 import { splitCreateTiming, SPLIT_CREATE_TIMING_TARGETS, SPLIT_CREATE_RECEIPT_ANCHOR, SPLIT_CREATE_RECEIPT_FIELD } from '../lib/splitCreateTiming.mjs';
 
@@ -35,8 +36,8 @@ function fixture(amount = 0) {
     paymentType: amount ? 'ON_PLACE' : 'SUBSCRIPTION', ...(amount ? {} : { clientSubscriptionId: id(2) }), spot: 1 };
   return { binding, op, exercise, booking };
 }
-function run(f, mutate = () => {}) {
-  const p = createSplitCreateResultProtocol(), effects = [];
+function run(f, mutate = () => {}, options) {
+  const p = createSplitCreateResultProtocol(options), effects = [];
   let next = p.begin({ operationId: f.binding.operationId }, now);
   for (let count = 0; count < 15; count++) {
     effects.push(next.effect);
@@ -72,6 +73,52 @@ test('paid overage returns only the persisted bound checkout', () => {
   assert.equal(r.status, 200);
   assert.equal(r.body.toPayMinor, 75000);
   assert.equal(r.body.settlementState, 'PAYMENT_REQUIRED');
+});
+test('paid Residency recovery preserves its bound checkout and refuses an expired or changed receipt', () => {
+  const f = fixture(105_000);
+  const q = f.op.lk1;
+  q.rule.productId = RESIDENCY_PRODUCT_ID;
+  q.residencyBinding = {
+    providerProductId: RESIDENCY_PRODUCT_ID, subscriptionInstanceId: 'subscription:synthetic',
+    clientSubscriptionId: f.binding.clientSubscriptionId, policyVersion: 2, policyDigest: 'sha256:' + 'a'.repeat(64),
+    mappingId: 'mapping:synthetic', publicationId: 'publication:synthetic',
+    activeFrom: '2034-12-30T00:00:00.000Z', activeTo: '2035-01-29T00:00:00.000Z',
+  };
+  const { createPayload, target, ...binding } = JSON.parse(q.fingerprint);
+  q.fingerprint = JSON.stringify({ ...binding, rule: q.rule, residencyBinding: q.residencyBinding, createPayload, target });
+  const result = run(f);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.toPay, 1_050);
+  assert.equal(result.body.subscriptionVisitCount, 0);
+  assert.equal(result.body.paymentUrl, q.checkout.paymentUrl);
+  assert.equal(run(f, (stage, event) => {
+    if (stage === 'operation') event.body[0].lk1.residencyBinding.publicationId = 'publication:other';
+  }).status, 202);
+  f.op.createReceipt.deadlineAt = new Date(now - 1).toISOString();
+  assert.equal(run(f).status, 202);
+});
+test('only an exact unexpired pre-dispatch receipt can close an absent operation', () => {
+  const f = fixture();
+  const { paymentRef, ...binding } = f.binding;
+  assert.ok(paymentRef);
+  const receipt = { schemaVersion: 1, actorClientId: id(1), ...binding, validUntil: new Date(now + 60000).toISOString() };
+  const noOperation = (stage, event) => { if (stage === 'operation') event.body = []; };
+  const result = run(f, noOperation, { noWriteReceipt: JSON.stringify(receipt) });
+  assert.equal(result.status, 409);
+  assert.deepEqual(result.body, { schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'REJECTED_BEFORE_DISPATCH',
+    code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', ...binding });
+  assert.equal(result.effects.filter(effect => effect.kind === 'http').length, 1);
+  assert.equal(result.effects.find(effect => effect.kind === 'find').options.readPreference, 'primary');
+  for (const change of [{ actorClientId: id(9) }, { operationId: 'lk-split-create-foreign' }, { unrelated: true },
+    { validUntil: new Date(now - 1).toISOString() }, { validUntil: new Date(now + 3 * 3_600_000).toISOString() }]) {
+    assert.equal(run(f, noOperation, { noWriteReceipt: JSON.stringify({ ...receipt, ...change }) }).status, 202);
+  }
+  assert.equal(run(f, (stage, event) => {
+    if (stage === 'operation') { event.body = []; event.error = true; }
+  }, { noWriteReceipt: JSON.stringify(receipt) }).status, 202);
+  assert.equal(run(f, (stage, event) => {
+    if (stage === 'operation') event.body[0].state = 'PENDING_CONFIRMATION';
+  }, { noWriteReceipt: JSON.stringify(receipt) }).status, 202);
 });
 for (const [name, change] of Object.entries({
   'foreign actor': f => { f.op.actorClientId = id(9); },

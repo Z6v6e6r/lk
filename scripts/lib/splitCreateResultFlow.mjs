@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createSplitCreateResultProtocol } from './splitCreateResult.mjs';
+import { RESIDENCY_PRODUCT_ID, residencyStoredBinding } from './residencyBookingContext.mjs';
 import { instrumentSplitCreateTimings } from './splitCreateTiming.mjs';
 import { buildExactGraphContract, validateReviewedFlowContract } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
@@ -58,7 +59,13 @@ export function splitCreateResultNode(msg, global, protocol) {
   msg.maxRedirects = 0;
   return [msg, null, null];
 }
-export const splitCreateResultFunctionSource = () => `const protocol = (${createSplitCreateResultProtocol.toString()})();\nreturn (${splitCreateResultNode.toString()})(msg, global, protocol);\n`;
+export const splitCreateResultFunctionSource = () => `const RESIDENCY_PRODUCT_ID = ${JSON.stringify(RESIDENCY_PRODUCT_ID)};
+const residencyStoredBinding = ${residencyStoredBinding.toString()};
+const protocol = (${createSplitCreateResultProtocol.toString()})({
+  noWriteReceipt: typeof env === 'undefined' ? null : env.get('LK1_SPLIT_CREATE_NO_WRITE_RECEIPT')
+});
+return (${splitCreateResultNode.toString()})(msg, global, protocol);
+`;
 
 export function buildSplitCreateResultNodes(tab, clientNode) {
   const i = SPLIT_CREATE_RESULT_IDS;

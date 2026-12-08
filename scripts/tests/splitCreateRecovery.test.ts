@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { SplitCreateAttempts, confirmedSplitCreateResult, recoverSplitCreateResult,
-  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
+  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal,
+  pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
 import { SplitPaymentAmbiguityGuard } from '../../src/utils/splitPaymentAmbiguityGuard.ts';
 import type { ApiResult } from '../../src/utils/apiClient.ts';
 import { moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
@@ -81,13 +82,13 @@ function harness(splitCreateAttempts = new SplitCreateAttempts()) {
     URLSearchParams, AbortController, readAuthToken: () => session, splitCreateAttempts,
     isRecord: (value: unknown) => !!value && typeof value === 'object',
     getSplitCreateAttempts: () => context.splitCreateAttempts,
-    isAmbiguousSplitCreate, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
+    isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
     runWithAbortTimeout: async (_ms: number, run: (signal: AbortSignal) => unknown) => run(new AbortController().signal),
     requestPadelSplitPayment: async (_request: unknown, _base: string, params: { paymentRef: string }) => {
       calls.push({ method: 'POST', ref: params.paymentRef });
       return { data: null, error: { status: null, message: 'timeout', raw: { code: 'REQUEST_TIMEOUT' } }, status: null };
     },
-    request: async (path: string, options: { method: string }) => {
+    request: async (path: string, options: { method: string }): Promise<ApiResult<unknown>> => {
       calls.push({ method: options.method, path }); reads++;
       return reads === 1 ? pending() : { data: success(), error: null, status: 200 };
     },
@@ -128,6 +129,49 @@ function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, str
 const tokenRefresh = { error: 'Авторизация Viva временно обновляется',
   details: { code: 'VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS', retryAfterSeconds: 1 } };
 const refusal = (status: number | null, raw: unknown) => ({ data: null, status, error: { status, message: 'refusal', raw } });
+
+test('verified historical refusal closes the original reference; the next explicit submit may retry', async () => {
+  const saved = new Map<string, string>();
+  const storage = { getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => { saved.set(key, value); } };
+  const attempts = new SplitCreateAttempts(storage);
+  attempts.begin(binding.operationId, 'old-ref');
+  const h = harness(attempts);
+  const { paymentRef, ...target } = binding;
+  assert.ok(paymentRef);
+  const receipt = { schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'REJECTED_BEFORE_DISPATCH',
+    code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', ...target };
+  h.context.request = async (_path, options) => {
+    h.calls.push({ method: options.method });
+    return refusal(409, receipt);
+  };
+  assert.equal((await h.run({ recoveryOnly: true })).status, 409);
+  assert.equal(attempts.has(binding.operationId), false);
+  assert.deepEqual(h.calls.map(call => call.method), ['GET']);
+  const staleClick = await h.run({ recoveryOnly: true });
+  assert.equal((staleClick.error as { raw?: { code?: string } }).raw?.code, 'SPLIT_CREATE_RESULT_RETRY_REQUIRED');
+  assert.equal((await h.run({ recoveryOnly: true }, { ...h.params, paymentMode: 'one_time' })).status, 409);
+  assert.deepEqual(h.calls.map(call => call.method), ['GET']);
+  await h.run({}, { ...h.params, paymentRef: 'new-ref' });
+  assert.equal(h.calls[1].method, 'POST');
+  assert.equal(h.calls[1].ref, 'new-ref');
+});
+
+test('foreign receipts and terminal responses for replaced attempts keep recovery pending', async () => {
+  for (const mismatch of ['room', 'reference']) {
+    const h = harness();
+    h.context.splitCreateAttempts.begin(binding.operationId, 'old-ref');
+    const { paymentRef, ...target } = binding;
+    assert.ok(paymentRef);
+    h.context.request = async () => {
+      if (mismatch === 'reference') h.context.splitCreateAttempts.adopt(binding.operationId, 'newer-ref');
+      return refusal(409, { schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'REJECTED_BEFORE_DISPATCH',
+        code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', ...target, roomId: mismatch === 'room' ? id(8) : target.roomId });
+    };
+    assert.equal((await h.run({ delaysMs: [0] })).status, 202);
+    assert.equal(h.context.splitCreateAttempts.paymentRef(binding.operationId), mismatch === 'room' ? 'old-ref' : 'newer-ref');
+  }
+});
 
 test('direct token-refresh refusal closes the attempt without GET and permits an explicit submission', async () => {
   const saved = new Map<string, string>();
