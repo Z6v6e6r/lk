@@ -203,6 +203,15 @@ export function memoizedStop(operation) {
   let pending; return () => { pending ??= Promise.resolve().then(operation); return pending; };
 }
 
+export function validateStationContactConfiguration(config) {
+  need(config.stationContactEnabled === undefined || (typeof config.stationContactEnabled === 'boolean' &&
+    (!config.stationContactEnabled || (config.stationBotToken &&
+      typeof config.stationContactIngressToken === 'string' && /^[A-Za-z0-9_-]{32,2048}$/.test(config.stationContactIngressToken) &&
+      ![config.ingressToken, config.webhookSecret, config.stationBotToken, config.mediaIngressToken,
+        config.cupStagingHandoff?.proofKey, config.cupStagingTicketReplies?.key].includes(config.stationContactIngressToken)))),
+  'STATION_CONTACT_CONFIGURATION');
+}
+
 export async function main() {
   const parent = '/etc/padlhub'; const st = fs.lstatSync(parent);
   need(st.isDirectory() && !st.isSymbolicLink() && fs.realpathSync(parent) === parent && st.uid === process.getuid() && !(st.mode & 0o022), 'CONFIG_DIRECTORY');
@@ -212,12 +221,7 @@ export async function main() {
     /^[A-Za-z0-9_-]{32,2048}$/.test(config.mediaIngressToken)), 'MEDIA_TOKEN_CONFIGURATION');
   need(config.stationBotToken === undefined || (typeof config.stationBotToken === 'string'
     && /^[\x21-\x7e]{16,2048}$/.test(config.stationBotToken)), 'STATION_TOKEN_CONFIGURATION');
-  need(config.stationContactEnabled === undefined || (typeof config.stationContactEnabled === 'boolean' &&
-    (!config.stationContactEnabled || (config.stationBotToken && config.ingressToken &&
-      typeof config.stationContactIngressToken === 'string' && /^[A-Za-z0-9_-]{32,2048}$/.test(config.stationContactIngressToken) &&
-      ![config.ingressToken, config.webhookSecret, config.stationBotToken, config.mediaIngressToken,
-        config.cupStagingHandoff?.proofKey, config.cupStagingTicketReplies?.key].includes(config.stationContactIngressToken)))),
-  'STATION_CONTACT_CONFIGURATION');
+  validateStationContactConfiguration(config);
   need(config.mongo?.messages && config.mongo?.dialogs && config.mongo?.clients && config.mongo?.uri && config.mongo?.db, 'MONGO_CONFIGURATION');
   need(!config.stationBotToken || (typeof config.mongo.serviceMessages === 'string' && config.mongo.serviceMessages.length > 0
     && config.mongo.serviceMessages !== config.mongo.messages), 'STATION_COLLECTION_CONFIGURATION');

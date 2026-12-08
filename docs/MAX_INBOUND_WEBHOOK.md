@@ -141,6 +141,9 @@ CUP exposes the dedicated `POST /api/support/max/station-contact` integration
 route with `SUPPORT_MAX_STATION_CONTACT_TOKEN`. Provision a separate credential
 in CUP first and as `stationContactIngressToken` in the receiver. Keep the
 receiver flag false until the compatible CUP endpoint and token are ready.
+If CUP uses a general support integration token, keep the receiver’s existing
+`ingressToken` for the legacy support requests. The station-contact route uses
+its dedicated credential in both configurations.
 Use the existing subscription with `message_created` and `message_callback`.
 The receiver opens the station menu after confirming the matching contact
 message, dialog and verified profile in Mongo. It queues the number in its
