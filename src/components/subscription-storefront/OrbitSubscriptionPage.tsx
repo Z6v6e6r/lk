@@ -8,7 +8,7 @@ import orbitLogoUrl from './assets/plan-art/orbit.svg';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 import { openOrbitPaymentResume, resumeCheckout, startCheckout, startOrbitLinkCheckout } from './zeroCheckoutMount';
 import { canOpenZeroOffer, hasZeroAttempt, loadZeroOfferQuote, orbitSaleEnabled } from './zeroCheckoutPayment';
-import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS, ORBIT_V7_TERMS } from './orbitOffer';
+import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS } from './orbitOffer';
 import './orbit.css';
 
 const formatPrice = (minor: number) => new Intl.NumberFormat('ru-RU').format(minor / 100) + ' ₽';
@@ -110,10 +110,6 @@ export function OrbitSubscriptionPage() {
               }}>{quoteFailed ? 'Обновить условия' : quoted ? 'Оформить подписку' : 'Проверяем условия…'}</button>
               : !returning && <p className="subscription-card__availability" role="status">Продажа пока закрыта.</p>}
 
-          {!ORBIT_V7_TERMS && <p className="subscription-card__availability">
-            Сейчас на открытых играх на четверых действуют 1 час в день и скидка 30% сверх часа. Ракетка включена.
-            Расширенные условия ниже вступят в силу после запуска.
-          </p>}
           <div className="subscription-card__benefits">
             <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-included">
               <h2 id="ph-orbit-included">1 час в день:</h2>
