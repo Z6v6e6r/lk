@@ -19,6 +19,7 @@ import {
   apiCancelBooking,
   apiVerifyBookingCancellation,
   getServ2Origin,
+  isSubscriptionNameLookupId,
   request,
   type ApiResult,
   type ExerciseBooking,
@@ -3568,17 +3569,48 @@ async function requestTournamentFprV5(action: "quote" | "start" | "status" | "re
 }
 
 async function readOwnedTournamentFprRights(signal?: AbortSignal, subscriptionId?: string) {
+  const session = readAuthToken();
+  if (!session || signal?.aborted) return [];
   const owned = await apiFetchSubscriptions({ size: 1000 });
-  if (owned.error || signal?.aborted) return [];
-  return [...new Set(extractItems(owned.data).flatMap(row => {
-    if (!isRecord(row)) return [];
-    const product = isRecord(row.product) ? row.product : null;
-    const refs = [row.productId, row.subscriptionProductId, row.templateId, product?.id, product?.productId]
-      .filter(ref => ref !== undefined && ref !== null);
+  const isCurrent = () => !signal?.aborted && readAuthToken() === session;
+  if (owned.error || !isCurrent()) return [];
+
+  const rights = new Set<string>();
+  const unresolved = new Set<string>();
+  const rejected = new Set<string>();
+  for (const row of extractItems(owned.data)) {
+    if (!isRecord(row)) continue;
     const id = pickSubscriptionLookupId(row);
-    return id && (!subscriptionId || id === subscriptionId) && refs.length > 0
-      && refs.every(ref => ref === RESIDENCY_PRODUCT_ID) ? [id] : [];
-  }))];
+    if (!id || (subscriptionId && id !== subscriptionId)) continue;
+    const records = [row, row.raw, row.subscription, row.clientSubscription, row.clientSub].filter(isRecord);
+    const refs = records.flatMap(record => {
+      const product = isRecord(record.product) ? record.product : null;
+      return [record.productId, record.subscriptionProductId, record.templateId,
+        product?.id, product?.uuid, product?.productId];
+    }).filter(ref => ref !== undefined && ref !== null);
+    if (refs.length > 0) {
+      if (refs.every(ref => typeof ref === "string" && ref.toLowerCase() === RESIDENCY_PRODUCT_ID)) rights.add(id);
+      else rejected.add(id);
+      continue;
+    }
+
+    // Viva ownership lists can omit product identity. Resolve it through the
+    // existing session-bound product reader before asking CUP for an FPR quote.
+    const status = String(row.status ?? "").trim().toUpperCase();
+    if (isSubscriptionNameLookupId(id) && (status === "ACTIVE" || status === "NEW")) unresolved.add(id);
+  }
+  for (const id of rejected) rights.delete(id);
+  const missingIdentities = [...unresolved].filter(id => !rights.has(id) && !rejected.has(id));
+  const lookupConcurrency = 4;
+  for (let offset = 0; offset < missingIdentities.length && isCurrent(); offset += lookupConcurrency) {
+    const batch = missingIdentities.slice(offset, offset + lookupConcurrency);
+    await Promise.all(batch.map(async id => {
+      const lookup = await apiFetchSubscriptioName(id, "", { requireProductId: true }).catch(() => null);
+      const productId = lookup?.data?.productId;
+      if (!lookup?.error && typeof productId === "string" && productId.toLowerCase() === RESIDENCY_PRODUCT_ID) rights.add(id);
+    }));
+  }
+  return isCurrent() ? [...rights] : [];
 }
 
 async function fetchTournamentFprV5Quotes(

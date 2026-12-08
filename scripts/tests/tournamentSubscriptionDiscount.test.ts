@@ -294,6 +294,80 @@ test("LK1 requests an FPR v5 quote only on the enabled route with a bound actor"
   assert.equal(calls, 1);
 });
 
+const residencyProductId = "4037a3a3-e551-4f9a-a9db-1410e46b8635";
+const residencyInstance = "93c5a63d-a14c-43ab-bd61-000000000001";
+
+function loadResidencyRightsDiscovery(
+  content: unknown[],
+  fetchProduct: (...args: unknown[]) => Promise<unknown>,
+  currentToken = () => "fixture-session",
+) {
+  const isRecord = (value: unknown) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  const pickString = (value: Record<string, unknown>, keys: string[]) =>
+    keys.map(key => value[key]).find(entry => typeof entry === "string" && entry.trim()) ?? null;
+  return loadFunction("readOwnedTournamentFprRights", {
+    apiFetchSubscriptions: async () => ({ data: { content }, error: null }),
+    apiFetchSubscriptioName: fetchProduct,
+    isRecord,
+    extractItems: loadFunction("extractItems", { isRecord }),
+    pickSubscriptionLookupId: loadFunction("pickSubscriptionLookupId", { isRecord, pickString }),
+    isSubscriptionNameLookupId: (value: unknown) => typeof value === "string"
+      && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value),
+    readAuthToken: currentToken,
+    RESIDENCY_PRODUCT_ID: residencyProductId,
+  });
+}
+
+test("LK1 requests a 2,750 ₽ FPR quote when Viva lists the active right without a product identity", async () => {
+  const discovery = loadResidencyRightsDiscovery([
+    { subscriptionId: residencyInstance, status: "ACTIVE" },
+    { subscriptionId: "93c5a63d-a14c-43ab-bd61-000000000002", status: "ACTIVE",
+      productId: residencyProductId, raw: { product: { id: "another-product" } } },
+    { subscriptionId: "93c5a63d-a14c-43ab-bd61-000000000003", status: "REFUNDED" },
+  ], async (...args) => {
+    assert.deepEqual(args, [residencyInstance, "", { requireProductId: true }]);
+    return { data: { productId: residencyProductId.toUpperCase() }, error: null };
+  });
+  const quoteActions: unknown[][] = [];
+  const fetchQuotes = loadFunction("fetchTournamentFprV5Quotes", {
+    readOwnedTournamentFprRights: discovery,
+    isRecord: (value: unknown) => Boolean(value) && typeof value === "object" && !Array.isArray(value),
+    isTournamentSubscriptionDiscountQuote,
+    requestTournamentFprV5: async (...args: unknown[]) => {
+      quoteActions.push(args);
+      return { data: { state: "QUOTED", actorClientId: quote.actorClientId, exerciseId: quote.exerciseId,
+        clientSubscriptionId: residencyInstance, tariffId: "fixture:service", baseMinor: 550000, priceMinor: 275000,
+        startsAt: quote.startsAt, durationMinutes: 120, evaluatedAt: now, expiresAt: now + 30_000,
+        quoteDigest: "sha256:" + "1".repeat(64) } };
+    },
+  });
+  const result = await fetchQuotes(quote.exerciseId, quote.actorClientId);
+  assert.deepEqual(quoteActions.map(args => args.slice(0, 4)),
+    [["quote", quote.exerciseId, quote.actorClientId, residencyInstance]]);
+  assert.equal(result.data.quotes[0].amountMinor, 275000);
+});
+
+test("LK1 discards the discovered residency right if the session changed during lookup", async () => {
+  let token = "fixture-session";
+  const discovery = loadResidencyRightsDiscovery([{ subscriptionId: residencyInstance, status: "ACTIVE" }],
+    async () => {
+      token = "another-session";
+      return { data: { productId: residencyProductId }, error: null };
+    }, () => token);
+  assert.deepEqual(await discovery(), []);
+});
+
+test("LK1 keeps regular pricing when the lookup cannot establish the owned residency product", async () => {
+  for (const fetchProduct of [
+    async () => ({ data: { productId: "different-product" }, error: null }),
+    async () => ({ data: { productId: 7 }, error: null }),
+    async () => { throw new Error("Identity service unavailable"); },
+  ]) {
+    const discovery = loadResidencyRightsDiscovery([{ subscriptionId: residencyInstance, status: "NEW" }], fetchProduct);
+    assert.deepEqual(await discovery(), []);
+  }
+});
+
 test("LK1 keeps an FPR v5 price on the proved writer route even without the legacy category heuristic", async () => {
   const ordinary = { ...quote, discountPercent: 50, amountMinor: quote.basePriceMinor - Math.floor(quote.basePriceMinor / 2),
     fprV5QuoteDigest: "sha256:" + "1".repeat(64) };
