@@ -30,6 +30,16 @@ test('real disposable Mongo: majority persistence requires exact IDs, content, i
       identities: [{ connector: 'MAX_BOT', externalUserId: '111', externalChatId: '222' }] } });
     await db.collection('messages').insertOne({ ...selectionMessage });
     assert.equal(await confirm(stationDto, selectionReceipt), false);
+    const contact = { ...dto, kind: 'CONTACT', externalMessageId: 'fixture-contact', phone: '70000000006' };
+    const contactMessage = { ...message, id: 'contact', externalMessageId: contact.externalMessageId,
+      kind: contact.kind, phone: contact.phone };
+    const contactReceipt = { ...receipt, message: { id: contactMessage.id } };
+    await db.collection('messages').insertOne(contactMessage);
+    await db.collection('dialogs').updateOne({ id: 'd' }, { $set: { authStatus: 'VERIFIED' } });
+    await db.collection('clients').updateOne({ id: 'c' }, { $set: { primaryPhone: contact.phone, phones: [contact.phone] } });
+    assert.equal(await confirm(contact, contactReceipt), true);
+    await db.collection('clients').updateOne({ id: 'c' }, { $set: { primaryPhone: '70000000007' } });
+    assert.equal(await confirm(contact, contactReceipt), false);
     await db.collection('serviceMessages').insertOne({ ...selectionMessage });
     assert.equal(await confirm(stationDto, selectionReceipt), true);
     await db.collection('clients').updateOne({ id: 'c' }, { $set: { currentStationId: 'Skolkovo' } });

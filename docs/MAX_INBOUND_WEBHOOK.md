@@ -54,8 +54,8 @@ retry is a separate explicit per-record decision, not a queue reset.
   service never fetches attachments. Other attachments remain in raw metadata and
   have a visible text placeholder. They are not falsely advertised as rendered
   file/audio/video transports.
-- Contacts are content, represented as TEXT with raw metadata. This service does
-  not bind/verify a phone or impersonate the existing CONTACT identity workflow.
+- The legacy path represents contact attachments as TEXT. The optional
+  station confirmation path handles native MAX contact sharing separately.
 - A valid bodyless event is durably REVIEW rather than discarded or assigned a
   fabricated provider MID. It needs separate supported mapping before delivery.
 
@@ -125,6 +125,34 @@ fingerprint and preserve the service drop-in preimage for rollback.
 Provider contracts: [callback event](https://dev.max.ru/docs-api/objects/Update/),
 [keyboard](https://dev.max.ru/docs-api/use-cases/sending-messages/keyboard/),
 [callback answer](https://dev.max.ru/docs-api/methods/POST/answers/).
+
+### Phone confirmation before station selection
+
+The receiver flag `stationContactEnabled` defaults to false. With the flag
+enabled, `/station` in an unverified private chat offers **Поделиться номером**.
+The receiver verifies the MAX signature over the direct contact card and checks
+the contact owner against the sender when MAX includes that field. Typed
+numbers, unsigned contacts and forwarded attachments cannot authorize station
+selection. CUP attaches a supported number to the exact MAX identity. A number
+associated with another profile requires confirmation through support in the
+personal account.
+
+CUP exposes the dedicated `POST /api/support/max/station-contact` integration
+route with `SUPPORT_MAX_STATION_CONTACT_TOKEN`. Provision a separate credential
+in CUP first and as `stationContactIngressToken` in the receiver. Keep the
+receiver flag false until the compatible CUP endpoint and token are ready.
+Use the existing subscription with `message_created` and `message_callback`.
+The receiver opens the station menu after confirming the matching contact
+message, dialog and verified profile in Mongo. It queues the number in its
+private inbox until dispatch ends and retains an event digest in its place.
+
+On an authorized test account, exercise the native button, confirm the
+resulting binding and choose a station. Confirm that a forwarded contact leaves
+the profile unverified. If a CUP write has an uncertain outcome, reconcile it
+before asking the user to share the number again. For rollback, disable
+receiver admission and dispatch of station contacts first. The previous binary
+leaves unfinished records in REVIEW. Keep the inbox for reconciliation before
+restarting the new flow.
 
 ## CUP Support STAGING handoff
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHmac } from 'node:crypto';
 import { Inbox, Dispatcher, mapUpdate, stationButtons } from './core.mjs';
 import { createIngress, createStationService, persistenceConfirmer } from './server.mjs';
 
@@ -26,6 +27,108 @@ function fixture(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return new Inbox(dir, { minFreeBytes: 0 });
 }
+
+const contactToken = 'fixture-bot-credential';
+const fixturePhone = '70000000001';
+function contact() {
+  const raw = command('fixture-contact');
+  const card = `BEGIN:VCARD\r\nVERSION:3.0\r\nTEL;TYPE=cell:+${fixturePhone}\r\nFN:Fixture Contact\r\nEND:VCARD\r\n`;
+  raw.message.body.text = '';
+  raw.message.body.attachments = [{
+    type: 'contact',
+    payload: {
+      vcf_info: card.replaceAll('\r\n', '\\r\\n'),
+      hash: createHmac('sha256', contactToken).update(card).digest('hex'),
+      max_info: { user_id: 111, is_bot: false }
+    }
+  }];
+  return raw;
+}
+
+test('only a directly shared signed contact for the exact sender becomes a station contact', () => {
+  const mapContact = raw => mapUpdate(raw, botId, true, true, true, contactToken);
+  const raw = contact();
+  assert.equal(mapContact(raw).stationContact.phone, fixturePhone);
+  assert.equal(mapContact(raw).stationContact.externalChatId, '222');
+  assert.equal(mapContact(raw).cupTicketMessage, undefined);
+  assert.equal(mapUpdate(raw, botId, true).stationContact, undefined);
+  const withoutContactOwner = contact();
+  delete withoutContactOwner.message.body.attachments[0].payload.max_info;
+  assert.equal(mapContact(withoutContactOwner).stationContact.phone, fixturePhone);
+
+  for (const change of [
+    ({ payload }) => { delete payload.hash; },
+    ({ payload }) => { payload.vcf_info = payload.vcf_info.replace(fixturePhone, '70000000002'); },
+    ({ payload }) => { payload.max_info.user_id = 555; },
+    (_, message) => { message.link = { type: 'forward' }; },
+    (attachment, message) => { message.body.attachments.push(attachment); },
+  ]) {
+    const invalid = contact();
+    change(invalid.message.body.attachments[0], invalid.message);
+    const { ignored, stationContact, contactReceipt } = mapContact(invalid);
+    assert.equal(ignored, 'UNVERIFIED_MAX_CONTACT');
+    assert.equal(stationContact, undefined);
+    assert.ok(contactReceipt.eventDigest);
+  }
+});
+
+test('contact opens the stations only after durable confirmation, survives restart and erases queued phone', async t => {
+  const inbox = fixture(t);
+  const raw = contact();
+  const mapped = mapUpdate(raw, botId, true, true, true, contactToken);
+  inbox.accept(raw, mapped);
+  const filename = path.join(inbox.dir, mapped.key + '.json');
+  assert.equal(JSON.parse(fs.readFileSync(filename)).phase, 'REVIEW', 'old receiver will not dispatch the contact');
+  assert.doesNotMatch(fs.readFileSync(filename, 'utf8'), /VCARD|Fixture Contact/);
+  const calls = [];
+  const station = {
+    contactEnabled: true,
+    async saveContact(action) { calls.push('save'); assert.equal(action.phone, fixturePhone); return { clientId: 'fixture' }; },
+    async confirmContact(action, result) { calls.push('confirm'); assert.equal(result.clientId, 'fixture'); return true; },
+    async reply(action, status) { calls.push(status); assert.equal(action.chatId, '222'); },
+  };
+  const worker = box => new Dispatcher(box, { ready: async () => true, station });
+  await worker(inbox).tick();
+  assert.deepEqual(calls, ['save']);
+  const reopened = new Inbox(inbox.dir, { minFreeBytes: 0 });
+  await worker(reopened).tick();
+  assert.deepEqual(calls, ['save', 'confirm']);
+  await worker(reopened).tick();
+  assert.deepEqual(calls, ['save', 'confirm', 'menu']);
+  assert.equal(reopened.read(mapped.key).phase, 'DELIVERED');
+  assert.doesNotMatch(fs.readFileSync(filename, 'utf8'), new RegExp(fixturePhone));
+  assert.equal(reopened.accept(raw, mapped).duplicate, true);
+  await worker(reopened).tick();
+  assert.deepEqual(calls, ['save', 'confirm', 'menu']);
+});
+
+test('an unconfirmed CUP write never opens the menu', async t => {
+  const inbox = fixture(t);
+  const raw = contact();
+  const mapped = mapUpdate(raw, botId, true, false, false, contactToken);
+  inbox.accept(raw, mapped);
+  const worker = new Dispatcher(inbox, { ready: async () => true, station: {
+    contactEnabled: true, saveContact: async () => ({}), confirmContact: async () => false,
+    reply: async () => assert.fail('CUP persistence was never confirmed')
+  } });
+  await worker.tick();
+  await worker.tick();
+  await worker.tick();
+  assert.equal(inbox.read(mapped.key).reason, 'STATION_CONTACT_UNCONFIRMED');
+});
+
+test('the unverified /station reply offers MAX contact sharing', async () => {
+  const sent = [];
+  const service = createStationService({ botId, stationBotToken: contactToken, stationContactEnabled: true },
+    undefined, async (url, opts) => {
+      if (url.pathname === '/me') return { user_id: 333, is_bot: true };
+      assert.equal(url.searchParams.get('chat_id'), '222');
+      sent.push(JSON.parse(opts.body));
+      return { message: { body: { mid: 'sent-fixture' } } };
+    });
+  await service.reply({ type: 'menu', chatId: '222' }, 'denied');
+  assert.deepEqual(sent[0].attachments[0].payload.buttons, [[{ type: 'request_contact', text: 'Поделиться номером' }]]);
+});
 
 const identity = { connector: 'MAX_BOT', externalUserId: '111', externalChatId: '222' };
 const verifiedClient = { id: 'fixture-client', authStatus: 'VERIFIED', identities: [identity] };
