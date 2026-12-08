@@ -4,7 +4,7 @@ import { getProfileLevelNumericText, getProfileLevelGrade } from "../../utils/pl
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { moscowBookingEndIso } from "../../utils/bookingEndTime";
-import { isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
+import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { isRequestTimeoutError, runWithAbortTimeout } from "../../utils/requestTimeout";
 import { BOOKING_CONVERSION_UNVERIFIED, evaluateBookingConversionEvidence } from "./bookingConversionEvidence";
@@ -11030,7 +11030,7 @@ export default function GamesPage({
             : activeSplitPaymentPromoConfig.shareAmounts.fourPlayers,
         }
         : null,
-    }, { signal: creationController.signal, onRecovery: () => {
+    }, { signal: creationController.signal, recoveryOnly: gameCreationPending, onRecovery: () => {
       if (isCurrentCreation()) {
         setGamePreparationStage("confirmation");
       }
@@ -11047,6 +11047,12 @@ export default function GamesPage({
       if (pending) {
         setGameCreationPending(true);
         setPayError(null);
+      } else if (resolvedPaymentMode === "subscription" && isSplitCreatePreDispatchRefusal(paymentResult.error)) {
+        setGameCreationPending(false);
+        setPayError("Игру не создали. Проверьте стоимость и нажмите «Создать игру» ещё раз.");
+      } else if (isRecordObject(paymentResult.error?.raw) && paymentResult.error.raw.code === "SPLIT_CREATE_RESULT_RETRY_REQUIRED") {
+        setGameCreationPending(false);
+        setPayError(paymentResult.error.message);
       } else if (resolvedPaymentMode === "subscription" && isSplitCreateVivaTokenRefreshRefusal(paymentResult.error)) {
         setGameCreationPending(false);
         setPayError("Авторизация сервиса бронирования обновляется. Подождите несколько секунд и повторите попытку.");
@@ -11369,6 +11375,7 @@ export default function GamesPage({
     previewSubscriptionUsageShadow,
     subscriptionUsageShadowCreatePreview,
     subscriptionUsageShadowEnabled,
+    gameCreationPending,
   ]);
 
   const submitSplitGamePayment = useCallback(async (
@@ -11794,6 +11801,14 @@ export default function GamesPage({
       void previewSubscriptionUsageShadow(subscriptionUsageShadowCreatePreview);
       return;
     }
+    if (gameCreationPending) {
+      if (!selectedSplitSubscriptionId) {
+        setPayError("Выберите абонемент исходной попытки, чтобы проверить создание игры.");
+        return;
+      }
+      void submitSplitGamePayment("subscription", selectedSplitSubscriptionId);
+      return;
+    }
     if (splitPaymentSelected) {
       if (splitCheckoutMode === "subscription" && splitHasSubscriptionPaymentOptions) {
         if (splitHasSubscriptionPaymentOptions && !selectedSplitSubscriptionId) {
@@ -11808,6 +11823,7 @@ export default function GamesPage({
     }
     void handleMasterServicePay();
   }, [
+    gameCreationPending,
     splitPaymentSelected,
     splitCheckoutMode,
     splitHasSubscriptionPaymentOptions,
