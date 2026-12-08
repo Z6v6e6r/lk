@@ -76,15 +76,15 @@
   font-size: 15px;
 }
 
-.ph-orbit .ph-orbit__benefits--v7 .ph-orbit__discounts ul {
+.ph-orbit .ph-orbit__discounts ul {
   gap: 18px;
 }
 
-.ph-orbit .ph-orbit__benefits--v7 .ph-orbit__discounts li {
+.ph-orbit .ph-orbit__discounts li {
   column-gap: 12px;
 }
 
-.ph-orbit .ph-orbit__benefits--v7 .subscription-card__rental ul {
+.ph-orbit .subscription-card__rental ul {
   gap: 10px;
 }
 
