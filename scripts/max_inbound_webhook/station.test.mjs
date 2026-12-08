@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHmac } from 'node:crypto';
 import { Inbox, Dispatcher, mapUpdate, stationButtons } from './core.mjs';
-import { createIngress, createStationService, persistenceConfirmer } from './server.mjs';
+import { createIngress, createStationService, persistenceConfirmer, validateStationContactConfiguration } from './server.mjs';
 
 const botId = '333';
 const secret = 'a'.repeat(64);
@@ -115,6 +115,29 @@ test('an unconfirmed CUP write never opens the menu', async t => {
   await worker.tick();
   await worker.tick();
   assert.equal(inbox.read(mapped.key).reason, 'STATION_CONTACT_UNCONFIRMED');
+});
+
+test('station contact accepts a dedicated token on legacy and credentialed CUP ingress', () => {
+  const dedicated = 'a'.repeat(43);
+  const legacy = { stationContactEnabled: true, stationBotToken: 'fixture-station-bot', stationContactIngressToken: dedicated };
+
+  assert.doesNotThrow(() => validateStationContactConfiguration(legacy));
+  assert.doesNotThrow(() => validateStationContactConfiguration({ ...legacy, ingressToken: 'b'.repeat(43) }));
+  assert.doesNotThrow(() => validateStationContactConfiguration({ stationContactEnabled: false }));
+
+  for (const invalid of [
+    { stationContactIngressToken: undefined },
+    { stationContactIngressToken: 'short' },
+    { stationBotToken: undefined },
+    { ingressToken: dedicated },
+    { webhookSecret: dedicated },
+    { stationBotToken: dedicated },
+    { mediaIngressToken: dedicated },
+    { cupStagingHandoff: { proofKey: dedicated } },
+    { cupStagingTicketReplies: { key: dedicated } },
+  ]) {
+    assert.throws(() => validateStationContactConfiguration({ ...legacy, ...invalid }), /STATION_CONTACT_CONFIGURATION/);
+  }
 });
 
 test('the unverified /station reply offers MAX contact sharing', async () => {
