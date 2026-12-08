@@ -3,6 +3,7 @@ import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds.ts';
 export const ORBIT_OFFER_KEY = 'orbit';
 export const ORBIT_PATH = '/orbit';
 const ORBIT_CHECKOUT_RETURN_PARAM = 'phCheckoutReturn';
+export const ORBIT_V7_TERMS = import.meta.env?.VITE_ORBIT_V7_TERMS === 'true';
 export const ORBIT_PRICE_MINOR = 1_480_000;
 export const ORBIT_STUDIOS = [
   { id: '0ee051b1-53e2-443f-941c-9168e7b22245', name: 'Люберцы' },

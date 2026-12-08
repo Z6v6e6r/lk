@@ -8,10 +8,16 @@ import orbitLogoUrl from './assets/plan-art/orbit.svg';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 import { openCheckoutStatus, resumeCheckout, startCheckout, startOrbitLinkCheckout } from './zeroCheckoutMount';
 import { canOpenZeroOffer, hasZeroAttempt, loadZeroOfferQuote, orbitSaleEnabled } from './zeroCheckoutPayment';
-import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS } from './orbitOffer';
+import { ORBIT_OFFER_KEY, ORBIT_PRICE_MINOR, ORBIT_STUDIOS, ORBIT_V7_TERMS } from './orbitOffer';
 import './orbit.css';
 
 const formatPrice = (minor: number) => new Intl.NumberFormat('ru-RU').format(minor / 100) + ' ₽';
+const extraFormats = [
+  { icon: 'training', label: 'Игра + тренер' },
+  { icon: 'group', label: 'Групповые тренировки' },
+  { icon: 'tournament', label: 'Турниры ПадлхАБ' },
+  { icon: 'friends-time', label: 'Лига «Время на друзей»' },
+] as const;
 
 export function OrbitSubscriptionPage() {
   const [quoted, setQuoted] = useState(false);
@@ -104,21 +110,30 @@ export function OrbitSubscriptionPage() {
               }}>{quoteFailed ? 'Обновить условия' : quoted ? 'Оформить подписку' : 'Проверяем условия…'}</button>
               : !returning && <p className="subscription-card__availability" role="status">Продажа пока закрыта.</p>}
 
+          {!ORBIT_V7_TERMS && <p className="subscription-card__availability">
+            Сейчас на открытых играх на четверых действуют 1 час в день и скидка 30% сверх часа. Ракетка включена.
+            Расширенные условия ниже вступят в силу после запуска.
+          </p>}
           <div className="subscription-card__benefits">
             <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-included">
               <h2 id="ph-orbit-included">1 час в день:</h2>
               <ul>
                 <li>
                   <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls.game} alt="" />
-                  <span>Создание открытой игры на четверых или участие в ней</span>
+                  <span>Создание открытой игры или участие в ней</span>
                 </li>
+                {extraFormats.map(({ icon, label }) => <li key={icon}>
+                  <img className="subscription-card__benefit-icon" src={subscriptionBenefitIconUrls[icon]} alt="" />
+                  <span>{label}</span>
+                </li>)}
               </ul>
             </section>
 
-            <section className="subscription-card__benefit-group" aria-labelledby="ph-orbit-extra">
+            <section className="subscription-card__benefit-group ph-orbit__discounts" aria-labelledby="ph-orbit-extra">
               <h2 id="ph-orbit-extra">Сверх 1 часа:</h2>
               <ul>
-                <li><b>30%</b><span>Скидка на создание открытой игры на четверых или участие в ней</span></li>
+                <li><b>30%</b><span>Скидка на создание открытой игры или участие в ней</span></li>
+                <li><b>50%</b><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>
               </ul>
             </section>
 
@@ -126,6 +141,7 @@ export function OrbitSubscriptionPage() {
               <h2 id="ph-orbit-rental">На время игры:</h2>
               <ul>
                 <li><span>Ракетка</span><span className="subscription-card__included" role="img" aria-label="Включено" /></li>
+                <li><span>Полотенце</span><span className="subscription-card__included" role="img" aria-label="Включено" /></li>
               </ul>
             </section>
           </div>
