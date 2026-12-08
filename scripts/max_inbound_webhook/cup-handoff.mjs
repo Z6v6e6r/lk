@@ -74,7 +74,8 @@ export function cupHandoffConfig(config) {
   requireValue(settings.proofUrl === CUP_PROOF_URL && typeof config.stationBotToken === 'string'
     && numericId(config.botId) === config.botId
     && typeof settings.proofKey === 'string' && /^[A-Za-z0-9_-]{43,}$/.test(settings.proofKey)
-    && ![config.webhookSecret, config.stationBotToken, config.ingressToken, config.mediaIngressToken].includes(settings.proofKey),
+    && ![config.webhookSecret, config.stationBotToken, config.ingressToken, config.mediaIngressToken,
+      config.stationContactIngressToken].includes(settings.proofKey),
   'CUP_HANDOFF_CONFIGURATION');
   const proofKey = Buffer.from(settings.proofKey, 'base64url');
   requireValue(proofKey.length >= 32 && proofKey.toString('base64url') === settings.proofKey, 'CUP_HANDOFF_CONFIGURATION');

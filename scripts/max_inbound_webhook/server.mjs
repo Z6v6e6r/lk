@@ -36,7 +36,8 @@ export function dispatchHealth(dispatcher, pauseReader = readDispatchPause) {
 }
 
 export const MAX_BODY = 65_536;
-export function createIngress({ secret, botId, inbox, stationEnabled = false, cupHandoffEnabled = false, cupTicketsEnabled = false, notify = () => {}, health = () => ({}) }) {
+export function createIngress({ secret, botId, inbox, stationEnabled = false, cupHandoffEnabled = false, cupTicketsEnabled = false,
+  stationContactToken, notify = () => {}, health = () => ({}) }) {
   need(validSecret(secret), 'SECRET_CONFIGURATION');
   return http.createServer(async (req, res) => {
     const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -50,7 +51,8 @@ export function createIngress({ secret, botId, inbox, stationEnabled = false, cu
     try {
       for await (const chunk of req) { bytes += chunk.length; if (bytes > MAX_BODY) { reply(413, { ok: false }); req.destroy(); return; } chunks.push(chunk); }
       const raw = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const mapped = mapUpdate(raw, botId, stationEnabled, cupHandoffEnabled, cupTicketsEnabled); const result = inbox.accept(raw, mapped);
+      const mapped = mapUpdate(raw, botId, stationEnabled, cupHandoffEnabled, cupTicketsEnabled, stationContactToken);
+      const result = inbox.accept(raw, mapped);
       reply(200, { ok: true, accepted: true, duplicate: result.duplicate }); notify();
     } catch (e) {
       const capacity = ['DISK_CAPACITY', 'INBOX_CAPACITY', 'ENOSPC', 'EIO'].includes(e.code ?? e.message);
@@ -91,6 +93,22 @@ export function createStationService(config, db, request = jsonFetch) {
     botIdentityChecked = true;
   }
   return {
+    contactEnabled: config.stationContactEnabled === true,
+    async saveContact({ externalUserId, externalChatId, externalMessageId, phone }) {
+      await verifyBotIdentity();
+      const saved = await request('http://127.0.0.1:3000/api/support/max/station-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-max-station-contact-token': config.stationContactIngressToken },
+        body: JSON.stringify({ externalUserId, externalChatId, externalMessageId, phone }),
+      }, [201, 409]);
+      if (saved?.code === 'MAX_STATION_CONTACT_CONFLICT') return null;
+      need([saved?.clientId, saved?.dialogId, saved?.messageId].every(value =>
+        typeof value === 'string' && value.length > 0), 'STATION_CONTACT_RECEIPT');
+      return { clientId: saved.clientId, dialogId: saved.dialogId, message: { id: saved.messageId } };
+    },
+    confirmContact: (contact, receipt) => persistenceConfirmer(db, config.mongo)({
+      ...contact, kind: 'CONTACT',
+    }, receipt),
     async verifiedOwner({ userId, chatId }) {
       const url = new URL('http://127.0.0.1:3000/api/support/clients/resolve');
       url.search = new URLSearchParams({ connector: 'MAX_BOT', externalUserId: userId, externalChatId: chatId });
@@ -112,12 +130,22 @@ export function createStationService(config, db, request = jsonFetch) {
     async reply(action, outcome) {
       await verifyBotIdentity();
       const url = new URL(action.type === 'menu' ? '/messages' : '/answers', maxApiOrigin);
-      const text = outcome === 'denied'
-        ? 'Чтобы сменить станцию, сначала подтвердите номер телефона в поддержке.'
-        : outcome === 'saved'
-          ? `Станция ${action.dto.selectedStationName} сохранена. Теперь можете написать сообщение для администратора.`
-          : 'Выберите станцию, чтобы мы направили обращение нужному администратору.';
-      const attachments = outcome === 'menu' ? [{ type: 'inline_keyboard', payload: { buttons: stationButtons() } }] : [];
+      const requestContact = outcome === 'denied' && config.stationContactEnabled === true && action.type === 'menu';
+      let text = 'Выберите станцию, чтобы мы направили обращение нужному администратору.';
+      if (requestContact) {
+        text = 'Чтобы выбрать станцию, нажмите «Поделиться номером». После подтверждения покажем список станций.';
+      } else if (outcome === 'denied') {
+        text = config.stationContactEnabled
+          ? 'Чтобы подтвердить номер и выбрать станцию, отправьте команду /station.'
+          : 'Чтобы сменить станцию, сначала подтвердите номер телефона в поддержке.';
+      } else if (outcome === 'contact-conflict') {
+        text = 'Не удалось подтвердить номер для этого чата. Обратитесь в поддержку через личный кабинет.';
+      } else if (outcome === 'saved') {
+        text = `Станция ${action.dto.selectedStationName} сохранена. Теперь можете написать сообщение для администратора.`;
+      }
+      const buttons = requestContact ? [[{ type: 'request_contact', text: 'Поделиться номером' }]]
+        : outcome === 'menu' ? stationButtons() : undefined;
+      const attachments = buttons ? [{ type: 'inline_keyboard', payload: { buttons } }] : [];
       const message = { text, attachments };
       if (action.type === 'menu') url.searchParams.set('chat_id', action.chatId);
       else url.searchParams.set('callback_id', action.callbackId);
@@ -134,6 +162,7 @@ export function createStationService(config, db, request = jsonFetch) {
 export function persistenceConfirmer(db, collections, { waitMs = 15000, sleepMs = 300 } = {}) {
   return async (dto, receipt) => {
       const selection = dto.kind === 'STATION_SELECTION';
+      const contact = dto.kind === 'CONTACT';
       const messageCollection = selection ? collections.serviceMessages : collections.messages;
       if (!messageCollection) return false;
       const start = performance.now(), deadline = start + (waitMs || 15000);
@@ -148,7 +177,8 @@ export function persistenceConfirmer(db, collections, { waitMs = 15000, sleepMs 
         const message = await db.collection(messageCollection).findOne({ id: receipt.message.id }, opts());
         if (message && message.connector === 'MAX_BOT' && message.direction === 'INBOUND'
           && message.externalMessageId === dto.externalMessageId && message.externalUserId === dto.externalUserId
-          && message.externalChatId === dto.externalChatId && message.text === dto.text
+          && message.externalChatId === dto.externalChatId &&
+          (contact ? message.kind === dto.kind && message.phone === dto.phone : message.text === dto.text)
           && canonical((message.attachments ?? []).map(x => ({ type: x.type, url: x.url }))) === canonical((dto.attachments ?? []).map(x => ({ type: x.type, url: x.url })))
           && message.dialogId === receipt.dialogId && message.clientId === receipt.clientId) {
           const dialog = await db.collection(collections.dialogs).findOne({ id: receipt.dialogId, clientId: receipt.clientId }, opts());
@@ -156,8 +186,10 @@ export function persistenceConfirmer(db, collections, { waitMs = 15000, sleepMs 
           const stationMatches = !selection || (receipt.stationId
             && message.kind === dto.kind && message.stationId === receipt.stationId && dialog?.stationId === receipt.stationId
             && client?.currentStationId === receipt.stationId && client.authStatus === 'VERIFIED');
+          const contactMatches = !contact || (dialog?.authStatus === 'VERIFIED' &&
+            client?.authStatus === 'VERIFIED' && client.primaryPhone === dto.phone && client.phones?.includes(dto.phone));
           if (dialog && client && typeof dialog.updatedAt === 'string' && dialog.updatedAt >= message.createdAt
-            && stationMatches && Array.isArray(client.identities) && client.identities.some(x => x.connector === 'MAX_BOT' && x.externalUserId === dto.externalUserId && x.externalChatId === dto.externalChatId)) return true;
+            && stationMatches && contactMatches && Array.isArray(client.identities) && client.identities.some(x => x.connector === 'MAX_BOT' && x.externalUserId === dto.externalUserId && x.externalChatId === dto.externalChatId)) return true;
         }
         if (!waitMs) break;
         await new Promise(resolve => setTimeout(resolve, Math.min(sleepMs, Math.max(0, deadline - performance.now()))));
@@ -180,6 +212,12 @@ export async function main() {
     /^[A-Za-z0-9_-]{32,2048}$/.test(config.mediaIngressToken)), 'MEDIA_TOKEN_CONFIGURATION');
   need(config.stationBotToken === undefined || (typeof config.stationBotToken === 'string'
     && /^[\x21-\x7e]{16,2048}$/.test(config.stationBotToken)), 'STATION_TOKEN_CONFIGURATION');
+  need(config.stationContactEnabled === undefined || (typeof config.stationContactEnabled === 'boolean' &&
+    (!config.stationContactEnabled || (config.stationBotToken && config.ingressToken &&
+      typeof config.stationContactIngressToken === 'string' && /^[A-Za-z0-9_-]{32,2048}$/.test(config.stationContactIngressToken) &&
+      ![config.ingressToken, config.webhookSecret, config.stationBotToken, config.mediaIngressToken,
+        config.cupStagingHandoff?.proofKey, config.cupStagingTicketReplies?.key].includes(config.stationContactIngressToken)))),
+  'STATION_CONTACT_CONFIGURATION');
   need(config.mongo?.messages && config.mongo?.dialogs && config.mongo?.clients && config.mongo?.uri && config.mongo?.db, 'MONGO_CONFIGURATION');
   need(!config.stationBotToken || (typeof config.mongo.serviceMessages === 'string' && config.mongo.serviceMessages.length > 0
     && config.mongo.serviceMessages !== config.mongo.messages), 'STATION_COLLECTION_CONFIGURATION');
@@ -203,7 +241,9 @@ export async function main() {
   });
   const server = createIngress({ secret: config.webhookSecret, botId: config.botId, inbox,
     stationEnabled: Boolean(station), cupHandoffEnabled: Boolean(cupHandoff), cupTicketsEnabled: Boolean(cupTickets),
-    health: () => ({ ...dispatchHealth(dispatcher), stationEnabled: Boolean(station), cupHandoffEnabled: Boolean(cupHandoff), cupTicketsEnabled: Boolean(cupTickets) }) });
+    stationContactToken: config.stationContactEnabled ? config.stationBotToken : undefined,
+    health: () => ({ ...dispatchHealth(dispatcher), stationEnabled: Boolean(station), cupHandoffEnabled: Boolean(cupHandoff), cupTicketsEnabled: Boolean(cupTickets),
+      stationContactEnabled: Boolean(station?.contactEnabled) }) });
   server.maxConnections = 64; server.keepAliveTimeout = 2000; server.requestTimeout = 15_000; server.headersTimeout = 10_000; server.maxHeadersCount = 32;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(18941, '127.0.0.1', resolve); });
   let stopping = false;
