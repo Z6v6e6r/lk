@@ -5,7 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { bookingEndIso, moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
 import { isRequestTimeoutError, runWithAbortTimeout } from '../../src/utils/requestTimeout.ts';
-import { isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
+import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
 
 const source = fs.readFileSync('src/components/games/GamesPage.tsx', 'utf8');
 const file = ts.createSourceFile('GamesPage.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -62,7 +62,7 @@ function harness(stage) {
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     resolveSubscriptionCategoryDailyLimitErrorMessage: () => null,
-    isSplitCreateVivaTokenRefreshRefusal,
+    isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal,
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
@@ -86,7 +86,7 @@ function harness(stage) {
   };
   vm.createContext(context);
   for (const name of ['resolveCurrentClientProfile', 'revalidateSelectedSlotForPayment', 'prepareGamePayment',
-    'handleSplitGamePay', 'submitSplitGamePayment', 'handleMasterServicePay']) {
+    'handleSplitGamePay', 'submitSplitGamePayment', 'handleMasterServicePay', 'handleCreateSubmit']) {
     const callback = declarations.get(name).initializer.arguments[0].getText(file);
     vm.runInContext(emit(`globalThis.${name} = ${callback}`), context);
   }
@@ -223,6 +223,30 @@ test('token refresh restores the create button and displays a manual retry witho
   assert.equal(h.visual().disabled, false);
   assert.equal(h.state.cardPayloads.length, 0);
   assert.equal(h.state.writes, 1);
+});
+
+test('the check button keeps the original subscription even if the organiser selected whole-court payment', async () => {
+  const h = harness('slot');
+  h.context.gameCreationPending = true;
+  h.context.splitPaymentSelected = false;
+  h.context.hasPendingPadelSplitCreate = () => true;
+  h.context.apiPayMasterService = async () => assert.fail('the check button must not create another booking');
+  let checks = 0;
+  h.context.apiCreatePadelSplitGamePayment = async (params, options) => {
+    assert.equal(params.paymentMode, 'subscription');
+    assert.equal(options.recoveryOnly, true);
+    checks++;
+    return { data: null, status: 409, error: { status: 409, raw: {
+      code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', operationId: 'original-operation',
+    } } };
+  };
+  assert.equal(h.visual().label, 'Проверить создание игры');
+  h.context.handleCreateSubmit();
+  await flush();
+  assert.equal(checks, 1);
+  assert.equal(h.context.gameCreationPending, false);
+  assert.match(h.state.error, /нажмите «Создать игру» ещё раз/);
+  assert.equal(h.state.cardPayloads.length, 0);
 });
 
 test('late confirmed result completes one LK card with original paymentRef and draft metadata', async () => {
