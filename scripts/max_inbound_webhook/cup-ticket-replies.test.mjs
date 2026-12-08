@@ -114,6 +114,7 @@ test('an ambiguous provider send is recorded once and the service requires a sep
   const handoff = { verifiedDialog: async () => true, sendMessage: async () => { throw Error('provider lost response'); } };
   assert.equal(cupTicketReplyKey({}, handoff), undefined);
   assert.throws(() => cupTicketReplyKey({ cupStagingTicketReplies: { enabled: true, key }, stationBotToken: key }, handoff), /CONFIGURATION/);
+  assert.throws(() => cupTicketReplyKey({ cupStagingTicketReplies: { enabled: true, key }, stationContactIngressToken: key }, handoff), /CONFIGURATION/);
   const claim = { id: randomUUID(), lease: randomUUID(), chat, subject, number: 'PDH-12', body: 'Staff reply' };
   const calls = [];
   const worker = createCupTicketReplies(key, handoff, async (url, init) => {

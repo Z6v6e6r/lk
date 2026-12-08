@@ -216,7 +216,7 @@ export async function main() {
     (!config.stationContactEnabled || (config.stationBotToken && config.ingressToken &&
       typeof config.stationContactIngressToken === 'string' && /^[A-Za-z0-9_-]{32,2048}$/.test(config.stationContactIngressToken) &&
       ![config.ingressToken, config.webhookSecret, config.stationBotToken, config.mediaIngressToken,
-        config.cupStagingHandoff?.proofKey].includes(config.stationContactIngressToken)))),
+        config.cupStagingHandoff?.proofKey, config.cupStagingTicketReplies?.key].includes(config.stationContactIngressToken)))),
   'STATION_CONTACT_CONFIGURATION');
   need(config.mongo?.messages && config.mongo?.dialogs && config.mongo?.clients && config.mongo?.uri && config.mongo?.db, 'MONGO_CONFIGURATION');
   need(!config.stationBotToken || (typeof config.mongo.serviceMessages === 'string' && config.mongo.serviceMessages.length > 0

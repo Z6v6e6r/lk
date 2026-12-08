@@ -30,7 +30,7 @@ export function cupTicketReplyKey(config, handoff) {
   if (value?.enabled !== true || !handoff || typeof key !== 'string' ||
       !/^[A-Za-z0-9_-]{43}$/.test(key) || Buffer.from(key, 'base64url').toString('base64url') !== key ||
       [config.webhookSecret, config.stationBotToken, config.ingressToken, config.mediaIngressToken,
-        config.cupStagingHandoff?.proofKey].includes(key)) throw Error('CUP_TICKET_REPLY_CONFIGURATION');
+        config.cupStagingHandoff?.proofKey, config.stationContactIngressToken].includes(key)) throw Error('CUP_TICKET_REPLY_CONFIGURATION');
   return key;
 }
 
