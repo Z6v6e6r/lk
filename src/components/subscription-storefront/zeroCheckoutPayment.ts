@@ -1,4 +1,4 @@
-import { isDirectRecoveryProduct, readClosedDirectCheckout, readClosedOrbitCheckout } from './directCheckoutRecovery';
+import { isDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
 import { withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscriptionPromoAttemptKey } from './promoCodeAttempt';
@@ -559,22 +559,42 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     }
     if (!attempt.transactionId) return pending;
     const path = `${API_BASE}/end-user/api/v2/${TENANT_KEY}`;
-    const state = await request<{ transactionStatus?: string }>(`${path}/transactions/${encodeURIComponent(attempt.transactionId)}/status`, {
+    const statusRequest = request<{ transactionStatus?: string }>(`${path}/transactions/${encodeURIComponent(attempt.transactionId)}/status`, {
       method: 'GET', auth: true, retries: 0, cache: 'no-store',
     });
-    if (!current()) return pending;
-    if (!state.error && state.data?.transactionStatus === 'PAID') {
+    // Leave time for the account-bound Orbit lookup when the public status probe stalls.
+    const state = await (isOrbit ? withZeroDeadline(statusRequest, 3000).catch(() => null) : statusRequest);
+    if (!current() || !isOrbit && state?.error) return pending;
+    const transactionStatus = state?.error ? undefined : state?.data?.transactionStatus;
+    if (transactionStatus === 'PAID') {
       saveAttempt({ ...attempt, state: 'paid' });
       return paid;
     }
-    if (mode === 'status-only') return isOrbit ? releaseClosedDirectAttempt(readClosedOrbitCheckout) : pending;
-    if (state.error || attempt.state !== 'pending') return pending;
-    if (!['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(state.data?.transactionStatus || '')) return pending;
-    const operation = await request<unknown>(`${path}/operations/${encodeURIComponent(attempt.transactionId)}`, {
-      method: 'GET', auth: true, retries: 0, cache: 'no-store',
-    });
-    if (!current() || operation.error) return pending;
-    const paymentUrl = parseZeroOperationLink(operation.data);
-    return paymentUrl ? { status: 'redirect' as const, paymentUrl } : pending;
+    const activeStatus = ['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(transactionStatus || '');
+    if (!isOrbit && mode === 'resume' && activeStatus) {
+      const operation = await request<unknown>(`${path}/operations/${encodeURIComponent(attempt.transactionId)}`, {
+        method: 'GET', auth: true, retries: 0, cache: 'no-store',
+      });
+      if (!current()) return pending;
+      const paymentUrl = operation.error ? null : parseZeroOperationLink(operation.data);
+      if (paymentUrl) return { status: 'redirect' as const, paymentUrl };
+    }
+    if (!isOrbit) return pending;
+    const sharedRawBeforeProof = window.localStorage.getItem(accountKey);
+    let custody;
+    try { custody = JSON.parse(sharedRawBeforeProof || 'null'); } catch { return pending; }
+    if (custody && (custody.kind !== 'ordinary' || custody.paid === true
+      || custody.transactionId && custody.transactionId !== transactionId
+      || !(custody.transactionId === transactionId || custody.paymentRef === paymentRef))) return pending;
+    const orbitCurrent = () => current() && window.localStorage.getItem(accountKey) === sharedRawBeforeProof;
+    const orbitState = await readOrbitCheckoutState(attempt.transactionId, orbitCurrent);
+    if (!orbitCurrent() || !orbitState) return pending;
+    if (orbitState.state === 'active') {
+      const terminalStatus = ['CANCELLED', 'CANCELED', 'EXPIRED', 'FAILED', 'REFUND', 'REFUNDED', 'REJECTED']
+        .includes(transactionStatus || '');
+      return attempt.state === 'pending' && !terminalStatus && mode === 'resume'
+        ? { status: 'redirect' as const, paymentUrl: orbitState.paymentUrl } : pending;
+    }
+    return releaseClosedDirectAttempt(async () => orbitCurrent());
   });
 }
