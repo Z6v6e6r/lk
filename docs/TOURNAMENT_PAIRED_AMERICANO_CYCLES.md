@@ -43,7 +43,7 @@ node --experimental-strip-types scripts/patch_paired_americano_cycles.mjs \
 ```
 
 Получите свежий приватный flow из 147 по штатному workflow. Проверьте два
-изменённых function nodes (prepare и recalculate), две входящие связи к ним,
+изменённых function nodes (prepare и recalculate), все входящие связи к ним,
 новые nodes проверки профиля и корректность ACK после Mongo. Порядок
 активации — Node-RED, затем одноимённая сборка ЛК1. Контроль после выпуска —
 три круга, перечитывание счетов, один круг при двух одновременных стартах и

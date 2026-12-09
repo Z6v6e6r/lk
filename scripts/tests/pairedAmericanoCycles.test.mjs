@@ -5,12 +5,17 @@ import { BSON, MongoClient } from 'mongodb';
 import { buildTournamentAutoFinish } from '../patch_tournament_auto_finish.mjs';
 import { AUTO_FINISH_NODES } from '../lib/tournamentAutoFinishNodes.mjs';
 import { planTournamentAutoFinish } from '../lib/tournamentAutoFinish.mjs';
+import { TOURNAMENT_WRITE_FIELDS } from '../lib/communityMonthlyFinalization.mjs';
 import { patchTournamentResultsPersistence } from '../nodered_tournament_persistence_patch.mjs';
 import { buildPairedAmericanoCycles } from '../patch_paired_americano_cycles.mjs';
 import { createPairedAmericanoRounds, serializeAmericanoRounds } from '../../src/components/tournaments/americanoLab.ts';
 import { readPairedAmericanoCycles, resolveTournamentLifecycleParams } from '../../src/components/tournaments/tournamentLifecycle.ts';
 
 const read = name => readFileSync(new URL('../nodered_games_nodes/' + name + '.js', import.meta.url), 'utf8');
+const monthlySource = name => readFileSync(new URL('../nodered_community_monthly_nodes/tournament_write_' + name + '.js', import.meta.url), 'utf8');
+const recalculate = read('fn_tournament_recalculate')
+  .replace('const body = msg.req?.body || {};', monthlySource('header').replace('MONTHLY_WRITE_FIELDS', JSON.stringify(TOURNAMENT_WRITE_FIELDS)) + '\nconst body = msg.req?.body || {};')
+  .replace(/return msg;\s*$/, monthlySource('tail') + '\nreturn msg;');
 const tab = { id: 'tab', type: 'tab', label: 'LK Tournaments' };
 const node = (id, type, name, wires, extra) => ({ id, type, name, wires, z: tab.id, ...extra });
 const createSource = node('create-http', 'http in', 'Create', [[AUTO_FINISH_NODES.prepare]], { url: '/lk/tournaments/americano' });
@@ -18,9 +23,10 @@ const resultsFind = node('find', 'mongodb4', 'Find tournament', [[AUTO_FINISH_NO
 const resultsSource = node('results-http', 'http in', 'Results', [['find']], { url: '/lk/tournaments/americano/results' });
 const flow = () => [
   tab, createSource, resultsSource, resultsFind,
+  node('canonical-create', 'function', 'Canonical tournament creation', [[], [AUTO_FINISH_NODES.prepare]]),
   node(AUTO_FINISH_NODES.prepare, 'function', 'Prepare', [[AUTO_FINISH_NODES.ack], ['response']], { func: read('fn_tournament_prepare') }),
   node(AUTO_FINISH_NODES.ack, 'function', 'ACK', [['response']], { func: read('fn_tournament_save_ack') }),
-  node(AUTO_FINISH_NODES.write, 'function', 'Recalculate ratings & totals', [['args-doc', 'response']], { func: read('fn_tournament_recalculate') }),
+  node(AUTO_FINISH_NODES.write, 'function', 'Recalculate ratings & totals', [['args-doc', 'response']], { func: recalculate }),
   node('args-doc', 'change', 'Mongo update doc', [['args']], { rules: [] }),
   node('args', 'function', 'Update tournament -> mongodb4 args', [['update']]),
   node('update', 'mongodb4', 'Update tournament', [], { collection: 'tournaments', operation: 'updateOne' }),
@@ -84,6 +90,9 @@ test('patch requires the existing guarded graph and leaves the acknowledgement n
   assert.throws(() => buildPairedAmericanoCycles(baseline.filter(node => node.id !== 'find')), /GRAPH_MISMATCH/);
   assert.deepEqual(candidate.find(node => node.id === AUTO_FINISH_NODES.ack), baseline.find(node => node.id === AUTO_FINISH_NODES.ack));
   assert.deepEqual(candidate.find(node => node.id === 'create-http').wires, [['lk_paired_americano_create_auth']]);
+  assert.deepEqual(candidate.find(node => node.id === 'canonical-create').wires, [[], ['lk_paired_americano_create_auth']]);
+  assert.throws(() => buildPairedAmericanoCycles(baseline.map(node =>
+    node.id === 'canonical-create' ? { ...node, disabled: true } : node)), /GRAPH_MISMATCH/);
   assert.deepEqual(candidate.find(node => node.id === 'find').wires, [['lk_paired_americano_results_auth']]);
 });
 

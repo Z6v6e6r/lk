@@ -18,6 +18,7 @@ const ids = {
 const prepareAnchor = 'const input = msg.payload;';
 const writeAnchor = 'const result = (() => {';
 const afterRecalculate = 'const set = result.mongoUpdate.$set;';
+const beforeCollectingScores = 'const results = Array.isArray(body.results) ? body.results : [];';
 
 function replaceExactly(source, before, after) {
   if (source.split(before).length !== 2) throw new Error('PAIRED_AMERICANO_FUNCTION_PREIMAGE_MISMATCH');
@@ -59,7 +60,6 @@ if (cycleError) {
   return msg;
 }
 if (cycle) {
-  msg.payload = [{ ...original, rounds: cycle.rounds }];
   msg.req = { ...msg.req, body: { ...msg.req.body, params: cycle.params, results: cycle.results } };
 } else if (msg.req?.body?.params) {
   delete msg.req.body.params.pairedAmericanoCycles;
@@ -67,7 +67,10 @@ if (cycle) {
 }
 `;
   const prepared = replaceExactly(source, writeAnchor, writePrelude + writeAnchor);
-  return replaceExactly(prepared, afterRecalculate, afterRecalculate + '\nif (cycle) pairedCycleProject(result, cycle);');
+  // Both persistence guards must snapshot the stored rounds before recalculation sees the candidate.
+  const recalculate = replaceExactly(prepared, beforeCollectingScores,
+    'if (cycle) tournament.rounds = cycle.rounds;\n' + beforeCollectingScores);
+  return replaceExactly(recalculate, afterRecalculate, afterRecalculate + '\nif (cycle) pairedCycleProject(result, cycle);');
 }
 
 export function buildPairedAmericanoCycles(flow) {
@@ -92,12 +95,13 @@ export function buildPairedAmericanoCycles(flow) {
 
   function intercept(target, guard) {
     const predecessors = candidate.filter(node => node.wires?.flat().includes(target.id));
-    if (predecessors.length !== 1 || predecessors[0].z !== target.z || predecessors[0].disabled === true
-        || predecessors[0].wires.flat().filter(id => id === target.id).length !== 1) {
+    if (!predecessors.length || predecessors.some(node => node.z !== target.z || node.disabled === true
+        || node.wires.flat().filter(id => id === target.id).length !== 1)) {
       throw new Error('PAIRED_AMERICANO_WRITER_GRAPH_MISMATCH');
     }
-    const source = predecessors[0];
-    source.wires = source.wires.map(output => output.map(id => id === target.id ? guard : id));
+    for (const source of predecessors) {
+      source.wires = source.wires.map(output => output.map(id => id === target.id ? guard : id));
+    }
   }
 
   const helpers = readCycle('cycles');
