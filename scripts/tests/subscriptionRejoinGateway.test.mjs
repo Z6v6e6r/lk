@@ -293,7 +293,9 @@ test('ordinary leave checks the exact completed leave before reconciling its exp
   assert.equal(lookup.output, 7);
   assert.deepEqual(lookup.msg.payload, { _id: leave._id });
 
-  const firstTxnRead = run({ ...lookup.msg, payload: [leave] });
+  const legacyLeave = { ...leave };
+  delete legacyLeave.tenantKey;
+  const firstTxnRead = run({ ...lookup.msg, payload: [legacyLeave] });
   assert.match(firstTxnRead.msg.url, /\/transactions\/fixture-transaction$/);
   const bookingRead = replyToGet(firstTxnRead, txn);
   const finalTxnRead = replyToGet(bookingRead, page);
@@ -349,10 +351,31 @@ test('missing, incomplete, unbound or superseded leave cannot start checkout rec
   assert.equal(run({ ...message, _splitCtx: undefined }).status, 202);
 });
 
+test('leave that recovered after its release ACK was lost must identify the same original release', () => {
+  const { record, leave, message } = completedGameLeave();
+  const lookup = run(message);
+  const recovered = { ...leave, dailyLimitReleaseOutcome: 'ALREADY_RELEASED', dailyLimitReleasedAt: record.releasedAt };
+  const transaction = run({ ...lookup.msg, payload: [recovered] });
+  assert.equal(transaction.output, 0);
+  assert.match(transaction.msg.url, /\/transactions\/fixture-transaction$/);
+
+  const other = completedGameLeave();
+  const otherLookup = run(other.message);
+  const stale = { ...other.leave, dailyLimitReleaseOutcome: 'ALREADY_RELEASED' };
+  const blocked = run({ ...otherLookup.msg, payload: [stale] });
+  assert.equal(blocked.details.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
+});
+
 test('a completed leave cannot override active booking, uncertain checkout or a paid final read', () => {
   const cases = [
     { stage: 'first', transaction: { cardPaymentInfo: { status: 'NEW' } } },
-    { stage: 'booking' },
+    { stage: 'booking', booking: { isCancelled: false } },
+    { stage: 'booking', booking: { receipts: [{ status: 'paid' }] } },
+    { stage: 'booking', booking: { amountDue: { paidKopecks: 2000 } } },
+    { stage: 'booking', booking: { amountDue: { refundedKopecks: 2000 } } },
+    { stage: 'booking', booking: { oneTimeRefundMethod: 'CURRENCY' } },
+    { stage: 'booking', booking: { transactionId: 'other-transaction' } },
+    { stage: 'booking', booking: { bookingSettlement: {} } },
     { stage: 'final', transaction: { status: 'PAID', paymentDate: '2026-09-11T13:00:00Z' } },
   ];
   for (const scenario of cases) {
@@ -361,7 +384,7 @@ test('a completed leave cannot override active booking, uncertain checkout or a 
     const first = replyToGet(txnRead, { ...txn, ...(scenario.stage === 'first' && scenario.transaction) });
     let outcome = first;
     if (scenario.stage !== 'first') {
-      if (scenario.stage === 'booking') page.content[0].isCancelled = false;
+      if (scenario.stage === 'booking') Object.assign(page.content[0], scenario.booking);
       outcome = replyToGet(first, page);
       if (scenario.stage === 'final') outcome = replyToGet(outcome, { ...txn, ...scenario.transaction });
     }

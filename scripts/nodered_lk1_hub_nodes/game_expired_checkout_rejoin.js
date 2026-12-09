@@ -80,6 +80,17 @@ const lk1GameExpiredCheckoutMatches = (op, tx) => {
         row.fiscalDocumentAttribute].some(Boolean)));
 };
 
+// A closed card attempt still leaves a possible settlement on the booking itself.
+const lk1GameHasBookingSettlement = (row, transactionId) =>
+  [row.paid, row.isPaid, row.settled].some(value => value != null && value !== false)
+  || [row.refundMethod, row.oneTimeRefundMethod].some(value => value != null && value !== "")
+  || row.bookingSettlement != null || row.executorSettlement != null
+  || !lk1GameEmptyPaymentList(row.receipts)
+  || [row.transactionId, row.paymentTransactionId, row.transaction?.id]
+    .some(value => value != null && value !== transactionId)
+  || (row.amountDue != null && (!isObj(row.amountDue)
+    || [row.amountDue.paidKopecks, row.amountDue.refundedKopecks].some(value => value != null && value !== 0)));
+
 const lk1GameExpiredBookingPage = (op, page, scan) => {
   if (!Array.isArray(page?.content) || page.content.length > 200 || typeof page.last !== "boolean"
     || (!page.last && page.content.length !== 200) || (page.number != null && page.number !== scan.page)
@@ -95,7 +106,8 @@ const lk1GameExpiredBookingPage = (op, page, scan) => {
     if (ids.includes(op.bookingId)) {
       if (scan.matched || ids.some(id => id !== op.bookingId) || !actors.length || actors.some(id => id !== op.actorClientId)
         || !cancelled || row.paymentType !== "ON_PLACE" || (row.paymentMethod != null && row.paymentMethod !== "ON_PLACE")
-        || lk1GameHasMoneyEvidence(row) || !lk1GameEmptyPaymentList(row.pendingPayments)
+        || lk1GameHasMoneyEvidence(row) || lk1GameHasBookingSettlement(row, op.lk1.transactionId)
+        || !lk1GameEmptyPaymentList(row.pendingPayments)
         || row.paymentStatus != null || row.transactionStatus != null
         || [row.exerciseId, row.exercise?.id].some(id => id != null && id !== op.exerciseId)
         || [row.clientSubscriptionId, row.clientSubscription?.id].some(id => id != null && id !== op.clientSubscriptionId)) return false;
@@ -114,14 +126,18 @@ const lk1GameCompletedLeaveMatches = (op, leave) => {
   const releasedAt = Date.parse(op.releasedAt);
   const appliedAt = Date.parse(leave?.lkAppliedAt);
   const doneAt = Date.parse(leave?.doneAt);
+  const claimReleased = leave?.dailyLimitReleaseOutcome === "RELEASED"
+    || (leave?.dailyLimitReleaseOutcome === "ALREADY_RELEASED" && leave.dailyLimitReleasedAt === op.releasedAt);
   return !!key && leave?._id === key && leave.gameId === msg._splitCtx.gameId
-    && leave.operationId === op.releaseOperationId && leave.tenantKey === op.tenantKey
+    && leave.operationId === op.releaseOperationId
+    // Older LEAVE documents inherit the tenant from the exact daily-limit owner key below.
+    && (leave.tenantKey === undefined || leave.tenantKey === op.tenantKey)
     && leave.actorClientId === op.actorClientId && leave.targetClientId === op.actorClientId
     && leave.exerciseId === op.exerciseId && leave.mode === "SELF" && leave.source === "LK"
     && leave.reason === "PLAYER_LEFT" && leave.state === "DONE" && leave.outcome === "REMOVED"
     && leave.vivaVerification === "active_absent_history_cancelled"
     && confirmedAt <= releasedAt && releasedAt <= appliedAt && appliedAt <= doneAt && doneAt <= Date.now()
-    && leave.dailyLimitOperationKey === op._id && leave.dailyLimitReleaseOutcome === "RELEASED"
+    && leave.dailyLimitOperationKey === op._id && claimReleased
     && Array.isArray(leave.bookingIds) && leave.bookingIds.length === 1 && leave.bookingIds[0] === op.bookingId
     && leave.subscriptionReturnState == null;
 };
