@@ -21,6 +21,7 @@ import {
 import { invalidateSubscriptionSnapshot, readSubscriptionSnapshot, requestChangesSubscriptions } from "./subscriptionSessionCache";
 import { sanitizeSubscriptionSnapshot, sanitizeSubscriptionName } from "./subscriptionSnapshotData";
 import { readAuthToken } from "./authTokenStorage";
+import { RESIDENCY_PRODUCT_ID } from "../residency/residencyPurchase";
 import { trackClientError } from "./analytics";
 import { captureSplitLeaveInitiator } from "./splitLeaveDiagnostics";
 import { UUID } from "./errorDiagnosticsCore.mjs";
@@ -3955,6 +3956,8 @@ export interface PadelSplitPaymentParams {
   paymentRef?: string | null;
   paymentMode?: "subscription" | "one_time" | null;
   clientSubscriptionId?: string | null;
+  /** Browser wait for the confirmed JOIN quote only. This field is never sent. */
+  joinQuoteProductId?: string;
   subscriptionId?: string | null;
   baseRedirectUrl?: string | null;
   successUrl?: string | null;
@@ -9125,6 +9128,7 @@ function buildPadelSplitRequest(
 }
 
 const PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS = 10_000;
+const PADEL_RESIDENCY_JOIN_TIMEOUT_MS = 35_000;
 let browserPadelSplitAmbiguityGuard: SplitPaymentAmbiguityGuard | null = null;
 
 function getBrowserPadelSplitAmbiguityGuard(): SplitPaymentAmbiguityGuard | null {
@@ -9229,7 +9233,8 @@ async function requestPadelSplitPayment(
 
   try {
     const response = await runWithAbortTimeout(
-      PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
+      splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
+        ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
     );

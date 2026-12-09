@@ -12,6 +12,8 @@ import { observeGameLeave } from "./observeGameLeave";
 import { GameBookingCancellation } from "./GameBookingCancellation";
 import { AvatarImage } from "../UI/AvatarImage";
 import { findActiveSplitPaymentForLeave, hasActiveGameLeaveMembership, hasOtherActiveGameMembers } from "./gameLeaveMembership";
+import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } from "./residencyGameDiscovery";
+import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
 import { createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionSurchargeMinor } from "./subscriptionPricePreview";
@@ -178,8 +180,6 @@ import {
   resolveSplitSubscriptionSelectionId,
   resolveSplitSubscriptionLifecycle,
 } from "./splitSubscriptionAvailability";
-import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } from "./residencyGameDiscovery";
-import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
 import { resolveSplitPromoShareAmount } from "./splitPromoPricing";
 import {
   hasCanonicalSplitSharePrice,
@@ -8690,7 +8690,7 @@ export default function GamesPage({
         ]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent);
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true });
       setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
@@ -14567,6 +14567,8 @@ export default function GamesPage({
         paymentRef,
         paymentMode: preferredPaymentMode,
         clientSubscriptionId: resolvedClientSubscriptionId,
+        joinQuoteProductId: resolvedClientSubscriptionId
+          ? detailsJoinPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.appliedSubscriptionProductId : undefined,
         baseRedirectUrl: callbackUrl,
         successUrl: callbackUrl,
         failUrl: callbackUrl,
@@ -17461,13 +17463,20 @@ export default function GamesPage({
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length === 0 && (
-                      <div className="game-empty">Подходящий абонемент не найден</div>
+                      <div className="game-empty">
+                        Подходящий абонемент не найден
+                        <button type="button" className="game-summary-edit-button" disabled={joiningSplitPayment}
+                          onClick={() => { void loadDetailsSplitSubscriptions(); }}>
+                          Проверить снова
+                        </button>
+                      </div>
                     )}
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length > 0 && (
                       <JoinSubscriptionOptions options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
                         disabled={!canCurrentUserJoinSplitGameInDetails} shareLabel={`1/${detailsSplitShareCount}`}
+                        onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
                         onJoin={id => { void handleSplitJoinCurrentUserFromDetails("subscription", id); }} />
                     )}
                     <button

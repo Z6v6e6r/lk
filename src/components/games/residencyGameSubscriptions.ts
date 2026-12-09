@@ -21,6 +21,7 @@ export async function discoverResidencyGameSubscriptions(
   snapshot: SubscriptionResponse | null,
   ordinary: Subscription[],
   isCurrent: () => boolean,
+  options: { activeOnly?: boolean } = {},
 ): Promise<SplitGameSubscription[]> {
   const token = readAuthToken();
   if (!token || !isCurrent()) return ordinary;
@@ -29,5 +30,5 @@ export async function discoverResidencyGameSubscriptions(
   if (!isCurrent()) return ordinary;
   const subscriptions = latest?.content ?? sanitizeSubscriptionSnapshot(snapshot)?.content ?? [];
   return includeResidencyGameSubscriptions(subscriptions, ordinary,
-    async id => (await apiFetchSubscriptioName(id, "", { requireProductId: true })).data?.productId, isCurrent);
+    async id => (await apiFetchSubscriptioName(id, "", { requireProductId: true })).data?.productId, isCurrent, options);
 }

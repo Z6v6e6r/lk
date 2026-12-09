@@ -26,6 +26,7 @@ export async function includeResidencyGameSubscriptions(
   ordinary: Subscription[],
   resolveProductId: (id: string) => Promise<string | undefined>,
   isCurrent: () => boolean,
+  { activeOnly = false }: { activeOnly?: boolean } = {},
 ): Promise<SplitGameSubscription[]> {
   const visitOptions = excludeDeclaredResidencyFromVisitOptions(ordinary);
   const ordinaryIds = new Set(visitOptions.map(subscription => subscription.subscriptionId));
@@ -33,7 +34,8 @@ export async function includeResidencyGameSubscriptions(
   const candidates = subscriptions.filter(subscription => {
     if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(subscription.subscriptionId)) return false;
     // The CUP derives the entitlement term from the verified payment.
-    if (!["ACTIVE", "NEW"].includes(String(subscription.status || "").trim().toUpperCase())) return false;
+    const status = String(subscription.status || "").trim().toUpperCase();
+    if (status !== "ACTIVE" && (activeOnly || status !== "NEW")) return false;
     const ids = declaredSplitProductIds(subscription);
     return ids.size === 0 || (ids.size === 1 && ids.has(RESIDENCY_PRODUCT_ID));
   });

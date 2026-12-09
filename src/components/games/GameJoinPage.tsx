@@ -41,6 +41,7 @@ import {
   savePendingSplitRosterPaymentConfirmation,
 } from "../../utils/splitRosterPaymentConfirmation";
 import { appendCurrentAuthModeToNavigableUrl } from "../../utils/authMode";
+import { readAuthToken } from "../../utils/authTokenStorage";
 import { pushCabinetFlashNotice } from "../../utils/cabinetFlashNotice";
 import {
   formatSubscriptionDecisionPresentation,
@@ -52,7 +53,6 @@ import {
 } from "./splitSubscriptionAvailability";
 import { excludeDeclaredResidencyFromVisitOptions } from "./residencyGameDiscovery";
 import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
-import { readAuthToken } from "../../utils/authTokenStorage";
 import { shouldSkipRecentSplitGameRosterSync } from "./recentPaidGameStability";
 import {
   resolveSubscriptionCategoryDailyLimitErrorMessage,
@@ -1068,7 +1068,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent);
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true });
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
@@ -1574,6 +1574,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           paymentRef,
           paymentMode: resolvedPaymentMode,
           clientSubscriptionId: resolvedClientSubscriptionId,
+          joinQuoteProductId: resolvedClientSubscriptionId
+            ? joinPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.appliedSubscriptionProductId : undefined,
           baseRedirectUrl: successUrl,
           successUrl,
           failUrl: successUrl,
@@ -2120,13 +2122,20 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
               && splitSubscriptionOptions.length === 0 && (
-              <div className="game-empty">Подходящий абонемент не найден</div>
+              <div className="game-empty">
+                Подходящий абонемент не найден
+                <button type="button" className="game-summary-edit-button" disabled={!canPrimaryAction}
+                  onClick={() => { void loadSplitSubscriptionOptions(); }}>
+                  Проверить снова
+                </button>
+              </div>
             )}
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
               && splitSubscriptionOptions.length > 0 && (
               <JoinSubscriptionOptions options={splitSubscriptionOptions} preview={joinPricePreview}
                 disabled={!canPrimaryAction} shareLabel={`1/${splitShareCount}`}
+                onRefresh={() => { void loadSplitSubscriptionOptions().then(joinPricePreview.refresh); }}
                 onJoin={id => { void submitDecision("join", "subscription", id); }} />
             )}
             <button
