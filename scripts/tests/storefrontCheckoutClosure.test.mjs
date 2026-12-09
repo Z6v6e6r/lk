@@ -171,9 +171,7 @@ test('feature controls reject the provider command before any I/O and leave stat
   assert.equal(stand({LK1_SUB_HAB_CHECKOUT_CLOSURE:'false'}).prepare(resident,'status')[1].statusCode,400);
 });
 
-const optionalMongo = process.env.LK_STOREFRONT_CLOSURE_TEST_MONGO_URI;
-const ciMongo = process.env.GITHUB_ACTIONS === 'true' ? process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI : undefined;
-const mongoUrl = optionalMongo ?? ciMongo;
+const mongoUrl = process.env.LK_STOREFRONT_CLOSURE_TEST_MONGO_URI;
 if (process.env.GITHUB_ACTIONS === 'true' && mongoUrl !== 'mongodb://127.0.0.1:27017') throw Error('Checkout closure requires existing CI Mongo fixture');
 if (mongoUrl && !/^mongodb:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(mongoUrl)) throw Error('Use an isolated loopback Mongo fixture');
 
