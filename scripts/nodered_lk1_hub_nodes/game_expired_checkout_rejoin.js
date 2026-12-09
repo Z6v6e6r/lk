@@ -1,16 +1,27 @@
+const lk1GameLeaveOperationKey = (op) => {
+  const gameId = msg._splitCtx?.gameId;
+  return op?.releaseSource === "GAME_LEAVE" && op.releaseReason == null && op.reconciliation == null
+    && typeof gameId === "string" && gameId.length > 0
+    && typeof op.releaseOperationId === "string" && op.releaseOperationId.length > 0
+    && op.releaseBookingId === op.bookingId && Array.isArray(op.releasedBookingIds)
+    && op.releasedBookingIds.length === 1 && op.releasedBookingIds[0] === op.bookingId
+    ? `${gameId}:${op.releaseOperationId}` : null;
+};
+const lk1GameConfirmedReplayRelease = (op) => op.releaseReason === "CONFIRMED_BOOKING_GONE"
+  && op.reconciliation?.source === "hub_confirmed_replay_provider_readback"
+  && op.reconciliation.decision === "SAFE_TO_RELEASE"
+  && op.reconciliation.observedBookingId === op.bookingId
+  && op.reconciliation.reconciledAt === op.releasedAt;
+
 const lk1GameExpiredCheckoutCandidate = (op) => {
   const quote = op?.lk1, payment = quote?.checkout, intent = quote?.transactionIntent;
   const amount = quote?.decision?.benefit?.finalPriceMinor;
   return op?.state === "RELEASED" && op.category === "open_game"
-    && op.releaseReason === "CONFIRMED_BOOKING_GONE"
     && !!lk1RejoinIdentity(op.operationId)
     && typeof op.bookingId === "string" && !!op.bookingId
     && (!op.upstreamBookingId || op.upstreamBookingId === op.bookingId)
     && Date.parse(op.releasedAt) === Date.parse(op.updatedAt)
-    && op.reconciliation?.source === "hub_confirmed_replay_provider_readback"
-    && op.reconciliation.decision === "SAFE_TO_RELEASE"
-    && op.reconciliation.observedBookingId === op.bookingId
-    && op.reconciliation.reconciledAt === op.releasedAt
+    && (lk1GameConfirmedReplayRelease(op) || !!lk1GameLeaveOperationKey(op))
     && quote?.target?.category === "GAME" && quote.target.eventId === op.exerciseId
     && quote.decision?.subscriptionVisitCount === 0 && !quote.visitJob && !op.visitJob
     && !op.managedEntitlementOperationId && !op.managedJoinV2 && !op.lk2LegacyJoin
@@ -27,7 +38,11 @@ const lk1GameExpiredCheckoutCandidate = (op) => {
 const lk1GameExpiredCheckoutProof = (op) => {
   if (!lk1GameExpiredCheckoutCandidate(op)) return null;
   const proof = op.lk1.gameExpiredCheckout;
-  return proof?.schemaVersion === 1 && proof.bookingState === "CANCELLED"
+  const leaveKey = lk1GameLeaveOperationKey(op);
+  const releaseMatches = leaveKey
+    ? proof?.schemaVersion === 2 && proof.leaveOperationKey === leaveKey
+    : proof?.schemaVersion === 1;
+  return releaseMatches && proof.bookingState === "CANCELLED"
     && proof.transactionState === "UNPAID_EXPIRED" && proof.bookingId === op.bookingId
     && proof.transactionId === op.lk1.transactionId && proof.amountMinor === op.lk1.checkout.toPayMinor
     && Date.parse(proof.verifiedAt) >= Date.parse(op.releasedAt) ? proof : null;
@@ -93,6 +108,24 @@ const lk1GameExpiredBookingPage = (op, page, scan) => {
   return page.last ? scan.count === scan.total && scan.matched : scan.count < scan.total;
 };
 
+const lk1GameCompletedLeaveMatches = (op, leave) => {
+  const key = lk1GameLeaveOperationKey(op);
+  const confirmedAt = Date.parse(leave?.vivaConfirmedAt);
+  const releasedAt = Date.parse(op.releasedAt);
+  const appliedAt = Date.parse(leave?.lkAppliedAt);
+  const doneAt = Date.parse(leave?.doneAt);
+  return !!key && leave?._id === key && leave.gameId === msg._splitCtx.gameId
+    && leave.operationId === op.releaseOperationId && leave.tenantKey === op.tenantKey
+    && leave.actorClientId === op.actorClientId && leave.targetClientId === op.actorClientId
+    && leave.exerciseId === op.exerciseId && leave.mode === "SELF" && leave.source === "LK"
+    && leave.reason === "PLAYER_LEFT" && leave.state === "DONE" && leave.outcome === "REMOVED"
+    && leave.vivaVerification === "active_absent_history_cancelled"
+    && confirmedAt <= releasedAt && releasedAt <= appliedAt && appliedAt <= doneAt && doneAt <= Date.now()
+    && leave.dailyLimitOperationKey === op._id && leave.dailyLimitReleaseOutcome === "RELEASED"
+    && Array.isArray(leave.bookingIds) && leave.bookingIds.length === 1 && leave.bookingIds[0] === op.bookingId
+    && leave.subscriptionReturnState == null;
+};
+
 const lk1GameExpiredCheckoutGet = (ctx, step, path) => {
   ctx.lk1GameExpiredCheckoutUrl = VIVA_API_BASE + path;
   return prepareAdminGet(ctx, step, path);
@@ -103,9 +136,25 @@ const lk1GameExpiredBookingPath = (op, page) =>
 const lk1StartGameExpiredCheckout = (ctx, op) => {
   if (!lk1GameExpiredCheckoutCandidate(op) || op.lk1.gameExpiredCheckout !== undefined) return null;
   ctx.lk1GameExpiredCheckoutOperation = op;
-  return lk1GameExpiredCheckoutGet(ctx, "lk1_game_expired_checkout",
-    lk1GameExpiredTransactionPath(op));
+  const leaveKey = lk1GameLeaveOperationKey(op);
+  if (!leaveKey) return lk1GameExpiredCheckoutGet(ctx, "lk1_game_expired_checkout", lk1GameExpiredTransactionPath(op));
+
+  ctx.step = "lk1_game_expired_checkout_leave";
+  msg._subscriptionBooking = ctx;
+  msg.payload = { _id: leaveKey };
+  delete msg.error;
+  // The existing eighth router output reads lk_game_leave_operations by _id.
+  return emit(7);
 };
+
+if (ctx.step === "lk1_game_expired_checkout_leave") {
+  const op = ctx.lk1GameExpiredCheckoutOperation;
+  if (!op || msg.error || !Array.isArray(msg.payload) || msg.payload.length !== 1
+    || !lk1GameCompletedLeaveMatches(op, msg.payload[0])) {
+    return lk1Stop(ctx, "LK1_RELEASE_RECONCILIATION_REQUIRED");
+  }
+  return lk1GameExpiredCheckoutGet(ctx, "lk1_game_expired_checkout", lk1GameExpiredTransactionPath(op));
+}
 
 if (["lk1_game_expired_checkout", "lk1_game_expired_booking", "lk1_game_expired_checkout_final"].includes(ctx.step)) {
   const op = ctx.lk1GameExpiredCheckoutOperation;
@@ -129,9 +178,11 @@ if (["lk1_game_expired_checkout", "lk1_game_expired_booking", "lk1_game_expired_
     return lk1GameExpiredCheckoutGet(ctx, "lk1_game_expired_checkout_final", lk1GameExpiredTransactionPath(op));
   }
   if (!lk1GameExpiredCheckoutMatches(op, msg.payload)) return lk1Stop(ctx, "LK1_RELEASE_RECONCILIATION_REQUIRED");
-  const proof = { schemaVersion: 1, bookingState: "CANCELLED", transactionState: "UNPAID_EXPIRED",
+  const leaveKey = lk1GameLeaveOperationKey(op);
+  const proof = { schemaVersion: leaveKey ? 2 : 1, bookingState: "CANCELLED", transactionState: "UNPAID_EXPIRED",
     bookingId: op.bookingId, transactionId: op.lk1.transactionId,
-    amountMinor: op.lk1.checkout.toPayMinor, verifiedAt: new Date().toISOString() };
+    amountMinor: op.lk1.checkout.toPayMinor, verifiedAt: new Date().toISOString(),
+    ...(leaveKey ? { leaveOperationKey: leaveKey } : {}) };
   const out = prepareMongoUpdate(ctx, "lk1_game_expired_checkout_saved",
     { _id: op._id, $expr: { $eq: ["$$ROOT", { $literal: op }] } },
     { $set: { "lk1.gameExpiredCheckout": proof } });

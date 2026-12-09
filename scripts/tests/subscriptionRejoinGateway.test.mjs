@@ -265,3 +265,106 @@ test('a later payment or active booking on a later page blocks the write', () =>
     content: [{ id: 'competing', clientId: ctx.actorClientId, isCancelled: false }],
   }).details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
 });
+
+function completedGameLeave() {
+  const fixture = expiredGameCheckout();
+  const { ctx, record } = fixture;
+  const gameId = 'fixture-game';
+  const operationId = 'fixture-leave';
+  delete record.releaseReason;
+  delete record.reconciliation;
+  Object.assign(record, { releaseSource: 'GAME_LEAVE', releaseOperationId: operationId,
+    releaseBookingId: record.bookingId, releasedBookingIds: [record.bookingId] });
+  const leave = {
+    _id: gameId + ':' + operationId, gameId, operationId, tenantKey: record.tenantKey,
+    actorClientId: record.actorClientId, targetClientId: record.actorClientId, exerciseId: record.exerciseId,
+    mode: 'SELF', source: 'LK', reason: 'PLAYER_LEFT', state: 'DONE', outcome: 'REMOVED',
+    vivaVerification: 'active_absent_history_cancelled', vivaConfirmedAt: '2026-09-11T11:59:59Z',
+    lkAppliedAt: '2026-09-11T12:00:00.010Z', doneAt: '2026-09-11T12:00:00.015Z',
+    dailyLimitReleaseOutcome: 'RELEASED', dailyLimitOperationKey: record._id,
+    dailyLimitReleasedAt: '2026-09-11T12:00:00.009Z', bookingIds: [record.bookingId], subscriptionReturnState: null,
+  };
+  return { ...fixture, leave, message: { _subscriptionBooking: ctx, _splitCtx: { gameId }, payload: [record] } };
+}
+
+test('ordinary leave checks the exact completed leave before reconciling its expired checkout and opening one successor', () => {
+  const { ctx, record, txn, page, leave, message } = completedGameLeave();
+  const lookup = run(message);
+  assert.equal(lookup.output, 7);
+  assert.deepEqual(lookup.msg.payload, { _id: leave._id });
+
+  const firstTxnRead = run({ ...lookup.msg, payload: [leave] });
+  assert.match(firstTxnRead.msg.url, /\/transactions\/fixture-transaction$/);
+  const bookingRead = replyToGet(firstTxnRead, txn);
+  const finalTxnRead = replyToGet(bookingRead, page);
+  const write = replyToGet(finalTxnRead, txn);
+  assert.equal(write.output, 3);
+  const [filter, change, writeOptions] = write.msg.payload;
+  const proof = change.$set['lk1.gameExpiredCheckout'];
+  assert.equal(proof.schemaVersion, 2);
+  assert.equal(proof.leaveOperationKey, leave._id);
+  assert.equal(proof.bookingId, record.bookingId);
+  assert.equal(proof.transactionId, txn.id);
+  assert.deepEqual(filter, { _id: record._id, $expr: { $eq: ['$$ROOT', { $literal: record }] } });
+  assert.deepEqual(writeOptions, { writeConcern: { w: 'majority', j: true } });
+
+  const withProof = { ...record, lk1: { ...record.lk1, gameExpiredCheckout: proof } };
+  const reread = run({ ...write.msg, payload: saved });
+  const offered = run({ ...reread.msg, payload: [withProof] });
+  assert.equal(offered.status, 409);
+  assert.equal(offered.details.nextOperationId, base + ':rejoin:1');
+
+  const childContext = () => ({ ...ctx, step: 'lk1_rejoin_predecessor_find', operationId: offered.details.nextOperationId });
+  const child = run({ ...message, _subscriptionBooking: childContext(), payload: [withProof] });
+  assert.equal(child.fresh, true);
+  assert.equal(child.msg._subscriptionBooking.lk1Rejoin.bookingId, record.bookingId);
+  const wrongGame = run({ ...message, _splitCtx: { gameId: 'other' },
+    _subscriptionBooking: childContext(), payload: [withProof] });
+  assert.equal(wrongGame.details.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
+  const unrelatedSchema = { ...withProof, lk1: { ...withProof.lk1, gameExpiredCheckout: { ...proof, schemaVersion: 1 } } };
+  assert.equal(run({ ...message, _subscriptionBooking: childContext(), payload: [unrelatedSchema] }).status, 202);
+});
+
+test('missing, incomplete, unbound or superseded leave cannot start checkout reconciliation', () => {
+  const mutations = [
+    { mode: 'STAFF_TARGET' }, { state: 'STARTED' }, { outcome: 'REJOIN_PRESERVED' },
+    { targetClientId: 'other' }, { actorClientId: 'other' }, { gameId: 'other' },
+    { exerciseId: 'other' }, { tenantKey: 'other' }, { operationId: 'other' },
+    { bookingIds: ['other'] }, { bookingIds: ['fixture-booking', 'other'] },
+    { dailyLimitOperationKey: 'other' }, { dailyLimitReleaseOutcome: 'NOT_APPLICABLE' },
+    { vivaVerification: 'unverified' }, { vivaConfirmedAt: null }, { doneAt: null },
+    { subscriptionReturnState: 'RETURN_PENDING' },
+  ];
+  for (const change of mutations) {
+    const { leave, message } = completedGameLeave();
+    const lookup = run(message);
+    const out = run({ ...lookup.msg, payload: [{ ...leave, ...change }] });
+    assert.equal(out.details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED', JSON.stringify(change));
+  }
+  for (const reply of [{ payload: [] }, { error: true, payload: [] }]) {
+    const lookup = run(completedGameLeave().message);
+    assert.equal(run({ ...lookup.msg, ...reply }).status, 202);
+  }
+  const { message } = completedGameLeave();
+  assert.equal(run({ ...message, _splitCtx: undefined }).status, 202);
+});
+
+test('a completed leave cannot override active booking, uncertain checkout or a paid final read', () => {
+  const cases = [
+    { stage: 'first', transaction: { cardPaymentInfo: { status: 'NEW' } } },
+    { stage: 'booking' },
+    { stage: 'final', transaction: { status: 'PAID', paymentDate: '2026-09-11T13:00:00Z' } },
+  ];
+  for (const scenario of cases) {
+    const { message, txn, page, leave } = completedGameLeave();
+    const txnRead = run({ ...run(message).msg, payload: [leave] });
+    const first = replyToGet(txnRead, { ...txn, ...(scenario.stage === 'first' && scenario.transaction) });
+    let outcome = first;
+    if (scenario.stage !== 'first') {
+      if (scenario.stage === 'booking') page.content[0].isCancelled = false;
+      outcome = replyToGet(first, page);
+      if (scenario.stage === 'final') outcome = replyToGet(outcome, { ...txn, ...scenario.transaction });
+    }
+    assert.equal(outcome.details.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED', scenario.stage);
+  }
+});
