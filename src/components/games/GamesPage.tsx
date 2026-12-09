@@ -9,6 +9,8 @@ import { observeGameLeave } from "./observeGameLeave";
 import { GameBookingCancellation } from "./GameBookingCancellation";
 import { AvatarImage } from "../UI/AvatarImage";
 import { findActiveSplitPaymentForLeave, hasActiveGameLeaveMembership, hasOtherActiveGameMembers } from "./gameLeaveMembership";
+import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } from "./residencyGameDiscovery";
+import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
 import { createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionSurchargeMinor } from "./subscriptionPricePreview";
@@ -4950,7 +4952,7 @@ export default function GamesPage({
   const [splitSubscriptionNamesById, setSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [detailsSplitSubscriptionsLoading, setDetailsSplitSubscriptionsLoading] = useState(false);
   const [detailsSplitSubscriptionsError, setDetailsSplitSubscriptionsError] = useState<string | null>(null);
-  const [detailsSplitSubscriptions, setDetailsSplitSubscriptions] = useState<Subscription[]>([]);
+  const [detailsSplitSubscriptions, setDetailsSplitSubscriptions] = useState<SplitGameSubscription[]>([]);
   const [detailsSplitSubscriptionNamesById, setDetailsSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [ratingGame, setRatingGame] = useState(!CLUB_ON_SITE_BOOKING);
@@ -8622,7 +8624,8 @@ export default function GamesPage({
           subscription,
           detailsSplitSubscriptionNamesById,
         );
-        const balanceLabel = formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
+        const balanceLabel = subscription.residencyGameCandidate ? "Скидка без списания посещения"
+          : formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
         return { subscriptionId, name, balanceLabel };
       })
       .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item))
@@ -8664,6 +8667,8 @@ export default function GamesPage({
     }
     const requestId = detailsSplitSubscriptionRequestRef.current + 1;
     detailsSplitSubscriptionRequestRef.current = requestId;
+    const auth = readAuthToken();
+    const isCurrent = () => detailsSplitSubscriptionRequestRef.current === requestId && readAuthToken() === auth;
     setDetailsSplitSubscriptionsLoading(true);
     setDetailsSplitSubscriptionsError(null);
 
@@ -8677,7 +8682,7 @@ export default function GamesPage({
       }
 
       const subscriptionsResult = await apiFetchSubscriptions();
-      if (detailsSplitSubscriptionRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setDetailsSplitSubscriptions([]);
         setDetailsSplitSubscriptionNamesById({});
@@ -8690,7 +8695,7 @@ export default function GamesPage({
       const subscriptions = Array.isArray(subscriptionsResult.data?.content)
         ? subscriptionsResult.data.content
         : [];
-      const eligible = filterSplitCategoryCompatibleSubscriptions(
+      const ordinary = excludeDeclaredResidencyFromVisitOptions(filterSplitCategoryCompatibleSubscriptions(
         subscriptions,
         buildComparableIdSet([
           exerciseTypeId != null ? Math.round(exerciseTypeId) : SPLIT_OPEN_GAME_EXERCISE_TYPE_ID,
@@ -8699,38 +8704,43 @@ export default function GamesPage({
           directionId != null ? Math.round(directionId) : SPLIT_OPEN_GAME_DIRECTION_ID,
         ]),
         studioId,
-      );
-      setDetailsSplitSubscriptions(eligible);
+      ));
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent);
+      setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
 
       const phone = String(profilePhone || "").trim();
-      if (!phone || eligible.length === 0) return;
-      const names = await Promise.all(eligible.map(async (subscription) => {
-        const subscriptionId = String(subscription.subscriptionId || "").trim();
-        const key = normalizeComparableId(subscriptionId);
-        if (!subscriptionId || !key) return null;
-        try {
-          const response = await apiFetchSubscriptioName(subscriptionId, phone);
-          const name = String(response.data?.sertName || "").trim();
-          return name ? { key, name } : null;
-        } catch {
-          return null;
-        }
-      }));
-      if (detailsSplitSubscriptionRequestRef.current !== requestId) return;
-      const resolvedNames: Record<string, string> = {};
-      names.forEach((entry) => {
-        if (entry) resolvedNames[entry.key] = entry.name;
-      });
-      setDetailsSplitSubscriptionNamesById(resolvedNames);
+      if (phone && ordinary.length > 0) {
+        const names = await Promise.all(ordinary.map(async (subscription) => {
+          const subscriptionId = String(subscription.subscriptionId || "").trim();
+          const key = normalizeComparableId(subscriptionId);
+          if (!subscriptionId || !key) return null;
+          try {
+            const response = await apiFetchSubscriptioName(subscriptionId, phone);
+            const name = String(response.data?.sertName || "").trim();
+            return name ? { key, name } : null;
+          } catch {
+            return null;
+          }
+        }));
+        if (!isCurrent()) return;
+        const resolvedNames: Record<string, string> = {};
+        names.forEach((entry) => {
+          if (entry) resolvedNames[entry.key] = entry.name;
+        });
+        setDetailsSplitSubscriptionNamesById(resolvedNames);
+      }
+      if (ordinary.length > 0 && isCurrent()) setDetailsSplitSubscriptionsLoading(false);
+      const eligible = await discovered;
+      if (isCurrent()) setDetailsSplitSubscriptions(eligible);
     } catch {
-      if (detailsSplitSubscriptionRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       setDetailsSplitSubscriptions([]);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError("Не удалось получить абонементы");
     } finally {
-      if (detailsSplitSubscriptionRequestRef.current === requestId) {
+      if (isCurrent()) {
         setDetailsSplitSubscriptionsLoading(false);
       }
     }
@@ -14606,6 +14616,8 @@ export default function GamesPage({
         paymentRef,
         paymentMode: preferredPaymentMode,
         clientSubscriptionId: resolvedClientSubscriptionId,
+        joinQuoteProductId: resolvedClientSubscriptionId
+          ? detailsJoinPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.appliedSubscriptionProductId : undefined,
         baseRedirectUrl: callbackUrl,
         successUrl: callbackUrl,
         failUrl: callbackUrl,
@@ -17526,13 +17538,20 @@ export default function GamesPage({
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length === 0 && (
-                      <div className="game-empty">Подходящий абонемент не найден</div>
+                      <div className="game-empty">
+                        Подходящий абонемент не найден
+                        <button type="button" className="game-summary-edit-button" disabled={joiningSplitPayment}
+                          onClick={() => { void loadDetailsSplitSubscriptions(); }}>
+                          Проверить снова
+                        </button>
+                      </div>
                     )}
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length > 0 && (
                       <JoinSubscriptionOptions options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
                         disabled={!canCurrentUserJoinSplitGameInDetails} shareLabel={`1/${detailsSplitShareCount}`}
+                        onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
                         onJoin={id => { void handleSplitJoinCurrentUserFromDetails("subscription", id); }} />
                     )}
                     <button

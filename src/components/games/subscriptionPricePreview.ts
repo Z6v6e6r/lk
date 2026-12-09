@@ -128,11 +128,18 @@ export function subscriptionPricePreview(input: PreviewInput): SubscriptionPrice
   const quotes = validatedQuotes(input);
   if (!quotes) return unavailable();
   const available = quotes.filter(q => q.status === "AVAILABLE");
-  if (!available.length) return quotes.some(q => q.status === "LIMIT_USED")
-    ? empty("limit-used", "Лимит по подписке исчерпан")
-    : empty("unavailable", quotes.every(q => q.reasonCode === "SUBSCRIPTION_DATE_NOT_COVERED")
+  if (!available.length) {
+    if (quotes.some(q => q.status === "LIMIT_USED")) return empty("limit-used", "Лимит по подписке исчерпан");
+    if (quotes.every(q => q.reasonCode === "RESIDENCY_BOOKING_CONTEXT_TEMPORARY")) {
+      return empty("unavailable", "Не удалось проверить скидку. Обновите стоимость.");
+    }
+    if (quotes.every(q => q.reasonCode === "RESIDENCY_BOOKING_PAYMENT_PROOF_CONFLICT")) {
+      return empty("unavailable", "Не удалось подтвердить оплату Резидентства");
+    }
+    return empty("unavailable", quotes.every(q => q.reasonCode === "SUBSCRIPTION_DATE_NOT_COVERED")
       ? "Действие абонемента не распространяется на дату игры"
       : "Подписка недоступна для этого времени");
+  }
   const best = [...available].sort((a, b) => a.amountMinor! - b.amountMinor!
     || a.subscriptionId.localeCompare(b.subscriptionId))[0];
   const amountMinor = best.amountMinor!;

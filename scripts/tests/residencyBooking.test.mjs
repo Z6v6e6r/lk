@@ -1,4 +1,6 @@
 import './residencyBookingCreateAdmission.test.mjs';
+import './residencyBookingJoinProof.test.mjs';
+import './residencyGameSubscriptions.test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
