@@ -42,6 +42,8 @@ export function parseZeroPrice(payload: unknown, counterKey: string, productId?:
   return row.priceMinor;
 }
 
+export const RA_BOOST_CREATE_DEADLINE_MS = 75_000;
+
 export async function withZeroDeadline<T>(operation: Promise<T>, timeoutMs = 20_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -369,6 +371,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
     const returnUrl = buildZeroReturnUrl(key);
     try { saveAttempt(attempt); }
     catch { throw new StorefrontPaymentError('Разрешите сохранение данных сайта, чтобы продолжить оформление.'); }
+    let rejectedBeforeCreate = false;
     try {
       if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { paymentRef: attempt.paymentRef, ...(!offer.promo && !offer.liveProductId && !offer.target?.directProductId && offer.target ? { counterKey: offer.target.counterKey, annual: offer.billingOptionId === 'annual' } : {}) });
       if (!canProceed()) throw new Error('Checkout cancelled');
@@ -383,7 +386,22 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
       if (directProductId) {
         const result = await apiBuySubscroption(directProductId, phone, {
           baseRedirectUrl: returnUrl, successUrl: returnUrl, failUrl: returnUrl, retries: 0,
+          ...(directProductId === RA_BOOST_PRODUCT_ID ? { expectedAmountMinor: price } : {}),
         });
+        if (directProductId === RA_BOOST_PRODUCT_ID && result.error) {
+          const refusal = result.error.raw;
+          if (refusal && typeof refusal === 'object' && 'providerAttempted' in refusal && refusal.providerAttempted === false) {
+            window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+            window.localStorage.removeItem(await subscriptionPromoAttemptKey(directProductId, phone));
+            rejectedBeforeCreate = true;
+            const code = 'code' in refusal ? refusal.code : null;
+            throw new StorefrontPaymentError(code === 'RA_BOOST_ALREADY_ACTIVE'
+              ? 'У вас уже есть действующая РАбуста. Новая покупка доступна после окончания срока.'
+              : code === 'RA_BOOST_PREVIOUS_ATTEMPT_PENDING'
+                ? 'Предыдущая покупка ещё проверяется. Проверьте статус оплаты или обратитесь в поддержку.'
+                : 'Сейчас не удалось подтвердить возможность покупки РАбусты. Счёт не создан.');
+          }
+        }
         if (result.error || !result.data) throw new Error('Unknown result');
         const { paymentUrl, paid, toPay } = result.data;
         const ids = [result.data.transactionId, result.data.id].filter((id): id is string => typeof id === 'string' && Boolean(id.trim()));
@@ -420,7 +438,8 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
       // Missing price/URL is never payment evidence. Confirm the already stored ref.
       const confirmed = await confirmZeroPaymentOwned(key);
       return { status: 'settled' as const, message: confirmed.message };
-    } catch {
+    } catch (failure) {
+      if (rejectedBeforeCreate) throw failure;
       throw new StorefrontPaymentError('Не удалось подтвердить результат покупки. Не повторяйте оплату: проверьте статус или обратитесь в поддержку.');
     }
   });
