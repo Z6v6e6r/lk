@@ -110,6 +110,11 @@ function resolveTournamentId(tournament) {
   return toStr(tournament?.tournamentId || tournament?.id || tournament?.exerciseId || tournament?.sourceTournamentId);
 }
 
+function isManagedPairedAmericano(tournament) {
+  return tournament?.tournamentType === "paired_americano"
+    && tournament.params?.pairedAmericanoCycles?.version === 1;
+}
+
 function buildBootstrapEvent({ event, createdAt }) {
   const baselineRating = toFiniteRating(event?.change?.before);
   if (baselineRating == null) return null;
@@ -456,15 +461,24 @@ async function reconcileCompatibilityProjection(db, nowIso, dryRun) {
   return { scanned: states.length, changed };
 }
 
-async function enqueueProjection(db, projection, nowIso, dryRun) {
+async function enqueueProjection(db, projection, nowIso, session, pairedTournamentIds) {
   if (!projection?.state?.clientId) return false;
   const lastEvent = await db.collection(PLAYER_RATING_COLLECTIONS.events)
-    .findOne({ _id: projection.state.lastEventId });
+    .findOne({ _id: projection.state.lastEventId }, { session });
   if (!["TOURNAMENT", "TOURNAMENT_START"].includes(lastEvent?.source?.domain)) return false;
   const isStartOverride = lastEvent.source.domain === "TOURNAMENT_START";
   const outboxId = `rating_projection:${lastEvent.id}`;
-  if (!dryRun) {
-    await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
+  const outbox = db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox);
+  if (!isStartOverride && pairedTournamentIds.has(lastEvent.source.sourceId)) {
+    await outbox.updateMany({
+      _id: { $ne: outboxId },
+      clientId: projection.state.clientId,
+      "payload.tournamentId": lastEvent.source.sourceId,
+      "payload.source": "tournament_rating_worker",
+      status: { $in: ["PENDING", "FAILED_RETRYABLE"] },
+    }, { $set: { status: "SUPERSEDED", supersededBy: outboxId, supersededAt: nowIso, updatedAt: nowIso } }, { session });
+  }
+  await outbox.updateOne(
       { _id: outboxId },
       {
         $setOnInsert: {
@@ -498,9 +512,8 @@ async function enqueueProjection(db, projection, nowIso, dryRun) {
           nextAttemptAt: nowIso,
         },
       },
-      { upsert: true },
+      { upsert: true, session },
     );
-  }
   return true;
 }
 
@@ -525,6 +538,7 @@ export async function processTournamentLedger(db, { sinceIso, notBeforeIso, nowI
     .map((event) => String(event._id)));
   const newEvents = [];
   const identities = new Map();
+  const pairedTournamentIds = new Set(tournaments.filter(isManagedPairedAmericano).map(resolveTournamentId));
   const preimages = new Map();
   async function readPreimage(identity) {
     if (!preimages.has(identity.playerKey)) preimages.set(identity.playerKey, await loadStateForIdentity(db, identity));
@@ -691,10 +705,11 @@ export async function processTournamentLedger(db, { sinceIso, notBeforeIso, nowI
             { ordered: true, session }
           );
         }
-        return writeIdentityProjection(db, identity, nowIso, false, [], session);
+        const projection = await writeIdentityProjection(db, identity, nowIso, false, [], session);
+        await enqueueProjection(db, projection, nowIso, session, pairedTournamentIds);
+        return projection;
       });
     projections.push(projected);
-    await enqueueProjection(db, projected, nowIso, dryRun);
   }
   return {
     scanned: tournaments.length,
@@ -1162,14 +1177,32 @@ async function recalculateCommunities(db, communityIds, nowIso, dryRun) {
   };
 }
 
-async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work()) {
+async function isStalePairedFinalProjection(db, row) {
+  if (row.payload?.source !== "tournament_rating_worker" || !row.payload.tournamentId) return false;
+  const tournament = await db.collection("tournaments").findOne({
+    tournamentId: row.payload.tournamentId,
+    tournamentType: "paired_americano",
+    "params.pairedAmericanoCycles.version": 1,
+  }, { projection: { params: 1, summary: 1, updatedAt: 1, standings: 1 } });
+  if (!tournament) return false;
+  const event = await db.collection(PLAYER_RATING_COLLECTIONS.events).findOne({ _id: row.ratingEventId });
+  if (!["TOURNAMENT_RATING_FINALIZED", "TOURNAMENT_RATING_CORRECTION_APPLIED"].includes(event?.eventType)) return false;
+  if (tournament.params.pairedAmericanoCycles.phase !== "finished") return true;
+  const finishedAt = resolveTournamentFinishedAt(tournament);
+  const standing = asArray(tournament.standings).find(entry => toStr(entry?.id || entry?.clientId) === row.clientId);
+  return !finishedAt || !standing || event.source.sourceRevision !== buildTournamentRatingRevision({
+    tournamentId: row.payload.tournamentId, finishedAt, standing,
+  });
+}
+
+export async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work()) {
   const rows = await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).find({
     fprProjection: { $ne: true },
     status: { $in: ["PENDING", "FAILED_RETRYABLE"] },
     nextAttemptAt: { $lte: nowIso },
     attempts: { $lt: 30 },
   }).sort({ createdAt: 1 }).limit(100).toArray();
-  const result = { scanned: rows.length, synced: 0, failed: 0 };
+  const result = { scanned: rows.length, synced: 0, failed: 0, superseded: 0 };
   if (dryRun) return result;
   for (const candidate of rows) await withRowLock(async () => {
     // A roster bootstrap may have superseded this row while another was sent.
@@ -1177,6 +1210,14 @@ async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRo
       _id: candidate._id, status: { $in: ["PENDING", "FAILED_RETRYABLE"] },
     });
     if (!row) return;
+    if (await isStalePairedFinalProjection(db, row)) {
+      const superseded = await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
+        { _id: row._id, status: row.status },
+        { $set: { status: "SUPERSEDED", supersededAt: nowIso, updatedAt: nowIso } },
+      );
+      result.superseded += superseded.modifiedCount || 0;
+      return;
+    }
     const attemptAt = new Date().toISOString();
     try {
       const response = await fetch(projectionUrl, {

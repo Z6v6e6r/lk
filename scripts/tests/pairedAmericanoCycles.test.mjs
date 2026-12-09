@@ -82,6 +82,10 @@ function prepareScores(record, scoreRows) {
 }
 const matchups = rounds => rounds.flatMap(round => round.matches.map(match =>
   [match.pair1.toSorted().join('+'), match.pair2.toSorted().join('+')].sort().join('/')));
+const drawAndScores = rounds => rounds.map(({ id, index, byes, matches }) => ({
+  id, index, byes,
+  matches: matches.map(({ results, ...match }) => match),
+}));
 
 test('patch requires the existing guarded graph and leaves the acknowledgement node intact', () => {
   assert.throws(() => buildPairedAmericanoCycles(flow()), /NOT_INSTALLED/);
@@ -136,8 +140,40 @@ test('newer server revision wins in LK and a manual-only protocol is skipped by 
   assert.equal(planTournamentAutoFinish({ ...record, params: scored.params }, Date.now(), '').reason, 'MANUAL_FINISH_ONLY');
 });
 
+test('resume requires a manually closed, unsynced protocol and restores the choice after a full circle', () => {
+  const record = fixture();
+  record.params.manualTournament = true;
+  authorizedCreate(record);
+  assert.equal(prepareWrite(command(record, 'resume')).payload.error, 'TOURNAMENT_NOT_CLOSED');
+  const full = { ...record, ...prepareScores(record, scoresFor(record.rounds)).payload };
+  const closed = { ...full, ...prepareWrite(command(full, 'finish')).payload };
+  assert.equal(prepareWrite(command(closed, 'resume'), { id: 'outsider' }).statusCode, 403);
+  assert.equal(prepareWrite(command({ ...closed, archived: true }, 'resume')).statusCode, 409);
+  const automated = { ...closed, params: { ...closed.params, manualFinish: false } };
+  assert.equal(prepareWrite(command(automated, 'resume')).payload.error, 'TOURNAMENT_NOT_CLOSED');
+  const synced = { ...closed, params: { ...closed.params, syncStatus: ' Synced_Viva ' } };
+  assert.equal(prepareWrite(command(synced, 'resume')).payload.error, 'TOURNAMENT_ALREADY_SYNCED');
+  assert.equal(prepareWrite(request(closed, {
+    pairedAmericanoRevision: metadata(closed).revision, resumeRequested: true,
+  })).payload.error, 'TOURNAMENT_CLOSED');
+  const mixed = command(closed, 'resume');
+  mixed.req.body.results = scoresFor(closed.rounds);
+  assert.equal(prepareWrite(mixed).statusCode, 422);
+
+  const resumed = { ...closed, ...prepareWrite(command(closed, 'resume')).payload };
+  assert.equal(metadata(resumed).phase, 'between_cycles');
+  assert.equal(metadata(resumed).revision, metadata(closed).revision + 1);
+  assert.deepEqual(resumed.rounds, closed.rounds);
+  assert.equal(resumed.params.localStatus, 'draft');
+  assert.equal(resumed.params.manualFinish, false);
+  assert.equal(resumed.params.finishedAt, null);
+  assert.equal(resumed.summary.finished, false);
+  assert.ok(prepareWrite(command(resumed, 'start_next')).mongoUpdate);
+  assert.ok(prepareWrite(command(resumed, 'finish')).mongoUpdate);
+});
+
 const uri = process.env.PAIRED_AMERICANO_TEST_MONGO_URI;
-test('Mongo: three complete circles, committed scores, concurrent starts, retry, and final ranking boundary', { skip: !uri }, async t => {
+test('Mongo: three circles, concurrent starts and resumes, committed scores and final ranking boundary', { skip: !uri }, async t => {
   assert.match(uri, /^mongodb:\/\/127\.0\.0\.1:\d+\/?$/);
   const options = { serverSelectionTimeoutMS: 3000 };
   const a = new MongoClient(uri, options);
@@ -228,4 +264,30 @@ test('Mongo: three complete circles, committed scores, concurrent starts, retry,
   assert.equal(partial.summary.completedMatches, 6);
   assert.equal(partial.rounds.find(round => round.id === partialScore.roundId).matches[0].score1, 12);
   assert.ok(partial.standings.every(row => row.matchesPlayed === 3));
+
+  const [resumeA, resumeB] = await Promise.all([
+    routeUpdate(firstDevice, prepareWrite(command(partial, 'resume', 'a'))),
+    routeUpdate(secondDevice, prepareWrite(command(partial, 'resume', 'b'))),
+  ]);
+  assert.deepEqual([resumeA.statusCode, resumeB.statusCode].sort(), [200, 409]);
+  const open = await partialRead();
+  assert.equal(metadata(open).phase, 'playing');
+  assert.equal(metadata(open).revision, metadata(partial).revision + 1);
+  assert.deepEqual(drawAndScores(open.rounds), drawAndScores(partial.rounds));
+  assert.equal(open.summary.completedMatches, 7);
+  assert.equal(open.params.autoFinish.deadlineAt, null);
+  assert.equal(open.params.autoFinish.session, partial.params.autoFinish.session);
+  assert.equal(open.params.autoFinish.reason, undefined);
+  assert.equal(open.params.autoFinish.processedAt, undefined);
+  assert.equal(prepareWrite(command(open, 'resume')).payload.error, 'TOURNAMENT_NOT_CLOSED');
+  assert.equal(prepareScores(open, scoresFor(open.rounds.slice(0, 1))).statusCode, 422);
+  const secondScores = scoresFor(open.rounds.slice(metadata(open).roundsPerCycle));
+  assert.equal((await routeUpdate(secondDevice, prepareScores(open, secondScores.slice(1)))).statusCode, 200);
+  const ready = await partialRead();
+  assert.equal(metadata(ready).phase, 'between_cycles');
+  assert.equal(metadata(ready).completedCycles, 2);
+  assert.equal((await routeUpdate(firstDevice, prepareWrite(command(ready, 'finish')))).statusCode, 200);
+  const finishedAgain = await partialRead();
+  assert.equal(finishedAgain.summary.finished, true);
+  assert.deepEqual(finishedAgain.rounds, ready.rounds);
 });
