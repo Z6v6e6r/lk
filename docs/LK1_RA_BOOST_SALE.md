@@ -51,8 +51,12 @@ node scripts/patch_nodered_ra_boost_checkout.mjs \
   /absolute/private/workspace /absolute/private/new-rb05-candidate rb05-checkout
 ```
 
-Для запуска нужен точный маршрут из `scripts/nginx/lk-ra-boost-purchase-location.conf`
-на основном `SERV2` с действующей зоной `lk_subscription_product_by_ip` и флаг
+На основном `SERV2` подключите `scripts/nginx/lk-ra-boost-purchase-cors.conf` в
+контексте `http` и `scripts/nginx/lk-ra-boost-purchase-location.conf` в сервере
+с действующей зоной `lk_subscription_product_by_ip`. Точный маршрут обслуживает
+preflight на nginx, поскольку Node-RED 4.0.9 обрабатывает OPTIONS общим CORS-правилом.
+Для двух доменов витрины ожидается 204 с точным `Access-Control-Allow-Origin`.
+Для других Origin ожидается 403. Для запуска также нужен флаг
 `LK1_RA_BOOST_CHECKOUT_ENABLED=true` на Node-RED. Флаг выключен по умолчанию.
 Сначала подготовить сервер и ingress, затем выпустить и сверить версию витрины.
 Продажа в открытых вкладках прежней версии и в публичных виджетах Viva следует

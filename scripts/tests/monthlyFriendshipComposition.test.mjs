@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { composeMonthlyFriendshipCustody, monthlyFriendshipIds as ids } from '../compose_monthly_friendship_custody.mjs';
 import { monthlyFriendshipSource } from '../lib/monthlyFriendshipSource.mjs';
+import { storefrontClosurePrefix } from '../patch_direct_checkout_recovery.mjs';
 const read = name => fs.readFileSync(new URL('../nodered_games_nodes/fn_tournament_subscription_' + name + '.js', import.meta.url), 'utf8');
 // The source-only composer retains its reviewed preimage. Current annual-runtime
 // successors must not silently widen this independent monthly release contract.
@@ -81,6 +82,24 @@ test('installing monthly custody preserves old non-custody PAID confirmation out
   assert.equal(JSON.stringify(after), JSON.stringify(before));
 });
 
+test('storefront closure and monthly custody share the router without consuming each other’s outputs', () => {
+  const storefront = storefrontClosurePrefix('router');
+  const combined = monthlyFriendshipSource('purchase_router', storefront + frozenPurchaseRouter);
+  assert.ok(combined.startsWith(storefront));
+  const router = new Function('msg', 'env', 'global', 'context', combined);
+  const env = { get: key => key === 'LK1_VIVA_SUBSCRIPTION_LINK_CANCEL' ? 'false' : 'true' };
+  const global = { get: () => undefined };
+  const context = { get: () => undefined, set: () => {} };
+
+  const monthly = { _summerSubscriptionCtx: { counterKey: 'friendship', step: 'monthly_confirm_start' } };
+  assert.deepEqual(router(monthly, env, global, context), [null, null, null, null, monthly]);
+
+  const invalidDirect = { _directCheckoutRecovery: { version: 5 }, req: {}, res: {} };
+  const response = router(invalidDirect, env, global, context);
+  assert.equal(response[2].statusCode, 409);
+  assert.equal(response[2].payload.code, 'CHECKOUT_RECOVERY_UNAVAILABLE');
+  assert.equal(response[4], null);
+});
 
 test('frozen monthly custody composer refuses the new annual release successor', () => {
   const flow = fixture();

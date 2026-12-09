@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { monthlyFriendshipSource } from './lib/monthlyFriendshipSource.mjs';
+import { DIRECT_RECOVERY_NODES, prepareSubHabOnOrbit } from './patch_direct_checkout_recovery.mjs';
 import { buildExactGraphContract, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
 export const monthlyFriendshipIds = Object.freeze({
   status_response: 'c165e43eba668c25', purchase_limit: 'f8679e53edadc39b', confirm_resolve: 'ca022fd14027a5b0',
@@ -17,9 +21,26 @@ export const monthlyFriendshipPrerequisites = Object.freeze({
   atomic: '399e95cd6864c0d865a977be18773bef24b140d74c12b661682e01181769bb39',
   poll_admit: '933252ba6e34bf7433a8c72a5efb1b9fa93a3f7ab0ed1953f77f95d3bf16e9e1',
 });
+// Installed Orbit archive and annual atomic-router revision. The original
+// monthly-only contract stays pinned to its own five-port source graph.
+const installedOrbitPrerequisites = Object.freeze({
+  ...monthlyFriendshipPrerequisites,
+  confirm_resolve: 'd94ae18fed3e5bc3d71f411b6579d0ed4f72df611a75c28356ce2756b466546e',
+  purchase_router: '0c0a3fb91b2ce0af7a88e9be86afb0b3376f2234518304305255e6809005c9d2',
+  atomic: 'c9ba744276f719dd08c0d485aa00ab53ed3aeadd082e122fa9e397ceea379430',
+});
+
 // Pure exact-preimage composition. Does not import flows, create indexes, enable a
 // binding, access Mongo or invoke any provider. Activation is a separate operation.
 export function composeMonthlyFriendshipCustody(liveBytes, deploymentId) {
+  return compose(liveBytes, deploymentId, false);
+}
+
+export function composeSubHabOnInstalledOrbit(liveBytes, deploymentId) {
+  return compose(liveBytes, deploymentId, true);
+}
+
+function compose(liveBytes, deploymentId, installStorefrontClosure) {
   const flow = JSON.parse(Buffer.from(liveBytes).toString('utf8')), ids = monthlyFriendshipIds;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   if (!Array.isArray(flow) || flow.some(n => !n || typeof n.id !== 'string' || !n.id)
@@ -37,7 +58,8 @@ export function composeMonthlyFriendshipCustody(liveBytes, deploymentId) {
   if (!find.clientNode) throw Error('MONTHLY_STORAGE_BINDING_MISSING');
   exact(atomic, { outputs: 5, wires: [[ids.find],[ids.update],[ids.projection],[ids.response],[ids.http]] });
   const router = get(ids.purchase_router, 'function');
-  if (router.outputs !== 5 || !same(router.wires?.[0], [ids.http]) || !same(router.wires?.[4], [ids.atomic])) throw Error('MONTHLY_ROUTER_TOPOLOGY_DRIFT');
+  if (router.outputs !== (installStorefrontClosure ? 6 : 5) || !same(router.wires?.[0], [ids.http])
+    || !same(router.wires?.[4], [ids.atomic])) throw Error('MONTHLY_ROUTER_TOPOLOGY_DRIFT');
   const confirm = get(ids.confirm_resolve, 'function');
   if (confirm.outputs !== 5 || !same(confirm.wires?.[0], [ids.http]) || !same(confirm.wires?.[3], [ids.atomic]) || !same(confirm.wires?.[4], ['subscription_poll_admit_20260914'])) throw Error('MONTHLY_CONFIRM_TOPOLOGY_DRIFT');
   get(ids.response, 'http response');
@@ -53,15 +75,45 @@ export function composeMonthlyFriendshipCustody(liveBytes, deploymentId) {
     throw Error('MONTHLY_POLL_ACK_SOURCE_DRIFT');
   }
   exact(get('subscription_poll_catch_20260914', 'catch'), { scope: [pollCas], uncaught: false, wires: [[pollAck]] });
-  const changes = [];
-  for (const [name, expected] of Object.entries(monthlyFriendshipPrerequisites)) {
+  const prerequisites = installStorefrontClosure ? installedOrbitPrerequisites : monthlyFriendshipPrerequisites;
+  for (const [name, expected] of Object.entries(prerequisites)) {
     const node = get(ids[name], 'function');
-    if (node.z !== z || hash(node.func) !== expected) throw Error('MONTHLY_SOURCE_PREIMAGE_DRIFT:' + name);
-    node.func = monthlyFriendshipSource(name); new Function('msg','env','global','node',node.func);
-    changes.push({ id: node.id, fields: ['func'] });
+    if (node.z !== z || node.d || node.disabled || typeof node.func !== 'string'
+      || hash(node.func) !== expected) throw Error('MONTHLY_SOURCE_PREIMAGE_DRIFT:' + name);
   }
-  const candidateBytes = Buffer.from(JSON.stringify(flow, null, 2) + '\n');
-  const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId, allowedChanges: changes, allowedAdditionIds: [] });
+  const candidate = installStorefrontClosure ? prepareSubHabOnOrbit(flow) : flow;
+  const byId = new Map(candidate.map(node => [node.id, node]));
+  const allowedChanges = Object.keys(prerequisites).map(name => {
+    const node = byId.get(ids[name]);
+    node.func = monthlyFriendshipSource(name, installStorefrontClosure ? node.func : undefined);
+    new Function('msg', 'env', 'global', 'node', 'flow', node.func);
+    return { id: node.id, fields: name === 'purchase_router' && installStorefrontClosure
+      ? ['func', 'outputs', 'wires'] : ['func'] };
+  });
+  if (installStorefrontClosure) {
+    allowedChanges.push(
+      { id: DIRECT_RECOVERY_NODES.prepare.id, fields: ['func'] },
+      { id: 'lk_orbit_checkout_archive_ack', fields: ['func'] },
+    );
+  }
+  const allowedAdditionIds = installStorefrontClosure
+    ? ['lk_storefront_owned_closure_write', 'lk_storefront_owned_closure_ack', 'lk_storefront_owned_closure_error'] : [];
+  const candidateBytes = Buffer.from(JSON.stringify(candidate, null, 2) + '\n');
+  const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId, allowedChanges, allowedAdditionIds });
   validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
-  return { candidate: flow, candidateBytes, contract };
+  return { candidate, candidateBytes, contract };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const [mode, workspaceArg, output, deploymentId, ...extra] = process.argv.slice(2);
+  if (mode !== '--on-installed-orbit' || !workspaceArg || !output || !deploymentId || extra.length) {
+    throw Error('Usage: --on-installed-orbit <verified live workspace> <new output directory> <reviewed deployment id>');
+  }
+  const { verifyWorkspace } = await import('./verify_nodered_source_origin.mjs');
+  const { workspace } = verifyWorkspace(workspaceArg);
+  const liveBytes = fs.readFileSync(path.join(workspace, 'input/source.flow.json'));
+  const { candidateBytes, contract } = composeSubHabOnInstalledOrbit(liveBytes, deploymentId);
+  fs.mkdirSync(output, { mode: 0o700 });
+  fs.writeFileSync(path.join(output, 'flows.json'), candidateBytes, { mode: 0o600, flag: 'wx' });
+  fs.writeFileSync(path.join(output, 'flow-contract.json'), JSON.stringify(contract, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
 }

@@ -107,9 +107,19 @@ not prevent terminal proof from reaching the aggregate.
 
 Install readers that understand `CLOSED_UNPAID` before enabling the transition.
 During rollback, disable storefront closure writes and keep the new ledger readers
-available for existing operations. The monthly owner and Orbit storefront
-composers currently pin distinct preimages of shared function nodes. A combined
-deployment requires a reviewed composition over the actual active graph.
+available for existing operations. To prepare the combined storefront and
+monthly-owner graph from the reviewed installed Orbit archive, use a verified
+workspace from a fresh read of 147.
+
+```bash
+node scripts/compose_monthly_friendship_custody.mjs --on-installed-orbit \
+  /absolute/private/workspace /absolute/private/new-candidate sub-hab-checkout
+```
+
+The composer preserves the existing Orbit archive output and creates a separate
+storefront closure output. It writes the graph and its exact change contract.
+Check the incumbent cancellation worker's flow digest before installation and
+review the paired worker release when the digest changes.
 
 ## Evidence scope
 

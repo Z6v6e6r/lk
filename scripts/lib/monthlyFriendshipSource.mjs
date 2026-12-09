@@ -19,10 +19,11 @@ export function monthlyCapacitySource() {
   return 'function monthlyCapacityProbe(msg, global) {\n' + source.split(boundary)[0]
     + '\nreturn { ok: true, context: ctx };\n}\n';
 }
-export function monthlyFriendshipSource(name) {
+export function monthlyFriendshipSource(name, sourceBody) {
+  const base = () => sourceBody ?? read(name === 'atomic' ? 'piter_atomic_router' : name);
   if (name === 'atomic') {
     const helper = fs.readFileSync(new URL('../nodered_monthly_friendship_nodes/fn_monthly_friendship_custody.js', import.meta.url), 'utf8');
-    return prelude() + monthlyCapacitySource() + storefrontClosureFacts() + '\n' + helper + '\n' + replace(read('piter_atomic_router'),
+    return prelude() + monthlyCapacitySource() + storefrontClosureFacts() + '\n' + helper + '\n' + replace(base(),
       'const ctx = msg._summerSubscriptionCtx;\nif (!ctx || (!isPiter(ctx) && !isHub(ctx))) {',
       `const ctx = msg._summerSubscriptionCtx;
 const monthlyResult = runMonthlyFriendshipCustody({ msg, globalContext: global, capacityProbe: monthlyCapacityProbe,
@@ -32,7 +33,7 @@ if (monthlyResult !== undefined) return monthlyResult;
 if (!ctx || (!isPiter(ctx) && !isHub(ctx))) {`);
   }
   if (name === 'purchase_router') {
-    let source = read(name);
+    let source = base();
     source = replace(source, 'counterKey === "piter_friendship" || counterKey === "network_friendship"',
       `counterKey === "piter_friendship" || counterKey === "network_friendship" || (counterKey === 'friendship' && ctx.action === 'purchase' && (${binding}))`);
     const marker = 'if (ctx.step === "token_purchase") {';
@@ -51,7 +52,7 @@ if (!ctx || (!isPiter(ctx) && !isHub(ctx))) {`);
     return source;
   }
   if (name === 'purchase_limit') {
-    let source = hold(read(name));
+    let source = hold(base());
     source = replace(source, 'const rows = Array.isArray(msg.payload) ? msg.payload : [];',
       `let rows = Array.isArray(msg.payload) ? msg.payload : [];
 if (ctx.counterKey === 'friendship' && rows.some(r => r.documentType === monthlyFriendshipCustody.kind)) {
@@ -65,7 +66,7 @@ if (ctx.counterKey === 'friendship' && rows.some(r => r.documentType === monthly
     return prelude() + source;
   }
   if (name === 'status_response') {
-    let source = read(name);
+    let source = base();
     source = replace(source, 'const docs = rows.filter((item) => item && typeof item === "object");',
       `let docs = rows.filter((item) => item && typeof item === "object");
 try {
@@ -81,7 +82,7 @@ try {
     return prelude() + source;
   }
   if (name === 'poll_admit') {
-    const source = replace(read(name), 'const isHistory = record.documentType', `const custody = record.monthlyCustody;
+    const source = replace(base(), 'const isHistory = record.documentType', `const custody = record.monthlyCustody;
 const owner = global.get('monthly_friendship_custody_binding');
 const monthly = env.get('LK1_SUB_HAB_CHECKOUT_RECOVERY') === 'true'
   && env.get('LK1_SUB_HAB_CHECKOUT_CLOSURE') === 'true'
@@ -110,7 +111,7 @@ const decision = monthly ? {
 } : paymentPolling.plan(row, { recovery: ctx.reconcile === true });`);
   }
   if (name === 'confirm_resolve') {
-    return replace(read(name), 'const currentStatus = String(record.status || "").trim().toUpperCase();',
+    const source = replace(base(), 'const currentStatus = String(record.status || "").trim().toUpperCase();',
       `if (record.monthlyCustody?.version === 1) {
   if (ctx.counterKey !== 'friendship' || !record.monthlyCustody.tenantId || !ctx.clientId || !ctx.transactionId) {
     msg.statusCode = 503; msg.payload = { ok: false, code: 'MONTHLY_FRIENDSHIP_CONFIRM_BINDING_INVALID' };
@@ -119,9 +120,9 @@ const decision = monthly ? {
   ctx.monthlyScope = { tenant_id: record.monthlyCustody.tenantId, inventoryId: ctx.inventoryId, counterKey: 'friendship' };
   ctx.monthlyAfterToken = true;
 }
-const currentStatus = String(record.status || "").trim().toUpperCase();`)
-      // Existing cached PAID response is not an issuance proof for a monthly-custody row.
-      .replace('if (currentStatus === "PAID"', 'if (!ctx.monthlyAfterToken && currentStatus === "PAID"');
+const currentStatus = String(record.status || "").trim().toUpperCase();`);
+    // Existing cached PAID response is not an issuance proof for a monthly-custody row.
+    return replace(source, 'if (currentStatus === "PAID"', 'if (!ctx.monthlyAfterToken && currentStatus === "PAID"');
   }
   throw Error('MONTHLY_SOURCE_UNKNOWN');
 }
