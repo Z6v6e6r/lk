@@ -13,7 +13,7 @@ export function createMonthlyFriendshipCustody() {
       ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sort(v[k])])) : v;
   })(x));
   const fail = code => { throw Error('MONTHLY_FRIENDSHIP_' + code); };
-  const states = ['CLAIMED', 'DISPATCHING', 'PROVIDER_UNKNOWN', 'PAYMENT_PENDING', 'PAID'];
+  const states = ['CLAIMED', 'DISPATCHING', 'PROVIDER_UNKNOWN', 'PAYMENT_PENDING', 'PAID', 'CLOSED_UNPAID'];
   const id = (tenantId, inventoryId) => 'monthly-friendship:' + encodeURIComponent(tenantId) + ':' + encodeURIComponent(inventoryId);
   const clean = value => JSON.parse(JSON.stringify(value));
   const keys = (value, expected) => value && !Array.isArray(value) && typeof value === 'object'
@@ -40,15 +40,25 @@ export function createMonthlyFriendshipCustody() {
     && (r.providerPayload.promoCode === undefined
       ? r.providerPayload.products[0].discount === r.discountMinor
       : text(r.providerPayload.promoCode) && r.providerPayload.products[0].discount === undefined);
-  const operationValid = o => keys(o, 'request,state,generation,createdAt,updatedAt,attemptedAt,transactionId,subscriptionId,confirmedAt,paidAt,paymentUrl,expiresAt') && requestValid(o?.request) && states.includes(o.state) && iso(o.createdAt) && iso(o.updatedAt)
+  const receiptValid = (receipt, o) => keys(receipt, 'version,state,paymentRef,transactionId,operationId,closureKind,expireAcknowledged,terminalCardStatus,declineOutcome,paymentIdSha256,paymentUrlSha256,verifiedAt')
+    && receipt.version === 1 && receipt.state === 'PROVIDER_EXPIRED_UNPAID' && receipt.closureKind === 'PROVIDER_CARD_EXPIRED_UNPAID'
+    && receipt.paymentRef === o.request.paymentRef && receipt.transactionId === o.transactionId && receipt.operationId === o.transactionId
+    && /^[a-f0-9-]{36}$/.test(receipt.operationId) && receipt.expireAcknowledged === false
+    && receipt.terminalCardStatus === 'REJECTED' && receipt.declineOutcome === 'EXPIRED'
+    && [receipt.paymentIdSha256,receipt.paymentUrlSha256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))
+    && iso(receipt.verifiedAt) && Date.parse(receipt.verifiedAt) >= Date.parse(o.expiresAt);
+  const closed = o => o?.state === 'CLOSED_UNPAID';
+  const operationValid = o => keys(o, 'request,state,generation,createdAt,updatedAt,attemptedAt,transactionId,subscriptionId,confirmedAt,paidAt,paymentUrl,expiresAt'
+    + (closed(o) ? ',checkoutReset' : '')) && requestValid(o?.request) && states.includes(o.state) && iso(o.createdAt) && iso(o.updatedAt)
     && integer(o.generation) && (o.state === 'CLAIMED' ? o.generation === 0 : o.generation === 1)
     && (o.state === 'CLAIMED' ? o.attemptedAt === null : iso(o.attemptedAt))
-    && (['PAYMENT_PENDING','PAID'].includes(o.state) ? text(o.transactionId)
+    && (['PAYMENT_PENDING','PAID','CLOSED_UNPAID'].includes(o.state) ? text(o.transactionId)
       : o.state === 'PROVIDER_UNKNOWN' ? o.transactionId === null || text(o.transactionId) : o.transactionId === null)
-    && (o.paymentUrl === null && o.expiresAt === null ? o.state !== 'PAYMENT_PENDING'
-      : ['PAYMENT_PENDING','PAID'].includes(o.state) && paymentUrl(o.paymentUrl) && iso(o.expiresAt) && Date.parse(o.expiresAt) > Date.parse(o.attemptedAt))
+    && (o.paymentUrl === null && o.expiresAt === null ? !['PAYMENT_PENDING','CLOSED_UNPAID'].includes(o.state)
+      : ['PAYMENT_PENDING','PAID','CLOSED_UNPAID'].includes(o.state) && paymentUrl(o.paymentUrl) && iso(o.expiresAt) && Date.parse(o.expiresAt) > Date.parse(o.attemptedAt))
     && (o.state === 'PAID' ? text(o.subscriptionId) && iso(o.confirmedAt) && typeof o.paidAt === 'string' && Number.isFinite(Date.parse(o.paidAt))
-      : o.subscriptionId === null && o.confirmedAt === null && o.paidAt === null);
+      : o.subscriptionId === null && o.confirmedAt === null && o.paidAt === null)
+    && (!closed(o) || receiptValid(o.checkoutReset,o));
   const validate = l => {
     if (!keys(l, '_id,documentType,schemaVersion,tenant_id,counterKey,inventoryId,revision,operations,createdAt,updatedAt') || !scope(l) || l.documentType !== kind || l.schemaVersion !== 1 || l._id !== id(l.tenant_id, l.inventoryId)
       || !integer(l.revision) || !Array.isArray(l.operations) || l.operations.length > 2000
@@ -85,7 +95,7 @@ export function createMonthlyFriendshipCustody() {
       return { existing: clean(existing) };
     }
     // An ambiguous earlier purchase cannot be bypassed with a new key, quote or price.
-    if (l.operations.some(o => o.request.clientId === request.clientId && o.state !== 'PAID')) fail('CLIENT_PURCHASE_PENDING');
+    if (l.operations.some(o => o.request.clientId === request.clientId && o.state !== 'PAID' && !closed(o))) fail('CLIENT_PURCHASE_PENDING');
     if (capacity?.ledgerRevision !== l.revision || capacity?.inventoryId !== l.inventoryId
       || capacity?.counterKey !== 'friendship' || !integer(capacity.remaining) || capacity.remaining < 1) fail('CAPACITY_UNAVAILABLE');
     return finish(l, { request: clean(request), state: 'CLAIMED', generation: 0, createdAt: now, updatedAt: now,
@@ -160,6 +170,16 @@ export function createMonthlyFriendshipCustody() {
     }
     return finish(l, { ...o, state: 'PAID', subscriptionId: fact.subscriptionId, confirmedAt: now, paidAt: fact.paidAt, updatedAt: now }, now);
   };
+  const releaseExpired = (l, paymentRef, receipt, now) => {
+    const o = lookup(l, paymentRef);
+    if (!o || !['PAYMENT_PENDING','CLOSED_UNPAID'].includes(o.state) || !receiptValid(receipt,o)
+      || !iso(now) || Date.parse(receipt.verifiedAt) > Date.parse(now)) fail('EXPIRY_UNVERIFIED');
+    if (closed(o)) {
+      if (stable({...receipt,verifiedAt:o.checkoutReset.verifiedAt}) !== stable(o.checkoutReset)) fail('EXPIRY_CONFLICT');
+      return {existing:clean(o)};
+    }
+    return finish(l,{...o,state:'CLOSED_UNPAID',checkoutReset:clean(receipt),updatedAt:now},now);
+  };
   // Only verified ledger rows supply a permanent hold; projections are never counted twice.
   const countingRows = (rows, s) => {
     if (!Array.isArray(rows) || !scope(s)) fail('INVENTORY_READ_INVALID');
@@ -176,13 +196,13 @@ export function createMonthlyFriendshipCustody() {
         || (row.clientSubscriptionId != null && row.clientSubscriptionId !== o.subscriptionId)
         || (row.status === 'PAID' && o.state !== 'PAID')) fail('PROJECTION_CONFLICT');
     }
-    return [...rows.filter(r => r !== l && !projected.includes(r)), ...l.operations.map(o => ({
+    return [...rows.filter(r => r !== l && !projected.includes(r)), ...l.operations.filter(o => !closed(o)).map(o => ({
       ...o.request, _id: l._id + ':' + o.request.paymentRef, status: o.state === 'PAID' ? 'PAID' : 'PAYMENT_PENDING',
       monthlyCustodyHold: o.state !== 'PAID', createdAt: o.createdAt, updatedAt: o.updatedAt,
       paidAt: o.paidAt, expiresAt: o.expiresAt, monthlyCustody: { ledgerId: l._id },
     }))];
   };
-  return { kind, stable, id, initial, validate, lookup, reserve, dispatch, acknowledgedDispatch, result, confirm, countingRows, paymentUrl, observation, observationMatches };
+  return { kind, stable, id, initial, validate, lookup, reserve, dispatch, acknowledgedDispatch, result, confirm, releaseExpired, countingRows, paymentUrl, observation, observationMatches };
 }
 export const monthlyFriendshipCustody = createMonthlyFriendshipCustody();
 export const monthlyFriendshipCustodyRuntimeSource = () => createMonthlyFriendshipCustody.toString() + '\nconst monthlyFriendshipCustody = createMonthlyFriendshipCustody();\n';

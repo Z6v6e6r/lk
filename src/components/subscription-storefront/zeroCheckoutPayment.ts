@@ -1,4 +1,4 @@
-import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState } from './directCheckoutRecovery';
+import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState, readStorefrontCheckoutClosure } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
 import { withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscriptionPromoAttemptKey } from './promoCodeAttempt';
@@ -11,7 +11,7 @@ import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
 
 import { isOrbitStorefront, ORBIT_OFFER_KEY, parseOrbitProductQuote } from './orbitOffer';
 
@@ -323,6 +323,13 @@ export function hasCheckableSubHabAttempt(key: string): boolean {
   return attempt?.state === 'pending' && Boolean(attempt.transactionId);
 }
 
+export function canCancelSavedSubHabCheckout(key: string): boolean {
+  if (!SUB_HAB_CANCEL_ENABLED || !isSubHabRecoveryOffer(key)) return false;
+  const attempt = readAttempt(key);
+  return attempt?.state === 'pending' && Boolean(attempt.ownerBinding && attempt.transactionId
+    && /^[a-f0-9-]{36}$/.test(attempt.transactionId) && attempt.amountMinor && attempt.amountMinor > 0);
+}
+
 function readAttempt(key: string): Attempt | null {
   try { return parseZeroAttempt(window.localStorage.getItem(ATTEMPT_PREFIX + key), key); } catch { return null; }
 }
@@ -536,12 +543,12 @@ async function confirmZeroPaymentOwned(key: string) {
 }
 
 /** Resume only the saved account/offer attempt. Never issue a purchase POST here. */
-export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean, mode: 'resume' | 'status-only' = 'resume') {
+export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean, mode: 'resume' | 'status-only' | 'cancel' = 'resume') {
   const subHabDirect = usesStrictDirectCheckout(key);
   const pending = { status: 'pending' as const, message: subHabDirect
     ? 'Не удалось подтвердить статус оплаты. Проверьте подписки в личном кабинете или обратитесь в поддержку.'
     : ZERO_PENDING_MESSAGE };
-  if (!navigator.locks) return pending;
+  if (!navigator.locks || mode === 'cancel' && !canCancelSavedSubHabCheckout(key)) return pending;
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     const offer = resolveZeroOffer(key), attempt = readAttempt(key);
     if (!lock || !offer || !attempt || !phone.trim() || !canProceed()) return pending;
@@ -554,8 +561,10 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const accountKey = await subscriptionPromoAttemptKey(productId || key, phone);
     if (!current()) return pending;
     if (attempt.ownerBinding && attempt.ownerBinding !== accountKey.split(':').pop()) return pending;
+    const usesClosure = SUB_HAB_CLOSURE_ENABLED && isSubHabRecoveryOffer(key) && attempt.amountMinor !== undefined
+      && attempt.amountMinor > 0 && Boolean(attempt.transactionId) && (key === 'friendship' || isSubHabDirectRecoveryProduct(productId));
     let resetProbe: Awaited<ReturnType<typeof apiConfirmTournamentSubscriptionPurchase>> | null = null;
-    if (key === 'friendship' && offer.target && attempt.state !== 'paid') {
+    if (key === 'friendship' && offer.target && attempt.state !== 'paid' && !usesClosure) {
       const response = await apiConfirmTournamentSubscriptionPurchase(attempt.paymentRef, { counterKey: 'friendship', planType: 'friendship' });
       if (!current()) return pending;
       resetProbe = response;
@@ -596,7 +605,7 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const { transactionId, paymentRef, amountMinor } = attempt;
     const usesSubHabProof = SUB_HAB_RECOVERY_ENABLED && isSubHabRecoveryOffer(key) && isSubHabDirectRecoveryProduct(productId)
       && amountMinor !== undefined && amountMinor > 0;
-    const usesArchiveProof = isOrbit || usesSubHabProof;
+    const usesArchiveProof = isOrbit || usesSubHabProof || usesClosure;
     if (attempt.state !== 'pending' && !usesArchiveProof) return pending;
     async function releaseClosedDirectAttempt(readClosed: (id: string, unchanged: () => boolean) => Promise<boolean>) {
       if (!transactionId) return pending;
@@ -609,12 +618,46 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       if (!await readClosed(transactionId, unchanged) || !unchanged()) return pending;
       return navigator.locks.request(accountKey, { ifAvailable: true }, lock => {
         if (!lock || !unchanged()) return pending;
+        if (key === 'friendship') {
+          const legacyRaw = window.localStorage.getItem('padlhub_tournament_subscription_pending_refs');
+          if (legacyRaw !== null) {
+            let entries;
+            try { entries = JSON.parse(legacyRaw); } catch { return pending; }
+            if (!Array.isArray(entries)) return pending;
+            window.localStorage.setItem('padlhub_tournament_subscription_pending_refs', JSON.stringify(entries.filter(row => row?.paymentRef !== paymentRef)));
+          }
+        }
         if (sharedRaw !== null) window.localStorage.removeItem(accountKey);
         window.localStorage.removeItem(ATTEMPT_PREFIX + key);
-        return { status: 'restart' as const, message: 'Старая неоплаченная покупка закрыта. Можно оформить подписку заново.' };
+        return { status: 'restart' as const, message: 'Неоплаченный счёт закрыт. Можно оформить подписку заново.' };
       });
     }
-    if (!usesSubHabProof && isDirectRecoveryProduct(productId) && transactionId) {
+    async function readNewClosure(unchanged: () => boolean) {
+      if (!transactionId || !amountMinor || !productId) return null;
+      return readStorefrontCheckoutClosure({ productId, transactionId, amountMinor,
+        ...(key === 'friendship' ? { paymentRef } : {}),
+        action: mode === 'status-only' ? 'status' : mode }, unchanged);
+    }
+    function cancellationPending() {
+      return { status: 'pending' as const, message: 'Отмена пока не подтверждена. Проверьте статус этого счёта позже.' };
+    }
+    if (key === 'friendship' && usesClosure) {
+      const observation: { proof?: Awaited<ReturnType<typeof readNewClosure>>; unchanged?: () => boolean } = {};
+      const result = await releaseClosedDirectAttempt(async (_id, unchanged) => {
+        observation.unchanged = unchanged;
+        observation.proof = await readNewClosure(unchanged);
+        return observation.proof?.state === 'closed';
+      });
+      if (result.status === 'restart' || !current()) return result;
+      const proof = observation.unchanged?.() ? observation.proof : null;
+      if (proof?.state === 'active' && mode === 'resume') return { status: 'redirect' as const, paymentUrl: proof.paymentUrl };
+      if (proof?.state === 'cancel-unavailable') {
+        return { status: 'pending' as const, message: 'Досрочная отмена недоступна для этого способа оплаты. Счёт можно оплатить до истечения срока.' };
+      }
+      if (proof?.state === 'cancel-pending' || mode === 'cancel') return cancellationPending();
+    }
+    if (mode === 'cancel' && !usesClosure) return pending;
+    if (!usesClosure && !usesSubHabProof && isDirectRecoveryProduct(productId) && transactionId) {
       const result = await releaseClosedDirectAttempt((id, unchanged) => readClosedDirectCheckout(productId, id, unchanged));
       if (result.status === 'restart' || !current()) return result;
     }
@@ -622,13 +665,17 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       const result = resetProbe || await apiConfirmTournamentSubscriptionPurchase(attempt.paymentRef, {
         counterKey: offer.target.counterKey, planType: offer.billingOptionId === 'annual' ? null : 'friendship',
       });
+      if (usesClosure && current() && !result.error && result.data?.transactionId === transactionId
+        && hasVerifiedCheckoutReset(result.data, paymentRef, 'friendship')) {
+        return releaseClosedDirectAttempt(async (_id, unchanged) => unchanged());
+      }
       if (!current() || result.error || !result.data || result.data.failed
         || !matchesManagedAttempt(result.data, attempt, offer.target.counterKey)) return pending;
       if (result.data.paid === true && result.data.status === 'PAID') {
         saveAttempt({ ...attempt, state: 'paid' });
         return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
       }
-      if (mode === 'status-only') return pending;
+      if (mode === 'status-only' || usesClosure) return pending;
       if (amountMinor !== undefined && !result.data.expiresAt) return pending;
       const paymentUrl = parseZeroOperationLink(result.data);
       if (!paymentUrl || result.data.paid) return pending;
@@ -668,10 +715,12 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       || custody.transactionId && custody.transactionId !== transactionId
       || !(custody.transactionId === transactionId || custody.paymentRef === paymentRef))) return pending;
     const proofCurrent = () => current() && window.localStorage.getItem(accountKey) === sharedRawBeforeProof;
-    const proof = usesSubHabProof
+    const proof = usesClosure ? await readNewClosure(proofCurrent) : usesSubHabProof
       ? await readSubHabCheckoutState(productId, transactionId, amountMinor, proofCurrent, mode === 'resume')
       : await readOrbitCheckoutState(transactionId, proofCurrent);
-    if (!proofCurrent() || !proof) return pending;
+    if (!proofCurrent()) return pending;
+    if (!proof || proof.state === 'cancel-pending' || proof.state === 'cancel-unavailable') return mode === 'cancel' || proof?.state === 'cancel-pending'
+      ? cancellationPending() : pending;
     if (proof.state === 'active') {
       const terminalStatus = ['CANCELLED', 'CANCELED', 'EXPIRED', 'FAILED', 'REFUND', 'REFUNDED', 'REJECTED']
         .includes(transactionStatus || '');

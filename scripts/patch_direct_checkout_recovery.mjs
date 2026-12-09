@@ -81,10 +81,16 @@ export function validateDirectProofs(config) {
   }
   return config;
 }
-function recoveryPrefix(kind, liveRa, configs, liveOrbit = false) {
+function recoveryCommon(liveRa, liveOrbit, closureGraph) {
+  return fs.readFileSync(new URL('common.js',directory),'utf8')
+    .replace('__DIRECT_CHECKOUT_LIVE_RA__', String(liveRa))
+    .replace('__DIRECT_CHECKOUT_LIVE_ORBIT__', String(liveOrbit))
+    .replace('__DIRECT_CHECKOUT_CLOSURE_GRAPH__', String(closureGraph));
+}
+function recoveryPrefix(kind, liveRa, configs, liveOrbit = false, closureGraph = false) {
   if (!DIRECT_RECOVERY_NODES[kind]) throw Error('Unknown recovery stage');
-  const common = fs.readFileSync(new URL('common.js',directory),'utf8').replace('__DIRECT_CHECKOUT_LIVE_RA__', String(liveRa))
-    .replace('__DIRECT_CHECKOUT_LIVE_ORBIT__', String(liveOrbit));
+  const common = recoveryCommon(liveRa, liveOrbit, closureGraph)
+    + (kind === 'router' ? '\n' + fs.readFileSync(new URL('storefront_close.js',directory),'utf8') : '');
   let block = fs.readFileSync(new URL(kind+'.js',directory),'utf8');
   if (kind === 'resolve') block = block.replace('__DIRECT_CHECKOUT_PROOFS__', JSON.stringify(configs.map(validateDirectProofs)));
   return '// BEGIN bounded direct checkout recovery '+kind+'\n'+common+'\n'+block+'// END bounded direct checkout recovery '+kind+'\n';
@@ -99,6 +105,18 @@ export function liveRaRecoveryPrefix(kind, ...configs) {
 
 export function liveOrbitRecoveryPrefix(kind, ...configs) {
   return recoveryPrefix(kind, true, configs, true);
+}
+
+export function storefrontClosurePrefix(kind, ...configs) {
+  return recoveryPrefix(kind, true, configs, true, true);
+}
+
+export function storefrontClosureFacts() {
+  return recoveryCommon(true, true, true);
+}
+
+export function storefrontClosureAck() {
+  return recoveryCommon(true, true, true) + '\n' + fs.readFileSync(new URL('storefront_close_ack.js',directory),'utf8');
 }
 
 export function patchDirectRecoveryBody(kind,body,config,expected=DIRECT_RECOVERY_NODES[kind]?.preimage) {
@@ -202,7 +220,7 @@ export function enableLiveOrbitRecovery(flow) {
   ];
 }
 
-/** Prepare exactly four body replacements over a reviewed installed Orbit graph. */
+/** Prepare the storefront closure over a reviewed installed Orbit graph. */
 export function prepareSubHabOnOrbit(flow) {
   const byId = new Map(flow.map(node => [node.id, node]));
   const router = byId.get(DIRECT_RECOVERY_NODES.router.id);
@@ -232,6 +250,10 @@ export function prepareSubHabOnOrbit(flow) {
     stages.set(kind, readInstalledStage(kind, node.func, true, true, installedOrbitPrefix));
   }
   const configs = stages.get('resolve').configs;
+  const closureWriteId = 'lk_storefront_owned_closure_write';
+  const closureAckId = 'lk_storefront_owned_closure_ack';
+  const closureCatchId = 'lk_storefront_owned_closure_error';
+  if ([closureWriteId, closureAckId, closureCatchId].some(id => byId.has(id))) throw Error('Storefront closure topology drift');
   const replacements = new Map([[ackId, fs.readFileSync(new URL('orbit_archive_ack.js', directory), 'utf8')]]);
   for (const [kind, stage] of stages) {
     let suffix = stage.suffix;
@@ -240,11 +262,22 @@ export function prepareSubHabOnOrbit(flow) {
       if (suffix.split(confirmTail).length !== 2) throw Error('Installed managed payment response drift');
       suffix = suffix.replace(confirmTail, confirmTail.replace('      updatedAt:',
         '      toPayMinor: toNum(msg.payload?.toPay) ?? ctx.toPayMinor ?? null,\n      updatedAt:'));
+      const staleWrite = "if (!paid) dbQuery.status = { $nin: ['PAID', 'PAID_PENDING_INSTANCE_BINDING'] };";
+      if (suffix.split(staleWrite).length !== 2) throw Error('Installed managed payment write drift');
+      suffix = suffix.replace(staleWrite, staleWrite + "\n  if (!paid) dbQuery['storefrontClosure.version'] = { $ne: 2 };");
     }
-    replacements.set(DIRECT_RECOVERY_NODES[kind].id, liveOrbitRecoveryPrefix(kind, ...configs) + suffix);
+    replacements.set(DIRECT_RECOVERY_NODES[kind].id, storefrontClosurePrefix(kind, ...configs) + suffix);
   }
-  for (const body of replacements.values()) new Function('msg', 'env', 'global', 'node', 'flow', body);
-  return flow.map(node => replacements.has(node.id) ? { ...node, func: replacements.get(node.id) } : node);
+  const closeAck = storefrontClosureAck();
+  for (const body of [...replacements.values(), closeAck]) new Function('msg', 'env', 'global', 'node', 'flow', body);
+  return [...flow.map(node => !replacements.has(node.id) ? node : {
+    ...node, func: replacements.get(node.id),
+    ...(node === router ? {outputs:7,wires:[...router.wires,[closureWriteId]]} : {}),
+  }),
+  { ...readMongo,id:closureWriteId,name:'Write exact storefront closure',operation:'updateOne',wires:[[closureAckId]] },
+  { ...ack,id:closureAckId,name:'Verify storefront closure write',outputs:2,func:closeAck,
+    wires:[['fdc3f25f39199546'],['10fe94a32b8adc35']] },
+  { ...catcher,id:closureCatchId,name:'Catch storefront closure write error',scope:[closureWriteId],wires:[[closureAckId]] }];
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

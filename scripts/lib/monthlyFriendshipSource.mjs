@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { storefrontClosureFacts } from '../patch_direct_checkout_recovery.mjs';
 import { monthlyFriendshipCustodyRuntimeSource } from './monthlyFriendshipCustody.mjs';
 const read = name => fs.readFileSync(new URL('../nodered_games_nodes/fn_tournament_subscription_' + name + '.js', import.meta.url), 'utf8');
 const replace = (source, before, after) => {
@@ -21,11 +22,12 @@ export function monthlyCapacitySource() {
 export function monthlyFriendshipSource(name) {
   if (name === 'atomic') {
     const helper = fs.readFileSync(new URL('../nodered_monthly_friendship_nodes/fn_monthly_friendship_custody.js', import.meta.url), 'utf8');
-    return prelude() + monthlyCapacitySource() + helper + '\n' + replace(read('piter_atomic_router'),
+    return prelude() + monthlyCapacitySource() + storefrontClosureFacts() + '\n' + helper + '\n' + replace(read('piter_atomic_router'),
       'const ctx = msg._summerSubscriptionCtx;\nif (!ctx || (!isPiter(ctx) && !isHub(ctx))) {',
       `const ctx = msg._summerSubscriptionCtx;
 const monthlyResult = runMonthlyFriendshipCustody({ msg, globalContext: global, capacityProbe: monthlyCapacityProbe,
-  observe: annualHistory.observe, admission: subscriptionCounterEpoch.admission });
+  observe: annualHistory.observe, admission: subscriptionCounterEpoch.admission,
+  verifyExpired: proveMonthlyFriendshipExpiry });
 if (monthlyResult !== undefined) return monthlyResult;
 if (!ctx || (!isPiter(ctx) && !isHub(ctx))) {`);
   }

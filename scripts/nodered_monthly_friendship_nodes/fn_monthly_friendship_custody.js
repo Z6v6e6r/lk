@@ -1,6 +1,21 @@
+function proveMonthlyFriendshipExpiry(operation, transaction, now) {
+  const request = operation.request;
+  if (!dcrManagedEnabled() || request.productId !== DCR_MONTHLY_FRIENDSHIP || !dcrUUID(operation.transactionId)
+    || transaction?.id !== operation.transactionId || !operation.expiresAt
+    || Date.parse(transaction.paymentDueDate) !== Date.parse(operation.expiresAt)
+    || transaction.cardPaymentInfo?.paymentUrl !== operation.paymentUrl
+    || !dcrUnpaidInvoice(transaction,{id:request.clientId,phone:dcrPhone(request.clientPhone)},Date.parse(now),
+      request.productId,true,false,request.amountMinor)
+    || transaction.sum !== request.providerProductCostMinor || transaction.discount !== request.discountMinor) return null;
+  return {version:1,state:'PROVIDER_EXPIRED_UNPAID',paymentRef:request.paymentRef,transactionId:operation.transactionId,
+    operationId:operation.transactionId,closureKind:'PROVIDER_CARD_EXPIRED_UNPAID',expireAcknowledged:false,
+    terminalCardStatus:'REJECTED',declineOutcome:'EXPIRED',paymentIdSha256:dcrSha(transaction.cardPaymentInfo.paymentId),
+    paymentUrlSha256:dcrSha(transaction.cardPaymentInfo.paymentUrl),verifiedAt:now};
+}
+
 // Same five output ports as the annual atomic graph: find, ledger CAS,
 // compatibility projection CAS, response, bounded provider transport.
-function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observe, admission, now = () => new Date().toISOString() }) {
+function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observe, admission, verifyExpired = () => null, now = () => new Date().toISOString() }) {
   const ctx = msg._summerSubscriptionCtx;
   if (ctx?.counterKey !== 'friendship' || !(ctx.step === 'piter_reserve_start' || String(ctx.step).startsWith('monthly_'))) return undefined;
   const c = monthlyFriendshipCustody;
@@ -13,8 +28,9 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
     }
     scrub(); msg.statusCode = !operation && status < 400 ? 503 : status; msg.headers = { 'Content-Type': 'application/json; charset=utf-8' };
     msg.payload = operation ? { ok: true, counterKey: 'friendship', paymentRef: operation.request.paymentRef,
-      status: operation.state === 'PAID' ? 'PAID' : operation.state === 'PAYMENT_PENDING' ? 'PAYMENT_PENDING' : 'PROVIDER_UNKNOWN',
-      paid: operation.state === 'PAID', transactionId: operation.transactionId,
+      status: operation.state === 'PAID' ? 'PAID' : operation.state === 'PAYMENT_PENDING' ? 'PAYMENT_PENDING' : operation.state === 'CLOSED_UNPAID' ? 'FAILED' : 'PROVIDER_UNKNOWN',
+      paid: operation.state === 'PAID', ...(operation.state === 'CLOSED_UNPAID' ? {failed:true,checkoutReset:operation.checkoutReset} : {}),
+      transactionId: operation.transactionId,
       clientSubscriptionId: operation.state === 'PAID' ? operation.subscriptionId : null,
       paymentUrl: operation.state === 'PAYMENT_PENDING' && Date.parse(operation.expiresAt) > Date.parse(now()) ? operation.paymentUrl : null,
       paymentExpiresAt: operation.expiresAt, toPayMinor: operation.state === 'PAID' ? 0 : operation.request.amountMinor,
@@ -68,9 +84,9 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
     scrub(); ctx.monthlyOperation = operation; ctx.step = 'monthly_projection_ack';
     const r = operation.request, key = c.id(r.tenant_id, r.inventoryId);
     const row = { ...r, providerPayload: undefined, _id: key + ':' + r.paymentRef,
-      status: operation.state === 'PAID' ? 'PAID' : 'PAYMENT_PENDING',
+      status: operation.state === 'PAID' ? 'PAID' : operation.state === 'CLOSED_UNPAID' ? 'FAILED' : 'PAYMENT_PENDING',
       monthlyCustody: { version: 1, ledgerId: key, tenantId: r.tenant_id, revision: ctx.monthlyLedger.revision },
-      transactionId: operation.transactionId, paymentUrl: operation.paymentUrl, expiresAt: operation.expiresAt,
+      transactionId: operation.transactionId, paymentUrl: operation.state === 'CLOSED_UNPAID' ? null : operation.paymentUrl, expiresAt: operation.expiresAt,
       clientSubscriptionId: operation.subscriptionId, createdAt: operation.createdAt, updatedAt: operation.updatedAt,
       paidAt: operation.paidAt, planKey: 'friendship', saleType: 'summer_campaign' };
     delete row.providerPayload;
@@ -198,7 +214,7 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
       if (ctx.monthlyIdentityResume === 'confirm') return cas('monthly_confirm_ack', ctx.monthlyPendingConfirmation);
       return find('monthly_result_readback');
     }
-    if (ctx.step === 'monthly_result_ack' || ctx.step === 'monthly_confirm_ack') {
+    if (ctx.step === 'monthly_result_ack' || ctx.step === 'monthly_confirm_ack' || ctx.step === 'monthly_expiry_ack') {
       // Never expose a result based only on the in-memory provider response.
       ctx.monthlyReturnOnly = true; return find('monthly_result_readback');
     }
@@ -224,6 +240,15 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
     if (ctx.step === 'monthly_transaction') {
       if (!httpOkay()) return reply('MONTHLY_FRIENDSHIP_PROVIDER_UNAVAILABLE');
       const original = c.lookup(ctx.monthlyLedger, ctx.paymentRef);
+      if (['PAYMENT_PENDING','CLOSED_UNPAID'].includes(original.state)) {
+        const observedAt = now();
+        const receipt = verifyExpired(original,msg.payload,observedAt);
+        if (receipt) {
+          const mutation = c.releaseExpired(ctx.monthlyLedger,ctx.paymentRef,receipt,observedAt);
+          return mutation.existing ? project(mutation.existing)
+            : cas('monthly_expiry_ack',mutation,{writeConcern:{w:'majority',j:true}});
+        }
+      }
       const fact = observe(msg.payload, { productId: original.request.productId, clientId: original.request.clientId, requireInstance: false });
       if (fact.transactionId !== original.transactionId || fact.clientId !== original.request.clientId
         || fact.amountMinor !== original.request.amountMinor || fact.costMinor !== original.request.providerProductCostMinor

@@ -94,6 +94,20 @@ close admission; restoring the old POST-before-record writer is not a safe rollb
 Physical apply, index changes, restore and provider/refund operations remain separate
 approved transitions.
 
+## Expired unpaid holds
+
+With storefront closure enabled, confirmation of a monthly attempt can persist
+`CLOSED_UNPAID` when the original Viva transaction proves that the invoice has
+expired without payment. The ledger compare-and-set releases capacity and retains
+the original transaction identity. A failed projection leaves the receipt pending
+until the owner reads the ledger and acknowledges the projection.
+
+Install readers that understand `CLOSED_UNPAID` before enabling the transition.
+During rollback, disable storefront closure writes and keep the new ledger readers
+available for existing operations. The monthly owner and Orbit storefront
+composers currently pin distinct preimages of shared function nodes. A combined
+deployment requires a reviewed composition over the actual active graph.
+
 ## Evidence scope
 
 Local kernel/composed-runtime tests cover last-slot interleaving, original-key conflicts,

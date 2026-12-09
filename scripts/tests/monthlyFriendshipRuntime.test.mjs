@@ -28,11 +28,12 @@ function matches(row, query) {
     return stable(current) === stable(value);
   });
 }
-function harness({ enabled = true, rows = [] } = {}) {
+function harness({ enabled = true, closureEnabled = false, rows = [] } = {}) {
   const values = new Map([['monthly_friendship_custody_binding', { version: 1, enabled, tenantId: scope.tenant_id, inventoryId: scope.inventoryId }]]);
   const globals = { get: key => values.get(key) }, store = clone(rows), posts = [];
   const run = msg => {
-    const output = atomic(msg, globals, { get: () => undefined }, { warn: () => undefined });
+    const output = atomic(msg, globals, { get: key => closureEnabled
+      && ['LK1_SUB_HAB_CHECKOUT_RECOVERY','LK1_SUB_HAB_CHECKOUT_CLOSURE'].includes(key) ? 'true' : undefined }, { warn: () => undefined });
     const port = output.findIndex(x => x !== null); assert.ok(port >= 0); return { port, msg: output[port] };
   };
   const io = edge => {
@@ -239,4 +240,46 @@ test('failed response ID never claims transaction ownership; valid 2xx without U
   const attributable = harness(); attributable.advance(start(), { provider: () => ({ statusCode: 201, body: { id: 'attributable', toPay: 980000 } }) });
   assert.equal(attributable.store.find(r => r.documentType === c.kind).operations[0].transactionId, 'attributable');
   assert.equal(attributable.store.find(r => r.documentType === 'MONTHLY_FRIENDSHIP_IDENTITY_V1').identityValue, 'attributable');
+});
+
+test('monthly owner frees an expired provider-terminal reserve through the aggregate, then reads it back', () => {
+  const request = {
+    ...scope,paymentRef:'fixture-payment',clientId:'00000000-0000-4000-8000-000000000033',clientPhone:phone,
+    productId:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',productName:'Fixture',campaignKey:'fixture-campaign',
+    amountMinor:980000,providerProductCostMinor:980000,discountMinor:0,releasePhase:null,dailyDropDate:null,counterEpoch:null,
+    providerPayload:{clientPhone:phone,paymentMethod:'WIDGET',deposit:0,offlineTillId:null,
+      products:[{id:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',type:'SUBSCRIPTION',count:1,customAmount:null,discount:0}]},
+  };
+  const time = Date.parse(at);
+  const createdAt=new Date(time-3600000).toISOString();
+  const expiresAt=new Date(time-60000).toISOString();
+  const id='00000000-0000-4000-8000-000000000055';
+  const paymentUrl='https://pay.vivacrm.ru/fixture';
+  const l = c.initial(scope,createdAt);
+  const reserved=c.reserve(l,request,{...scope,ledgerRevision:l.revision,remaining:1},createdAt).next;
+  const dispatched=c.dispatch(reserved,request,createdAt).next;
+  const pending=c.result(dispatched,request,{statusCode:200,transactionId:id,amountMinor:980000,paymentUrl,expiresAt},createdAt).next;
+  const h=harness({closureEnabled:true,rows:[pending]});
+  const transaction={
+    id,status:'UNPAID',client:{id:request.clientId,phone},products:[{id:request.productId,type:'SUBSCRIPTION',count:1,cost:980000,discount:0}],
+    sum:980000,toPay:980000,discount:0,deposit:0,createDate:createdAt,paymentDueDate:expiresAt,processingStatus:null,
+    possibleDoublePayment:false,receiptPending:false,paymentMethod:'CARD',transactionFormat:'SUBSCRIPTION',
+    paymentLegs:[{source:'CARD_ONLINE',amountKopecks:980000}],purchasedServices:[],receipts:[],executedSurcharges:[],
+    paidByOtherSaleBookingIds:[],transactionRefunds:[],cardPaymentInfo:{paymentId:'fixture-payment-id',paymentUrl,status:'REJECTED',
+      declineOutcome:'EXPIRED',declineReason:'OTHER',declineMessage:null},
+  };
+  const confirmation=()=>start({step:'monthly_confirm_start',monthlyScope:scope,clientId:request.clientId,productId:request.productId});
+  assert.equal(c.countingRows(h.store,scope).length,1);
+  const stale=h.advance(confirmation(),{provider:()=>({statusCode:200,body:{...transaction,processingStatus:'PROCESSING'}})});
+  assert.equal(stale.msg.payload.checkoutReset,undefined);
+  assert.equal(c.countingRows(h.store,scope).length,1);
+  const result=h.advance(confirmation(),{provider:()=>({statusCode:200,body:transaction})});
+  assert.equal(result.msg.payload.status,'FAILED');
+  assert.equal(result.msg.payload.checkoutReset.transactionId,id);
+  assert.equal(result.msg.payload.paymentUrl,null);
+  assert.equal(h.store.find(row=>row.documentType===c.kind).operations[0].state,'CLOSED_UNPAID');
+  assert.equal(c.countingRows(h.store,scope).length,0);
+  assert.equal(h.posts.length,0);
+  const replay=h.advance(confirmation(),{provider:()=>({statusCode:200,body:transaction})});
+  assert.deepEqual(clone(replay.msg.payload.checkoutReset),clone(result.msg.payload.checkoutReset));
 });

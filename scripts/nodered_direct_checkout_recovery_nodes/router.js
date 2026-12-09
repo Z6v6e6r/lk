@@ -2,11 +2,16 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
   const ctx=msg._directCheckoutRecovery;
   const respond=(status,payload)=>dcrResponse(msg,status,payload,2,5);
   const unavailable=()=>respond(409,{ok:false,code:'CHECKOUT_RECOVERY_UNAVAILABLE'});
-  if(!dcrObject(ctx)||!dcrVersion(ctx.version)||!dcrProduct(ctx.productId)
+  if(!dcrObject(ctx)||!dcrVersion(ctx.version)||!(ctx.version===5 ? dcrCloseRequest(ctx) : dcrProduct(ctx.productId))
     ||ctx.version===4&&(!dcrSubHabProduct(ctx.productId)||!dcrAmount(ctx.amountMinor))
     ||ctx.version===2&&ctx.productId!==DCR_RA_PRODUCT||ctx.version===3&&ctx.productId!==DCR_ORBIT_PRODUCT||!dcrUUID(ctx.transactionId)||!Number.isSafeInteger(ctx.startedAt)
-    ||Date.now()<ctx.startedAt||Date.now()-ctx.startedAt>15000||msg.error||Number(msg.statusCode)!==200
-    ||msg.responseUrl!==ctx.expectedUrl||!dcrObject(msg.payload))return unavailable();
+    ||Date.now()<ctx.startedAt||Date.now()-ctx.startedAt>15000)return unavailable();
+  // A bodyless ACK or failed expire request is never proof; reconcile the same transaction.
+  if (ctx.version===5 && ctx.stage==='CANCEL_SENT') {
+    return dcrRequest(msg,ctx,'TRANSACTION','https://api.vivacrm.ru/api/v1/transactions/'+ctx.transactionId,'GET',
+      {Authorization:'Bearer '+ctx.closeServiceToken,Accept:'application/json'},undefined);
+  }
+  if (msg.error||Number(msg.statusCode)!==200||msg.responseUrl!==ctx.expectedUrl||!dcrObject(msg.payload)) return unavailable();
   const data=msg.payload;
   if(ctx.stage==='PROFILE') {
     const id=dcrExact([data.id,data.clientId]),phone=dcrPhone(data.phone);
@@ -21,13 +26,15 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
   if(ctx.stage==='SERVICE_TOKEN') {
     const token=data.access_token;
     if(typeof token!=='string'||!/^[A-Za-z0-9._~-]{20,8000}$/.test(token))return unavailable();
-    return dcrRequest(msg,ctx,'TRANSACTION','https://api.vivacrm.ru/api/v1/transactions/'+ctx.transactionId,'GET',
+    return dcrRequest(msg,ctx.version===5 ? {...ctx,closeServiceToken:token} : ctx,'TRANSACTION',
+      'https://api.vivacrm.ru/api/v1/transactions/'+ctx.transactionId,'GET',
       {Authorization:'Bearer '+token,Accept:'application/json'},undefined);
   }
   if(ctx.stage==='TRANSACTION') {
     const t=dcrObject(data.data)?data.data:data;
     const now=Date.now();
     if(t.id!==ctx.transactionId)return unavailable();
+    if (ctx.version === 5) return dcrHandleStorefrontClosure(msg,ctx,t,now,respond);
     const archiveEnabled = ctx.version === 3 || ctx.version === 4;
     const subHabAmount = ctx.version === 4 ? ctx.amountMinor : undefined;
     if((ctx.version === 3 || ctx.version === 4 && ctx.includeLink === true)&&dcrUnpaidInvoice(t,ctx.actor,now,ctx.productId,true,true,subHabAmount)) {
