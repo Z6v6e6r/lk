@@ -84,7 +84,9 @@ const matchups = rounds => rounds.flatMap(round => round.matches.map(match =>
   [match.pair1.toSorted().join('+'), match.pair2.toSorted().join('+')].sort().join('/')));
 const drawAndScores = rounds => rounds.map(({ id, index, byes, matches }) => ({
   id, index, byes,
-  matches: matches.map(({ results, ...match }) => match),
+  matches: matches.map(({ id, court, courtIndex, pair1, pair2, score1, score2 }) => ({
+    id, court, courtIndex, pair1, pair2, score1, score2,
+  })),
 }));
 
 test('patch requires the existing guarded graph and leaves the acknowledgement node intact', () => {
