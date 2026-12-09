@@ -13,6 +13,15 @@ const finishPending = (ctx, message, details) => ({output:4, status:202, state:'
 const finishError = (ctx, status, message, details) => ({output:4, status, message, details});
 const finishConfirmed = () => {};
 const PREPARED_LEASE_MS = 30000;
+const VIVA_API_BASE = 'https://fixture.invalid';
+const prepareAdminGet = (ctx, step, path) => {
+  if (msg.noServiceToken) return {output:4,status:503};
+  ctx.step=step; msg.method='GET'; msg.url=VIVA_API_BASE+path; delete msg.responseUrl;
+  return {output:0,msg};
+};
+const prepareMongoUpdate = (ctx, step, query, change) => {
+  ctx.step=step; msg.payload=[query,change,{}]; return {output:3,msg};
+};
 const ctx = msg._subscriptionBooking;
 `;
 const run = new Function('msg', prefix + source + '\nreturn {fresh:ctx.step === "lk1_profile_continue", msg};');
@@ -105,4 +114,154 @@ test('late accept, confirm and failure cannot resurrect or replace a released LK
   }
   const query={_id:'legacy'};
   assert.equal(helperValues.lk1FenceOperationUpdate({},'operation_confirm',query),query);
+});
+
+function expiredGameCheckout() {
+  const { ctx, record } = fixture();
+  for (const key of ['releaseBookingId', 'releaseOperationId', 'releaseSource', 'releasedBookingIds']) delete record[key];
+  const bookingId = record.upstreamBookingId;
+  const amount = 87500;
+  const releasedAt = '2026-09-11T12:00:00.000Z';
+  Object.assign(record, { bookingId, releasedAt, updatedAt: releasedAt, releaseReason: 'CONFIRMED_BOOKING_GONE',
+    reconciliation: { source: 'hub_confirmed_replay_provider_readback', decision: 'SAFE_TO_RELEASE',
+      reconciledAt: releasedAt, observedBookingId: bookingId } });
+  Object.assign(record.lk1.target, { category: 'GAME', stationId: 'fixture-station' });
+  record.lk1.fingerprint = helperValues.lk1Fingerprint(ctx, record.lk1);
+  record.lk1.decision.benefit = { kind: 'PERCENT_DISCOUNT', finalPriceMinor: amount };
+  Object.assign(record.lk1, { transactionId: 'fixture-transaction', transactionAttemptedAt: '2026-09-11T11:00:00.000Z',
+    checkout: { transactionId: 'fixture-transaction', toPayMinor: amount, paymentUrl: 'https://fixture.invalid/checkout' },
+    transactionIntent: { actorClientId: ctx.actorClientId, bookingId, studioId: 'fixture-station',
+      productId: 'fixture-product', chargeMinor: amount } });
+  const txn = { id: 'fixture-transaction', status: 'UNPAID', toPay: amount, clientId: ctx.actorClientId,
+    products: [{ id: 'fixture-product', paymentBookingIds: [bookingId] }], paymentDate: null,
+    cardPaymentInfo: { status: 'REJECTED', declineOutcome: 'EXPIRED' } };
+  const page = { number: 0, last: true, totalElements: 1, content: [
+    { id: bookingId, client: { id: ctx.actorClientId }, isCancelled: true, paymentType: 'ON_PLACE', clientSubscriptionId: null },
+  ] };
+  return { ctx, record, txn, page };
+}
+
+function replyToGet(out, payload, overrides = {}) {
+  assert.equal(out.output, 0);
+  assert.equal(out.msg.method, 'GET');
+  return run({ ...out.msg, responseUrl: out.msg.url, statusCode: 200, payload, ...overrides });
+}
+
+const saved = { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+
+test('expired game checkout is reconciled with fresh terminal payment after the booking read and one audited CAS before offering the same successor on replay', () => {
+  const { ctx, record, txn, page } = expiredGameCheckout();
+  const before = structuredClone(record);
+  const transaction = run({ _subscriptionBooking: ctx, payload: [record] });
+  assert.match(transaction.msg.url, /\/transactions\/fixture-transaction$/);
+  const booking = replyToGet(transaction, txn);
+  assert.match(booking.msg.url, /\/exercises\/fixture-exercise\/bookings\?showCancelled=true&page=0&size=200$/);
+  const finalRead = replyToGet(booking, page);
+  assert.match(finalRead.msg.url, /\/transactions\/fixture-transaction$/);
+  const write = replyToGet(finalRead, txn);
+  assert.equal(write.output, 3);
+  const [query, change, options] = write.msg.payload;
+  assert.deepEqual(query, { _id: record._id, $expr: { $eq: ['$$ROOT', { $literal: before }] } });
+  assert.deepEqual(options, { writeConcern: { w: 'majority', j: true } });
+  assert.deepEqual(Object.keys(change.$set), ['lk1.gameExpiredCheckout']);
+  const proof = change.$set['lk1.gameExpiredCheckout'];
+  assert.equal(proof.bookingState, 'CANCELLED');
+  assert.equal(proof.transactionState, 'UNPAID_EXPIRED');
+  assert.equal(proof.bookingId, record.bookingId);
+  assert.equal(proof.transactionId, txn.id);
+  assert.equal(proof.amountMinor, txn.toPay);
+  assert.deepEqual(record, before);
+
+  const readBack = run({ ...write.msg, payload: saved });
+  assert.equal(readBack.output, 1);
+  assert.deepEqual(readBack.msg.payload, { _id: record._id });
+  const withProof = { ...record, lk1: { ...record.lk1, gameExpiredCheckout: proof } };
+  const offered = run({ ...readBack.msg, payload: [withProof] });
+  assert.equal(offered.status, 409);
+  assert.equal(offered.details.code, 'SUBSCRIPTION_BOOKING_RELEASED');
+  assert.equal(offered.details.nextOperationId, `${base}:rejoin:1`);
+  assert.deepEqual(run({ _subscriptionBooking: { ...ctx }, payload: [withProof] }), offered);
+
+  const child = { ...ctx, step: 'lk1_ingress_operation_find', operationId: offered.details.nextOperationId };
+  const predecessor = run({ _subscriptionBooking: child, payload: [] });
+  assert.equal(predecessor.output, 1);
+  const accepted = run({ ...predecessor.msg, payload: [withProof] });
+  assert.equal(accepted.fresh, true);
+  assert.equal(accepted.msg._subscriptionBooking.lk1Rejoin.bookingId, record.bookingId);
+  assert.equal(accepted.msg._subscriptionBooking.lk1, undefined);
+});
+
+test('an active, mismatched, paid or nonterminal checkout cannot authorize a game successor', () => {
+  for (const changes of [
+    { status: 'PAID' }, { status: 'REFUND' }, { cardPaymentInfo: { status: 'NEW' } },
+    { cardPaymentInfo: { status: 'REJECTED', declineOutcome: 'OTHER' } },
+    { id: 'other' }, { clientId: 'other' }, { toPay: 875 }, { deposit: 1 }, { possibleDoublePayment: true },
+    { receipts: [{ status: 'paid' }] }, { receipts: [{ status: 'new', fiscalDocumentNumber: 'fixture' }] },
+    { transactionRefunds: [{}] }, { receiptPending: true }, { paidAmountMinor: 87500 }, { paid: true },
+    { paymentAttempts: [{ status: 'PAID' }] }, { cardPaymentStatus: { status: 'AUTHORIZED' } }, { currency: 'other' },
+    { exerciseId: 'other' },
+    { products: [{ id: 'fixture-product', paymentBookingIds: ['other'] }] },
+    { products: [{ id: 'other-product', paymentBookingIds: ['fixture-booking'] }] },
+  ]) {
+    const { ctx, record, txn } = expiredGameCheckout();
+    const out = replyToGet(run({ _subscriptionBooking: ctx, payload: [record] }), { ...txn, ...changes });
+    assert.equal(out.details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED', JSON.stringify(changes));
+  }
+  for (const changes of [{ responseUrl: undefined }, { method: 'POST' }, { statusCode: 503 }, { error: true }]) {
+    const { ctx, record, txn } = expiredGameCheckout();
+    assert.equal(replyToGet(run({ _subscriptionBooking: ctx, payload: [record] }), txn, changes).state, 'PENDING_CONFIRMATION');
+  }
+  const { ctx, record } = expiredGameCheckout();
+  assert.equal(run({ _subscriptionBooking: ctx, payload: [record], noServiceToken: true }).status, 503);
+});
+
+test('an incomplete, active, unmatched or ambiguous booking list preserves the reconciliation block', () => {
+  for (const mutate of [
+    p => { p.last = false; }, p => { p.totalElements = 2; }, p => { p.number = 1; },
+    p => { p.content[0].isCancelled = false; }, p => { p.content[0].client.id = 'other'; },
+    p => { p.content[0].clientSubscriptionId = 'other'; }, p => { p.content[0].id = 'other'; },
+    p => { p.content.push(p.content[0]); p.totalElements = 2; },
+    p => { p.content.push({ ...p.content[0], id: 'new-booking', isCancelled: false }); p.totalElements = 2; },
+  ]) {
+    const { ctx, record, txn, page } = expiredGameCheckout();
+    mutate(page);
+    const booking = replyToGet(run({ _subscriptionBooking: ctx, payload: [record] }), txn);
+    assert.equal(replyToGet(booking, page).details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
+  }
+});
+
+test('an unknown or lost proof write and a guessed successor cannot advance the game operation', () => {
+  for (const ack of [{}, { ...saved, modifiedCount: 0, matchedCount: 0 }, { ...saved, writeConcernError: {} }]) {
+    const { ctx, record, txn, page } = expiredGameCheckout();
+    const booking = replyToGet(run({ _subscriptionBooking: ctx, payload: [record] }), txn);
+    const write = replyToGet(replyToGet(booking, page), txn);
+    assert.equal(run({ ...write.msg, payload: ack }).details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
+  }
+  const { ctx, record } = expiredGameCheckout();
+  ctx.operationId = `${base}:rejoin:1`;
+  ctx.step = 'lk1_rejoin_predecessor_find';
+  assert.equal(run({ _subscriptionBooking: ctx, payload: [record] }).details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
+  record.lk1.gameExpiredCheckout = { schemaVersion: 1, bookingId: record.bookingId,
+    transactionId: 'different-transaction', amountMinor: record.lk1.checkout.toPayMinor, verifiedAt: record.releasedAt };
+  assert.equal(run({ _subscriptionBooking: ctx, payload: [record] }).details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
+});
+
+test('a later payment or active booking on a later page blocks the write', () => {
+  const { ctx, record, txn, page } = expiredGameCheckout();
+  const booking = replyToGet(run({ _subscriptionBooking: ctx, payload: [record] }), txn);
+  const firstPage = { number: 0, last: false, totalElements: 201, content: [page.content[0],
+    ...Array.from({ length: 199 }, (_, i) => ({ id: `other-${i}`, clientId: 'other', isCancelled: false })),
+  ] };
+  const page2 = replyToGet(booking, firstPage);
+  assert.match(page2.msg.url, /page=1&size=200$/);
+  const finalRead = replyToGet(page2, { number: 1, last: true, totalElements: 201,
+    content: [{ id: 'other-200', clientId: 'other', isCancelled: false }],
+  });
+  assert.equal(replyToGet(finalRead, { ...txn, status: 'PAID' }).details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
+
+  const nextBooking = replyToGet(run({ _subscriptionBooking: { ...ctx, step: 'lk1_ingress_operation_find' }, payload: [record] }), txn);
+  const anotherPage2 = replyToGet(nextBooking, firstPage);
+  assert.equal(replyToGet(anotherPage2, { number: 1, last: true, totalElements: 201,
+    content: [{ id: 'competing', clientId: ctx.actorClientId, isCancelled: false }],
+  }).details?.code, 'LK1_RELEASE_RECONCILIATION_REQUIRED');
 });
