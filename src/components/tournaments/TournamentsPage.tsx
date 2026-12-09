@@ -94,6 +94,7 @@ import {
   isTournamentManuallyFinished,
   isTournamentMarkedFinished,
   resolveTournamentLifecycleParams,
+  readPairedAmericanoCycles,
 } from "./tournamentLifecycle";
 import {
   buildPairedTournamentStandingsGroups,
@@ -1697,6 +1698,7 @@ function TournamentDetailsModal({
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [autoRefreshedParticipantsKey, setAutoRefreshedParticipantsKey] = useState("");
   const [pairedMexicanoPairs, setPairedMexicanoPairs] = useState<string[][]>([]);
+  const [multiplePairedAmericanoCycles, setMultiplePairedAmericanoCycles] = useState(false);
   const [readyParticipantIds, setReadyParticipantIds] = useState<Record<string, boolean>>({});
   const [readyStateHydrated, setReadyStateHydrated] = useState(false);
   const [replacementWaitlist, setReplacementWaitlist] = useState<TournamentParticipantEntry[]>([]);
@@ -1768,6 +1770,7 @@ function TournamentDetailsModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    setMultiplePairedAmericanoCycles(false);
     if (!tournament) {
       setLoading(false);
       setError(null);
@@ -2105,6 +2108,7 @@ function TournamentDetailsModal({
             ? {
                 tournamentFamily: "americano",
                 tournamentSubtype: "paired",
+                ...(multiplePairedAmericanoCycles ? { pairedAmericanoMultipleCycles: true } : {}),
                 standingsSortMode: americanoStandingsSortMode,
                 pairAssignments: completedMexicanoPairs,
                 readyParticipantIds: readyParticipantIdsForPayload,
@@ -2206,17 +2210,29 @@ function TournamentDetailsModal({
         };
       }
     }
+    const requestsCycles = payloadWithStationContext.params?.pairedAmericanoMultipleCycles === true;
     const res = await apiCreateAmericanoTournament(payloadWithStationContext);
     const isSuccess = res.status != null && res.status >= 200 && res.status < 300;
     if (isSuccess) {
       setSaveState("success");
-      onSaved(payloadWithStationContext);
+      if (requestsCycles) {
+        const params = { ...payloadWithStationContext.params, ...res.data?.params };
+        delete params.pairedAmericanoMultipleCycles;
+        if (!readPairedAmericanoCycles(params)) {
+          setSaveState("error");
+          setError("Сервер не подтвердил режим нескольких кругов. Откройте сохранённый протокол из списка турниров.");
+          return;
+        }
+        onSaved({ ...payloadWithStationContext, params });
+      } else {
+        onSaved(payloadWithStationContext);
+      }
       onClose();
       return;
     }
 
     const shouldSaveLocalDraft =
-      rosterMode === "manual"
+      !requestsCycles && rosterMode === "manual"
       && (res.status == null || res.status >= 500);
 
     if (shouldSaveLocalDraft) {
@@ -4272,6 +4288,16 @@ function TournamentDetailsModal({
                     );
                   })}
                 </div>
+                {selectedType === "paired_americano" && (
+                  <label className="tournament-settings-hint">
+                    <input
+                      type="checkbox"
+                      checked={multiplePairedAmericanoCycles}
+                      onChange={(event) => setMultiplePairedAmericanoCycles(event.target.checked)}
+                    />{" "}
+                    Несколько кругов · завершение вручную
+                  </label>
+                )}
                 <div className={pairedMexicanoPairError ? "tournaments-error" : "tournament-settings-hint"}>
                   {pairedMexicanoPairError
                     ?? (pairedMexicanoMissingPairs > 0
@@ -4488,9 +4514,43 @@ function TournamentManagerModal({
   );
   const [serverLifecycle, setServerLifecycle] = useState<{ tournamentId: string; params: Record<string, unknown> } | null>(null);
   const lifecycleParams = resolveTournamentLifecycleParams(data, serverLifecycle);
+  const pairedCycles = readPairedAmericanoCycles(lifecycleParams);
+  const firstEditableRound = pairedCycles ? (pairedCycles.number - 1) * pairedCycles.roundsPerCycle + 1 : 1;
+  const [cycleActionPending, setCycleActionPending] = useState(false);
+  const [cycleActionError, setCycleActionError] = useState<string | null>(null);
+  useEffect(() => { setCycleActionError(null); }, [isOpen, data?.tournamentId]);
   useEffect(() => { if (!isOpen) setServerLifecycle(null); }, [isOpen]);
-  const autoFinishCurrentRef = useRef({ data, onDataChange, lifecycleParams });
-  useEffect(() => { autoFinishCurrentRef.current = { data, onDataChange, lifecycleParams }; }, [data, onDataChange, lifecycleParams]);
+  const autoFinishCurrentRef = useRef({ data, onDataChange, lifecycleParams, normalizedParticipants });
+  useEffect(() => {
+    autoFinishCurrentRef.current = { data, onDataChange, lifecycleParams, normalizedParticipants };
+  }, [data, onDataChange, lifecycleParams, normalizedParticipants]);
+  const adoptPairedCycleSnapshot = useCallback((tournamentId: string, snapshot: AmericanoResultsResponse) => {
+    const current = autoFinishCurrentRef.current;
+    const { params, rounds, totals, playerLogs } = snapshot;
+    const cycle = readPairedAmericanoCycles(params);
+    if (!params || !cycle || !Array.isArray(rounds) || rounds.length !== cycle.number * cycle.roundsPerCycle
+      || current.data?.tournamentId !== tournamentId) return null;
+    const localCycle = readPairedAmericanoCycles(current.lifecycleParams);
+    if (localCycle && cycle.revision < localCycle.revision) return null;
+    const hydrated = hydrateAmericanoRounds(rounds, current.normalizedParticipants, current.data.courts, { mode: "paired" });
+    if (cycle.revision !== localCycle?.revision) {
+      const updated = { ...current.data, params, rounds: serializeAmericanoRounds(hydrated) };
+      autoFinishCurrentRef.current = { ...current, data: updated, lifecycleParams: params };
+      setServerLifecycle({ tournamentId, params });
+      current.onDataChange?.(updated, { totals: totals ?? null, playerLogs: playerLogs ?? null });
+    }
+    return { cycle, rounds: hydrated };
+  }, []);
+  const refreshPairedCycleSnapshot = async (tournamentId: string) => {
+    const response = await apiFetchTournamentHistory(tournamentId, { forceRefresh: true });
+    const record = response.data?.find(row => row.tournamentId === tournamentId);
+    return record ? adoptPairedCycleSnapshot(tournamentId, {
+      params: record.params ?? undefined,
+      rounds: record.rounds,
+      totals: record.totals ?? undefined,
+      playerLogs: record.playerLogs ?? undefined,
+    }) : null;
+  };
   useEffect(() => {
     if (!isOpen || !data?.tournamentId) return;
     let stopped = false;
@@ -4502,7 +4562,21 @@ function TournamentManagerModal({
         const response = await apiFetchTournamentHistory(data.tournamentId, { forceRefresh: true });
         const record = response.data?.find(row => row.tournamentId === data.tournamentId);
         const current = autoFinishCurrentRef.current;
-        if (!stopped && record?.params?.autoFinish && current.data
+        const remoteCycles = readPairedAmericanoCycles(record?.params);
+        const localCycles = readPairedAmericanoCycles(current.lifecycleParams);
+        if (stopped || !record?.params || current.data?.tournamentId !== data.tournamentId) return;
+        if (remoteCycles) {
+          if (remoteCycles.revision > (localCycles?.revision ?? -1)) {
+            adoptPairedCycleSnapshot(data.tournamentId, {
+              params: record.params,
+              rounds: record.rounds,
+              totals: record.totals ?? undefined,
+              playerLogs: record.playerLogs ?? undefined,
+            });
+          }
+          return;
+        }
+        if (!localCycles && record.params.autoFinish
           && JSON.stringify(record.params.autoFinish) !== JSON.stringify(current.lifecycleParams?.autoFinish)) {
           setServerLifecycle({ tournamentId: data.tournamentId, params: record.params });
           setServerTotals(record.totals); setServerLogs(record.playerLogs);
@@ -4515,7 +4589,7 @@ function TournamentManagerModal({
     void refresh();
     const timer = window.setInterval(() => void refresh(), 30_000);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [isOpen, data?.tournamentId]);
+  }, [adoptPairedCycleSnapshot, isOpen, data?.tournamentId]);
   const tournamentFinished = useMemo(
     () => isTournamentMarkedFinished(lifecycleParams, null),
     [lifecycleParams],
@@ -4552,7 +4626,12 @@ function TournamentManagerModal({
       data.courts,
       { mode: resolveAmericanoScheduleMode(data.tournamentType) },
     );
-    let nextRounds = hydratedRounds;
+    const cycle = readPairedAmericanoCycles(data.params);
+    const firstUnscoredRoundId = cycle && hydratedRounds.find(round => !round.saved)?.id;
+    let nextRounds = cycle ? hydratedRounds.map(round => ({
+      ...round,
+      collapsed: round.id !== firstUnscoredRoundId,
+    })) : hydratedRounds;
     if (data.tournamentType === "mexicano" && !isTournamentMarkedFinished(data.params, null)) {
       const partiallySavedRound = hydratedRounds.find((round) => {
         const savedMatches = round.matches.reduce((sum, match) => sum + (isTournamentMatchSaved(match) ? 1 : 0), 0);
@@ -4596,9 +4675,11 @@ function TournamentManagerModal({
     setServerTotals(initialTotals);
     setServerLogs(initialPlayerLogs);
     setMatchSaveErrors({});
-    setFinishingTournament(false);
-    setFinishConfirmationOpen(false);
-    setFinishTournamentError(null);
+    if (!cycle || tournamentChanged) {
+      setFinishingTournament(false);
+      setFinishConfirmationOpen(false);
+      setFinishTournamentError(null);
+    }
     setResumingTournament(false);
     setResumeTournamentError(null);
     if (tournamentChanged) {
@@ -4686,7 +4767,7 @@ function TournamentManagerModal({
     return {
       payload: {
         ...data,
-        rounds: serializeAmericanoRounds(rounds),
+        rounds: readPairedAmericanoCycles(data.params) ? data.rounds : serializeAmericanoRounds(rounds),
       },
       totals: serverTotals,
       playerLogs: serverLogs,
@@ -4853,6 +4934,30 @@ function TournamentManagerModal({
     });
 
     try {
+      if (pairedCycles) {
+        setCycleActionError(null);
+        const response = await apiUpdateAmericanoResults({
+          tournamentId: data.tournamentId,
+          results,
+          params: { pairedAmericanoRevision: pairedCycles.revision },
+        });
+        const saved = response.data
+          ? adoptPairedCycleSnapshot(data.tournamentId, response.data) : null;
+        const readback = saved ?? (response.status === 409 || response.status == null
+          ? await refreshPairedCycleSnapshot(data.tournamentId) : null);
+        const confirmed = findTournamentMatch(readback?.rounds ?? [], roundId, matchId);
+        if (confirmed?.score1 === match.score1 && confirmed.score2 === match.score2) {
+          pendingMatchNavigationRef.current = findNextIncompleteTournamentMatch(readback?.rounds ?? [], roundId, matchId);
+        } else if (readback) {
+          setCycleActionError("Протокол обновлён с сервера. Проверьте счёт перед повторным сохранением.");
+        } else {
+          setMatchSaveErrors(prev => ({
+            ...prev, [matchId]: response.error?.message || "Сервер не подтвердил сохранение счёта",
+          }));
+        }
+        return;
+      }
+
       const submission = await submitTournamentResultsWithOfflineFallback(
         {
           tournamentId: data.tournamentId,
@@ -5098,8 +5203,41 @@ function TournamentManagerModal({
     }
   };
 
+  const handlePairedCycleAction = async (action: "start_next" | "finish") => {
+    if (!data || !pairedCycles || cycleActionPending || savingMatchId || !isOnline) return;
+    setCycleActionPending(true);
+    setCycleActionError(null);
+    setFinishTournamentError(null);
+    const { tournamentId } = data;
+    const errorMessage = action === "start_next" ? "Не удалось начать следующий круг" : "Не удалось завершить турнир";
+    const showError = action === "start_next" ? setCycleActionError : setFinishTournamentError;
+    try {
+      const response = await apiUpdateAmericanoResults({
+        tournamentId,
+        results: [],
+        params: { pairedAmericanoCycleCommand: { action, expectedRevision: pairedCycles.revision } },
+      });
+      const updated = response.data ? adoptPairedCycleSnapshot(tournamentId, response.data) : null;
+      const reached = (state: typeof pairedCycles | undefined) => state && (action === "start_next"
+        ? state.number > pairedCycles.number : state.phase === "finished");
+      if (!reached(updated?.cycle) && !reached((await refreshPairedCycleSnapshot(tournamentId))?.cycle)) {
+        showError(response.error?.message || errorMessage);
+        return;
+      }
+      setFinishConfirmationOpen(false);
+    } catch {
+      showError(errorMessage);
+    } finally {
+      setCycleActionPending(false);
+    }
+  };
+
   const handleFinishTournament = async () => {
     if (!data || finishingTournament || tournamentFinished || !canFinishTournament) return;
+    if (pairedCycles) {
+      await handlePairedCycleAction("finish");
+      return;
+    }
 
     setFinishingTournament(true);
     setFinishTournamentError(null);
@@ -5571,10 +5709,12 @@ function TournamentManagerModal({
     return normalized.length > 0 ? normalized : null;
   }, [data?.params, data?.tournamentType]);
 
+  const countedRounds = pairedCycles?.phase === "finished"
+    ? pairedCycles.completedCycles * pairedCycles.roundsPerCycle : null;
   const standingsSnapshot = useMemo(
     () => buildAmericanoStandings(
       normalizedParticipants,
-      rounds,
+      countedRounds == null ? rounds : rounds.slice(0, countedRounds),
       serverTotals,
       {
         byePolicyMode: data?.tournamentType === "mexicano" ? "zero_points" : "round_average_points",
@@ -5588,14 +5728,15 @@ function TournamentManagerModal({
       tournamentStandingsSortMode,
       normalizedParticipants,
       pairedAmericanoPairAssignments,
+      countedRounds,
       rounds,
       serverTotals,
     ],
   );
 
-  const tableRows = standingsSnapshot.rows;
+  const tableRows = useMemo(() => countedRounds === 0 ? [] : standingsSnapshot.rows, [countedRounds, standingsSnapshot.rows]);
   const roundByePoints = standingsSnapshot.roundByePoints;
-  const statsRows = standingsSnapshot.rows;
+  const statsRows = tableRows;
   const pairedTableGroups = useMemo(
     () => data?.tournamentType === "paired_americano"
       ? buildPairedTournamentStandingsGroups(tableRows, pairedAmericanoPairAssignments)
@@ -5613,10 +5754,7 @@ function TournamentManagerModal({
     () => buildTournamentQueuedMatchState(pendingQueueRecords),
     [pendingQueueRecords],
   );
-  const canEditSettings = useMemo(
-    () => rounds.every((round) => round.matches.every((match) => !match.saved)),
-    [rounds],
-  );
+  const canEditSettings = !pairedCycles && rounds.every(round => round.matches.every(match => !match.saved));
   const hasPartiallyCompletedRound = useMemo(
     () => rounds.some((round) => {
       const savedMatches = round.matches.reduce((sum, match) => sum + (isTournamentMatchSaved(match) ? 1 : 0), 0);
@@ -5626,11 +5764,16 @@ function TournamentManagerModal({
   );
   const canFinishTournament = useMemo(() => {
     if (tournamentFinished) return false;
+    if (pairedCycles) return isOnline && !cycleActionPending && !savingMatchId;
     if (standingsSnapshot.totalMatches <= 0) return false;
     return true;
   }, [
     standingsSnapshot.totalMatches,
     tournamentFinished,
+    pairedCycles,
+    cycleActionPending,
+    isOnline,
+    savingMatchId,
   ]);
   const tournamentParams = useMemo(() => (
     lifecycleParams && typeof lifecycleParams === "object"
@@ -5660,7 +5803,8 @@ function TournamentManagerModal({
     && !syncingWithViva
     && isOnline;
   const canResumeTournament =
-    tournamentFinished
+    !pairedCycles
+    && tournamentFinished
     && isTournamentManuallyFinished(tournamentParams, null)
     && !isSyncedWithViva
     && !resumingTournament
@@ -5678,6 +5822,14 @@ function TournamentManagerModal({
     ],
   );
   const finishTournamentNote = useMemo(() => {
+    if (pairedCycles) {
+      if (pairedCycles.phase === "finished") {
+        return pairedCycles.completedCycles > 0
+          ? `Кругов в итоговом зачёте: ${pairedCycles.completedCycles}`
+          : "Турнир остановлен до завершения первого круга. Счета сохранены в протоколе.";
+      }
+      return null;
+    }
     if (tournamentFinished) {
       if ((tournamentParams.autoFinish as { reason?: string } | undefined)?.reason === "time_limit") {
         return "Турнир завершён автоматически. Возобновление сохранит результаты и даст ещё 3 часа.";
@@ -5708,6 +5860,7 @@ function TournamentManagerModal({
     standingsSnapshot.completedMatches,
     standingsSnapshot.totalMatches,
     tournamentFinished,
+    pairedCycles,
   ]);
 
   const splitName = (name: string) => {
@@ -6154,7 +6307,9 @@ function TournamentManagerModal({
     ? "Турнир синхронизирован с Viva."
     : null;
   const offlineNotice = !isOnline
-    ? localConductedNotice ?? createdOfflineNotice ?? "Нет связи. Черновик турнира и локально сохраненные результаты остаются на устройстве."
+    ? pairedCycles
+      ? "Нет связи. Сохранение счёта и управление кругами доступны после подключения."
+      : localConductedNotice ?? createdOfflineNotice ?? "Нет связи. Черновик турнира и локально сохраненные результаты остаются на устройстве."
     : syncWithVivaSuccess
       ?? syncedWithVivaNotice
       ?? localConductedNotice
@@ -6210,6 +6365,11 @@ function TournamentManagerModal({
               </span>
             ))}
           </div>
+        )}
+        {pairedCycles && pairedCycles.phase !== "finished" && (
+          <p role="status" className="tournaments-sync-notice">
+            {pairedCycles.phase === "between_cycles" ? `Круг ${pairedCycles.number} завершён` : `Круг ${pairedCycles.number} идёт`}
+          </p>
         )}
         {tournamentAutoFinishNotice(lifecycleParams) && <p role="status" className="tournaments-sync-notice">{tournamentAutoFinishNotice(lifecycleParams)}</p>}
         {pendingQueueRecords.some(record => record.reviewRequired) && <p role="alert" className="tournaments-sync-notice">Есть поздние результаты, сохранённые на устройстве. Требуется проверка организатором; автоматическая отправка остановлена.</p>}
@@ -6289,7 +6449,11 @@ function TournamentManagerModal({
                     }
                   >
                     <div className="tournament-round-heading">
-                      <span className="tournament-round-title">Раунд {round.index}</span>
+                      <span className="tournament-round-title">
+                        {pairedCycles
+                          ? `Круг ${Math.ceil(round.index / pairedCycles.roundsPerCycle)} · Раунд ${(round.index - 1) % pairedCycles.roundsPerCycle + 1}`
+                          : `Раунд ${round.index}`}
+                      </span>
                       {expertMode && (
                         <div className="tournament-round-meta">
                           <span
@@ -6311,7 +6475,7 @@ function TournamentManagerModal({
                       ) : round.saved ? (
                         <span className="tournament-round-status saved">Сохранено</span>
                       ) : null}
-                      {round.saved && (
+                      {round.saved && (!pairedCycles || (!tournamentFinished && round.index >= firstEditableRound)) && (
                         <span className="tournament-round-edit" title="Редактировать">
                           ✎
                         </span>
@@ -6371,6 +6535,7 @@ function TournamentManagerModal({
                         }}
                       >
                         {(() => {
+                          const matchReadOnly = tournamentFinished || Boolean(pairedCycles && (!isOnline || round.index < firstEditableRound));
                           const matchKey = getTournamentMatchKey(round.id, match.id);
                           const queuedState = queuedMatchState.matchStateByKey.get(matchKey) ?? null;
                           const queuedJobId = queuedState?.jobId ?? null;
@@ -6405,7 +6570,7 @@ function TournamentManagerModal({
                           </span>
                           <input
                             className="tournament-score-input"
-                            disabled={tournamentFinished}
+                            disabled={matchReadOnly || cycleActionPending}
                             type="number"
                             min={0}
                             max={data.targetScore}
@@ -6429,7 +6594,7 @@ function TournamentManagerModal({
                           </span>
                           <input
                             className="tournament-score-input"
-                            disabled={tournamentFinished}
+                            disabled={matchReadOnly || cycleActionPending}
                             type="number"
                             min={0}
                             max={data.targetScore}
@@ -6474,8 +6639,8 @@ function TournamentManagerModal({
                                 : handleMatchSave(round.id, match.id))
                             }
                             disabled={
-                              tournamentFinished
-                              || savingMatchId === match.id
+                              matchReadOnly
+                              || (pairedCycles ? cycleActionPending || savingMatchId != null : savingMatchId === match.id)
                               || (isQueuedLocally && sendingQueuedJobId === queuedJobId)
                             }
                           >
@@ -6761,6 +6926,13 @@ function TournamentManagerModal({
           </div>
         )}
         <div className="tournament-manager-footer">
+          {cycleActionError && <p className="tournaments-error" role="alert">{cycleActionError}</p>}
+          {pairedCycles?.phase === "between_cycles" && (
+            <button type="button" className="section-cta" disabled={cycleActionPending || !isOnline || savingMatchId != null}
+              onClick={() => void handlePairedCycleAction("start_next")}>
+              {cycleActionPending ? "Сохраняем…" : `Начать круг ${pairedCycles.number + 1}`}
+            </button>
+          )}
           {finishTournamentNote && (
             <div className="tournament-manager-footer-note">
               {finishTournamentNote}
@@ -6900,7 +7072,7 @@ function TournamentManagerModal({
       <Modal
         isOpen={finishConfirmationOpen}
         onClose={() => {
-          if (!finishingTournament) setFinishConfirmationOpen(false);
+          if (!finishingTournament && !cycleActionPending) setFinishConfirmationOpen(false);
         }}
         title={finishConfirmationCopy.title}
         variant="dialog"
@@ -6910,11 +7082,13 @@ function TournamentManagerModal({
             {finishConfirmationCopy.progress}
           </div>
           <div className="tournament-finish-confirmation-warning">
-            {finishConfirmationCopy.warning}
+            {pairedCycles?.phase === "playing"
+              ? "Сыгранные матчи сохранятся в протоколе. В итоговый зачёт войдут только полные круги."
+              : finishConfirmationCopy.warning}
           </div>
-          <div className="tournament-confirm-note">
-            {finishConfirmationCopy.reassurance}
-          </div>
+          {!pairedCycles && (
+            <div className="tournament-confirm-note">{finishConfirmationCopy.reassurance}</div>
+          )}
           {finishTournamentError && (
             <div className="tournaments-error" role="alert">
               {finishTournamentError}
@@ -6925,7 +7099,7 @@ function TournamentManagerModal({
               type="button"
               className="onboarding-btn onboarding-btn--secondary"
               onClick={() => setFinishConfirmationOpen(false)}
-              disabled={finishingTournament}
+              disabled={finishingTournament || cycleActionPending}
             >
               Отмена
             </button>
@@ -6933,9 +7107,9 @@ function TournamentManagerModal({
               type="button"
               className="onboarding-btn tournament-confirm-danger"
               onClick={() => void handleFinishTournament()}
-              disabled={finishingTournament}
+              disabled={finishingTournament || cycleActionPending || !canFinishTournament}
             >
-              {finishingTournament ? "Завершаем..." : finishConfirmationCopy.confirmLabel}
+              {finishingTournament || cycleActionPending ? "Завершаем..." : finishConfirmationCopy.confirmLabel}
             </button>
           </div>
         </div>
