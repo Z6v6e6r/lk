@@ -26,7 +26,7 @@ if (Object.prototype.hasOwnProperty.call(msg.payload || {}, 'directCheckoutRecov
     {_id:dcrClaimId(body.transactionId), documentType:'VIVA_SUBSCRIPTION_LINK_CLOSE_V1'},
     ...(body.paymentRef ? [{counterKey:'friendship',paymentRef:body.paymentRef,transactionId:body.transactionId}] : []),
     ...(monthlyOwnerLedgerId ? [{_id:monthlyOwnerLedgerId,documentType:'MONTHLY_FRIENDSHIP_CUSTODY_V1',
-      operations:{$elemMatch:{'request.paymentRef':body.paymentRef,transactionId:body.transactionId}}}] : []),
+      operations:{$elemMatch:{$or:[{'request.paymentRef':body.paymentRef},{transactionId:body.transactionId}]}}}] : []),
   ]} : {_id:{$in:[]}};
   return [{_msgid:msg._msgid,req:msg.req,res:msg.res,
     _directCheckoutRecovery:{version:body.directCheckoutRecoveryVersion,stage:'PREPARED',transactionId:body.transactionId,token:authorization.slice(7),startedAt:Date.now(),

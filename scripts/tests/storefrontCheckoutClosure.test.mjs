@@ -187,7 +187,7 @@ test('with early cancellation disabled, explicit resume reads the bound monthly 
   delete projection.toPayMinor;
   const [prepared] = f.prepare(friendship,'resume',ref);
   assert.deepEqual(prepared.query.$or.at(-1),{_id:ledgerId,documentType:ledger.documentType,
-    operations:{$elemMatch:{'request.paymentRef':ref,transactionId:id}}});
+    operations:{$elemMatch:{$or:[{'request.paymentRef':ref},{transactionId:id}]}}});
   const read = f.start(friendship,'resume',[projection,ledger],ref);
   const result = f.run('router',f.reply(read,active));
   assert.equal(result[2].payload.directCheckoutActive.paymentUrl,link);
@@ -202,6 +202,8 @@ test('with early cancellation disabled, explicit resume reads the bound monthly 
     assert.ok(denied.every((item,index) => index === 2 || !item));
   }
   for (const rows of [[projection],
+    [{...ledger,operations:[{...operation,transactionId:otherId}]}],
+    [{...ledger,operations:[{...operation,request:{...operation.request,paymentRef:'zero-'+id}}]}],
     [{...ledger,operations:[{...operation,state:'CLOSED_UNPAID'}]}],
     [ledger,{...projection,monthlyCustody:{version:1,ledgerId:'other-ledger'}}],
     [ledger,{_id:'storefront-viva-close:'+id}]]) {
