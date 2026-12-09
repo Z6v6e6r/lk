@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { RESIDENCY_PRODUCT_ID, validateResidencyBookingContext } from '../lib/residencyBookingContext.mjs';
+import { RESIDENCY_PRODUCT_ID, residencyPreviewContextFailure, validateResidencyBookingContext } from '../lib/residencyBookingContext.mjs';
 import { withResidencyJoinBookingRecovery, withResidencyJoinPreviewRecovery } from '../lib/residencyJoinProof.mjs';
 import { composeResidencyJoinProof } from '../patch_nodered_residency_join_proof.mjs';
+import { composeResidencyJoinTerm } from '../patch_nodered_residency_join_term.mjs';
 import { residencyFixture } from './fixtures/residency-booking-context.mjs';
 
 const read = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -41,7 +42,9 @@ while(ctx.pending.length) {
   ${branch}
 }
 return out(4);`);
-  return new Function('msg', 'config', 'node', 'RESIDENCY_PRODUCT_ID', 'validateResidencyBookingContext', source);
+  const run = new Function('msg', 'config', 'node', 'RESIDENCY_PRODUCT_ID', 'validateResidencyBookingContext',
+    'residencyPreviewContextFailure', source);
+  return (...args) => run(...args, residencyPreviewContextFailure);
 }
 
 function previewInput() {
@@ -76,6 +79,42 @@ test('one temporary CUP failure still yields the confirmed 30% JOIN quote', () =
   assert.equal(context.quotes[0].freeMinutes,0);
   assert.deepEqual(logs,[{event:'residency_join_proof_failed',phase:'preview',reason:proofTemporary,
     status:503,cupCode:providerUnavailable.code,retried:true}]);
+});
+
+test('JOIN distinguishes a valid Residency term that ends during the game from invalid proof', () => {
+  const cases = [
+    { remainingAtStart: 90, reason: null, amount: 105000 },
+    { remainingAtStart: 89, reason: 'SUBSCRIPTION_DATE_NOT_COVERED', amount: null },
+    { remainingAtStart: -20, reason: 'SUBSCRIPTION_DATE_NOT_COVERED', amount: null },
+    { remainingAtStart: 89, wrongOwner: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
+    { remainingAtStart: 89, wrongStation: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
+    { remainingAtStart: 89, expiredProof: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
+    { remainingAtStart: 89, create: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
+  ];
+  for (const scenario of cases) {
+    const {context,evidence}=previewInput();
+    const activeTo = Date.parse(context.target.startsAt) + scenario.remainingAtStart * 60000;
+    const activeFrom = activeTo - 30 * 86400000;
+    evidence.purchasedAt = new Date(activeFrom).toISOString();
+    Object.assign(evidence.context.instance, { activeFrom: evidence.purchasedAt, activeTo: new Date(activeTo).toISOString() });
+    if (scenario.wrongOwner) evidence.context.clientSubscriptionId = 'different-owner';
+    if (scenario.wrongStation) context.target.stationId = '';
+    if (scenario.expiredProof) {
+      evidence.observedAt = new Date(context.startedAt - 30000).toISOString();
+      evidence.validUntil = new Date(context.startedAt - 1).toISOString();
+    }
+    if (scenario.create) context.existingGame = false;
+    const run = previewHarness();
+    const invoke = msg => run({...msg,context}, config, node, RESIDENCY_PRODUCT_ID, validateResidencyBookingContext);
+    assert.equal(invoke({}).port, 0);
+    assert.equal(invoke(proofMessage(200, evidence)).port, 4);
+    assert.equal(context.quotes[0].reasonCode, scenario.reason);
+    assert.equal(context.quotes[0].amountMinor, scenario.amount);
+  }
+});
+
+test('Residency term patch rejects router preimage drift', () => {
+  assert.throws(() => composeResidencyJoinTerm(Buffer.from('[]')), /RESIDENCY_JOIN_TERM_PREIMAGE_DRIFT/);
 });
 
 test('JOIN payment conflict, wrong response origin and deterministic 503 are never retried', () => {
