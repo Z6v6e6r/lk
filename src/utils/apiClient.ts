@@ -6118,7 +6118,7 @@ export async function apiCreateAmericanoTournament(payload: AmericanoTournamentP
   const base = getServ2Origin();
   return request<{ ok?: boolean; tournamentId?: string; params?: Record<string, unknown> }>(`${base}/lk/tournaments/americano`, {
     method: "POST",
-    auth: payload.tournamentType === "fpr_6x25",
+    auth: payload.tournamentType === "fpr_6x25" || payload.params?.pairedAmericanoMultipleCycles === true,
     retries: 1,
     body: JSON.stringify(payload),
   });
@@ -6126,9 +6126,11 @@ export async function apiCreateAmericanoTournament(payload: AmericanoTournamentP
 
 export async function apiUpdateAmericanoResults(payload: AmericanoResultsPayload) {
   const base = getServ2Origin();
+  const pairedCycles = payload.params?.pairedAmericanoCycleCommand != null || payload.params?.pairedAmericanoRevision != null;
   return request<AmericanoResultsResponse>(`${base}/lk/tournaments/americano/results`, {
     method: "POST",
-    retries: 1,
+    ...(pairedCycles ? { auth: true } : {}),
+    retries: pairedCycles ? 0 : 1,
     body: JSON.stringify(payload),
   });
 }
