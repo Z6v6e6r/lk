@@ -1699,7 +1699,6 @@ function TournamentDetailsModal({
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [autoRefreshedParticipantsKey, setAutoRefreshedParticipantsKey] = useState("");
   const [pairedMexicanoPairs, setPairedMexicanoPairs] = useState<string[][]>([]);
-  const [multiplePairedAmericanoCycles, setMultiplePairedAmericanoCycles] = useState(false);
   const [readyParticipantIds, setReadyParticipantIds] = useState<Record<string, boolean>>({});
   const [readyStateHydrated, setReadyStateHydrated] = useState(false);
   const [replacementWaitlist, setReplacementWaitlist] = useState<TournamentParticipantEntry[]>([]);
@@ -1771,7 +1770,6 @@ function TournamentDetailsModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    setMultiplePairedAmericanoCycles(false);
     if (!tournament) {
       setLoading(false);
       setError(null);
@@ -2109,7 +2107,7 @@ function TournamentDetailsModal({
             ? {
                 tournamentFamily: "americano",
                 tournamentSubtype: "paired",
-                ...(multiplePairedAmericanoCycles ? { pairedAmericanoMultipleCycles: true } : {}),
+                ...(!historyRecord ? { pairedAmericanoMultipleCycles: true } : {}),
                 standingsSortMode: americanoStandingsSortMode,
                 pairAssignments: completedMexicanoPairs,
                 readyParticipantIds: readyParticipantIdsForPayload,
@@ -4289,16 +4287,6 @@ function TournamentDetailsModal({
                     );
                   })}
                 </div>
-                {selectedType === "paired_americano" && (
-                  <label className="tournament-settings-hint">
-                    <input
-                      type="checkbox"
-                      checked={multiplePairedAmericanoCycles}
-                      onChange={(event) => setMultiplePairedAmericanoCycles(event.target.checked)}
-                    />{" "}
-                    Несколько кругов · завершение вручную
-                  </label>
-                )}
                 <div className={pairedMexicanoPairError ? "tournaments-error" : "tournament-settings-hint"}>
                   {pairedMexicanoPairError
                     ?? (pairedMexicanoMissingPairs > 0
