@@ -78,6 +78,7 @@ export interface SubscriptionStorefrontTheme {
 }
 
 export interface SubscriptionStorefrontView {
+  readonly layout?: 'sub-hab';
   readonly id: string;
   readonly title: string;
   readonly description: string;

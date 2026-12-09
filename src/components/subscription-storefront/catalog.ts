@@ -50,6 +50,7 @@ export function subHabAdditionalPlans(
     {
       id: 'residency',
       label: 'Резидент',
+      tagTone: '#a574f7',
       artUrl: new URL('./assets/plan-art/resident.svg', import.meta.url).href,
       benefitGroups: [
         {
@@ -57,7 +58,7 @@ export function subHabAdditionalPlans(
           title: 'Скидки',
           items: [
             { id: 'game', badge: '30%', label: 'На создание открытой игры и участие в ней' },
-            { id: 'group', badge: '50%', label: 'На групповые тренировки в программе' },
+            { id: 'group', badge: '50%', label: 'Скидка на форматы: игра + тренер, групповые тренировки, Лига «Время на друзей», турниры ПадлхАБ' },
           ],
         },
         {
