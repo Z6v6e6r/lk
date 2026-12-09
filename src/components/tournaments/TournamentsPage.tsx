@@ -4515,6 +4515,7 @@ function TournamentManagerModal({
   const [serverLifecycle, setServerLifecycle] = useState<{ tournamentId: string; params: Record<string, unknown> } | null>(null);
   const lifecycleParams = resolveTournamentLifecycleParams(data, serverLifecycle);
   const pairedCycles = readPairedAmericanoCycles(lifecycleParams);
+  const firstEditableRound = pairedCycles ? (pairedCycles.number - 1) * pairedCycles.roundsPerCycle + 1 : 1;
   const [cycleActionPending, setCycleActionPending] = useState(false);
   const [cycleActionError, setCycleActionError] = useState<string | null>(null);
   useEffect(() => { setCycleActionError(null); }, [isOpen, data?.tournamentId]);
@@ -6306,7 +6307,9 @@ function TournamentManagerModal({
     ? "Турнир синхронизирован с Viva."
     : null;
   const offlineNotice = !isOnline
-    ? localConductedNotice ?? createdOfflineNotice ?? "Нет связи. Черновик турнира и локально сохраненные результаты остаются на устройстве."
+    ? pairedCycles
+      ? "Нет связи. Сохранение счёта и управление кругами доступны после подключения."
+      : localConductedNotice ?? createdOfflineNotice ?? "Нет связи. Черновик турнира и локально сохраненные результаты остаются на устройстве."
     : syncWithVivaSuccess
       ?? syncedWithVivaNotice
       ?? localConductedNotice
@@ -6366,7 +6369,6 @@ function TournamentManagerModal({
         {pairedCycles && pairedCycles.phase !== "finished" && (
           <p role="status" className="tournaments-sync-notice">
             {pairedCycles.phase === "between_cycles" ? `Круг ${pairedCycles.number} завершён` : `Круг ${pairedCycles.number} идёт`}
-            {!isOnline && " · Для сохранения и управления нужна связь"}
           </p>
         )}
         {tournamentAutoFinishNotice(lifecycleParams) && <p role="status" className="tournaments-sync-notice">{tournamentAutoFinishNotice(lifecycleParams)}</p>}
@@ -6473,7 +6475,7 @@ function TournamentManagerModal({
                       ) : round.saved ? (
                         <span className="tournament-round-status saved">Сохранено</span>
                       ) : null}
-                      {round.saved && (
+                      {round.saved && (!pairedCycles || (!tournamentFinished && round.index >= firstEditableRound)) && (
                         <span className="tournament-round-edit" title="Редактировать">
                           ✎
                         </span>
@@ -6533,8 +6535,7 @@ function TournamentManagerModal({
                         }}
                       >
                         {(() => {
-                          const matchReadOnly = tournamentFinished || Boolean(pairedCycles
-                            && round.index <= (pairedCycles.number - 1) * pairedCycles.roundsPerCycle);
+                          const matchReadOnly = tournamentFinished || Boolean(pairedCycles && (!isOnline || round.index < firstEditableRound));
                           const matchKey = getTournamentMatchKey(round.id, match.id);
                           const queuedState = queuedMatchState.matchStateByKey.get(matchKey) ?? null;
                           const queuedJobId = queuedState?.jobId ?? null;
@@ -6639,7 +6640,7 @@ function TournamentManagerModal({
                             }
                             disabled={
                               matchReadOnly
-                              || (pairedCycles ? !isOnline || cycleActionPending || savingMatchId != null : savingMatchId === match.id)
+                              || (pairedCycles ? cycleActionPending || savingMatchId != null : savingMatchId === match.id)
                               || (isQueuedLocally && sendingQueuedJobId === queuedJobId)
                             }
                           >
@@ -7085,9 +7086,9 @@ function TournamentManagerModal({
               ? "Сыгранные матчи сохранятся в протоколе. В итоговый зачёт войдут только полные круги."
               : finishConfirmationCopy.warning}
           </div>
-          <div className="tournament-confirm-note">
-            {finishConfirmationCopy.reassurance}
-          </div>
+          {!pairedCycles && (
+            <div className="tournament-confirm-note">{finishConfirmationCopy.reassurance}</div>
+          )}
           {finishTournamentError && (
             <div className="tournaments-error" role="alert">
               {finishTournamentError}
