@@ -37,8 +37,9 @@ function release(state, status, code) {
     { $set:{ state:state.previousOrder ? 'ORDER' : 'IDLE' }, $unset:{ until:'' } });
 }
 function readPages(state, phase, page = 0) {
-  const path = phase === 'rights' ? '/api/v1/clients/' + state.actor.id + '/subscriptions?includeFinished=true'
-    : '/api/v1/transactions?clientIds=' + state.actor.id + '&productIds=' + rbProduct;
+  const client = '/api/v1/clients/' + state.actor.id;
+  const path = phase === 'rights' ? client + '/subscriptions?includeFinished=true'
+    : client + '/transactions?sort=createDate%2Cdesc';
   return transport({ ...state, page }, phase, path + '&size=' + rbPageSize + '&page=' + page, 'GET', undefined, true);
 }
 const providerLine = { id:rbProduct, type:'SUBSCRIPTION', count:1 };
