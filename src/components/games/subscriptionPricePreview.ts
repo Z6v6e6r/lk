@@ -135,7 +135,7 @@ export function subscriptionPricePreview(input: PreviewInput): SubscriptionPrice
       return empty("unavailable", "Не удалось подтвердить оплату Резидентства");
     }
     return empty("unavailable", quotes.every(q => q.reasonCode === "SUBSCRIPTION_DATE_NOT_COVERED")
-      ? "Действие абонемента не распространяется на дату игры"
+      ? "Срок абонемента не покрывает время игры"
       : "Подписка недоступна для этого времени");
   }
   const best = [...available].sort((a, b) => a.amountMinor! - b.amountMinor!
