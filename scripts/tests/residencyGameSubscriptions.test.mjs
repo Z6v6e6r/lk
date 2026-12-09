@@ -21,7 +21,7 @@ const bundle = await build({
 
 const productId = "4037a3a3-e551-4f9a-a9db-1410e46b8635";
 const id = "93c5a63d-a14c-43ab-bd61-000000000001";
-const paid = { subscriptionId: id, status: "NEW", productId, cost: 79000 };
+const paid = { subscriptionId: id, status: "ACTIVE", productId, cost: 79000 };
 const ordinary = [{ subscriptionId: "ordinary", status: "ACTIVE" }];
 const cached = { last: true, totalElements: 0, content: [] };
 
@@ -31,7 +31,7 @@ function fixture(fetchSubscriptions, fetchProduct = async () => ({ data: { produ
   return module.exports.discoverResidencyGameSubscriptions;
 }
 
-test("a newly paid right is discovered after an older complete list cached no right", async () => {
+test("an active right is discovered after an older complete list cached no right", async () => {
   let requests = 0;
   const discover = fixture(async options => {
     assert.equal(options.fresh, true);
@@ -43,17 +43,25 @@ test("a newly paid right is discovered after an older complete list cached no ri
     assert.equal(options.requireProductId, true);
     return { data: { productId } };
   });
-  const [create, join] = await Promise.all([
+  const [fromInvite, fromDetails] = await Promise.all([
     discover(cached, ordinary, () => true),
     discover(cached, ordinary, () => true),
   ]);
-  for (const choices of [create, join]) {
+  for (const choices of [fromInvite, fromDetails]) {
     assert.equal(choices.length, 2);
     assert.equal(choices[0].subscriptionId, ordinary[0].subscriptionId);
     assert.equal(choices[1].subscriptionId, id);
     assert.equal(choices[1].residencyGameCandidate, true);
   }
   assert.equal(requests, 1);
+});
+
+test("a NEW Residency does not become a JOIN checkout option", async () => {
+  const row = { ...paid, status: "NEW" };
+  const discover = fixture(async () => ({ data: { last: true, content: [row] } }),
+    async () => assert.fail("NEW right reached product lookup"));
+  const choices = await discover(cached, [...ordinary, row], () => true, { activeOnly: true });
+  assert.deepEqual(Array.from(choices, choice => choice.subscriptionId), ["ordinary"]);
 });
 
 test("optional discovery errors and malformed rows preserve ordinary options", async () => {
@@ -63,4 +71,11 @@ test("optional discovery errors and malformed rows preserve ordinary options", a
     assert.equal(choices.length, 1);
     assert.equal(choices[0].subscriptionId, ordinary[0].subscriptionId);
   }
+});
+
+test("the serving CREATE path still discovers its paid NEW Residency", async () => {
+  const row = { ...paid, status: "NEW" };
+  const discover = fixture(async () => ({ data: { last: true, content: [row] } }));
+  const choices = await discover(cached, ordinary, () => true);
+  assert.deepEqual(Array.from(choices, choice => choice.subscriptionId), ["ordinary", id]);
 });

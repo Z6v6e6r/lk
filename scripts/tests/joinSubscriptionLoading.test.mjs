@@ -133,9 +133,15 @@ test('failed availability waits for explicit retry rather than looping on record
  assert.equal(h.result.error,null);assert.equal(h.result.options.length,2);h.unmount();
 });
 
-test('manual price refresh keeps subscription list loaded and performs only one new quote',async()=>{
+test('refreshing the price hook for a fixed subscription list performs only one new quote',async()=>{
  const h=harness();await h.resolve();await h.advance(300);h.result.preview.refresh();h.render();await h.advance(300);
  assert.equal(h.subscriptions.length,1);assert.equal(h.names.length,2);assert.equal(h.previews.length,2);h.unmount();
+});
+
+test('both JOIN screens refresh eligibility before requesting a new price', () => {
+  const invite = fs.readFileSync('src/components/games/GameJoinPage.tsx', 'utf8');
+  assert.match(invite, /onRefresh=\{\(\) => \{ void loadSplitSubscriptionOptions\(\).then\(joinPricePreview.refresh\)/);
+  assert.match(source, /onRefresh=\{\(\) => \{ void loadDetailsSplitSubscriptions\(\).then\(detailsJoinPricePreview.refresh\)/);
 });
 
 test('pending subscription join is shown as a retryable status instead of a roster error',()=>{
