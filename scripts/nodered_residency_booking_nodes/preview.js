@@ -15,7 +15,7 @@ if (ctx.step==='residency_context') {
       || msg.url!==config.url || msg.responseUrl!==config.url) failure='RESIDENCY_BOOKING_CONTEXT_UNAVAILABLE';
     else {
       try {validateResidencyBookingContext(msg.payload,pending.id,Date.now(),pending.target,pending.action);}
-      catch {failure='RESIDENCY_BOOKING_CONTEXT_INVALID';}
+      catch (error) {failure=residencyPreviewContextFailure(error);}
     }
   } catch {failure='RESIDENCY_BOOKING_CONTEXT_UNAVAILABLE';}
   if (failure) {
@@ -52,7 +52,7 @@ if (productId.toLowerCase()===RESIDENCY_PRODUCT_ID) {
   }
   let proof;
   try {proof=validateResidencyBookingContext(evidence,id,Date.now(),target,action);}
-  catch {quote(id,'UNAVAILABLE',null,0,0,'RESIDENCY_BOOKING_CONTEXT_INVALID');continue;}
+  catch (error) {quote(id,'UNAVAILABLE',null,0,0,residencyPreviewContextFailure(error));continue;}
   if (!Number.isSafeInteger(ctx.basePriceMinor) || ctx.basePriceMinor<=0) return stop('BASE_PRICE_UNRESOLVED');
   const percent=target.category==='GAME'?proof.rule.gameOverageDiscountPercent
     :target.category==='TOURNAMENT'?proof.rule.tournamentDiscountPercent:proof.rule.groupTrainingDiscountPercent;

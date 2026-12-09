@@ -48,6 +48,7 @@ export function residencyStoredBinding(quote, clientSubscriptionId) {
 
 export function validateResidencyBookingContext(value, clientSubscriptionId, now, target = null, action = null) {
   const fail = () => { throw new Error('RESIDENCY_BOOKING_CONTEXT_INVALID'); };
+  const outsideJoinTerm = Symbol();
   const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
   const id = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$/.test(v);
   const instant = v => typeof v === 'string' && new Date(Date.parse(v)).toISOString() === v ? Date.parse(v) : NaN;
@@ -103,13 +104,24 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
       const rule=rules.find(r=>r.category===category && r.actions.includes(action));
       if (target.resolutionSource!=='SERVER' || target.category!==category || !rule
         || !id(target.stationId) || !rule.externalEventTypeIds.includes(target.externalEventTypeId)
-        || !rule.durationMinutes.includes(target.durationMinutes) || !Number.isFinite(starts) || starts<=now
-        || starts<instant(i.activeFrom) || ends>instant(i.activeTo)) fail();
+        || !rule.durationMinutes.includes(target.durationMinutes) || !Number.isFinite(starts) || starts<=now) fail();
+      if (starts<instant(i.activeFrom) || ends>instant(i.activeTo)) {
+        if (action==='JOIN_GAME') throw outsideJoinTerm;
+        fail();
+      }
     }
     return {rule:{productId:RESIDENCY_PRODUCT_ID,maxActiveBookings:Number.MAX_SAFE_INTEGER,freeGameMinutesPerDay:0,
       gameOverageDiscountPercent:30,groupTrainingDiscountPercent:50,tournamentDiscountPercent:tournament?50:0},
       binding:{providerProductId:RESIDENCY_PRODUCT_ID,subscriptionInstanceId:c.subscriptionInstanceId,
         clientSubscriptionId,policyVersion:p.policyVersion,policyDigest:c.policyDigest,mappingId:e.mappingId,
         publicationId:e.publicationId,activeFrom:i.activeFrom,activeTo:i.activeTo},validUntil:until};
-  } catch { fail(); }
+  } catch (error) {
+    if (error === outsideJoinTerm) throw new Error('SUBSCRIPTION_DATE_NOT_COVERED');
+    fail();
+  }
+}
+
+export function residencyPreviewContextFailure(error) {
+  return error?.message === 'SUBSCRIPTION_DATE_NOT_COVERED'
+    ? 'SUBSCRIPTION_DATE_NOT_COVERED' : 'RESIDENCY_BOOKING_CONTEXT_INVALID';
 }
