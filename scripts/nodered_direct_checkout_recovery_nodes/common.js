@@ -21,10 +21,27 @@ const DCR_PRODUCT = '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e';
 const DCR_LIVE_RA_ENABLED = __DIRECT_CHECKOUT_LIVE_RA__;
 const DCR_LIVE_ORBIT_ENABLED = __DIRECT_CHECKOUT_LIVE_ORBIT__;
 const DCR_ORBIT_PRODUCT = '0812fb95-970a-43ad-8475-eb3c1f48f5dd';
-const dcrVersion = version => version===1 || DCR_LIVE_RA_ENABLED&&version===2 || DCR_LIVE_ORBIT_ENABLED&&version===3;
+const DCR_SUB_HAB_ENABLED = DCR_LIVE_ORBIT_ENABLED && typeof env !== 'undefined' && env.get('LK1_SUB_HAB_CHECKOUT_RECOVERY') === 'true';
+const dcrVersion = version => version === 1 || DCR_LIVE_RA_ENABLED && version === 2
+  || DCR_LIVE_ORBIT_ENABLED && version === 3 || DCR_SUB_HAB_ENABLED && version === 4
+  || version === 5 && dcrManagedEnabled();
+const DCR_MONTHLY_FRIENDSHIP = 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b';
+const dcrManagedEnabled = () => DCR_SUB_HAB_ENABLED && __DIRECT_CHECKOUT_CLOSURE_GRAPH__ && env.get('LK1_SUB_HAB_CHECKOUT_CLOSURE') === 'true';
+const dcrCancelEnabled = () => dcrManagedEnabled() && env.get('LK1_VIVA_SUBSCRIPTION_LINK_CANCEL') === 'true';
+const dcrAllowedClosureProduct = id => dcrSubHabProduct(id) || id === DCR_MONTHLY_FRIENDSHIP;
+const dcrCloseRef = value => typeof value === 'string' && /^zero-[a-f0-9-]{36}$/.test(value) && dcrUUID(value.slice(5));
+const dcrClaimId = transactionId => 'storefront-viva-close:' + transactionId;
 const DCR_RA_PRODUCT = 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759';
 const dcrDomain = productId => 'direct-checkout-closure:v1\0iSkq6G\0' + productId + '\0';
-const dcrProduct = id => id === DCR_PRODUCT || id === DCR_RA_PRODUCT || DCR_LIVE_ORBIT_ENABLED&&id === DCR_ORBIT_PRODUCT;
+const DCR_SUB_HAB_PRODUCTS = [
+  DCR_PRODUCT, DCR_RA_PRODUCT,
+  '4037a3a3-e551-4f9a-a9db-1410e46b8635', // Residency
+  'aa5f492e-17d1-4f02-be28-16dad1660f84', // RA Boost
+  'dfa72adf-233b-4285-8d69-e5eab4234fbe', // Energy 5
+];
+const dcrSubHabProduct = id => DCR_SUB_HAB_ENABLED && DCR_SUB_HAB_PRODUCTS.includes(id);
+const dcrAmount = value => Number.isSafeInteger(value) && value > 0;
+const dcrProduct = id => id === DCR_PRODUCT || id === DCR_RA_PRODUCT || DCR_LIVE_ORBIT_ENABLED&&id === DCR_ORBIT_PRODUCT || dcrSubHabProduct(id);
 const dcrObject = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const dcrUUID = x => typeof x === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const dcrHash = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
@@ -37,28 +54,31 @@ function dcrOwner(t) {
   const phones=values.map(dcrPhone),phone=phones[0];
   return dcrUUID(id)&&phone&&phones.every(x=>x===phone)?{id,phone}:null;
 }
-function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false,activeOrbit=false) {
-  if(!dcrProduct(productId)||!dcrObject(t)||!dcrUUID(t.id)||!dcrObject(actor))return false;
+function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false,active=false,subHabAmount,early=false) {
+  if((!dcrProduct(productId) && !(dcrManagedEnabled() && productId === DCR_MONTHLY_FRIENDSHIP))||!dcrObject(t)||!dcrUUID(t.id)||!dcrObject(actor))return false;
   const id=t.id,owner=dcrOwner(t),line=t.products?.[0],card=t.cardPaymentInfo;
   if(dcrExact([t.id,t.uuid,t.transactionId])!==id||dcrExact([t.status,t.state,t.paymentStatus,t.transactionStatus])!=='UNPAID')return false;
   if(!owner||owner.id!==actor.id||owner.phone!==actor.phone)return false;
   if(!Array.isArray(t.products)||t.products.length!==1||!dcrObject(line)||dcrExact([line.id,line.uuid,line.productId,line.product?.id,t.productId])!==productId||line.type!=='SUBSCRIPTION'||line.count!==1)return false;
   const orbit=productId===DCR_ORBIT_PRODUCT;
+  const subHab=dcrAmount(subHabAmount) && dcrAllowedClosureProduct(productId);
+  const monthlyInvoice = subHab && productId === DCR_MONTHLY_FRIENDSHIP && !early;
+  if (subHabAmount !== undefined && (!subHab || t.toPay !== subHabAmount)) return false;
   const costValid=orbit?[1480000,1490000].includes(line.cost):liveRa?Number.isSafeInteger(line.cost)&&line.cost>0:line.cost===(productId===DCR_RA_PRODUCT?2380000:1980000);
   if(!costValid||!Number.isSafeInteger(line.discount)||line.discount<0||line.discount>=line.cost
     ||t.sum!==line.cost||t.discount!==line.discount||t.toPay!==line.cost-line.discount||t.deposit!==0)return false;
   for(const key of ['paymentDate','paidAt','refundDate','refundedAt','refundSum','refundedAmount','paidAmount','paidAmountMinor','paidAmountKopecks','clientSubscriptionId'])if(t[key])return false;
   if(t.paid===true||line.used===true||line.refunded===true||line.clientSubscriptionId||t.clientSubscription?.id||line.clientSubscription?.id)return false;
   if(!dcrObject(card)||Object.keys(card).some(k=>!['paymentId','paymentUrl','status','declineOutcome','declineReason','declineMessage'].includes(k)))return false;
-  const cardMatches=activeOrbit?orbit&&['NEW','UNPAID'].includes(card.status)&&card.declineOutcome==null
+  const cardMatches=active?(orbit||subHab)&&['NEW','UNPAID'].includes(card.status)&&card.declineOutcome==null
     &&card.declineReason==null&&card.declineMessage==null:
     card.status==='REJECTED'&&card.declineOutcome==='EXPIRED'&&card.declineReason==='OTHER'&&card.declineMessage===null;
   if(!cardMatches||typeof card.paymentId!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(card.paymentId))return false;
   if(typeof card.paymentUrl!=='string'||!/^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]+$/.test(card.paymentUrl)||card.paymentUrl.length>4096)return false;
   if(!['SMS','WIDGET','CARD'].includes(t.paymentMethod)||!Array.isArray(t.paymentLegs))return false;
-  if((productId===DCR_RA_PRODUCT||orbit) && (t.paymentMethod!=='WIDGET'||(!liveRa||orbit)&&t.discount!==0||t.paymentLegs.length!==1
+  if((productId===DCR_RA_PRODUCT||orbit||subHab) && ((!monthlyInvoice && t.paymentMethod!=='WIDGET')||(!liveRa||orbit)&&t.discount!==0||t.paymentLegs.length!==1
     ||t.paymentLegs[0]?.source!=='CARD_ONLINE'||t.paymentLegs[0]?.amountKopecks!==t.toPay))return false;
-  if((liveRa||orbit) && (t.transactionFormat !== 'SUBSCRIPTION'
+  if((liveRa||orbit) && ((!monthlyInvoice || t.transactionFormat != null) && t.transactionFormat !== 'SUBSCRIPTION'
     || (t.currency != null && t.currency !== 'RUB')
     || Object.keys(t.paymentLegs[0]).some(key => !['source','amountKopecks'].includes(key))))return false;
   if(t.processingStatus!==null||t.possibleDoublePayment!==false||t.receiptPending!==false||t.acquiringAuthCode||t.acquiringRrnCode)return false;
@@ -66,8 +86,8 @@ function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false,activeOrbit=false) 
   for(const key of ['cardPaymentStatus','payments','cardPayments','paymentAttempts','payment','paymentInfo'])if(t[key]!=null)return false;
   if(!dcrDate(t.createDate)||!dcrDate(t.paymentDueDate)||Date.parse(t.paymentDueDate)<Date.parse(t.createDate))return false;
   const due=Date.parse(t.paymentDueDate);
-  if(activeOrbit)return Date.parse(t.createDate)<=now&&now<due;
-  return orbit?now>=due:now>=Math.max(due,Date.parse(t.createDate)+25*60000)+60000;
+  if(active)return Date.parse(t.createDate)<=now&&now<due;
+  return (orbit||subHab) && !monthlyInvoice ? early || now>=due : now>=Math.max(due,Date.parse(t.createDate)+25*60000)+60000;
 }
 function dcrFacts(t,actor,proof,cutoff,now,productId=DCR_PRODUCT) {
   if(!dcrObject(proof)||!dcrDate(cutoff)||!dcrUnpaidInvoice(t,actor,now,productId))return false;
@@ -84,4 +104,35 @@ function dcrResponse(msg,status,payload,index,count) {
 }
 function dcrRequest(msg,context,stage,url,method,headers,payload) {
   return [{_msgid:msg._msgid,req:msg.req,res:msg.res,_directCheckoutRecovery:{...context,stage,expectedUrl:url},method,url,headers,followRedirects:false,requestTimeout:4000,httpRequestTimeout:4000,payload},null,null,null,null];
+}
+
+function dcrClosureBinding(t, ctx) {
+  return {
+    ownerBinding: dcrSha(dcrDomain(ctx.productId) + ctx.transactionId + '\0' + ctx.actor.id + '\0' + ctx.actor.phone),
+    paymentBinding: dcrSha(t.cardPaymentInfo.paymentId + '\0' + t.cardPaymentInfo.paymentUrl),
+    invoiceBinding: dcrSha(JSON.stringify({createdAt:t.createDate,method:t.paymentMethod,currency:t.currency ?? 'RUB',
+      sum:t.sum,discount:t.discount,legs:t.paymentLegs.map(leg => ({source:leg.source,amountKopecks:leg.amountKopecks}))})),
+    originalDeadline: t.paymentDueDate,
+  };
+}
+function dcrCloseRequest(ctx) {
+  return dcrAllowedClosureProduct(ctx.productId) && dcrAmount(ctx.amountMinor)
+    && (ctx.productId === DCR_MONTHLY_FRIENDSHIP ? dcrCloseRef(ctx.paymentRef) : ctx.paymentRef === undefined)
+    && ['status','resume','cancel'].includes(ctx.action);
+}
+function dcrMonthlyRow(row, ctx) {
+  return dcrObject(row) && row.counterKey === 'friendship' && row.paymentRef === ctx.paymentRef
+    && row.productId === ctx.productId && row.transactionId === ctx.transactionId && row.toPayMinor === ctx.amountMinor
+    && (row.clientId == null || dcrUUID(row.clientId)) && dcrPhone(row.clientPhone) && row._id != null && typeof row.inventoryId === 'string'
+    && row.inventoryId.length > 0
+    && row.hubLk1Sale == null && ['monthlyCustody','inventoryLedgerSchemaVersion'].every(key => !Object.hasOwn(row,key))
+    && dcrDate(row.updatedAt) && dcrDate(row.expiresAt)
+    && (typeof row.paymentUrl === 'string' || row.status === 'FAILED' && row.paymentUrl === null)
+    && !row.paidAt && !row.clientSubscriptionId && !row.refundedAt && !row.paid && !row.refundSum
+    && (['PAYMENT_PENDING','UNPAID'].includes(row.status) || row.status === 'FAILED' && row.storefrontClosure?.version === 2);
+}
+function dcrClosureProof(ctx, verifiedAt) {
+  return { ok:true, checkoutClosure: { version:5, state:'PROVIDER_CARD_EXPIRED_UNPAID', productId:ctx.productId,
+    transactionId:ctx.transactionId, amountMinor:ctx.amountMinor, closed:true, paid:false, verifiedAt,
+    ...(ctx.paymentRef ? {paymentRef:ctx.paymentRef, reservationReleased:true} : {}) } };
 }

@@ -144,6 +144,7 @@ export function requestChangesSubscriptions(url: string, method = "GET", body?: 
     return true;
   }
   return path === "/lk/subscription-bookings"
+    || path === "/lk/subscriptions/ra-boost/purchase"
     || /^\/lk\/tournaments\/(?:summer|referral)-subscription\/purchase$/.test(path)
     || /^\/lk\/games\/(?:[^/]+\/)?split\/(?:create|join|leave)$/.test(path)
     || /\/end-user\/api\/v\d+\/[^/]+\/transactions$/.test(path)

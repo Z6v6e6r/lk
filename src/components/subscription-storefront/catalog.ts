@@ -20,6 +20,9 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
 
 export const RA_BOOST_PRICE_MINOR = 880000;
 export const RA_BOOST_SALE_ENABLED = import.meta.env?.VITE_SUB_HAB_RA_BOOST_SALE === 'true';
+export const SUB_HAB_RECOVERY_ENABLED = import.meta.env?.VITE_SUB_HAB_CHECKOUT_RECOVERY === 'true';
+export const SUB_HAB_CLOSURE_ENABLED = import.meta.env?.VITE_SUB_HAB_CHECKOUT_CLOSURE === 'true';
+export const SUB_HAB_CANCEL_ENABLED = SUB_HAB_CLOSURE_ENABLED && import.meta.env?.VITE_VIVA_SUBSCRIPTION_LINK_CANCEL === 'true';
 export const ORBIT_SALE_ENABLED = import.meta.env?.VITE_ORBIT_SALE === 'true';
 
 /** A catalogue price is informational until the checkout validates the product terms. */
@@ -50,6 +53,7 @@ export function subHabAdditionalPlans(
     {
       id: 'residency',
       label: 'Резидент',
+      tagTone: '#a574f7',
       artUrl: new URL('./assets/plan-art/resident.svg', import.meta.url).href,
       benefitGroups: [
         {
@@ -57,7 +61,7 @@ export function subHabAdditionalPlans(
           title: 'Скидки',
           items: [
             { id: 'game', badge: '30%', label: 'На создание открытой игры и участие в ней' },
-            { id: 'group', badge: '50%', label: 'На групповые тренировки в программе' },
+            { id: 'group', badge: '50%', label: 'Скидка на форматы: игра + тренер, групповые тренировки, Лига «Время на друзей», турниры ПадлхАБ' },
           ],
         },
         {
