@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import ts from 'typescript';
 import { FRIENDSHIP_MONTHLY_PRODUCT_ID } from '../../src/components/subscription-storefront/catalog.ts';
+import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 
 const phone = `+${'7'}${'900000000'}`;
 const price = { productId: 'synthetic-product', promoCode: 'SYNTHETIC', sumMinor: 100000, discountMinor: 25000, toPayMinor: 75000 };
@@ -169,7 +170,7 @@ test('real subscription create serializes the exact promo code and disables retr
   const start = source.indexOf('export async function apiBuySubscroption(');
   const end = source.indexOf('\nconst TOURNAMENT_SUBSCRIPTION_PLAN_TYPES', start);
   const calls: { options: { body: string; retries: number } }[] = [];
-  const exports = load('', { API_BASE: 'https://provider.example', TENANT_KEY: 'synthetic-tenant', SUCCESS_URL: 'https://return.example/success', FAIL_URL: 'https://return.example/fail',
+  const exports = load('', { RA_BOOST_PRODUCT_ID, API_BASE: 'https://provider.example', TENANT_KEY: 'synthetic-tenant', SUCCESS_URL: 'https://return.example/success', FAIL_URL: 'https://return.example/fail',
     request: async (_url: string, options: never) => { calls.push({ options }); return { data: null, error: null }; },
   }, {}, source.slice(start, end));
   await exports.apiBuySubscroption(price.productId, phone, { promoCode: ' SYNTHETIC ', retries: 1 });
