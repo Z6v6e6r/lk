@@ -53,11 +53,6 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   const isAtlantyVariant = (normalizeStorefrontVariant(variant) ?? normalizeStorefrontVariant(searchVariant)) === ATLANTY_VARIANT;
   const showSubHabOffers = !previewView && !isAtlantyVariant && typeof window !== 'undefined'
     && isSubHabCatalogue(window.location.pathname, search);
-  // The weekly option now shares the RA card but keeps its original checkout key.
-  const checkoutKeyFor = (planId: string, billingOptionId: string) => fastOfferKey(
-    showSubHabOffers && planId === 'ra' && billingOptionId === 'weekly' ? 'ra-boost' : planId,
-    billingOptionId,
-  );
   const [statuses, setStatuses] = useState<readonly StorefrontStatus[] | null>(null);
   /** Provider price of the two-hour product, verified together with its direction scope. */
   const [twoHourProductPriceMinor, setTwoHourProductPriceMinor] = useState<number | null>(null);
@@ -180,7 +175,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
 
   function handleChoose(selection: SubscriptionPlanSelection, gesture?: Event) {
     if (previewView || !gesture) return;
-    const key = checkoutKeyFor(selection.planId, selection.billingOptionId);
+    const key = fastOfferKey(selection.planId, selection.billingOptionId);
     const option = plans.find(p => p.id === selection.planId)?.billingOptions.find(b => b.id === selection.billingOptionId);
     try {
       if (!key || !option || option.ctaDisabled || !option.canResume && option.priceMinor === null) throw new StorefrontPaymentError('Этот вариант подписки пока недоступен для оплаты');
@@ -239,17 +234,17 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   })] : counterPlans;
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {
-      const key = checkoutKeyFor(plan.id, option.id);
+      const key = fastOfferKey(plan.id, option.id);
       return key ? [key] : [];
     })), !previewView && !isAtlantyVariant);
   const plans = basePlans.map(plan => {
     const pending = plan.billingOptions.some(option => {
-      const key = checkoutKeyFor(plan.id, option.id);
+      const key = fastOfferKey(plan.id, option.id);
       return key && hasZeroAttempt(key);
     });
     if (!pending) return plan;
     return { ...plan, ctaDisabled: false, billingOptions: plan.billingOptions.map(option => {
-      const key = checkoutKeyFor(plan.id, option.id);
+      const key = fastOfferKey(plan.id, option.id);
       const canResume = Boolean(key && hasZeroAttempt(key));
       const checking = Boolean(key && checkingPayments.includes(key));
       if (!canResume || !key) return { ...option, canResume: false, ctaDisabled: plan.ctaDisabled || option.ctaDisabled };

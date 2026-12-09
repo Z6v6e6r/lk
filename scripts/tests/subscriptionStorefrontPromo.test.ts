@@ -276,7 +276,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
     ...orbitOffer, ORBIT_PRODUCT_ID, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
-    isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readClosedOrbitCheckout: async () => false,
+    isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
     ...regularPayment, ...promo, ...f.adapter,
     withSubscriptionPromoLock: async (_id: string, _phone: string, create: () => Promise<unknown>) => create(),
@@ -1536,9 +1536,9 @@ test('Orbit status check releases only a confirmed archive and never creates a r
   let archiveChecks = 0;
   const fixture = zeroFixture({
     ORBIT_SALE_ENABLED: true,
-    readClosedOrbitCheckout: async (id: string, unchanged: () => boolean) => {
+    readOrbitCheckoutState: async (id: string, unchanged: () => boolean) => {
       archiveChecks++;
-      return id === transactionId && unchanged() && state === 'closed';
+      return id === transactionId && unchanged() && state === 'closed' ? { state: 'closed' } : null;
     },
     request: async (path: string) => {
       if (path.includes('/status')) return state === 'closed' ? { error: { status: 404 } }

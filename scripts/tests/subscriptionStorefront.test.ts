@@ -49,6 +49,8 @@ test('additional offers show prices and benefits with only a matching Residency 
   assert.equal(boost.billingOptions[0].statusMessage, 'Условия подписки «РА» на 7 дней');
   assert.strictEqual(boost.benefitGroups, raBenefits);
   assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), 'ra-boost');
+  assert.equal(fastOfferKey('ra', boost.billingOptions[0].id), 'ra-boost');
+  assert.equal(fastOfferKey('ra', 'monthly'), 'ra');
   assert.equal(isFastOffer(boost.id), true);
 });
 
