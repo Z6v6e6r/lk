@@ -10,6 +10,8 @@ const rightId = '00000000-0000-4000-8000-000000000002';
 const priorOrder = '00000000-0000-4000-8000-000000000003';
 const orderId = '00000000-0000-4000-8000-000000000004';
 const bank = 'https://pay.vivacrm.ru/fixture';
+const testCredential = crypto.randomBytes(20).toString('hex');
+const testPhone = '7' + '0'.repeat(9) + '1';
 const site = 'https://padlhub.ru';
 const basePrice = 880000;
 const productLine = { id:sku, type:'SUBSCRIPTION', count:1 };
@@ -69,7 +71,7 @@ function stand(options = {}) {
   const global = { get:key => key === 'vivacrm_access_token' ? 'synthetic-service-auth-token' : Date.now() + 600000 };
   const request = async ({ body = {}, headers = {}, query = {} } = {}) => {
     let msg = { payload:{ amountMinor:basePrice, returnUrl:site + '/sub_hab?phCheckoutReturn=ra-boost', ...body },
-      req:{ method:'POST', query, headers:{ origin:site, authorization:'Bearer synthetic-user-auth-token', ...headers } } };
+      req:{ method:'POST', query, headers:{ origin:site, authorization:'Bearer ' + testCredential, ...headers } } };
     for (let hop = 0; hop < 70; hop++) {
       const output = run(msg,env,global,crypto,url);
       const port = output.findIndex(Boolean);
@@ -86,7 +88,7 @@ function stand(options = {}) {
         const index = Number(address.searchParams.get('page'));
         const amount = msg._raBoostPurchase.amountMinor;
         const cardPaid = amount === 0;
-        if (phase === 'profile') msg.payload = { id:actor, phone:'+7 000 000-00-01' };
+        if (phase === 'profile') msg.payload = { id:actor, phone:'+' + testPhone };
         else if (phase === 'rights') {
           assert.equal(address.pathname,`/api/v1/clients/${actor}/subscriptions`);
           assert.equal(address.searchParams.get('includeFinished'),'true');
@@ -99,7 +101,7 @@ function stand(options = {}) {
         } else if (phase === 'product') msg.payload = options.catalog ?? catalog;
         else if (phase === 'promo') msg.payload = { sum:basePrice, discount:basePrice - amount, toPay:amount, ...options.preview };
         else if (phase === 'created') {
-          assert.equal(msg.payload.clientPhone,'70000000001');
+          assert.equal(msg.payload.clientPhone,testPhone);
           assert.equal(msg.payload.paymentMethod,'WIDGET');
           assert.deepEqual(msg.payload.products,[productLine]);
           assert.equal(msg.payload.successUrl,site + '/sub_hab?phCheckoutReturn=ra-boost');
