@@ -194,17 +194,23 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     }]
     : planKeys.flatMap(key => {
       const status = statuses?.find(item => item.counterKey === key);
-      if (!status && key !== 'friendship' && !hasZeroAttempt(key)) return [];
+      if (!status && !showSubHabOffers && key !== 'friendship' && !hasZeroAttempt(key)) return [];
+      const monthly = status ? billingFromStatus(status) : [];
+      const showMonthlyPlaceholder = !status || (showSubHabOffers && key === 'ra' && !monthly.length);
       const billingOptions = key === 'friendship'
         ? friendshipBillingOptions(statuses ?? [], error, twoHourProductPriceMinor)
           .filter(option => option.id !== 'annual')
           .map(option => ({
             ...option,
+            ...(showSubHabOffers ? { label: option.id === 'monthly-two-hours' ? '2 часа' : '1 час' } : {}),
             benefitGroups: friendshipVariantBenefits[option.id],
           }))
         : key === 'energy5'
           ? (status ? energy5BillingOptions(status) : [{ id: 'monthly', label: '60 дней, 5 занятий', priceMinor: null }])
-          : status ? billingFromStatus(status) : [{ id: 'monthly', label: resolveZeroOffer(key)?.period ?? '30 дней', priceMinor: null }];
+          : showMonthlyPlaceholder ? [{
+            id: 'monthly', label: resolveZeroOffer(key)?.period ?? '30 дней', priceMinor: null,
+            ...(showSubHabOffers ? { priceSuffix: '/ 30 дней' } : {}),
+          }] : monthly;
       if (!billingOptions.length) return [];
       return [{
         ...summerPlanPresentation[key], id: key, billingOptions,
@@ -212,9 +218,20 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
         ctaDisabled: (key === 'friendship' ? error : !status || !canContinue(status, error)),
       }];
     });
-  const basePlans = showSubHabOffers
-    ? [...counterPlans, ...subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups)]
-    : counterPlans;
+  const [residencyPlan, boostPlan] = subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups);
+  const basePlans = showSubHabOffers ? [residencyPlan, ...counterPlans.map(plan => {
+    if (plan.id === 'energy5') return { ...plan, tagTone: '#747178', ctaLabel: 'Оформить абонемент' };
+    if (plan.id !== 'ra') return plan;
+    return {
+      ...plan,
+      ctaDisabled: false,
+      initialBillingOptionId: 'monthly',
+      billingOptions: [
+        ...boostPlan.billingOptions.map(option => ({ ...option, benefitGroups: boostPlan.benefitGroups })),
+        ...plan.billingOptions.map(option => ({ ...option, ctaDisabled: plan.ctaDisabled || option.ctaDisabled })),
+      ],
+    };
+  })] : counterPlans;
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {
       const key = fastOfferKey(plan.id, option.id);
@@ -249,7 +266,8 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     : {
       id: 'lk1-subscriptions', title: 'Играй в падел выгодно',
       description: 'Выберите подписку под свой ритм игры', markUrl, markAlt: 'Подписка',
-      sections: [{ id: 'subscriptions-monthly', plans }],
+      layout: showSubHabOffers ? 'sub-hab' : undefined,
+      sections: [{ id: 'subscriptions-monthly', title: showSubHabOffers ? 'Подписки на всю сеть' : undefined, plans }],
     });
 
   /**
