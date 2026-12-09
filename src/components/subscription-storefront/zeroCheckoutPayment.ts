@@ -1,9 +1,9 @@
-import { isDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState } from './directCheckoutRecovery';
+import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState, readStorefrontCheckoutClosure } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
 import { withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscriptionPromoAttemptKey } from './promoCodeAttempt';
-import { readSubscriptionPromoTransactionPaid } from '../../utils/subscriptionPromoCode';
-import { apiBuySubscroption, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, request, getServ2Origin } from '../../utils/apiClient';
+import { previewSubscriptionPromoCode, readSubscriptionPromoTransactionPaid, type SubscriptionPromoQuote } from '../../utils/subscriptionPromoCode';
+import { apiBuySubscroption, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, request, getServ2Origin, type TournamentSubscriptionConfirmResult } from '../../utils/apiClient';
 import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
 import { API_BASE, IS_DEV_RELEASE_CHANNEL, TENANT_KEY } from '../../consts/api_config';
 import { ORBIT_PRODUCT_ID, RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
@@ -11,7 +11,7 @@ import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
 
 import { isOrbitStorefront, ORBIT_OFFER_KEY, parseOrbitProductQuote } from './orbitOffer';
 
@@ -41,6 +41,8 @@ export function parseZeroPrice(payload: unknown, counterKey: string, productId?:
       || !Number.isSafeInteger(row.totalLimit) || row.totalLimit < row.remainingCount))) throw new Error('Incomplete or unavailable status');
   return row.priceMinor;
 }
+
+export const RA_BOOST_CREATE_DEADLINE_MS = 75_000;
 
 export async function withZeroDeadline<T>(operation: Promise<T>, timeoutMs = 20_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -205,6 +207,12 @@ export function isSubHabDirectCheckout(key: string): boolean {
   return isSubHabCatalogue(url.pathname, url.search);
 }
 
+export function isSubHabRecoveryOffer(key: string): boolean {
+  if (!['residency', 'ra-boost', 'friendship', 'friendship-two-hours', 'ra', 'energy5'].includes(key)) return false;
+  const url = new URL(window.location.href);
+  return isSubHabCatalogue(url.pathname, url.search);
+}
+
 export function usesStrictDirectCheckout(key: string): boolean {
   return key === ORBIT_OFFER_KEY || isSubHabDirectCheckout(key);
 }
@@ -317,8 +325,24 @@ export function hasCheckableSubHabAttempt(key: string): boolean {
   return attempt?.state === 'pending' && Boolean(attempt.transactionId);
 }
 
+export function canCancelSavedSubHabCheckout(key: string): boolean {
+  if (!SUB_HAB_CANCEL_ENABLED || !isSubHabRecoveryOffer(key)) return false;
+  const attempt = readAttempt(key);
+  return attempt?.state === 'pending' && Boolean(attempt.ownerBinding && attempt.transactionId
+    && /^[a-f0-9-]{36}$/.test(attempt.transactionId) && attempt.amountMinor && attempt.amountMinor > 0);
+}
+
 function readAttempt(key: string): Attempt | null {
   try { return parseZeroAttempt(window.localStorage.getItem(ATTEMPT_PREFIX + key), key); } catch { return null; }
+}
+
+export function clearSubHabCheckoutReturn(key: string): void {
+  if (!isSubHabRecoveryOffer(key)) return;
+  const url = new URL(window.location.href);
+  const values = url.searchParams.getAll(ZERO_CHECKOUT_RETURN);
+  if (values.length !== 1 || values[0] !== key) return;
+  url.searchParams.delete(ZERO_CHECKOUT_RETURN);
+  window.history.replaceState(window.history.state, '', url.href);
 }
 
 export function buildZeroReturnUrl(key: string): string {
@@ -347,28 +371,43 @@ function bankUrl(value: string): string {
 /** All creates follow an explicit trusted card gesture or authenticated dialog confirmation.
  * Durable markers contain no phone, access token or bank URL and never expire on ambiguity.
  */
-export async function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null) {
+export async function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote) {
   const offer = resolveZeroOffer(key);
-  if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || expectedPrice <= 0) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
+  if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || (promoQuote ? expectedPrice < 0 : expectedPrice <= 0)) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
   if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
   const subHabDirect = usesStrictDirectCheckout(key);
   const sharedProductId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
+  if (promoQuote && (!isSubHabRecoveryOffer(key) || !canOpenZeroOffer(key)
+    || promoQuote.productId !== sharedProductId || promoQuote.toPayMinor !== expectedPrice
+    || (!offer.liveProductId && !offer.target?.directProductId && expectedPrice === 0))) {
+    throw new StorefrontPaymentError('Промокод недоступен для этого предложения.');
+  }
   const create = () => navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     if (!lock || hasZeroAttempt(key)) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
     const quote = await loadZeroOfferQuote(key);
-    const price = quote.priceMinor;
+    let price = quote.priceMinor;
+    if (promoQuote) {
+      const currentPromo = await previewSubscriptionPromoCode(promoQuote.productId, phone, promoQuote.promoCode);
+      if (currentPromo.sumMinor !== quote.priceMinor || currentPromo.sumMinor !== promoQuote.sumMinor
+        || currentPromo.discountMinor !== promoQuote.discountMinor || currentPromo.toPayMinor !== promoQuote.toPayMinor) {
+        throw new StorefrontPaymentError('Стоимость изменилась. Примените промокод снова и подтвердите новую цену.');
+      }
+      price = currentPromo.toPayMinor;
+    }
     if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
     if (price !== expectedPrice) throw new StorefrontPaymentError('Цена изменилась. Обновите данные и подтвердите новую цену.');
-    if (offer.liveProductId && (!expectedQuote || expectedQuote.priceMinor !== price
+    if (offer.liveProductId && (!expectedQuote || expectedQuote.priceMinor !== quote.priceMinor
       || expectedQuote.activationDays !== quote.activationDays)) {
       throw new StorefrontPaymentError('Условия активации изменились. Обновите данные перед оплатой.');
     }
     const ownerBinding = (await subscriptionPromoAttemptKey(sharedProductId || key, phone)).split(':').pop()!;
     if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
-    const attempt: Attempt = { key, paymentRef: `zero-${window.crypto.randomUUID()}`, state: 'pending', ownerBinding };
+    const attempt: Attempt = { key, paymentRef: `zero-${window.crypto.randomUUID()}`, state: 'pending', ownerBinding,
+      ...(isSubHabRecoveryOffer(key) ? { amountMinor: price } : {}) };
     const returnUrl = buildZeroReturnUrl(key);
     try { saveAttempt(attempt); }
     catch { throw new StorefrontPaymentError('Разрешите сохранение данных сайта, чтобы продолжить оформление.'); }
+    let rejectedBeforeCreate = false;
     try {
       if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { paymentRef: attempt.paymentRef, ...(!offer.promo && !offer.liveProductId && !offer.target?.directProductId && offer.target ? { counterKey: offer.target.counterKey, annual: offer.billingOptionId === 'annual' } : {}) });
       if (!canProceed()) throw new Error('Checkout cancelled');
@@ -383,7 +422,23 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
       if (directProductId) {
         const result = await apiBuySubscroption(directProductId, phone, {
           baseRedirectUrl: returnUrl, successUrl: returnUrl, failUrl: returnUrl, retries: 0,
+          ...(directProductId === RA_BOOST_PRODUCT_ID ? { expectedAmountMinor: price } : {}),
+          ...(promoQuote ? { promoCode: promoQuote.promoCode } : {}),
         });
+        if (directProductId === RA_BOOST_PRODUCT_ID && result.error) {
+          const refusal = result.error.raw;
+          if (refusal && typeof refusal === 'object' && 'providerAttempted' in refusal && refusal.providerAttempted === false) {
+            window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+            window.localStorage.removeItem(await subscriptionPromoAttemptKey(directProductId, phone));
+            rejectedBeforeCreate = true;
+            const code = 'code' in refusal ? refusal.code : null;
+            throw new StorefrontPaymentError(code === 'RA_BOOST_ALREADY_ACTIVE'
+              ? 'У вас уже есть действующая РАбуста. Новая покупка доступна после окончания срока.'
+              : code === 'RA_BOOST_PREVIOUS_ATTEMPT_PENDING'
+                ? 'Предыдущая покупка ещё проверяется. Проверьте статус оплаты или обратитесь в поддержку.'
+                : 'Сейчас не удалось подтвердить возможность покупки РАбусты. Счёт не создан.');
+          }
+        }
         if (result.error || !result.data) throw new Error('Unknown result');
         const { paymentUrl, paid, toPay } = result.data;
         const ids = [result.data.transactionId, result.data.id].filter((id): id is string => typeof id === 'string' && Boolean(id.trim()));
@@ -391,12 +446,15 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const transactionId = ids[0];
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
-        const priceMismatch = toPay !== price && !(key !== ORBIT_OFFER_KEY && paid === true && toPay === 0);
-        const unverifiedInvoice = priceMismatch || (subHabDirect && (!transactionId || (paid === true && Boolean(paymentUrl))));
+        const verifyInvoice = subHabDirect || isSubHabRecoveryOffer(key);
+        const legacySettled = !promoQuote && key !== ORBIT_OFFER_KEY && paid === true && toPay === 0;
+        const priceMismatch = toPay !== price && !legacySettled;
+        const unverifiedInvoice = priceMismatch || (verifyInvoice && (!transactionId || (paid === true && Boolean(paymentUrl))))
+          || Boolean(promoQuote && price === 0 && paymentUrl);
         if (transactionId) {
           // Keep custody of an unverified invoice and block subsequent attempts to resume its link.
-          saveAttempt({ ...attempt, transactionId, state: subHabDirect && unverifiedInvoice ? 'failed' : 'pending' });
-          if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { transactionId });
+          saveAttempt({ ...attempt, transactionId, state: verifyInvoice && unverifiedInvoice ? 'failed' : 'pending' });
+          if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { transactionId, paymentRef: attempt.paymentRef });
         }
         if (unverifiedInvoice) throw new Error('Transaction terms unverified');
         if (paymentUrl) return { status: 'redirect' as const, paymentUrl: bankUrl(paymentUrl) };
@@ -411,16 +469,41 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
       const result = await apiCreateTournamentSubscriptionPurchase({
         clientPhone: phone, counterKey: target.counterKey, planType: target.planType,
         paymentRef: attempt.paymentRef, baseRedirectUrl: returnUrl, successUrl: returnUrl, failUrl: returnUrl,
+        ...(promoQuote ? { productId: promoQuote.productId, promoCode: promoQuote.promoCode, expectedPromoQuote: promoQuote } : {}),
       });
+      if (promoQuote && result.error) {
+        const raw = result.error.raw;
+        const receipt = raw && typeof raw === 'object' && 'promoAttempt' in raw ? raw.promoAttempt : null;
+        if (receipt && typeof receipt === 'object' && 'schemaVersion' in receipt && receipt.schemaVersion === 1
+          && 'providerAttempted' in receipt && receipt.providerAttempted === false
+          && 'paymentRef' in receipt && receipt.paymentRef === attempt.paymentRef) {
+          window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+          window.localStorage.removeItem(await subscriptionPromoAttemptKey(promoQuote.productId, phone));
+          rejectedBeforeCreate = true;
+          throw new StorefrontPaymentError(result.error.message);
+        }
+      }
       if (result.error || !result.data || (result.data.paymentRef && result.data.paymentRef !== attempt.paymentRef)) throw new Error('Unknown result');
+      const transactionId = result.data.transactionId;
+      const matchesInvoice = result.data.toPayMinor === price
+        && (attempt.amountMinor === undefined || Boolean(transactionId) && result.data.paymentRef === attempt.paymentRef
+          && result.data.counterKey === target.counterKey)
+        && (!promoQuote || result.data.productId === promoQuote.productId
+          && result.data.paymentRef === attempt.paymentRef && Boolean(transactionId));
+      if (transactionId && matchesInvoice) saveAttempt({ ...attempt, transactionId });
       if (result.data.paymentUrl) {
-        if (result.data.toPayMinor !== price) throw new Error('Transaction price mismatch');
+        if (!matchesInvoice) {
+          if (isSubHabRecoveryOffer(key)) saveAttempt({ ...attempt, transactionId: transactionId || undefined, state: 'failed' });
+          throw new Error('Transaction terms unverified');
+        }
         return { status: 'redirect' as const, paymentUrl: bankUrl(result.data.paymentUrl) };
       }
       // Missing price/URL is never payment evidence. Confirm the already stored ref.
       const confirmed = await confirmZeroPaymentOwned(key);
-      return { status: 'settled' as const, message: confirmed.message };
-    } catch {
+      return confirmed.status === 'paid' ? { status: 'settled' as const, message: confirmed.message }
+        : { status: 'pending' as const, message: confirmed.message };
+    } catch (failure) {
+      if (rejectedBeforeCreate) throw failure;
       throw new StorefrontPaymentError('Не удалось подтвердить результат покупки. Не повторяйте оплату: проверьте статус или обратитесь в поддержку.');
     }
   });
@@ -432,12 +515,25 @@ export async function confirmZeroPayment(key: string) {
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, lock => lock
     ? confirmZeroPaymentOwned(key) : Promise.resolve({ status: 'pending' as const, message: ZERO_PENDING_MESSAGE }));
 }
+function matchesManagedAttempt(result: TournamentSubscriptionConfirmResult, attempt: Attempt, counterKey: string): boolean {
+  if (result.paymentRef !== attempt.paymentRef || result.counterKey != null && result.counterKey !== counterKey
+    || attempt.transactionId && attempt.transactionId !== result.transactionId) return false;
+  if (attempt.amountMinor === undefined) return true;
+  if (result.counterKey !== counterKey || !result.transactionId) return false;
+  if (result.toPayMinor === attempt.amountMinor) return true;
+  if (!attempt.transactionId) return false;
+  // Viva may report zero remaining after paying the exact previously bound invoice.
+  if (result.paid && result.status === 'PAID' && (result.toPayMinor === 0 || result.toPayMinor == null)) return true;
+  return !SUB_HAB_RECOVERY_ENABLED && result.toPayMinor == null;
+}
+
 /** Caller holds the same offer lock used by create/renewal. */
 async function confirmZeroPaymentOwned(key: string) {
   const offer = resolveZeroOffer(key);
   const attempt = readAttempt(key);
   if (attempt?.state === 'paid') return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
-  if (offer && attempt?.state === 'pending' && attempt.transactionId) {
+  if (offer && attempt?.state === 'pending' && attempt.transactionId
+    && (attempt.amountMinor === undefined || offer.liveProductId || offer.target?.directProductId)) {
     const paid = await readSubscriptionPromoTransactionPaid(attempt.transactionId);
     if (readAttempt(key)?.paymentRef !== attempt.paymentRef) return { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
     if (paid) {
@@ -454,7 +550,8 @@ async function confirmZeroPaymentOwned(key: string) {
     counterKey: offer.target.counterKey, planType: offer.billingOptionId === 'annual' ? null : 'friendship',
   });
   if (readAttempt(key)?.paymentRef !== attempt.paymentRef) return { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
-  if (!result.error && result.data?.paid === true && result.data.status === 'PAID' && !result.data.failed) {
+  if (!result.error && result.data?.paid === true && result.data.status === 'PAID' && !result.data.failed
+    && (attempt.amountMinor === undefined && !attempt.transactionId || matchesManagedAttempt(result.data, attempt, offer.target.counterKey))) {
     saveAttempt({ ...attempt, state: 'paid' });
     return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
   }
@@ -463,12 +560,12 @@ async function confirmZeroPaymentOwned(key: string) {
 }
 
 /** Resume only the saved account/offer attempt. Never issue a purchase POST here. */
-export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean, mode: 'resume' | 'status-only' = 'resume') {
+export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean, mode: 'resume' | 'status-only' | 'cancel' = 'resume') {
   const subHabDirect = usesStrictDirectCheckout(key);
   const pending = { status: 'pending' as const, message: subHabDirect
     ? 'Не удалось подтвердить статус оплаты. Проверьте подписки в личном кабинете или обратитесь в поддержку.'
     : ZERO_PENDING_MESSAGE };
-  if (!navigator.locks) return pending;
+  if (!navigator.locks || mode === 'cancel' && !canCancelSavedSubHabCheckout(key)) return pending;
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     const offer = resolveZeroOffer(key), attempt = readAttempt(key);
     if (!lock || !offer || !attempt || !phone.trim() || !canProceed()) return pending;
@@ -480,8 +577,11 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const productId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
     const accountKey = await subscriptionPromoAttemptKey(productId || key, phone);
     if (!current()) return pending;
+    if (attempt.ownerBinding && attempt.ownerBinding !== accountKey.split(':').pop()) return pending;
+    const usesClosure = SUB_HAB_CLOSURE_ENABLED && isSubHabRecoveryOffer(key) && attempt.amountMinor !== undefined
+      && attempt.amountMinor > 0 && Boolean(attempt.transactionId) && (key === 'friendship' || isSubHabDirectRecoveryProduct(productId));
     let resetProbe: Awaited<ReturnType<typeof apiConfirmTournamentSubscriptionPurchase>> | null = null;
-    if (key === 'friendship' && offer.target && attempt.state !== 'paid') {
+    if (key === 'friendship' && offer.target && attempt.state !== 'paid' && !usesClosure) {
       const response = await apiConfirmTournamentSubscriptionPurchase(attempt.paymentRef, { counterKey: 'friendship', planType: 'friendship' });
       if (!current()) return pending;
       resetProbe = response;
@@ -509,9 +609,7 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       }
     }
 
-    if (attempt.ownerBinding) {
-      if (attempt.ownerBinding !== accountKey.split(':').pop()) return pending;
-    } else {
+    if (!attempt.ownerBinding) {
       // Migrate only an existing account-scoped marker, never infer ownership from a ref.
       if (!productId) return pending;
       let shared;
@@ -521,8 +619,11 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     }
     if (attempt.state === 'paid') return paid;
     const isOrbit = key === ORBIT_OFFER_KEY;
-    if (attempt.state !== 'pending' && !isOrbit) return pending;
-    const { transactionId, paymentRef } = attempt;
+    const { transactionId, paymentRef, amountMinor } = attempt;
+    const usesSubHabProof = SUB_HAB_RECOVERY_ENABLED && isSubHabRecoveryOffer(key) && isSubHabDirectRecoveryProduct(productId)
+      && amountMinor !== undefined && amountMinor > 0;
+    const usesArchiveProof = isOrbit || usesSubHabProof || usesClosure;
+    if (attempt.state !== 'pending' && !usesArchiveProof) return pending;
     async function releaseClosedDirectAttempt(readClosed: (id: string, unchanged: () => boolean) => Promise<boolean>) {
       if (!transactionId) return pending;
       const sharedRaw = window.localStorage.getItem(accountKey);
@@ -534,12 +635,46 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       if (!await readClosed(transactionId, unchanged) || !unchanged()) return pending;
       return navigator.locks.request(accountKey, { ifAvailable: true }, lock => {
         if (!lock || !unchanged()) return pending;
+        if (key === 'friendship') {
+          const legacyRaw = window.localStorage.getItem('padlhub_tournament_subscription_pending_refs');
+          if (legacyRaw !== null) {
+            let entries;
+            try { entries = JSON.parse(legacyRaw); } catch { return pending; }
+            if (!Array.isArray(entries)) return pending;
+            window.localStorage.setItem('padlhub_tournament_subscription_pending_refs', JSON.stringify(entries.filter(row => row?.paymentRef !== paymentRef)));
+          }
+        }
         if (sharedRaw !== null) window.localStorage.removeItem(accountKey);
         window.localStorage.removeItem(ATTEMPT_PREFIX + key);
-        return { status: 'restart' as const, message: 'Старая неоплаченная покупка закрыта. Можно оформить подписку заново.' };
+        return { status: 'restart' as const, message: 'Неоплаченный счёт закрыт. Можно оформить подписку заново.' };
       });
     }
-    if (isDirectRecoveryProduct(productId) && transactionId) {
+    async function readNewClosure(unchanged: () => boolean) {
+      if (!transactionId || !amountMinor || !productId) return null;
+      return readStorefrontCheckoutClosure({ productId, transactionId, amountMinor,
+        ...(key === 'friendship' ? { paymentRef } : {}),
+        action: mode === 'status-only' ? 'status' : mode }, unchanged);
+    }
+    function cancellationPending() {
+      return { status: 'pending' as const, message: 'Отмена пока не подтверждена. Проверьте статус этого счёта позже.' };
+    }
+    if (key === 'friendship' && usesClosure) {
+      const observation: { proof?: Awaited<ReturnType<typeof readNewClosure>>; unchanged?: () => boolean } = {};
+      const result = await releaseClosedDirectAttempt(async (_id, unchanged) => {
+        observation.unchanged = unchanged;
+        observation.proof = await readNewClosure(unchanged);
+        return observation.proof?.state === 'closed';
+      });
+      if (result.status === 'restart' || !current()) return result;
+      const proof = observation.unchanged?.() ? observation.proof : null;
+      if (proof?.state === 'active' && mode === 'resume') return { status: 'redirect' as const, paymentUrl: proof.paymentUrl };
+      if (proof?.state === 'cancel-unavailable') {
+        return { status: 'pending' as const, message: 'Досрочная отмена недоступна для этого способа оплаты. Счёт можно оплатить до истечения срока.' };
+      }
+      if (proof?.state === 'cancel-pending' || mode === 'cancel') return cancellationPending();
+    }
+    if (mode === 'cancel' && !usesClosure) return pending;
+    if (!usesClosure && !usesSubHabProof && isDirectRecoveryProduct(productId) && transactionId) {
       const result = await releaseClosedDirectAttempt((id, unchanged) => readClosedDirectCheckout(productId, id, unchanged));
       if (result.status === 'restart' || !current()) return result;
     }
@@ -547,15 +682,24 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       const result = resetProbe || await apiConfirmTournamentSubscriptionPurchase(attempt.paymentRef, {
         counterKey: offer.target.counterKey, planType: offer.billingOptionId === 'annual' ? null : 'friendship',
       });
-      if (!current() || result.error || !result.data || result.data.paymentRef !== attempt.paymentRef
-        || result.data.counterKey != null && result.data.counterKey !== offer.target.counterKey || result.data.failed) return pending;
+      if (usesClosure && current() && !result.error && result.data?.transactionId === transactionId
+        && hasVerifiedCheckoutReset(result.data, paymentRef, 'friendship')) {
+        return releaseClosedDirectAttempt(async (_id, unchanged) => unchanged());
+      }
+      if (!current() || result.error || !result.data || result.data.failed
+        || !matchesManagedAttempt(result.data, attempt, offer.target.counterKey)) return pending;
       if (result.data.paid === true && result.data.status === 'PAID') {
         saveAttempt({ ...attempt, state: 'paid' });
         return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
       }
-      if (mode === 'status-only') return pending;
+      if (mode === 'status-only' || usesClosure) return pending;
+      if (amountMinor !== undefined && !result.data.expiresAt) return pending;
       const paymentUrl = parseZeroOperationLink(result.data);
-      return paymentUrl && !result.data.paid ? { status: 'redirect' as const, paymentUrl } : pending;
+      if (!paymentUrl || result.data.paid) return pending;
+      if (amountMinor !== undefined && !transactionId && result.data.transactionId) {
+        saveAttempt({ ...attempt, transactionId: result.data.transactionId });
+      }
+      return { status: 'redirect' as const, paymentUrl };
     }
     if (!attempt.transactionId) return pending;
     const path = `${API_BASE}/end-user/api/v2/${TENANT_KEY}`;
@@ -563,15 +707,16 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       method: 'GET', auth: true, retries: 0, cache: 'no-store',
     });
     // Leave time for the account-bound Orbit lookup when the public status probe stalls.
-    const state = await (isOrbit ? withZeroDeadline(statusRequest, 3000).catch(() => null) : statusRequest);
-    if (!current() || !isOrbit && state?.error) return pending;
+    const state = await (usesArchiveProof ? withZeroDeadline(statusRequest, 3000).catch(() => null) : statusRequest);
+    if (!current() || !usesArchiveProof && state?.error) return pending;
     const transactionStatus = state?.error ? undefined : state?.data?.transactionStatus;
+    if (transactionStatus === 'REFUND' || transactionStatus === 'REFUNDED') return pending;
     if (transactionStatus === 'PAID') {
       saveAttempt({ ...attempt, state: 'paid' });
       return paid;
     }
     const activeStatus = ['UNPAID', 'WAITING', 'PENDING', 'CREATED'].includes(transactionStatus || '');
-    if (!isOrbit && mode === 'resume' && activeStatus) {
+    if (!usesArchiveProof && mode === 'resume' && activeStatus) {
       const operation = await request<unknown>(`${path}/operations/${encodeURIComponent(attempt.transactionId)}`, {
         method: 'GET', auth: true, retries: 0, cache: 'no-store',
       });
@@ -579,22 +724,26 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       const paymentUrl = operation.error ? null : parseZeroOperationLink(operation.data);
       if (paymentUrl) return { status: 'redirect' as const, paymentUrl };
     }
-    if (!isOrbit) return pending;
+    if (!usesArchiveProof || !transactionId) return pending;
     const sharedRawBeforeProof = window.localStorage.getItem(accountKey);
     let custody;
     try { custody = JSON.parse(sharedRawBeforeProof || 'null'); } catch { return pending; }
     if (custody && (custody.kind !== 'ordinary' || custody.paid === true
       || custody.transactionId && custody.transactionId !== transactionId
       || !(custody.transactionId === transactionId || custody.paymentRef === paymentRef))) return pending;
-    const orbitCurrent = () => current() && window.localStorage.getItem(accountKey) === sharedRawBeforeProof;
-    const orbitState = await readOrbitCheckoutState(attempt.transactionId, orbitCurrent);
-    if (!orbitCurrent() || !orbitState) return pending;
-    if (orbitState.state === 'active') {
+    const proofCurrent = () => current() && window.localStorage.getItem(accountKey) === sharedRawBeforeProof;
+    const proof = usesClosure ? await readNewClosure(proofCurrent) : usesSubHabProof
+      ? await readSubHabCheckoutState(productId, transactionId, amountMinor, proofCurrent, mode === 'resume')
+      : await readOrbitCheckoutState(transactionId, proofCurrent);
+    if (!proofCurrent()) return pending;
+    if (!proof || proof.state === 'cancel-pending' || proof.state === 'cancel-unavailable') return mode === 'cancel' || proof?.state === 'cancel-pending'
+      ? cancellationPending() : pending;
+    if (proof.state === 'active') {
       const terminalStatus = ['CANCELLED', 'CANCELED', 'EXPIRED', 'FAILED', 'REFUND', 'REFUNDED', 'REJECTED']
         .includes(transactionStatus || '');
       return attempt.state === 'pending' && !terminalStatus && mode === 'resume'
-        ? { status: 'redirect' as const, paymentUrl: orbitState.paymentUrl } : pending;
+        ? { status: 'redirect' as const, paymentUrl: proof.paymentUrl } : pending;
     }
-    return releaseClosedDirectAttempt(async () => orbitCurrent());
+    return releaseClosedDirectAttempt(async () => proofCurrent());
   });
 }

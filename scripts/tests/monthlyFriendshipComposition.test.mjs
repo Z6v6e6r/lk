@@ -21,23 +21,32 @@ const fixture = () => {
     fn('atomic', 5, [[ids.find],[ids.update],[ids.projection],[ids.response],[ids.http]]),
     ...[['find','find'],['update','updateOne'],['projection','updateOne']].map(([name, operation]) => ({ id: ids[name], type: 'mongodb4', z,
       clientNode: 'fixture-mongo', collection: 'lk_tournament_subscription_sales', operation, output: 'toArray', handleDocId: false, wires: [[ids.atomic]] })),
-    { id: 'subscription_poll_admit_20260914', type: 'function', z, outputs: 3, wires: [[],[],[]], func: 'return null;' },
+    fn('poll_admit', 3, [['subscription_poll_cas_20260914'],[ids.confirm_resolve],[ids.response]]),
+    { id: 'subscription_poll_cas_20260914', type: 'mongodb4', z, clientNode: 'fixture-mongo', mode: 'collection',
+      collection: 'lk_tournament_subscription_sales', operation: 'findOneAndUpdate', wires: [['subscription_poll_ack_20260914']] },
+    { id: 'subscription_poll_ack_20260914', type: 'function', z, outputs: 2,
+      func: read('poll_ack'), wires: [[ids.confirm_resolve],[ids.response]] },
+    { id: 'subscription_poll_catch_20260914', type: 'catch', z, scope: ['subscription_poll_cas_20260914'],
+      uncaught: false, wires: [['subscription_poll_ack_20260914']] },
     { id: 'fixture-mongo', type: 'mongodb4-client', name: 'Synthetic fixture, never connected' },
     { id: ids.http, type: 'http request', z, method: 'use', ret: 'obj', url: '', senderr: true, authType: '', insecureHTTPParser: false, wires: [[ids.purchase_router]] },
     { id: ids.response, type: 'http response', z, wires: [] },
   ];
 };
 const compose = flow => composeMonthlyFriendshipCustody(Buffer.from(JSON.stringify(flow)), 'monthly-friendship-fixture');
-test('source-only composer changes exactly five function bodies and preserves every graph edge', () => {
+test('source-only composer changes exactly six function bodies and preserves every graph edge', () => {
   const source = fixture(), result = compose(source);
   assert.equal(result.candidate.length, source.length);
-  const changed = result.candidate.filter((n,i) => JSON.stringify(n) !== JSON.stringify(source[i])); assert.equal(changed.length, 5);
+  const changed = result.candidate.filter((n,i) => JSON.stringify(n) !== JSON.stringify(source[i])); assert.equal(changed.length, 6);
   for (const n of changed) { const original = source.find(x => x.id === n.id); assert.deepEqual({ ...n, func: original.func }, original); }
   assert.ok(result.contract.candidateSha256);
 });
 test('composer rejects stale function, wrong storage/HTTP wiring and duplicate identities', () => {
   for (const mutate of [f => { f.find(n => n.id === ids.atomic).func += '\n// drift'; },
     f => { f.find(n => n.id === ids.update).collection = 'other'; },
+    f => { f.find(n => n.id === 'subscription_poll_cas_20260914').clientNode = 'foreign'; },
+    f => { f.find(n => n.id === 'subscription_poll_ack_20260914').func += '\n// drift'; },
+    f => { f.find(n => n.id === 'subscription_poll_catch_20260914').scope = []; },
     f => { f.find(n => n.id === ids.http).wires = [[ids.response]]; },
     f => { f.find(n => n.id === ids.purchase_router).wires[4] = [ids.http]; }, f => { f.push(f[1]); }]) {
     const flow = fixture(); mutate(flow); assert.throws(() => compose(flow), /MONTHLY_/);

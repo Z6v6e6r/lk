@@ -187,9 +187,9 @@ test('shared API preserves legacy retry behavior and honors the promo no-retry o
   const source = readFileSync(new URL('../../src/utils/apiClient.ts', import.meta.url), 'utf8');
   const start = source.indexOf('export async function apiBuySubscroption(');
   const end = source.indexOf('const TOURNAMENT_SUBSCRIPTION_PLAN_TYPES', start);
-  const calls: [string, { retries: number; auth: boolean; body: string }][] = [];
-  const context = { exports: {} as Pick<typeof import('../../src/utils/apiClient'), 'apiBuySubscroption'>, API_BASE: 'https://fixture.invalid', TENANT_KEY: 'fixture', SUCCESS_URL: '/ok', FAIL_URL: '/fail',
-    request: async (...args: [string, { retries: number; auth: boolean; body: string }]) => { calls.push(args); return {}; },
+  const calls: [string, { retries: number; auth: boolean; body: string; redirect?: string }][] = [];
+  const context = { exports: {} as Pick<typeof import('../../src/utils/apiClient'), 'apiBuySubscroption'>, API_BASE: 'https://fixture.invalid', RA_BOOST_PRODUCT_ID, URL, SERV2: 'https://lk-fixture.invalid/seliger', TENANT_KEY: 'fixture', SUCCESS_URL: '/ok', FAIL_URL: '/fail',
+    request: async (...args: [string, { retries: number; auth: boolean; body: string; redirect?: string }]) => { calls.push(args); return {}; },
   };
   vm.runInNewContext(ts.transpileModule(source.slice(start, end), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, context);
   await context.exports.apiBuySubscroption('product', fixturePhone);
@@ -198,6 +198,17 @@ test('shared API preserves legacy retry behavior and honors the promo no-retry o
   assert.equal(calls[1][1].retries, 0);
   assert.equal(calls[1][1].auth, true);
   assert.equal(JSON.parse(calls[1][1].body).products[0].id, 'product');
+  await context.exports.apiBuySubscroption(RA_BOOST_PRODUCT_ID, fixturePhone, {
+    successUrl: 'https://padlhub.ru/sub_hab?phCheckoutReturn=ra-boost', expectedAmountMinor: 750000, promoCode: 'TEST', retries: 1,
+  });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2][0], 'https://lk-fixture.invalid/lk/subscriptions/ra-boost/purchase');
+  assert.equal(calls[2][1].retries, 0);
+  assert.equal(calls[2][1].auth, true);
+  assert.equal(calls[2][1].redirect, 'error');
+  assert.deepEqual(JSON.parse(calls[2][1].body), {
+    amountMinor: 750000, returnUrl: 'https://padlhub.ru/sub_hab?phCheckoutReturn=ra-boost', promoCode: 'TEST',
+  });
 });
 
 
@@ -274,7 +285,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
-    ...orbitOffer, ORBIT_PRODUCT_ID, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
+    ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
@@ -519,7 +530,7 @@ test('Zero Block confirmation uses only stored exact ref; missing local evidence
 test('Zero Block empty counter create requires confirmation, never interprets missing price as success', async () => {
   const f = zeroFixture(); f.setResult({ data: {} }); f.setConfirmation({ data: null, error: { status: 503 } });
   const result = await f.adapter.createZeroPayment('friendship', fixturePhone, 980000, () => true);
-  assert.equal(result.status, 'settled');
+  assert.equal(result.status, 'pending');
   assert.match('message' in result ? result.message : '', /уже отправлена/);
   assert.equal(f.confirms.length, 1);
   assert.equal(JSON.parse([...f.stored.values()][0]).state, 'pending');
@@ -1102,6 +1113,7 @@ function reconciliationFixture(overrides: Record<string, unknown> = {}) {
       checkoutTransportMatches: (value: string | null) => value === token && !!value,
       resolveCheckoutPhone: async () => { profiles++; return fixturePhone; },
       isSubHabDirectCheckout: () => false,
+      isSubHabRecoveryOffer: () => false,
       hasCheckableSubHabAttempt: () => false,
       hasRecordedZeroAttempt: () => true,
       hasZeroAttempt: () => true,
@@ -1575,4 +1587,125 @@ test('Orbit status check releases only a confirmed archive and never creates a r
   assert.equal(fixture.stored.has(zeroKey), false);
   assert.equal(fixture.stored.has(accountKey), false);
   assert.equal(fixture.writes.length, 1);
+});
+
+test('sub_hab RA selector keeps monthly RA and weekly RA Boost on distinct offer keys', () => {
+  assert.equal(fastOfferKey('ra', 'monthly'), 'ra');
+  assert.equal(fastOfferKey('ra', 'weekly'), 'ra-boost');
+  assert.equal(fastOfferKey('friendship', 'weekly'), null);
+});
+
+test('RA Boost and Residency coupons save the same invoice as regular checkout and recover it without another create', async () => {
+  for (const [offer, productId, price] of [
+    ['ra-boost', RA_BOOST_PRODUCT_ID, 880000],
+    ['residency', RESIDENCY_PRODUCT_ID, 79000],
+  ] as const) {
+    type Proof = { state: 'closed' } | { state: 'active'; paymentUrl: string } | null;
+    const tx = '00000000-0000-4000-8000-000000000033';
+    const paymentUrl = 'https://pay.vivacrm.ru/fixture';
+    const discount = 1000;
+    const coupon = { productId, promoCode: 'TEST', sumMinor: price, discountMinor: discount, toPayMinor: price - discount };
+    let currentCoupon = { ...coupon, discountMinor: discount + 1, toPayMinor: coupon.toPayMinor - 1 };
+    let proof: Proof = null;
+    let providerStatus: string | null = 'UNPAID';
+    let lookups = 0;
+    const f = zeroFixture({
+      SUB_HAB_RECOVERY_ENABLED: true,
+      isSubHabDirectRecoveryProduct: (candidate: string) => candidate === productId,
+      readSubHabCheckoutState: async (actualProduct: string, actualTx: string, amount: number, current: () => boolean) => {
+        assert.equal(actualProduct, productId);
+        assert.equal(actualTx, tx);
+        assert.equal(amount, coupon.toPayMinor);
+        assert.equal(current(), true);
+        lookups++;
+        return proof;
+      },
+      previewSubscriptionPromoCode: async () => currentCoupon,
+      request: async (path: string) => {
+        if (path.endsWith('/status')) return { data: { transactionStatus: providerStatus } };
+        return { data: offer === 'ra-boost' ? raBoostProductFixture() : liveProductFixture('residency') };
+      },
+    });
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+    f.setResult({ data: { transactionId: tx, paymentUrl, toPay: coupon.toPayMinor } });
+    const quote = await f.adapter.loadZeroOfferQuote(offer);
+    await assert.rejects(f.adapter.createZeroPayment(offer, fixturePhone, coupon.toPayMinor, () => true, quote, coupon), /Стоимость изменилась/);
+    assert.equal(f.writes.length, 0);
+    currentCoupon = coupon;
+    const redirects = await Promise.allSettled([
+      f.adapter.createZeroPayment(offer, fixturePhone, coupon.toPayMinor, () => true, quote, coupon),
+      f.adapter.createZeroPayment(offer, fixturePhone, quote.priceMinor, () => true, quote),
+    ]);
+    assert.equal(redirects[0].status, 'fulfilled');
+    assert.equal(redirects[1].status, 'rejected');
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.writes[0][0], productId);
+    assert.equal(f.writes[0][2].promoCode, 'TEST');
+    assert.equal(f.writes[0][2].expectedAmountMinor, offer === 'ra-boost' ? coupon.toPayMinor : undefined);
+    assert.match(f.writes[0][2].successUrl, new RegExp('phCheckoutReturn=' + offer));
+    const key = 'padlhub_zero_checkout_attempt_v1:' + offer;
+    assert.equal(JSON.parse(f.stored.get(key)!).amountMinor, coupon.toPayMinor);
+    assert.doesNotMatch(f.stored.get(key)!, /TEST|pay\.vivacrm/);
+    await f.adapter.resumeZeroPayment(offer, 'other-account', () => true);
+    assert.equal(lookups, 0);
+    assert.equal((await f.adapter.resumeZeroPayment(offer, fixturePhone, () => true)).status, 'pending');
+    proof = { state: 'active', paymentUrl };
+    assert.equal((await f.adapter.resumeZeroPayment(offer, fixturePhone, () => true, 'status-only')).status, 'pending');
+    assert.equal((await f.adapter.resumeZeroPayment(offer, fixturePhone, () => true)).status, 'redirect');
+    providerStatus = 'REJECTED';
+    assert.equal((await f.adapter.resumeZeroPayment(offer, fixturePhone, () => true)).status, 'pending');
+    proof = { state: 'closed' };
+    assert.equal((await f.adapter.resumeZeroPayment(offer, fixturePhone, () => true, 'status-only')).status, 'restart');
+    assert.equal(f.stored.has(key), false);
+    assert.equal(f.writes.length, 1);
+  }
+});
+
+test('RA Boost releases only the browser attempt rejected before provider create', async () => {
+  const fixture = zeroFixture({
+    SUB_HAB_RECOVERY_ENABLED: true,
+    isSubHabDirectRecoveryProduct: (candidate: string) => candidate === RA_BOOST_PRODUCT_ID,
+    request: async () => ({ data: raBoostProductFixture() }),
+  });
+  fixture.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  const offer = 'ra-boost';
+  const quote = await fixture.adapter.loadZeroOfferQuote(offer);
+  fixture.setResult({error:{raw:{code:'RA_BOOST_ALREADY_ACTIVE',providerAttempted:false}}});
+  await assert.rejects(fixture.adapter.createZeroPayment(offer, fixturePhone, quote.priceMinor, () => true, quote), /после окончания срока/);
+  assert.equal(fixture.adapter.hasZeroAttempt(offer), false);
+  assert.equal(fixture.stored.size, 0);
+  fixture.setResult({error:{raw:{code:'RA_BOOST_PROVIDER_UNKNOWN'}}});
+  await assert.rejects(fixture.adapter.createZeroPayment(offer, fixturePhone, quote.priceMinor, () => true, quote), /Не удалось подтвердить результат/);
+  assert.equal(fixture.adapter.hasZeroAttempt(offer), true);
+  assert.equal(fixture.writes.length, 2);
+});
+
+test('sub_hab managed coupon does not report paid without the exact server receipt', async () => {
+  const productId = regularPayment.resolveStorefrontPromoTarget('friendship', 'monthly')!.directProductId!;
+  const amount = 980000;
+  const coupon = { productId, promoCode: 'TEST', sumMinor: amount, discountMinor: 1000, toPayMinor: amount - 1000 };
+  const f = zeroFixture({ previewSubscriptionPromoCode: async () => coupon });
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  f.setResult({ data: {} });
+  f.setConfirmation({ data: null, error: { status: 503 } });
+  assert.equal((await f.adapter.createZeroPayment('friendship', fixturePhone, coupon.toPayMinor, () => true, undefined, coupon)).status, 'pending');
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0][0].counterKey, 'friendship');
+  const paymentRef = f.writes[0][0].paymentRef;
+  const tx = '00000000-0000-4000-8000-000000000033';
+  for (const extra of [{ paymentRef: 'wrong-ref' }, { counterKey: 'ra' }, { toPayMinor: 980000 }, { transactionId: null }]) {
+    f.setConfirmation({ data: { ...coupon, status: 'PAID', paid: true, paymentRef, counterKey: 'friendship', transactionId: tx, ...extra } });
+    assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'pending');
+    assert.equal(f.adapter.hasZeroAttempt('friendship'), true);
+  }
+  const managed = { paymentRef, counterKey: 'friendship', transactionId: tx, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  f.setConfirmation({ data: { ...managed, status: 'PAID', paid: true, toPayMinor: 0 } });
+  assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'pending');
+  f.setConfirmation({ data: { ...managed, status: 'PAYMENT_PENDING', paid: false, toPayMinor: coupon.toPayMinor, paymentUrl: 'https://bank.example/saved' } });
+  assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'redirect');
+  f.setConfirmation({ data: { ...managed, transactionId: 'other-transaction', status: 'PAID', paid: true, toPayMinor: 0 } });
+  assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'pending');
+  f.setConfirmation({ data: { ...managed, status: 'PAID', paid: true, toPayMinor: 0 } });
+  assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'paid');
+  assert.equal(f.writes.length, 1);
 });
