@@ -1533,19 +1533,19 @@ test('Orbit status check releases only a confirmed archive and never creates a r
   const zeroKey = 'padlhub_zero_checkout_attempt_v1:orbit';
   const accountKey = 'fixture:' + 'a'.repeat(64);
   let state = 'active';
-  let archiveChecks = 0;
+  let stateChecks = 0;
   const fixture = zeroFixture({
     ORBIT_SALE_ENABLED: true,
     readOrbitCheckoutState: async (id: string, unchanged: () => boolean) => {
-      archiveChecks++;
-      return id === transactionId && unchanged() && state === 'closed' ? { state: 'closed' } : null;
+      stateChecks++;
+      if (id !== transactionId || !unchanged()) return null;
+      if (state === 'active') return { state: 'active', paymentUrl: 'https://pay.vivacrm.ru/fixture' };
+      return state === 'closed' ? { state: 'closed' } : null;
     },
     request: async (path: string) => {
       if (path.includes('/status')) return state === 'closed' ? { error: { status: 404 } }
         : { data: { transactionStatus: state === 'paid' ? 'PAID' : 'UNPAID' } };
-      if (path.includes('/operations/')) {
-        return state === 'active' ? { data: { paymentUrl: 'https://pay.vivacrm.ru/fixture' } } : { error: { status: 404 } };
-      }
+      assert.equal(path.includes('/operations/'), false);
       return { data: orbitProductFixture() };
     },
   });
@@ -1557,10 +1557,10 @@ test('Orbit status check releases only a confirmed archive and never creates a r
   const resume = (mode: 'resume' | 'status-only', phone = fixturePhone) => fixture.adapter.resumeZeroPayment('orbit', phone, () => true, mode);
 
   assert.equal((await resume('status-only')).status, 'pending');
-  assert.equal(archiveChecks, 1);
-  assert.equal((await resume('resume')).status, 'redirect');
+  assert.equal(stateChecks, 1);
+  assert.deepEqual({ ...await resume('resume') }, { status: 'redirect', paymentUrl: 'https://pay.vivacrm.ru/fixture' });
   assert.equal((await resume('status-only', 'different-account')).status, 'pending');
-  assert.equal(archiveChecks, 1);
+  assert.equal(stateChecks, 2);
 
   state = 'paid';
   assert.equal((await resume('resume')).status, 'paid');
@@ -1571,7 +1571,6 @@ test('Orbit status check releases only a confirmed archive and never creates a r
   assert.equal(fixture.stored.get(zeroKey), original);
 
   state = 'closed';
-  assert.equal((await resume('resume')).status, 'pending');
   assert.equal((await resume('status-only')).status, 'restart');
   assert.equal(fixture.stored.has(zeroKey), false);
   assert.equal(fixture.stored.has(accountKey), false);
