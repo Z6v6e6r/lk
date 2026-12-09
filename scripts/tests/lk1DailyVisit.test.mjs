@@ -5,15 +5,214 @@ import { ORBIT_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import { patchOrbitV7Evaluator } from '../patch_live_lk1_orbit_v7.mjs';
 import { patchDailyVisitUsage, patchDailyVisitEvaluator, patchDailyVisitGateway,
   composeDailyVisitArtifacts } from '../patch_live_lk1_daily_visit.mjs';
+import { composeDailyVisitPreDispatchRelease, patchDailyVisitPreDispatchFinalizer,
+} from '../prepare_lk1_daily_visit_pre_dispatch_release.mjs';
 
 const read = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
 const gateway = read('../nodered_lk1_hub_nodes/gateway.js');
 const evaluator = patchDailyVisitEvaluator(read('../nodered_lk1_hub_nodes/evaluator.js'));
 const guard = read('../nodered_lk1_hub_nodes/daily_visit_guard.js');
+const preDispatch = read('../nodered_lk1_hub_nodes/daily_visit_pre_dispatch_release.js');
 const product = 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759';
 const rule = { productId: product, maxActiveBookings: 8, freeGameMinutesPerDay: 60,
   gameOverageDiscountPercent: 30, groupTrainingDiscountPercent: 50, tournamentDiscountPercent: 50 };
 const day = '2026-11-08';
+const preacceptedAt = '2026-11-07T21:15:00.000Z';
+const releasedAt = '2026-11-07T21:15:01.000Z';
+
+function eventContext(category = 'group_training', operationId = 'lk-subscription-abc') {
+  const ctx = { caller: 'http', action: 'book', category, tenantKey: 'fixture', actorClientId: 'actor',
+    clientSubscriptionId: 'subscription-a', operationId, exerciseId: 'fixture-event',
+    serviceDate: day, lk1DailyVisitOwned: true, lk1FreeGateCleared: true };
+  ctx.operationKey = 'lk1-product:' + JSON.stringify([ctx.tenantKey, ctx.actorClientId, operationId]);
+  ctx.managedAction = category === 'tournament' ? 'BOOK_TOURNAMENT' : 'BOOK_GROUP_TRAINING';
+  const target = { category: category === 'tournament' ? 'TOURNAMENT' : 'GROUP_TRAINING',
+    eventId: ctx.exerciseId, stationId: 'fixture-station', startsAt: '2026-11-07T22:30:00.000Z' };
+  ctx.lk1 = { dailyVisitPolicyVersion: 1, rule, target,
+    decision: { eligible: true, subscriptionVisitCount: 1, benefit: { finalPriceMinor: 0 } } };
+  ctx.lk1.fingerprint = JSON.stringify({ tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,
+    clientSubscriptionId: ctx.clientSubscriptionId, action: ctx.managedAction, rule, target });
+  return ctx;
+}
+
+function eventOperation(ctx, fields) {
+  const { operationKey, category, tenantKey, actorClientId, clientSubscriptionId, operationId, exerciseId,
+    serviceDate, lk1 } = ctx;
+  return { _id: operationKey, category, tenantKey, actorClientId, clientSubscriptionId,
+    operationId, exerciseId, serviceDate, lk1: structuredClone(lk1), ...fields };
+}
+
+function legacyPreDispatchOwner(ctx = eventContext('tournament')) {
+  return eventOperation(ctx, {
+    state: 'RELEASED', releaseReason: 'RECONCILE_HUNG_DAILY_CLAIM', releasedAt, updatedAt: releasedAt,
+    reconciliation: { source: 'hung_claim_reconciler', decision: 'SAFE_TO_RELEASE',
+      observedState: 'PREPARED', observedUpdatedAt: preacceptedAt, reconciledAt: releasedAt },
+  });
+}
+
+const releaseHelpers = new Function(`
+  const PENDING_CONFIRMATION_MS = 60_000;
+  const lk1FreeServiceDate = value => new Date(Date.parse(value) + 10_800_000).toISOString().slice(0, 10);
+  const prepareMongoUpdate = (_ctx, step, query, update) => ({step, query, update});
+  ${preDispatch}
+  return { lk1PreDispatchRelease, lk1PreDispatchReleaseId };
+`)();
+
+function resultingRelease(ctx, { $set }) {
+  const { ['lk1.dailyVisitPreDispatchRelease']: evidence, ...fields } = $set;
+  const record = eventOperation(ctx, { ...fields, upstreamAttemptedAt: evidence.preacceptedAt });
+  record.lk1.dailyVisitPreDispatchRelease = evidence;
+  return record;
+}
+
+test('only the exact locally acknowledged pre-dispatch failure makes the owner transferable', () => {
+  const ctx = { ...eventContext(), lk1PreDispatchPreaccept: preacceptedAt, lk1PreDispatchPreacceptAck: true };
+  const effect = releaseHelpers.lk1PreDispatchRelease(ctx);
+  assert.equal(effect.step, 'lk1_pre_dispatch_release_saved');
+  assert.equal(effect.query._id, ctx.operationKey);
+  assert.equal(effect.query.state, 'PENDING_CONFIRMATION');
+  assert.equal(effect.query.upstreamAttemptedAt, preacceptedAt);
+  assert.equal(effect.query.updatedAt, preacceptedAt);
+  assert.equal(effect.query.pendingUntil, '2026-11-07T21:16:00.000Z');
+  assert.deepEqual(effect.query.bookingId, { $exists: false });
+  assert.deepEqual(effect.query['lk1.transactionIntent'], { $exists: false });
+  const owner = resultingRelease(ctx, effect.update);
+  assert.equal(releaseHelpers.lk1PreDispatchReleaseId(owner), 'pre-dispatch:lk-subscription-abc');
+  for (const fields of [
+    { lk1PreDispatchPreacceptAck: false }, { caller: 'split' }, { lk1DailyVisitOwned: false },
+    { tournamentAdmission: {} }, { tournamentDispatchGranted: true }, { managedEntitlementOperationId: 'ef' },
+    { managedEnforcement: { enabled: true } }, { trainingRegistration: {} },
+  ]) {
+    assert.equal(releaseHelpers.lk1PreDispatchRelease({ ...ctx, ...fields }), null);
+  }
+  for (const fields of [
+    { state: 'FAILED' }, { bookingId: 'booking' }, { acceptedAt: releasedAt }, { operationId: 'other' },
+    { lk1: { ...owner.lk1, bookingAttemptedAt: preacceptedAt } }, { upstreamAttemptedAt: releasedAt },
+    { failure: { statusCode: 503, rawCode: 'VIVA_UNAVAILABLE_AFTER_DISPATCH' } },
+  ]) {
+    assert.equal(releaseHelpers.lk1PreDispatchReleaseId({ ...owner, ...fields }), null);
+  }
+  const { dailyVisitPreDispatchRelease, ...unprovedQuote } = owner.lk1;
+  assert.equal(releaseHelpers.lk1PreDispatchReleaseId({ ...owner, lk1: unprovedQuote }), null,
+    'a generic 503, including the same rawCode, never becomes proof');
+});
+
+test('only a bound legacy release of a never-dispatched PREPARED owner frees the day', () => {
+  const owner = legacyPreDispatchOwner();
+  assert.equal(releaseHelpers.lk1PreDispatchReleaseId(owner), 'reconciled-prepared:lk-subscription-abc');
+  for (const fields of [
+    { state: 'FAILED' }, { tenantKey: 'other' }, { bookingId: 'booking' }, { upstreamAttemptedAt: preacceptedAt },
+    { managedJoinV2: {} }, { tournamentProviderPhase: 'DISPATCHING' },
+    { reconciliation: { ...owner.reconciliation, observedState: 'PENDING_CONFIRMATION' } },
+    { reconciliation: { ...owner.reconciliation, observedState: 'CONFIRMED' } },
+    { reconciliation: { ...owner.reconciliation, observedBookingId: 'booking' } },
+    { reconciliation: { ...owner.reconciliation, reconciledAt: preacceptedAt } },
+    { reconciliation: { ...owner.reconciliation, source: 'different-reconciler' } },
+    { lk1: { ...owner.lk1, transactionId: 'money' } },
+  ]) {
+    assert.equal(releaseHelpers.lk1PreDispatchReleaseId({ ...owner, ...fields }), null);
+  }
+});
+
+test('finalizer only preserves a bound explicit retry hint', () => {
+  const source = `const ctx = msg._subscriptionBooking, payload = msg.payload, responseStatus = msg.statusCode;
+if (ctx?.lk1) {
+  const capacity = ctx.lk1CapacityRefusal;
+  msg.statusCode = 202;
+}
+return [null, msg];`;
+  const finalize = new Function('msg', patchDailyVisitPreDispatchFinalizer(source));
+  const ctx = { ...eventContext(), step: 'lk1_pre_dispatch_release_read' };
+  const next = ctx.operationId + ':rejoin:1';
+  ctx.lk1PreDispatchResponseBinding = JSON.stringify([ctx.tenantKey, ctx.actorClientId,
+    ctx.clientSubscriptionId, ctx.exerciseId, ctx.operationId, next]);
+  const details = { code: 'SUBSCRIPTION_BOOKING_RELEASED', operationId: ctx.operationId, nextOperationId: next };
+  const run = (booking, payload = details) => finalize({ _subscriptionBooking: booking, statusCode: 409,
+    payload: { details: payload } })[1].statusCode;
+  assert.equal(run(ctx), 409);
+  assert.equal(run({ ...ctx, step: 'operation_fail' }), 202);
+  assert.equal(run({ ...ctx, clientSubscriptionId: 'other' }), 202);
+  assert.equal(run({ ...ctx, lk1PreDispatchResponseBinding: undefined }), 202);
+  assert.equal(run(ctx, { ...details, nextOperationId: ctx.operationId + ':rejoin:2' }), 202);
+});
+
+test('the exact 147 candidate releases an owner and lets a successor claim the day',
+  { skip: !process.env.LK1_DAILY_VISIT_SOURCE_FLOW }, () => {
+    const live = fs.readFileSync(process.env.LK1_DAILY_VISIT_SOURCE_FLOW);
+    const { candidateBytes, contract } = composeDailyVisitPreDispatchRelease(live);
+    const flow = JSON.parse(candidateBytes);
+    assert.equal(flow.length, JSON.parse(live).length);
+    assert.ok(contract);
+    const source = id => flow.find(node => node.id === id).func;
+    const createNode = id => new Function('msg', 'node', 'global', 'env', 'flow', 'context', 'RED', source(id));
+    const gateway = createNode('lk_subscription_booking_router_20260804');
+    const finalize = createNode('lk_subscription_booking_finalize_20260804');
+    const stubs = [{ name: 'Route atomic subscription booking', warn() {}, error() {} },
+      { get() {}, set() {} }, { get() {} }, { get() {} }, { get() {} }, {}];
+    const run = (step, ctx, payload, extra) => {
+      ctx.step = step;
+      return gateway({ _subscriptionBooking: ctx, payload, ...extra }, ...stubs).find(Boolean);
+    };
+    const guardFor = owner => ({ _id: 'lk1-daily-visit:' + JSON.stringify([owner.tenantKey,
+      owner.clientSubscriptionId, owner.serviceDate]), kind: 'LK1_DAILY_VISIT_V1', tenantKey: owner.tenantKey,
+    clientSubscriptionId: owner.clientSubscriptionId, serviceDate: owner.serviceDate,
+    ownerOperationKey: owner._id, ownerOperationId: owner.operationId });
+    const ack = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null };
+    const ctx = eventContext();
+    const preaccept = run('operation_insert', ctx, { acknowledged: true, insertedId: ctx.operationKey });
+    assert.equal(ctx.step, 'operation_preaccept');
+    assert.equal(preaccept.payload[1].$set.upstreamAttemptedAt, ctx.lk1PreDispatchPreaccept);
+    const readExercise = run('operation_preaccept', ctx, ack);
+    assert.equal(readExercise.method, 'GET');
+    assert.equal(ctx.lk1PreDispatchPreacceptAck, true);
+    ctx.lk1DailyVisitContinuation = 'booking';
+    const guard = guardFor(eventOperation(ctx));
+    const released = run('lk1_daily_visit_read', ctx, [guard]);
+    assert.equal(ctx.step, 'lk1_pre_dispatch_release_saved');
+    assert.equal(released.method, undefined, 'token failure emitted no Viva request');
+    const owner = resultingRelease(ctx, released.payload[1]);
+    const readback = run('lk1_pre_dispatch_release_saved', ctx, {}, { error: { message: 'lost ACK' } });
+    assert.deepEqual(readback.payload, [{ _id: owner._id }, { readConcern: { level: 'majority' } }]);
+    const unproved = run('lk1_pre_dispatch_release_read', ctx, []);
+    assert.equal(unproved.statusCode, 202);
+    const success = run('lk1_pre_dispatch_release_read', ctx, [owner]);
+    const final = finalize(success, ...stubs)[1];
+    assert.equal(final.statusCode, 409);
+    assert.equal(final.payload.details.nextOperationId, ctx.operationId + ':rejoin:1');
+    const old = eventContext();
+    const replay = run('lk1_ingress_operation_find', old, [owner]);
+    assert.equal(finalize(replay, ...stubs)[1].statusCode, 409);
+
+    const afterDispatch = { ...eventContext(), lk1PreDispatchPreaccept: ctx.lk1PreDispatchPreaccept,
+      lk1PreDispatchPreacceptAck: true };
+    const unknown = run('booking_create', afterDispatch, { code: 'VIVA_SERVICE_TOKEN_UNAVAILABLE' }, { statusCode: 503 });
+    assert.equal(unknown.statusCode, 202);
+    assert.equal(afterDispatch.lk1PreDispatchProof, undefined);
+
+    for (const terminal of [owner, legacyPreDispatchOwner()]) {
+      const originalGuard = guardFor(terminal);
+      const successor = eventContext(terminal.category, terminal.operationId + ':rejoin:1');
+      const repricing = run('lk1_http_rejoin_predecessor_find', successor, [terminal]);
+      assert.equal(successor.lk1Rejoin.operationId, terminal.operationId);
+      assert.notEqual(repricing.method, 'POST');
+      const claimant = eventContext('group_training', 'lk-subscription-new');
+      claimant.lk1DailyVisitPrevious = originalGuard;
+      const transfer = run('lk1_daily_visit_owner', claimant, [terminal]);
+      assert.equal(claimant.step, 'lk1_daily_visit_takeover');
+      assert.equal(transfer.payload[0].ownerOperationKey, terminal._id);
+      assert.equal(transfer.payload[0].ownerOperationId, terminal.operationId);
+      assert.equal(transfer.payload[1].$set.ownerOperationId, claimant.operationId);
+      const raceLost = run('lk1_daily_visit_takeover', claimant, { ...ack, modifiedCount: 0 });
+      assert.equal(claimant.step, 'lk1_daily_visit_read');
+      assert.deepEqual(raceLost.payload, { _id: originalGuard._id });
+    }
+
+    const claimant = eventContext('tournament', 'lk-subscription-new');
+    claimant.lk1DailyVisitPrevious = guardFor(owner);
+    const failed = { ...owner, state: 'FAILED' };
+    run('lk1_daily_visit_owner', claimant, [failed]);
+    assert.equal(claimant.step, 'lk1_daily_visit_conflict_saved', 'raw provider-like 503 never frees the guard');
+  });
 const categoryOf = category => ({ GAME: 'open_game', GROUP_TRAINING: 'group_training', TOURNAMENT: 'tournament' })[category];
 const operation = (category, changes = {}) => ({ _id: 'operation-old', tenantKey: 'fixture', actorClientId: 'actor',
   clientSubscriptionId: 'subscription-a', serviceDate: day, category: categoryOf(category), state: 'CONFIRMED',
