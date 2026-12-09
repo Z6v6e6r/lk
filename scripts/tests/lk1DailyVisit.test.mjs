@@ -92,8 +92,9 @@ test('only the exact locally acknowledged pre-dispatch failure makes the owner t
   ]) {
     assert.equal(releaseHelpers.lk1PreDispatchReleaseId({ ...owner, ...fields }), null);
   }
-  const { dailyVisitPreDispatchRelease, ...unprovedQuote } = owner.lk1;
-  assert.equal(releaseHelpers.lk1PreDispatchReleaseId({ ...owner, lk1: unprovedQuote }), null,
+  const unproved = structuredClone(owner);
+  delete unproved.lk1.dailyVisitPreDispatchRelease;
+  assert.equal(releaseHelpers.lk1PreDispatchReleaseId(unproved), null,
     'a generic 503, including the same rawCode, never becomes proof');
 });
 
