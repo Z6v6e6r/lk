@@ -80,6 +80,35 @@ try {
       'const isActivePending = isPending && (doc.monthlyCustodyHold === true || (pendingDeadlineTs != null && pendingDeadlineTs > now));');
     return prelude() + source;
   }
+  if (name === 'poll_admit') {
+    const source = replace(read(name), 'const isHistory = record.documentType', `const custody = record.monthlyCustody;
+const owner = global.get('monthly_friendship_custody_binding');
+const monthly = env.get('LK1_SUB_HAB_CHECKOUT_RECOVERY') === 'true'
+  && env.get('LK1_SUB_HAB_CHECKOUT_CLOSURE') === 'true'
+  && ctx.action === 'confirm' && ctx.reconcile !== true && ctx.counterKey === 'friendship'
+  && record.counterKey === 'friendship' && record.productId === 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b'
+  && typeof ctx.paymentRef === 'string' && ctx.paymentRef === record.paymentRef
+  && typeof record.clientId === 'string' && !!record.clientId
+  && typeof record.transactionId === 'string' && !!record.transactionId
+  && paymentPolling.timestamp(record.expiresAt) !== null && Date.parse(record.expiresAt) <= Date.now()
+  && custody?.version === 1 && owner?.version === 1
+  && typeof owner.tenantId === 'string' && owner.tenantId === custody.tenantId
+  && typeof owner.inventoryId === 'string' && owner.inventoryId === record.inventoryId
+  && custody.ledgerId === 'monthly-friendship:' + encodeURIComponent(owner.tenantId) + ':' + encodeURIComponent(owner.inventoryId)
+  && record._id === custody.ledgerId + ':' + ctx.paymentRef;
+const isHistory = record.documentType`);
+    return replace(source, 'const decision = paymentPolling.plan(row, { recovery: ctx.reconcile === true });', `const now = Date.now();
+const saved = row.paymentPolling || {};
+const nextMonthlyCheckAt = paymentPolling.timestamp(saved.nextMonthlyCheckAt);
+// A monthly reserve outlives the generic checkout link window. Use the same
+// durable compare-and-set with its own cooldown before the owner reads Viva.
+const decision = monthly ? {
+  dispatch: true,
+  value: nextMonthlyCheckAt !== null && nextMonthlyCheckAt > now ? null : {
+    ...saved, nextMonthlyCheckAt: new Date(now + paymentPolling.intervalMs).toISOString(),
+  },
+} : paymentPolling.plan(row, { recovery: ctx.reconcile === true });`);
+  }
   if (name === 'confirm_resolve') {
     return replace(read(name), 'const currentStatus = String(record.status || "").trim().toUpperCase();',
       `if (record.monthlyCustody?.version === 1) {

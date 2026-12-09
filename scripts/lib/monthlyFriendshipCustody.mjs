@@ -118,9 +118,16 @@ export function createMonthlyFriendshipCustody() {
   };
   const paymentUrl = value => {
     if (typeof value !== 'string' || value.length > 4096 || (/[\s\\]/u.test(value) || hasControls(value))) return false;
-    try { const u = new URL(value); return u.protocol === 'https:' && !u.username && !u.password && !u.hash
-      && !!u.hostname && !/^\[|^[\d.]+$/.test(u.hostname) && !['localhost','localhost.localdomain'].includes(u.hostname)
-      && !u.hostname.endsWith('.localhost') && !u.hostname.endsWith('.local'); } catch { return false; }
+    // Function nodes lack the WHATWG URL constructor. Parse the HTTPS authority
+    // directly so the stored provider link is validated identically on every reader.
+    const match = /^https:\/\/([a-z0-9.-]+)(?::([0-9]+))?(?:[/?][^#]*)?$/i.exec(value);
+    if (!match || (match[2] !== undefined && Number(match[2]) > 65535)) return false;
+    const host = match[1].toLowerCase().replace(/\.$/, '');
+    const labels = host.split('.');
+    return host.length <= 253 && /[a-z]/.test(labels.at(-1))
+      && !/^0x[0-9a-f]*$/.test(labels.at(-1))
+      && labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+      && !['localhost','localhost.localdomain'].includes(host) && !host.endsWith('.localhost') && !host.endsWith('.local');
   };
   const normalizedResponse = response => ({
     statusCode: Number.isInteger(response?.statusCode) && response.statusCode >= 100 && response.statusCode < 600 ? response.statusCode : 0,

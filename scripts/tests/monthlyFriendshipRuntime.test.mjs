@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import fs from 'node:fs';
 import { monthlyFriendshipSource, monthlyCapacitySource } from '../lib/monthlyFriendshipSource.mjs';
 import { monthlyFriendshipCustody as c } from '../lib/monthlyFriendshipCustody.mjs';
 const at = '2026-11-02T12:00:00.000Z';
@@ -282,4 +283,42 @@ test('monthly owner frees an expired provider-terminal reserve through the aggre
   assert.equal(h.posts.length,0);
   const replay=h.advance(confirmation(),{provider:()=>({statusCode:200,body:transaction})});
   assert.deepEqual(clone(replay.msg.payload.checkoutReset),clone(result.msg.payload.checkoutReset));
+});
+
+test('public polling keeps durable admission for the expired monthly owner while legacy links still archive locally', () => {
+  const confirm = compile('confirm_resolve'), poll = compile('poll_admit');
+  const ackSource = fs.readFileSync(new URL('../nodered_games_nodes/fn_tournament_subscription_poll_ack.js',import.meta.url), 'utf8');
+  const ack = new Function('msg', ackSource);
+  const h = harness({closureEnabled:true});
+  const env = { get: key => key === 'VIVACRM_TOKEN_REQUEST_BODY' ? 'grant_type=fixture'
+    : ['LK1_SUB_HAB_CHECKOUT_RECOVERY','LK1_SUB_HAB_CHECKOUT_CLOSURE'].includes(key) ? 'true' : undefined };
+  const ctx = {action:'confirm',step:'resolve_record',counterKey:'friendship',inventoryId:scope.inventoryId,paymentRef:'fixture-payment'};
+  const ledgerId = c.id(scope.tenant_id, scope.inventoryId);
+  const record = {
+    _id: ledgerId + ':' + ctx.paymentRef, paymentRef:ctx.paymentRef, transactionId:'fixture-tx',
+    counterKey:'friendship',inventoryId:scope.inventoryId,clientId:'fixture-client',clientPhone:phone,
+    productId:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',createdAt:'2026-11-02T11:00:00.000Z',expiresAt:'2026-11-02T11:30:00.000Z',
+    status:'PAYMENT_PENDING',monthlyCustody:{version:1,ledgerId,tenantId:scope.tenant_id},
+  };
+  const node = {warn:()=>undefined};
+  const admit = row => {
+    const input={_summerSubscriptionCtx:{...ctx},payload:[row]};
+    const selected=confirm(input,h.globals,env,node);
+    assert.ok(selected[4]);
+    return poll(selected[4],h.globals,env,node);
+  };
+  const claimed = admit(record)[0];
+  assert.ok(claimed._paymentPollingClaim.dispatch);
+  assert.equal(claimed.payload[0].transactionId,record.transactionId);
+  assert.equal(claimed.payload[2].upsert,false);
+  const saved={...record,paymentPolling:clone(claimed.payload[1].$set.paymentPolling)};
+  const [proven] = ack({...claimed,payload:saved});
+  const [token] = confirm(proven,h.globals,env,node);
+  assert.equal(token._summerSubscriptionCtx.monthlyAfterToken,true);
+  assert.equal(token._summerSubscriptionCtx.step,'token_confirm');
+  assert.equal(admit(saved)[1]._paymentPollingStopped,true);
+  const legacy={...record,_id:'legacy',monthlyCustody:undefined};
+  assert.equal(admit(legacy)[0]._paymentPollingClaim.dispatch,false);
+  assert.equal(admit({...record,expiresAt:'2026-11-02T12:15:00.000Z'})[0]._paymentPollingClaim.dispatch,false);
+  assert.equal(admit({...record,monthlyCustody:{...record.monthlyCustody,tenantId:'foreign'}})[0]._paymentPollingClaim.dispatch,false);
 });

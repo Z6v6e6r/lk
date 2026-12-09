@@ -7,9 +7,9 @@ purchase outcome. No deployment, provider call or live configuration change is i
 
 ## Owner and compatibility
 
-`compose_monthly_friendship_custody.mjs` checks five immutable function preimages,
+`compose_monthly_friendship_custody.mjs` checks six immutable function preimages,
 Mongo collection/client identity and existing provider/confirmation graph edges. It
-replaces only five function bodies; tracked flows and release configuration are not
+replaces only six function bodies; tracked flows and release configuration are not
 regenerated. The confirmation polling fifth port remains required.
 
 Monthly Friendship uses its existing product lookup, ordinary price or verified promo
@@ -101,6 +101,9 @@ With storefront closure enabled, confirmation of a monthly attempt can persist
 expired without payment. The ledger compare-and-set releases capacity and retains
 the original transaction identity. A failed projection leaves the receipt pending
 until the owner reads the ledger and acknowledges the projection.
+Web confirmation for a matching monthly owner uses the existing admission CAS
+with a separate two-minute cooldown, so the generic 20-minute link archive does
+not prevent terminal proof from reaching the aggregate.
 
 Install readers that understand `CLOSED_UNPAID` before enabling the transition.
 During rollback, disable storefront closure writes and keep the new ledger readers
