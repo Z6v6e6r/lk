@@ -1,4 +1,5 @@
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
+import { RA_BOOST_PRODUCT_ID } from "../consts/subscriptionProductIds";
 import { CUSTOM_FIELD_IDS } from "./customFields";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
@@ -10740,11 +10741,28 @@ export async function apiBuySubscroption(
     /** Non-idempotent promo purchases must not retry an ambiguous create. */
     retries?: 0 | 1;
     promoCode?: string | null;
+    expectedAmountMinor?: number;
   } = {},
 ) {
   const successUrl = options.successUrl?.trim() || options.baseRedirectUrl?.trim() || SUCCESS_URL;
   const failUrl = options.failUrl?.trim() || options.baseRedirectUrl?.trim() || FAIL_URL;
   const baseRedirectUrl = options.baseRedirectUrl?.trim() || successUrl;
+
+  if (subscroptionId.trim().toLowerCase() === RA_BOOST_PRODUCT_ID) {
+    // The server derives the buyer and product and owns the only create
+    // request for this product in LK. A failed gate has no direct fallback.
+    return request<PaymentUrl>(`${new URL(SERV2).origin}/lk/subscriptions/ra-boost/purchase`, {
+      method: "POST",
+      auth: true,
+      retries: 0,
+      redirect: "error",
+      body: JSON.stringify({
+        amountMinor: options.expectedAmountMinor,
+        returnUrl: successUrl,
+        ...(options.promoCode?.trim() ? { promoCode: options.promoCode.trim() } : {}),
+      }),
+    });
+  }
 
   return request<PaymentUrl>(
     `${API_BASE}/end-user/api/v1/${TENANT_KEY}/transactions`,

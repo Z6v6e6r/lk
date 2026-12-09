@@ -10,7 +10,7 @@ import { StorefrontPaymentError } from './payment';
 import { resolvePromoCabinetUrl } from './promo';
 import { PATRIOTS_PLAN_ID, SUB_HAB_RECOVERY_ENABLED } from './catalog';
 import { clearOrbitCheckoutReturn, ORBIT_OFFER_KEY } from './orbitOffer';
-import { canCancelSavedSubHabCheckout, clearSubHabCheckoutReturn, ZERO_CHECKOUT_RETURN, confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, isSubHabRecoveryOffer, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
+import { canCancelSavedSubHabCheckout, clearSubHabCheckoutReturn, ZERO_CHECKOUT_RETURN, confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, isSubHabRecoveryOffer, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
 import './zero-checkout.css';
 
 export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExisting = false, statusOnly = false }: {
@@ -131,7 +131,8 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
       let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
         ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : resuming || reopen ? 'resume' : 'status-only'))
-        : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote));
+        : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote),
+          offerKey === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
       if (!canProceed()) return;
       if (subHabRecovery && (result.status === 'restart' || result.status === 'paid')) clearSubHabCheckoutReturn(offerKey);
       if (result.status === 'restart' && automatic && fast && !checkingDirectPayment && !subHabRecovery) {

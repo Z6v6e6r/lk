@@ -8,7 +8,7 @@ import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import { ORBIT_OFFER_KEY } from './orbitOffer';
 import { resolvePaymentPhone, resolveStorefrontPromoTarget, validateStorefrontDirectPurchase, type StorefrontBillingOptionId } from './payment';
 import { createSubscriptionPromoPayment } from './promoCodePayment';
-import { createZeroPayment, loadZeroOfferQuote, resolveZeroOffer, withZeroDeadline, type ZeroOfferQuote } from './zeroCheckoutPayment';
+import { createZeroPayment, loadZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, type ZeroOfferQuote } from './zeroCheckoutPayment';
 import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from './zeroCheckoutSession';
 import './promo-code.css';
 
@@ -148,7 +148,7 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
         await validateStorefrontDirectPurchase(target);
         return createSubscriptionPromoPayment(selected.price, phone,
           canProceed, target.counterKey === 'friendship' ? 'friendship' : undefined);
-      })());
+      })(), subHabOffer === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
       if (generation.current !== requestGeneration || activeToken() !== selected.actor) return;
       if (result.status === 'redirect') { window.location.href = result.paymentUrl; return; }
       if (result.status === 'pending') throw new Error(result.message);

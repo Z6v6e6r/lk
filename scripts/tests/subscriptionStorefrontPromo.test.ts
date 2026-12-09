@@ -187,9 +187,9 @@ test('shared API preserves legacy retry behavior and honors the promo no-retry o
   const source = readFileSync(new URL('../../src/utils/apiClient.ts', import.meta.url), 'utf8');
   const start = source.indexOf('export async function apiBuySubscroption(');
   const end = source.indexOf('const TOURNAMENT_SUBSCRIPTION_PLAN_TYPES', start);
-  const calls: [string, { retries: number; auth: boolean; body: string }][] = [];
-  const context = { exports: {} as Pick<typeof import('../../src/utils/apiClient'), 'apiBuySubscroption'>, API_BASE: 'https://fixture.invalid', TENANT_KEY: 'fixture', SUCCESS_URL: '/ok', FAIL_URL: '/fail',
-    request: async (...args: [string, { retries: number; auth: boolean; body: string }]) => { calls.push(args); return {}; },
+  const calls: [string, { retries: number; auth: boolean; body: string; redirect?: string }][] = [];
+  const context = { exports: {} as Pick<typeof import('../../src/utils/apiClient'), 'apiBuySubscroption'>, API_BASE: 'https://fixture.invalid', RA_BOOST_PRODUCT_ID, URL, SERV2: 'https://lk-fixture.invalid/seliger', TENANT_KEY: 'fixture', SUCCESS_URL: '/ok', FAIL_URL: '/fail',
+    request: async (...args: [string, { retries: number; auth: boolean; body: string; redirect?: string }]) => { calls.push(args); return {}; },
   };
   vm.runInNewContext(ts.transpileModule(source.slice(start, end), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, context);
   await context.exports.apiBuySubscroption('product', fixturePhone);
@@ -198,6 +198,17 @@ test('shared API preserves legacy retry behavior and honors the promo no-retry o
   assert.equal(calls[1][1].retries, 0);
   assert.equal(calls[1][1].auth, true);
   assert.equal(JSON.parse(calls[1][1].body).products[0].id, 'product');
+  await context.exports.apiBuySubscroption(RA_BOOST_PRODUCT_ID, fixturePhone, {
+    successUrl: 'https://padlhub.ru/sub_hab?phCheckoutReturn=ra-boost', expectedAmountMinor: 750000, promoCode: 'TEST', retries: 1,
+  });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2][0], 'https://lk-fixture.invalid/lk/subscriptions/ra-boost/purchase');
+  assert.equal(calls[2][1].retries, 0);
+  assert.equal(calls[2][1].auth, true);
+  assert.equal(calls[2][1].redirect, 'error');
+  assert.deepEqual(JSON.parse(calls[2][1].body), {
+    amountMinor: 750000, returnUrl: 'https://padlhub.ru/sub_hab?phCheckoutReturn=ra-boost', promoCode: 'TEST',
+  });
 });
 
 
@@ -1656,6 +1667,7 @@ test('RA Boost and Residency coupons save the same invoice as regular checkout a
     assert.equal(f.writes.length, 1);
     assert.equal(f.writes[0][0], productId);
     assert.equal(f.writes[0][2].promoCode, 'TEST');
+    assert.equal(f.writes[0][2].expectedAmountMinor, offer === 'ra-boost' ? coupon.toPayMinor : undefined);
     assert.match(f.writes[0][2].successUrl, new RegExp('phCheckoutReturn=' + offer));
     const key = 'padlhub_zero_checkout_attempt_v1:' + offer;
     assert.equal(JSON.parse(f.stored.get(key)!).amountMinor, coupon.toPayMinor);
@@ -1673,6 +1685,25 @@ test('RA Boost and Residency coupons save the same invoice as regular checkout a
     assert.equal(f.stored.has(key), false);
     assert.equal(f.writes.length, 1);
   }
+});
+
+test('RA Boost releases only the browser attempt rejected before provider create', async () => {
+  const fixture = zeroFixture({
+    SUB_HAB_RECOVERY_ENABLED: true,
+    isSubHabDirectRecoveryProduct: (candidate: string) => candidate === RA_BOOST_PRODUCT_ID,
+    request: async () => ({ data: raBoostProductFixture() }),
+  });
+  fixture.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  const offer = 'ra-boost';
+  const quote = await fixture.adapter.loadZeroOfferQuote(offer);
+  fixture.setResult({error:{raw:{code:'RA_BOOST_ALREADY_ACTIVE',providerAttempted:false}}});
+  await assert.rejects(fixture.adapter.createZeroPayment(offer, fixturePhone, quote.priceMinor, () => true, quote), /после окончания срока/);
+  assert.equal(fixture.adapter.hasZeroAttempt(offer), false);
+  assert.equal(fixture.stored.size, 0);
+  fixture.setResult({error:{raw:{code:'RA_BOOST_PROVIDER_UNKNOWN'}}});
+  await assert.rejects(fixture.adapter.createZeroPayment(offer, fixturePhone, quote.priceMinor, () => true, quote), /Не удалось подтвердить результат/);
+  assert.equal(fixture.adapter.hasZeroAttempt(offer), true);
+  assert.equal(fixture.writes.length, 2);
 });
 
 test('sub_hab managed coupon does not report paid without the exact server receipt', async () => {

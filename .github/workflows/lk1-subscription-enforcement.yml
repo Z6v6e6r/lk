@@ -534,6 +534,7 @@ jobs:
           scripts/tests/directCheckoutRecovery.test.ts
           scripts/tests/directCheckoutRecoveryBackend.test.mjs
           scripts/tests/storefrontCheckoutClosure.test.mjs
+          scripts/tests/raBoostCheckout.test.mjs
           scripts/tests/mainSubscriptionsZeroBlock.test.mjs
           scripts/tests/tournamentSubscriptionCatalog.test.ts
           scripts/tests/tournamentSubscriptionSalesCandidate.test.mjs
