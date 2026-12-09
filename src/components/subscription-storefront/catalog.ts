@@ -20,6 +20,7 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
 
 export const RA_BOOST_PRICE_MINOR = 880000;
 export const RA_BOOST_SALE_ENABLED = import.meta.env?.VITE_SUB_HAB_RA_BOOST_SALE === 'true';
+export const SUB_HAB_RECOVERY_ENABLED = import.meta.env?.VITE_SUB_HAB_CHECKOUT_RECOVERY === 'true';
 export const ORBIT_SALE_ENABLED = import.meta.env?.VITE_ORBIT_SALE === 'true';
 
 /** A catalogue price is informational until the checkout validates the product terms. */
@@ -50,6 +51,7 @@ export function subHabAdditionalPlans(
     {
       id: 'residency',
       label: 'Резидент',
+      tagTone: '#a574f7',
       artUrl: new URL('./assets/plan-art/resident.svg', import.meta.url).href,
       benefitGroups: [
         {

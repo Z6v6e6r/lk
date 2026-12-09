@@ -2139,6 +2139,7 @@ if (ctx.step === "confirm_lookup") {
       failed,
       paymentUrl: extractPaymentUrl(msg.payload),
       expiresAt,
+      toPayMinor: toNum(msg.payload?.toPay) ?? ctx.toPayMinor ?? null,
       updatedAt: nowIso,
     },
   });

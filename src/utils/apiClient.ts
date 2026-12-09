@@ -3794,6 +3794,7 @@ export interface TournamentSubscriptionConfirmResult {
   failed: boolean;
   paymentUrl: string | null;
   expiresAt: string | null;
+  toPayMinor?: number | null;
   checkoutReset?: unknown;
   updatedAt: string | null;
 }
@@ -10992,6 +10993,7 @@ function normalizeTournamentSubscriptionConfirmResult(
     failed: data.failed === true || normalizedStatus.includes("FAIL"),
     paymentUrl: extractPaymentUrl(data),
     expiresAt: pickString(data, ["expiresAt", "paymentExpiresAt", "paymentDueDate"]),
+    toPayMinor: pickNumeric(data, ["toPayMinor"]),
     checkoutReset: data.checkoutReset ?? null,
     updatedAt: pickString(data, ["updatedAt"]),
   };

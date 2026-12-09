@@ -1,0 +1,130 @@
+.subscription-storefront[data-layout='sub-hab'] .subscription-plan-rail {
+  align-items: stretch;
+  height: auto;
+}
+
+[data-layout='sub-hab'] .subscription-card,
+[data-layout='sub-hab'] .subscription-card__panel {
+  min-height: 0;
+}
+
+[data-layout='sub-hab'] .subscription-card--no-progress {
+  background: linear-gradient(180deg, var(--subscription-card-frame, #9c80f2), #fafafa);
+}
+
+[data-layout='sub-hab'] .subscription-card__panel {
+  gap: 24px;
+  padding-bottom: 28px;
+}
+
+[data-layout='sub-hab'] .subscription-card__header { gap: 22px; }
+[data-layout='sub-hab'] .subscription-card__body,
+[data-layout='sub-hab'] .subscription-card__benefits { gap: 20px; }
+
+[data-layout='sub-hab'] .subscription-card__art {
+  height: 22px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left center;
+}
+
+[data-layout='sub-hab'] .subscription-card__price-row {
+  min-block-size: 112px;
+  align-items: flex-start;
+}
+
+[data-layout='sub-hab'] .subscription-card__price {
+  flex-wrap: wrap;
+  white-space: normal;
+  gap: 5px 8px;
+}
+
+[data-layout='sub-hab'] .subscription-card__price strong { white-space: nowrap; }
+
+[data-layout='sub-hab'] .subscription-card__billing-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 228px;
+  max-width: 100%;
+  min-height: 46px;
+  padding: 4px;
+  gap: 4px;
+  background: #efeff1;
+  border: 1px solid #e6e6e8;
+  border-radius: 58px;
+}
+
+[data-layout='sub-hab'] .subscription-card__billing-options button {
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 10px;
+  font: 500 15px/1.15 'Subscription Inter Display', sans-serif;
+  letter-spacing: 0;
+  color: #56545b;
+  background: transparent;
+}
+
+[data-layout='sub-hab'] .subscription-card__billing-options button::before,
+[data-layout='sub-hab'] .subscription-card__billing-fire { display: none; }
+
+[data-layout='sub-hab'] .subscription-card__billing-options button[aria-checked='true'] {
+  color: #1f1e20;
+  background: white;
+  box-shadow: 0 1px 3px #1f1e2020, inset 0 0 0 1px #e4e4e7;
+  font-weight: 600;
+}
+
+[data-layout='sub-hab'] .subscription-card__billing-options button:focus-visible {
+  outline: 2px solid #6142c2;
+  outline-offset: -2px;
+}
+
+[data-layout='sub-hab'] .subscription-card[data-plan-id] .subscription-card__cta:enabled {
+  background: var(--subscription-card-frame, #a574f7);
+  border-color: var(--subscription-card-frame, #a574f7);
+  color: #1f1e20;
+}
+
+[data-layout='sub-hab'] .subscription-card[data-plan-id='energy5'] .subscription-card__cta:enabled { color: #fff; }
+
+@media (hover: hover) {
+  [data-layout='sub-hab'] .subscription-card[data-plan-id] .subscription-card__cta:enabled:hover {
+    box-shadow: inset 0 0 0 2px rgb(31 30 32 / 30%);
+  }
+}
+
+[data-layout='sub-hab'] .subscription-card__benefit-group li > b {
+  min-width: 46px;
+  min-height: 26px;
+  padding: 4px 8px;
+  font-size: 15px;
+  line-height: 1.15;
+  color: #167db1;
+  background: #e8f4fa;
+}
+
+[data-layout='sub-hab'] .subscription-card__promo-trigger {
+  align-self: center;
+  margin-top: auto;
+  min-height: 32px;
+  font-size: 14px;
+}
+
+@container subscription-card (max-width: 400px) {
+  [data-layout='sub-hab'] .subscription-card__panel {
+    gap: 14px;
+    padding-bottom: 16px;
+  }
+
+  [data-layout='sub-hab'] .subscription-card__header,
+  [data-layout='sub-hab'] .subscription-card__body,
+  [data-layout='sub-hab'] .subscription-card__benefits { gap: 14px; }
+
+  [data-layout='sub-hab'] .subscription-card__price-row { min-block-size: 86px; }
+  [data-layout='sub-hab'] .subscription-card__billing-options { width: 100%; }
+}
+
+@media (max-width: 360px) {
+  [data-layout='sub-hab'] .subscription-plan-switcher button { font-size: 12px; padding-inline: 3px; }
+}

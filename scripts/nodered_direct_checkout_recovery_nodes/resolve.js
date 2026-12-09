@@ -8,7 +8,8 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
     // Limit the new profile -> service token -> exact transaction fan-out at
     // admission. Node context is shared by the function for this process.
     const now=Date.now(), second=Math.floor(now/1000);
-    const budget = ctx.version === 3 ? 'liveOrbitReadBudget' : 'liveRaReadBudget';
+    const budget = ctx.version === 4 ? 'subHabReadBudget' : ctx.version === 3 ? 'liveOrbitReadBudget' : 'liveRaReadBudget';
+    if (ctx.version === 4 && (!dcrSubHabProduct(ctx.productId) || !dcrAmount(ctx.amountMinor))) return fail();
     try {
       const bucket=context.get(budget) || {second,count:0};
       const count=bucket.second===second?bucket.count:0;
@@ -17,7 +18,7 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
     } catch {
       return dcrResponse(msg,503,{ok:false,code:'CHECKOUT_RECOVERY_UNAVAILABLE'},1,5);
     }
-    return dcrRequest(msg,{...ctx,productId:ctx.version===3?DCR_ORBIT_PRODUCT:DCR_RA_PRODUCT},'PROFILE',
+    return dcrRequest(msg,{...ctx,productId:ctx.version===4?ctx.productId:ctx.version===3?DCR_ORBIT_PRODUCT:DCR_RA_PRODUCT},'PROFILE',
       'https://api.vivacrm.ru/end-user/api/v1/iSkq6G/profile','GET',{Authorization:'Bearer '+ctx.token,Accept:'application/json'},undefined);
   }
   let match;
