@@ -32,9 +32,16 @@ function splice(body, anchor, replacement, expected = 1) {
 export function composePaidJoinRouter(body, dbOutput) {
   if (!Number.isInteger(dbOutput) || dbOutput < 5 || dbOutput > 8) throw Error('Unexpected router outputs');
   body = splice(body, 'const continueSplitAfterToken = (ctx) => {', `const continueSplitAfterToken = (ctx) => {
-  if (ctx.action === "join" && resolvePaymentMode(ctx.paymentMode) === "one_time"
-    && !ctx.paidJoinAuthComplete
-    && paidJoinEnabledForGame(ctx.gameId)) return paidJoinBegin(ctx);`);
+  if (ctx.action === "join" && resolvePaymentMode(ctx.paymentMode) === "one_time" && !ctx.paidJoinAuthComplete) {
+    const paidJoinScope = paidJoinScopeForGame(ctx.gameId);
+    if (paidJoinScope === "invalid") {
+      return fail(503, "Не настроена защита записи на игру", { code: "SPLIT_JOIN_SCOPE_INVALID" });
+    }
+    if (paidJoinScope) {
+      ctx.paidJoinScope = paidJoinScope;
+      return paidJoinBegin(ctx);
+    }
+  }`);
   body = splice(body, '\n  ctx.step = "create_booking";\n  return adminRequest(', `
   if (ctx.paidJoin) {
     if (bookingPaymentType !== "ON_PLACE" || !(ctx.shareAmount > 0)) return paidJoinPending();
@@ -62,7 +69,7 @@ export function composePaidJoinRouter(body, dbOutput) {
   msg.payload = responsePayload;
   return [null, msg, msg];`, 2);
   body = splice(body, 'const fail = (status, error, details) => {', `const fail = (status, error, details) => {
-  if (msg._splitCtx?.paidJoin || String(msg._splitCtx?.step ?? "").startsWith("paid_join_")) {
+  if (msg._splitCtx?.paidJoin || msg._splitCtx?.paidJoinScope || String(msg._splitCtx?.step ?? "").startsWith("paid_join_")) {
     const code = typeof details?.code === "string" && /^SPLIT_[A-Z0-9_]+$/.test(details.code)
       ? details.code : "SPLIT_JOIN_CHECKOUT_PENDING";
     msg.statusCode = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 409;

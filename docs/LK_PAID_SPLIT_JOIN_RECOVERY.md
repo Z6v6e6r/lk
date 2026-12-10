@@ -79,3 +79,25 @@ Run the isolated function-path checks with
 the same synthetic request/acknowledgement sequence against the composed live
 function rather than the repository base. No provider, database or live write
 is performed by this test.
+
+## All legacy games on the primary router
+
+The explicit `LK_PAID_SPLIT_JOIN_RECOVERY_SCOPE=all-legacy` with
+`LK_PAID_SPLIT_JOIN_RECOVERY_ENABLED=1` selects all public and private legacy
+split games on the primary route. The existing private link still resolves the
+exact opaque game ID. The server verifies the participant through their Viva
+profile and retains the game and actor in the journal. Both existing canonical
+roster flags must remain disabled for this release. Subscription bookings and
+canonical roster ownership have separate contracts.
+
+In this mode, the durable claim uses tenant, exercise and actor. Two LK games
+that point at the same Viva exercise cannot take independent claims. A claim
+owned by another game blocks the retry. Existing selected-game claims are
+checked before creating a global claim and defer checkout until reconciled.
+Resolve these claims before transitioning modes. Do not silently fall back to
+the selected or original route after a global claim exists.
+
+Pair the graph with browser assets that handle `checkoutStored` and with an
+unpaid cancellation worker pinned to the exact candidate bytes. Before
+activation, verify that the two asset manifests point at those assets and that
+the primary runtime still uses legacy roster ownership.
