@@ -644,8 +644,11 @@ export default function GroupSchedulePage({
     const resolvedFor = `${selectedId}:${actorId}:${patriotsTournamentSelected}`;
     // Topokraty events keep their separate club-product rule. PRO training quotes
     // are requested normally and only the server's confirmed 50% price is shown.
-    if (spanishTrainingSelected || kidsAcademyTrainingSelected || topokratyExcluded
-      || (patriotsTournamentSelected && hasTournamentExerciseStarted(checkout.exercise))) {
+    if (spanishTrainingSelected || kidsAcademyTrainingSelected || topokratyExcluded) {
+      setDiscountResolvedFor(resolvedFor);
+      return;
+    }
+    if (patriotsTournamentSelected && hasTournamentExerciseStarted(checkout.exercise)) {
       setDiscountResolvedFor(resolvedFor);
       return;
     }
