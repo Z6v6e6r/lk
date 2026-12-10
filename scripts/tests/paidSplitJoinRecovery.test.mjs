@@ -57,9 +57,13 @@ const row = (rest = {}) => ({
 const ack = { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
 const page = (...content) => ({ content, totalElements: content.length, last: true });
 
-function harness(ctx = admitted(), enabled = true, cohort = target) {
+function harness(ctx = admitted(), enabled = true, cohort = target, overrides = {}) {
   const store = new Map();
-  const values = { LK_PAID_SPLIT_JOIN_RECOVERY_ENABLED: enabled ? '1' : '', LK_PAID_SPLIT_JOIN_RECOVERY_GAME_IDS: cohort };
+  const values = {
+    LK_PAID_SPLIT_JOIN_RECOVERY_ENABLED: enabled ? '1' : '',
+    LK_PAID_SPLIT_JOIN_RECOVERY_GAME_IDS: cohort,
+    ...overrides,
+  };
   const env = { get: name => values[name] || '' };
   const global = { get: key => store.get(key), set: (key, value) => store.set(key, value) };
   return (body, statusCode = 200, error) => runRouter({
@@ -122,6 +126,7 @@ test('normal checkout can return 201 only after durable claim, booking, invoice 
   db(call(providerBooking()), 'find', 'games');
   const [filter, gameWrite] = db(call([game()]), 'updateOne', 'games');
   assert.equal(filter.participants.length, 2);
+  assert.deepEqual(filter.membershipMutation, { $exists: false });
   assert.equal(gameWrite.$set.participants, undefined);
   assert.equal(gameWrite.$set['metadata.splitPayment.payments'][0].bookingId, booking);
   assert.deepEqual(gameWrite.$set.waitlist.map(player => player.status), ['PENDING']);
@@ -160,6 +165,63 @@ test('capacity, archived game, or conflicting roster cannot write a booking on a
   db(call(null), 'find', 'games');
   upstream(call([game()]), 'GET', '/bookings?showCancelled=false&page=0&size=100');
   stop(call(page(providerBooking())));
+});
+
+test('existing Viva bookings for the actor block a second booking and invoice, even with no local payment', () => {
+  for (const prior of [[providerBooking()], [providerBooking(), providerBooking({ id: 'legacy-duplicate' })]]) {
+    const call = harness(admitted({ paymentRef: 'new-client-reference' }));
+    authenticate(call);
+    db(call(null), 'find', 'games');
+    upstream(call([game()]), 'GET', '/bookings?showCancelled=false&page=0&size=100');
+    const out = call(page(...prior));
+    stop(out);
+    assert.deepEqual(out[1].payload.details, { code: 'SPLIT_JOIN_ACTIVE_BOOKING' });
+    assert.match(out[1].payload.error, /уже есть активная запись/);
+  }
+});
+
+test('incomplete or duplicated provider inventory holds before an attempt is claimed', () => {
+  const otherBooking = providerBooking({ client: { id: 'another-actor' } });
+  for (const inventory of [{ ...page(), last: false }, page(otherBooking, otherBooking),
+    page({ ...otherBooking, id: null }), { ...page(otherBooking), totalElements: 2 }]) {
+    const call = harness();
+    authenticate(call);
+    db(call(null), 'find', 'games');
+    upstream(call([game()]), 'GET', '/bookings?showCancelled=false&page=0&size=100');
+    const out = call(inventory);
+    stop(out);
+    assert.equal(out[1].payload.details.code, 'SPLIT_JOIN_CHECKOUT_PENDING');
+  }
+});
+
+test('legacy phone identity, active membership changes, and canonical ownership stop admission', () => {
+  const historicalPhone = '8' + profilePhone.slice(1);
+  const conditions = [
+    { game: game({ participants: [{ id: 'legacy-id', phone: historicalPhone }] }) },
+    { game: game({ organizer: { id: 'legacy-organizer', phone: historicalPhone } }) },
+    { game: game({ membershipMutation: { operationKey: 'leave-fixture' } }) },
+    { game: game({ membershipMutation: null }) },
+    { game: game(), env: { PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED: 'true' } },
+    { game: game(), env: { PADLHUB_LEGACY_ROSTER_PATCH_GUARD_ENABLED: 'true' } },
+  ];
+  for (const condition of conditions) {
+    const call = harness(admitted(), true, target, condition.env);
+    authenticate(call);
+    db(call(null), 'find', 'games');
+    stop(call([condition.game]));
+  }
+});
+
+test('a concurrent membership change defers an already created checkout projection', () => {
+  const call = harness();
+  authenticate(call);
+  upstream(call(row()), 'GET', '/transactions/transaction-fixture');
+  upstream(call(providerTransaction()), 'GET', '/bookings/booking-fixture');
+  db(call(providerBooking()), 'find', 'games');
+  const [filter] = db(call([game()]), 'updateOne', 'games');
+  assert.deepEqual(filter.membershipMutation, { $exists: false });
+  db(call({ acknowledged: true, matchedCount: 0 }), 'find', 'games');
+  stop(call([game({ membershipMutation: { operationKey: 'leave-fixture' } })]));
 });
 
 test('lost response or projection conflict replays exact checkout without repeating Viva writes', () => {

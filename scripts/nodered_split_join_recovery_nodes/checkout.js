@@ -153,16 +153,20 @@ const paidJoinResponse = (checkout) => {
 };
 
 const paidJoinActorMatches = (ctx, row) => row?.clientId === ctx.clientId || row?.id === ctx.clientId
-  || String(row?.phoneNorm || row?.phone || "").replace(/\D/g, "") === ctx.clientPhone;
+  || (!!ctx.clientPhone && normalizePhone(row?.phoneNorm || row?.phone) === normalizePhone(ctx.clientPhone));
 const paidJoinInactive = (payment) => ["EXPIRED", "LEFT", "CANCELLED"].includes(payment.status);
 const paidJoinGameValid = (ctx, game) => {
   const split = game?.metadata?.splitPayment;
   const exerciseIds = [split?.vivaExerciseId, split?.exerciseId, game?.booking?.vivaExerciseId, game?.booking?.exerciseId]
     .filter(Boolean);
+  const canonicalRosterEnabled = [
+    "PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED", "PADLHUB_LEGACY_ROSTER_PATCH_GUARD_ENABLED",
+  ].some(flag => ["1", "true", "yes", "on"].includes(String(readEnv(flag) || "").toLowerCase()));
   return game?.id === ctx.gameId && (game.tenantKey ?? null) === ctx.paidJoinTenant
+    && !canonicalRosterEnabled && !Object.prototype.hasOwnProperty.call(game, "membershipMutation")
     && exerciseIds.length > 0 && exerciseIds.every(id => id === ctx.exerciseId)
     && game.archived !== true && game.status === "PAID" && split?.enabled === true
-    && game.settings?.isPrivate !== true && game.organizer?.id !== ctx.clientId
+    && game.settings?.isPrivate !== true && !paidJoinActorMatches(ctx, game.organizer)
     && Date.parse(game.booking?.timeFromIso) > Date.now()
     && Array.isArray(game.participants) && Array.isArray(game.waitlist) && Array.isArray(split.payments);
 };
@@ -197,6 +201,7 @@ const paidJoinRoster = (ctx, game) => {
     filter: {
       _id: game._id, id: game.id, status: game.status, updatedAt: game.updatedAt,
       archived: { $ne: true }, tenantKey: ctx.paidJoinTenant, settings: game.settings ?? null,
+      membershipMutation: { $exists: false },
       "booking.vivaExerciseId": game.booking?.vivaExerciseId ?? null, participants: game.participants, waitlist: game.waitlist,
       "metadata.splitPayment.payments": split.payments,
     },
@@ -311,8 +316,14 @@ const paidJoinReadState = (ctx) => {
   if (step === "paid_join_active_bookings") {
     const rows = body?.content;
     if (!isOk(msg.statusCode) || !Array.isArray(rows) || body.last !== true || body.totalElements !== rows.length
-      || rows.some(b => !b?.client?.id || b.isCancelled !== false || b.client.id === ctx.clientId)
-      || ![2, 4].includes(ctx.shareCount) || rows.length >= ctx.shareCount) return paidJoinPending();
+      || rows.some(b => !paidJoinBodyId(b?.id) || !paidJoinBodyId(b?.client?.id) || b.isCancelled !== false)
+      || new Set(rows.map(b => b.id)).size !== rows.length) return paidJoinPending();
+    if (rows.some(b => b.client.id === ctx.clientId)) {
+      return fail(409, "У вас уже есть активная запись на эту игру в Viva. Проверьте её в личном кабинете или обратитесь в поддержку.", {
+        code: "SPLIT_JOIN_ACTIVE_BOOKING",
+      });
+    }
+    if (![2, 4].includes(ctx.shareCount) || rows.length >= ctx.shareCount) return paidJoinPending();
     ctx.paidJoinAuthComplete = true;
     return continueSplitAfterToken(ctx);
   }
