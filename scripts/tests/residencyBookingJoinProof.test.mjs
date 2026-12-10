@@ -5,6 +5,7 @@ import { RESIDENCY_PRODUCT_ID, residencyPreviewContextFailure, validateResidency
 import { withResidencyJoinBookingRecovery, withResidencyJoinPreviewRecovery } from '../lib/residencyJoinProof.mjs';
 import { composeResidencyJoinProof } from '../patch_nodered_residency_join_proof.mjs';
 import { composeResidencyJoinTerm } from '../patch_nodered_residency_join_term.mjs';
+import { composeResidencyCreateVerification } from '../patch_nodered_residency_create_verification.mjs';
 import { residencyFixture } from './fixtures/residency-booking-context.mjs';
 
 const read = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -81,7 +82,7 @@ test('one temporary CUP failure still yields the confirmed 30% JOIN quote', () =
     status:503,cupCode:providerUnavailable.code,retried:true}]);
 });
 
-test('JOIN distinguishes a valid Residency term that ends during the game from invalid proof', () => {
+test('CREATE and JOIN distinguish an out-of-term game from invalid Residency proof', () => {
   const cases = [
     { remainingAtStart: 90, reason: null, amount: 105000 },
     { remainingAtStart: 89, reason: 'SUBSCRIPTION_DATE_NOT_COVERED', amount: null },
@@ -89,7 +90,10 @@ test('JOIN distinguishes a valid Residency term that ends during the game from i
     { remainingAtStart: 89, wrongOwner: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
     { remainingAtStart: 89, wrongStation: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
     { remainingAtStart: 89, expiredProof: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
-    { remainingAtStart: 89, create: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
+    { remainingAtStart: 120, create: true, reason: null, amount: 105000 },
+    { remainingAtStart: 119, create: true, reason: 'SUBSCRIPTION_DATE_NOT_COVERED', amount: null },
+    { remainingAtStart: 119, create: true, wrongOwner: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
+    { remainingAtStart: 119, create: true, expiredProof: true, reason: 'RESIDENCY_BOOKING_CONTEXT_INVALID', amount: null },
   ];
   for (const scenario of cases) {
     const {context,evidence}=previewInput();
@@ -103,7 +107,10 @@ test('JOIN distinguishes a valid Residency term that ends during the game from i
       evidence.observedAt = new Date(context.startedAt - 30000).toISOString();
       evidence.validUntil = new Date(context.startedAt - 1).toISOString();
     }
-    if (scenario.create) context.existingGame = false;
+    if (scenario.create) {
+      context.existingGame = false;
+      context.target.durationMinutes = 120;
+    }
     const run = previewHarness();
     const invoke = msg => run({...msg,context}, config, node, RESIDENCY_PRODUCT_ID, validateResidencyBookingContext);
     assert.equal(invoke({}).port, 0);
@@ -229,4 +236,45 @@ test('exact installed preview recovers a transient 503 for a 90-minute split-gam
     assert.equal(quote.basePriceMinor,150000);
     assert.equal(quote.amountMinor,105000);
     assert.equal(quote.appliedSubscriptionProductId,RESIDENCY_PRODUCT_ID);
+  });
+
+const createVerificationSnapshot = process.env.RESIDENCY_CREATE_VERIFICATION_FIXTURE;
+test('exact CREATE preview returns an advisory refusal for CUP 503 or a game beyond the confirmed term',
+  { skip: !createVerificationSnapshot }, () => {
+    const { candidate } = composeResidencyCreateVerification(fs.readFileSync(createVerificationSnapshot));
+    const compile = suffix => new Function('msg', 'global', 'env', 'node', candidate
+      .find(row => row.id === 'lk_subscription_price_preview_20260908_' + suffix).func);
+    const router = compile('router');
+    const final = compile('final');
+    const settings = { subscriptions_residency_preview_enabled: true, subscriptions_runtime_environment: 'PROD',
+      subscriptions_runtime_api_base_url: 'https://padlhub.su/api', subscriptions_runtime_context_integration_token: 'fixture-token-'.repeat(4) };
+    const runtime = { get: key => settings[key] };
+    const env = { get: () => undefined };
+    const cup503 = { error: { code: 'UPSTREAM_UNAVAILABLE', details: { domainCode: 'RESIDENCY_SYNC_ADMISSION_STOPPED' } } };
+
+    for (const [statusCode, minutesInTerm, expectedReason] of [
+      [503, 120, proofTemporary],
+      [200, 119, 'SUBSCRIPTION_DATE_NOT_COVERED'],
+      [200, 120, null],
+    ]) {
+      const { context, evidence } = previewInput();
+      Object.assign(context, { existingGame: false, tenantKey: 'fixture',
+        actorClientId: '00000000-0000-4000-8000-000000000001', selectionKey: 'fixture:create',
+        instanceErrors: {}, catalog: { [RESIDENCY_PRODUCT_ID]: 'Резидентство' }, exercise: null });
+      Object.assign(context.target, { targetKind: 'NEW_GAME', durationMinutes: 120 });
+      const activeTo = Date.parse(context.target.startsAt) + minutesInTerm * 60_000;
+      evidence.purchasedAt = new Date(activeTo - 30 * 86_400_000).toISOString();
+      Object.assign(evidence.context.instance, { activeFrom: evidence.purchasedAt, activeTo: new Date(activeTo).toISOString() });
+
+      const request = router({ _subscriptionPricePreview: context }, runtime, env, node);
+      assert.equal(request.findIndex(Boolean), 0);
+      assert.equal(request[0].url, cupUrl);
+      const incoming = proofMessage(statusCode, statusCode === 200 ? evidence : cup503);
+      const completed = router({ ...request[0], ...incoming }, runtime, env, node);
+      assert.equal(completed.findIndex(Boolean), 4);
+      assert.equal(completed.filter(Boolean).length, 1);
+      const quote = final(completed[4], runtime, env, node).payload.quotes[0];
+      assert.equal(quote.reasonCode, expectedReason);
+      assert.equal(quote.amountMinor, expectedReason ? null : 105000);
+    }
   });

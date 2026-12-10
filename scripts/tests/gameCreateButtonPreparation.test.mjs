@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
+import { residencyCreateVerificationMessage } from '../../src/components/games/subscriptionPricePreview.ts';
 import { bookingEndIso, moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
 import { isRequestTimeoutError, runWithAbortTimeout } from '../../src/utils/requestTimeout.ts';
 import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
@@ -62,7 +63,7 @@ function harness(stage) {
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     resolveSubscriptionCategoryDailyLimitErrorMessage: () => null,
-    isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal,
+    isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal, residencyCreateVerificationMessage,
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
@@ -223,6 +224,29 @@ test('token refresh restores the create button and displays a manual retry witho
   assert.equal(h.visual().disabled, false);
   assert.equal(h.state.cardPayloads.length, 0);
   assert.equal(h.state.writes, 1);
+});
+
+test('CREATE shows the exact verification or term refusal from the pre-dispatch response', async () => {
+  for (const [reasonCode, message] of [
+    ['RESIDENCY_BOOKING_CONTEXT_TEMPORARY', 'Не удалось проверить скидку. Обновите стоимость.'],
+    ['SUBSCRIPTION_DATE_NOT_COVERED', 'Срок абонемента не покрывает время игры'],
+  ]) {
+    const h = harness('slot');
+    h.context.apiCreatePadelSplitGamePayment = async () => {
+      h.state.writes++;
+      return { data: null, status: 409, error: { status: 409, raw: { details: {
+        code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', operationId: 'fixture-operation', reasonCode,
+      } } } };
+    };
+    const submit = h.submit();
+    await flush();
+    h.read.resolve({ data: [] });
+    await submit;
+    assert.equal(h.state.error, message);
+    assert.equal(h.state.writes, 1);
+    assert.equal(h.context.gameCreationPending, false);
+    assert.deepEqual(h.state.cardPayloads, []);
+  }
 });
 
 test('the check button keeps the original subscription even if the organiser selected whole-court payment', async () => {
