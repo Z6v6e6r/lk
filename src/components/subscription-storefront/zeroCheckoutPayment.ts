@@ -373,12 +373,21 @@ function bankUrl(value: string): string {
 }
 
 /** The cabinet and bank return must share browser storage on the same origin. */
-export function createCabinetRaBoostPayment(phone: string, quote: ZeroOfferQuote, canProceed: () => boolean) {
+export async function createCabinetRaBoostPayment(phone: string, quote: ZeroOfferQuote, canProceed: () => boolean) {
   const page = new URL(window.location.href);
   if (!['https://padlhub.ru', 'https://www.padlhub.ru'].includes(page.origin)) {
     throw new StorefrontPaymentError('Откройте личный кабинет на padlhub.ru, чтобы оформить РАбусту.');
   }
   const returnUrl = appendCurrentAuthModeToNavigableUrl(new URL('/sub_hab?phCheckoutReturn=ra-boost', page.origin)).href;
+  if (hasZeroAttempt('ra-boost')) {
+    const key = ATTEMPT_PREFIX + 'ra-boost';
+    const raw = window.localStorage.getItem(key);
+    const attempt = parseZeroAttempt(raw, 'ra-boost');
+    const ownerBinding = (await subscriptionPromoAttemptKey(RA_BOOST_PRODUCT_ID, phone)).split(':').pop();
+    if (!attempt?.ownerBinding || attempt.ownerBinding !== ownerBinding || !canProceed()
+      || window.localStorage.getItem(key) !== raw) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
+    return { status: 'redirect' as const, paymentUrl: returnUrl };
+  }
   return createZeroPaymentAttempt('ra-boost', phone, quote.priceMinor, canProceed, quote, undefined, returnUrl);
 }
 

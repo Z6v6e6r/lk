@@ -6,6 +6,7 @@ interface BuySubscroptionCardProps {
   onBuy: (sub: apiSubscription) => void;
   sub: apiSubscription;
   selectedSub: apiSubscription | null;
+  actionLabel?: string;
 }
 
 export function BuySubscroptionCard({
@@ -13,6 +14,7 @@ export function BuySubscroptionCard({
   selectedSub,
   handleSelectSubscription,
   onBuy,
+  actionLabel = `Приобрести за ${sub.cost / 100} ₽`,
 }: BuySubscroptionCardProps) {
   const [imageLoaded, setImageLoaded] = useState(true);
 
@@ -43,7 +45,7 @@ export function BuySubscroptionCard({
               onBuy(sub);
             }}
           >
-            Приобрести за {sub.cost / 100} ₽
+            {actionLabel}
           </button>
         </>
       ) : (
@@ -94,7 +96,7 @@ export function BuySubscroptionCard({
               onBuy(sub);
             }}
           >
-            Приобрести за {sub.cost / 100} ₽
+            {actionLabel}
           </button>
         </div>
       )}

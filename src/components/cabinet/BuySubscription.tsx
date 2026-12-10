@@ -7,7 +7,7 @@ import {
 import type { apiSubscription } from "../../utils/apiClient";
 import { BuySubscroptionCard } from "./BuySubscroptionCard";
 import { RA_BOOST_PRODUCT_ID } from "../../consts/subscriptionProductIds";
-import { createCabinetRaBoostPayment } from "../subscription-storefront/zeroCheckoutPayment";
+import { createCabinetRaBoostPayment, hasZeroAttempt } from "../subscription-storefront/zeroCheckoutPayment";
 import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from "../subscription-storefront/zeroCheckoutSession";
 
 interface BuySubscriptionProps {
@@ -60,16 +60,19 @@ export function BuySupscription({
     const targetSub = sub ?? selectedSub;
     if (!targetSub || purchaseInFlight.current) return;
     if (subscriptionId && (targetSub.id !== subscriptionId || !subscriptions?.some(item => item.id === subscriptionId))) return;
+    const isRaBoost = targetSub.id.trim().toLowerCase() === RA_BOOST_PRODUCT_ID;
+    const session = isRaBoost ? checkoutSessionToken() : null;
+    const currentBuyer = () => checkoutSessionToken() === session && checkoutTransportMatches(session);
     purchaseInFlight.current = true; setBuying(true); setPurchaseError(null);
     try {
-      if (targetSub.id.trim().toLowerCase() === RA_BOOST_PRODUCT_ID) {
-        const session = checkoutSessionToken();
+      if (isRaBoost) {
         const buyerPhone = await resolveCheckoutPhone(session, true);
         const result = await createCabinetRaBoostPayment(
           buyerPhone,
           { priceMinor: targetSub.cost, activationDays: targetSub.activationDays },
-          () => checkoutSessionToken() === session && checkoutTransportMatches(session),
+          currentBuyer,
         );
+        if (!currentBuyer()) return;
         if (result.status === "redirect") {
           window.location.assign(result.paymentUrl);
           return;
@@ -85,7 +88,9 @@ export function BuySupscription({
       }
       throw new Error(response.error?.message || 'Оплата не подтверждена. Проверьте её состояние перед повторной покупкой.');
     } catch (error) {
-      setPurchaseError(error instanceof Error ? error.message : 'Не удалось начать оплату');
+      if (!session || currentBuyer()) {
+        setPurchaseError(error instanceof Error ? error.message : 'Не удалось начать оплату');
+      }
     } finally {
       purchaseInFlight.current = false; setBuying(false);
     }
@@ -107,6 +112,8 @@ export function BuySupscription({
                 onBuy={handleBuy}
                 sub={sub}
                 selectedSub={selectedSub}
+                actionLabel={sub.id.trim().toLowerCase() === RA_BOOST_PRODUCT_ID && hasZeroAttempt('ra-boost')
+                  ? 'Проверить сохранённый счёт' : undefined}
               />
             ))}
           </div>
