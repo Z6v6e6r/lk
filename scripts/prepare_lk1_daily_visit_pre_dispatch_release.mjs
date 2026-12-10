@@ -10,6 +10,8 @@ const routerPreimages = new Map([
   ['e544955ea5927a5f495c59431deaf7a1106719299fa370bdcc6e3a63693741bc', 8],
   // The installed #633 adds a ninth output for reading a completed game leave.
   ['227b0272189247adbf409c80d75dd16bcd16fa428693e3fabb8194c522352a94', 9],
+  // The installed #638 keeps that output and updates Residency CREATE verification.
+  ['bd257e89fd38c4a6b28a5be2bf61b055f807b7d3247d0caf5b6ed1e061aafcff', 9],
 ]);
 const finalizerId = 'lk_subscription_booking_finalize_20260804';
 const finalizerPreimage = 'ca89b1eb8fbbf79d40c4e74e82d3c6c1759183d645a3838cb2aea9e22a1e0885';
