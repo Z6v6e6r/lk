@@ -42,7 +42,8 @@ const params = {
 };
 
 function loadFunction(name: string, dependencies: Record<string, unknown> = {}) {
-  dependencies = { isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
+  dependencies = { isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+    LK1_FPR_V5_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("api.ts", fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert.ok(declaration, name);
@@ -273,6 +274,38 @@ test("a tournament-contour refusal keeps the ordinary tariff bookable instead of
   assert.equal(result.error, null, "an out-of-contour refusal must not reach the payment gate");
   assert.deepEqual(result.data, { quotes: [] });
   assert.equal(result.status, 503);
+});
+
+test("LK1 requests an FPR v5 quote only on the enabled route with a bound actor", async () => {
+  let calls = 0;
+  const fetchQuotes = loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+    ...previewDependencies(async () => ({ data: { quotes: [] }, error: null, status: 200 })),
+    LK1_FPR_V5_ENABLED: true,
+    fetchTournamentFprV5Quotes: async (exerciseId: string, actorClientId: string) => {
+      calls++;
+      assert.equal(exerciseId, quote.exerciseId);
+      assert.equal(actorClientId, quote.actorClientId);
+      return { data: { quotes: [] }, error: null, status: 200 };
+    },
+  });
+  await fetchQuotes(quote.exerciseId);
+  assert.equal(calls, 0);
+  await fetchQuotes(quote.exerciseId, undefined, undefined, quote.actorClientId);
+  assert.equal(calls, 1);
+});
+
+test("LK1 keeps an FPR v5 price on the proved writer route even without the legacy category heuristic", async () => {
+  const ordinary = { ...quote, discountPercent: 50, amountMinor: quote.basePriceMinor - Math.floor(quote.basePriceMinor / 2),
+    fprV5QuoteDigest: "sha256:" + "1".repeat(64) };
+  let v5 = 0;
+  const create = loadFunction("apiCreateTournamentVivaTransaction", { ...identityDependencies,
+    apiCreateTournamentVivaBookingFromSubscription: async () => assert.fail("legacy writer must not handle an FPR v5 quote"),
+    startTournamentFprV5: async () => { v5++; return { data: {}, error: null, status: 201 }; },
+  });
+  const result = await create({ ...params, exercise: { timeFrom: ordinary.startsAt },
+    product: buildTournamentSubscriptionDiscountProduct(ordinary) });
+  assert.equal(result.error, null);
+  assert.equal(v5, 1);
 });
 
 test("every other preview failure still fails closed for the tournament payment section", async () => {
