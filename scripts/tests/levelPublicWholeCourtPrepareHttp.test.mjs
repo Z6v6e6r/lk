@@ -14,8 +14,8 @@ const startsAt = new Date(Date.parse(day + 'T07:00:00+03:00')).toISOString();
 const endsAt = new Date(Date.parse(startsAt) + 60 * 60000).toISOString();
 const roomId = 'c0a52500-0000-4000-8000-000000000001';
 const actor = { tenantId: 'fixture-tenant', tenantKey: 'iSkq6G', actorId: 'fixture-actor', providerClientId: 'fixture-viva-actor' };
-const bearer = 'Bearer fixture-whole-court-user-bearer';
-const otherBearer = 'Bearer fixture-whole-court-foreign-bearer';
+const bearer = `Bearer ${randomUUID()}`;
+const otherBearer = `Bearer ${randomUUID()}`;
 const cupToken = 'fixture-cup-whole-court-token';
 const hash = text => createHash('sha256').update(text).digest('hex');
 const draft = { ...actor, draftId: 'fixture-draft', revision: 'fixture-revision', operationId: 'fixture-operation',
@@ -58,7 +58,7 @@ test('loopback whole-court prepare is actor and revision bound, fresh, and effec
       seenRequests.add(input.requestId);
       assert.deepEqual(input, {
         requestId: input.requestId, activityId: draft.draftId, action: 'CREATE_GAME', tenantId: actor.tenantKey,
-        clientId: actor.providerClientId, phone: '79990000000', minLevel: 3, maxLevel: 5.5,
+        clientId: actor.providerClientId, phone: '12025550100', minLevel: 3, maxLevel: 5.5,
         policyContract: 'level-game-range-expansion-v2',
         gameContext: { revision: draft.revision, individualRuleState: 'RESOLVED' },
       });
@@ -118,7 +118,7 @@ test('loopback whole-court prepare is actor and revision bound, fresh, and effec
     if (url.pathname.endsWith('/profile')) {
       events.push('profile');
       assert.equal(options.method, 'GET');
-      return jsonAt(url.href, { id: auth === bearer ? actor.providerClientId : 'foreign-viva-actor', phone: '+7 (999) 000-00-00' });
+      return jsonAt(url.href, { id: auth === bearer ? actor.providerClientId : 'foreign-viva-actor', phone: '+1 (202) 555-0100' });
     }
     assert.equal(auth, bearer);
     if (url.pathname.endsWith('/timeslots')) {
