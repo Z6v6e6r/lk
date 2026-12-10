@@ -1,5 +1,6 @@
 import { isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, PADEL_KIDS_PRODUCT_ID, resolvePadelKidsVisits } from "../../src/utils/kidsTrainingSubscriptions.ts";
-import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { hasTournamentExerciseStarted, isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { prefetchEventDiscount } from "../../src/lk-pilot/prefetchEventDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
 import assert from "node:assert/strict";
@@ -66,6 +67,8 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
   ownership = { data: completeOwnedList(), error: null, status: 200 }) {
   const calls = [];
   const ownedReads = [];
+  const previews = [];
+  const readDiscounts = async () => ({ data: { quotes: [] }, error: null, status: 200 });
   const exercise = { id: training.id, availableClientSubscriptions: [product("client-subscription", "owned-pack")],
     availableClientOneTimes: [product("client-one-time", "owned-visit")], ...extraExercise };
   const dependencies = {
@@ -86,6 +89,12 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     resolveTournamentCustomPricing, isChildTournamentExercise, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
     RESIDENCY_PRODUCT_ID, confirmsNoOwnedResidency, isResidentDayMembershipOffer,
     readAuthToken: () => "fixture-session",
+    hasTournamentExerciseStarted: event => hasTournamentExerciseStarted(event, Date.parse("2026-12-10T12:00:00Z")),
+    isSpanishTrainingExercise: () => false,
+    isTopokratyExercise: () => false,
+    prefetchEventDiscount,
+    apiFetchTournamentSubscriptionDiscounts: async () => { previews.push("TOURNAMENT"); return readDiscounts(); },
+    apiFetchGroupSubscriptionDiscounts: async () => { previews.push("GROUP_TRAINING"); return readDiscounts(); },
     apiFetchSubscriptions: async options => { ownedReads.push(options); return ownership; },
     needsPadelKidsIdentity, resolvePadelKidsVisits,
     pickFirstArray: (value, keys) => value[keys[0]] || [],
@@ -99,8 +108,23 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     "readVivaTournamentSubscriptionProducts", "readResidentDayMembershipOffer", "canOfferNewResidentDayMembership", name,
   ].map(id => find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === id)
     .getText(api).replace(/^export /, "")).join("\n");
-  return { read: evaluate(`(() => { ${declarations}; return ${name}; })()`, dependencies), calls, ownedReads };
+  return { read: evaluate(`(() => { ${declarations}; return ${name}; })()`, dependencies), calls, ownedReads, previews };
 }
+
+test("pilot checkout skips the price prefetch for an already started tournament", async () => {
+  for (const [kind, timeFrom, expected] of [
+    ["TOURNAMENT", "2026-12-10T15:00:00+03:00", []],
+    ["TOURNAMENT", "2026-12-10T15:01:00+03:00", ["TOURNAMENT"]],
+    ["TOURNAMENT", undefined, ["TOURNAMENT"]],
+    ["GROUP_TRAINING", "2026-12-10T14:59:00+03:00", ["GROUP_TRAINING"]],
+  ]) {
+    const { read, previews } = checkoutReader("apiFetchTournamentVivaCheckout", [], { timeFrom });
+    const result = await read(training.id, { pilotDiscountPreview: { kind, signal: new AbortController().signal } });
+    assert.deepEqual(previews, expected);
+    assert.equal(result.data.discountPreview?.kind, expected[0]);
+    assert.equal(result.data.oneTimes.length, 1);
+  }
+});
 
 test("partial and total tariff failures remain visible without dropping owned visits or successful sources", async () => {
   for (const name of ["apiFetchTournamentVivaCheckout", "apiFetchTournamentVivaPublicCheckout"]) {

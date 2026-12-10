@@ -9,6 +9,7 @@ import { isTrialGroupTraining } from "../../src/utils/trialGroupTraining.ts";
 import { isGroupSubscriptionDiscountQuote, matchGroupSubscriptionDiscount } from "../../src/utils/groupSubscriptionDiscount.ts";
 import {
   buildTournamentSubscriptionDiscountProduct,
+  hasTournamentExerciseStarted,
   isTournamentSubscriptionDiscountQuote,
   matchTournamentSubscriptionDiscount,
   type TournamentSubscriptionDiscountQuote,
@@ -26,6 +27,54 @@ import { hasGroupTrainingSubscriptionEvidence } from "../../src/utils/groupSched
 import { resolveSubscriptionCategoryDailyLimitCategoryFromEvent } from "../../src/utils/subscriptionCategoryDailyLimit.ts";
 
 const now = Date.now();
+test("checkout suppresses price reads only for unambiguously started tournament targets", () => {
+  const clock = Date.parse("2026-12-10T12:00:00Z");
+  assert.equal(hasTournamentExerciseStarted({ timeFrom: "2026-12-10T15:00:00+03:00" }, clock), true);
+  assert.equal(hasTournamentExerciseStarted({ timeFrom: "2026-12-10T15:00:01+03:00" }, clock), false);
+  assert.equal(hasTournamentExerciseStarted({ timeFrom: "invalid", fromTime: "2026-12-10T11:59:00Z" }, clock), true);
+  assert.equal(hasTournamentExerciseStarted({ timeFrom: "2026-12-10T15:00:00", startsAt: "2026-12-10T10:00:00Z" }, clock), false);
+  assert.equal(hasTournamentExerciseStarted({ timeFrom: 2099, startsAt: "2026-12-10T10:00:00Z" }, clock), false);
+  assert.equal(hasTournamentExerciseStarted({ timeFrom: "2026-12-09" }, clock), false);
+  assert.equal(hasTournamentExerciseStarted({}, clock), false);
+});
+
+test("both checkout views settle an already started tournament without reading a quote", () => {
+  const views = [
+    ["src/components/tournament-signup/TournamentSignupPage.tsx", false],
+    ["src/components/group-schedule/GroupSchedulePage.tsx", true],
+  ] as const;
+  for (const [file, groupSchedule] of views) {
+    const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let effect: ts.Expression | undefined;
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect"
+        && node.arguments[0]?.getText(source).includes("apiFetchTournamentSubscriptionDiscounts")) effect = node.arguments[0];
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    assert.ok(effect, file);
+    const clock = Date.parse("2026-12-10T12:00:00Z");
+    const settled: (string | null)[] = [], loading: boolean[] = [];
+    const noop = () => {};
+    const noRead = () => assert.fail(`started checkout read a discount in ${file}`);
+    const deps = {
+      setDiscountQuotes: noop, setDiscountResolvedFor: (value: string | null) => settled.push(value),
+      setDiscountError: noop, setDiscountLoading: (value: boolean) => loading.push(value),
+      isAuthenticated: true, isRestoringSession: false, subscriptionUsageShadowEnabled: false,
+      childTournament: false, registrationLoading: false, selectedId: "exercise", selectedExerciseId: "exercise",
+      checkout: { profile: { id: "actor" }, exercise: { timeFrom: "2026-12-10T15:00:00+03:00" },
+        discountPreview: { kind: "TOURNAMENT", read: noRead } },
+      discountContextKey: "checkout", patriotsTournamentSelected: groupSchedule,
+      spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, topokratyExcluded: false,
+      hasTournamentExerciseStarted: (exercise: Record<string, unknown>) => hasTournamentExerciseStarted(exercise, clock),
+      apiFetchTournamentSubscriptionDiscounts: noRead, apiFetchGroupSubscriptionDiscounts: noRead,
+    };
+    new Function(...Object.keys(deps), `return (${effect.getText(source)})();`)(...Object.values(deps));
+    assert.deepEqual(settled, [null, groupSchedule ? "exercise:actor:true" : "checkout"]);
+    assert.deepEqual(loading, [false]);
+  }
+});
+
 const quote: TournamentSubscriptionDiscountQuote = {
   kind: "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1", exerciseId: "fixture:tournament", actorClientId: "fixture:actor",
   subscriptionId: "fixture:subscription", subscriptionName: "Fixture subscription", productId: "fixture:event-service",
@@ -151,7 +200,7 @@ test("group schedule accepts a valid zero-benefit preview without a validation e
       selectedId: quote.exerciseId, checkout: { profile: { id: quote.actorClientId },
         exercise: { timeFrom: quote.startsAt }, oneTimes: [product] },
       registrationLoading: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, patriotsTournamentSelected: true,
-      AbortController, isGroupScheduleSubscriptionQuote,
+      AbortController, hasTournamentExerciseStarted, isGroupScheduleSubscriptionQuote,
       apiFetchTournamentSubscriptionDiscounts: async () => ({ data: { quotes: [zero] }, error: null }),
       apiFetchGroupSubscriptionDiscounts: async () => { throw new Error("wrong preview route"); },
       setDiscountQuotes: (value: unknown) => { accepted = value; },

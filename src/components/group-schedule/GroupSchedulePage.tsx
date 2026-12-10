@@ -64,6 +64,7 @@ import type {
   BookingCancellationAction,
 } from "../../utils/bookingCancellation";
 import { isPartialSubscriptionEventDiscountQuote } from "../../utils/groupSubscriptionDiscount";
+import { hasTournamentExerciseStarted } from "../../utils/tournamentSubscriptionDiscount";
 import {
   buildGroupScheduleSubscriptionDiscountProduct,
   isGroupScheduleSubscriptionQuote,
@@ -643,7 +644,8 @@ export default function GroupSchedulePage({
     const resolvedFor = `${selectedId}:${actorId}:${patriotsTournamentSelected}`;
     // Topokraty events keep their separate club-product rule. PRO training quotes
     // are requested normally and only the server's confirmed 50% price is shown.
-    if (spanishTrainingSelected || kidsAcademyTrainingSelected || topokratyExcluded) {
+    if (spanishTrainingSelected || kidsAcademyTrainingSelected || topokratyExcluded
+      || (patriotsTournamentSelected && hasTournamentExerciseStarted(checkout.exercise))) {
       setDiscountResolvedFor(resolvedFor);
       return;
     }

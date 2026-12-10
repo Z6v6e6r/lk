@@ -11,6 +11,7 @@ import { extractSubscriptionPricePreviewSource } from '../lib/subscriptionPriceP
 import { scopeSubscriptionEvaluator, scopeSubscriptionUsage } from '../lib/subscriptionInstanceLimitSources.mjs';
 import { composeSubscriptionPricePreviewArtifacts, composeSubscriptionJoinPricePreviewArtifacts, composeSubscriptionPreviewServerTimeArtifacts, PATH } from '../patch_nodered_subscription_price_preview.mjs';
 import { composePreviewBookingsRelease, ORIGINAL_BOOKINGS_GUARD } from '../prepare_preview_bookings_release.mjs';
+import { composeTournamentStartedPreviewRelease } from '../prepare_tournament_started_preview_release.mjs';
 
 const bookingsRouterSource = fs.readFileSync(new URL('../nodered_subscription_price_preview_nodes/router.js', import.meta.url), 'utf8');
 const bookingsStart = "if (ctx.step === 'activeBookings' || ctx.step === 'historyBookings') {";
@@ -407,8 +408,46 @@ test('target_not_future preserves future and other refusal paths without extra d
   }
   const cancelledPast = targetTimeDiagnostic({ isCancelled: true, roomId: null, durationMinutes: 0 });
   assert.equal(cancelledPast.msg.payload.error.details.reason, 'target_not_future', 'Original predicate order');
-  const tournament = targetTimeDiagnostic({ typeId: 839 }, { category: 'TOURNAMENT' });
-  assert.equal(tournament.msg.payload.error.code, 'TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED');
+});
+
+test('a started tournament returns empty quotes before reading subscriptions', () => {
+  for (const delta of [-1, 0]) {
+    const result = targetTimeDiagnostic({ typeId: 839, timeFrom: new Date(futureClock + delta).toISOString() },
+      { category: 'TOURNAMENT' });
+    assert.equal(result.msg.statusCode, 200);
+    assert.deepEqual(result.msg.payload, { quotes: [], serverTimeMs: futureClock });
+    assert.equal(result.outputs[0], null);
+    assert.equal(result.ctx.step, 'groupExercise');
+  }
+  const future = targetTimeDiagnostic({ typeId: 839, timeFrom: new Date(futureClock + 1).toISOString() },
+    { category: 'TOURNAMENT' });
+  assert.equal(future.ctx.step, 'subscriptions');
+  for (const [status, typeId, reason] of [[502, 839, 'target_upstream_error'], [200, 605, 'target_category']]) {
+    const refusal = targetTimeDiagnostic({ typeId }, { category: 'TOURNAMENT', status });
+    assert.equal(refusal.msg.statusCode, 503);
+    assert.deepEqual(refusal.msg.payload.error, {
+      code: 'TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED', details: { reason, upstreamStatus: status },
+    });
+  }
+});
+
+test('the started-tournament release applies only the new terminal branch to a pinned preview router', () => {
+  const tracked = fs.readFileSync(new URL('../nodered_subscription_price_preview_nodes/router.js', import.meta.url), 'utf8');
+  const start = "  const targetUnresolved = reason => {\n";
+  const next = '    const upstreamStatus = Number(msg.statusCode);';
+  const marker = '/* Preserve unrelated production code. */\n';
+  const router = { id: 'lk_subscription_price_preview_20260908_router', z: 'tab', type: 'function', outputs: 6,
+    wires: Array.from({ length: 6 }, () => []),
+    func: marker + tracked.slice(0, tracked.indexOf(start) + start.length) + tracked.slice(tracked.indexOf(next)) };
+  const source = Buffer.from(JSON.stringify([{ id: 'tab', type: 'tab' }, router], null, 4));
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  const args = { expectedSourceSha256: sha(source), expectedRouterSha256: sha(router.func) };
+  const packet = composeTournamentStartedPreviewRelease(source, args);
+  assert.deepEqual(JSON.parse(packet.candidateBytes), [{ id: 'tab', type: 'tab' }, { ...router, func: marker + tracked }]);
+  assert.deepEqual(packet.contract.allowedChanges.map(({ id, fields }) => ({ id, fields })), [{ id: router.id, fields: ['func'] }]);
+  assert.throws(() => composeTournamentStartedPreviewRelease(source, { ...args, expectedRouterSha256: '0'.repeat(64) }), /ROUTER_DRIFT/);
+  assert.throws(() => composeTournamentStartedPreviewRelease(packet.candidateBytes,
+    { expectedSourceSha256: sha(packet.candidateBytes), expectedRouterSha256: packet.routerSha256 }), /GUARD_DRIFT/);
 });
 test('target_not_future exposes only coarse delay and unknown clock metadata', () => {
   for (const [age, bucket] of [[0, 'LT1S'], [999, 'LT1S'], [1000, 'LT5S'], [4999, 'LT5S'],
