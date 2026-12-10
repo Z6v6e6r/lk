@@ -694,11 +694,11 @@ test('patriots checkout fails closed when the Viva subscription id is absent', (
   assert.equal(adapter.resolveStorefrontBillingTarget(PATRIOTS_PLAN_ID, 'monthly'), null);
 });
 
-test('atlanty card is titled ДРУЖБА.АТЛАНТЫ and reuses the friendship benefits', () => {
+test('atlanty card is titled ДРУЖБА.АТЛАНТЫ and omits the unverified booking limit', () => {
   const source = readFileSync(new URL('../../src/components/subscription-storefront/presentation.ts', import.meta.url), 'utf8');
   assert.match(source, /label: 'ДРУЖБА\.АТЛАНТЫ'/);
   assert.match(source, /shortLabel: 'Дружба\. Атланты'/);
-  assert.match(source, /atlantyPlanPresentation: SummerPlanPresentation = \{[\s\S]*?benefitGroups: friendshipBenefits,/);
+  assert.match(source, /atlantyPlanPresentation: SummerPlanPresentation = \{[\s\S]*?benefitGroups: friendshipBenefits\.filter\(group => group\.id !== planning\.id\),/);
   const cardSource = readFileSync(new URL('../../src/components/subscription-storefront/SubscriptionPlanCard.tsx', import.meta.url), 'utf8');
   assert.match(cardSource, /subscription-card__price-compare/);
   assert.match(cardSource, /priceCompareMinor/);
