@@ -150,6 +150,10 @@ test("server-proven date mismatch is explicit, while technical errors stay uncon
   assert.equal(preview([expired], {loading: true}).label, "Проверяем подписки…");
   assert.equal(preview([expired], {now: now + 30001}).label, "Условия подписки не подтверждены");
   assert.equal(preview(null).label, "Условия подписки не подтверждены");
+  const temporary = quote("subscription-a", {
+    status: "UNAVAILABLE", amountMinor: null, reasonCode: "RESIDENCY_BOOKING_CONTEXT_TEMPORARY",
+  });
+  assert.equal(preview([temporary]).label, "Не удалось проверить скидку. Обновите стоимость.");
   const input = {selectionKey: key, durationMinutes: 90, subscriptionIds: ["subscription-a", "subscription-b"],
     loading: false, now, quotes: [expired, quote("subscription-b", {status: "UNAVAILABLE", amountMinor: null, reasonCode: "OTHER"})]};
   const byId = subscriptionPricePreviewsById(input);

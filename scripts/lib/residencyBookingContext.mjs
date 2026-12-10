@@ -48,7 +48,7 @@ export function residencyStoredBinding(quote, clientSubscriptionId) {
 
 export function validateResidencyBookingContext(value, clientSubscriptionId, now, target = null, action = null) {
   const fail = () => { throw new Error('RESIDENCY_BOOKING_CONTEXT_INVALID'); };
-  const outsideJoinTerm = Symbol();
+  const outsideGameTerm = Symbol();
   const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
   const id = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$/.test(v);
   const instant = v => typeof v === 'string' && new Date(Date.parse(v)).toISOString() === v ? Date.parse(v) : NaN;
@@ -106,7 +106,7 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
         || !id(target.stationId) || !rule.externalEventTypeIds.includes(target.externalEventTypeId)
         || !rule.durationMinutes.includes(target.durationMinutes) || !Number.isFinite(starts) || starts<=now) fail();
       if (starts<instant(i.activeFrom) || ends>instant(i.activeTo)) {
-        if (action==='JOIN_GAME') throw outsideJoinTerm;
+        if (action==='JOIN_GAME' || action==='CREATE_GAME') throw outsideGameTerm;
         fail();
       }
     }
@@ -116,7 +116,7 @@ export function validateResidencyBookingContext(value, clientSubscriptionId, now
         clientSubscriptionId,policyVersion:p.policyVersion,policyDigest:c.policyDigest,mappingId:e.mappingId,
         publicationId:e.publicationId,activeFrom:i.activeFrom,activeTo:i.activeTo},validUntil:until};
   } catch (error) {
-    if (error === outsideJoinTerm) throw new Error('SUBSCRIPTION_DATE_NOT_COVERED');
+    if (error === outsideGameTerm) throw new Error('SUBSCRIPTION_DATE_NOT_COVERED');
     fail();
   }
 }

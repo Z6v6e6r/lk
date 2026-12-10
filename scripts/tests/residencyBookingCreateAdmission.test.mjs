@@ -4,6 +4,7 @@ import test from 'node:test';
 import { RESIDENCY_PRODUCT_ID } from '../lib/residencyBookingContext.mjs';
 import { composeResidencyCreateAdmission, FINALIZE_ID, ROUTER_ID } from '../patch_nodered_residency_create_admission.mjs';
 import { composeResidencyCreateRecovery } from '../patch_nodered_residency_create_recovery.mjs';
+import { composeResidencyCreateVerification } from '../patch_nodered_residency_create_verification.mjs';
 import { residencyFixture } from './fixtures/residency-booking-context.mjs';
 
 const refreshUrl = 'https://padlhub.su/api/internal/subscriptions/residency-booking-refresh';
@@ -350,3 +351,32 @@ test(`exact LK Games graph admits a CUP-priced CREATE with a Viva ${paidNew ? 'N
   assert.equal(disabled.msg.payload.details.reasonCode ?? disabled.msg.payload.details.code, 'RESIDENCY_BOOKING_NOT_CONFIGURED');
 });
 }
+
+const verificationSnapshot = process.env.RESIDENCY_CREATE_VERIFICATION_FIXTURE;
+test('exact CREATE gateway classifies CUP 503 and term refusals before any booking dispatch', { skip: !verificationSnapshot }, () => {
+  const { candidate } = composeResidencyCreateVerification(fs.readFileSync(verificationSnapshot));
+  const run = new Function('msg', 'node', 'global', 'env', candidate.find(node => node.id === ROUTER_ID).func);
+  const step = msg => run(msg, host, { get: key => enabled[key] }, { get: () => undefined });
+  const replyToCup = (context, statusCode, payload, responseUrl = refreshUrl) => {
+    const initial = step(context.msg);
+    const outgoing = initial[0];
+    assert.equal(outgoing?.url, refreshUrl);
+    const outputs = step({ ...outgoing, statusCode, payload, responseUrl });
+    assert.equal(outputs.filter(Boolean).length, 1);
+    assert.equal(context.ctx.operationKey, undefined);
+    assert.equal(outputs[4]?.statusCode, 409);
+    assert.equal(outputs[4]?.payload.details.code, 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH');
+    return outputs[4].payload.details.reasonCode;
+  };
+
+  const cupFailure = { error: { code: 'UPSTREAM_UNAVAILABLE', details: { domainCode: 'RESIDENCY_SYNC_ADMISSION_STOPPED' } } };
+  assert.equal(replyToCup(fixture('split'), 503, cupFailure), 'RESIDENCY_BOOKING_CONTEXT_TEMPORARY');
+  assert.equal(replyToCup(fixture('split'), 503, cupFailure, 'https://other.invalid'), 'RESIDENCY_BOOKING_CONTEXT_UNAVAILABLE');
+
+  const expiredBeforeGameEnd = fixture('split');
+  const end = Date.parse(expiredBeforeGameEnd.target.timeTo) - 60_000;
+  const purchasedAt = new Date(end - 30 * 86_400_000).toISOString();
+  Object.assign(expiredBeforeGameEnd.cup.context.instance, { activeFrom: purchasedAt, activeTo: new Date(end).toISOString() });
+  expiredBeforeGameEnd.cup.purchasedAt = purchasedAt;
+  assert.equal(replyToCup(expiredBeforeGameEnd, 200, expiredBeforeGameEnd.cup), 'SUBSCRIPTION_DATE_NOT_COVERED');
+});
