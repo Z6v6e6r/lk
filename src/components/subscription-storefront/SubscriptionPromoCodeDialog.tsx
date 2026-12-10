@@ -8,7 +8,7 @@ import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import { ORBIT_OFFER_KEY } from './orbitOffer';
 import { resolvePaymentPhone, resolveStorefrontPromoTarget, validateStorefrontDirectPurchase, type StorefrontBillingOptionId } from './payment';
 import { createSubscriptionPromoPayment } from './promoCodePayment';
-import { loadZeroOfferQuote, withZeroDeadline } from './zeroCheckoutPayment';
+import { createZeroPayment, loadZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, type ZeroOfferQuote } from './zeroCheckoutPayment';
 import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from './zeroCheckoutSession';
 import './promo-code.css';
 
@@ -18,12 +18,14 @@ function money(amount: number): string {
 
 type PromoCodeDialogProps = { title: string; onClose: () => void } & (
   | { mode: 'orbit-preview' }
-  | { mode?: never; productId: string; planId: string; billingOptionId: StorefrontBillingOptionId }
+  | { mode?: never; subHabOffer?: string; productId: string; planId: string; billingOptionId: StorefrontBillingOptionId }
 );
 
 export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
   const { title, onClose } = props;
   const productId = props.mode === 'orbit-preview' ? ORBIT_PRODUCT_ID : props.productId;
+  const subHabOffer = props.mode === 'orbit-preview' ? undefined : props.subHabOffer;
+  const checkoutAuth = props.mode === 'orbit-preview' || Boolean(subHabOffer);
   const annual = props.mode !== 'orbit-preview' && props.billingOptionId === 'annual';
   const auth = useAuth();
   const authenticated = auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
@@ -35,11 +37,11 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
   const paying = useRef(false);
   const [annualTermsAccepted, setAnnualTermsAccepted] = useState(false);
   const [draft, setDraft] = useState('');
-  const [quote, setQuote] = useState<{ price: SubscriptionPromoQuote; phone: string; actor: string } | null>(null);
+  const [quote, setQuote] = useState<{ price: SubscriptionPromoQuote; phone: string; actor: string; offerQuote?: ZeroOfferQuote } | null>(null);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settled, setSettled] = useState(false);
-  const activeToken = props.mode === 'orbit-preview' ? checkoutSessionToken : readAuthToken;
+  const activeToken = checkoutAuth ? checkoutSessionToken : readAuthToken;
   const actor = activeToken();
   const currentQuote = authenticated && quote?.actor === actor ? quote : null;
 
@@ -86,13 +88,19 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
     busy.current = true; setProcessing(true); setQuote(null); setError(null);
     try {
       const result = await withZeroDeadline((async () => {
-        const phone = props.mode === 'orbit-preview'
+        const phone = checkoutAuth
           ? await resolveCheckoutPhone(requestActor, true)
           : await resolvePaymentPhone();
-        let basePrice: number | undefined;
-        let friendship = false;
-        if (props.mode === 'orbit-preview') {
-          basePrice = (await loadZeroOfferQuote(ORBIT_OFFER_KEY)).priceMinor;
+        let offerQuote: ZeroOfferQuote | undefined;
+        let friendship = subHabOffer === 'friendship';
+        if (props.mode === 'orbit-preview' || subHabOffer) {
+          offerQuote = await loadZeroOfferQuote(subHabOffer ?? ORBIT_OFFER_KEY);
+          if (subHabOffer) {
+            const offer = resolveZeroOffer(subHabOffer);
+            const exactProduct = offer && (offer.liveProductId
+              ?? resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId);
+            if (exactProduct !== productId) throw new Error('Предложение изменилось.');
+          }
         } else {
           const target = resolveStorefrontPromoTarget(props.planId, props.billingOptionId);
           if (!target || target.directProductId !== productId) throw new Error('Предложение изменилось.');
@@ -100,17 +108,17 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
           friendship = target.counterKey === 'friendship';
         }
         if (!isCurrent()) return null;
-        if (props.mode === 'orbit-preview' && !checkoutTransportMatches(requestActor)) {
+        if (checkoutAuth && !checkoutTransportMatches(requestActor)) {
           throw new Error('Аккаунт изменился. Войдите заново.');
         }
         const price = await previewSubscriptionPromoCode(productId, phone, draft);
-        if (basePrice !== undefined && price.sumMinor !== basePrice) {
+        if (offerQuote && price.sumMinor !== offerQuote.priceMinor) {
           throw new Error('Цена подписки изменилась. Откройте витрину заново и проверьте промокод.');
         }
         if (friendship && price.toPayMinor <= 0) {
           throw new Error('Этот промокод нельзя использовать для выбранного варианта подписки.');
         }
-        return { phone, price };
+        return { phone, price, offerQuote };
       })(), 12_000);
       if (result && isCurrent()) setQuote({ ...result, actor: requestActor });
     } catch (failure) {
@@ -130,17 +138,20 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
     busy.current = true; paying.current = true; setProcessing(true); setError(null);
     try {
       const result = await withZeroDeadline((async () => {
-        const phone = await resolvePaymentPhone();
+        const phone = subHabOffer ? await resolveCheckoutPhone(selected.actor, true) : await resolvePaymentPhone();
         if (phone !== selected.phone) throw new Error('Профиль изменился. Примените промокод снова.');
+        const canProceed = () => operationActive && generation.current === requestGeneration && activeToken() === selected.actor
+          && (!subHabOffer || checkoutTransportMatches(selected.actor));
+        if (subHabOffer) return createZeroPayment(subHabOffer, phone, selected.price.toPayMinor, canProceed, selected.offerQuote, selected.price);
         const target = resolveStorefrontPromoTarget(props.planId, props.billingOptionId);
         if (!target || target.directProductId !== productId) throw new Error('Предложение изменилось.');
         await validateStorefrontDirectPurchase(target);
         return createSubscriptionPromoPayment(selected.price, phone,
-          () => operationActive && generation.current === requestGeneration && readAuthToken() === selected.actor,
-          target.counterKey === 'friendship' ? 'friendship' : undefined);
-      })());
-      if (generation.current !== requestGeneration) return;
+          canProceed, target.counterKey === 'friendship' ? 'friendship' : undefined);
+      })(), subHabOffer === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
+      if (generation.current !== requestGeneration || activeToken() !== selected.actor) return;
       if (result.status === 'redirect') { window.location.href = result.paymentUrl; return; }
+      if (result.status === 'pending') throw new Error(result.message);
       setSettled(true); setQuote(null);
     } catch (failure) {
       setQuote(null);

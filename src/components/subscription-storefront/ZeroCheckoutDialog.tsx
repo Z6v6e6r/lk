@@ -8,9 +8,9 @@ import { AuthForm } from '../auth/AuthForm';
 import { CABINET_URL } from '../../consts/api_config';
 import { StorefrontPaymentError } from './payment';
 import { resolvePromoCabinetUrl } from './promo';
-import { PATRIOTS_PLAN_ID } from './catalog';
+import { PATRIOTS_PLAN_ID, SUB_HAB_RECOVERY_ENABLED } from './catalog';
 import { clearOrbitCheckoutReturn, ORBIT_OFFER_KEY } from './orbitOffer';
-import { confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
+import { canCancelSavedSubHabCheckout, clearSubHabCheckoutReturn, ZERO_CHECKOUT_RETURN, confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, isSubHabRecoveryOffer, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
 import './zero-checkout.css';
 
 export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExisting = false, statusOnly = false }: {
@@ -24,9 +24,13 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const resuming = Boolean(fast?.resume || resumeExisting);
   const verifyExistingPayment = resuming || statusOnly;
   const checkingDirectPayment = verifyExistingPayment && usesStrictDirectCheckout(offerKey);
-  const reopenSavedOrbit = offerKey === ORBIT_OFFER_KEY && statusOnly;
+  const subHabRecovery = isSubHabRecoveryOffer(offerKey);
+  const reopenSavedPayment = (offerKey === ORBIT_OFFER_KEY || subHabRecovery) && statusOnly;
   const [fastActive, setFastActive] = useState(Boolean(fast) || resumeExisting);
   const fastStarted = useRef(false);
+  const checkedBankReturn = useRef(false);
+  const returnKeys = new URLSearchParams(window.location.search).getAll(ZERO_CHECKOUT_RETURN);
+  const subHabBankReturn = subHabRecovery && statusOnly && returnKeys.length === 1 && returnKeys[0] === offerKey;
   const [foreground, setForeground] = useState(!document.hidden);
   const patriotsPendingBenefits = offerKey === PATRIOTS_PLAN_ID;
   const [quote, setQuote] = useState<ZeroOfferQuote | null>(null);
@@ -97,7 +101,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     return () => { active = false; controller.abort(); clearTimeout(timeout); };
   }, [offerKey, revision, fast, verifyExistingPayment]);
 
-  const submit = useCallback(async (checkOnly = false, automatic = false, reopen = false) => {
+  const submit = useCallback(async (checkOnly = false, automatic = false, reopen = false, cancel = false) => {
     if (!authenticated || busy.current || (!checkOnly && !resuming && (blocked || loading || price === null || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)))) return;
     busy.current = true; onBusy(true); setProcessing(true); setError(null);
     let operationActive = true;
@@ -126,17 +130,19 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         && (!verifyExistingPayment || !!session && !document.hidden)
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
       let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
-        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, resuming || reopen ? 'resume' : 'status-only'))
-        : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote));
+        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : resuming || reopen ? 'resume' : 'status-only'))
+        : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote),
+          offerKey === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
       if (!canProceed()) return;
-      if (result.status === 'restart' && automatic && fast && !checkingDirectPayment) {
+      if (subHabRecovery && (result.status === 'restart' || result.status === 'paid')) clearSubHabCheckoutReturn(offerKey);
+      if (result.status === 'restart' && automatic && fast && !checkingDirectPayment && !subHabRecovery) {
         const freshQuote = await withZeroDeadline(loadZeroOfferQuote(offerKey));
         if (!canProceed() || !claimFastRestart(fast.id, freshQuote)) throw new StorefrontPaymentError('Старая оплата закрыта. Нажмите «Оплатить» ещё раз, чтобы подтвердить актуальную цену.');
         result = await withZeroDeadline(createZeroPayment(offerKey, phone, freshQuote.priceMinor, canProceed, freshQuote));
         if (!canProceed()) return;
       }
-      if (offerKey === ORBIT_OFFER_KEY && result.status === 'restart') {
-        clearOrbitCheckoutReturn();
+      if ((offerKey === ORBIT_OFFER_KEY || subHabRecovery) && result.status === 'restart') {
+        if (offerKey === ORBIT_OFFER_KEY) clearOrbitCheckoutReturn();
         dismissMessage = result.message;
       }
       setBlocked(true);
@@ -145,7 +151,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         navigating = true;
         orbitBankRedirect.current = offerKey === ORBIT_OFFER_KEY;
       }
-      else { setFastActive(false); setMessage(result.message); if (resuming || automatic || checkingDirectPayment && result.status === 'paid') dismissMessage = result.message; }
+      else { setFastActive(false); setMessage(result.message); if (resuming || automatic || (checkingDirectPayment || subHabRecovery) && result.status === 'paid') dismissMessage = result.message; }
     } catch (failure) {
       if (fast) cancelFastIntent(fast.id);
       if (alive.current) {
@@ -165,7 +171,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         if (dismissMessage) dismissCheckout(dismissMessage);
       }
     }
-  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
+  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, subHabRecovery, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
 
   useEffect(() => {
     if (!fast || !fastActive || fastStarted.current) return;
@@ -191,6 +197,12 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     void submit(false, true);
   }, [fast, fastActive, blocked, loading, quote, authenticated, authEvent.pending, checkoutIdentity, foreground, submit, offerKey, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
 
+  useEffect(() => {
+    if (!subHabBankReturn || checkedBankReturn.current || !authenticated || !foreground) return;
+    checkedBankReturn.current = true;
+    void submit(true);
+  }, [subHabBankReturn, authenticated, foreground, submit]);
+
   // A saved same-page purchase may resume on reload; this path can only read it.
   useEffect(() => {
     if (!resumeExisting || fast || fastStarted.current || !fastActive || !authenticated || !foreground) return;
@@ -203,7 +215,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     <button type="button" className="subscription-auth-close" aria-label="Закрыть оформление" disabled={processing} onClick={onClose}>×</button>
     <h2 id="ph-zero-title">{checkingDirectPayment ? (authenticated ? 'Проверка оплаты' : 'Вход для проверки оплаты') : fastActive ? authenticated && !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия' : authenticated || auth.isRestoringSession ? 'Готовим оплату' : 'Вход для оплаты' : 'Оформление подписки'}</h2>
     <p className="ph-zero-summary">{offer.label} · {offer.period}</p>
-    <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : reopenSavedOrbit ? 'Сохранённый счёт' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
+    <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : reopenSavedPayment ? 'Сохранённый счёт' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
     {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Автоматическая активация отключена.'
       : `Срок действия — ${offer.period}. На активацию — ${quote.activationDays} дн.`}</p>}
     {offer.promo && <p>Акционная цена. Применимость предложения проверяется при оформлении.</p>}
@@ -226,11 +238,20 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         {processing ? 'Создаём оплату…' : fast ? `Оплатить ${new Intl.NumberFormat('ru-RU').format((price || 0) / 100)} ₽` : 'Перейти к оплате'}
       </button>}
       {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={event => {
-        if (reopenSavedOrbit) {
+        if (reopenSavedPayment) {
           if (event.nativeEvent.isTrusted) void submit(true, false, true);
         } else if (offerKey !== ORBIT_OFFER_KEY || verifyExistingPayment) void submit(true);
       }}>
-        {processing ? 'Проверяем статус…' : reopenSavedOrbit ? 'Проверить и открыть оплату' : 'Проверить статус оплаты'}
+        {processing ? 'Проверяем статус…' : reopenSavedPayment ? 'Проверить и открыть оплату' : 'Проверить статус оплаты'}
+      </button>}
+      {reopenSavedPayment && subHabRecovery && canCancelSavedSubHabCheckout(offerKey)
+        && <button className="ph-zero-refresh" type="button" disabled={processing}
+          onClick={event => { if (event.nativeEvent.isTrusted) void submit(true, false, false, true); }}>
+          Отменить неоплаченную ссылку
+        </button>}
+      {reopenSavedPayment && subHabRecovery && <button className="ph-zero-refresh" type="button" disabled={processing}
+        onClick={event => { if (event.nativeEvent.isTrusted) void submit(true); }}>
+        {SUB_HAB_RECOVERY_ENABLED && offerKey !== 'friendship' ? 'Проверить и закрыть истёкший счёт' : 'Проверить статус оплаты'}
       </button>}
     </>}
     {!blocked && !loading && !processing && <button className="ph-zero-refresh" type="button" onClick={() => { setError(null); setQuote(null); setPrice(null); setLoading(true); setRevision(value => value + 1); }}>Обновить данные</button>}
