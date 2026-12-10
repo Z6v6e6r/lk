@@ -214,7 +214,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       if (!billingOptions.length) return [];
       return [{
         ...summerPlanPresentation[key], id: key, billingOptions,
-        ctaLabel: 'Оплатить',
+        ctaLabel: key === 'ra' ? 'Оформить подписку' : 'Оплатить',
         ctaDisabled: (key === 'friendship' ? error : !status || !canContinue(status, error)),
       }];
     });
