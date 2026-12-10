@@ -4,13 +4,15 @@ import { AuthForm } from '../auth/AuthForm';
 import { useAuth } from '../../context/AuthContext';
 import { readAuthToken } from '../../utils/authTokenStorage';
 import { previewSubscriptionPromoCode, type SubscriptionPromoQuote } from '../../utils/subscriptionPromoCode';
-import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds';
+import { ORBIT_PRODUCT_ID, RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import { ORBIT_OFFER_KEY } from './orbitOffer';
 import { resolvePaymentPhone, resolveStorefrontPromoTarget, validateStorefrontDirectPurchase, type StorefrontBillingOptionId } from './payment';
 import { createSubscriptionPromoPayment } from './promoCodePayment';
-import { createZeroPayment, loadZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, type ZeroOfferQuote } from './zeroCheckoutPayment';
+import { createCabinetRaBoostPayment, createZeroPayment, loadCabinetRaBoostQuote, loadZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, type ZeroOfferQuote } from './zeroCheckoutPayment';
 import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from './zeroCheckoutSession';
 import './promo-code.css';
+import './storefront-auth-overlay.css';
+import './storefront-auth.css';
 
 function money(amount: number): string {
   return new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 }).format(amount / 100);
@@ -18,15 +20,18 @@ function money(amount: number): string {
 
 type PromoCodeDialogProps = { title: string; onClose: () => void } & (
   | { mode: 'orbit-preview' }
+  | { mode: 'cabinet-ra-boost' }
   | { mode?: never; subHabOffer?: string; productId: string; planId: string; billingOptionId: StorefrontBillingOptionId }
 );
 
 export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
   const { title, onClose } = props;
-  const productId = props.mode === 'orbit-preview' ? ORBIT_PRODUCT_ID : props.productId;
-  const subHabOffer = props.mode === 'orbit-preview' ? undefined : props.subHabOffer;
-  const checkoutAuth = props.mode === 'orbit-preview' || Boolean(subHabOffer);
-  const annual = props.mode !== 'orbit-preview' && props.billingOptionId === 'annual';
+  const cabinetRaBoost = props.mode === 'cabinet-ra-boost';
+  const productId = props.mode === 'orbit-preview' ? ORBIT_PRODUCT_ID
+    : cabinetRaBoost ? RA_BOOST_PRODUCT_ID : props.productId;
+  const subHabOffer = props.mode === undefined ? props.subHabOffer : undefined;
+  const checkoutAuth = props.mode !== undefined || Boolean(subHabOffer);
+  const annual = props.mode === undefined && props.billingOptionId === 'annual';
   const auth = useAuth();
   const authenticated = auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
   const id = useId();
@@ -93,7 +98,9 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
           : await resolvePaymentPhone();
         let offerQuote: ZeroOfferQuote | undefined;
         let friendship = subHabOffer === 'friendship';
-        if (props.mode === 'orbit-preview' || subHabOffer) {
+        if (cabinetRaBoost) {
+          offerQuote = await loadCabinetRaBoostQuote();
+        } else if (props.mode === 'orbit-preview' || subHabOffer) {
           offerQuote = await loadZeroOfferQuote(subHabOffer ?? ORBIT_OFFER_KEY);
           if (subHabOffer) {
             const offer = resolveZeroOffer(subHabOffer);
@@ -101,7 +108,7 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
               ?? resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId);
             if (exactProduct !== productId) throw new Error('Предложение изменилось.');
           }
-        } else {
+        } else if (props.mode === undefined) {
           const target = resolveStorefrontPromoTarget(props.planId, props.billingOptionId);
           if (!target || target.directProductId !== productId) throw new Error('Предложение изменилось.');
           await validateStorefrontDirectPurchase(target);
@@ -138,18 +145,23 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
     busy.current = true; paying.current = true; setProcessing(true); setError(null);
     try {
       const result = await withZeroDeadline((async () => {
-        const phone = subHabOffer ? await resolveCheckoutPhone(selected.actor, true) : await resolvePaymentPhone();
+        const phone = checkoutAuth ? await resolveCheckoutPhone(selected.actor, true) : await resolvePaymentPhone();
         if (phone !== selected.phone) throw new Error('Профиль изменился. Примените промокод снова.');
         const canProceed = () => operationActive && generation.current === requestGeneration && activeToken() === selected.actor
-          && (!subHabOffer || checkoutTransportMatches(selected.actor));
+          && (!checkoutAuth || checkoutTransportMatches(selected.actor));
+        if (props.mode === 'cabinet-ra-boost') {
+          if (!selected.offerQuote) throw new Error('Подтвердите стоимость РАбусты заново.');
+          return createCabinetRaBoostPayment(phone, selected.offerQuote, canProceed, selected.price);
+        }
         if (subHabOffer) return createZeroPayment(subHabOffer, phone, selected.price.toPayMinor, canProceed, selected.offerQuote, selected.price);
         const target = resolveStorefrontPromoTarget(props.planId, props.billingOptionId);
         if (!target || target.directProductId !== productId) throw new Error('Предложение изменилось.');
         await validateStorefrontDirectPurchase(target);
         return createSubscriptionPromoPayment(selected.price, phone,
           canProceed, target.counterKey === 'friendship' ? 'friendship' : undefined);
-      })(), subHabOffer === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
-      if (generation.current !== requestGeneration || activeToken() !== selected.actor) return;
+      })(), cabinetRaBoost || subHabOffer === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
+      if (generation.current !== requestGeneration || activeToken() !== selected.actor
+        || (checkoutAuth && !checkoutTransportMatches(selected.actor))) return;
       if (result.status === 'redirect') { window.location.href = result.paymentUrl; return; }
       if (result.status === 'pending') throw new Error(result.message);
       setSettled(true); setQuote(null);

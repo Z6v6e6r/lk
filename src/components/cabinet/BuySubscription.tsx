@@ -7,6 +7,7 @@ import {
 import type { apiSubscription } from "../../utils/apiClient";
 import { BuySubscroptionCard } from "./BuySubscroptionCard";
 import { RA_BOOST_PRODUCT_ID } from "../../consts/subscriptionProductIds";
+import { SubscriptionPromoCodeDialog } from "../subscription-storefront/SubscriptionPromoCodeDialog";
 import { createCabinetRaBoostPayment, hasZeroAttempt } from "../subscription-storefront/zeroCheckoutPayment";
 import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from "../subscription-storefront/zeroCheckoutSession";
 
@@ -31,6 +32,7 @@ export function BuySupscription({
   const [purchaseError, setPurchaseError] = useState<string | null>(null);
   const [buying, setBuying] = useState(false);
   const [loading, setLoading] = useState<boolean>(false);
+  const [promoOpen, setPromoOpen] = useState(false);
 
   const fetchSubscriptions = useCallback(async () => {
     setLoading(true);
@@ -51,6 +53,10 @@ export function BuySupscription({
       void fetchSubscriptions();
     }
   }, [fetchSubscriptions, isOpen, subscriptions]);
+
+  useEffect(() => {
+    if (!isOpen) setPromoOpen(false);
+  }, [isOpen]);
 
   const handleSelectSubscription = (sub: apiSubscription) => {
     setSelectedSub(sub);
@@ -96,6 +102,10 @@ export function BuySupscription({
     }
   };
 
+  if (isOpen && promoOpen) {
+    return <SubscriptionPromoCodeDialog mode="cabinet-ra-boost" title="РАбуста" onClose={() => setPromoOpen(false)} />;
+  }
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Абонементы">
       {purchaseError && <p role="alert">{purchaseError}</p>}
@@ -114,6 +124,8 @@ export function BuySupscription({
                 selectedSub={selectedSub}
                 actionLabel={sub.id.trim().toLowerCase() === RA_BOOST_PRODUCT_ID && hasZeroAttempt('ra-boost')
                   ? 'Проверить сохранённый счёт' : undefined}
+                onPromo={sub.id.trim().toLowerCase() === RA_BOOST_PRODUCT_ID && !hasZeroAttempt('ra-boost')
+                  ? () => setPromoOpen(true) : undefined}
               />
             ))}
           </div>
