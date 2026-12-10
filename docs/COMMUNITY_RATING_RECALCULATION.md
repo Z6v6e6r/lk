@@ -87,6 +87,37 @@ The worker creates rating indexes before writes unless `--skip-indexes` is passe
 - snapshots expose `dataThrough`, `sourceVersion` and `calculationVersion`.
 - when a versioned snapshot is missing, API returns degraded `503 RATING_SNAPSHOT_NOT_READY`; the old game/tournament-only fallback is not used because it omits visits and canonical level events.
 
+## Import a completed FPR final table
+
+Use the operator-only `scripts/import_fpr_final_table.mjs` when a complete
+paper result can identify each registered player, final place, wins and points
+but the match pairings are unavailable. Both the CUP and exercise identifiers
+resolve to the same tournament. The transaction also reserves both database
+keys to prevent a simultaneous protocol creation through a different alias.
+The input file stays outside Git in a
+root-owned private operation directory. It contains `operationId`,
+`evidenceSha256`, `cupTournamentId`, `title`, `stationId`, `startsAt`,
+`importedAt` and `table`.
+The table contains `version: 1`, the source exercise, community and publication
+IDs, `finishedAt`, `roundsPlayed` and ordered rows with `id`, `name`, `rank`,
+`wins` and `pointsFor`. Use the publication's scheduled end for `finishedAt`
+when the actual finish was unavailable, and record that decision with the evidence.
+
+Release the LK reader and the community worker before inserting the result. A
+preview checks the existing publication, registrations and empty result history.
+Under the worker schedule and data locks, run `rehearse` and `apply` with the
+preview digest. Rehearsal aborts the transaction. Apply records the preimage and
+writes the final table and community projections in one majority transaction.
+Use `verify` under the same locks to resolve an uncertain commit before a retry.
+A second import cannot overwrite the existing tournament. The result uses the
+community formula and has explicit exclusions for personal-level awards.
+
+After readback, set the original CUP tournament to `FINISHED` with its ordinary
+status audit. Verify that LK shows the table and that all imported players appear
+in the community tournament rating. Keep the prior worker and frontend releases.
+Before reverting a reader, reconcile the imported data against the private
+preimage under both locks and check for postimage drift and rating side effects.
+
 ## Missing canonical levels at FPR roster preparation
 
 The FPR start helper preserves an existing canonical state, a complete valid ledger

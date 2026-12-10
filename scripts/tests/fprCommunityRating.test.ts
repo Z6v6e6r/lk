@@ -7,6 +7,7 @@ import { buildCommunityMonthlyReport } from "../../src/services/community-rating
 import { isTournamentFinalized, resolveIncrementalCommunityIds } from "../rating_worker.mjs";
 import { assignLeagueResults } from "../../src/services/community-rating/league.ts";
 import { DEFAULT_LEAGUE_DIVISIONS } from "../../src/services/community-policy.ts";
+import { selectFprLevelSources } from "../lib/fprLevelLedger.mjs";
 const began = Date.parse("2026-10-12T10:00:00Z");
 const at = (s: number) => new Date(began + s * 1000).toISOString();
 function fixture(id = "fpr-community-test", n = 4, withdraw = false, rounds = 6, late = false) {
@@ -40,6 +41,64 @@ function fixture(id = "fpr-community-test", n = 4, withdraw = false, rounds = 6,
 function facts(f: ReturnType<typeof fixture>, tournaments: unknown[] = [f.tournament], posts: unknown[] = [f.post]) {
   return extractCommunityRatingFacts({ community: f.community, tournaments, feedPosts: posts, collectedAt: at(1000) });
 }
+function importedFixture() {
+  const f = fixture();
+  const rows = [
+    { id: "p1", name: "Synthetic 1", rank: 1, wins: 4, pointsFor: 86 },
+    { id: "p2", name: "Synthetic 2", rank: 2, wins: 3, pointsFor: 76 },
+    { id: "p3", name: "Synthetic 3", rank: 3, wins: 3, pointsFor: 72 },
+    { id: "p4", name: "Synthetic 4", rank: 4, wins: 2, pointsFor: 66 },
+  ];
+  const cupTournamentId = "decaf0000000000000000000";
+  const imported = { tournamentId: cupTournamentId, exerciseId: "source-event", tournamentType: "fpr_6x25", rounds: [],
+    status: "completed", params: { sourceExerciseId: "source-event", finished: true },
+    participants: rows.map(({ id, name }) => ({ id, name })),
+    fprFinalTableAudit: { operationId: "synthetic-import", evidenceSha256: "a".repeat(64), importedAt: at(601) },
+    fprFinalTable: { version: 1, sourceExerciseId: "source-event", cupTournamentId, communityId: "club",
+      publicationId: "publication", finishedAt: at(600), roundsPlayed: 6, rows },
+  };
+  return { f, imported };
+}
+test("imported FPR final table awards exactly the same community formula and never selects a personal level source", () => {
+  const { f, imported } = importedFixture();
+  const result = facts(f, [imported], [f.post, { ...f.post, id: "discovery-copy" }]);
+  assert.equal(result.length, 4);
+  assert.deepEqual(result.map(row => row.id), facts(f, [imported]).map(row => row.id));
+  const reservation = { _id: "tournament:source-event", archived: true, tournamentType: "fpr_6x25",
+    kind: "fpr_final_table_source_reservation", reservedFor: `tournament:${imported.tournamentId}` };
+  assert.deepEqual(facts(f, [imported, reservation]), result);
+  assert.equal(selectFprLevelSources([imported]).selected.size, 0);
+  for (const row of result) {
+    assert.equal(row.eventType, "tournament");
+    const source = imported.fprFinalTable.rows.find(item => item.id === row.playerId)!;
+    assert.equal(row.metrics.tournamentRawScore, calculateTournamentRawScore({
+      participantsCount: 4, place: source.rank, tournamentMatchesWon: source.wins,
+      tournamentPointsScored: source.pointsFor, tournamentPointsDiff: source.pointsFor * 2 - 150,
+    }));
+    assert.deepEqual(row.ratingEventIds, []);
+  }
+});
+test("imported table is rejected for another publication, incomplete roster, inconsistent score, or a duplicate source", () => {
+  const { f, imported } = importedFixture();
+  assert.equal(facts(f, [imported], [{ ...f.post, id: "other-publication" }]).length, 0);
+  assert.equal(facts(f, [{ ...imported, fprFinalTableAudit: null }]).length, 0);
+  assert.equal(facts(f, [{ ...imported, participants: imported.participants.slice(1) }]).length, 0);
+  assert.equal(facts(f, [imported, f.tournament]).length, 0);
+  const dual = { ...f.tournament, fprFinalTable: imported.fprFinalTable };
+  assert.equal(facts(f, [dual]).length, 0);
+  imported.fprFinalTable.rows[0].pointsFor++;
+  assert.equal(facts(f, [imported]).length, 0);
+});
+test("incremental community routing follows an imported table's exercise alias", async () => {
+  const { imported } = importedFixture();
+  const db = { collection: (name: string) => ({
+    find: (query: Record<string, unknown>) => ({
+      toArray: async () => name === "tournaments" ? [imported]
+        : name === "lk_community_feed" && JSON.stringify(query.$or)?.includes('"source-event"') ? [{ communityId: "club" }] : [],
+    }),
+  }) };
+  assert.deepEqual(await resolveIncrementalCommunityIds(db, at(0), false), ["club"]);
+});
 test("published FPR uses the normal community formula, canonical shared ranks and frozen level without enabling level awards", () => {
   const f = fixture(); const result = facts(f); const expected = fprStandings(f.state);
   assert.equal(result.length, 4); assert.equal(isTournamentFinalized(f.tournament), false);

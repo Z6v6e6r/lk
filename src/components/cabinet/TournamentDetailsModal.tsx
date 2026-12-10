@@ -683,6 +683,15 @@ function buildResultRows(
   });
 
   if (customTournament?.tournamentType === "fpr_6x25") {
+    const table = customTournament.fprFinalTable;
+    if (table) return table.rows.map((row) => {
+      const participant = participantMap.get(row.id);
+      return {
+        key: row.id, rank: row.rank, name: row.name, photo: participant?.photo ?? null,
+        rating: participant?.rating ?? null, wins: row.wins, losses: table.roundsPlayed - row.wins, draws: 0,
+        pointsFor: row.pointsFor, pointsAgainst: table.roundsPlayed * 25 - row.pointsFor, delta: null,
+      };
+    });
     const state = customTournament.params?.fpr6x25;
     try {
       validateFprState(state);
@@ -1059,7 +1068,7 @@ export function TournamentDetailsModal({
                 {resultRows.map((row) => {
                   const pointsDiff = getPointDifference(row.pointsFor, row.pointsAgainst);
                   return (
-                    <div key={row.key} className={`tournament-details-result-row${fprState ? " tournament-details-result-row--fpr" : ""}`}>
+                    <div key={row.key} className={`tournament-details-result-row${fprState || customTournament?.fprFinalTable ? " tournament-details-result-row--fpr" : ""}`}>
                       <div className="tournament-details-result-rank">{row.rank ?? "—"}</div>
                       <div className="tournament-details-result-avatar-wrap">
                         <div className={`tournament-details-avatar-ring${row.rating ? " has-level" : ""}`}>

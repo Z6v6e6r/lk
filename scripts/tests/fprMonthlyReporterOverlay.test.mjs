@@ -5,7 +5,7 @@ function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"fpr-monthly-overlay-"));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const baselineRoot=root+"/base",sourceRoot=root+"/source",outputRoot=root+"/candidate";fs.mkdirSync(baselineRoot);fs.mkdirSync(sourceRoot);
  const write=(dir,file,bytes)=>{fs.mkdirSync(path.dirname(dir+"/"+file),{recursive:true});fs.writeFileSync(dir+"/"+file,bytes);};
- const query=fprWorkerReplacements.find(p=>p.file===monthlyFprFiles[1]),before=["// installed legacy facts",query.before,monthlyContextPatch.before],after=[monthlyExclusionPatch.before,query.after,monthlyContextPatch.after,"// fpr adapter","// engine","// pure exclusion guard"];
+ const query=fprWorkerReplacements.find(p=>p.file===monthlyFprFiles[1]),before=["// installed legacy facts",query.before,monthlyContextPatch.before],after=[monthlyExclusionPatch.before,query.after,monthlyContextPatch.after,"// fpr adapter","// engine","// pure exclusion guard","// table reader"];
  const baselineFiles={},sourceFiles={};
  for(const[i,file]of monthlyFprFiles.entries()){if(i<3){write(baselineRoot,file,before[i]);baselineFiles[file]=sha256(before[i]);}write(sourceRoot,file,after[i]);sourceFiles[file]=sha256(after[i]);}
  write(baselineRoot,"deploy/reports.sh","unchanged reports-only lock wrapper");fs.chmodSync(baselineRoot+"/deploy/reports.sh",0o755);
@@ -13,7 +13,7 @@ function fixture(t){
  const manifestPath=baselineRoot+"/release-manifest.json";fs.writeFileSync(manifestPath,JSON.stringify(manifest));
  const contract={sourceCommit:"b".repeat(40),sourceFiles,baselineFiles,baselineManifestSha256:sha256(fs.readFileSync(manifestPath))};return{baselineRoot,sourceRoot,outputRoot,contract,manifestPath};
 }
-test("monthly FPR overlay changes six files, preserves ordinary report semantics and wrappers",t=>{
+test("monthly FPR overlay includes the final table reader and preserves ordinary report semantics and wrappers",t=>{
  const f=fixture(t),r=buildFprMonthlyReporterOverlay(f);assert.deepEqual(r.changedFiles,[...monthlyFprFiles].sort());
  assert.equal(fs.readFileSync(f.outputRoot+"/deploy/reports.sh","utf8"),"unchanged reports-only lock wrapper");assert.equal(fs.statSync(f.outputRoot+"/deploy/reports.sh").mode&0o777,0o755);
  const facts=fs.readFileSync(f.outputRoot+"/"+monthlyFprFiles[0],"utf8");assert.equal(facts,monthlyExclusionPatch.after);
