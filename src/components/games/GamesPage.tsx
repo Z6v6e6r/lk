@@ -16,7 +16,7 @@ import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } 
 import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
-import { createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionSurchargeMinor } from "./subscriptionPricePreview";
+import { createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionSurchargeMinor, residencyCreateVerificationMessage } from "./subscriptionPricePreview";
 import { useSubscriptionPricePreview } from "./useSubscriptionPricePreview";
 import { SubscriptionPricePreviewAside } from "./SubscriptionPricePreviewAside";
 import type { CSSProperties } from "react";
@@ -11049,7 +11049,10 @@ export default function GamesPage({
         setPayError(null);
       } else if (resolvedPaymentMode === "subscription" && isSplitCreatePreDispatchRefusal(paymentResult.error)) {
         setGameCreationPending(false);
-        setPayError("Игру не создали. Проверьте стоимость и нажмите «Создать игру» ещё раз.");
+        const raw = paymentResult.error?.raw;
+        const reasonCode = isRecordObject(raw) && isRecordObject(raw.details) ? raw.details.reasonCode : null;
+        setPayError(residencyCreateVerificationMessage(reasonCode)
+          ?? "Игру не создали. Проверьте стоимость и нажмите «Создать игру» ещё раз.");
       } else if (isRecordObject(paymentResult.error?.raw) && paymentResult.error.raw.code === "SPLIT_CREATE_RESULT_RETRY_REQUIRED") {
         setGameCreationPending(false);
         setPayError(paymentResult.error.message);

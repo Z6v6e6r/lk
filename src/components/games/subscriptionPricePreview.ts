@@ -117,6 +117,17 @@ function validatedQuotes(input: PreviewInput): SubscriptionPriceQuote[] | null {
   return quotes;
 }
 
+const subscriptionTermMessage = "Срок абонемента не покрывает время игры";
+const subscriptionVerificationMessage = "Не удалось проверить скидку. Обновите стоимость.";
+
+export function residencyCreateVerificationMessage(reasonCode: unknown): string | null {
+  if (reasonCode === "SUBSCRIPTION_DATE_NOT_COVERED") return subscriptionTermMessage;
+  if (reasonCode === "RESIDENCY_BOOKING_CONTEXT_TEMPORARY"
+    || reasonCode === "RESIDENCY_BOOKING_CONTEXT_UNAVAILABLE"
+    || reasonCode === "RESIDENCY_BOOKING_CONTEXT_INVALID") return subscriptionVerificationMessage;
+  return null;
+}
+
 /** Only complete, current server quotes may replace the ordinary price. No local benefit calculation. */
 export function subscriptionPricePreview(input: PreviewInput): SubscriptionPricePreview {
   if (input.loading) return empty("checking", "Проверяем подписки…");
@@ -129,13 +140,13 @@ export function subscriptionPricePreview(input: PreviewInput): SubscriptionPrice
   if (!available.length) {
     if (quotes.some(q => q.status === "LIMIT_USED")) return empty("limit-used", "Лимит по подписке исчерпан");
     if (quotes.every(q => q.reasonCode === "RESIDENCY_BOOKING_CONTEXT_TEMPORARY")) {
-      return empty("unavailable", "Не удалось проверить скидку. Обновите стоимость.");
+      return empty("unavailable", subscriptionVerificationMessage);
     }
     if (quotes.every(q => q.reasonCode === "RESIDENCY_BOOKING_PAYMENT_PROOF_CONFLICT")) {
       return empty("unavailable", "Не удалось подтвердить оплату Резидентства");
     }
     return empty("unavailable", quotes.every(q => q.reasonCode === "SUBSCRIPTION_DATE_NOT_COVERED")
-      ? "Срок абонемента не покрывает время игры"
+      ? subscriptionTermMessage
       : "Подписка недоступна для этого времени");
   }
   const best = [...available].sort((a, b) => a.amountMinor! - b.amountMinor!
