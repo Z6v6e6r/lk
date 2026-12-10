@@ -1355,7 +1355,11 @@ test('cabinet RA Boost and storefront return use the same verified invoice witho
   assert.equal(options.successUrl, returnUrl);
   assert.equal(options.failUrl, returnUrl);
   assert.equal(options.retries, 0);
-  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => true));
+  const cabinetResume = await f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => true);
+  assert.equal(cabinetResume.status, 'redirect');
+  assert.equal(cabinetResume.paymentUrl, returnUrl);
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment('another-account', quote, () => true));
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => false));
   const attempt = JSON.parse(f.stored.get('padlhub_zero_checkout_attempt_v1:ra-boost')!);
   assert.equal(attempt.transactionId, transactionId);
   assert.equal(attempt.amountMinor, quote.priceMinor);
@@ -1369,6 +1373,69 @@ test('cabinet RA Boost and storefront return use the same verified invoice witho
   assert.equal(resume.paymentUrl, paymentUrl);
   assert.equal(resumed, 1);
   assert.equal(f.writes.length, 1);
+});
+
+test('cabinet keeps the invoice and suppresses redirect after account switch or logout during purchase', async () => {
+  for (const nextSession of ['another-session', null]) {
+    const transactionId = '00000000-0000-4000-8000-000000000033';
+    let resolveInvoice!: () => void;
+    let reportDispatch!: () => void;
+    const dispatch = new Promise<void>(resolve => { reportDispatch = resolve; });
+    const invoice = new Promise<void>(resolve => { resolveInvoice = resolve; });
+    let requests = 0;
+    const f = zeroFixture({
+      apiBuySubscroption: async () => {
+        requests++;
+        reportDispatch();
+        await invoice;
+        return { data: { transactionId, toPay: 880000, paymentUrl: 'https://pay.vivacrm.ru/fixture' } };
+      },
+    });
+    let session: string | null = 'original-session';
+    f.globals.window.location.href = 'https://padlhub.ru/lk_new';
+    const redirects: string[] = [];
+    Object.assign(f.globals.window.location, { assign: (value: string) => redirects.push(value) });
+    let renderState = 0;
+    let onBuy!: (product: ReturnType<typeof raBoostProductFixture>) => Promise<void>;
+    const errors: string[] = [];
+    const product = raBoostProductFixture();
+    function BuySubscroptionCard() {}
+    const jsx = (component: unknown, props: { onBuy?: typeof onBuy }) => {
+      if (component === BuySubscroptionCard && props.onBuy) onBuy = props.onBuy;
+      return null;
+    };
+    const cabinet = loadModule<typeof import('../../src/components/cabinet/BuySubscription')>('components/cabinet/BuySubscription.tsx', {
+      Modal: () => null, BuySubscroptionCard, RA_BOOST_PRODUCT_ID,
+      useState: (initial: unknown) => [renderState++ === 0 ? [product] : initial, (value: unknown) => {
+        if (typeof value === 'string') errors.push(value);
+      }],
+      useEffect: () => {},
+      useCallback: (callback: unknown) => callback,
+      useRef: (initial: unknown) => ({ current: initial }),
+      checkoutSessionToken: () => session,
+      checkoutTransportMatches: (token: string | null) => !!token && session === token,
+      resolveCheckoutPhone: async () => fixturePhone,
+      createCabinetRaBoostPayment: f.adapter.createCabinetRaBoostPayment,
+      hasZeroAttempt: f.adapter.hasZeroAttempt,
+      apiBuySubscroption: () => { throw Error('legacy purchase called'); },
+    }, { ...f.globals, require: () => ({ jsx, jsxs: jsx }) });
+    cabinet.BuySupscription({ isOpen: true, onClose: () => {}, phone: fixturePhone });
+    const checkout = onBuy(product);
+    await dispatch;
+    session = nextSession;
+    resolveInvoice();
+    await checkout;
+    assert.equal(requests, 1);
+    assert.deepEqual(redirects, []);
+    assert.deepEqual(errors, []);
+    const attempt = JSON.parse(f.stored.get('padlhub_zero_checkout_attempt_v1:ra-boost')!);
+    assert.equal(attempt.transactionId, transactionId);
+    assert.equal(attempt.state, 'pending');
+    if (session) {
+      await assert.rejects(f.adapter.createCabinetRaBoostPayment('another-account', { priceMinor: 880000, activationDays: 1 }, () => true));
+      assert.equal(requests, 1);
+    }
+  }
 });
 
 test('РАбуста refuses variant and partner pages or drifted terms before creating an attempt', async () => {
