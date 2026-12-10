@@ -245,7 +245,10 @@ export function classifyLk1Booking(op, booking) {
 }
 
 const intentQuery = (op, attemptedAt) => ({ _id: op._id, state: 'CONFIRMED', bookingId: op.bookingId,
+  'lk1.transactionId': op.lk1.transactionId,
   'lk1.checkout.transactionId': op.lk1.checkout.transactionId,
+  'lk1.unpaidCancellation.bookingId': op.bookingId,
+  'lk1.unpaidCancellation.transactionId': op.lk1.checkout.transactionId,
   'lk1.unpaidCancellation.phase': 'INTENT', 'lk1.unpaidCancellation.attemptedAt': attemptedAt });
 const matched = ack => ack?.acknowledged === true && ack.matchedCount === 1 && ack.modifiedCount === 1;
 
@@ -502,6 +505,10 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   if (eligible.reason !== 'ELIGIBLE') return { state: 'SKIPPED', reason: eligible.reason };
   if (prior && prior.phase !== 'INTENT') return { state: 'SKIPPED', reason: 'ALREADY_HANDLED' };
   if (prior && mode === 'SHADOW') return { state: 'SKIPPED', reason: 'INTENT_REQUIRES_ENFORCE_OR_REVIEW' };
+  if (prior && (iso(prior.attemptedAt) === null || prior.bookingId !== op.bookingId
+    || prior.transactionId !== op.lk1.checkout.transactionId)) {
+    return { state: 'PRECHECK_REQUIRED', reason: 'UNPAID_INTENT_BINDING_UNVERIFIED' };
+  }
   if (isOrbitVisitWithSurcharge(op)) {
     return reconcileOrbitVisitReturn({ op, operations, provider, mode, now, shouldStop });
   }
@@ -511,7 +518,13 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
     if (tx.reason !== 'DUE') return markReview(op, operations, prior.attemptedAt, tx.reason, now, shouldStop);
     const booking = classifyLk1Booking(op, await provider.readBooking(op));
     if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
-    if (booking.reason === 'CANCELLED') return releaseConfirmed(op, operations, prior.attemptedAt, now, shouldStop);
+    if (booking.reason === 'CANCELLED') {
+      const finalTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
+      if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+      return finalTx.reason === 'DUE'
+        ? releaseConfirmed(op, operations, prior.attemptedAt, now, shouldStop)
+        : markReview(op, operations, prior.attemptedAt, finalTx.reason, now, shouldStop);
+    }
     if (booking.reason === 'ACTIVE') return markReview(op, operations, prior.attemptedAt, 'CANCEL_OUTCOME_UNKNOWN', now, shouldStop);
     return { state: 'PRECHECK_REQUIRED', reason: booking.reason };
   }
