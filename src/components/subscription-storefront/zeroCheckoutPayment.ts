@@ -238,6 +238,10 @@ export function loadZeroOfferQuote(key: string, signal?: AbortSignal): Promise<Z
   return readZeroOfferQuote(key, signal);
 }
 
+export function loadCabinetRaBoostQuote(): Promise<ZeroOfferQuote> {
+  return readZeroOfferQuote('ra-boost', undefined, true);
+}
+
 async function readZeroOfferQuote(key: string, signal?: AbortSignal, cabinetRaBoost = false): Promise<ZeroOfferQuote> {
   if ((key === 'ra-boost' && !cabinetRaBoost && (!RA_BOOST_SALE_ENABLED || !isSubHabDirectCheckout(key)))
     || (key === ORBIT_OFFER_KEY && !orbitSaleEnabled())) {
@@ -373,7 +377,7 @@ function bankUrl(value: string): string {
 }
 
 /** The cabinet and bank return must share browser storage on the same origin. */
-export async function createCabinetRaBoostPayment(phone: string, quote: ZeroOfferQuote, canProceed: () => boolean) {
+export async function createCabinetRaBoostPayment(phone: string, quote: ZeroOfferQuote, canProceed: () => boolean, promoQuote?: SubscriptionPromoQuote) {
   const page = new URL(window.location.href);
   if (!['https://padlhub.ru', 'https://www.padlhub.ru'].includes(page.origin)) {
     throw new StorefrontPaymentError('Откройте личный кабинет на padlhub.ru, чтобы оформить РАбусту.');
@@ -388,7 +392,7 @@ export async function createCabinetRaBoostPayment(phone: string, quote: ZeroOffe
       || window.localStorage.getItem(key) !== raw) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
     return { status: 'redirect' as const, paymentUrl: returnUrl };
   }
-  return createZeroPaymentAttempt('ra-boost', phone, quote.priceMinor, canProceed, quote, undefined, returnUrl);
+  return createZeroPaymentAttempt('ra-boost', phone, promoQuote?.toPayMinor ?? quote.priceMinor, canProceed, quote, promoQuote, returnUrl);
 }
 
 export function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote) {
@@ -406,7 +410,7 @@ async function createZeroPaymentAttempt(key: string, phone: string, expectedPric
   const verifyInvoice = cabinetRaBoost || usesStrictDirectCheckout(key) || isSubHabRecoveryOffer(key);
   const recordAmount = cabinetRaBoost || isSubHabRecoveryOffer(key);
   const sharedProductId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
-  if (promoQuote && (!isSubHabRecoveryOffer(key) || !canOpenZeroOffer(key)
+  if (promoQuote && ((!cabinetRaBoost && (!isSubHabRecoveryOffer(key) || !canOpenZeroOffer(key)))
     || promoQuote.productId !== sharedProductId || promoQuote.toPayMinor !== expectedPrice
     || (!offer.liveProductId && !offer.target?.directProductId && expectedPrice === 0))) {
     throw new StorefrontPaymentError('Промокод недоступен для этого предложения.');
