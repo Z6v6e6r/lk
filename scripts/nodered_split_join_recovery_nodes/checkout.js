@@ -25,12 +25,27 @@ const paidJoinMajority = { writeConcern: { w: "majority", j: true } };
 const paidJoinWriteOk = (value) => value?.acknowledged === true && value.matchedCount === 1;
 const paidJoinBodyId = (value) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value)
   ? value : null;
-const paidJoinEnabledForGame = (gameId) => {
-  if (readEnv("LK_PAID_SPLIT_JOIN_RECOVERY_ENABLED") !== "1" || !paidJoinBodyId(gameId)) return false;
+const paidJoinScopeForGame = (gameId) => {
+  if (readEnv("LK_PAID_SPLIT_JOIN_RECOVERY_ENABLED") !== "1") return null;
+  const scope = readEnv("LK_PAID_SPLIT_JOIN_RECOVERY_SCOPE");
+  if (scope === "all-legacy") return scope;
+  if (scope) return "invalid";
+  if (!paidJoinBodyId(gameId)) return null;
   const games = String(readEnv("LK_PAID_SPLIT_JOIN_RECOVERY_GAME_IDS") || "").split(",").map(id => id.trim());
-  return games.every(paidJoinBodyId) && games.includes(gameId);
+  return games.every(paidJoinBodyId) && games.includes(gameId) ? "selected" : null;
 };
-const paidJoinKey = (ctx) => JSON.stringify([ctx.paidJoinTenant, ctx.gameId, ctx.exerciseId, ctx.clientId]);
+const paidJoinCanonicalId = (id) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+  ? id.toLowerCase() : id;
+const paidJoinLegacyIdFilter = (id) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+  ? { $regex: "^" + paidJoinCanonicalId(id) + "$", $options: "i" } : id;
+const paidJoinActorExercise = (ctx) => ({
+  tenant: ctx.paidJoinTenant,
+  exerciseId: paidJoinLegacyIdFilter(ctx.exerciseId),
+  clientId: paidJoinLegacyIdFilter(ctx.clientId),
+});
+const paidJoinKey = (ctx) => JSON.stringify(ctx.paidJoinScope === "all-legacy"
+  ? ["exercise", ctx.paidJoinTenant, paidJoinCanonicalId(ctx.exerciseId), paidJoinCanonicalId(ctx.clientId)]
+  : [ctx.paidJoinTenant, ctx.gameId, ctx.exerciseId, ctx.clientId]);
 const paidJoinExact = (ctx, doc) => doc?._id === paidJoinKey(ctx)
   && doc.gameId === ctx.gameId && doc.exerciseId === ctx.exerciseId && doc.clientId === ctx.clientId && doc.tenant === ctx.paidJoinTenant;
 const paidJoinAgrees = (values, expected) => values.every(v => v == null || v === expected);
@@ -166,7 +181,10 @@ const paidJoinGameValid = (ctx, game) => {
     && !canonicalRosterEnabled && !Object.prototype.hasOwnProperty.call(game, "membershipMutation")
     && exerciseIds.length > 0 && exerciseIds.every(id => id === ctx.exerciseId)
     && game.archived !== true && game.status === "PAID" && split?.enabled === true
-    && game.settings?.isPrivate !== true && !paidJoinActorMatches(ctx, game.organizer)
+    // The existing private join link uses the exact opaque game ID. All-legacy
+    // mode preserves that entry point and verifies the actor through Viva.
+    && (ctx.paidJoinScope === "all-legacy" || game.settings?.isPrivate !== true)
+    && !paidJoinActorMatches(ctx, game.organizer)
     && Date.parse(game.booking?.timeFromIso) > Date.now()
     && Array.isArray(game.participants) && Array.isArray(game.waitlist) && Array.isArray(split.payments);
 };
@@ -262,6 +280,18 @@ const paidJoinReadState = (ctx) => {
     ctx.paidJoinName = [profile.firstName || profile.client?.firstName, profile.lastName || profile.client?.lastName]
       .filter(part => typeof part === "string").join(" ").trim().slice(0, 120) || "Игрок";
     ctx.paidJoin = true;
+    if (ctx.paidJoinScope === "all-legacy") {
+      // A selected-game attempt may predate the scope change. Its provider
+      // outcome must be reconciled before the exercise claim can start.
+      return paidJoinDb(ctx, "paid_join_prior_journal", "journal", "findOne", [
+        { ...paidJoinActorExercise(ctx), _id: { $ne: paidJoinKey(ctx) } }, { projection: { _id: 1 } },
+      ]);
+    }
+    return paidJoinDb(ctx, "paid_join_journal", "journal", "findOne", [{ _id: paidJoinKey(ctx) }]);
+  }
+
+  if (step === "paid_join_prior_journal") {
+    if (body !== null) return paidJoinPending();
     return paidJoinDb(ctx, "paid_join_journal", "journal", "findOne", [{ _id: paidJoinKey(ctx) }]);
   }
 
@@ -317,8 +347,8 @@ const paidJoinReadState = (ctx) => {
     const rows = body?.content;
     if (!isOk(msg.statusCode) || !Array.isArray(rows) || body.last !== true || body.totalElements !== rows.length
       || rows.some(b => !paidJoinBodyId(b?.id) || !paidJoinBodyId(b?.client?.id) || b.isCancelled !== false)
-      || new Set(rows.map(b => b.id)).size !== rows.length) return paidJoinPending();
-    if (rows.some(b => b.client.id === ctx.clientId)) {
+      || new Set(rows.map(b => paidJoinCanonicalId(b.id))).size !== rows.length) return paidJoinPending();
+    if (rows.some(b => paidJoinCanonicalId(b.client.id) === paidJoinCanonicalId(ctx.clientId))) {
       return fail(409, "У вас уже есть активная запись на эту игру в Viva. Проверьте её в личном кабинете или обратитесь в поддержку.", {
         code: "SPLIT_JOIN_ACTIVE_BOOKING",
       });

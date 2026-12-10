@@ -346,3 +346,99 @@ test('a configured pilot cannot change ordinary joins for games outside the immu
     upstream(harness(admitted(), true, cohort)({ access_token: 'service-fixture' }), 'GET', '/rooms/room-fixture');
   }
 });
+
+const allLegacy = { LK_PAID_SPLIT_JOIN_RECOVERY_SCOPE: 'all-legacy' };
+const exerciseClaimKey = JSON.stringify(['exercise', null, exercise, user]);
+
+function openExerciseJournal(call) {
+  upstream(call({ access_token: 'service-fixture' }), 'GET', '/profile');
+  const [prior] = db(call({ id: user, phone: profilePhone }), 'findOne', 'journal');
+  assert.deepEqual(prior, { tenant: null, exerciseId: exercise, clientId: user, _id: { $ne: exerciseClaimKey } });
+  const [current] = db(call(null), 'findOne', 'journal');
+  assert.deepEqual(current, { _id: exerciseClaimKey });
+}
+
+test('all-legacy mode claims the same exercise for public and private games even under different LK IDs', () => {
+  for (const [gameId, isPrivate] of [[target, false], ['game-alias-fixture', true]]) {
+    const call = harness(admitted({ gameId }), true, '', allLegacy);
+    openExerciseJournal(call);
+    db(call(null), 'find', 'games');
+    upstream(call([game({ id: gameId, settings: { isPrivate } })]), 'GET', '/bookings?showCancelled=false&page=0&size=100');
+    upstream(call(page()), 'GET', '/rooms/room-fixture');
+    const [claim] = db(call({ id: 'room-fixture' }), 'insertOne', 'journal');
+    assert.equal(claim._id, exerciseClaimKey);
+    assert.equal(claim.gameId, gameId);
+    upstream(call({ acknowledged: true, insertedId: exerciseClaimKey }), 'POST', '/exercises/exercise-fixture/bookings');
+  }
+  const alias = harness(admitted({ gameId: 'game-alias-fixture' }), true, '', allLegacy);
+  openExerciseJournal(alias);
+  stop(alias(row({ _id: exerciseClaimKey })));
+});
+
+test('all-legacy retains a prior selected-game attempt and defers canonical ownership', () => {
+  const prior = harness(admitted(), true, '', allLegacy);
+  upstream(prior({ access_token: 'service-fixture' }), 'GET', '/profile');
+  db(prior({ id: user, phone: profilePhone }), 'findOne', 'journal');
+  stop(prior({ _id: row()._id }));
+
+  const owned = harness(admitted(), true, '', { ...allLegacy, PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED: 'true' });
+  openExerciseJournal(owned);
+  db(owned(null), 'find', 'games');
+  stop(owned([game()]));
+});
+
+test('all-legacy replay projects an exact private game checkout only for the authenticated actor', () => {
+  const call = harness(admitted({ paymentRef: 'different-retry-fixture' }), true, '', allLegacy);
+  openExerciseJournal(call);
+  upstream(call(row({ _id: exerciseClaimKey })), 'GET', '/transactions/transaction-fixture');
+  upstream(call(providerTransaction()), 'GET', '/bookings/booking-fixture');
+  db(call(providerBooking()), 'find', 'games');
+  const [filter, change] = db(call([game({ settings: { isPrivate: true } })]), 'updateOne', 'games');
+  assert.deepEqual(filter.settings, { isPrivate: true });
+  assert.equal(change.$set.waitlist[0].id, user);
+  const out = call(ack);
+  assert.equal(out[1].payload.checkoutStored, true);
+  assert.equal(out[1].payload.paymentRef, firstRef);
+});
+
+test('an unrecognized explicit scope refuses checkout before a provider booking request', () => {
+  const out = harness(admitted(), true, target, { LK_PAID_SPLIT_JOIN_RECOVERY_SCOPE: 'wrong-scope' })({
+    access_token: 'fixture-service',
+  });
+  assert.equal(out[0], null);
+  assert.equal(out[1].statusCode, 503);
+  assert.equal(out[1].payload.details.code, 'SPLIT_JOIN_SCOPE_INVALID');
+});
+
+test('all-legacy fails closed for stored IDs outside the protected JOIN contract', () => {
+  const out = harness(admitted({ gameId: 'legacy.with.dot' }), true, '', allLegacy)({
+    access_token: 'fixture-service',
+  });
+  stop(out, 401);
+  assert.equal(out[1].payload.details.code, 'SPLIT_JOIN_AUTH_REQUIRED');
+});
+
+test('Viva UUID casing cannot create separate exercise claims or hide earlier attempts', () => {
+  const lower = 'dddddddd-abcd-abcd-abcd-dddddddddddd';
+  for (const id of [lower, lower.toUpperCase()]) {
+    const call = harness(admitted({ exerciseId: id }), true, '', allLegacy);
+    upstream(call({ access_token: 'service-fixture' }), 'GET', '/profile');
+    const [prior] = db(call({ id: user, phone: profilePhone }), 'findOne', 'journal');
+    assert.deepEqual(prior.exerciseId, { $regex: '^' + lower + '$', $options: 'i' });
+    const [current] = db(call(null), 'findOne', 'journal');
+    assert.equal(current._id, JSON.stringify(['exercise', null, lower, user]));
+  }
+});
+
+test('all-legacy inventory blocks preexisting active bookings with mixed-case actor IDs', () => {
+  const lower = 'dddddddd-abcd-abcd-abcd-dddddddddddd';
+  const call = harness(admitted({ clientId: lower }), true, '', allLegacy);
+  upstream(call({ access_token: 'service-fixture' }), 'GET', '/profile');
+  db(call({ id: lower, phone: profilePhone }), 'findOne', 'journal');
+  db(call(null), 'findOne', 'journal');
+  db(call(null), 'find', 'games');
+  upstream(call([game()]), 'GET', '/bookings?showCancelled=false&page=0&size=100');
+  const out = call(page(providerBooking({ client: { id: lower.toUpperCase() } })));
+  stop(out);
+  assert.equal(out[1].payload.details.code, 'SPLIT_JOIN_ACTIVE_BOOKING');
+});
