@@ -6,6 +6,9 @@ import {
 } from "../../utils/apiClient";
 import type { apiSubscription } from "../../utils/apiClient";
 import { BuySubscroptionCard } from "./BuySubscroptionCard";
+import { RA_BOOST_PRODUCT_ID } from "../../consts/subscriptionProductIds";
+import { createCabinetRaBoostPayment } from "../subscription-storefront/zeroCheckoutPayment";
+import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from "../subscription-storefront/zeroCheckoutSession";
 
 interface BuySubscriptionProps {
   isOpen: boolean;
@@ -59,6 +62,20 @@ export function BuySupscription({
     if (subscriptionId && (targetSub.id !== subscriptionId || !subscriptions?.some(item => item.id === subscriptionId))) return;
     purchaseInFlight.current = true; setBuying(true); setPurchaseError(null);
     try {
+      if (targetSub.id.trim().toLowerCase() === RA_BOOST_PRODUCT_ID) {
+        const session = checkoutSessionToken();
+        const buyerPhone = await resolveCheckoutPhone(session, true);
+        const result = await createCabinetRaBoostPayment(
+          buyerPhone,
+          { priceMinor: targetSub.cost, activationDays: targetSub.activationDays },
+          () => checkoutSessionToken() === session && checkoutTransportMatches(session),
+        );
+        if (result.status === "redirect") {
+          window.location.assign(result.paymentUrl);
+          return;
+        }
+        throw new Error(result.message);
+      }
       const response = await apiBuySubscroption(targetSub.id, phone, subscriptionId ? { retries: 0 } : {});
       if (response.data?.paymentUrl) {
         const url = new URL(response.data.paymentUrl);

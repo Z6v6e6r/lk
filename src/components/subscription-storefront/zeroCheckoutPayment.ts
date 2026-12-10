@@ -234,8 +234,12 @@ export function canOpenZeroOffer(key: string): boolean {
     : resolveZeroOffer(key) !== null;
 }
 
-export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Promise<ZeroOfferQuote> {
-  if ((key === 'ra-boost' && (!RA_BOOST_SALE_ENABLED || !isSubHabDirectCheckout(key)))
+export function loadZeroOfferQuote(key: string, signal?: AbortSignal): Promise<ZeroOfferQuote> {
+  return readZeroOfferQuote(key, signal);
+}
+
+async function readZeroOfferQuote(key: string, signal?: AbortSignal, cabinetRaBoost = false): Promise<ZeroOfferQuote> {
+  if ((key === 'ra-boost' && !cabinetRaBoost && (!RA_BOOST_SALE_ENABLED || !isSubHabDirectCheckout(key)))
     || (key === ORBIT_OFFER_KEY && !orbitSaleEnabled())) {
     throw new StorefrontPaymentError('Предложение недоступно.');
   }
@@ -247,7 +251,7 @@ export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Pro
   );
   try {
     if (product.error) throw new Error('Product unavailable');
-    const catalogue = isSubHabDirectCheckout(key) ? 'sub_hab' : undefined;
+    const catalogue = cabinetRaBoost || isSubHabDirectCheckout(key) ? 'sub_hab' : undefined;
     const quote = parseZeroLiveProductQuote(product.data, key, catalogue);
     if (key === 'friendship-two-hours') {
       const status = await request<unknown>('/lk/tournaments/summer-subscription/status?counterKey=friendship_two_hours',
@@ -368,14 +372,30 @@ function bankUrl(value: string): string {
   return url.toString();
 }
 
+/** The cabinet and bank return must share browser storage on the same origin. */
+export function createCabinetRaBoostPayment(phone: string, quote: ZeroOfferQuote, canProceed: () => boolean) {
+  const page = new URL(window.location.href);
+  if (!['https://padlhub.ru', 'https://www.padlhub.ru'].includes(page.origin)) {
+    throw new StorefrontPaymentError('Откройте личный кабинет на padlhub.ru, чтобы оформить РАбусту.');
+  }
+  const returnUrl = appendCurrentAuthModeToNavigableUrl(new URL('/sub_hab?phCheckoutReturn=ra-boost', page.origin)).href;
+  return createZeroPaymentAttempt('ra-boost', phone, quote.priceMinor, canProceed, quote, undefined, returnUrl);
+}
+
+export function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote) {
+  return createZeroPaymentAttempt(key, phone, expectedPrice, canProceed, expectedQuote, promoQuote);
+}
+
 /** All creates follow an explicit trusted card gesture or authenticated dialog confirmation.
  * Durable markers contain no phone, access token or bank URL and never expire on ambiguity.
  */
-export async function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote) {
+async function createZeroPaymentAttempt(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote, cabinetRaBoostReturnUrl?: string) {
   const offer = resolveZeroOffer(key);
   if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || (promoQuote ? expectedPrice < 0 : expectedPrice <= 0)) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
   if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
-  const subHabDirect = usesStrictDirectCheckout(key);
+  const cabinetRaBoost = cabinetRaBoostReturnUrl !== undefined;
+  const verifyInvoice = cabinetRaBoost || usesStrictDirectCheckout(key) || isSubHabRecoveryOffer(key);
+  const recordAmount = cabinetRaBoost || isSubHabRecoveryOffer(key);
   const sharedProductId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
   if (promoQuote && (!isSubHabRecoveryOffer(key) || !canOpenZeroOffer(key)
     || promoQuote.productId !== sharedProductId || promoQuote.toPayMinor !== expectedPrice
@@ -384,7 +404,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
   }
   const create = () => navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     if (!lock || hasZeroAttempt(key)) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
-    const quote = await loadZeroOfferQuote(key);
+    const quote = await readZeroOfferQuote(key, undefined, cabinetRaBoost);
     let price = quote.priceMinor;
     if (promoQuote) {
       const currentPromo = await previewSubscriptionPromoCode(promoQuote.productId, phone, promoQuote.promoCode);
@@ -403,8 +423,8 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
     const ownerBinding = (await subscriptionPromoAttemptKey(sharedProductId || key, phone)).split(':').pop()!;
     if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
     const attempt: Attempt = { key, paymentRef: `zero-${window.crypto.randomUUID()}`, state: 'pending', ownerBinding,
-      ...(isSubHabRecoveryOffer(key) ? { amountMinor: price } : {}) };
-    const returnUrl = buildZeroReturnUrl(key);
+      ...(recordAmount ? { amountMinor: price } : {}) };
+    const returnUrl = cabinetRaBoostReturnUrl ?? buildZeroReturnUrl(key);
     try { saveAttempt(attempt); }
     catch { throw new StorefrontPaymentError('Разрешите сохранение данных сайта, чтобы продолжить оформление.'); }
     let rejectedBeforeCreate = false;
@@ -446,7 +466,6 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const transactionId = ids[0];
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
-        const verifyInvoice = subHabDirect || isSubHabRecoveryOffer(key);
         const legacySettled = !promoQuote && key !== ORBIT_OFFER_KEY && paid === true && toPay === 0;
         const priceMismatch = toPay !== price && !legacySettled;
         const unverifiedInvoice = priceMismatch || (verifyInvoice && (!transactionId || (paid === true && Boolean(paymentUrl))))

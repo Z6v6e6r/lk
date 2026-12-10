@@ -1318,6 +1318,59 @@ test('РАбуста sends exactly the standalone weekly product once at 8 800 �
   assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'ra-boost');
 });
 
+test('cabinet RA Boost and storefront return use the same verified invoice without another create', async () => {
+  const transactionId = '00000000-0000-4000-8000-000000000033';
+  const paymentUrl = 'https://pay.vivacrm.ru/fixture';
+  const quote = { priceMinor: 880000, activationDays: 1 };
+  let resumed = 0;
+  const f = zeroFixture({
+    RA_BOOST_SALE_ENABLED: false,
+    SUB_HAB_RECOVERY_ENABLED: true,
+    isSubHabDirectRecoveryProduct: (id: string) => id === RA_BOOST_PRODUCT_ID,
+    readSubHabCheckoutState: async (id: string, tx: string, amount: number) => {
+      assert.equal(id, RA_BOOST_PRODUCT_ID);
+      assert.equal(tx, transactionId);
+      assert.equal(amount, quote.priceMinor);
+      resumed++;
+      return { state: 'active', paymentUrl };
+    },
+  });
+  f.globals.window.location.href = 'https://www.padlhub.ru/lk_new?code=private&offer=ra-promo#cabinet';
+  f.setResult({ data: { transactionId, paymentUrl, toPay: quote.priceMinor } });
+
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, { ...quote, priceMinor: 870000 }, () => true));
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.stored.size, 0);
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => false));
+  assert.equal(f.writes.length, 0);
+  const created = await f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => true);
+  assert.equal(created.status, 'redirect');
+  assert.equal(created.paymentUrl, paymentUrl);
+
+  const [productId, phone, options] = f.writes[0];
+  const returnUrl = 'https://www.padlhub.ru/sub_hab?phCheckoutReturn=ra-boost&authMode=viva';
+  assert.equal(productId, RA_BOOST_PRODUCT_ID);
+  assert.equal(phone, fixturePhone);
+  assert.equal(options.expectedAmountMinor, quote.priceMinor);
+  assert.equal(options.successUrl, returnUrl);
+  assert.equal(options.failUrl, returnUrl);
+  assert.equal(options.retries, 0);
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => true));
+  const attempt = JSON.parse(f.stored.get('padlhub_zero_checkout_attempt_v1:ra-boost')!);
+  assert.equal(attempt.transactionId, transactionId);
+  assert.equal(attempt.amountMinor, quote.priceMinor);
+  assert.match(attempt.ownerBinding, /^[a-f0-9]{64}$/);
+
+  f.globals.window.location.href = returnUrl;
+  assert.equal((await f.adapter.resumeZeroPayment('ra-boost', 'another-account', () => true)).status, 'pending');
+  assert.equal(resumed, 0);
+  const resume = await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true);
+  assert.equal(resume.status, 'redirect');
+  assert.equal(resume.paymentUrl, paymentUrl);
+  assert.equal(resumed, 1);
+  assert.equal(f.writes.length, 1);
+});
+
 test('РАбуста refuses variant and partner pages or drifted terms before creating an attempt', async () => {
   const quote = { priceMinor: 880000, activationDays: 1 };
   for (const page of ['/spb2', '/sub_hab?variant=atlanty', '/sub_hab?plans=ra,academy', '/sub_hab?offer=ra-promo']) {
