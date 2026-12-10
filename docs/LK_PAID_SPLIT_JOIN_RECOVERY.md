@@ -25,7 +25,10 @@ actor's complete Viva transaction page and recover a unique transaction bound to
 the exact booking and charge. A lost booking acknowledgement or an incomplete,
 ambiguous or contradictory provider read remains pending. It does not send another
 booking or transaction request. Partial attempts of this kind require reconciliation.
-The change has no backfill for existing untracked orphan bookings.
+For an existing untracked booking, the complete active Viva booking list blocks
+a new booking and returns `SPLIT_JOIN_ACTIVE_BOOKING` without identifying the
+orphan booking or returning a checkout URL. Existing orphan bookings require
+separate reconciliation.
 
 When recovery first finds an already expired checkout on an active booking, it
 projects the exact attempt without a usable link so existing cleanup can process it.
@@ -46,7 +49,9 @@ node scripts/patch_live_paid_join_recovery.mjs /absolute/private/workspace /abso
 The candidate changes the primary join prepare and split router function nodes and
 adds a private Mongo dispatch, two Mongo nodes, and a scoped storage error handler.
 The router reuses the active game's Mongo client configuration. Inputs must match
-reviewed node hashes. A fresh review is required when those nodes drift. The candidate
+reviewed node hashes. The builder recognizes the reviewed primary router from
+147 as of 10 December 2026 and the original pilot preimage. A fresh review is
+required when those nodes drift. The candidate
 does not alter public game reads, PAY confirmation, split leave or timeout cleanup.
 
 This candidate stays inactive unless `LK_PAID_SPLIT_JOIN_RECOVERY_ENABLED=1`
@@ -54,8 +59,13 @@ and `LK_PAID_SPLIT_JOIN_RECOVERY_GAME_IDS` lists the exact game IDs, separated b
 commas. There is no wildcard. Select legacy public split games for the pilot.
 Unselected games keep their existing path. A selected game is still checked against
 the journal if it becomes private; it fails closed until its configuration is resolved.
-A coordinated release must verify the
-legacy roster owner configuration, paired frontend, existing cleanup behavior,
+Admission and projection defer while a membership mutation holds the game.
+The projection CAS also checks this lock so that a leave starting between the
+read and the write cannot be overwritten. The pilot requires both server flags
+`PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED` and `PADLHUB_LEGACY_ROSTER_PATCH_GUARD_ENABLED`
+to be disabled. Either active flag defers checkout admission and projection.
+Verify that the paired frontend also has `VITE_LEGACY_ROSTER_BRIDGE_ENABLED`
+disabled. A coordinated release must verify existing cleanup behavior,
 Mongo replica-set write concern and provider response shapes with an isolated
 rehearsal. Public and private games, subscription/create requests, and alternate
 tenant flows must not share unreviewed authority. Do not disable the flag or remove a game from
