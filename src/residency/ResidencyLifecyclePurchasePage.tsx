@@ -329,7 +329,7 @@ function ResidencyLifecycleSession() {
       <hr className="ph-residency-divider" />
       <ul className="ph-residency-benefits">
         <li><strong>30%</strong><span>Скидка на создание / участие в игре</span></li>
-        <li><strong>50%</strong><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>
+        <li><strong>50%</strong><span>Скидка на форматы: игра + тренер, групповые тренировки, Лига «Время на друзей», турниры ПадлхАБ</span></li>
       </ul>
 
       {phase === "loading" && <p role="status">Проверяем доступ и условия…</p>}
