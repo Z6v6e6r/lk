@@ -25,6 +25,7 @@ import {
   type UserProfileType,
 } from "./apiClient";
 import { isStableTournamentClientId } from "./tournamentRosterSearch";
+import { matchGroupVisit, type GroupVisit } from "./groupVisitConfirmation";
 import { readAuthToken } from "./authTokenStorage";
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin";
 import { isTrialGroupTraining, trialGroupCheckoutOperationId, clearTrialGroupCheckoutOperations } from "./trialGroupTraining";
@@ -2370,6 +2371,22 @@ export async function apiReadTournamentPaymentStatus(
   return registration;
 }
 
+export async function apiReadGroupVisit(visit: GroupVisit, signal: AbortSignal) {
+  const session = readAuthToken();
+  if (!session || signal.aborted) return null;
+  const options = { method: "GET", auth: true, retries: 0, cache: "no-store", signal } as const;
+  const [profile, bookings] = await Promise.all([
+    request<UserProfileType>(`/end-user/api/v1/${TENANT_KEY}/profile`, options),
+    request<unknown>(`/end-user/api/v2/${TENANT_KEY}/bookings?size=1000`, options),
+  ]);
+  if (signal.aborted || session !== readAuthToken() || profile.error || profile.status !== 200 || profile.data?.id !== visit.clientId
+    || bookings.error || bookings.status !== 200) return null;
+  const row = matchGroupVisit(extractItems(bookings.data), visit);
+  if (!row || readVivaPaymentPaidState(row) === false || extractPaymentUrl(row)) return null;
+  const registration = normalizeVivaOwnBookingRegistration(row);
+  return registration?.status === "REGISTERED" && registration.bookingId ? registration : null;
+}
+
 export async function apiFetchTournamentVivaMyRegistration(
   exerciseId: string,
   options: { checkTwoHourTournamentPayment?: boolean } = {},
@@ -2900,7 +2917,10 @@ export async function apiFetchTournamentVivaPublicCheckout(
   };
 }
 
+type TournamentTransactionResponse = ApiResult<TournamentVivaTransactionResult> & { pendingVisit?: GroupVisit };
+
 type CreateTournamentVivaTransactionParams = {
+  groupVisitReadback?: boolean;
   preservePendingTournamentPayment?: boolean;
   exerciseId: string;
   checkoutContext?: "tournament";
@@ -3137,7 +3157,7 @@ function getTournamentSubscriptionRejoinTracker(): SubscriptionRejoinTracker {
 
 async function apiCreateTournamentVivaBookingFromSubscription(
   params: CreateTournamentVivaTransactionParams,
-): Promise<ApiResult<TournamentVivaTransactionResult>> {
+): Promise<TournamentTransactionResponse> {
   const targetDate =
     resolveSubscriptionCategoryDailyLimitDateFromEvent(params.exercise)
     || resolveSubscriptionCategoryDailyLimitDateFromEvent(params.tournament);
@@ -3236,6 +3256,15 @@ async function apiCreateTournamentVivaBookingFromSubscription(
   }
   const gatewayState = pickString(response.data, ["state"]);
   const bookingId = pickString(response.data, ["bookingId", "id"]);
+  if (params.groupVisitReadback && params.clientId && response.status === 202
+    && gatewayState === "PENDING_CONFIRMATION" && !bookingId && isRecord(response.data)
+    && response.data.operationId === idempotencyKey && response.data.exerciseId === params.exerciseId
+    && response.data.ok === true && response.data.paymentUrl == null && response.data.toPayMinor == null
+    && response.data.toPay == null && response.data.paymentPending == null
+    && response.data.paid == null && response.data.transactionId == null) {
+    return { data: null, error: null, status: 202,
+      pendingVisit: { clientId: params.clientId, exerciseId: params.exerciseId, subscriptionId: clientSubscriptionId } };
+  }
   if (gatewayState !== "CONFIRMED" || !bookingId) {
     return {
       data: null,
@@ -3412,7 +3441,7 @@ function rememberTournamentCheckoutSuccessor(initialKey: string, previousKey: st
 
 export async function apiCreateTournamentVivaTransaction(
   params: CreateTournamentVivaTransactionParams,
-): Promise<ApiResult<TournamentVivaTransactionResult>> {
+): Promise<TournamentTransactionResponse> {
   if ((isSpanishTrainingExercise(params.exercise) || isSpanishTrainingExercise(params.tournament))
     && (params.product.source === "subscription" || params.product.source === "client-subscription"
       || params.product.groupDiscountQuote || params.product.tournamentDiscountQuote

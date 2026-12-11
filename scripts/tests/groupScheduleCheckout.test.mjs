@@ -14,6 +14,9 @@ import {
   normalizeGroupSchedulePromoCode,
 } from "../../src/utils/groupSchedulePromo.ts";
 import { isTrialGroupTraining, trialGroupCheckoutOperationId } from "../../src/utils/trialGroupTraining.ts";
+import {
+  beginGroupVisit, endGroupVisit, forgetGroupVisit, matchGroupVisit, pendingGroupVisit, rememberGroupVisit,
+} from "../../src/utils/groupVisitConfirmation.ts";
 import { getGroupScheduleOwnedSubscriptions } from "../../src/utils/groupScheduleOwnedPacks.ts";
 import { hasGroupTrainingSubscriptionEvidence } from "../../src/utils/groupScheduleSubscriptionOffer.ts";
 import { resolveSubscriptionUsageDisplay } from "../../src/utils/subscriptionValidity.ts";
@@ -193,7 +196,7 @@ function paymentOptions(overrides = {}) {
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
-    trialBookingBlocked: false, checkout: current, selectedTraining: training,
+    trialBookingBlocked: false, awaitingVisit: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
     ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],
@@ -287,6 +290,7 @@ test("booking callback forwards the promo unchanged and cannot bypass trial elig
   for (const blocked of [false, true]) {
     const calls = [];
     const complete = callback("completeRegistration", {
+      pendingGroupVisit: () => null, beginGroupVisit, endGroupVisit,
       checkLevel: async () => true, registrationRequestIdRef: { current: 1 },
       subscriptionUsageShadowEnabled: false, selectedId: training.id,
       TRIAL_GROUP_CHECKOUT_ENABLED: true, isTrialGroupTraining: () => true,
@@ -829,4 +833,124 @@ test("kids training transaction rejects stale adult discounts and keeps the orig
     { visit: "fixture-kids-visit" },
     { visit: "fixture-piter-visit" },
   ]);
+});
+
+const visit = { clientId: profile.id, exerciseId: training.id, subscriptionId: "trial-instance" };
+const weekly = { ...product("client-subscription", visit.subscriptionId), type: "SUBSCRIPTION",
+  name: "РА пробная неделя", raw: { clientSubscriptionId: visit.subscriptionId, visitsLeft: 3 } };
+const ownVisit = { id: "fixture-booking", exercise: { id: training.id }, client: profile,
+  clientSubscriptionId: weekly.id, paymentType: "SUBSCRIPTION", isCancelled: false };
+
+test("trial week gives one owned action, no upsell, no booking action when exhausted or pending", () => {
+  const ownedSubscriptions = getGroupScheduleOwnedSubscriptions([weekly], []);
+  assert.deepEqual(ownedSubscriptions, [weekly]);
+  const html = renderToStaticMarkup(paymentOptions({ ownedSubscriptions, proTrainingSelected: false,
+    resolveSubscriptionUsageDisplay, shouldShowSubscriptionPurchaseLink: !hasGroupTrainingSubscriptionEvidence([weekly], []) }));
+  assert.match(html, /РА пробная неделя/);
+  assert.doesNotMatch(html, /БЕСПЛАТНО по подписке/);
+  assert.deepEqual(getGroupScheduleOwnedSubscriptions([{ ...weekly, raw: { visitsLeft: 0 } }], []), []);
+  assert.equal(paymentOptions({ ownedSubscriptions, awaitingVisit: true }), false);
+});
+
+test("only one active booking for this exercise and subscription can confirm a visit", () => {
+  assert.equal(matchGroupVisit([ownVisit], visit), ownVisit);
+  assert.ok(matchGroupVisit([{ id: "direct", exerciseId: training.id, subscription: { id: weekly.id } }], visit));
+  for (const change of [{ client: { id: "other" } }, { clientId: "other" }, { exerciseId: "other" },
+    { clientSubscriptionId: "other" }, { clientSubscription: { id: "other" } }, { id: "" },
+    { bookingId: "other" }, { isCancelled: true }, { canceled: true }, { cancellationDate: "yesterday" },
+    { archived: true }, { status: "CANCELLED" }, { bookingStatus: "WAITLIST" }, { status: "PENDING" },
+    { paid: false }, { settled: false }, { paymentType: "CARD" }, { exercise: { id: training.id, cancelled: true } }]) {
+    assert.equal(matchGroupVisit([{ ...ownVisit, ...change }], visit), null, JSON.stringify(change));
+  }
+  assert.equal(matchGroupVisit([ownVisit, ownVisit], visit), null);
+  assert.equal(matchGroupVisit([], visit), null);
+});
+
+test("group visit issues one POST and binds the pending result to this attempt, excluding uncertain payment", async () => {
+  const fn = find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === "apiCreateTournamentVivaBookingFromSubscription");
+  for (const variant of ["valid", "other-exercise", "other-attempt", "payment", "charge", "denied"]) {
+    let calls = 0;
+    const book = evaluate(fn.getText(api), {
+      resolveSubscriptionCategoryDailyLimitDateFromEvent: () => null,
+      resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
+      pickSubscriptionLookupId: raw => raw.clientSubscriptionId,
+      getTournamentSubscriptionRejoinTracker: () => ({ resolve: id => id, rememberReleased() {} }),
+      getServ2Origin: () => "https://fixture.invalid",
+      pickString: (row, keys) => keys.map(k => row?.[k]).find(Boolean),
+      isRecord: value => value && typeof value === "object",
+      normalizeConfirmedSubscriptionBookingPayment: () => null,
+      request: async (url, options) => {
+        calls++;
+        assert.equal(options.method, "POST");
+        assert.equal(options.retries, 0);
+        assert.equal(JSON.parse(options.body).clientSubscriptionId, weekly.id);
+        if (variant === "denied") return { status: 409, error: { status: 409 } };
+        if (variant === "payment") return { status: 201, data: { state: "CONFIRMED", bookingId: "existing", toPayMinor: 100 } };
+        return { status: 202, data: { ok: true, state: "PENDING_CONFIRMATION",
+          ...(variant === "charge" ? { toPayMinor: 100 } : {}),
+          operationId: variant === "other-attempt" ? "other" : new URL(url, "https://fixture.invalid").searchParams.get("operationId"),
+          exerciseId: variant === "other-exercise" ? "other" : training.id } };
+      },
+    });
+    const result = await book({ clientId: profile.id, exerciseId: training.id, product: weekly, groupVisitReadback: true });
+    assert.equal(calls, 1);
+    assert.deepEqual(result.pendingVisit, variant === "valid" ? visit : undefined);
+    if (variant !== "valid") assert.ok(result.error);
+  }
+});
+
+test("readback uses fresh authenticated GETs and rejects changed identity or payment uncertainty", async () => {
+  const fn = find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === "apiReadGroupVisit");
+  for (const variant of ["ok", "changed", "foreign", "failed", "unpaid", "link"]) {
+    const calls = [];
+    let session = "initial";
+    const read = evaluate(fn.getText(api).replace(/^export /, ""), {
+      TENANT_KEY: "fixture", readAuthToken: () => session, matchGroupVisit, extractItems: data => data.content,
+      readVivaPaymentPaidState: () => variant === "unpaid" ? false : null,
+      extractPaymentUrl: () => variant === "link" ? "https://fixture.invalid/pay" : null,
+      normalizeVivaOwnBookingRegistration: row => ({ status: "REGISTERED", bookingId: row.id }),
+      request: async (path, options) => {
+        calls.push(path);
+        assert.equal(options.method, "GET");
+        assert.equal(options.cache, "no-store");
+        assert.equal(options.auth, true);
+        if (path.endsWith("/profile")) return { status: 200, data: variant === "foreign" ? { id: "other" } : profile };
+        if (variant === "changed") session = "other";
+        return { status: variant === "failed" ? 503 : 200, data: { content: [ownVisit] } };
+      },
+    });
+    const result = await read(visit, new AbortController().signal);
+    assert.equal(result?.bookingId, variant === "ok" ? ownVisit.id : undefined);
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].endsWith("/bookings?size=1000"));
+  }
+});
+
+test("double click and reopening a pending group visit cannot submit a second booking", async () => {
+  let calls = 0;
+  let finish;
+  const submitted = new Promise(resolve => { finish = resolve; });
+  const complete = callback("completeRegistration", {
+    subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+    checkLevel: async () => true, registrationRequestIdRef: { current: 1 }, isGroupScheduleTournament: () => false,
+    beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
+    setDetailError() {}, setActionLoading() {}, setActionMessage() {}, setPendingVisit() {},
+    buildPaymentReturnUrls: () => ({}), apiCreateTournamentVivaTransaction: async params => {
+      calls++;
+      assert.equal(params.groupVisitReadback, true);
+      return submitted;
+    },
+  });
+  const first = complete(training, checkout(), weekly);
+  await complete(training, checkout(), weekly);
+  await complete(training, checkout(), product("one-time"));
+  finish({ status: 202, pendingVisit: visit });
+  await first;
+  await complete(training, checkout(), product("one-time"));
+  await complete(training, checkout(), weekly);
+  assert.equal(calls, 1);
+  assert.equal(pendingGroupVisit("other", training.id), null);
+  assert.equal(pendingGroupVisit(profile.id, "other"), null);
+  forgetGroupVisit(visit);
+  assert.equal(pendingGroupVisit(profile.id, training.id), null);
 });
