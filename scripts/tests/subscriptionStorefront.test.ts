@@ -405,9 +405,9 @@ test('storefront checks the two-hour Viva product separately from summer counter
 
 test('two-hour card shares the eight-active-bookings limit', () => {
   const source = readFileSync(new URL('../../src/components/subscription-storefront/presentation.ts', import.meta.url), 'utf8');
-  assert.match(source, /'monthly-two-hours':[\s\S]*?До 8 активных записей/);
+  assert.match(source, /'monthly-two-hours':[\s\S]*?\bplanning,/);
   const twoHourCopy = source.slice(source.indexOf("'monthly-two-hours':"));
-  assert.match(twoHourCopy, /id: 'friends-time', icon: 'friends-time', label: '«Время на друзей»'/);
+  assert.match(twoHourCopy, /id: 'friends-time', icon: 'friends-time', label: 'Лига «Время на друзей»'/);
   assert.doesNotMatch(twoHourCopy, /one-event-a-day|discount-only/);
 });
 
@@ -517,7 +517,7 @@ test('card copy follows the approved daily-hour headings, footer note and five-v
   assert.match(presentationSource, /kind: 'note'/);
   assert.match(presentationSource, /energy5: \{\s*label: 'Абонемент «Энергия 5»',\s*shortLabel: 'Энергия',\s*labelKind: 'plain',/);
   assert.match(presentationSource, /title: 'Форматы на выбор:'/);
-  assert.match(presentationSource, /label: 'До 8 активных записей'/);
+  assert.match(presentationSource, /label: 'До 8 активных записей одновременно'/);
   assert.doesNotMatch(presentationSource, /на 2 недели вперёд/);
   // The five-visit pass has no booking limit, so it must not reuse the note.
   const energy5Block = presentationSource.slice(
@@ -694,11 +694,11 @@ test('patriots checkout fails closed when the Viva subscription id is absent', (
   assert.equal(adapter.resolveStorefrontBillingTarget(PATRIOTS_PLAN_ID, 'monthly'), null);
 });
 
-test('atlanty card is titled ДРУЖБА.АТЛАНТЫ and reuses the friendship benefits', () => {
+test('atlanty card is titled ДРУЖБА.АТЛАНТЫ and omits the unverified booking limit', () => {
   const source = readFileSync(new URL('../../src/components/subscription-storefront/presentation.ts', import.meta.url), 'utf8');
   assert.match(source, /label: 'ДРУЖБА\.АТЛАНТЫ'/);
   assert.match(source, /shortLabel: 'Дружба\. Атланты'/);
-  assert.match(source, /atlantyPlanPresentation: SummerPlanPresentation = \{[\s\S]*?benefitGroups: friendshipBenefits,/);
+  assert.match(source, /atlantyPlanPresentation: SummerPlanPresentation = \{[\s\S]*?benefitGroups: friendshipBenefits\.filter\(group => group\.id !== planning\.id\),/);
   const cardSource = readFileSync(new URL('../../src/components/subscription-storefront/SubscriptionPlanCard.tsx', import.meta.url), 'utf8');
   assert.match(cardSource, /subscription-card__price-compare/);
   assert.match(cardSource, /priceCompareMinor/);

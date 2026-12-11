@@ -95,7 +95,7 @@ export function subHabAdditionalPlans(
         priceMinor: canBuyRaBoost ? prices.raBoostCheckout : null,
         informationalPriceMinor: prices.raBoost ?? undefined,
         ctaDisabled: !canBuyRaBoost,
-        ctaLabel: canBuyRaBoost ? 'Купить РАбуста' : 'Пока недоступно',
+        ctaLabel: canBuyRaBoost ? 'Оформить подписку' : 'Пока недоступно',
         statusMessage: 'Условия подписки «РА» на 7 дней',
       }],
     },

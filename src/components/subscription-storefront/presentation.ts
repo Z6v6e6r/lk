@@ -12,7 +12,7 @@ export const discounts: SubscriptionBenefitGroup = {
       id: 'other-discount',
       badge: '50%',
       label:
-        'Скидка на форматы: игра + тренер, групповые тренировки, «Время на друзей», турниры ПадлхАБ',
+        'Скидка на форматы: игра + тренер, групповые тренировки, Лига «Время на друзей», турниры ПадлхАБ',
     },
   ],
 };
@@ -20,7 +20,7 @@ export const discounts: SubscriptionBenefitGroup = {
 const planning: SubscriptionBenefitGroup = {
   id: 'booking-limit',
   title: 'Планирование:',
-  items: [{ id: 'active-bookings', label: 'До 8 активных записей' }],
+  items: [{ id: 'active-bookings', label: 'До 8 активных записей одновременно' }],
   kind: 'note',
 };
 
@@ -42,7 +42,7 @@ export const fullBenefits: readonly SubscriptionBenefitGroup[] = [
       { id: 'game', icon: 'game', label: 'Создание / участие в игре' },
       { id: 'training', icon: 'training', label: 'Игра + тренер' },
       { id: 'group', icon: 'group', label: 'Групповые тренировки' },
-      { id: 'friends-time', icon: 'friends-time', label: '«Время на друзей»' },
+      { id: 'friends-time', icon: 'friends-time', label: 'Лига «Время на друзей»' },
       { id: 'tournament', icon: 'tournament', label: 'Турниры ПадлхАБ' },
     ],
   },
@@ -157,7 +157,7 @@ export const atlantyPlanPresentation: SummerPlanPresentation = {
   shortLabel: 'Дружба. Атланты',
   labelKind: 'plain',
   tagTone: '#49d8a1',
-  benefitGroups: friendshipBenefits,
+  benefitGroups: friendshipBenefits.filter(group => group.id !== planning.id),
 };
 
 
@@ -167,12 +167,10 @@ export const friendshipVariantBenefits: Readonly<Record<string, readonly Subscri
     { id: 'daily-two-hours', title: '2 часа в день:',
       items: [
         { id: 'game', icon: 'game', label: 'Создание / участие в игре' },
-        { id: 'friends-time', icon: 'friends-time', label: '«Время на друзей»' },
+        { id: 'friends-time', icon: 'friends-time', label: 'Лига «Время на друзей»' },
       ] },
     { ...discounts, title: 'СВЕРХ 2-ух ЧАСОВ:' },
-    { ...planning, items: [
-      { id: 'active-bookings', label: 'До 8 активных записей' },
-    ] },
+    planning,
   ],
   annual: friendshipBenefits,
 };
