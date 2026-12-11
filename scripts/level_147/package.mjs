@@ -18,12 +18,12 @@ const outputs = {
     stop: '76d8d4ef711b4bbe68f55d1922be6ea6a85ba2d710807395dbd87f217744ac1e',
   },
   'TRAINING': {
-    forward: '86b367097d415bcd5cf01b7bae3fd1570c103d86dffe56481b81d9b263d1ee7f',
-    stop: '6f461f012604b0822404512ad5f0614f4eb107312dece17830c6f7eff0c205b4',
+    forward: 'fd513812f0bf1cf6fecf878eba60ececbdc65066b5d88ed4b66db023bf36f5bc',
+    stop: '3f0e2dfc19ad875f0b3ed8cb3c3595341f857cdddda5e1da84a6b8913eb5b2e9',
   },
   'TRAINING-PD': {
     forward: 'd17d190ebd323870cbd63f72d57da760199a1b89b19b5551fc98f56207a2c263',
-    stop: 'fa221e67f4bbb2441692650d59822e27398d784f814a60b59a7600a0461b1977',
+    stop: '0f8d49d307ba702be91d51de141021cbdad99305f62c9a596677bc66ba0634ea',
   },
 };
 

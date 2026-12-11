@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { composeLevelTrainingSignedOwner, trainingCanonicalId, trainingSignedOwnerParent } from '../compose_level_training_signed_owner.mjs';
-import { managedTrainingRouter } from '../lib/levelManagedTrainingSource.mjs';
+import { managedTrainingPrepare, managedTrainingRouter } from '../lib/levelManagedTrainingSource.mjs';
 import { buildExactGraphContract, sha256, validateReviewedFlowContract } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
 export const stock = 'd9fd7071169f75b7adc45336205e1dea8d01a9138eba401f888fafd515fb6631';
@@ -54,8 +54,7 @@ function orbit(source) {
 
 const gameIds = ['lk_split_create_result_handler_20261113', 'lk_whole_court_checkout_router_20261122',
   'lk_whole_court_checkout_verify_20261122', 'lk_level_whole_court_prepare_post', 'lk_level_whole_court_prepare'];
-const trainingIds = ['options', 'prepare', 'finalize'].map(trainingCanonicalId).concat(
-  ['lk_level_managed_training_post', 'lk_level_managed_training_verify', 'lk_level_cup_training_post', 'lk_level_cup_training_verify']);
+const trainingIds = ['lk_level_managed_training_post', 'lk_level_managed_training_verify', 'lk_level_cup_training_post', 'lk_level_cup_training_verify'];
 const padelIds = ['adapt', 'mongo', 'prepare', 'response'].map(s => 'pd5245_mutation_' + s);
 
 // Project only the accepted route-specific nodes. The shared router must
@@ -77,6 +76,20 @@ export function compose({ live, parent, combined, route, phase, padelDay = false
     nodes.set(id, all.get(id));
   }
   for (const id of late) nodes.set(id, base.find(n => n.id === id));
+  if (!game) {
+    // The combined STOP prepare/finalizer also block GAME. Build these from the
+    // standalone owner so stopping TRAINING cannot intercept unrelated JOINs.
+    const prepare = nodes.get(trainingCanonicalId('prepare'));
+    prepare.func = managedTrainingPrepare(prepare.func);
+    const finalize = nodes.get(trainingCanonicalId('finalize'));
+    finalize.func = readFileSync(new URL('../nodered_training_registration_nodes/managed_finalize.js', import.meta.url), 'utf8')
+      + '\n' + finalize.func;
+    if (!padelDay) {
+      for (const n of JSON.parse(live)) if (n.id.startsWith('pd5245_')) nodes.set(n.id, n);
+      nodes.delete('pd5245_level_evaluate');
+      nodes.delete('pd5245_level_evaluate_catch');
+    }
+  }
   const router = nodes.get(gateway);
   router.func = orbit(game ? router.func : managedTrainingRouter(router.func, phase === 'stop'));
   const graph = [...nodes.values()];
