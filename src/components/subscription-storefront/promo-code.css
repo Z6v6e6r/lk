@@ -25,3 +25,6 @@
 .subscription-code-controls input { box-sizing: border-box; color: #171717; background: #fff; }
 
 .subscription-code-overlay .subscription-auth-block { box-sizing: border-box; }
+
+/* The community detail modal remains open behind its purchase dialog. */
+.subscription-code-overlay[data-cabinet-promo] { z-index: 10031; }

@@ -34,6 +34,8 @@ function render(actor, transport, mode = 'cabinet-ra-boost') {
 
 test('standalone cabinet promo opens only for matching checkout and transport sessions', () => {
   assert.match(render('A', 'A'), /Введите промокод/);
+  assert.match(render('A', 'A'), /data-cabinet-promo/);
+  assert.doesNotMatch(render('A', 'A', 'orbit-preview'), /data-cabinet-promo/);
   for (const html of [render(null, null), render('A', 'B')]) {
     assert.match(html, /Войдите в личный кабинет/);
     assert.doesNotMatch(html, /Введите промокод|AUTH_FORM/);
