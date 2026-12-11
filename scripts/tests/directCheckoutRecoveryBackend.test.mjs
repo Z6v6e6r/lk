@@ -211,7 +211,7 @@ test('new RA provider reads have a bounded process-wide admission budget', () =>
  }
 });
 
-test('Orbit recovery accepts both issued prices only for a provider-confirmed expired invoice', () => {
+test('Orbit v3 resumes the original unpaid link without writes and archives only confirmed expiry', () => {
  const tx = {
   ...transaction, transactionFormat: 'SUBSCRIPTION',
   products: [{ ...transaction.products[0], id: '0812fb95-970a-43ad-8475-eb3c1f48f5dd' }],
@@ -250,10 +250,31 @@ test('Orbit recovery accepts both issued prices only for a provider-confirmed ex
    const active = structuredClone(invoice);
    active.cardPaymentInfo = { ...active.cardPaymentInfo, status: 'NEW', declineOutcome: null, declineReason: null };
    active.paymentDueDate = new Date(Date.now() + 60000).toISOString();
-   const activeOutputs = stage('router', reply(request, active));
-   assert.deepEqual(activeOutputs[2].payload, {ok:false,code:'CHECKOUT_RECOVERY_UNAVAILABLE'});
-   assert.equal(activeOutputs[2].statusCode, 409);
-   assert.equal(activeOutputs[5], undefined);
+   for (const status of ['NEW', 'UNPAID']) {
+    active.cardPaymentInfo.status = status;
+    const outputs = stage('router', reply(request, active));
+    assert.equal(outputs[2].statusCode, 200);
+    assert.ok(outputs.every((value, port) => port === 2 || value === null));
+    const { verifiedAt, ...proof } = outputs[2].payload.directCheckoutActive;
+    assert.ok(Number.isFinite(Date.parse(verifiedAt)));
+    assert.deepEqual(proof, { version: 3, productId: tx.products[0].id, transactionId: id,
+     state: 'PROVIDER_CARD_ACTIVE_UNPAID', paid: false, expiresAt: active.paymentDueDate,
+     paymentUrl: active.cardPaymentInfo.paymentUrl });
+   }
+   for (const change of [
+    t => { t.id = operationId; }, t => { t.client.id = operationId; },
+    t => { t.status = 'PAID'; }, t => { t.cardPaymentInfo.status = 'PENDING'; },
+    t => { t.cardPaymentInfo.paymentUrl = 'https://example.test/other'; },
+    t => { t.paymentDueDate = new Date(Date.now() - 1).toISOString(); },
+    t => { t.toPay--; }, t => { t.products[0].id = tools.DCR_RA_PRODUCT; },
+   ]) {
+    const invalid = structuredClone(active);
+    change(invalid);
+    const outputs = stage('router', reply(request, invalid));
+    assert.equal(outputs[2].statusCode, 409);
+    assert.deepEqual(outputs[2].payload, {ok:false,code:'CHECKOUT_RECOVERY_UNAVAILABLE'});
+    assert.ok(outputs.every((value, port) => port === 2 || value === null));
+   }
   }
   for (const mutation of [
    value => { value.status = 'PAID'; },

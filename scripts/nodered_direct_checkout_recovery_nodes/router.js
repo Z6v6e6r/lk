@@ -37,7 +37,7 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
     if (ctx.version === 5) return dcrHandleStorefrontClosure(msg,ctx,t,now,respond);
     const archiveEnabled = ctx.version === 3 || ctx.version === 4;
     const subHabAmount = ctx.version === 4 ? ctx.amountMinor : undefined;
-    if((ctx.version === 4 && ctx.includeLink === true)&&dcrUnpaidInvoice(t,ctx.actor,now,ctx.productId,true,true,subHabAmount)) {
+    if((ctx.version === 3 || (ctx.version === 4 && ctx.includeLink === true))&&dcrUnpaidInvoice(t,ctx.actor,now,ctx.productId,true,true,subHabAmount)) {
       return respond(200,{ok:true,directCheckoutActive:{version:ctx.version,productId:ctx.productId,transactionId:ctx.transactionId,
         ...(subHabAmount === undefined ? {} : { amountMinor: subHabAmount }),
         state:'PROVIDER_CARD_ACTIVE_UNPAID',paid:false,expiresAt:t.paymentDueDate,paymentUrl:t.cardPaymentInfo.paymentUrl,

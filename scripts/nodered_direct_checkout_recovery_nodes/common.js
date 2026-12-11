@@ -70,7 +70,7 @@ function dcrUnpaidInvoice(t,actor,now,productId,liveRa=false,active=false,subHab
   for(const key of ['paymentDate','paidAt','refundDate','refundedAt','refundSum','refundedAmount','paidAmount','paidAmountMinor','paidAmountKopecks','clientSubscriptionId'])if(t[key])return false;
   if(t.paid===true||line.used===true||line.refunded===true||line.clientSubscriptionId||t.clientSubscription?.id||line.clientSubscription?.id)return false;
   if(!dcrObject(card)||Object.keys(card).some(k=>!['paymentId','paymentUrl','status','declineOutcome','declineReason','declineMessage'].includes(k)))return false;
-  const cardMatches=active?subHab&&['NEW','UNPAID'].includes(card.status)&&card.declineOutcome==null
+  const cardMatches=active?(orbit||subHab)&&['NEW','UNPAID'].includes(card.status)&&card.declineOutcome==null
     &&card.declineReason==null&&card.declineMessage==null:
     card.status==='REJECTED'&&card.declineOutcome==='EXPIRED'&&card.declineReason==='OTHER'&&card.declineMessage===null;
   if(!cardMatches||typeof card.paymentId!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(card.paymentId))return false;
