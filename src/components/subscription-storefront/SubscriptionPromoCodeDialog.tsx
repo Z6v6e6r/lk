@@ -33,7 +33,9 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
   const checkoutAuth = props.mode !== undefined || Boolean(subHabOffer);
   const annual = props.mode === undefined && props.billingOptionId === 'annual';
   const auth = useAuth();
-  const authenticated = auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
+  // communities.js mounts its own React root. Bind its dialog to the checkout
+  // session at open. The server profile is still required for preview and pay.
+  const [cabinetActor] = useState(() => cabinetRaBoost ? checkoutSessionToken() : null);
   const id = useId();
   const panel = useRef<HTMLElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -48,6 +50,8 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
   const [settled, setSettled] = useState(false);
   const activeToken = checkoutAuth ? checkoutSessionToken : readAuthToken;
   const actor = activeToken();
+  const authenticated = !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification
+    && (cabinetRaBoost ? actor === cabinetActor && checkoutTransportMatches(actor) : auth.isAuthenticated);
   const currentQuote = authenticated && quote?.actor === actor ? quote : null;
 
   useEffect(() => {
@@ -86,7 +90,10 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
     if (busy.current || !authenticated) return;
     if (!draft.trim()) { setError('Введите промокод.'); return; }
     const requestActor = activeToken();
-    if (!requestActor) return;
+    if (!requestActor || (cabinetRaBoost && (requestActor !== cabinetActor || !checkoutTransportMatches(requestActor)))) {
+      setError('Аккаунт изменился. Откройте промокод заново.');
+      return;
+    }
     const requestGeneration = ++generation.current;
     let active = true;
     const isCurrent = () => active && generation.current === requestGeneration && activeToken() === requestActor;
@@ -184,7 +191,9 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
       <button type="button" className="subscription-auth-close" aria-label="Закрыть промокод" onClick={close} disabled={paying.current}>×</button>
       <h2 id={`${id}-title`} className="subscription-auth-title">Промокод</h2>
       <p className="subscription-auth-caption">{title}</p>
-      {auth.isRestoringSession ? <p role="status">Проверяем вход…</p> : !authenticated ? <><p>Войдите, чтобы проверить промокод.</p><AuthForm onLogin={() => {}} /></>
+      {auth.isRestoringSession ? <p role="status">Проверяем вход…</p> : !authenticated && cabinetRaBoost
+        ? <p role="alert">Войдите в личный кабинет и откройте промокод заново.</p>
+        : !authenticated ? <><p>Войдите, чтобы проверить промокод.</p><AuthForm onLogin={() => {}} /></>
         : settled ? <p role="status">Оплата подтверждена. Проверьте абонемент в личном кабинете.</p>
           : <>
             <form onSubmit={event => { event.preventDefault(); void apply(); }}>
