@@ -201,3 +201,11 @@ test('actual request boundary invalidates before and after partial/ambiguous wri
     assert.equal(invalidations, isRead ? 0 : 2, mode);
   }
 });
+
+test('only a RA Boost purchase POST invalidates the subscription snapshot on this route', () => {
+  const { cache } = browser();
+  const url = 'https://example.test/lk/subscriptions/ra-boost/purchase';
+  assert.equal(cache.requestChangesSubscriptions(url, 'POST'), true);
+  assert.equal(cache.requestChangesSubscriptions(url, 'GET'), false);
+  assert.equal(cache.requestChangesSubscriptions(url + '/preview', 'POST'), false);
+});

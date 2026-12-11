@@ -15,6 +15,8 @@ export interface SubscriptionBillingOption {
   readonly id: string;
   readonly label: string;
   readonly priceMinor: number | null;
+  /** Amount displayed for an unavailable offer. Never used for checkout. */
+  readonly informationalPriceMinor?: number;
   /** Crossed-out former price shown next to `priceMinor` when a discount applies. */
   readonly priceCompareMinor?: number | null;
   /** Continue a saved checkout even when the current catalogue quote is unavailable. */
@@ -76,6 +78,7 @@ export interface SubscriptionStorefrontTheme {
 }
 
 export interface SubscriptionStorefrontView {
+  readonly layout?: 'sub-hab';
   readonly id: string;
   readonly title: string;
   readonly description: string;
