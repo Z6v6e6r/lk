@@ -1,3 +1,4 @@
+import { beforeNewYearTournament } from './lib/newYearTournamentOneTime.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 const bookingId = 'lk_subscription_booking_router_20260804';
 const previewId = 'lk_subscription_price_preview_20260908_router';
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const read = relative => fs.readFileSync(new URL(relative, import.meta.url), 'utf8');
+const read = relative => beforeNewYearTournament(fs.readFileSync(new URL(relative, import.meta.url), 'utf8'), relative.slice(2));
 
 function uniqueReplace(source, before, after) {
   if (!before || source.split(before).length !== 2) throw Error('Child tournament guard anchor drift');

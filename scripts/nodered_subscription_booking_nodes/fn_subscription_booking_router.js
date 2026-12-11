@@ -2836,6 +2836,10 @@ if (ctx.step === "exercise_recheck") {
   const direction = exercise?.direction ?? exercise?.exerciseDirection;
   const directionId = Number((isObj(direction) ? (direction.id ?? direction.directionId) : direction)
     ?? exercise?.directionId ?? exercise?.exerciseDirectionId);
+  if (directionId === 7583 || Number(exercise?.vivaDirectionId) === 7583
+    || managedExternalEventTypeId(exercise) === "viva:direction:7583:type:839") {
+    return prepareFailedUpdate(ctx, 409, "На новогодний турнир доступна только разовая оплата без скидок.", "NEW_YEAR_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE");
+  }
   if (directionId === 7108) {
     return prepareFailedUpdate(ctx, 409, "На детский турнир можно записаться только с разовой оплатой.", "CHILD_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE");
   }

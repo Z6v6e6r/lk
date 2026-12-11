@@ -268,7 +268,9 @@ if (ctx.step === 'groupExercise') {
     ctx.done = true;
     return out(4);
   }
-  if (canonical.isSpanishTrainingExercise(exercise) || previewDirectionId(canonical, exercise) === 7108) {
+  if (canonical.isSpanishTrainingExercise(exercise) || [7108, 7583].includes(previewDirectionId(canonical, exercise))
+    || Number(exercise?.vivaDirectionId) === 7583
+    || canonical.managedExternalEventTypeId(exercise) === 'viva:direction:7583:type:839') {
     ctx.quotes = [];
     ctx.done = true;
     return out(4);

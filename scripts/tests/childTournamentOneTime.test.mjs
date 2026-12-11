@@ -1,7 +1,8 @@
+import { applyNewYearTournament, beforeNewYearTournament } from '../lib/newYearTournamentOneTime.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { isChildTournamentExercise } from '../../src/utils/tournamentSubscriptionDiscount.ts';
+import { oneTimeTournamentDirection } from '../../src/utils/tournamentSubscriptionDiscount.ts';
 
 const read = relative => fs.readFileSync(new URL(relative, import.meta.url), 'utf8');
 const preview = read('../nodered_subscription_price_preview_nodes/router.js');
@@ -16,6 +17,25 @@ function between(source, start, end) {
   return source.slice(from, to);
 }
 
+const managedExternalEventTypeId = new Function('isObj',
+  between(booking, 'const numericId =', 'const resolveCategory =') + 'return managedExternalEventTypeId;')(
+  value => value !== null && typeof value === 'object');
+
+test('New Year guards compose and restore the exact reviewed sources without touching neighbours', () => {
+  for (const [router, files] of [
+    ['booking', ['nodered_lk1_hub_nodes/gateway.js', 'nodered_lk1_hub_nodes/gateway_hooks.js',
+      'nodered_subscription_booking_nodes/fn_subscription_booking_router.js']],
+    ['preview', ['nodered_subscription_price_preview_nodes/router.js']],
+  ]) {
+    const current = files.map(file => read('../' + file)).join('\n');
+    const original = files.reduce(beforeNewYearTournament, current);
+    assert.ok(!original.includes('7583'));
+    assert.equal(applyNewYearTournament(original, router), current);
+    assert.throws(() => applyNewYearTournament(current, router));
+    assert.throws(() => applyNewYearTournament(original + original, router));
+  }
+});
+
 const childDirections = [
   { direction: { id: 7108 } },
   { exerciseDirection: { directionId: '7108' } },
@@ -23,14 +43,28 @@ const childDirections = [
   { exerciseDirectionId: '7108' },
   { direction: 7108 },
 ];
+const newYearDirections = [
+  { direction: { id: 7583 }, type: { id: 839 } },
+  { exerciseDirection: { directionId: '7583' } },
+  { directionId: '7583' },
+  { exerciseDirectionId: 7583 },
+  { direction: 7583 },
+  { vivaDirectionId: 7583 },
+  { direction: { value: '7583' }, type: { id: 839 } },
+  { exercise: { direction: { uuid: '7583' }, typeId: 839 } },
+];
 const sibling = { direction: { id: 2617, name: 'Детский турнир' }, type: { id: 839 } };
 
 test('checkout identifies the direction without relying on the title or tournament type', () => {
-  for (const exercise of childDirections) assert.equal(isChildTournamentExercise(exercise), true);
-  for (const exercise of [sibling, { directionId: 7108.1 }, null]) assert.equal(isChildTournamentExercise(exercise), false);
+  for (const exercise of childDirections) assert.equal(oneTimeTournamentDirection(exercise), 7108);
+  for (const exercise of newYearDirections) assert.equal(oneTimeTournamentDirection(exercise), 7583);
+  assert.equal(oneTimeTournamentDirection({}, { sourceTournamentSnapshot: { directionId: 7583 } }), 7583);
+  assert.equal(oneTimeTournamentDirection(null, { gameId: '7583', exerciseTypeId: '839' }), 7583);
+  assert.equal(oneTimeTournamentDirection(sibling, { directionId: 7583 }), null);
+  for (const exercise of [{ direction: { id: 2617, name: 'Новогодний турнир' } }, { type: { id: 7583 } }, sibling, { directionId: 7108.1 }, null]) assert.equal(oneTimeTournamentDirection(exercise), null);
 });
 
-test('preview clears all subscription quotes for the child direction and continues for its neighbour', () => {
+test('preview clears all subscription quotes for one-time tournaments and continues for its neighbour', () => {
   const resolver = between(preview, 'const previewDirectionId =', '\n};') + '\n};';
   const step = between(preview, "if (ctx.step === 'groupExercise') {", "if (ctx.step === 'game') {");
   const run = new Function('ctx', 'msg', 'canonical', 'ok', 'eventRoute', 'out', 'http', resolver + '\n' + step);
@@ -39,10 +73,10 @@ test('preview clears all subscription quotes for the child direction and continu
   const canonical = {
     unwrapRecord: value => value, eventStartsAt: event => event.timeFrom, eventDurationMinutes: () => 90,
     resolveCategory: () => 'tournament', exerciseRoomId: () => 'fixture-room',
-    managedExternalEventTypeId: () => 'fixture-tournament-type', isObj: value => value !== null && typeof value === 'object',
+    managedExternalEventTypeId: value => managedExternalEventTypeId(value) ?? 'fixture-tournament-type', isObj: value => value !== null && typeof value === 'object',
     isSpanishTrainingExercise: () => false,
   };
-  for (const direction of childDirections) {
+  for (const direction of [...childDirections, ...newYearDirections]) {
     const ctx = { step: 'groupExercise', exerciseId: exercise.id, quotes: [{ amountMinor: 0 }] };
     const msg = { payload: { ...exercise, ...direction }, statusCode: 200, _subscriptionPricePreview: ctx };
     assert.equal(run(ctx, msg, canonical, () => true, { category: 'tournament' }, index => index,
@@ -58,20 +92,21 @@ test('preview clears all subscription quotes for the child direction and continu
   }, () => true, { category: 'tournament' }, () => assert.fail('sibling must still be evaluated'), step => step), 'subscriptions');
 });
 
-test('fresh, managed recheck and legacy recheck refuse subscription writes for the child direction', () => {
-  const resolver = between(gateway, 'const exerciseDirectionId =', '\n};') + '\n};';
+test('fresh, managed recheck and legacy recheck refuse subscription writes for one-time tournaments', () => {
+  const resolver = between(gateway, 'const exerciseDirectionId =', 'const lk1Quote =');
   const quote = between(gateway, 'const lk1Quote =', '  // The station');
-  const fresh = between(hooks, 'if (exerciseDirectionId(exercise) === 7108) {', '// Resolve the instance first.');
+  const fresh = between(hooks, 'if (isNewYearTournament(exercise)) {', '// Resolve the instance first.');
   const recheck = between(booking.slice(booking.indexOf('if (ctx.step === "exercise_recheck")')), '  const direction = exercise?.direction ?? exercise?.exerciseDirection;',
     '  const actualExerciseId = toStr(exercise?.id || exercise?.exerciseId || exercise?.uuid);');
   const isObj = value => value !== null && typeof value === 'object';
-  const runQuote = new Function('isObj', 'isSpanishTrainingExercise',
-    resolver + '\n' + quote + '\n}; return lk1Quote;')(isObj, () => false);
-  const runFresh = new Function('isObj', 'finishError', 'ctx', 'exercise', resolver + '\n' + fresh);
-  const runRecheck = new Function('isObj', 'prepareFailedUpdate', 'ctx', 'exercise', recheck);
+  const runQuote = new Function('managedExternalEventTypeId', 'isObj', 'isSpanishTrainingExercise',
+    resolver + '\n' + quote + '\n}; return lk1Quote;')(managedExternalEventTypeId, isObj, () => false);
+  const runFresh = new Function('managedExternalEventTypeId', 'isObj', 'finishError', 'ctx', 'exercise', resolver + '\n' + fresh).bind(null, managedExternalEventTypeId);
+  const runRecheck = new Function('managedExternalEventTypeId', 'isObj', 'prepareFailedUpdate', 'ctx', 'exercise', recheck).bind(null, managedExternalEventTypeId);
   const refused = (_ctx, status, _message, code) => ({ status, code: code?.code ?? code });
-  const code = 'CHILD_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE';
-  for (const exercise of childDirections) {
+  for (const exercise of [...childDirections, ...newYearDirections]) {
+    const code = newYearDirections.includes(exercise)
+      ? 'NEW_YEAR_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE' : 'CHILD_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE';
     assert.deepEqual(runQuote({}, exercise, []), { code });
     assert.deepEqual(runFresh(isObj, refused, {}, exercise), { status: 409, code });
     assert.deepEqual(runRecheck(isObj, refused, {}, exercise), { status: 409, code });

@@ -1,12 +1,28 @@
 import { isSubscriptionEventDiscountQuote, matchSubscriptionEventDiscount, type SubscriptionEventDiscountQuote } from "./groupSubscriptionDiscount.ts";
 import type { TournamentVivaProduct } from "./tournamentSignupApi.ts";
 
-export function isChildTournamentExercise(exercise: Record<string, unknown> | null | undefined): boolean {
-  const direction = exercise?.direction ?? exercise?.exerciseDirection;
-  const nested = direction && typeof direction === "object" ? direction as Record<string, unknown> : null;
-  const value = nested ? nested.id ?? nested.directionId : direction;
-  const directionId = value ?? exercise?.directionId ?? exercise?.exerciseDirectionId;
-  return directionId === 7108 || directionId === "7108";
+// Viva sends the direction on the exercise. CUP can also carry it in a snapshot or gameId.
+export function oneTimeTournamentDirection(exercise: unknown, tournament?: unknown): 7108 | 7583 | null {
+  const record = (value: unknown) => value && typeof value === "object"
+    ? value as Record<string, unknown> : null;
+  const summary = record(tournament);
+  for (const row of [record(record(exercise)?.exercise), record(exercise), record(summary?.exercise), record(summary?.sourceTournamentSnapshot),
+    record(record(summary?.details)?.exercise), summary]) {
+    if (!row) continue;
+    const direction = row.direction ?? row.exerciseDirection;
+    const nested = record(direction);
+    const ids = [nested ? nested.id ?? nested.uuid ?? nested.value ?? nested.directionId : direction,
+      row.directionId, row.exerciseDirectionId, row.vivaDirectionId,
+      String(row.exerciseTypeId) === "839" ? row.gameId : null];
+    for (const id of ids) {
+      if (typeof id !== "string" && typeof id !== "number") continue;
+      const value = String(id).trim();
+      if (value === "7583") return 7583;
+      if (value === "7108") return 7108;
+      if (/^[1-9]\d*$/.test(value)) return null;
+    }
+  }
+  return null;
 }
 
 export interface TournamentSubscriptionDiscountQuote extends SubscriptionEventDiscountQuote {
