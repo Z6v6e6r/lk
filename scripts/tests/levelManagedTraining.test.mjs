@@ -118,6 +118,29 @@ test('exact canonical insert requires signed amount, visits, active DIRECTION an
     assert.ok(!JSON.stringify(row).includes(actor));
   }
 });
+test('initial signed DIRECTION must be fresh before seat and journal', { skip }, async () => {
+  for (const [offset, elapsed, allowed] of [[-86400000, 0, false], [-1001, 0, false], [1, 0, false],
+    [0, 10000, false], [0, 9999, true], [-1000, 0, true]]) {
+    const { h, run, ctx } = await ingress(275000);
+    const decision = verdict(h, run(policy(ctx, 275000))[0]);
+    decision.payload.evaluatedAt = new h.Date(h.now + offset).toISOString();
+    h.now += elapsed;
+    const out = run(decision);
+    if (!allowed) {
+      assert.ok(out[4] && !out[0] && !out[2] && !out[3], JSON.stringify({ offset, elapsed }));
+      continue;
+    }
+    const claim = out[3];
+    assert.ok(claim);
+    const [filter, update] = claim.payload;
+    const read = run({ ...claim, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0,
+      upsertedCount: 1, upsertedId: filter._id } })[1];
+    h.now += 10000;
+    const late = run({ ...read, payload: [{ ...filter, ...update.$setOnInsert }] });
+    assert.ok(late[4] && !late[0] && !late[2] && !late[3]);
+  }
+});
+
 test('foreign profile, quote drift, deny, absent recovery and mismatched originals stop before effects', { skip }, async () => {
   assert.equal((await ingress(0, { badActor: 'foreign' }))[4].statusCode, 403);
   const { h, run, ctx } = await ingress(275000);

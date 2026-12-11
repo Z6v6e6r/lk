@@ -56,6 +56,18 @@ export function managedTrainingRouter(source, stop) {
     || msg.url !== VIVA_API_BASE + '/end-user/api/v1/' + ctx.tenantKey + '/profile')) {
     return finishError(ctx, 403, 'Не удалось подтвердить профиль', { code: 'TRAINING_ACTOR_MISMATCH' });
   }`);
+  // The signed initial ALLOW must belong to this request, not just parse as a timestamp.
+  source = replace(source, 'if (dispatch) ctx.levelGroupRead.startedAt = Date.now();',
+    'if (dispatch || ctx.levelManaged) ctx.levelGroupRead.startedAt = Date.now();');
+  const decision = '    const evidence = { typeId: read.typeId, directionId: read.directionId, mode: read.mode,';
+  source = replace(source, decision, `    if (ctx.levelManaged) {
+      const evaluatedAt = Date.parse(msg.payload?.evaluatedAt);
+      const age = Date.now() - evaluatedAt;
+      if (!Number.isSafeInteger(read.startedAt) || evaluatedAt < read.startedAt - 1000
+        || !(age >= 0 && age < 10000)) return levelGroupManagedFailure(ctx);
+      ctx.levelManaged.evaluatedAt = evaluatedAt;
+    }
+` + decision);
   // The target guard follows the first DIRECTION decision but precedes the
   // canonical journal. Losing operations must not reserve visits or minutes.
   const beforeTrial = '  if (index === OUTPUT_MONGO_INSERT && ctx?.trialExercise && ctx.trialInsertGrant !== true) {';

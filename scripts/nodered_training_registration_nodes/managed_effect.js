@@ -57,6 +57,10 @@ function levelManagedGate(index, value) {
   if ((initial || seat || booking || payment) && (levelManagedStopped || signed.until <= Date.now()
     || levelGroupMode() !== 'enforce' || target?.typeId !== signed.typeId || target.directionId !== signed.directionId
     || target.category !== 'group_training' || Date.parse(signed.quote.startsAt) <= Date.now())) return hold();
+  if (seat || (initial && signed.seatKey)) {
+    const age = Date.now() - signed.evaluatedAt;
+    if (!(age >= 0 && age < 10000)) return hold();
+  }
   if (initial) {
     const [row, options] = value.payload;
     if (row.operationId !== signed.operationId || row._id !== ctx.operationKey
