@@ -59,6 +59,13 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
   const live = read('live/input/source.flow.json');
   assert.equal(sha256(live), stock);
   const original = new Map(JSON.parse(live).map(n => [n.id, n]));
+  // The HTTP ACK and both downstream handlers run on separate branches.
+  // Pin the entire reachable graph, including both result handlers.
+  const callback = new Set(['d43da5a4c297e1b1']);
+  for (const id of callback) {
+    for (const target of original.get(id).wires.flat()) callback.add(target);
+  }
+  assert.equal(callback.size, 11);
   const manifests = new Set();
   for (const name of ['GAME', 'TRAINING', 'TRAINING-PD']) {
     const file = path => read('kit', name, path);
@@ -71,6 +78,13 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
       const contract = JSON.parse(file(phase + '.contract.json'));
       validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
       const nodes = new Map(JSON.parse(candidateBytes).map(n => [n.id, n]));
+      const activeCallbacks = [...nodes.values()].filter(n => n.type === 'http in' && n.url === '/vivatest'
+        && !n.d && !nodes.get(n.z).disabled);
+      assert.deepEqual(activeCallbacks.map(n => [n.method, n.id]), [['post', 'd43da5a4c297e1b1']]);
+      for (const id of callback) assert.deepEqual(nodes.get(id), original.get(id));
+      for (const id of ['cup_level_authorize', 'c831f19741603796']) {
+        assert.deepEqual(nodes.get(id), original.get(id));
+      }
       const pin = inventory.phases[phase];
       assert.equal(sha256(candidateBytes), pin.flow);
       assert.equal(sha256(nodes.get(gateway).func), pin.gateway);
@@ -79,7 +93,7 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
       assert.equal(nodes.has('lk_level_cup_training_verify'), name !== 'GAME');
       assert.equal(nodes.has('pd5245_level_evaluate'), name === 'TRAINING-PD');
       for (const [id, n] of original) {
-        if (id === '6cffa6278ef875e4' || id === 'd43da5a4c297e1b1' || (id.startsWith('pd5245_') && name !== 'TRAINING-PD')
+        if (id === '6cffa6278ef875e4' || (id.startsWith('pd5245_') && name !== 'TRAINING-PD')
           || (name !== 'GAME' && ['8f7bd5b482fe9763', 'a17820b033171104', 'f3f9a60354d394da'].includes(id)))
           assert.deepEqual(nodes.get(id), n);
       }
