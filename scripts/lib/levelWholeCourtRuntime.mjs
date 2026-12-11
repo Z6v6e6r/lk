@@ -1,10 +1,19 @@
+import { createWholeCourtDraftIssuer } from './levelWholeCourtDraft.mjs';
 import { createLevelPublicWholeCourtOwnerPreparation, LEVEL_PUBLIC_WHOLE_COURT_PREPARE } from './levelPublicWholeCourtPreparation.mjs';
 import { createLevelWholeCourtIssuedDraftReader } from './levelWholeCourtIssuedDraftRead.mjs';
 
 // Only the verified private router can supply a signed actor. Public requests
 // never receive the internal actor digest and cannot submit proof objects.
-export function createLevelWholeCourtRuntime({ db, tenantId, lookupActor, cupOrigin, cupToken,
+export function createLevelWholeCourtRuntime({ db, mongoClient, tenantId, lookupActor, cupOrigin, cupToken,
   vivaFetch = fetch, cupFetch = fetch, now = Date.now }) {
+  if (lookupActor && tenantId !== undefined) {
+    const resolve = lookupActor;
+    lookupActor = async (...args) => {
+      const actor = await resolve(...args);
+      return actor?.tenantId === tenantId ? actor : null;
+    };
+  }
+  const issue = mongoClient ? createWholeCourtDraftIssuer({ db, mongoClient, tenantId, lookupActor, vivaFetch, now }) : null;
   if (!lookupActor) {
     if (typeof tenantId !== 'string' || !/^[a-f0-9-]{36}$/.test(tenantId)) throw Error('Trusted tenant missing');
     // A verified Viva profile selects exactly one issued identity in this tenant.
@@ -29,6 +38,7 @@ export function createLevelWholeCourtRuntime({ db, tenantId, lookupActor, cupOri
     body: JSON.stringify(command), signal: AbortSignal.timeout(18000),
   });
   return {
+    ...(issue ? { levelWholeCourtDraftV1: issue } : {}),
     async levelWholeCourtPrepareV1({ authorization, command }) {
       const response = await prepare(request(authorization, command));
       return { status: response.status, body: await response.json() };

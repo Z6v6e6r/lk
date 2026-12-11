@@ -25,7 +25,7 @@ const reply = (status, body) => Response.json(body, { status, headers: { 'cache-
 const refusal = (status, code) => reply(status, { code });
 const unavailable = () => refusal(503, 'WHOLE_COURT_PREPARATION_UNAVAILABLE');
 
-async function readJson(body, limit) {
+export async function readWholeCourtJson(body, limit) {
   const reader = body?.getReader();
   if (!reader) return null;
   let length = 0;
@@ -52,7 +52,7 @@ async function boundJson(response, url) {
     await response.body?.cancel();
     return null;
   }
-  return readJson(response.body, 8192);
+  return readWholeCourtJson(response.body, 8192);
 }
 
 function normalizedPhone(value) {
@@ -144,7 +144,7 @@ export function createLevelPublicWholeCourtOwnerPreparation({
 
     let body;
     try {
-      body = await readJson(request.body, LEVEL_WHOLE_COURT_PREPARE_BODY_LIMIT);
+      body = await readWholeCourtJson(request.body, LEVEL_WHOLE_COURT_PREPARE_BODY_LIMIT);
     } catch {
       return refusal(400, 'WHOLE_COURT_REQUEST_INVALID');
     }
@@ -202,4 +202,10 @@ export function createLevelPublicWholeCourtOwnerPreparation({
       return unavailable();
     }
   };
+}
+
+export const parseWholeCourtRule = levelGameExplicit;
+export async function readWholeCourtActor(authorization, signal, vivaFetch, lookupActor) {
+  if (!bearerPattern.test(authorization ?? '')) return null;
+  return readActor(authorization, signal, createVivaFetch(vivaFetch), lookupActor);
 }

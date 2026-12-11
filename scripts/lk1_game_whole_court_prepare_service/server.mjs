@@ -2,11 +2,13 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { createLevelPublicWholeCourtOwnerPreparation, LEVEL_PUBLIC_WHOLE_COURT_PREPARE,
-  LEVEL_WHOLE_COURT_PREPARE_BODY_LIMIT } from '../lib/levelPublicWholeCourtPreparation.mjs';
+  readWholeCourtJson, LEVEL_WHOLE_COURT_PREPARE_BODY_LIMIT } from '../lib/levelPublicWholeCourtPreparation.mjs';
 
 export async function listenLevelWholeCourtPrepare(owners, { port = 0 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid whole-court prepare port');
-  const prepare = createLevelPublicWholeCourtOwnerPreparation(owners);
+  const runtime = owners.runtime;
+  const prepare = runtime ? null : createLevelPublicWholeCourtOwnerPreparation(owners);
+  const draftPath = '/lk/level/whole-court/draft';
   const server = createServer({ maxHeaderSize: 16384, requestTimeout: 18_000, headersTimeout: 5000 }, async (req, res) => {
     res.setHeader('content-type', 'application/json; charset=utf-8');
     res.setHeader('cache-control', 'no-store');
@@ -15,7 +17,8 @@ export async function listenLevelWholeCourtPrepare(owners, { port = 0 } = {}) {
       res.statusCode = status;
       res.end(text);
     };
-    if (req.url !== LEVEL_PUBLIC_WHOLE_COURT_PREPARE) return send(404, '{"code":"NOT_FOUND"}');
+    const issue = req.url === draftPath && typeof runtime?.levelWholeCourtDraftV1 === 'function';
+    if (!issue && (req.url !== LEVEL_PUBLIC_WHOLE_COURT_PREPARE || (runtime && !runtime.levelWholeCourtPrepareV1))) return send(404, '{"code":"NOT_FOUND"}');
     if (req.method !== 'POST') {
       res.setHeader('allow', 'POST');
       return send(405, '{"code":"METHOD_NOT_ALLOWED"}');
@@ -32,6 +35,16 @@ export async function listenLevelWholeCourtPrepare(owners, { port = 0 } = {}) {
         headers: { authorization: req.headers.authorization ?? '', 'content-type': req.headers['content-type'] ?? '' },
         signal: AbortSignal.any([disconnect.signal, AbortSignal.timeout(18_000)]),
       });
+      if (runtime) {
+        if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type'))) {
+          return send(415, '{"code":"WHOLE_COURT_REQUEST_INVALID"}');
+        }
+        const command = await readWholeCourtJson(request.body, LEVEL_WHOLE_COURT_PREPARE_BODY_LIMIT);
+        if (!command || disconnect.signal.aborted) return send(400, '{"code":"WHOLE_COURT_REQUEST_INVALID"}');
+        const handler = issue ? runtime.levelWholeCourtDraftV1 : runtime.levelWholeCourtPrepareV1;
+        const result = await handler({ authorization: request.headers.get('authorization'), command });
+        return send(result.status, JSON.stringify(result.body));
+      }
       const response = await prepare(request);
       return send(response.status, await response.text());
     } catch {

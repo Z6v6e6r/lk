@@ -6,6 +6,7 @@
 
 | Путь | Поведение в кандидате |
 | --- | --- |
+| `POST /lk/level/whole-court/draft` | Только loopback-сервис с явно подключённым владельцем. Сервер проверяет профиль, слот и цену, записывает команду и черновик одной транзакцией. Никакой оплаты. |
 | `POST /lk/level/whole-court/prepare` | `lk_level_whole_court_prepare` читает профиль, точную выданную заявку и её исходную команду, свободный интервал, цену и D04. Ответ не даёт права списания. |
 | `POST /lk/integrations/v1/whole-court-checkout/reserve`, `/confirm` | Существующие verify и router требуют RS256, действующую сессию и настроенную цель. В ENFORCE новая команда подписывает также draftRevision и levelRestriction. Перед записью сервер заново получает доказательство. Только однозначное подтверждение вставки даёт право на один вызов pay. |
 | `POST /lk/games/split/create`, `POST /lk/games/:gameId/split/join`, `GET /lk/games/:gameId/level-eligibility` | Сохранены обработчики GAME r2. Персональное приглашение проверяется для указанного получателя и игры. WAITLIST проходит общий допуск. Подтверждение через roster-command требует владельца состава. |
@@ -19,11 +20,19 @@
 
 ### Учет права в ЦУП
 
-Фабрика `createLevelServerRuntime` из `scripts/lib/levelServerRuntime.mjs` собирает настройки `functionGlobalContext` для GAME, TRAINING и Padel Day независимо. Ветка `training` требует базу ЛК1, loopback origin ЦУП, четыре серверных секрета для direction, context, entitlement и evidence, tenantKey, typeIds и три доверенные функции. Секреты и исходную операцию клиент не задаёт.
+До старта Node-RED хост вызывает `await connectLevelServerOwners({ game, training })` из `scripts/lib/levelServerRuntime.mjs` и передаёт результат в `functionGlobalContext`. Отсутствующая конфигурация маршрута или явный режим `off` не открывает его ресурсы. Для loopback GAME тот же объект передаётся в `listenLevelWholeCourtPrepare({ runtime })`. Публичный граф и ingress этим не меняются.
+
+GAME получает базу ЛК1 и её MongoClient с поддержкой транзакций, внутренний tenantId, независимый lookupActor, адрес и токен ЦУП. Для выпуска нужны stationId, day, durationMinutes, slotId, levelRestriction и nonce UUID v4. Повтор того же nonce у того же игрока возвращает исходные идентификаторы. Цена и профиль вычисляются на сервере. Для оплаты требуется отдельная проверка текущей цены и D04. До согласования с подписывающей стороной связи draftId, operationId и ключа идемпотентности ЛК2 этот черновик нельзя направлять на оплату.
+
+TRAINING в режиме `enforce` получает базу ЛК1, loopback origin ЦУП, отдельные серверные значения direction, context, quote, entitlement и evidence, tenantKey, typeIds, subscriptions и writer. Хост отвечает за жизненный цикл подключения subscriptions. После connectReadOnly адаптер получает только два метода чтения проекций. Перед запуском нужны опубликованная политика, сверенный экземпляр подписки, актуальный снимок занятия с тарифом, каталог направлений и настроенная проверка DIRECTION. Для загрузки групповых целей ЛК1 требуется совместимый intake ЦУП из [#250](https://github.com/Z6v6e6r/ph-admin/pull/250).
+
+Единственный владелец брони предоставляет `writer.authorize`, `writer.book` и `writer.readOriginal`. Первый подтверждает исключительное право обработки исходной подписанной команды и цены. Второй принимает сохранённое намерение до deadline и отвечает за исходную бронь и её оплату. Последний возвращает полную нормализованную квитанцию именно этой операции. При нуле посещений используется ON_PLACE без передачи номера клиентского абонемента в команду брони. При одном посещении и нулевой доплате используется SUBSCRIPTION. Расход ЦУП берётся из политики длительности. Запрещены повторный вход через публичную бронь и создание второго владельца оплаты.
 
 1. `resolveTarget` подтверждает игрока, владельца CUP, занятие, подписку, отсутствие брони, актуальную цену со скидкой, usageUnits и версию снимка. ЦУП проверяет runtime-context и DIRECTION. Перед reserve ЛК1 фиксирует место и намерение. Перед внешним эффектом он сверяет решение ЦУП с котировкой до копейки и повторяет DIRECTION.
 2. `dispatchOnce` получает право на одну отправку после перехода RESERVED → DISPATCHED. `readOriginal` читает полный результат только этой операции. Для доплаты сохраняются идентификаторы брони и транзакции и хеш ссылки. Платёж без согласованных суммы и статуса остаётся на сверке.
 3. Подписанные HMAC операции confirm и release завершаются чтением ЦУП. Для release нужны доказанное отсутствие эффекта или подтверждённая отмена с возвратом и закрытием доплаты. Потеря ответа, конфликт или незавершённый RESERVING требуют сверки владельца по исходному ключу. Нового reserve или повторной отправки нет. При HELD_BEFORE_DISPATCH требуется подтверждение отсутствия эффекта. STOP и recovery_only разрешают только чтение.
+
+При полном отказе в льготе из-за лимита активных услуг ЦУП возвращает пустые идентификатор операции и решение. ЛК1 сохраняет NO_ENTITLEMENT, не выставляет полную цену и снимает только собственную блокировку по ключу и привязке. Повтор не может снять место новой попытки. В STOP и recovery_only очистка не выполняется. При недоказанном исходе место остаётся закреплённым.
 
 ### Зависимость от Timeweb
 
@@ -54,7 +63,7 @@
 ```sh
 LEVEL_TRAINING_EXACT_PARENT="$LEVEL_COMBINED_PARENT" \
 LEVEL_T05_FA51_FLOW="$LEVEL_COMBINED_PARENT" \
-node --test scripts/tests/{levelTrainingSignedOwner,levelManagedTraining,levelCupTraining,levelPadelDayMutationOverlay}.test.mjs
+node --test scripts/tests/{levelTrainingSignedOwner,levelManagedTraining,levelCupTraining,levelTrainingConnections,levelPadelDayMutationOverlay}.test.mjs
 node --test scripts/tests/{levelPublicWholeCourtPrepareHttp,wholeCourtCheckout,splitCreateResult,lk1UnpaidBookingCancellation,levelCallbackCustody}.test.mjs
 ```
 

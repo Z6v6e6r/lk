@@ -1,3 +1,5 @@
+import { connectLevelServerOwners, createLevelServerRuntime } from '../lib/levelServerRuntime.mjs';
+import { MongoClient } from 'mongodb';
 import { createLevelWholeCourtRuntime } from '../lib/levelWholeCourtRuntime.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -159,6 +161,73 @@ test('loopback whole-court prepare is actor and revision bound, fresh, and effec
     assert.deepEqual(events.splice(0), expectedEvents);
   }
 
+  await t.test('OFF exposes no owner, including through the compatibility entry point', async () => {
+    const off = { mode: 'off', get mongoClient() { throw Error('OFF must not connect'); } };
+    assert.deepEqual(createLevelServerRuntime({ game: off, training: off }), {});
+    assert.deepEqual(await connectLevelServerOwners({ game: off, training: off }), {});
+    assert.equal((await fetch(origin + '/lk/level/whole-court/draft')).status, 404);
+  });
+  await t.test('host rejects a foreign internal tenant before querying drafts', async () => {
+    const runtime = createLevelWholeCourtRuntime({ tenantId: randomUUID(), db, lookupActor, vivaFetch, cupFetch: fetch,
+      cupOrigin: 'http://127.0.0.1:' + cup.address().port, cupToken, now: () => clock });
+    assert.equal((await runtime.levelWholeCourtPrepareV1({ authorization: bearer, command })).status, 401);
+    assert.deepEqual(events.splice(0), ['profile', 'actor']);
+  });
+  await t.test('transactional draft and authenticated HTTP repeat use the same claim and operation', async t => {
+    const tenantId = randomUUID();
+    const rows = new Map();
+    const memory = { collection: name => ({
+      async insertOne(row) {
+        if (rows.has(row._id)) throw Object.assign(Error('duplicate'), { code: 11000 });
+        rows.set(row._id, structuredClone(row));
+      },
+      async findOne(query) {
+        const row = rows.get(query._id);
+        if (!row || !Object.keys(query).every(k => row[k] === query[k])) return null;
+        const copy = structuredClone(row);
+        if (name.endsWith('_drafts')) delete copy._id;
+        return copy;
+      },
+    }) };
+    const port = process.env.LEVEL_TEST_LOCAL_REPLICA_PORT;
+    if (port) assert.match(port, /^[1-9]\d{3,4}$/);
+    const client = port ? await MongoClient.connect('mongodb://127.0.0.1:' + port + '/?directConnection=true&replicaSet=rs0')
+      : { withSession: fn => fn({ withTransaction: cb => cb() }) };
+    const store = port ? client.db('lk_level_test_' + randomUUID()) : memory;
+    if (port) t.after(() => client.close());
+    const runtime = await connectLevelServerOwners({ game: { mode: 'enforce', tenantId, db: store, mongoClient: client,
+      lookupActor: async (...args) => { const match = await lookupActor(...args); return match && { ...match, tenantId }; },
+      vivaFetch, cupFetch: fetch, cupOrigin: 'http://127.0.0.1:' + cup.address().port, cupToken, now: () => clock } });
+    const host = await listenLevelWholeCourtPrepare({ runtime });
+    t.after(() => new Promise(resolve => host.close(resolve)));
+    const root = 'http://127.0.0.1:' + host.address().port + '/lk/level/whole-court/';
+    const input = { stationId: draft.stationId, day, durationMinutes: 60, slotId: draft.slotId,
+      nonce: randomUUID(), levelRestriction: draft.levelRestriction };
+    const issue = (change = {}, authorization = bearer) => fetch(root + 'draft', { method: 'POST',
+      headers: { ...headers, authorization }, body: JSON.stringify({ ...input, ...change }) });
+    assert.equal((await issue({ actorId: actor.actorId })).status, 400);
+    assert.equal((await issue({}, otherBearer)).status, 401);
+    const responses = await Promise.all(Array.from({ length: 5 }, () => issue()));
+    const issued = await Promise.all(responses.map(r => r.json()));
+    assert.equal(issued[0].state, 'DRAFT_ISSUED', JSON.stringify(issued[0]));
+    assert.equal(issued[0].amountMinor, 400000);
+    assert.equal(issued[0].startsAt, startsAt);
+    assert.ok(issued.every(d => JSON.stringify(d) === JSON.stringify(issued[0])));
+    assert.deepEqual(await (await issue()).json(), issued[0]);
+    assert.equal((await issue({ levelRestriction: null })).status, 409);
+    assert.equal(Object.hasOwn(issued[0], 'actorId'), false);
+    if (port) {
+      for (const name of ['lk_level_whole_court_drafts', 'lk_level_whole_court_claims'])
+        assert.equal(await store.collection(name).countDocuments(), 1);
+    } else assert.equal(rows.size, 2);
+    const { draftId, draftRevision, operationId } = issued[0];
+    const changed = await fetch(root + 'prepare', { method: 'POST', headers,
+      body: JSON.stringify({ draftId, draftRevision, operationId, acceptedAmountMinor: 399999 }) });
+    assert.equal(changed.status, 409);
+    assert.equal((await changed.json()).code, 'WHOLE_COURT_PRICE_CHANGED');
+    assert.ok(!events.includes('admission'));
+    events.length = 0;
+  });
   await t.test('rejects other endpoints, methods, body sizes and asserted caller fields without reads', async () => {
     await check(await fetch(origin + '/lk/level/whole-court/pay'), 404, 'NOT_FOUND', []);
     await check(await fetch(origin + path + '?revision=fixture'), 404, 'NOT_FOUND', []);

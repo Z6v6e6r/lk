@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import crypto from 'node:crypto';
 import { createLevelServerRuntime } from '../lib/levelServerRuntime.mjs';
 import { cupTrainingPath, managedTrainingVerifier } from '../lib/levelManagedTrainingSource.mjs';
-import { Harness, exercise, hash, actor } from './helpers/trainingRegistrationOwnerHarness.mjs';
+import { Harness, exercise, hash, actor, fixture } from './helpers/trainingRegistrationOwnerHarness.mjs';
 
 const AsyncFunction = runInNewContext('Object.getPrototypeOf(async () => {}).constructor', { Buffer });
 const instance = 'subscription:annual-1';
@@ -17,6 +17,12 @@ function memory() {
   const matches = (row, q) => row && Object.entries(q).every(([k, v]) => row[k] === v);
   return { collection: () => ({
     async findOne(q) { const row = rows.get(q._id); return matches(row, q) ? structuredClone(row) : null; },
+    async deleteOne(q, options) {
+      assert.deepEqual(options.writeConcern, { w: 'majority', j: true });
+      const row = rows.get(q._id);
+      if (matches(row, q)) rows.delete(q._id);
+      return { acknowledged: true };
+    },
     async insertOne(row) {
       if (rows.has(row._id)) throw Error('duplicate');
       rows.set(row._id, structuredClone(row));
@@ -49,7 +55,7 @@ async function setup(t, { amount = 0, fault, db = memory(), service } = {}) {
     operationState: 'RESERVED', compensationState: 'NONE', releaseReason: null, providerBookingId: null };
   const calls = [];
   let state = amount ? 'AWAITING_PAYMENT' : 'CONFIRMED';
-  let error, override = {};
+  let error, override = {}, top = {};
   const server = createServer(async (req, res) => {
     try {
       let raw = '';
@@ -74,7 +80,10 @@ async function setup(t, { amount = 0, fault, db = memory(), service } = {}) {
           instance: { subscriptionInstanceId: instance, state: 'ACTIVE', policyVersion: 3,
             activeFrom: '2034-01-01T00:00:00Z', activeTo: '2036-01-01T00:00:00Z' } };
         else if (service) result = await service(path, request, req.headers, tokens, h.now, body);
-        else if (path === 'reserve') {
+        else if (path === 'reserve' && fault === 'fallback' && calls.filter(x => x === path).length === 1) {
+          result = { ...op, aggregateRevision: 2, outcome: 'FULL_PRICE_WITHOUT_SUBSCRIPTION', replayed: false,
+            operationId: null, operationState: null, decision: null, blockers: [{ code: 'ACTIVE_SERVICES_LIMIT_REACHED' }] };
+        } else if (path === 'reserve') {
           assert.deepEqual(request.expectations.targetSnapshot, snapshot);
           assert.equal(req.headers['idempotency-key'], req.headers['x-correlation-id']);
           result = { ...op, aggregateRevision: 2, outcome: 'RESERVED', replayed: false, blockers: [], decision: {
@@ -110,8 +119,8 @@ async function setup(t, { amount = 0, fault, db = memory(), service } = {}) {
       ...signed, entitlementId, verified: true, complete: true, observedAt: time(), state, currency: 'RUB',
       bookingId: state === 'REJECTED' ? null : 'booking-1', transactionId: amount && state !== 'REJECTED' ? 'tx-1' : null,
       amountMinor: amount, paidAmountMinor: state === 'CONFIRMED' ? amount : 0, settled: state === 'CONFIRMED', dispatchFenced: true,
-      noEffect: state === 'REJECTED', noOutstandingPayment: true, returnVerified: true,
-      paymentReconciled: state === 'CANCELLED', paymentClosed: state === 'CANCELLED',
+      noEffect: state === 'REJECTED', noOutstandingPayment: state === 'CANCELLED', returnVerified: state === 'CANCELLED',
+      paymentReconciled: state === 'CANCELLED', paymentClosed: state === 'CANCELLED', ...top,
       transaction: !amount || (['REJECTED', 'CANCELLED'].includes(state) && !override.conflict) ? null : { id: 'tx-1', bookingId: 'booking-1', clientId: signed.actorClientId,
         currency: 'RUB', status: state === 'CONFIRMED' ? 'PAID' : 'UNPAID',
         toPayMinor: state === 'CONFIRMED' ? 0 : amount, paidAmountMinor: state === 'CONFIRMED' ? amount : 0, paymentDueDate: new h.Date(h.now + 60000).toISOString(),
@@ -126,7 +135,7 @@ async function setup(t, { amount = 0, fault, db = memory(), service } = {}) {
     assert.ok(!JSON.stringify(response.payload).includes(actor));
     return response.payload;
   }
-  return { send, calls, set: (value, changes = {}) => { state = value; override = changes; } };
+  return { send, calls, set: (value, changes = {}, receipt = {}) => { state = value; override = changes; top = receipt; } };
 }
 
 test('CUP signed route binds one seat and one usage, then returns that usage once on verified cancellation', async t => {
@@ -149,6 +158,13 @@ test('CUP paid usage waits for settlement, removes the link and recovers lost co
   const f = await setup(t, { amount: 275000, fault: 'lost-confirm' });
   assert.equal((await f.send()).status, 'AWAITING_PAYMENT');
   assert.equal(f.calls.includes('confirm'), false);
+  for (const field of ['paymentClosed', 'paymentReconciled', 'noOutstandingPayment', 'returnVerified', 'noEffect']) {
+    f.set('AWAITING_PAYMENT', {}, { [field]: true });
+    const result = await f.send();
+    assert.equal(result.status, 'UNKNOWN');
+    assert.equal(result.paymentUrl, undefined);
+  }
+  assert.equal(f.calls.includes('release'), false);
   for (const changes of [{ paymentUrl: 'https://pay.vivacrm.ru/other' }, { bookingId: 'other' },
     { cancelled: true }, { bookingIds: ['other'] }]) {
     f.set('AWAITING_PAYMENT', changes);
@@ -194,4 +210,24 @@ test('CUP uncertain reserve, direction drift, wrong units, payment or price neve
   rejected.set('REJECTED');
   assert.equal((await rejected.send()).status, 'RELEASED');
   assert.equal(rejected.calls.filter(x => x === 'release').length, 1);
+});
+
+test('only proven no-reservation returns the seat, a late replay cannot steal the next seat', async t => {
+  const f = await setup(t, { fault: 'fallback' });
+  assert.equal((await f.send()).status, 'REFUSED');
+  assert.equal(f.calls.includes('dispatch'), false);
+  const retry = key => {
+    const idempotency_key_sha256 = hash(key);
+    const hex = hash('booked-operation-admission:v1\0lk2-api\0' + fixture.ids.tenantId + '\0'
+      + fixture.claims.admit.sub + '\0' + idempotency_key_sha256).slice(7, 39).split('');
+    hex[12] = '8';
+    hex[16] = ((parseInt(hex[16], 16) & 3) | 8).toString(16);
+    const operation_id = hex.join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
+    return f.send({ change: { operation_id, idempotency_key_sha256 } });
+  };
+  assert.equal((await retry('second')).status, 'CONFIRMED');
+  assert.equal((await f.send()).status, 'REFUSED');
+  assert.equal((await retry('third')).status, 'UNKNOWN');
+  assert.equal(f.calls.filter(x => x === 'reserve').length, 2);
+  assert.equal(f.calls.filter(x => x === 'dispatch').length, 1);
 });

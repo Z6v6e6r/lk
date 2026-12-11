@@ -42,26 +42,44 @@ export function createCupTrainingOwner({ db, origin, tokens, tenantKey, typeIds,
       const writable = () => !stop && !s.originalOnly && s.until > now();
       const active = () => writable() && Date.parse(q.startsAt) > now();
       const direction = async () => {
-        const requestId = randomUUID();
+        const requestId = randomUUID(), started = now();
         const result = await post('training-eligibility/evaluate', { 'x-cup-training-eligibility-token': tokens.direction },
           { requestId, clientId: s.actorClientId, targetScope: 'DIRECTION', vivaTypeId: s.typeId, directionId: s.directionId });
         const rule = result.rule;
         requireMatch(result.schemaVersion === 2 && result.targetScope === 'DIRECTION' && result.tenantId === tenantKey
           && result.typeId === s.typeId && result.directionId === s.directionId && result.requestId === requestId
           && result.enforced === true && result.shadow === false && result.decision === 'ALLOW' && result.retryable === false
-          && fresh(result.evaluatedAt, now()) && ((result.code === 'UNRESTRICTED' && rule === null)
+          && Date.parse(result.evaluatedAt) >= started - 1000 && fresh(result.evaluatedAt, now()) && ((result.code === 'UNRESTRICTED' && rule === null)
             || (result.code === 'ELIGIBLE' && Number.isFinite(rule?.minLevel) && Number.isFinite(rule?.maxLevel)
               && rule.minLevel >= 1 && rule.minLevel <= rule.maxLevel && rule.maxLevel <= 7)));
+        return Date.parse(result.evaluatedAt) + 10000;
       };
       const transition = async (phase, next, fields = {}) => {
         const ack = await ops.updateOne({ ...match, phase }, { $set: { phase: next, ...fields } }, write);
         requireMatch(ack.acknowledged === true && ack.matchedCount === 1 && ack.modifiedCount === 1);
       };
+      const seat = { _id: key, kind: 'CUP_TRAINING_SEAT_V1', ownerOperationKey: attempt, ownerBinding: s.binding };
+      const refused = async () => {
+        // Only a definitive no-reservation result can free this owner's seat.
+        // On a lost acknowledgement replay the same conditional delete.
+        if (writable()) requireMatch((await ops.deleteOne(seat, write)).acknowledged === true);
+        return { ...unknown, status: 'REFUSED' };
+      };
       let row = await ops.findOne({ _id: attempt }, read);
       if (!row) {
         if (!active()) return unknown;
-        const target = await resolveTarget({ signed: structuredClone(s), authorization });
-        requireMatch(target?.owner === 'CUP' && target.binding === s.binding && target.tenantKey === tenantKey
+        const runtime = await post('subscriptions/runtime-context', { ...headers, 'x-subscriptions-integration-token': tokens.context },
+          { clientSubscriptionId: s.clientSubscriptionId });
+        const instance = runtime.instance;
+        requireMatch(runtime.schemaVersion === 1 && runtime.clientSubscriptionId === s.clientSubscriptionId
+          && id(runtime.subscriptionInstanceId) && instance.subscriptionInstanceId === runtime.subscriptionInstanceId
+          && instance.state === 'ACTIVE' && !instance.frozenUntil && !instance.noShowBlockedUntil
+          && Date.parse(instance.activeFrom) <= Date.parse(q.startsAt)
+          && Date.parse(instance.activeTo) >= Date.parse(q.startsAt) + q.durationMinutes * 60000
+          && positive(instance.policyVersion) && runtime.policy?.policyVersion === instance.policyVersion
+          && /^sha256:[a-f0-9]{64}$/.test(runtime.policyDigest));
+        const target = await resolveTarget({ signed: structuredClone(s), authorization, runtime: structuredClone(runtime) });
+        requireMatch(target?.subscriptionInstanceId === runtime.subscriptionInstanceId && target.owner === 'CUP' && target.binding === s.binding && target.tenantKey === tenantKey
           && target.actorClientId === s.actorClientId && target.subscriptionId === s.subscriptionId
           && target.clientSubscriptionId === s.clientSubscriptionId && target.subscriptionProductId === s.subscriptionProductId
           && target.exerciseId === s.exerciseId && target.stationId === s.stationId && target.typeId === s.typeId
@@ -69,35 +87,37 @@ export function createCupTrainingOwner({ db, origin, tokens, tenantKey, typeIds,
           && target.available === true && target.existingBooking === false && fresh(target.observedAt, now())
           && positive(target.usageUnits) && id(target.snapshot?.snapshotId) && id(target.snapshot.evidenceRef)
           && positive(target.snapshot.revision) && id(target.subscriptionInstanceId));
-        const runtime = await post('subscriptions/runtime-context', { ...headers, 'x-subscriptions-integration-token': tokens.context },
-          { clientSubscriptionId: s.clientSubscriptionId });
-        const instance = runtime.instance;
-        requireMatch(runtime.schemaVersion === 1 && runtime.clientSubscriptionId === s.clientSubscriptionId
-          && runtime.subscriptionInstanceId === target.subscriptionInstanceId && instance.subscriptionInstanceId === runtime.subscriptionInstanceId
-          && instance.state === 'ACTIVE' && !instance.frozenUntil && !instance.noShowBlockedUntil
-          && Date.parse(instance.activeFrom) <= Date.parse(q.startsAt)
-          && Date.parse(instance.activeTo) >= Date.parse(q.startsAt) + q.durationMinutes * 60000
-          && positive(instance.policyVersion) && runtime.policy?.policyVersion === instance.policyVersion
-          && /^sha256:[a-f0-9]{64}$/.test(runtime.policyDigest));
-        await direction();
-        requireMatch(active());
+        const initialExpiry = await direction();
+        requireMatch(active() && fresh(target.observedAt, now()) && now() < initialExpiry);
         const expectations = { schemaVersion: 1, policyVersion: instance.policyVersion,
           policyDigest: runtime.policyDigest, targetSnapshot: target.snapshot };
         const subscriptionInstanceId = runtime.subscriptionInstanceId;
-        const seat = { _id: key, kind: 'CUP_TRAINING_SEAT_V1', ownerOperationKey: attempt, ownerBinding: s.binding };
         const grant = await ops.updateOne({ _id: key }, { $setOnInsert: seat }, { ...write, upsert: true });
         requireMatch(grant.acknowledged === true && grant.upsertedCount === 1 && grant.upsertedId === key
-          && await ops.findOne(seat, read));
+          && await ops.findOne(seat, read) && now() < initialExpiry && active());
+        // A late concurrent request may have read before another request
+        // reached NO_ENTITLEMENT and returned the seat.
+        if (await ops.findOne({ ...match, phase: 'NO_ENTITLEMENT' }, read)) return await refused();
         const receipt = await ops.insertOne({ ...match, phase: 'RESERVING', subscriptionInstanceId, expectations,
           usageUnits: target.usageUnits }, { writeConcern: write.writeConcern });
-        requireMatch(receipt.acknowledged === true && receipt.insertedId === attempt && active());
+        requireMatch(receipt.acknowledged === true && receipt.insertedId === attempt && active() && now() < initialExpiry && fresh(target.observedAt, now()));
         const reserved = await entitlement('reserve', { subscriptionInstanceId, action: 'BOOK_GROUP_TRAINING',
           target: { targetId: s.exerciseId }, expectations }, { 'idempotency-key': s.operationId });
         const d = reserved.decision, t = d?.target, money = d?.money;
+        // A proven fallback reserves nothing. Never convert it to an automatic full-price charge.
+        if (reserved.schemaVersion === 1 && reserved.subscriptionInstanceId === subscriptionInstanceId
+          && reserved.outcome === 'FULL_PRICE_WITHOUT_SUBSCRIPTION' && reserved.replayed === false
+          && reserved.operationId === null && reserved.operationState === null && reserved.decision === null
+          && positive(reserved.aggregateRevision) && Array.isArray(reserved.blockers) && reserved.blockers.length === 1
+          && reserved.blockers[0].code === 'ACTIVE_SERVICES_LIMIT_REACHED') {
+          await transition('RESERVING', 'NO_ENTITLEMENT');
+          return await refused();
+        }
         requireMatch(reserved.schemaVersion === 1 && reserved.subscriptionInstanceId === subscriptionInstanceId
           && reserved.outcome === 'RESERVED' && reserved.operationState === 'RESERVED' && reserved.replayed === false
           && id(reserved.operationId) && positive(reserved.aggregateRevision) && Array.isArray(reserved.blockers) && !reserved.blockers.length);
         const operationId = reserved.operationId;
+        let validUntil;
         await transition('RESERVING', 'RESERVED', { operationId });
         try {
           requireMatch(d?.decisionKind === 'ENTITLEMENT' && d.action === 'BOOK_GROUP_TRAINING'
@@ -108,17 +128,19 @@ export function createCupTrainingOwner({ db, origin, tokens, tenantKey, typeIds,
             && Date.parse(t.startsAt) === Date.parse(q.startsAt) && money?.currency === 'RUB'
             && money.basePriceMinor === q.basePriceMinor && money.finalPriceMinor === q.amountMinor
             && money.surchargeMinor === 0 && money.discountMinor === q.basePriceMinor - q.amountMinor);
-          await direction();
+          validUntil = Math.min(await direction(), Date.parse(target.observedAt) + 10000);
           requireMatch(active() && fresh(target.observedAt, now()));
         } catch {
           await transition('RESERVED', 'HELD_BEFORE_DISPATCH');
           return unknown;
         }
         await transition('RESERVED', 'DISPATCHED');
-        requireMatch(active());
-        await dispatchOnce({ signed: structuredClone(s), entitlementId: operationId, authorization });
+        requireMatch(active() && now() < validUntil);
+        await dispatchOnce({ signed: structuredClone(s), entitlementId: operationId, authorization, validUntil });
         row = await ops.findOne(match, read);
       }
+      if (row?.kind === match.kind && row.binding === s.binding && row.seat === key && row.phase === 'NO_ENTITLEMENT')
+        return await refused();
       requireMatch(row?.kind === match.kind && row.binding === s.binding && row.seat === key
         && ['HELD_BEFORE_DISPATCH', 'DISPATCHED', 'AWAITING_PAYMENT', 'CONFIRMING', 'RELEASING', 'CONFIRMED', 'RELEASED'].includes(row.phase)
         && id(row.operationId) && id(row.subscriptionInstanceId) && s.until > now());
@@ -128,7 +150,8 @@ export function createCupTrainingOwner({ db, origin, tokens, tenantKey, typeIds,
         && original.actorClientId === s.actorClientId && original.exerciseId === s.exerciseId
         && original.clientSubscriptionId === s.clientSubscriptionId && original.operationId === s.operationId
         && original.visits === s.visits && original.amountMinor === q.amountMinor && original.currency === 'RUB'
-        && fresh(original.observedAt, now()) && original.verified === true && original.complete === true);
+        && fresh(original.observedAt, now()) && new Date(original.observedAt).toISOString() === original.observedAt
+        && original.verified === true && original.complete === true);
       const { bookingId, transactionId } = original;
       const readback = async () => {
         const result = await entitlement('readback', { operationId, subscriptionInstanceId });
@@ -173,7 +196,12 @@ export function createCupTrainingOwner({ db, origin, tokens, tenantKey, typeIds,
         if (row.linkHash && linkHash) requireMatch(row.linkHash === linkHash);
         requireMatch(id(bookingId) && (q.amountMinor === 0 ? transactionId === null : id(transactionId)));
         if (original.state === 'AWAITING_PAYMENT') {
-          requireMatch(!original.settled && !original.paidAmountMinor && !original.paid && !original.isPaid);
+          requireMatch([original.paymentClosed, original.paymentReconciled, original.noOutstandingPayment,
+            original.returnVerified, original.noEffect].every(v => v === undefined || v === false));
+          requireMatch(!original.settled && !original.paidAmountMinor && !original.paid && !original.isPaid
+            && !original.paidAmount && !original.paidAt && !original.paymentDate && !original.settledAmountMinor
+            && !original.transactionStatus && !original.cardPaymentInfo && !original.cardPaymentStatus
+            && !original.paymentStatus && !original.receipts?.length);
           requireMatch(current.operationState === 'RESERVED' && current.providerBookingId === null
             && current.compensationState === 'NONE' && current.releaseReason === null
             && ['DISPATCHED', 'AWAITING_PAYMENT'].includes(row.phase) && q.amountMinor > 0 && tx?.id === transactionId && tx.status === 'UNPAID'
