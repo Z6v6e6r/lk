@@ -4,14 +4,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { classifyLk1Transaction, classifyLk1Booking, eligibleLk1UnpaidOperation,
   reconcileLk1UnpaidBooking, releaseAlreadyCancelledLk1Allowance, createLk1VivaCancellationProvider,
   buildLk1UnpaidScanQuery, lk1OrbitVisitReturnVerified } from '../lib/lk1UnpaidBookingCancellation.mjs';
 import { createLk1VivaServiceToken } from '../lib/lk1VivaServiceToken.mjs';
 import { createLk1LiveGatewayGuard, lk1VivaBinding } from '../lib/lk1LiveGatewayGuard.mjs';
-import { openLk1UnpaidScanCursor, scanLk1UnpaidPage } from '../lib/lk1UnpaidScanCursor.mjs';
+import { acquireLk1UnpaidScanLock, openLk1UnpaidScanCursor, scanLk1UnpaidPage } from '../lib/lk1UnpaidScanCursor.mjs';
 
 const instant = '2099-01-01T12:01:00.000Z';
 const cohort = '2099-01-01T00:00:00.000Z';
@@ -42,6 +43,11 @@ function fakeStore(initial) {
     calls.push({ query, update, options });
     if (query._id !== row._id || query.state !== row.state || query.bookingId !== row.bookingId
       || query['lk1.checkout.transactionId'] !== row.lk1.checkout.transactionId
+      || (Object.hasOwn(query, 'lk1.transactionId') && query['lk1.transactionId'] !== row.lk1.transactionId)
+      || (Object.hasOwn(query, 'lk1.unpaidCancellation.bookingId')
+        && query['lk1.unpaidCancellation.bookingId'] !== row.lk1.unpaidCancellation?.bookingId)
+      || (Object.hasOwn(query, 'lk1.unpaidCancellation.transactionId')
+        && query['lk1.unpaidCancellation.transactionId'] !== row.lk1.unpaidCancellation?.transactionId)
       || (Object.hasOwn(query, 'updatedAt') && query.updatedAt !== row.updatedAt)
       || (query['lk1.unpaidCancellation']?.$exists === false && row.lk1.unpaidCancellation)
       || (query['lk1.unpaidCancellation.phase'] && query['lk1.unpaidCancellation.phase'] !== row.lk1.unpaidCancellation?.phase)
@@ -246,6 +252,7 @@ test('Orbit without a visit debit still requires a provider-confirmed closed car
   assert.deepEqual(await run(op, store, provider), { state: 'SKIPPED', reason: 'ORBIT_SURCHARGE_CLOSURE_UNVERIFIED' });
   assert.equal(provider.calls.includes('cancel'), false);
   provider.state.transaction.cardPaymentInfo = { status: 'REJECTED', declineOutcome: 'EXPIRED' };
+  provider.state.transaction.receipts = [{ status: 'new' }];
   assert.deepEqual(await run(op, store, provider), { state: 'CANCELLED' });
   assert.equal(provider.calls.filter(call => call === 'cancel').length, 1);
 });
@@ -376,6 +383,58 @@ test('scanner restart in the middle of a page resumes without skipping a row', a
   assert.deepEqual(visited, ['lk1-product:a', 'lk1-product:b', 'lk1-product:b', 'lk1-product:c']);
   assert.equal(restarted.afterId('UNCLAIMED'), null);
 });
+
+test('one Linux scanner owns the directory across checkpoint rename, restart and forced exit',
+  { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lk1-unpaid-lock-')));
+    const config = { file: path.join(folder, 'cursor.json'), tenantKey: 'fixture', cohortFrom: cohort };
+    const moduleUrl = new URL('../lib/lk1UnpaidScanCursor.mjs', import.meta.url).href;
+    const runner = fileURLToPath(new URL('../run_lk1_unpaid_booking_cancellation.mjs', import.meta.url));
+    const incumbent = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { acquireLk1UnpaidScanLock, openLk1UnpaidScanCursor } from ${JSON.stringify(moduleUrl)};
+      const config = JSON.parse(process.argv[1]);
+      const lock = await acquireLk1UnpaidScanLock(config.file);
+      const cursor = await openLk1UnpaidScanCursor(config);
+      await cursor.advance('INTENT', 'lk1-product:intent');
+      await cursor.advance('FREE', 'lk1-free-cancel-job:fixture');
+      await cursor.advance('UNCLAIMED', 'lk1-product:a');
+      console.log(lock.inode);
+      process.stdin.resume();
+      await new Promise(resolve => process.stdin.on('end', resolve));
+      await lock.close();
+    `, JSON.stringify(config)], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const done = once(incumbent, 'exit');
+    t.after(async () => { incumbent.kill('SIGKILL'); await done; fs.rmSync(folder, { recursive: true, force: true }); });
+    const [inode] = await once(incumbent.stdout, 'data');
+    const saved = fs.readFileSync(config.file);
+    await assert.rejects(acquireLk1UnpaidScanLock(config.file), /SCAN_LOCK_HELD/);
+    await assert.rejects(acquireLk1UnpaidScanLock(path.join(folder, 'another-cursor')), /SCAN_LOCK_HELD/);
+    const rejected = spawnSync(process.execPath, [runner, '--run', '--once'], { encoding: 'utf8', timeout: 3000,
+      env: { LK1_UNPAID_CANCEL_MODE: 'SHADOW', LK1_UNPAID_CANCEL_TENANT: config.tenantKey,
+        LK1_UNPAID_CANCEL_COHORT_FROM: config.cohortFrom, LK1_UNPAID_CANCEL_CURSOR_FILE: config.file,
+        LK1_UNPAID_CANCEL_MONGO_URI: 'mongodb://127.0.0.1:1', LK1_UNPAID_CANCEL_TOKEN_FILE: '/fixture' } });
+    assert.equal(rejected.status, 78, rejected.stderr);
+    assert.deepEqual(JSON.parse(rejected.stdout), { state: 'STOPPED', reason: 'SCAN_LOCK_HELD' });
+    assert.deepEqual(fs.readFileSync(config.file), saved);
+    incumbent.kill('SIGKILL');
+    assert.deepEqual(await done, [null, 'SIGKILL']);
+
+    const successor = await acquireLk1UnpaidScanLock(config.file, folder);
+    assert.equal(successor.inode, String(inode).trim());
+    const resumed = await openLk1UnpaidScanCursor(config);
+    assert.equal(resumed.afterId('INTENT'), 'lk1-product:intent');
+    assert.equal(resumed.afterId('FREE'), 'lk1-free-cancel-job:fixture');
+    assert.equal(resumed.afterId('UNCLAIMED'), 'lk1-product:a');
+    await resumed.advance('UNCLAIMED', 'lk1-product:b');
+    await successor.close();
+    const rollback = await acquireLk1UnpaidScanLock(config.file, folder);
+    assert.equal((await openLk1UnpaidScanCursor(config)).afterId('UNCLAIMED'), 'lk1-product:b');
+    await rollback.close();
+    await assert.rejects(acquireLk1UnpaidScanLock(config.file, path.dirname(folder)), /SCAN_LOCK_CONFIG_INVALID/);
+    const lockFile = path.join(folder, 'scan-worker.lock');
+    fs.chmodSync(lockFile, 0o666);
+    await assert.rejects(acquireLk1UnpaidScanLock(config.file), /SCAN_LOCK_FILE_UNSAFE/);
+  });
 
 test('transaction requires exact UNPAID, due date, amount and supplied aliases', () => {
   const { op, transaction } = fixture();
@@ -626,12 +685,59 @@ test('runtime change during provider reads leaves no premature write or repeat P
 
 test('restart after accepted Viva cancel releases from exact provider readback without a new PUT', async () => {
   const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);
-  store.row.lk1.unpaidCancellation = { phase: 'INTENT', attemptedAt: '2099-01-01T12:00:00.000Z' };
+  store.row.lk1.unpaidCancellation = { phase: 'INTENT', attemptedAt: '2099-01-01T12:00:00.000Z',
+    bookingId: seed.op.bookingId, transactionId: seed.op.lk1.checkout.transactionId };
   store.row.lk1.target.startsAt = '2099-01-01T11:00:00.000Z';
   provider.state.booking.isCancelled = true;
   assert.deepEqual(await run(store.row, store, provider), { state: 'CANCELLED' });
-  assert.equal(provider.calls.includes('cancel'), false);
+  assert.deepEqual(provider.calls, ['transaction', 'booking', 'transaction']);
   assert.equal(store.row.state, 'RELEASED');
+});
+
+test('restart holds a missing or substituted original before any provider read or store write', async () => {
+  for (const change of [{ bookingId: undefined }, { transactionId: 'other' }, { attemptedAt: 'invalid' }]) {
+    const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);
+    store.row.lk1.unpaidCancellation = { phase: 'INTENT', attemptedAt: instant,
+      bookingId: seed.op.bookingId, transactionId: seed.op.lk1.checkout.transactionId, ...change };
+    const original = structuredClone(store.row);
+    assert.deepEqual(await run(store.row, store, provider),
+      { state: 'PRECHECK_REQUIRED', reason: 'UNPAID_INTENT_BINDING_UNVERIFIED' });
+    assert.deepEqual(provider.calls, []);
+    assert.deepEqual(store.calls, []);
+    assert.deepEqual(store.row, original);
+  }
+});
+
+test('a recovered intent retains booking custody after unknown cancellation or a late payment', async () => {
+  for (const outcome of ['ACTIVE', 'READ_FAILED', 'WAITING', 'PAID', 'CAS_LOST']) {
+    const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);
+    store.row.lk1.unpaidCancellation = { phase: 'INTENT', attemptedAt: instant,
+      bookingId: seed.op.bookingId, transactionId: seed.op.lk1.checkout.transactionId };
+    const snapshot = structuredClone(store.row);
+    const readBooking = provider.readBooking;
+    provider.readBooking = async () => {
+      if (outcome === 'READ_FAILED') throw new Error('BOOKING_READ_FAILED');
+      provider.state.booking.isCancelled = outcome !== 'ACTIVE';
+      if (['WAITING', 'PAID'].includes(outcome)) provider.state.transaction.status = outcome;
+      if (outcome === 'CAS_LOST') store.row.lk1.unpaidCancellation.bookingId = 'changed-after-read';
+      return readBooking();
+    };
+    if (outcome === 'READ_FAILED') {
+      await assert.rejects(run(snapshot, store, provider), /BOOKING_READ_FAILED/);
+      assert.deepEqual(store.row, snapshot);
+      assert.equal(store.calls.length, 0);
+    } else {
+      const result = await run(snapshot, store, provider);
+      assert.equal(result.state, outcome === 'CAS_LOST' ? 'RETRY_STORE' : 'REVIEW');
+      if (outcome === 'ACTIVE') assert.equal(result.reason, 'CANCEL_OUTCOME_UNKNOWN');
+      assert.equal(store.row.lk1.unpaidCancellation.phase, outcome === 'CAS_LOST' ? 'INTENT' : 'REVIEW');
+      if (result.state === 'REVIEW') {
+        assert.deepEqual(await run(store.row, store, provider), { state: 'SKIPPED', reason: 'ALREADY_HANDLED' });
+      }
+    }
+    assert.equal(store.row.state, 'CONFIRMED');
+    assert.equal(provider.calls.includes('cancel'), false);
+  }
 });
 
 test('provider sends only scoped NONE cancellation and rejects unexpected origin', async () => {
@@ -932,4 +1038,39 @@ test('cancelled release requires modifiedCount=1 and a stop after backup prevent
   let stopped=false;
   assert.equal((await releaseAlreadyCancelledLk1Allowance({...args,shouldStop:()=>stopped,
     backup:async()=>{stopped=true;}})).state,'STOPPED');
+});
+
+test('conflicting payment evidence never cancels a booking or releases its allowance', async () => {
+  for (const field of ['transaction', 'booking']) {
+    for (const conflict of [{ possibleDoublePayment: true }, { paid: true }, { isPaid: true }, { chargeback: true },
+      { refundAmountMinor: 1 }, { receipts: [{}] }, { processingStatus: 'PROCESSING' }, { transactionId: 'foreign' },
+      { cardPaymentInfo: { status: 'NEW', isPaid: true } }, { deposit: 1 },
+      { transaction: { status: 'PAID' } }, { transaction: { id: 'foreign', status: 'UNPAID' } }]) {
+      const seed = fixture();
+      Object.assign(seed[field], conflict);
+      const store = fakeStore(seed.op), provider = fakeProvider(seed);
+      await run(seed.op, store, provider);
+      assert.equal(provider.calls.includes('cancel'), false, JSON.stringify(conflict));
+      assert.equal(store.row.state, 'CONFIRMED');
+    }
+  }
+});
+
+test('cancellation observed just after intent cannot release a concurrently paid original', async () => {
+  const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);
+  const read = provider.readBooking;
+  let reads = 0;
+  provider.readBooking = async () => {
+    if (++reads === 2) {
+      provider.state.booking.isCancelled = true;
+      provider.state.transaction.status = 'PAID';
+    }
+    return read();
+  };
+  await run(seed.op, store, provider);
+  assert.equal(reads, 2);
+  assert.equal(provider.calls.at(-1), 'transaction');
+  assert.equal(provider.calls.includes('cancel'), false);
+  assert.equal(store.row.state, 'CONFIRMED');
+  assert.equal(store.row.lk1.unpaidCancellation.phase, 'REVIEW');
 });

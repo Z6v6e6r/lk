@@ -126,6 +126,41 @@ const refundSignal = (value) =>
     value.cardPaymentInfo?.status,
     value.cardPaymentStatus?.status,
   ].some((status) => typeof status === 'string' && /REFUND|PARTIAL|CHARGEBACK/i.test(status));
+// Both provider reads must support the same outcome. A checkout URL or an
+// isolated status field cannot override evidence of an in-flight or reversed charge.
+const paymentConsistent = (record, paid) => {
+  const ordinary = paid ? ['PAID'] : ['WAITING', 'UNPAID'];
+  const cards = paid ? ['PAID', 'CONFIRMED', 'CAPTURED', 'COMPLETED', 'SUCCESS', 'SUCCEEDED', 'APPROVED']
+    : ['NEW', 'WAITING', 'UNPAID', 'CREATED', 'PENDING'];
+  const original = op.held;
+  const lines = record.products ?? [];
+  if (!Array.isArray(lines) || lines.length > 1 || lines.some(line => !gcObject(line))) return false;
+  return [record, record.cardPaymentInfo, record.cardPaymentStatus, record.transaction, ...lines]
+    .every((source, index) => {
+      if (source == null) return true;
+      if (!gcObject(source)
+        || !echoes([source.transactionId, source.transaction?.id], original.transactionId)
+        || !echoes([source.bookingId, source.clientBookingId, source.pricingDetails?.clientBookingId], original.bookingId)
+        || !bookingEcho(source.bookingIds, original.bookingId) || !bookingEcho(source.paymentBookingIds, original.bookingId)
+        || !echoes([source.exerciseId, source.exercise?.id, source.eventId], original.exerciseId)
+        || !echoes([source.clientId, source.client?.id, source.client?.clientId, source.client?.uuid], c.provider_client_id)
+        || !echoes([source.paymentUrl, source.paymentLink], original.paymentUrl)
+        || refundSignal(source) || source.possibleDoublePayment || source.processingStatus != null
+        || source.chargeback || source.chargebackAt || source.reversed || source.refund || source.refundAmount
+        || source.refundStatus || source.cancelled || source.canceled || source.deposit
+        || (source.currency != null && source.currency !== 'RUB')
+        || [source.paid, source.isPaid].some(x => x != null && x !== paid)
+        || [source.paidAmount, source.paidAmountMinor, source.settledAmountMinor, source.settledAmount]
+          .some(x => x != null && x !== (paid ? b.amountMinor : 0))
+        || [source.toPay, source.toPayMinor, source.amountMinor, source.totalAmountMinor]
+          .some(x => x != null && x !== b.amountMinor && !(paid && x === 0))
+        || (!paid && (source.paidAt || source.paymentDate
+          || (source.receipts != null && (!Array.isArray(source.receipts) || source.receipts.length))))) return false;
+      const states = index === 1 || index === 2 ? cards : ordinary;
+      return [source.status, source.state, source.paymentStatus, source.transactionStatus, source.originalStatus]
+        .every(value => value == null || states.includes(value));
+    });
+};
 const confirmedEvidence = (row) => {
   const evidence = row.confirmation;
   return (
@@ -218,7 +253,7 @@ if (op.phase === 'admitted' || op.phase === 'admissionSaved') {
   }
   if (op.mode !== 'reserve' || op.phase === 'admissionSaved')
     return reply(404, { code: 'WHOLE_COURT_ATTEMPT_NOT_FOUND' });
-  return cas(
+  return wholeCourtAdmission(() => cas(
     'admissionWrite',
     { _id: admissionKey },
     {
@@ -230,7 +265,7 @@ if (op.phase === 'admitted' || op.phase === 'admissionSaved') {
       },
     },
     { upsert: true },
-  );
+  ));
 }
 if (op.phase === 'admissionWrite') return find('admissionSaved', admissionKey);
 if (op.phase === 'found' || op.phase === 'settled') {
@@ -281,7 +316,7 @@ if (op.phase === 'price') {
     (msg.payload.currency !== undefined && msg.payload.currency !== 'RUB')
   )
     return reply(409, { code: 'WHOLE_COURT_PRICE_CHANGED' });
-  return cas(
+  return wholeCourtAdmission(() => cas(
     'claimed',
     { _id: key },
     {
@@ -294,7 +329,7 @@ if (op.phase === 'price') {
       },
     },
     { upsert: true },
-  );
+  ));
 }
 if (op.phase === 'claimed') {
   // Even an ACK explicitly lost after the Mongo insert cannot authorize a POST.
@@ -314,6 +349,7 @@ if (op.phase === 'claimed') {
     ![svc.masterServiceId, svc.subServiceId].every(gcId)
   )
     return pending();
+  if (!wholeCourtCanDispatch()) return pending();
   const returnUrl = wholeCourtOrigin + '/games/new?paymentReturn=' + b.operationId;
   const localTime = (value) => gcMoscow(value).slice(0, 19) + '+03:00';
   return http(
@@ -405,6 +441,8 @@ if (op.phase === 'transaction') {
   if (p.status !== undefined && !['PAID', 'WAITING', 'UNPAID'].includes(p.status)) return pending();
   op.transaction = {
     status: p.status ?? null,
+    paidConsistent: paymentConsistent(p, true),
+    pendingConsistent: paymentConsistent(p, false),
     expiresAt: wholeCourtZonedDate(p.paymentDueDate),
     cardNew: p.cardPaymentInfo?.status === 'NEW',
     amountDue: p.toPay !== 0,
@@ -430,7 +468,7 @@ if (op.phase === 'transactionStatus') {
   const h = op.held;
   const checked = op.transaction;
   const status = msg.payload.transactionStatus;
-  if (status === 'PAID' && (checked.status === null || checked.status === 'PAID')) {
+  if (status === 'PAID' && checked.paidConsistent && paymentConsistent(msg.payload, true) && (checked.status === null || checked.status === 'PAID')) {
     op.confirmation = {
       source: 'VIVA_ORIGINAL_TRANSACTION',
       providerStatus: 'PAID',
@@ -458,7 +496,7 @@ if (op.phase === 'transactionStatus') {
   }
   if (
     op.mode === 'reserve' &&
-    checked.status !== 'PAID' &&
+    checked.status !== 'PAID' && checked.pendingConsistent && paymentConsistent(msg.payload, false) &&
     checked.amountDue &&
     (status === 'WAITING' || (status === 'UNPAID' && checked.cardNew)) &&
     checked.expiresAt &&
