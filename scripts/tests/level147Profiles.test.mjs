@@ -17,7 +17,9 @@ test('worker leaves one-visit checkouts alone and retains original intent recove
         await hooks.visit(op);
           return operations.find(query).sort({ _id: 1 }).limit(limit).toArray();
   }`;
-  const run = new Function('limit', 'return ' + preserveCohort(runner))(1);
+  const reports = [];
+  const run = new Function('limit', 'process', 'label', 'return ' + preserveCohort(runner))(
+    1, { stdout: { write: line => reports.push(JSON.parse(line)) } }, () => 'fixture');
   assert.throws(() => preserveCohort(runner + runner), /DRIFT/);
   const operations = { find(query) { return { sort: () => ({ limit: () => ({ toArray: () => query }) }) }; } };
   for (const phase of ['INTENT', 'FREE', 'UNCLAIMED']) {
@@ -25,10 +27,18 @@ test('worker leaves one-visit checkouts alone and retains original intent recove
       const row = { lk1: { decision: { subscriptionVisitCount: visits } } };
       const seen = [];
       const query = await run(phase, row, operations, op => seen.push(op));
-      assert.deepEqual(seen, phase === 'UNCLAIMED' && visits !== 0 ? [] : [row]);
+      assert.deepEqual(seen, phase !== 'FREE' && visits !== 0 ? [] : [row]);
       assert.deepEqual(query, phase === 'UNCLAIMED'
         ? { tenantKey: 'fixture', 'lk1.decision.subscriptionVisitCount': 0 } : { tenantKey: 'fixture' });
     }
+  }
+  assert.equal(reports.length, 4);
+  assert.ok(reports.every(r => r.reason === 'ORBIT_ORIGINAL_DISPATCH_UNPROVEN'));
+  for (const dispatchAt of ['', 'invalid', '2026-01-01T10:00:00Z']) {
+    const row = { lk1: { decision: { subscriptionVisitCount: 1 }, unpaidCancellation: { phase: 'INTENT', dispatchAt } } };
+    const seen = [];
+    await run('INTENT', row, operations, op => seen.push(op));
+    assert.deepEqual(seen, dispatchAt.includes('T10') ? [row] : []);
   }
 });
 
