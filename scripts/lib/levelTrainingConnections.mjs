@@ -80,7 +80,7 @@ export function createTrainingConnections({ db, origin, tokens, subscriptions, w
       && [p.exerciseId, p.exercise?.id].every(v => v == null || v === s.exerciseId)
       && (p.trialCost == null || (Number.isSafeInteger(p.trialCost) && p.trialCost >= 0))
       && equal('SERVICE', p.type, p.productType));
-    const grant = await writer.authorize({ signed: structuredClone(s), authorization });
+    const grant = await writer.authorize({ signed: structuredClone(s), authorization, event });
     requireFact(grant?.exclusive === true && grant.owner === 'CUP' && grant.binding === s.binding
       && grant.stationId === s.stationId && grant.typeId === s.typeId && grant.directionId === s.directionId
       && grant.operationId === s.operationId && grant.available === true && grant.existingBooking === false && grant.visits === s.visits
@@ -140,6 +140,9 @@ export function createTrainingConnections({ db, origin, tokens, subscriptions, w
       const query = { _id: originalKey(s), binding: s.binding, operationId: entitlementId, kind: 'CUP_TRAINING_V1',
         phase: 'DISPATCHED', providerIntent: { $exists: false } };
       const intent = { operationId: s.operationId, entitlementId, actorClientId: s.actorClientId,
+        tenantKey: s.tenantKey, binding: s.binding, subscriptionId: s.subscriptionId, clientSubscriptionId: s.clientSubscriptionId,
+        subscriptionProductId: s.subscriptionProductId, typeId: s.typeId, directionId: s.directionId, quote: structuredClone(s.quote),
+        ...(grant.epoch ? { epoch: grant.epoch } : {}),
         exerciseId: s.exerciseId, stationId: s.stationId, visits: s.visits, productId: s.quote.productId,
         baseMinor: s.quote.basePriceMinor, chargeMinor: s.quote.amountMinor,
         discountMinor: s.quote.basePriceMinor - s.quote.amountMinor, currency: 'RUB' };
@@ -148,7 +151,7 @@ export function createTrainingConnections({ db, origin, tokens, subscriptions, w
       const ack = await ops.updateOne(query, { $set: { providerIntent: intent } }, write);
       requireFact(ack.acknowledged && ack.matchedCount === 1 && ack.modifiedCount === 1 && now() < deadline);
       // The incumbent writer owns its booking/payment journal, not another public booking call.
-      await writer.book({ authorization, binding: s.binding, intent, deadline,
+      await writer.book({ signed: structuredClone(s), authorization, binding: s.binding, intent, deadline,
         ...(s.visits === 1 ? { clientSubscriptionId: s.clientSubscriptionId } : {}),
         paymentType: s.visits === 1 ? 'SUBSCRIPTION' : 'ON_PLACE' });
     },
@@ -156,7 +159,7 @@ export function createTrainingConnections({ db, origin, tokens, subscriptions, w
       const row = await ops.findOne({ _id: originalKey(s), binding: s.binding, kind: 'CUP_TRAINING_V1',
         operationId: entitlementId }, read);
       requireFact(row);
-      const receipt = await writer.readOriginal({ authorization, binding: s.binding, entitlementId, operationId: s.operationId });
+      const receipt = await writer.readOriginal({ signed: structuredClone(s), authorization, binding: s.binding, entitlementId, operationId: s.operationId });
       // A raw provider response with additional payment/cancellation flags
       // is ambiguous. Require a normalized receipt from the original owner.
       const fields = ['tenantKey', 'binding', 'operationId', 'actorClientId', 'clientSubscriptionId',

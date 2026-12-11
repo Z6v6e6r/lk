@@ -11,7 +11,7 @@ const majority = { readConcern: { level: 'majority' }, readPreference: 'primary'
 const reject = (status, code) => ({ status, body: { code } });
 const conflict = () => reject(409, 'WHOLE_COURT_DRAFT_CONFLICT');
 
-export function createWholeCourtDraftIssuer({ db, mongoClient, lookupActor, tenantId, vivaFetch, now = Date.now }) {
+export function createWholeCourtDraftIssuer({ db, mongoClient, lookupActor, tenantId, vivaFetch, acceptsDraft, commandIds, now = Date.now }) {
   if (!mongoClient?.withSession || typeof lookupActor !== 'function' || typeof tenantId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(tenantId))
     throw Error('Trusted draft issuer unavailable');
   const claims = db.collection('lk_level_whole_court_claims');
@@ -36,7 +36,12 @@ export function createWholeCourtDraftIssuer({ db, mongoClient, lookupActor, tena
       const result = async saved => {
         if (!isDeepStrictEqual(saved?.command, command) || saved?.draft?.draftClaimId !== draftClaimId) return conflict();
         const d = await read(actor, saved.draft.draftId, signal);
-        if (!d || !isDeepStrictEqual(d, saved.draft) || d.expiresAt <= now()) return conflict();
+        if (!d || !isDeepStrictEqual(d, saved.draft) || d.expiresAt <= now()
+          || (acceptsDraft && !acceptsDraft(d))) return conflict();
+        if (commandIds) {
+          const ids = commandIds(actor, command.nonce);
+          if (ids.draftId !== d.draftId || ids.operationId !== d.operationId) return conflict();
+        }
         return { status: 200, body: { state: 'DRAFT_ISSUED', draftId: d.draftId, operationId: d.operationId,
           draftRevision: d.revision, stationId: d.stationId, slotId: d.slotId, roomId: d.roomId, startsAt: d.startsAt,
           endsAt: d.endsAt, expiresAt: d.expiresAt, levelRestriction: d.levelRestriction,
@@ -57,10 +62,12 @@ export function createWholeCourtDraftIssuer({ db, mongoClient, lookupActor, tena
       const initialQuote = { amountMinor: quote.wholeCourtMinor, currency: quote.currency, expiresAt: Date.parse(quote.expiresAt) };
       if (!Number.isSafeInteger(initialQuote.amountMinor) || initialQuote.amountMinor < 1
         || initialQuote.amountMinor > 10_000_000 || initialQuote.currency !== 'RUB') return conflict();
-      const draft = { ...actor, draftClaimId, draftId: randomUUID(), revision: randomUUID(), operationId: randomUUID(),
+      const ids = commandIds ? commandIds(actor, command.nonce) : { draftId: randomUUID(), operationId: randomUUID() };
+      const draft = { ...actor, draftClaimId, ...ids, revision: randomUUID(),
         stationId, slotId, roomId: slot.roomId, startsAt: new Date(slot.startsAt).toISOString(),
         endsAt: new Date(slot.endsAt).toISOString(), levelRestriction: rule.rule, initialQuote,
         expiresAt: Math.min(Date.parse(slot.startsAt), now() + 600000) };
+      if (acceptsDraft && !acceptsDraft(draft)) return conflict();
       try {
         await mongoClient.withSession(session => session.withTransaction(async () => {
           signal.throwIfAborted();

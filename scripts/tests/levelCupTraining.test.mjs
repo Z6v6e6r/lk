@@ -12,9 +12,9 @@ const AsyncFunction = runInNewContext('Object.getPrototypeOf(async () => {}).con
 const instance = 'subscription:annual-1';
 const digest = 'sha256:' + 'a'.repeat(64);
 const snapshot = { snapshotId: 'snapshot:target-1', revision: 1, evidenceRef: 'evidence:target-1' };
-function memory() {
+function memory({ concurrentDispatch = false } = {}) {
   const rows = new Map();
-  const matches = (row, q) => row && Object.entries(q).every(([k, v]) => row[k] === v);
+  const matches = (row, q) => row && Object.entries(q).every(([k, v]) => v?.$exists === false ? !Object.hasOwn(row, k) : row[k] === v);
   return { collection: () => ({
     async findOne(q) { const row = rows.get(q._id); return matches(row, q) ? structuredClone(row) : null; },
     async deleteOne(q, options) {
@@ -35,6 +35,7 @@ function memory() {
         rows.set(q._id, structuredClone(update.$setOnInsert));
         return { acknowledged: true, upsertedId: q._id, upsertedCount: 1 };
       }
+      if (concurrentDispatch && update.$set?.phase === 'RELEASING') row.provider = { upstreamAttemptedAt: 'claimed' };
       if (!matches(row, q) || !update.$set) return { acknowledged: true, modifiedCount: 0 };
       Object.assign(row, update.$set);
       return { acknowledged: true, modifiedCount: 1, matchedCount: 1 };
@@ -230,4 +231,11 @@ test('only proven no-reservation returns the seat, a late replay cannot steal th
   assert.equal((await retry('third')).status, 'UNKNOWN');
   assert.equal(f.calls.filter(x => x === 'reserve').length, 2);
   assert.equal(f.calls.filter(x => x === 'dispatch').length, 1);
+});
+
+test('a racing provider claim blocks a stale no-effect receipt before CUP release', async t => {
+  const f = await setup(t, { db: memory({ concurrentDispatch: true }) });
+  f.set('REJECTED');
+  assert.equal((await f.send()).status, 'UNKNOWN');
+  assert.equal(f.calls.includes('release'), false);
 });

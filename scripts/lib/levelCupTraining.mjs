@@ -54,8 +54,8 @@ export function createCupTrainingOwner({ db, origin, tokens, tenantKey, typeIds,
               && rule.minLevel >= 1 && rule.minLevel <= rule.maxLevel && rule.maxLevel <= 7)));
         return Date.parse(result.evaluatedAt) + 10000;
       };
-      const transition = async (phase, next, fields = {}) => {
-        const ack = await ops.updateOne({ ...match, phase }, { $set: { phase: next, ...fields } }, write);
+      const transition = async (phase, next, fields = {}, guard = {}) => {
+        const ack = await ops.updateOne({ ...match, phase, ...guard }, { $set: { phase: next, ...fields } }, write);
         requireMatch(ack.acknowledged === true && ack.matchedCount === 1 && ack.modifiedCount === 1);
       };
       const seat = { _id: key, kind: 'CUP_TRAINING_SEAT_V1', ownerOperationKey: attempt, ownerBinding: s.binding };
@@ -228,7 +228,9 @@ export function createCupTrainingOwner({ db, origin, tokens, tenantKey, typeIds,
         requireMatch(writable() && row.phase === from && current.compensationState === 'NONE' && current.releaseReason === null
           && (from === 'CONFIRMED' ? current.operationState === 'CONFIRMED' && current.providerBookingId === bookingId
             : current.operationState === 'RESERVED' && current.providerBookingId === null));
-        await transition(from, pending, { bookingId, transactionId });
+        // The first upstream attempt claims provider under DISPATCHED.
+        // Never race that claim with a no-effect release.
+        await transition(from, pending, { bookingId, transactionId }, rejected ? { provider: { $exists: false } } : {});
         const body = release ? { operationId, reason, providerBookingId: bookingId } : { operationId, providerBookingId: bookingId };
         const encoded = Buffer.from(JSON.stringify({ ...body, issuedAt: original.observedAt })).toString('base64url');
         const domain = release ? 'owner-evidence:release:v1' : 'owner-evidence:v1';

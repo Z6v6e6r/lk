@@ -4,7 +4,7 @@ import { createLevelWholeCourtIssuedDraftReader } from './levelWholeCourtIssuedD
 
 // Only the verified private router can supply a signed actor. Public requests
 // never receive the internal actor digest and cannot submit proof objects.
-export function createLevelWholeCourtRuntime({ db, mongoClient, tenantId, lookupActor, cupOrigin, cupToken,
+export function createLevelWholeCourtRuntime({ db, mongoClient, tenantId, lookupActor, acceptsDraft, commandIds, cupOrigin, cupToken,
   vivaFetch = fetch, cupFetch = fetch, now = Date.now }) {
   if (lookupActor && tenantId !== undefined) {
     const resolve = lookupActor;
@@ -13,7 +13,7 @@ export function createLevelWholeCourtRuntime({ db, mongoClient, tenantId, lookup
       return actor?.tenantId === tenantId ? actor : null;
     };
   }
-  const issue = mongoClient ? createWholeCourtDraftIssuer({ db, mongoClient, tenantId, lookupActor, vivaFetch, now }) : null;
+  const issue = mongoClient ? createWholeCourtDraftIssuer({ db, mongoClient, tenantId, lookupActor, acceptsDraft, commandIds, vivaFetch, now }) : null;
   if (!lookupActor) {
     if (typeof tenantId !== 'string' || !/^[a-f0-9-]{36}$/.test(tenantId)) throw Error('Trusted tenant missing');
     // A verified Viva profile selects exactly one issued identity in this tenant.
@@ -29,8 +29,13 @@ export function createLevelWholeCourtRuntime({ db, mongoClient, tenantId, lookup
       return rows.length === 1 && rows[0].tenantId === tenantId ? rows[0] : null;
     };
   }
+  const read = createLevelWholeCourtIssuedDraftReader(db);
   const prepare = createLevelPublicWholeCourtOwnerPreparation({
-    readIssuedPaymentDraft: createLevelWholeCourtIssuedDraftReader(db),
+    readIssuedPaymentDraft: async (...args) => {
+      const row = await read(...args);
+      return !acceptsDraft || acceptsDraft(row) ? row : null;
+    },
+    acceptsAmount: acceptsDraft,
     lookupActor, cupOrigin, cupToken, vivaFetch, cupFetch, now,
   });
   const request = (authorization, command) => new Request('http://127.0.0.1' + LEVEL_PUBLIC_WHOLE_COURT_PREPARE, {

@@ -1,3 +1,5 @@
+import { createTrainingBookingOwner } from './levelTrainingBookingOwner.mjs';
+import { bindWholeCourtTarget } from './levelWholeCourtTarget.mjs';
 import { createTrainingConnections } from './levelTrainingConnections.mjs';
 import { createLevelWholeCourtRuntime } from './levelWholeCourtRuntime.mjs';
 import { createCupTrainingOwner } from './levelCupTraining.mjs';
@@ -32,11 +34,18 @@ export function createLevelHostRuntime({ game, training } = {}) {
 // Call before Node-RED starts. The host owns the repository lifetime and
 // exposes only these two bound reads to the route.
 export async function connectLevelServerOwners({ game, training, padelDay } = {}) {
+  if (game && game.mode !== 'off' && game.checkoutEnv) {
+    const target = bindWholeCourtTarget(game.checkoutEnv);
+    if (game.tenantId !== undefined && target.tenantId !== game.tenantId) throw Error('GAME_OWNER_UNAVAILABLE');
+    game = { ...game, ...target };
+  }
   let configured = training;
   if (training?.mode === 'enforce') {
+    if (training.assignment && training.writer) throw Error('TRAINING_OWNER_CONFLICT');
+    const writer = training.assignment ? createTrainingBookingOwner(training) : training.writer;
     const repo = training.subscriptions;
     await repo.connectReadOnly();
-    configured = { ...training, subscriptions: Object.freeze({
+    configured = { ...training, writer, subscriptions: Object.freeze({
       runtimeLatestCanonicalTargetSnapshot: repo.runtimeLatestCanonicalTargetSnapshot.bind(repo),
       runtimeInstanceByProviderIdentity: repo.runtimeInstanceByProviderIdentity.bind(repo),
     }) };

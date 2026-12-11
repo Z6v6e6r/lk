@@ -121,7 +121,7 @@ function readWindow(draft, now) {
 // The local ingress injects the LK1 identity and issued-draft owners explicitly.
 // Success is bound evidence for the UI, not an admission or authorization to pay.
 export function createLevelPublicWholeCourtOwnerPreparation({
-  lookupActor, readIssuedPaymentDraft, vivaFetch, cupFetch, cupOrigin, cupToken, now = Date.now,
+  lookupActor, readIssuedPaymentDraft, acceptsAmount, vivaFetch, cupFetch, cupOrigin, cupToken, now = Date.now,
 }) {
   if (![lookupActor, readIssuedPaymentDraft, vivaFetch, cupFetch, now].every(value => typeof value === 'function')
     || typeof cupOrigin !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cupOrigin)
@@ -176,7 +176,9 @@ export function createLevelPublicWholeCourtOwnerPreparation({
       const quoteExpiresAt = Date.parse(quote.expiresAt);
       if (!money(quote.wholeCourtMinor) || quote.currency !== 'RUB' || !Number.isFinite(observedAt)
         || observedAt > now() || quoteExpiresAt - observedAt !== 30_000 || quoteExpiresAt <= now()) return unavailable();
-      if (quote.wholeCourtMinor !== body.acceptedAmountMinor) return refusal(409, 'WHOLE_COURT_PRICE_CHANGED');
+      if (quote.wholeCourtMinor !== body.acceptedAmountMinor
+        || (acceptsAmount && !acceptsAmount({ ...draft, initialQuote: { amountMinor: quote.wholeCourtMinor, currency: quote.currency } })))
+        return refusal(409, 'WHOLE_COURT_PRICE_CHANGED');
 
       const admission = await readAdmission(actor, draft, restriction.rule, { cupFetch, cupUrl, cupToken, now, signal });
       if (!admission) return unavailable();
