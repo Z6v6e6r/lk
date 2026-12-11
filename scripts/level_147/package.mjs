@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { preserveCohort } from './worker.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,7 @@ const outputs = {
 };
 
 // Keep the reviewed 147 runner, Mongo error handling and deployed free-cancel
-// helpers. Only replace the Orbit-aware reconciler and both immutable guard pins.
+// helpers. Pin each graph and retain the current zero-visit cancellation scope.
 function buildWorker(base, folder, profile, sourceCommit) {
   const prior = JSON.parse(checked(read(path.join(base, 'manifest.json')), baseManifest));
   const files = {};
@@ -38,6 +39,8 @@ function buildWorker(base, folder, profile, sourceCommit) {
     let bytes = checked(read(path.join(base, file)), digest);
     if (file === 'lib/lk1UnpaidBookingCancellation.mjs') {
       bytes = checked(read(path.join(root, 'scripts', file)), workerSource);
+    } else if (file === 'run_lk1_unpaid_booking_cancellation.mjs') {
+      bytes = Buffer.from(preserveCohort(bytes.toString()));
     } else if (file === 'lib/lk1LiveGatewayGuard.mjs') {
       const flow = once(bytes.toString(), 'a1463fc266e0c5f0ef2de7c7da3432325920db11f93865ba3a2975289934d687', profile.flow);
       bytes = Buffer.from(once(flow, '78524448d9991f93988bed8ed61443678e069bc43656cefc4d8e05d253b4ed5e', profile.gateway));
@@ -87,7 +90,7 @@ export function buildKit(name, live, parentDir, acceptedDir, out) {
       path.join(out, 'worker-' + phase), phases[phase], sourceCommit);
   }
   const receipt = { name, sourceCommit, stock, selectorSha, candidateSelector: sha256(selected),
-    accepted: '8fb40a0a3999a6bc6c7414e44931a952952b9a1a', baseManifest, phases, installation: 'HOLD', activation: 'HOLD' };
+    accepted: '8fb40a0a3999a6bc6c7414e44931a952952b9a1a', baseManifest, phases, newCancellations: 'ZERO_VISITS_ONLY', installation: 'HOLD', activation: 'HOLD' };
   // No receipt on partial output. This tool performs no installation or switching.
   save(path.join(out, 'inventory.json'), json(receipt));
   return receipt;
