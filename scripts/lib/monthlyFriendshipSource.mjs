@@ -113,7 +113,12 @@ const decision = monthly ? {
   if (name === 'confirm_resolve') {
     const source = replace(base(), 'const currentStatus = String(record.status || "").trim().toUpperCase();',
       `if (record.monthlyCustody?.version === 1) {
-  if (ctx.counterKey !== 'friendship' || !record.monthlyCustody.tenantId || !ctx.clientId || !ctx.transactionId) {
+  const owner = global.get('monthly_friendship_custody_binding');
+  if (ctx.counterKey !== 'friendship' || !record.monthlyCustody.tenantId || !ctx.clientId || !ctx.transactionId
+    || owner?.version !== 1 || owner.tenantId !== record.monthlyCustody.tenantId || owner.inventoryId !== ctx.inventoryId
+    || record.inventoryId !== ctx.inventoryId || record.paymentRef !== ctx.paymentRef
+    || record.monthlyCustody.ledgerId !== 'monthly-friendship:' + encodeURIComponent(owner.tenantId) + ':' + encodeURIComponent(owner.inventoryId)
+    || record._id !== record.monthlyCustody.ledgerId + ':' + ctx.paymentRef) {
     msg.statusCode = 503; msg.payload = { ok: false, code: 'MONTHLY_FRIENDSHIP_CONFIRM_BINDING_INVALID' };
     return [null,msg,null,null];
   }

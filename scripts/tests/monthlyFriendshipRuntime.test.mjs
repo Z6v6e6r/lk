@@ -29,7 +29,7 @@ function matches(row, query) {
     return stable(current) === stable(value);
   });
 }
-function harness({ enabled = true, closureEnabled = false, rows = [] } = {}) {
+function harness({ enabled = true, closureEnabled = false, rows = [c.initial(scope, at)] } = {}) {
   const values = new Map([['monthly_friendship_custody_binding', { version: 1, enabled, tenantId: scope.tenant_id, inventoryId: scope.inventoryId }]]);
   const globals = { get: key => values.get(key) }, store = clone(rows), posts = [];
   const run = msg => {
@@ -211,7 +211,7 @@ test('restart after immutable provider observation recovers the exact response w
   assert.equal(recovery.msg.payload.status, 'PAYMENT_PENDING'); assert.equal(h.posts.length, 1);
 });
 test('old transaction already owned by a legacy purchase cannot bind a fresh paymentRef', () => {
-  const h = harness({ rows: [{ _id: 'legacy-old-sale', inventoryId: 'previous-inventory', counterKey: 'friendship',
+  const h = harness({ rows: [c.initial(scope, at), { _id: 'legacy-old-sale', inventoryId: 'previous-inventory', counterKey: 'friendship',
     paymentRef: 'legacy-ref', transactionId: 'fixture-tx', status: 'PAID', clientSubscriptionId: 'legacy-issued' }] });
   const result = h.advance(start(), { provider: creation });
   assert.equal(result.msg.statusCode, 409); assert.equal(result.msg.payload.code, 'MONTHLY_FRIENDSHIP_IDENTITY_ALREADY_OWNED');
@@ -243,12 +243,26 @@ test('failed response ID never claims transaction ownership; valid 2xx without U
   assert.equal(attributable.store.find(r => r.documentType === 'MONTHLY_FRIENDSHIP_IDENTITY_V1').identityValue, 'attributable');
 });
 
+test('missing or ambiguous owner never bootstraps or adopts an old invoice on checkout', () => {
+  const legacy = { _id:'legacy', ...scope, paymentRef:'fixture-payment', transactionId:'old', status:'PAYMENT_PENDING' };
+  const initial = c.initial(scope, at);
+  for (const rows of [[], [legacy], [initial,legacy], [initial,{...initial,_id:'foreign'}]]) {
+    const h = harness({rows});
+    for (const patch of [{}, {step:'monthly_confirm_start', monthlyScope:scope}]) {
+      const result = h.advance(start(patch));
+      assert.ok(result.msg.statusCode >= 400);
+      assert.equal(h.posts.length, 0);
+      assert.deepEqual(h.store, rows);
+    }
+  }
+});
+
 test('monthly owner frees an expired provider-terminal reserve through the aggregate, then reads it back', () => {
   const request = {
     ...scope,paymentRef:'fixture-payment',clientId:'00000000-0000-4000-8000-000000000033',clientPhone:phone,
     productId:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',productName:'Fixture',campaignKey:'fixture-campaign',
     amountMinor:980000,providerProductCostMinor:980000,discountMinor:0,releasePhase:null,dailyDropDate:null,counterEpoch:null,
-    providerPayload:{clientPhone:phone,paymentMethod:'WIDGET',deposit:0,offlineTillId:null,
+    providerPayload:{clientPhone:phone,paymentMethod:'SMS',deposit:0,offlineTillId:null,
       products:[{id:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',type:'SUBSCRIPTION',count:1,customAmount:null,discount:0}]},
   };
   const time = Date.parse(at);
@@ -264,13 +278,27 @@ test('monthly owner frees an expired provider-terminal reserve through the aggre
   const transaction={
     id,status:'UNPAID',client:{id:request.clientId,phone},products:[{id:request.productId,type:'SUBSCRIPTION',count:1,cost:980000,discount:0}],
     sum:980000,toPay:980000,discount:0,deposit:0,createDate:createdAt,paymentDueDate:expiresAt,processingStatus:null,
-    possibleDoublePayment:false,receiptPending:false,paymentMethod:'CARD',transactionFormat:'SUBSCRIPTION',
+    possibleDoublePayment:false,receiptPending:false,paymentMethod:'SMS',transactionFormat:'SUBSCRIPTION',
     paymentLegs:[{source:'CARD_ONLINE',amountKopecks:980000}],purchasedServices:[],receipts:[],executedSurcharges:[],
     paidByOtherSaleBookingIds:[],transactionRefunds:[],cardPaymentInfo:{paymentId:'fixture-payment-id',paymentUrl,status:'REJECTED',
       declineOutcome:'EXPIRED',declineReason:'OTHER',declineMessage:null},
   };
-  const confirmation=()=>start({step:'monthly_confirm_start',monthlyScope:scope,clientId:request.clientId,productId:request.productId});
+  const confirmation=()=>start({step:'monthly_confirm_start',monthlyScope:scope,transactionId:id,clientId:request.clientId,productId:request.productId});
   assert.equal(c.countingRows(h.store,scope).length,1);
+  const wrong = confirmation();
+  wrong._summerSubscriptionCtx.transactionId = request.clientId;
+  assert.equal(h.advance(wrong).msg.statusCode, 409);
+  for (const patch of [{paymentMethod:'CARD'}, {paymentMethod:'WIDGET'}, {id:request.clientId}, {status:'PAID'},
+    {status:'PENDING'}, {status:'UNKNOWN'}, {paymentDueDate:createdAt}, {cardPaymentInfo:{...transaction.cardPaymentInfo,paymentUrl:paymentUrl+'2'}}]) {
+    const result = h.advance(confirmation(),{provider:()=>({statusCode:200,body:{...transaction,...patch}})});
+    assert.equal(result.msg.payload.checkoutReset,undefined);
+    assert.deepEqual(h.store,[pending]);
+  }
+  const drift = h.advance(confirmation());
+  h.values.set('monthly_friendship_custody_binding',{version:1,enabled:true,tenantId:'foreign',inventoryId:scope.inventoryId});
+  assert.equal(h.advance({...drift.msg,responseUrl:drift.msg.url,statusCode:200,payload:transaction}).msg.statusCode,503);
+  assert.deepEqual(h.store,[pending]);
+  h.values.set('monthly_friendship_custody_binding',{version:1,enabled:false,tenantId:scope.tenant_id,inventoryId:scope.inventoryId});
   const stale=h.advance(confirmation(),{provider:()=>({statusCode:200,body:{...transaction,processingStatus:'PROCESSING'}})});
   assert.equal(stale.msg.payload.checkoutReset,undefined);
   assert.equal(c.countingRows(h.store,scope).length,1);
@@ -283,6 +311,8 @@ test('monthly owner frees an expired provider-terminal reserve through the aggre
   assert.equal(h.posts.length,0);
   const replay=h.advance(confirmation(),{provider:()=>({statusCode:200,body:transaction})});
   assert.deepEqual(clone(replay.msg.payload.checkoutReset),clone(result.msg.payload.checkoutReset));
+  assert.equal(h.store.find(row=>row.documentType===c.kind).revision,pending.revision+1);
+  assert.equal(h.posts.length,0);
 });
 
 test('public polling keeps durable admission for the expired monthly owner while legacy links still archive locally', () => {

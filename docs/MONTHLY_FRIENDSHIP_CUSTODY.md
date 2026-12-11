@@ -130,3 +130,31 @@ existing isolated loopback Mongo service with unique disposable database names; 
 refuse local/shared URIs and fail if the CI fixture is absent. No local database is
 provisioned. Green CI does not prove installed topology, provider contracts, devices or
 production acceptance.
+
+## LK1 bootstrap for the installed Orbit graph
+
+Only the designated release owner supplies the server-side tenant, named owner,
+and independently approved ledger ID. The Viva tenant key is insufficient. Supply
+a version 1 JSON object via `LK1_MONTHLY_FRIENDSHIP_BINDING` on the single LK1
+writer. Required fields are `tenantId`, `owner`, `ledgerId`, `enabled` (initially
+false), `inventoryId` = `ab_leto_20260910_epoch_friendship`, `writer` =
+`piter_atomic_router_20260903`, `productId` = `b2e6a9d4-53b5-4f79-87ec-3fb076381e9b`,
+and `costMinor` = 980000. Verify the running binding independently after startup.
+The private API stays off. Missing or malformed configuration after activation
+must close new monthly admission and preserve the original reader.
+
+Under a separately authorized exclusive monthly writer fence, drain old monthly
+creations, reconcile in-flight operations, verify a restorable backup, and
+majority-read the whole inventory plus any document at the exact ledger ID.
+Check for previous custody in observations, identity claims and backups before
+allowing a first opening. If uncertain, preserve the data and recover the owner.
+Pass those complete rows and the disabled assignment to `planMonthlyBootstrap`.
+Only a confirmed first opening with `INSERT_ONLY` allows one operator
+`insertOne(document, options)` into `games.lk_tournament_subscription_sales`.
+Never replace an existing ledger or copy old invoices into it. On duplicate,
+timeout or unknown acknowledgement read back first. Require exactly one validated
+ledger, exact scope and unchanged initial bytes before enabling a fresh opening.
+For `EXISTING`, independently reconcile the revision and all operations.
+Keep previous PAID, pending and unknown rows. A failed projection cannot release
+capacity. The disabled owner still handles original confirmations. Do not remove
+the binding, reset the ledger or enable early cancellation.

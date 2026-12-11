@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { monthlyOwnerInitializer } from './lib/monthlyFriendshipBootstrap.mjs';
 import { monthlyFriendshipSource } from './lib/monthlyFriendshipSource.mjs';
 import { DIRECT_RECOVERY_NODES, prepareSubHabOnOrbit } from './patch_direct_checkout_recovery.mjs';
 import { buildExactGraphContract, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
@@ -87,6 +88,14 @@ function compose(liveBytes, deploymentId, installStorefrontClosure) {
     const node = byId.get(ids[name]);
     node.func = monthlyFriendshipSource(name, installStorefrontClosure ? node.func : undefined);
     new Function('msg', 'env', 'global', 'node', 'flow', node.func);
+    if (name === 'atomic' && installStorefrontClosure) {
+      if (hash(node.initialize || '') !== '2d71afffc624a3d314d4daa834b7a7ee65a55f728b0330b0ccc65280ad2db9a5'
+        || flow.some(n => n.id !== node.id && [n.func, n.initialize].some(s => s?.includes('monthly_friendship_custody_binding'))))
+        throw Error('MONTHLY_OWNER_PREIMAGE_DRIFT');
+      node.initialize += monthlyOwnerInitializer();
+      new Function('env', 'global', node.initialize);
+      return { id: node.id, fields: ['func', 'initialize'] };
+    }
     return { id: node.id, fields: name === 'purchase_router' && installStorefrontClosure
       ? ['func', 'outputs', 'wires'] : ['func'] };
   });

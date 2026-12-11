@@ -2,6 +2,7 @@ function proveMonthlyFriendshipExpiry(operation, transaction, now) {
   const request = operation.request;
   if (!dcrManagedEnabled() || request.productId !== DCR_MONTHLY_FRIENDSHIP || !dcrUUID(operation.transactionId)
     || transaction?.id !== operation.transactionId || !operation.expiresAt
+    || transaction.paymentMethod !== request.providerPayload.paymentMethod
     || Date.parse(transaction.paymentDueDate) !== Date.parse(operation.expiresAt)
     || transaction.cardPaymentInfo?.paymentUrl !== operation.paymentUrl
     || !dcrUnpaidInvoice(transaction,{id:request.clientId,phone:dcrPhone(request.clientPhone)},Date.parse(now),
@@ -43,8 +44,11 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
   const binding = globalContext.get('monthly_friendship_custody_binding');
   const scope = ctx.monthlyScope || (binding?.version === 1 && typeof binding.tenantId === 'string' && binding.tenantId
     && binding.inventoryId === ctx.inventoryId ? { tenant_id: binding.tenantId, counterKey: 'friendship', inventoryId: binding.inventoryId } : null);
-  const enabled = () => !!scope && binding?.version === 1 && binding.enabled === true
+  const bound = !!scope && binding?.version === 1 && typeof binding.enabled === 'boolean'
     && binding.tenantId === scope.tenant_id && binding.inventoryId === scope.inventoryId
+    && scope.inventoryId === ctx.inventoryId && scope.counterKey === 'friendship';
+  const enabled = () => bound && binding.enabled
+    && (binding.productId === undefined || (binding.productId === ctx.productId && binding.costMinor === ctx.providerProductCostMinor))
     && (ctx.releasePhase !== 'daily' || ctx.dailyDropDate === new Date(Date.parse(now()) - 7 * 3600000).toISOString().slice(0, 10))
     && (!(ctx.promoCode || ctx.monthlyRequest?.providerPayload?.promoCode) || globalContext.get('summer_subscription_friendship_promo_enabled') === true)
     && admission(ctx, globalContext) && globalContext.get('summer_subscription_friendship_admission_closed') !== true;
@@ -95,7 +99,10 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
       { $set: row }, { upsert: true }]; return ports(2);
   };
   try {
-    if (!scope) return reply('MONTHLY_FRIENDSHIP_BINDING_UNAVAILABLE', 503);
+    // Keep an already dispatched result durable even if configuration was
+    // removed in flight. Its immutable observation can only use the original scope.
+    if (!bound && !(ctx.step === 'monthly_provider_result' && scope && ctx.monthlyLedger
+      && ctx.monthlyLedger._id === c.id(scope.tenant_id, scope.inventoryId))) return reply('MONTHLY_FRIENDSHIP_BINDING_UNAVAILABLE', 503);
     ctx.monthlyScope = scope;
     if (ctx.step === 'piter_reserve_start') {
       if (!enabled()) return reply('MONTHLY_FRIENDSHIP_ADMISSION_CLOSED', 503);
@@ -117,25 +124,24 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
       ctx.clientId = ids[0]; ctx.monthlyRequest = request(); return find('monthly_found');
     }
     if (ctx.step === 'monthly_confirm_start') { ctx.monthlyReadMode = true; return find('monthly_found'); }
-    if (ctx.step === 'monthly_inserted' || ctx.step === 'monthly_reserved') return find('monthly_found');
+    if (ctx.step === 'monthly_reserved') return find('monthly_found');
     if (ctx.step === 'monthly_found') {
       if (msg.error || !Array.isArray(msg.payload)) return reply('MONTHLY_FRIENDSHIP_STORAGE_UNAVAILABLE', 503);
       const rows = msg.payload;
       if (rows.some(r => r.paymentRef === ctx.paymentRef && r.inventoryId !== ctx.inventoryId)) return reply('MONTHLY_FRIENDSHIP_PAYMENT_REF_CONFLICT', 409);
       if (rows.some(r => r.documentType === c.kind && r.inventoryId === scope.inventoryId && r.tenant_id !== scope.tenant_id)) return reply('MONTHLY_FRIENDSHIP_TENANT_CONFLICT', 409);
       const matches = rows.filter(r => r._id === c.id(scope.tenant_id, scope.inventoryId));
-      if (matches.length > 1) return reply('MONTHLY_FRIENDSHIP_STORAGE_UNAVAILABLE', 503);
-      if (!matches.length) {
-        if (!enabled() || ctx.monthlyReadMode) return reply('MONTHLY_FRIENDSHIP_OPERATION_UNKNOWN');
-        const initial = c.initial(scope, now());
-        return cas('monthly_inserted', { query: { _id: initial._id }, update: { $setOnInsert: initial } }, { upsert: true });
-      }
+      // Only a separately bootstrapped owner may accept reservations. A missing
+      // aggregate is indistinguishable from a lost ledger, even on a new purchase.
+      if (matches.length !== 1 || rows.filter(r => r.documentType === c.kind && r.inventoryId === scope.inventoryId).length !== 1)
+        return reply('MONTHLY_FRIENDSHIP_LEDGER_UNAVAILABLE', 503);
       const ledger = matches[0]; if (!c.validate(ledger)) return reply('MONTHLY_FRIENDSHIP_LEDGER_INVALID', 503);
       ctx.monthlyLedger = ledger;
       const existing = c.lookup(ledger, ctx.paymentRef);
       if (existing) {
         if (ctx.monthlyReadMode) {
-          if (ctx.clientId !== existing.request.clientId || ctx.productId !== existing.request.productId) return reply('MONTHLY_FRIENDSHIP_BINDING_CONFLICT', 409);
+          if (ctx.clientId !== existing.request.clientId || ctx.productId !== existing.request.productId
+            || ctx.transactionId != null && ctx.transactionId !== existing.transactionId) return reply('MONTHLY_FRIENDSHIP_BINDING_CONFLICT', 409);
           ctx.monthlyRequest = existing.request;
           if (!existing.transactionId) {
             ctx.monthlyReturnOnly = true;
@@ -238,7 +244,7 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
       return reply(null, 200, ctx.monthlyOperation);
     }
     if (ctx.step === 'monthly_transaction') {
-      if (!httpOkay()) return reply('MONTHLY_FRIENDSHIP_PROVIDER_UNAVAILABLE');
+      if (!httpOkay() || msg.statusCode !== 200) return reply('MONTHLY_FRIENDSHIP_PROVIDER_UNAVAILABLE');
       const original = c.lookup(ctx.monthlyLedger, ctx.paymentRef);
       if (['PAYMENT_PENDING','CLOSED_UNPAID'].includes(original.state)) {
         const observedAt = now();

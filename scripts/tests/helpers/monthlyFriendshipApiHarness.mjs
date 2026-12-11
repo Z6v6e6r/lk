@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { monthlyFriendshipCustody as custody } from '../../lib/monthlyFriendshipCustody.mjs';
 import { monthlyFriendshipApi as api } from '../../lib/monthlyFriendshipApi.mjs';
 import { monthlyFriendshipApiSource } from '../../lib/monthlyFriendshipApiSource.mjs';
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -42,7 +43,9 @@ export function matches(row, query) {
     return api.stable(current)===api.stable(v);
   });
 }
-export function harness({ rows=[], globals={} }={}) {
+export const initialLedger = () => custody.initial({ tenant_id: uid(1), counterKey: 'friendship',
+  inventoryId: inventory }, new Date(at).toISOString());
+export function harness({ rows=[initialLedger()], globals={} }={}) {
   let nowMs=at;
   class Clock extends Date { constructor(...args) { super(...(args.length?args:[nowMs])); } static now(){return nowMs;} }
   const runFunction=vm.runInNewContext('(function(msg,env,global,node,nodeCrypto){'+monthlyFriendshipApiSource()+'\n})',{Buffer,URL,Date:Clock,Intl});

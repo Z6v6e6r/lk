@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { message,bodyFor,harness,at } from './helpers/monthlyFriendshipApiHarness.mjs';
+import { message,bodyFor,harness,at,initialLedger } from './helpers/monthlyFriendshipApiHarness.mjs';
 const ci=process.env.GITHUB_ACTIONS==='true',uri=process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI;
 if(ci && uri!=='mongodb://127.0.0.1:27017')throw Error('Monthly API requires existing CI loopback Mongo fixture');
 if(!ci && uri)throw Error('Monthly API refuses local/shared Mongo');
@@ -10,7 +10,10 @@ async function fixture(t){
   const {MongoClient}=await import('mongodb');const clients=Array.from({length:4},()=>new MongoClient(uri,{directConnection:true,serverSelectionTimeoutMS:5000}));
   const name='r1_monthly_api_'+crypto.randomUUID().replaceAll('-','');assert.match(name,/^r1_monthly_api_[a-f0-9]{32}$/);
   t.after(async()=>{try{await clients[0].db(name).dropDatabase();}finally{await Promise.all(clients.map(c=>c.close()));}});
-  await Promise.all(clients.map(c=>c.connect()));return clients.map(c=>c.db(name).collection('lk_tournament_subscription_sales'));
+  await Promise.all(clients.map(c=>c.connect()));
+  const collections=clients.map(c=>c.db(name).collection('lk_tournament_subscription_sales'));
+  await collections[0].insertOne(initialLedger());
+  return collections;
 }
 async function drive(h,db,msg,{lostBindingAck=false,expireAfterPost=false,posts=[]}={}){
   for(let n=0;n<100;n++){
