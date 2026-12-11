@@ -14,7 +14,14 @@ test('reconciler marker alone is not proof: exact cancelled, closed money and ba
   assert.ok(lk1ReconciledReadback(f.op, f.b, f.tx, f.subscriptions, now));
   const draft = moneyFixture(); draft.tx.receipts=[{status:'new',type:'SERVICE_SELL',url:null,fnNumber:null,fiscalReceiptNumber:null,fiscalDocumentNumber:null,fiscalDocumentAttribute:null}];
   assert.ok(lk1ReconciledReadback(draft.op,draft.b,draft.tx,draft.subscriptions,now),'an unissued fiscal draft is not proof of payment');
+  assert.equal(draft.tx.receipts.length, 1, 'readback preserves the provider original');
   const cases = [
+    ...[{ paid: true }, { paidAmountMinor: 1 }, { paymentStatus: 'PAID' }, { settledAmountMinor: 1 },
+      { refundAmountMinor: 1 }, { processingStatus: 'PROCESSING' }, { transactionRefunds: [{}] },
+      { cardPaymentInfo: { status: 'CONFIRMED' } }].map(extra => f => {
+      f.tx.receipts = [{ status: 'new', type: 'SERVICE_SELL', ...extra }];
+    }),
+    f => { f.tx.receipts = [{status:'new',type:'SERVICE_SELL'}]; f.tx.processingStatus = 'PROCESSING'; },
     f => { f.op.reconciliation.source = 'other'; }, f => { f.op.reconciliation.observedState = 'PENDING_CONFIRMATION'; },
     f => { f.op.lk1.visitJob = {}; }, f => { f.op.lk1.createAttemptedAt = now; },
     f => { f.op.visitJob = {}; }, f => { f.op.transactionId = 'other'; },

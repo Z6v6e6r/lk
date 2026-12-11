@@ -146,7 +146,7 @@ async function journey(fault = '', covered = false) {
   const effects = [];
   let guard;
   let gates = 0;
-  let out = run({ ...find, payload: [] });
+  let out = run({ ...find, _msgid: 'fixture-runtime-message', payload: [] });
   for (let i = 0; i < 50; i++) {
     const ix = out.findIndex(Boolean);
     const m = out[ix];
@@ -158,11 +158,32 @@ async function journey(fault = '', covered = false) {
     const ack = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null };
     let payload;
     if (ix === 7) {
-      // The product catalogue is a separate owner. Exercise the exact continuation with its resolved identity.
-      ctx.lk1ProductIdentity = { actorClientId: client, subscriptionId: sub, tenantKey: ctx.tenantKey,
-        productId, name: own.name, purchaseDate: own.purchaseDate, subscription: own };
-      ctx.step = 'lk1_product_identity_return';
-      out = run(m);
+      const router = node('lk_subscription_product_router_20260907', h);
+      const finish = node('lk_subscription_product_finish_20260907', h);
+      let message = m;
+      for (let hop = 0; hop < 10; hop++) {
+        const ports = router(message);
+        const port = ports.findIndex(Boolean);
+        message = ports[port];
+        if (port === 0) {
+          assert.equal(message.method, 'GET');
+          message.responseUrl = message.url;
+          message.statusCode = 200;
+          message.payload = message.url.endsWith('/profile') ? { id: client }
+            : { content: [own], totalElements: 1, totalPages: 1, number: 0, last: true };
+        } else if (port === 1) {
+          const key = message.payload._id;
+          const [kind, tenantKey, actorClientId, subscriptionId] = JSON.parse(key);
+          message.payload = kind === 'instance'
+            ? [{ _id: key, kind, tenantKey, actorClientId, subscriptionId, productId }]
+            : [{ _id: key, kind, tenantKey, productId, name: own.name }];
+        } else if (port === 3) {
+          const [resolved] = finish(message);
+          assert.equal(resolved._subscriptionBooking.lk1ProductIdentity?.productId, productId);
+          out = run(resolved);
+          break;
+        } else assert.fail('Unexpected catalogue output ' + port);
+      }
       continue;
     }
     if (ix === 6) {
