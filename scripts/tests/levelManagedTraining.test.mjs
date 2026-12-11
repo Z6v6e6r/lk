@@ -102,7 +102,13 @@ test('exact canonical insert requires signed amount, visits, active DIRECTION an
     const { h, run, ctx } = await ingress(amount, { visits });
     const gate = run(policy(ctx, amount, visits));
     assert.ok(gate[0], JSON.stringify(gate[4]?.payload));
-    const insert = run(verdict(h, gate[0]));
+    const claim = run(verdict(h, gate[0]))[3];
+    assert.ok(claim);
+    const [filter, update] = claim.payload;
+    const read = run({ ...claim, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0,
+      upsertedCount: 1, upsertedId: filter._id } })[1];
+    assert.deepEqual(read.payload, [filter, { readConcern: { level: 'majority' }, readPreference: 'primary', collation: { locale: 'simple' }, limit: 2 }]);
+    const insert = run({ ...read, payload: [{ ...filter, ...update.$setOnInsert }] });
     assert.ok(insert[2], JSON.stringify(insert[4]?.payload));
     const [row, options] = insert[2].payload;
     assert.equal(row.levelManagedBinding, ctx.levelManaged.binding);
@@ -125,19 +131,25 @@ test('foreign profile, quote drift, deny, absent recovery and mismatched origina
   }
 });
 
-async function journey(fault = '', covered = false) {
+async function journey(fault = '', covered = false, competition = null) {
   const productId = covered ? '9eb8a7a4-c195-492a-95e4-3fb82899ac10' : product;
-  const own = { subscriptionId: sub, clientId: client, productId, name: covered ? 'Academy' : 'HUB',
+  const subscription = competition?.subscription ?? sub;
+  const own = { subscriptionId: subscription, clientId: client, productId, name: covered ? 'Academy' : 'HUB',
     status: 'ACTIVE', purchaseDate: '2034-01-01', activationDate: '2034-01-01', expirationDate: '2036-01-01', visitsLeft: 100 };
   const lesson = { ...exercise, availableClientSubscriptions: [own] };
   const rule = { productId, maxActiveBookings: 8, freeGameMinutesPerDay: 60, gameOverageDiscountPercent: 30,
     groupTrainingDiscountPercent: 50, tournamentDiscountPercent: 50 };
-  const { h, run, find, ctx } = await ingress(covered ? 0 : 275000, { visits: covered ? 1 : 0, productId });
+  const change = { provider_client_subscription_id: subscription };
+  if (competition) {
+    change.idempotency_key_sha256 = hash(competition.key);
+    change.operation_id = new Harness({ env }).contract.trOperationId({ ...fixture.claims.admit, ...change });
+  }
+  const { h, run, find, ctx } = await ingress(covered ? 0 : 275000, { visits: covered ? 1 : 0, productId, change });
   if (covered) h.globals.subscriptions_lk1_plan_rules = { formatVersion: 1,
     rules: [{ ...rule, planKey: 'academy', enforceFrom: '2026-09-01' }] };
   else h.globals.subscriptions_lk1_product_policy = rule;
   const booking = { id: 'fixture-booking', exerciseId: exercise.id, clientId: client,
-    ...(covered ? { paymentType: 'SUBSCRIPTION', clientSubscriptionId: sub, count: 1 } : { paymentType: 'ON_PLACE' }),
+    ...(covered ? { paymentType: 'SUBSCRIPTION', clientSubscriptionId: subscription, count: 1 } : { paymentType: 'ON_PLACE' }),
     cancelled: false, status: 'ACTIVE', ...(covered && fault ? fault : {}) };
   const tx = { id: 'fixture-tx', clientId: client, bookingIds: [booking.id], status: 'UNPAID', toPay: 275000,
     currency: 'RUB', products: [{ id: target.priceProductId, type: 'SERVICE', count: 1, discount: 275000 }],
@@ -145,6 +157,7 @@ async function journey(fault = '', covered = false) {
     cardPaymentStatus: { status: 'NEW' }, paymentUrl: fault === 'foreign-link' ? 'https://invalid.example/' : 'https://pay.vivacrm.ru/fixture-checkout' };
   const effects = [];
   let guard;
+  const seats = competition?.seats ?? new Map();
   let gates = 0;
   let out = run({ ...find, _msgid: 'fixture-runtime-message', payload: [] });
   for (let i = 0; i < 50; i++) {
@@ -192,11 +205,33 @@ async function journey(fault = '', covered = false) {
       out = run(decision);
       continue;
     }
-    if (ix === 1) payload = step === 'lk1_daily_visit_read' ? [guard] : [];
+    if (ix === 1 && step === 'lk1_managed_training_seat_read') {
+      const [filter, options] = m.payload;
+      assert.equal(options.readConcern.level, 'majority');
+      const seat = seats.get(filter._id);
+      payload = fault === 'wrong-seat' ? [{ ...seat, ownerBinding: 'wrong' }] : [seat];
+    } else if (ix === 1) payload = step === 'lk1_daily_visit_read' ? [guard] : [];
     else if (ix === 2) {
       assert.equal(m.payload[0].levelManagedBinding, ctx.levelManaged.binding);
+      if (competition) competition.inserted = true;
       payload = { acknowledged: true, insertedId: ctx.operationKey };
     } else if (ix === 3) {
+      if (step === 'lk1_managed_training_seat_claim') {
+        const [filter, update, options] = m.payload;
+        assert.equal(filter._id, 'lk1-training-seat-v1:' + JSON.stringify([ctx.tenantKey, client, exercise.id.toLowerCase()]));
+        assert.deepEqual(options, { upsert: true, writeConcern: { w: 'majority', j: true } });
+        const row = update.$setOnInsert;
+        assert.equal(row.ownerOperationKey, ctx.operationKey);
+        assert.equal(row.ownerBinding, ctx.levelManaged.binding);
+        assert.equal(row.lk1, undefined);
+        assert.equal(row.clientSubscriptionId, undefined);
+        if (!seats.has(filter._id)) {
+          seats.set(filter._id, { ...filter, ...row });
+          Object.assign(ack, { upsertedId: filter._id, matchedCount: 0, upsertedCount: 1 });
+        }
+        ack.modifiedCount = 0;
+        if (fault === 'lost-seat') ack.acknowledged = false;
+      }
       if (step === 'lk1_daily_visit_claim') {
         guard = { ...m.payload[0], ...m.payload[1].$setOnInsert };
         assert.equal(guard.ownerOperationId, ctx.operationId);
@@ -245,6 +280,43 @@ async function journey(fault = '', covered = false) {
   }
   assert.fail('Training route loop');
 }
+
+test('daily-limit conflict cannot turn a signed original into a fresh public retry', { skip }, async () => {
+  for (const isSigned of [false, true]) {
+    const { run, ctx, find } = await ingress(275000);
+    const row = { _id: 'lk1-product:' + JSON.stringify([ctx.tenantKey, client, ctx.operationId]),
+      levelManagedBinding: ctx.levelManaged.binding, operationId: ctx.operationId,
+      tenantKey: ctx.tenantKey, actorClientId: client, clientSubscriptionId: sub,
+      exerciseId: exercise.id, state: 'FAILED', failure: { rawCode: 'LK1_DAILY_VISIT_CHANGED' },
+      lk1: { fingerprint: 'fixture' } };
+    if (!isSigned) { delete ctx.levelManaged; delete find._levelManaged; }
+    const result = run({ ...find, payload: [row] });
+    assert.equal(result.findIndex(Boolean), 4);
+    assert.equal(result[4].payload.details.code, 'TRAINING_ORIGINAL_REQUIRED');
+    assert.equal(ctx.lk1DailyVisitRetry, undefined);
+  }
+});
+
+test('distinct signed keys compete for one seat across subscriptions before booking or checkout', { skip }, async () => {
+  for (const [first, second] of [[false, false], [false, true], [true, false]]) {
+    const seats = new Map();
+    const winner = await journey('', first, { seats, key: 'first' });
+    const loser = { seats, key: 'second', subscription: crypto.randomUUID() };
+    const blocked = await journey('', second, loser);
+    assert.equal(loser.inserted, undefined);
+    assert.equal(seats.size, 1);
+    assert.notEqual(winner.result.operationId, blocked.result.operationId);
+    assert.deepEqual(winner.effects, first ? ['booking'] : ['booking', 'payment']);
+    assert.deepEqual(blocked.effects, []);
+    assert.equal(blocked.result.status, 'UNKNOWN');
+    assert.equal(blocked.code, 'TRAINING_SEAT_UNRESOLVED');
+  }
+  for (const fault of ['lost-seat', 'wrong-seat']) {
+    const outcome = await journey(fault);
+    assert.equal(outcome.result.status, 'UNKNOWN');
+    assert.deepEqual(outcome.effects, []);
+  }
+});
 
 test('HUB runs actual pricing, both direction checks, booking, intent, checkout and final readback', { skip }, async () => {
   for (const fault of ['', 'late-deny', 'payment-drift', 'lost-claim', 'lost-payment', 'duplicate', 'partial', { refund: true },

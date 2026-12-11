@@ -16,6 +16,25 @@ function levelManagedQuoteMatches(ctx, signed, quote) {
     && decision.subscriptionVisitCount === signed.visits && decision.benefit?.finalPriceMinor === expected.amountMinor
     && lk1EventPaymentQuoteBinding(ctx, quote)?.chargeMinor === expected.amountMinor;
 }
+// Distinct signed operation IDs can still compete for the same provider seat.
+// Use the existing collection's unique _id. Neither a timeout nor a changed
+// subscription frees this claim. Reconciliation must retain both originals.
+function levelManagedSeatKey(signed) {
+  return 'lk1-training-seat-v1:' + JSON.stringify([signed.tenantKey,
+    signed.actorClientId.toLowerCase(), signed.exerciseId.toLowerCase()]);
+}
+function levelManagedSeatClaim(value) {
+  const ctx = value._subscriptionBooking;
+  const signed = ctx.levelManaged;
+  const id = levelManagedSeatKey(signed);
+  signed.pendingInsert = value.payload;
+  ctx.step = 'lk1_managed_training_seat_claim';
+  value.payload = [{ _id: id }, { $setOnInsert: {
+    kind: 'SIGNED_TRAINING_SEAT_V1', ownerOperationKey: ctx.operationKey,
+    ownerBinding: signed.binding, createdAt: new Date().toISOString(),
+  } }, { upsert: true, writeConcern: { w: 'majority', j: true } }];
+  return emit(OUTPUT_MONGO_UPDATE, value);
+}
 function levelManagedGate(index, value) {
   const ctx = value._subscriptionBooking;
   const signed = ctx?.levelManaged;
@@ -32,9 +51,10 @@ function levelManagedGate(index, value) {
   if (!levelManagedQuoteMatches(ctx, signed, ctx.lk1)) return hold();
   const target = ctx.levelGroupTarget;
   const initial = index === OUTPUT_MONGO_INSERT && ctx.step === 'operation_insert';
+  const seat = index === OUTPUT_MONGO_UPDATE && ctx.step === 'lk1_managed_training_seat_claim';
   const booking = index === OUTPUT_HTTP && ctx.step === 'booking_create';
   const payment = index === OUTPUT_HTTP && ctx.step === 'lk1_transaction_create';
-  if ((initial || booking || payment) && (levelManagedStopped || signed.until <= Date.now()
+  if ((initial || seat || booking || payment) && (levelManagedStopped || signed.until <= Date.now()
     || levelGroupMode() !== 'enforce' || target?.typeId !== signed.typeId || target.directionId !== signed.directionId
     || target.category !== 'group_training' || Date.parse(signed.quote.startsAt) <= Date.now())) return hold();
   if (initial) {
@@ -47,6 +67,16 @@ function levelManagedGate(index, value) {
     return null;
   }
   if (!signed.claimKey || signed.claimKey !== ctx.operationKey) return hold();
+  if (seat) {
+    const [query, update, options] = value.payload;
+    const row = update.$setOnInsert;
+    if (signed.seatKey || !signed.pendingInsert || query._id !== levelManagedSeatKey(signed)
+      || !options?.upsert || row?.kind !== 'SIGNED_TRAINING_SEAT_V1'
+      || row.ownerOperationKey !== signed.claimKey || row.ownerBinding !== signed.binding
+      || options?.writeConcern?.w !== 'majority' || options.writeConcern.j !== true) return hold();
+    return null;
+  }
+  if (signed.seatKey !== levelManagedSeatKey(signed)) return hold();
   if (index === OUTPUT_MONGO_UPDATE) {
     const query = value.payload[0];
     if (query._id === signed.claimKey) query.levelManagedBinding = signed.binding;

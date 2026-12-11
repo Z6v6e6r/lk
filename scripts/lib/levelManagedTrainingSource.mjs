@@ -44,6 +44,42 @@ export function managedTrainingRouter(source, stop) {
     || msg.url !== VIVA_API_BASE + '/end-user/api/v1/' + ctx.tenantKey + '/profile')) {
     return finishError(ctx, 403, 'Не удалось подтвердить профиль', { code: 'TRAINING_ACTOR_MISMATCH' });
   }`);
+  // The target guard follows the first DIRECTION decision but precedes the
+  // canonical journal. Losing operations must not reserve visits or minutes.
+  const beforeTrial = '  if (index === OUTPUT_MONGO_INSERT && ctx?.trialExercise && ctx.trialInsertGrant !== true) {';
+  source = replace(source, beforeTrial, `  if (index === OUTPUT_MONGO_INSERT && ctx?.levelManaged && ctx.step === 'operation_insert'
+    && ctx.levelManaged.seatKey !== levelManagedSeatKey(ctx.levelManaged)) return levelManagedSeatClaim(value);
+` + beforeTrial);
+  const inserted = 'if (ctx.step === "operation_insert") {';
+  source = replace(source, inserted, `if (ctx.step === 'lk1_managed_training_seat_claim' || ctx.step === 'lk1_managed_training_seat_read') {
+    const signed = ctx.levelManaged;
+    if (!signed?.pendingInsert || signed.seatKey || msg.error || signed.claimKey !== ctx.operationKey)
+      return lk1Stop(ctx, 'TRAINING_SEAT_UNRESOLVED');
+    const key = levelManagedSeatKey(signed);
+    if (ctx.step === 'lk1_managed_training_seat_claim') {
+      const ack = msg.payload;
+      const inserted = ack?.matchedCount === 0 && ack.upsertedCount === 1 && ack.upsertedId === key;
+      if (ack?.acknowledged !== true || ack.modifiedCount !== 0 || (!inserted && lk1MongoMatched(ack) !== 1))
+        return lk1Stop(ctx, 'TRAINING_SEAT_UNRESOLVED');
+      ctx.step = 'lk1_managed_training_seat_read';
+      msg.payload = [{ _id: key }, { readConcern: { level: 'majority' }, readPreference: 'primary', collation: { locale: 'simple' }, limit: 2 }];
+      return emit(OUTPUT_MONGO_FIND);
+    }
+    const row = Array.isArray(msg.payload) && msg.payload.length === 1 ? msg.payload[0] : null;
+    if (row?._id !== key || row.kind !== 'SIGNED_TRAINING_SEAT_V1'
+      || row.ownerOperationKey !== ctx.operationKey || row.ownerBinding !== signed.binding)
+      return lk1Stop(ctx, 'TRAINING_SEAT_UNRESOLVED');
+    signed.seatKey = key;
+    ctx.step = 'operation_insert';
+    msg.payload = signed.pendingInsert;
+    delete signed.pendingInsert;
+    return emit(OUTPUT_MONGO_INSERT);
+  }
+  ` + inserted);
+  // The legacy daily-limit retry clears the observed row before ordinary
+  // ingress validation. Keep signed and unsigned bookings out of each other's retry path.
+  source = replace(source, '  && lk1DailyVisitConflict(msg.payload[0])) {',
+    '  && !ctx.levelManaged && !msg.payload[0]?.levelManagedBinding && lk1DailyVisitConflict(msg.payload[0])) {');
   const ingress = 'if (ctx.step === "lk1_ingress_operation_find") {';
   source = replace(source, ingress, read('managed_replay') + '\n' + ingress);
   for (const step of ['lk1_ingress_operation_find', 'lk1_operation_find']) {
