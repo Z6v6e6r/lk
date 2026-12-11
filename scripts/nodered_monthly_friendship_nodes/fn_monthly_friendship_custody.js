@@ -3,6 +3,7 @@ function proveMonthlyFriendshipExpiry(operation, transaction, now) {
   if (!dcrManagedEnabled() || request.productId !== DCR_MONTHLY_FRIENDSHIP || !dcrUUID(operation.transactionId)
     || transaction?.id !== operation.transactionId || !operation.expiresAt
     || transaction.paymentMethod !== request.providerPayload.paymentMethod
+    || (transaction.paymentBookingIds != null && (!Array.isArray(transaction.paymentBookingIds) || transaction.paymentBookingIds.length !== 0))
     || Date.parse(transaction.paymentDueDate) !== Date.parse(operation.expiresAt)
     || transaction.cardPaymentInfo?.paymentUrl !== operation.paymentUrl
     || !dcrUnpaidInvoice(transaction,{id:request.clientId,phone:dcrPhone(request.clientPhone)},Date.parse(now),
@@ -55,9 +56,10 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
   const find = (step, query = null) => { scrub(); ctx.step = step; msg.payload = query || { $or: [
     { counterKey: 'friendship', inventoryId: ctx.inventoryId }, { paymentRef: ctx.paymentRef },
   ] }; return ports(0); };
-  const cas = (step, mutation, options = {}) => {
+  const durable = upsert => ({upsert, writeConcern:{w:'majority',j:true}});
+  const cas = (step, mutation) => {
     scrub(); ctx.step = step; ctx.monthlyMutation = mutation;
-    msg.payload = [mutation.query, mutation.update, { upsert: false, ...options }]; return ports(1);
+    msg.payload = [mutation.query, mutation.update, durable(false)]; return ports(1);
   };
   const exactAck = () => !msg.error && msg.payload?.acknowledged === true && msg.payload.matchedCount === 1 && msg.payload.modifiedCount === 1;
   const http = (step, method, path, body) => {
@@ -96,7 +98,7 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
     delete row.providerPayload;
     msg.payload = [{ _id: row._id, 'monthlyCustody.ledgerId': key, paymentRef: r.paymentRef,
       $or: [{ 'monthlyCustody.revision': { $lte: ctx.monthlyLedger.revision } }, { 'monthlyCustody.revision': { $exists: false } }] },
-      { $set: row }, { upsert: true }]; return ports(2);
+      { $set: row }, durable(true)]; return ports(2);
   };
   try {
     // Keep an already dispatched result durable even if configuration was
@@ -183,7 +185,7 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
         paymentUrl: body?.paymentUrl, expiresAt: body?.paymentDueDate };
       const observation = c.observation(ctx.monthlyLedger, ctx.monthlyRequest, response);
       ctx.monthlyExpectedObservation = observation; ctx.step = 'monthly_observation_ack'; scrub();
-      msg.payload = [{ _id: observation._id, tenant_id: scope.tenant_id }, { $setOnInsert: observation }, { upsert: true }];
+      msg.payload = [{ _id: observation._id, tenant_id: scope.tenant_id }, { $setOnInsert: observation }, durable(true)];
       return ports(2);
     }
     if (ctx.step === 'monthly_observation_ack') return find('monthly_observation_read', {
@@ -211,7 +213,7 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
       });
       if (conflict) return reply('MONTHLY_FRIENDSHIP_IDENTITY_ALREADY_OWNED', 409);
       scrub(); ctx.step = 'monthly_identity_ack';
-      msg.payload = [{ _id: claim._id, tenant_id: scope.tenant_id }, { $setOnInsert: claim }, { upsert: true }]; return ports(2);
+      msg.payload = [{ _id: claim._id, tenant_id: scope.tenant_id }, { $setOnInsert: claim }, durable(true)]; return ports(2);
     }
     if (ctx.step === 'monthly_identity_ack') return find('monthly_identity_read', { _id: ctx.monthlyIdentityClaim._id, tenant_id: scope.tenant_id });
     if (ctx.step === 'monthly_identity_read') {
@@ -252,7 +254,7 @@ function runMonthlyFriendshipCustody({ msg, globalContext, capacityProbe, observ
         if (receipt) {
           const mutation = c.releaseExpired(ctx.monthlyLedger,ctx.paymentRef,receipt,observedAt);
           return mutation.existing ? project(mutation.existing)
-            : cas('monthly_expiry_ack',mutation,{writeConcern:{w:'majority',j:true}});
+            : cas('monthly_expiry_ack',mutation);
         }
       }
       const fact = observe(msg.payload, { productId: original.request.productId, clientId: original.request.clientId, requireInstance: false });

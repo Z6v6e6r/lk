@@ -41,7 +41,9 @@ function harness({ enabled = true, closureEnabled = false, rows = [c.initial(sco
     const { port, msg } = edge; const payload = msg.payload;
     if (port === 0) { msg.payload = clone(store.filter(row => matches(row, payload))); return msg; }
     if (port === 1 || port === 2) {
-      const [query, update, options] = payload; let row = store.find(r => matches(r, query));
+      const [query, update, options] = payload;
+      assert.deepEqual(clone(options.writeConcern), { w:'majority', j:true });
+      let row = store.find(r => matches(r, query));
       if (!row && options.upsert && store.some(r => r._id === query._id)) { msg.error = { code: 11000 }; msg.payload = null; return msg; }
       if (!row && options.upsert) {
         row = clone(update.$setOnInsert || update.$set); store.push(row);
@@ -257,6 +259,19 @@ test('missing or ambiguous owner never bootstraps or adopts an old invoice on ch
   }
 });
 
+test('binding loss in flight preserves the provider observation and blocks any further dispatch', () => {
+  const h = harness();
+  const edge = h.advance(start());
+  assert.equal(edge.msg.method, 'POST');
+  const sent = edge.msg;
+  h.values.delete('monthly_friendship_custody_binding');
+  const reply = h.advance({...sent, responseUrl:sent.url, statusCode:201, payload:creation().body});
+  assert.equal(reply.msg.statusCode, 503);
+  assert.equal(h.store.find(row => row.documentType === 'MONTHLY_FRIENDSHIP_PROVIDER_OBSERVATION_V1').response.transactionId,'fixture-tx');
+  assert.equal(h.advance(start()).msg.statusCode,503);
+  assert.equal(h.posts.length,1);
+});
+
 test('monthly owner frees an expired provider-terminal reserve through the aggregate, then reads it back', () => {
   const request = {
     ...scope,paymentRef:'fixture-payment',clientId:'00000000-0000-4000-8000-000000000033',clientPhone:phone,
@@ -289,7 +304,7 @@ test('monthly owner frees an expired provider-terminal reserve through the aggre
   wrong._summerSubscriptionCtx.transactionId = request.clientId;
   assert.equal(h.advance(wrong).msg.statusCode, 409);
   for (const patch of [{paymentMethod:'CARD'}, {paymentMethod:'WIDGET'}, {id:request.clientId}, {status:'PAID'},
-    {status:'PENDING'}, {status:'UNKNOWN'}, {paymentDueDate:createdAt}, {cardPaymentInfo:{...transaction.cardPaymentInfo,paymentUrl:paymentUrl+'2'}}]) {
+    {status:'PENDING'}, {status:'UNKNOWN'}, {paymentBookingIds:['other']}, {paymentDueDate:createdAt}, {cardPaymentInfo:{...transaction.cardPaymentInfo,paymentUrl:paymentUrl+'2'}}]) {
     const result = h.advance(confirmation(),{provider:()=>({statusCode:200,body:{...transaction,...patch}})});
     assert.equal(result.msg.payload.checkoutReset,undefined);
     assert.deepEqual(h.store,[pending]);
