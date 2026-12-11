@@ -145,6 +145,27 @@ test('cash LEVEL recovery reads the original unpaid transaction before returning
   assert.equal(readResult({ possibleDoublePayment: true }).status, 202);
   assert.equal(readResult({ status: 'PAID' }).status, 202);
   assert.equal(readResult({ id: id(8) }).status, 202);
+  for (const conflict of [{ paidAmount: 75000 }, { transactionRefunds: [{}] }, { reversed: true },
+    { refundAmount: 75000 }, { cardPaymentStatus: { status: 'CONFIRMED' } },
+    { cardPaymentInfo: { ...transaction.cardPaymentInfo, originalStatus: 'CONFIRMED' } }]) {
+    const r = readResult(conflict);
+    assert.equal(r.status, 202);
+    assert.equal(r.body.paymentUrl, undefined);
+  }
+});
+
+test('conflicting evidence anywhere on the booking or transaction withholds the original link', () => {
+  for (const stage of ['bookings', 'subscription_transaction']) {
+    for (const conflict of [{ paidAmount: 75000 }, { transactionRefunds: [{}] }, { reversed: true },
+      { refundAmount: 75000 }, { cardPaymentStatus: { status: 'CONFIRMED' } },
+      { transaction: { status: 'UNPAID', cardPaymentInfo: { originalStatus: 'CONFIRMED' } } }]) {
+      const result = run(fixture(75000), (step, event) => {
+        if (stage === step) Object.assign(step === 'bookings' ? event.body.content[0] : event.body, conflict);
+      });
+      assert.equal(result.status, 202);
+      assert.equal(result.body.paymentUrl, undefined);
+    }
+  }
 });
 for (const [name, change] of Object.entries({
   'foreign actor': f => { f.op.actorClientId = id(9); },

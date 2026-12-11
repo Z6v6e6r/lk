@@ -1,3 +1,4 @@
+import { unpaidEvidenceConflict } from './lk1UnpaidBookingCancellation.mjs';
 // Embedded in a dedicated Node-RED GET reader. Effects are GET/find/reply only.
 import { RESIDENCY_PRODUCT_ID, residencyStoredBinding } from './residencyBookingContext.mjs';
 
@@ -101,12 +102,6 @@ export function createSplitCreateResultProtocol() {
       && intent.bookingId === op.bookingId && intent.actorClientId === s.actor
       && intent.studioId === t.stationId && intent.chargeMinor === amount;
   }
-  const paymentConflict = value => value && (value.paid || value.isPaid || value.paidAt || value.paymentDate
-    || value.refundedAt || value.chargeback || value.refund || value.refunded || value.partiallyPaid
-    || value.partiallyRefunded || value.refundAmountMinor || value.paidAmountMinor || value.refundedAmountMinor
-    || value.processingStatus != null || value.possibleDoublePayment
-    || (value.receipts != null && (!Array.isArray(value.receipts) || value.receipts.length))
-    || [value.paymentStatus, value.transactionStatus].some(status => status != null && status !== 'UNPAID'));
   const bookingPage = s => http(s, 'bookings', `/api/v1/exercises/${encodeURIComponent(s.op.exerciseId)}/bookings?showCancelled=true&page=${s.page}&size=200`);
   function begin(input, now) {
     const s = { binding: { operationId: input?.operationId }, deadline: now + 8000, stage: 'profile' };
@@ -217,7 +212,7 @@ export function createSplitCreateResultProtocol() {
         || ((s.cash || s.op.lk1.decision.benefit.finalPriceMinor > 0) && (x.clientSubscriptionId || x.paymentType !== 'ON_PLACE'))
         || (x.clientSubscriptionId && x.clientSubscriptionId !== s.binding.clientSubscriptionId)) return pending(s, 'SPLIT_CREATE_RESULT_BOOKING_UNVERIFIED');
       const checkout = s.cash ? s.op.receipt : s.op.lk1.checkout;
-      if (checkout && ([x, x.cardPaymentInfo, x.cardPaymentStatus, x.transaction].some(paymentConflict)
+      if (checkout && (unpaidEvidenceConflict(x, checkout, { booking: true })
         || [x.transactionId, x.transaction?.id].some(id => id != null && id !== checkout.transactionId)
         || [x.cardPaymentInfo?.status, x.cardPaymentStatus?.status].some(status => status != null && !['NEW', 'UNPAID'].includes(status))
         || (x.transaction?.status != null && x.transaction.status !== 'UNPAID'))) return pending(s, 'SPLIT_CREATE_RESULT_BOOKING_UNVERIFIED');
@@ -241,7 +236,7 @@ export function createSplitCreateResultProtocol() {
         || !matches([transaction.toPay, transaction.toPayMinor, transaction.amountMinor], receipt.toPayMinor)
         || !(instant(transaction.paymentDueDate) > now)
         || (s.cash && instant(transaction.paymentDueDate) !== instant(receipt.deadlineAt))
-        || [transaction, card, transaction.cardPaymentStatus, product].some(paymentConflict)
+        || unpaidEvidenceConflict(transaction, receipt)
         || [transaction.paymentUrl, transaction.paymentLink, transaction.cardPaymentStatus?.paymentUrl]
           .some(url => url != null && url !== receipt.paymentUrl)
         || [transaction.exerciseId, transaction.exercise?.id].some(id => id != null && id !== s.op.exerciseId)

@@ -1,3 +1,4 @@
+import { unpaidEvidenceConflict } from './lk1UnpaidBookingCancellation.mjs';
 import { readFileSync } from 'node:fs';
 import { trainingContractSource } from './trainingRegistrationOwnerSource.mjs';
 
@@ -7,7 +8,9 @@ const replace = (s, anchor, next) => {
   return s.replace(anchor, () => next);
 };
 export const managedTrainingPath = '/lk/integrations/v1/training-managed-admissions';
-export function managedTrainingVerifier() {
+export const cupTrainingPath = '/lk/integrations/v1/training-cup-admissions';
+export function managedTrainingVerifier({ cup = false, stop = false } = {}) {
+  const mode = cup ? 'cup' : 'managed';
   const prelude = readFileSync(new URL('../nodered_booked_operation_receiver_nodes/_booked_operation_delegation_prelude.js', import.meta.url), 'utf8');
   let verifier = replace(read('_training_registration_delegation'), "mode === 'admit' && Object.hasOwn(c, 'recovery_only')",
     "mode === 'managed' && Object.hasOwn(c, 'recovery_only')");
@@ -17,8 +20,17 @@ export function managedTrainingVerifier() {
       || trHash('training-registration-managed:v1\0' + JSON.stringify(request)) !== c.request_sha256)
       return fail(400, 'TRAINING_MANAGED_REQUEST_INVALID');
   } else if (mode === 'read') {`);
-  return [prelude, trainingContractSource(), 'trPaths.managed = ' + JSON.stringify(managedTrainingPath) + ';',
-    read('managed_contract'), verifier, read('managed_ingress')].join('\n');
+  let ingress = read('managed_ingress');
+  if (cup) {
+    verifier = verifier.replaceAll("mode === 'managed'", "mode === 'cup'")
+      .replace('training-registration-managed:v1', 'training-registration-cup:v1');
+    ingress = replace(ingress, "trVerify(msg, env, 'managed')", "trVerify(msg, env, 'cup')");
+    ingress = replace(ingress, "msg._levelManaged = {", "const signed = { subscriptionId: c.subscription_id,");
+    ingress = ingress.slice(0, ingress.indexOf('msg.req.headers.authorization =')) +
+      'const stopped = ' + stop + ';\n' + read('cup_ingress');
+  }
+  return [prelude, trainingContractSource(), 'trPaths.' + mode + ' = ' + JSON.stringify(cup ? cupTrainingPath : managedTrainingPath) + ';',
+    read('managed_contract'), verifier, ingress].join('\n');
 }
 
 export function managedTrainingPrepare(source) {
@@ -81,7 +93,7 @@ export function managedTrainingRouter(source, stop) {
   source = replace(source, '  && lk1DailyVisitConflict(msg.payload[0])) {',
     '  && !ctx.levelManaged && !msg.payload[0]?.levelManagedBinding && lk1DailyVisitConflict(msg.payload[0])) {');
   const ingress = 'if (ctx.step === "lk1_ingress_operation_find") {';
-  source = replace(source, ingress, read('managed_replay') + '\n' + ingress);
+  source = replace(source, ingress, unpaidEvidenceConflict.toString() + '\n' + read('managed_replay') + '\n' + ingress);
   for (const step of ['lk1_ingress_operation_find', 'lk1_operation_find']) {
     const anchor = 'if (ctx.step === "' + step + '") {';
     source = replace(source, anchor, anchor + `

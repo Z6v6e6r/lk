@@ -322,6 +322,9 @@ test('HUB runs actual pricing, both direction checks, booking, intent, checkout 
   for (const fault of ['', 'late-deny', 'payment-drift', 'lost-claim', 'lost-payment', 'duplicate', 'partial', { refund: true },
     { possibleDoublePayment: true }, { isPaid: true }, { refundAmountMinor: 1 }, { processingStatus: 'PROCESSING' },
     { receipts: [{}] }, { transaction: { id: 'foreign' } }, { transactionStatus: { transactionId: 'foreign' } },
+    { transaction: { state: 'PAID' } }, { transactionStatus: { state: 'PAID' } },
+    { cardPaymentStatus: { status: 'NEW', state: 'PAID' } }, { cardPaymentStatus: { status: 'NEW', amountMinor: 400000 } },
+    { products: [{ id: target.priceProductId, type: 'SERVICE', count: 1, discount: 275000, paymentStatus: 'PAID' }] },
     { amountMinor: 1 }, { totalAmountMinor: 1 }, { cardPaymentInfo: { isPaid: true } }, 'foreign-link',
     { cardPaymentInfo: { status: 'NEW', paymentStatus: 'PAID' } }, { transactionStatus: { originalStatus: 'PAID' } }]) {
     const r = await journey(fault);

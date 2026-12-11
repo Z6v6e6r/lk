@@ -1,3 +1,4 @@
+import { unpaidEvidenceConflict } from './lk1UnpaidBookingCancellation.mjs';
 import { createHash } from 'node:crypto';
 import { createSplitCreateResultProtocol } from './splitCreateResult.mjs';
 import { RESIDENCY_PRODUCT_ID, residencyStoredBinding } from './residencyBookingContext.mjs';
@@ -61,6 +62,7 @@ export function splitCreateResultNode(msg, global, protocol) {
 }
 export const splitCreateResultFunctionSource = () => `const RESIDENCY_PRODUCT_ID = ${JSON.stringify(RESIDENCY_PRODUCT_ID)};
 const residencyStoredBinding = ${residencyStoredBinding.toString()};
+const unpaidEvidenceConflict = ${unpaidEvidenceConflict.toString()};
 const protocol = (${createSplitCreateResultProtocol.toString()})();
 return (${splitCreateResultNode.toString()})(msg, global, protocol);
 `;

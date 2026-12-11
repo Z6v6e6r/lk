@@ -221,6 +221,9 @@ test('Orbit releases operation and next visit only after the expired surcharge a
 
 test('Orbit refuses paid, still-active or unbound checkout and respects another visit return', async () => {
   for (const change of [
+    ...[{ paid: true }, { paidAmountMinor: 100000 }, { paymentStatus: 'PAID' }].map(extra => f => {
+      f.provider.state.transaction.receipts = [{ type: 'SERVICE_SELL', status: 'new', ...extra }];
+    }),
     f => { f.provider.state.transaction.status = 'PAID'; },
     f => { f.provider.state.transaction.cardPaymentInfo.status = 'NEW'; },
     f => { f.provider.state.transaction.cardPaymentStatus = { status: 'NEW' }; },
@@ -1045,6 +1048,10 @@ test('conflicting payment evidence never cancels a booking or releases its allow
     for (const conflict of [{ possibleDoublePayment: true }, { paid: true }, { isPaid: true }, { chargeback: true },
       { refundAmountMinor: 1 }, { receipts: [{}] }, { processingStatus: 'PROCESSING' }, { transactionId: 'foreign' },
       { cardPaymentInfo: { status: 'NEW', isPaid: true } }, { deposit: 1 },
+      { originalStatus: 'PAID' }, { products: [{ status: 'PAID' }] },
+      { transaction: { status: 'UNPAID', id: 'transaction', cardPaymentInfo: { status: 'CONFIRMED' } } },
+      { cardPaymentInfo: { status: 'NEW', transactionId: 'other' } },
+      { cardPaymentInfo: { status: 'NEW', amountMinor: 400000 } },
       { transaction: { status: 'PAID' } }, { transaction: { id: 'foreign', status: 'UNPAID' } }]) {
       const seed = fixture();
       Object.assign(seed[field], conflict);

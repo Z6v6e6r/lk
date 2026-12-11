@@ -102,7 +102,8 @@ if (ctx.step === levelManagedTrainingReplayBooking) {
   const bookingCards = [booking.cardPaymentInfo, booking.cardPaymentStatus, booking.transactionStatus?.cardPaymentStatus].filter(isObj);
   const bookingRecords = [booking, booking.transaction, booking.transactionStatus, ...bookingCards].filter(isObj);
   if (bookingRecords.some(levelManagedTrainingRefunded)) return levelManagedTrainingReplayStop();
-  ctx.levelManagedTrainingBookingSettled = bookingRecords.some(levelManagedTrainingPaymentEvidence)
+  ctx.levelManagedTrainingBookingSettled = unpaidEvidenceConflict(booking, ctx.lk1.checkout, { booking: true })
+    || bookingRecords.some(levelManagedTrainingPaymentEvidence)
     || (booking.visitConfirmed != null && booking.visitConfirmed !== false)
     || !aliases(bookingPaymentStatuses, "UNPAID")
     || !aliases(levelManagedTrainingCardStates(bookingCards, "status"), "NEW")
@@ -120,7 +121,8 @@ if (ctx.step === levelManagedTrainingReplayTransaction) {
   const cards = [tx.cardPaymentInfo, tx.cardPaymentStatus, tx.transactionStatus?.cardPaymentStatus].filter(isObj);
   const paymentRecords = [tx, ...cards, line, tx.transaction, tx.transactionStatus].filter(isObj);
   const statusAliases = [...levelManagedTrainingPaymentStatuses(tx), tx.transactionStatus?.originalStatus,
-    tx.transactionStatus?.paymentStatus, ...cards.map(card => card.paymentStatus)];
+    tx.transactionStatus?.paymentStatus, tx.transactionStatus?.state, tx.transaction?.state, tx.originalStatus,
+    line?.paymentStatus, line?.transactionStatus, line?.status, ...cards.map(card => card.paymentStatus)];
   const bookingEchoes = [tx.bookingId, tx.bookingIds, tx.paymentBookingIds,
     line?.bookingId, line?.bookingIds, line?.paymentBookingIds, line?.clientBookingId,
     ...asArray(line?.pricingDetails).flatMap(detail => [detail?.bookingId, detail?.clientBookingId])]
@@ -147,10 +149,10 @@ if (ctx.step === levelManagedTrainingReplayTransaction) {
     return levelManagedTrainingReplayStop();
   }
   if (aliases(statusAliases, "PAID", true)
-    && ["status", "originalStatus"].every(field => levelManagedTrainingCardStates(cards, field)
+    && ["status", "state", "originalStatus"].every(field => levelManagedTrainingCardStates(cards, field)
       .every(value => levelManagedTrainingPaidCardStates.includes(value)))
     && paymentRecords.every(record => record.isPaid !== false && record.paid !== false && !record.cancelled && !record.canceled && !record.deposit
-      && aliases([record.paidAmount, record.paidAmountMinor, record.settledAmount, record.settledAmountMinor], checkout.toPayMinor))) {
+      && aliases([record.amountMinor, record.totalAmountMinor, record.paidAmount, record.paidAmountMinor, record.settledAmount, record.settledAmountMinor], checkout.toPayMinor))) {
     finishConfirmed(ctx, ctx.confirmedBookingId);
     msg.payload = { ...msg.payload, paymentUrl: null, transactionId: checkout.transactionId,
       toPayMinor: 0, toPay: 0, paidAmountMinor: checkout.toPayMinor, paid: true,
@@ -164,7 +166,7 @@ if (ctx.step === levelManagedTrainingReplayTransaction) {
   const expiresAt = Math.min(createdAt + 20 * 60_000, levelManagedTrainingTime(tx.paymentDueDate),
     levelManagedTrainingTime(target.startsAt));
   const urls = [tx.paymentUrl, tx.paymentLink, ...cards.flatMap(value => [value.paymentUrl, value.paymentLink])];
-  if (!aliases(statusAliases, "UNPAID", true) || ctx.levelManagedTrainingBookingSettled
+  if (unpaidEvidenceConflict(tx, checkout) || !aliases(statusAliases, "UNPAID", true) || ctx.levelManagedTrainingBookingSettled
     || paymentRecords.some(record => levelManagedTrainingPaymentEvidence(record)
       || record.deposit || record.cancelled || record.canceled)
     || !aliases(levelManagedTrainingCardStates(cards, "status"), "NEW", true)

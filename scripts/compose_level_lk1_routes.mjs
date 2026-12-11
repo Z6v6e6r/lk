@@ -2,7 +2,7 @@ import { splitCreateResultFunctionSource, SPLIT_CREATE_RESULT_IDS } from './lib/
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { combinedParents, composeLevelTrainingSignedOwner } from './compose_level_training_signed_owner.mjs';
-import { managedTrainingPath, managedTrainingVerifier, managedTrainingRouter, managedTrainingPrepare } from './lib/levelManagedTrainingSource.mjs';
+import { cupTrainingPath, managedTrainingPath, managedTrainingVerifier, managedTrainingRouter, managedTrainingPrepare } from './lib/levelManagedTrainingSource.mjs';
 import { trainingOwnerIds } from './patch_nodered_training_registration_owner.mjs';
 import { trainingCanonicalId } from './compose_level_training_signed_owner.mjs';
 import { wholeCourtCheckoutSource } from './patch_nodered_whole_court_checkout.mjs';
@@ -47,15 +47,20 @@ export function composeLevelLk1Routes(liveBytes, phase) {
     wires: [['lk_residency_fpr_v5_gateway_20261205'], [trainingOwnerIds.response]] };
   const managedEntry = { ...signedIn, id: 'lk_level_managed_training_post', name: 'Managed training admission',
     url: managedTrainingPath, y: signedIn.y + 280, wires: [[managed.id]] };
+  if (candidate.some(n => n.url === cupTrainingPath)) throw Error('CUP training ingress collision');
+  const cup = { ...managed, id: 'lk_level_cup_training_verify', name: 'Signed CUP training owner',
+    func: managedTrainingVerifier({ cup: true, stop }), y: managed.y + 80, wires: [[], [trainingOwnerIds.response]] };
+  const cupEntry = { ...managedEntry, id: 'lk_level_cup_training_post', name: 'CUP training admission',
+    url: cupTrainingPath, y: managedEntry.y + 80, wires: [[cup.id]] };
   for (const [name, compose] of [['prepare', managedTrainingPrepare], ['router', managedTrainingRouter]]) {
     const node = byId.get(trainingCanonicalId(name));
     byId.set(node.id, { ...node, func: compose(node.func, stop) });
   }
   const finalizer = byId.get(trainingCanonicalId('finalize'));
   byId.set(finalizer.id, { ...finalizer, func: read('./nodered_training_registration_nodes/managed_finalize.js') + '\n' + finalizer.func });
-  const result = [...byId.values(), entry, prepare, managedEntry, managed];
+  const result = [...byId.values(), entry, prepare, managedEntry, managed, cupEntry, cup];
   const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-  for (const n of result.filter(n => n.type === 'function' && [prepare.id, managed.id, recovery.id, wholeId('router'),
+  for (const n of result.filter(n => n.type === 'function' && [prepare.id, managed.id, cup.id, recovery.id, wholeId('router'),
     wholeId('verify'), trainingCanonicalId('prepare'), trainingCanonicalId('router'), finalizer.id].includes(n.id))) {
     new AsyncFunction('msg', 'env', 'global', 'flow', 'node', ...n.libs.map(lib => lib.var), n.func);
   }
@@ -71,7 +76,7 @@ export function composeLevelLk1Routes(liveBytes, phase) {
     ['pd5245_mutation_mongo', 'clientNode,collection,finalize,func,handleDocId,initialize,libs,maxTimeMS,mode,name,noerr,operation,output,outputs,timeout,type'],
     ['pd5245_mutation_prepare', 'func'], ['pd5245_mutation_response', 'func'],
   ].map(([id, fields]) => ({ id, fields: fields.split(',') }));
-  const allowedAdditionIds = [...Object.values(trainingOwnerIds), entry.id, prepare.id, managedEntry.id, managed.id];
+  const allowedAdditionIds = [...Object.values(trainingOwnerIds), entry.id, prepare.id, managedEntry.id, managed.id, cupEntry.id, cup.id];
   const candidateBytes = Buffer.from(JSON.stringify(result, null, 4));
   const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId: 'level-lk1-' + phase,
     allowedChanges, allowedAdditionIds });
