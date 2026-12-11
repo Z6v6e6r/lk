@@ -76,11 +76,12 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
     function handleEscape(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
+      if (cabinetRaBoost) event.stopImmediatePropagation();
       close();
     }
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [close]);
+    document.addEventListener('keydown', handleEscape, cabinetRaBoost);
+    return () => document.removeEventListener('keydown', handleEscape, cabinetRaBoost);
+  }, [close, cabinetRaBoost]);
 
   useEffect(() => {
     if (!processing && document.activeElement === document.body) field.current?.focus();
@@ -178,7 +179,7 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
     } finally { operationActive = false; busy.current = false; paying.current = false; setProcessing(false); }
   }
 
-  return createPortal(<div className="subscription-storefront-runtime subscription-auth-overlay subscription-code-overlay" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
+  return createPortal(<div data-cabinet-promo={cabinetRaBoost || undefined} className="subscription-storefront-runtime subscription-auth-overlay subscription-code-overlay" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
     onKeyDown={event => {
       if (event.key !== 'Tab') return;
       const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]') ?? []);
