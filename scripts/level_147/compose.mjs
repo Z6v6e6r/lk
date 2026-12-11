@@ -84,14 +84,33 @@ export function compose({ live, parent, combined, route, phase, padelDay = false
     const finalize = nodes.get(trainingCanonicalId('finalize'));
     finalize.func = readFileSync(new URL('../nodered_training_registration_nodes/managed_finalize.js', import.meta.url), 'utf8')
       + '\n' + finalize.func;
-    if (!padelDay) {
-      for (const n of JSON.parse(live)) if (n.id.startsWith('pd5245_')) nodes.set(n.id, n);
-      nodes.delete('pd5245_level_evaluate');
-      nodes.delete('pd5245_level_evaluate_catch');
-    }
+    if (!padelDay) restorePadelDay(live, nodes);
+    const router = nodes.get(gateway);
+    router.func = managedTrainingRouter(router.func, phase === 'stop');
   }
+  return finish(nodes, ids);
+}
+
+function restorePadelDay(live, nodes) {
+  for (const n of JSON.parse(live)) if (n.id.startsWith('pd5245_')) nodes.set(n.id, n);
+  nodes.delete('pd5245_level_evaluate');
+  nodes.delete('pd5245_level_evaluate_catch');
+}
+
+// The accepted two-route graph already owns the shared prepare, router and
+// finalizer. Never layer one independent release over the other.
+export function composeCombined({ live, combined, phase }) {
+  checked(live, stock);
+  if (!Object.hasOwn(accepted, phase)) throw Error('LEVEL_PROFILE_INVALID');
+  const graph = JSON.parse(checked(combined, accepted[phase]));
+  const nodes = new Map(graph.map(n => [n.id, n]));
+  restorePadelDay(live, nodes);
+  return finish(nodes, [...gameIds, ...trainingIds]);
+}
+
+function finish(nodes, ids) {
   const router = nodes.get(gateway);
-  router.func = orbit(game ? router.func : managedTrainingRouter(router.func, phase === 'stop'));
+  router.func = orbit(router.func);
   const graph = [...nodes.values()];
   const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
   for (const n of graph) {

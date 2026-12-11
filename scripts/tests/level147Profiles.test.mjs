@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { sha256, validateReviewedFlowContract } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
 import { compose, gateway, serialize, stock, transition } from '../level_147/compose.mjs';
-import { preserveCohort } from '../level_147/worker.mjs';
+import { preserveCohort, requireHandoffCursor } from '../level_147/worker.mjs';
 
 test('worker leaves one-visit checkouts alone and retains original intent recovery', async () => {
   const runner = `async (phase, op, operations, visit) => {
@@ -53,6 +56,30 @@ test('release rejects foreign input, partial images and reordered nodes', () => 
   assert.throws(() => transition(before, after.subarray(1), 'level-test', sha256(before), sha256(after)), /LEVEL_INPUT_DRIFT/);
 });
 
+test('combined worker cannot initialize a new position during takeover', async t => {
+  const relative = 'lib/lk1UnpaidScanCursor.mjs';
+  const base = readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
+  const source = requireHandoffCursor(relative, base);
+  assert.throws(() => requireHandoffCursor(relative, source), /DRIFT/);
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'level-takeover-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const module = join(dir, 'cursor.mjs');
+  writeFileSync(module, source, { mode: 0o600 });
+  const { openLk1UnpaidScanCursor: open } = await import(pathToFileURL(module));
+  const file = join(dir, 'fixture.json');
+  const config = { file, tenantKey: 'fixture', cohortFrom: '2026-01-01T00:00:00.000Z', resumeOnly: true };
+  await assert.rejects(open(config), { code: 'ENOENT' });
+  const original = JSON.stringify({ schema: 1, tenantKey: config.tenantKey, cohortFrom: config.cohortFrom,
+    intentAfterId: 'lk1-product:initial', freeCancelAfterId: 'lk1-free-cancel-job:active', unclaimedAfterId: 'lk1-product:later' });
+  writeFileSync(file, original, { mode: 0o600 });
+  const resumed = await open(config);
+  assert.deepEqual(['INTENT', 'FREE', 'UNCLAIMED'].map(resumed.afterId),
+    ['lk1-product:initial', 'lk1-free-cancel-job:active', 'lk1-product:later']);
+  await assert.rejects(open({ ...config, tenantKey: 'other' }), /COHORT_DRIFT/);
+  await assert.rejects(open({ ...config, cohortFrom: '2026-01-02T00:00:00.000Z' }), /COHORT_DRIFT/);
+  assert.equal(readFileSync(file, 'utf8'), original);
+});
+
 const root = process.env.LEVEL_147_KITS;
 test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { skip: !root }, () => {
   const read = (...parts) => readFileSync(join(root, ...parts));
@@ -67,7 +94,9 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
   }
   assert.equal(callback.size, 11);
   const manifests = new Set();
-  for (const name of ['GAME', 'TRAINING', 'TRAINING-PD']) {
+  for (const name of ['GAME', 'TRAINING', 'TRAINING-PD', 'GAME-TRAINING']) {
+    const combined = name === 'GAME-TRAINING';
+    const game = combined || name === 'GAME';
     const file = path => read('kit', name, path);
     const inventory = JSON.parse(file('inventory.json'));
     assert.equal(inventory.newCancellations, 'ZERO_VISITS_ONLY');
@@ -81,25 +110,38 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
       const activeCallbacks = [...nodes.values()].filter(n => n.type === 'http in' && n.url === '/vivatest'
         && !n.d && !nodes.get(n.z).disabled);
       assert.deepEqual(activeCallbacks.map(n => [n.method, n.id]), [['post', 'd43da5a4c297e1b1']]);
-      for (const id of callback) assert.deepEqual(nodes.get(id), original.get(id));
+      for (const id of callback) assert.ok(isDeepStrictEqual(nodes.get(id), original.get(id)), id);
       for (const id of ['cup_level_authorize', 'c831f19741603796']) {
-        assert.deepEqual(nodes.get(id), original.get(id));
+        assert.ok(isDeepStrictEqual(nodes.get(id), original.get(id)), id);
       }
       const pin = inventory.phases[phase];
       assert.equal(sha256(candidateBytes), pin.flow);
       assert.equal(sha256(nodes.get(gateway).func), pin.gateway);
       assert.ok(file('selector.REVIEW_ONLY.cjs').includes(pin.flow));
-      assert.equal(nodes.has('lk_level_game_preview_v1_get'), name === 'GAME');
+      assert.equal(nodes.has('lk_level_game_preview_v1_get'), game);
       assert.equal(nodes.has('lk_level_cup_training_verify'), name !== 'GAME');
       assert.equal(nodes.has('pd5245_level_evaluate'), name === 'TRAINING-PD');
       for (const [id, n] of original) {
         if (id === '6cffa6278ef875e4' || (id.startsWith('pd5245_') && name !== 'TRAINING-PD')
-          || (name !== 'GAME' && ['8f7bd5b482fe9763', 'a17820b033171104', 'f3f9a60354d394da'].includes(id)))
-          assert.deepEqual(nodes.get(id), n);
+          || (!game && ['8f7bd5b482fe9763', 'a17820b033171104', 'f3f9a60354d394da'].includes(id)))
+          assert.ok(isDeepStrictEqual(nodes.get(id), n), id);
       }
-      if (name !== 'GAME' && phase === 'stop')
+      if (!game && phase === 'stop')
         assert.deepEqual(contract.allowedChanges.map(n => n.id).sort(), ['lk_level_cup_training_verify', gateway].sort());
       const folder = 'worker-' + phase + '/';
+      if (combined) {
+        assert.equal(inventory.cursor, 'EXISTING_ONLY');
+        assert.equal(inventory.padelDay, 'UNCHANGED');
+        assert.match(file(folder + 'run_lk1_unpaid_booking_cancellation.mjs').toString(), /resumeOnly: true/);
+        assert.match(file(folder + 'lib/lk1UnpaidScanCursor.mjs').toString(), /if \(resumeOnly \|\|/);
+        for (const [other, ids] of [
+          ['GAME', ['8f7bd5b482fe9763', 'a17820b033171104', 'f3f9a60354d394da', 'lk_split_create_result_handler_20261113']],
+          ['TRAINING', ['lk_level_managed_training_verify', 'lk_level_cup_training_verify']],
+        ]) {
+          const ref = new Map(JSON.parse(read('kit', other, phase + '.json')).map(n => [n.id, n]));
+          for (const id of ids) assert.ok(ref.has(id) && isDeepStrictEqual(nodes.get(id), ref.get(id)), id);
+        }
+      }
       const manifest = file(folder + 'manifest.json');
       assert.equal(sha256(manifest), pin.manifestSha256);
       manifests.add(pin.manifestSha256);
@@ -111,7 +153,7 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
       liveBytes = candidateBytes;
     }
   }
-  assert.equal(manifests.size, 6);
+  assert.equal(manifests.size, 8);
 });
 
 test('frozen cutover fails closed on moved cursor, replaced payment, missing journal or partial read', async () => {

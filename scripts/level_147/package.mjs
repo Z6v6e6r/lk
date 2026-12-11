@@ -1,10 +1,10 @@
 import fs from 'node:fs';
-import { preserveCohort } from './worker.mjs';
+import { preserveCohort, requireHandoffCursor } from './worker.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
-import { checked, compose, once, stock, transition, workerSource } from './compose.mjs';
+import { checked, compose, composeCombined, once, stock, transition, workerSource } from './compose.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = fs.readFileSync;
@@ -14,6 +14,10 @@ const mkdir = folder => fs.mkdirSync(folder, { mode: 0o700 });
 const selectorSha = 'cb0961015c3accb0b1058f4cc2eba824bd0c324d734cd3ff3fa121a506bf33c6';
 const baseManifest = '981aadb61ca9b58c69457c68005456f587f11f7e1d7843dc6633973b949940b0';
 const outputs = {
+  'GAME-TRAINING': {
+    forward: '53357101f802a00e3d2287be419fc122a7c9ccc442ff22e0a04fd6ef5a64c5de',
+    stop: '6ca2d050cfdfb6ea28ad7d8ef2cb95f7c0ae6533c8c61e836f8d8633f20c6cdc',
+  },
   'GAME': {
     forward: '1efdb14317ed08ecc83874c88eacfbcd96b70a26e19b0faaf338af50b5c2d342',
     stop: '76d8d4ef711b4bbe68f55d1922be6ea6a85ba2d710807395dbd87f217744ac1e',
@@ -30,7 +34,7 @@ const outputs = {
 
 // Keep the reviewed 147 runner, Mongo error handling and deployed free-cancel
 // helpers. Pin each graph and retain the current zero-visit cancellation scope.
-function buildWorker(base, folder, profile, sourceCommit) {
+function buildWorker(base, folder, profile, sourceCommit, handoff) {
   const prior = JSON.parse(checked(read(path.join(base, 'manifest.json')), baseManifest));
   const files = {};
   mkdir(folder);
@@ -45,6 +49,8 @@ function buildWorker(base, folder, profile, sourceCommit) {
       const flow = once(bytes.toString(), 'a1463fc266e0c5f0ef2de7c7da3432325920db11f93865ba3a2975289934d687', profile.flow);
       bytes = Buffer.from(once(flow, '78524448d9991f93988bed8ed61443678e069bc43656cefc4d8e05d253b4ed5e', profile.gateway));
     }
+    if (handoff && (file === 'lib/lk1UnpaidScanCursor.mjs' || file === 'run_lk1_unpaid_booking_cancellation.mjs'))
+      bytes = Buffer.from(requireHandoffCursor(file, bytes.toString()));
     save(path.join(folder, file), bytes);
     files[file] = sha256(bytes);
   }
@@ -63,6 +69,7 @@ export function buildKit(name, live, parentDir, acceptedDir, out) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   if (git('status', '--porcelain', '--untracked-files=all')) throw Error('LEVEL_DIRTY_SOURCE');
   const sourceCommit = git('rev-parse', 'HEAD');
+  const handoff = name === 'GAME-TRAINING';
   const route = name === 'GAME' ? 'GAME' : 'TRAINING';
   const pins = outputs[name];
   const phases = {};
@@ -73,9 +80,11 @@ export function buildKit(name, live, parentDir, acceptedDir, out) {
   const selected = once(selector, match, match + extension);
   if (once(selected, extension, '') !== selector) throw Error('LEVEL_SELECTOR_DRIFT');
   for (const phase of ['forward', 'stop']) {
-    const parent = read(path.join(parentDir, route === 'GAME' ? 'game637-' + phase + '.native.json' : 'training-graph.json'));
     const combined = read(path.join(acceptedDir, 'private', 'game637-' + phase + '.native.json'));
-    const { bytes, ...profile } = compose({ live, parent, combined, phase, route, padelDay: name === 'TRAINING-PD' });
+    const { bytes, ...profile } = handoff ? composeCombined({ live, combined, phase }) : compose({
+      live, combined, phase, route, padelDay: name === 'TRAINING-PD',
+      parent: read(path.join(parentDir, route === 'GAME' ? 'game637-' + phase + '.native.json' : 'training-graph.json')),
+    });
     data[phase] = checked(bytes, pins[phase]);
     phases[phase] = profile;
   }
@@ -87,10 +96,11 @@ export function buildKit(name, live, parentDir, acceptedDir, out) {
     save(path.join(out, phase + '.json'), data[phase]);
     save(path.join(out, phase + '.contract.json'), json(phase === 'forward' ? forward : stop));
     phases[phase].manifestSha256 = buildWorker(path.join(acceptedDir, 'game-637/worker-forward'),
-      path.join(out, 'worker-' + phase), phases[phase], sourceCommit);
+      path.join(out, 'worker-' + phase), phases[phase], sourceCommit, handoff);
   }
   const receipt = { name, sourceCommit, stock, selectorSha, candidateSelector: sha256(selected),
     accepted: '8fb40a0a3999a6bc6c7414e44931a952952b9a1a', baseManifest, phases, newCancellations: 'ZERO_VISITS_ONLY', installation: 'HOLD', activation: 'HOLD' };
+  if (handoff) Object.assign(receipt, { padelDay: 'UNCHANGED', callback: 'UNCHANGED', cursor: 'EXISTING_ONLY' });
   // No receipt on partial output. This tool performs no installation or switching.
   save(path.join(out, 'inventory.json'), json(receipt));
   return receipt;
