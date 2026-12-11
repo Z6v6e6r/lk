@@ -1178,7 +1178,7 @@ function getTournamentFamilyByType(value: string | null | undefined): Tournament
 
 function getTournamentTypeLabel(value: string | null | undefined) {
   const typeKey = normalizeTournamentTypeKey(value);
-  if (typeKey === "fpr_6x25") return "ФПР 6×25 · Время на друзей";
+  if (typeKey === "fpr_6x25") return "ФПР 6×25 · Лига «Время на друзей»";
   if (typeKey === "americano" || typeKey === "americano_padelhub") return "Американо · ПадлхАБ";
   if (typeKey === "americano_classic") return "Американо · Классическое";
   if (typeKey === "americano_flex") return "Американо · Флекс";

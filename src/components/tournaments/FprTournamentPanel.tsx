@@ -205,7 +205,7 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
       {fixedCommunity ? <p><strong>Сообщество для посева первого раунда:</strong> {communityName}</p>
         : !bindingLoading && !bindingError && <label>{publishedNames.length > 1
           ? "Сообщество для посева первого раунда"
-          : "Сообщество «Время на друзей» для рейтинга"}
+          : "Сообщество для рейтинга · Лига «Время на друзей»"}
           <select value={communityId} disabled={needsCommunityList && communityLoading} onChange={e => setSelectedCommunityId(e.target.value)}>
             <option value="">Выберите сообщество</option>
             {choices.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}
@@ -214,7 +214,7 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
       {publishedNames.length > 1 && !fixedCommunity && <p>Места и очки выбранного сообщества определяют посев первого раунда. Выбор сохраняется в протоколе.</p>}
       {loading && <p role="status">Загружаем данные сообщества…</p>}
       {loadError && <p role="alert" className="fpr-error">{loadError} <button type="button" onClick={() => setReload(v => v + 1)}>Повторить загрузку</button></p>}
-      {!loading && !loadError && !choices.length && !fixedCommunity && <p>Нет доступных сообществ «Время на друзей» для выбора.</p>}
+      {!loading && !loadError && !choices.length && !fixedCommunity && <p>Нет доступных сообществ формата Лига «Время на друзей».</p>}
       <label className="fpr-check"><input type="checkbox" checked={reserve} onChange={e => setReserve(e.target.checked)} /> Разрешены 7-й и 8-й раунды при выполнении порога времени</label>
       <p>В составе: {presentPlayers.length} из {players.length}. Кортов одновременно: {Math.floor(presentPlayers.length / 4)}. Отдыхает в раунде: {presentPlayers.length % 4}.</p>
       {Array.from({ length: Math.floor(presentPlayers.length / 4) }, (_, i) => <label key={i}>Название корта {i + 1}<input value={courtValues[i] ?? `Корт №${i + 1}`} onChange={e => setCourtValues(v => ({ ...v, [i]: e.target.value }))} /></label>)}
