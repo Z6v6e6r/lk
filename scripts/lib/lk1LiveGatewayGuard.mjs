@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-export const LK1_UNPAID_FLOW_SHA256 = 'f574e001658f85bbf8ffdbe3416c3734c68ecc68d069a1bd7b622666e31c0882';
+export const LK1_UNPAID_FLOW_SHA256 = '566f9f60bbdd601a2caf542c02b5848808e356f8b8480fbf8d8f379816f81f91';
 export const LK1_UNPAID_GATEWAY_SHA256 = '16d2c9f226bb3dc6a272e283c9376db6ff1e2fa61bbd1aa3dfcdc7f32f81f7a5';
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const bindingNames = ['VIVA_SERVICE_TOKEN_URL', 'VIVA_SERVICE_CLIENT_ID',
