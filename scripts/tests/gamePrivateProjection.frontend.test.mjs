@@ -36,6 +36,8 @@ function scenario({ getFailure = 0, changedBinding = false, conflictPatch = 0, f
   canonical.updatedAt = '2099-11-15T10:01:00.000Z';
   canonical.invite.maxPlayers = capacity;
   const scope = {
+    shouldHoldSplitRosterPaymentReturn: () => false, canContinueSplitJoin: () => true,
+    stopForSplitReturn: () => false,
     gameRecordId: canonical.id, activeGameRecord: stale,
     detailsParticipants: stale.participants, detailsWaitlist: stale.waitlist, detailsMetadata: stale.metadata,
     detailsOrganizerPayload: stale.organizer, detailsOrganizerInMatch: true, detailsTeamSlots: [],
@@ -169,6 +171,8 @@ async function inviteScenario({ readError = false, changedBinding = false, confl
   const stale = getPublic(canonical); stale.participants = []; stale.metadata.bookingIds = [];
   const calls = [], errors = [], location = {};
   const scope = {
+    shouldHoldSplitRosterPaymentReturn: () => false, canContinueSplitJoin: () => true,
+    stopForSplitReturn: () => false,
     apiFetchPadelGameRecord: async (_id, options) => {
       calls.push({ type: 'GET', options });
       const data = getPublic(canonical); if (changedBinding) data.booking.exerciseId = 'other';
