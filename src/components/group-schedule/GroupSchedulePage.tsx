@@ -1,3 +1,5 @@
+import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
+import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { GroupTrainingInfo } from "./GroupTrainingInfo";
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { AuthForm } from "../auth/AuthForm";
@@ -20,7 +22,6 @@ import {
 } from "../../utils/groupScheduleApi";
 import { buildGroupScheduleReturnUrl, normalizeGroupScheduleDate } from "../../utils/groupScheduleEntry";
 import { findTournamentSkinPriceLabel } from "../../utils/tournamentCustomPricing";
-import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isGamePlusTrainerSummary } from "../../utils/groupScheduleModel";
 import { isTrialGroupTraining } from "../../utils/trialGroupTraining";
 import { resolveTrialGroupEligibilityCheck, type TrialGroupEligibilityDecision } from "../../utils/trialGroupEligibilityCheck";
@@ -380,7 +381,9 @@ export default function GroupSchedulePage({
   const [linkDirectionLabel, setLinkDirectionLabel] = useState<string | null>(initialDirectionLabel || null);
   const [stationFilter, setStationFilter] = useState(initialStudioId || ALL_FILTER_VALUE);
   const [selectedId, setSelectedId] = useState<string | null>(initialExerciseId || null);
+  const { checkLevel, levelOnboardingDialog } = useLevelOnboardingGate(selectedId);
   const [selectedDetail, setSelectedDetail] = useState<GroupTrainingSummary | null>(null);
+  const admissionRef = useRef<{ detail: GroupTrainingSummary; summary: GroupTrainingSummary | null } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailRoster, setDetailRoster] = useState<TournamentSignupPublicRoster | null>(null);
@@ -506,11 +509,13 @@ export default function GroupSchedulePage({
         setDetailError(getErrorMessage(result.error, "Не удалось открыть тренировку."));
         return;
       }
+      admissionRef.current = { detail: result.data, summary: fromList };
       setSelectedDetail(result.data);
     });
 
     return () => {
       cancelled = true;
+      admissionRef.current = null;
     };
   }, [items, selectedId, trainingScope]);
 
@@ -979,6 +984,15 @@ export default function GroupSchedulePage({
       return;
     }
 
+    const requestId = registrationRequestIdRef.current;
+    // A fast quote may arrive before the full event restrictions. Only the current
+    // detail can authorize an attempt, including while the CUP profile is loading.
+    const admission = admissionRef.current;
+    if (!admission || admission.detail !== training) return;
+    const event = { details: training, raw: admission.summary, exercise: activeCheckout.exercise };
+    if (!await checkLevel(event, activeCheckout.profile.id)) return;
+    if (admissionRef.current !== admission || registrationRequestIdRef.current !== requestId) return;
+
     const clientId = activeCheckout.profile.id;
     const existing = pendingGroupVisit(clientId, training.id);
     if (existing) {
@@ -992,7 +1006,6 @@ export default function GroupSchedulePage({
     setActionLoading(true);
     setDetailError(null);
     setActionMessage(null);
-    const requestId = registrationRequestIdRef.current;
     let result;
     try {
       const returnUrls = buildPaymentReturnUrls(training);
@@ -1044,6 +1057,7 @@ export default function GroupSchedulePage({
     await loadRegistrationState(training);
     await loadList();
   }, [
+    checkLevel,
     loadList,
     loadRegistrationState,
     previewSubscriptionDiscount,
@@ -1124,6 +1138,7 @@ export default function GroupSchedulePage({
 
   return (
     <div className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
+      {levelOnboardingDialog}
       <header className="tournament-signup-header">
         <button
           className="page-back"

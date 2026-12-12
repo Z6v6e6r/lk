@@ -1,3 +1,5 @@
+import { EventAllowedLevel } from "../UI/EventAllowedLevel";
+import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
@@ -4977,6 +4979,7 @@ export default function GamesPage({
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>({});
   const [chatUnreadByGame, setChatUnreadByGame] = useState<Record<string, number>>({});
   const [gameRecordId, setGameRecordId] = useState<string | null>(null);
+  const { checkLevel, levelOnboardingDialog, levelProfileRef } = useLevelOnboardingGate(gameRecordId);
   const [gameRecordStatus, setGameRecordStatus] = useState<string | null>(null);
   const [gamePaymentUrl, setGamePaymentUrl] = useState<string | null>(null);
   const [gamePaid, setGamePaid] = useState<boolean | null>(null);
@@ -14519,6 +14522,10 @@ export default function GamesPage({
       return;
     }
 
+    if (!activeGameRecord || activeGameRecord.id !== gameRecordId) return;
+    if (!await checkLevel(activeGameRecord, profileId)) return;
+    const admittedLevel = levelProfileRef.current?.level;
+
     const booking = activeGameRecord.booking;
     const bookingDate = booking?.date?.trim() || "";
     const fromTime = booking?.timeFrom?.trim() || "";
@@ -14804,8 +14811,8 @@ export default function GamesPage({
         name: profileName || "Игрок",
         phone: pendingCurrentClientPhoneNorm ?? pendingCurrentClientPhone,
         photo: profilePhoto ?? null,
-        rating: profileGrade ?? null,
-        ratingNumeric: profileRatingNumeric ?? null,
+        rating: admittedLevel?.rating ?? profileGrade ?? null,
+        ratingNumeric: admittedLevel?.ratingNumeric ?? profileRatingNumeric ?? null,
         source: "INVITE_LINK",
         status: "PENDING",
       };
@@ -14934,8 +14941,8 @@ export default function GamesPage({
           name: profileName || "Игрок",
           phone: currentClientPhoneNorm ?? currentClientPhone,
           photo: profilePhoto ?? null,
-          rating: profileGrade ?? null,
-          ratingNumeric: profileRatingNumeric ?? null,
+          rating: admittedLevel?.rating ?? profileGrade ?? null,
+          ratingNumeric: admittedLevel?.ratingNumeric ?? profileRatingNumeric ?? null,
           source: "INVITE_LINK",
           status: shouldJoinAsConfirmed ? "CONFIRMED" : "WAITLIST",
         };
@@ -15102,6 +15109,8 @@ export default function GamesPage({
     isCurrentUserPlayer,
     profileName,
     profilePhoto,
+    checkLevel,
+    levelProfileRef,
     profileGrade,
     profileRatingNumeric,
     patchGameRoster,
@@ -15149,6 +15158,10 @@ export default function GamesPage({
       return;
     }
 
+    if (!activeGameRecord || activeGameRecord.id !== gameRecordId) return;
+    if (!await checkLevel(activeGameRecord, profileId)) return;
+    const admittedLevel = levelProfileRef.current?.level;
+
     if (LEGACY_ROSTER_BRIDGE_ENABLED) {
       setUpdatingGameRoster(true);
       setGameRosterError(null);
@@ -15192,8 +15205,8 @@ export default function GamesPage({
       name: profileName || "Игрок",
       phone: normalizedPhone,
       photo: profilePhoto ?? null,
-      rating: profileGrade ?? null,
-      ratingNumeric: profileRatingNumeric ?? null,
+      rating: admittedLevel?.rating ?? profileGrade ?? null,
+      ratingNumeric: admittedLevel?.ratingNumeric ?? profileRatingNumeric ?? null,
       source: "INVITE_LINK",
       status: detailsHasFreeSlots ? "CONFIRMED" : "WAITLIST",
     };
@@ -15234,6 +15247,7 @@ export default function GamesPage({
     });
   }, [
     canCurrentUserJoinGameInDetails,
+    activeGameRecord,
     gameRecordId,
     profileId,
     profilePhoneNorm,
@@ -15242,6 +15256,8 @@ export default function GamesPage({
     isDetailsWaitlistEnabled,
     profileName,
     profilePhoto,
+    checkLevel,
+    levelProfileRef,
     profileGrade,
     profileRatingNumeric,
     detailsParticipants,
@@ -16384,6 +16400,7 @@ export default function GamesPage({
                 </div>
                 <div className="details-time details-time-strong">{detailsRoomName}</div>
                 <div className="details-time">{detailsStudioName}</div>
+                <EventAllowedLevel event={activeGameRecord} />
                 {detailsGameTitle && (
                   <div className="details-match-custom-title">{detailsGameTitle}</div>
                 )}
@@ -16952,6 +16969,7 @@ export default function GamesPage({
 
     return (
       <div className="app-container game-container">
+        {levelOnboardingDialog}
         <div className="page-header">
           <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
             ← Назад

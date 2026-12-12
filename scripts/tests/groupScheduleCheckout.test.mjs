@@ -444,6 +444,7 @@ test("booking callback forwards the promo unchanged and cannot bypass trial elig
   for (const blocked of [false, true]) {
     const calls = [];
     const complete = callback("completeRegistration", {
+      admissionRef: { current: { detail: training } }, checkLevel: async () => true,
       subscriptionUsageShadowEnabled: false, selectedId: training.id, registrationRequestIdRef: { current: 1 },
       pendingGroupVisit: () => null, beginGroupVisit, endGroupVisit,
       TRIAL_GROUP_CHECKOUT_ENABLED: true, isTrialGroupTraining: () => true,
@@ -848,6 +849,7 @@ test("double click and reopening a pending group visit cannot submit a second bo
   let finish;
   const submitted = new Promise(resolve => { finish = resolve; });
   const complete = callback("completeRegistration", {
+    admissionRef: { current: { detail: training } }, checkLevel: async () => true,
     subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
     registrationRequestIdRef: { current: 1 }, isGroupScheduleTournament: () => false,
     beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
