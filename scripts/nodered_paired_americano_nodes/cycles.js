@@ -99,7 +99,8 @@ function pairedCyclePlan(tournament, body, nowIso) {
   if ((command?.expectedRevision ?? request.pairedAmericanoRevision) !== state.revision) {
     return pairedCycleError('PAIRED_AMERICANO_REVISION_CHANGED', 'Протокол изменился. Обновите результаты и повторите действие');
   }
-  if (state.phase === 'finished' || tournament.archived === true || tournament.cancelled === true || tournament.canceled === true) {
+  if ((state.phase === 'finished' && command?.action !== 'resume')
+      || tournament.archived === true || tournament.cancelled === true || tournament.canceled === true) {
     return pairedCycleError('TOURNAMENT_CLOSED', 'Турнир завершён');
   }
   const allRounds = tournament.rounds;
@@ -114,7 +115,7 @@ function pairedCyclePlan(tournament, body, nowIso) {
   let rounds = allRounds;
   let excluded = [];
   if (command != null) {
-    if (results.length || !['start_next', 'finish'].includes(command.action)) {
+    if (results.length || !['start_next', 'finish', 'resume'].includes(command.action)) {
       return pairedCycleError('PAIRED_AMERICANO_COMMAND_INVALID', 'Некорректное действие с кругом', 422);
     }
     if (command.action === 'start_next') {
@@ -125,6 +126,16 @@ function pairedCyclePlan(tournament, body, nowIso) {
       rounds = [...allRounds, ...pairedCycleNextDraw(allRounds, state)];
       next.number += 1;
       next.phase = 'playing';
+    } else if (command.action === 'resume') {
+      if (state.phase !== 'finished' || tournament.params.manualFinish !== true) {
+        return pairedCycleError('TOURNAMENT_NOT_CLOSED', 'Возобновить можно только турнир, завершённый вручную');
+      }
+      if (String(tournament.params.syncStatus ?? '').trim().toLowerCase() === 'synced_viva') {
+        return pairedCycleError('TOURNAMENT_ALREADY_SYNCED', 'Турнир уже синхронизирован с Viva');
+      }
+      next.phase = 'playing';
+      params.resumeRequested = true;
+      if (tournament.params.manualTournament === true) params.localStatus = 'draft';
     } else {
       if (state.phase === 'playing') {
         excluded = active;

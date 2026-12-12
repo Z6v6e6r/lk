@@ -5191,14 +5191,18 @@ function TournamentManagerModal({
     }
   };
 
-  const handlePairedCycleAction = async (action: "start_next" | "finish") => {
+  const handlePairedCycleAction = async (action: "start_next" | "finish" | "resume") => {
     if (!data || !pairedCycles || cycleActionPending || savingMatchId || !isOnline) return;
     setCycleActionPending(true);
     setCycleActionError(null);
     setFinishTournamentError(null);
+    setResumeTournamentError(null);
     const { tournamentId } = data;
-    const errorMessage = action === "start_next" ? "Не удалось начать следующий круг" : "Не удалось завершить турнир";
-    const showError = action === "start_next" ? setCycleActionError : setFinishTournamentError;
+    const [errorMessage, showError] = ({
+      start_next: ["Не удалось начать следующий круг", setCycleActionError],
+      finish: ["Не удалось завершить турнир", setFinishTournamentError],
+      resume: ["Не удалось возобновить турнир", setResumeTournamentError],
+    } as const)[action];
     try {
       const response = await apiUpdateAmericanoResults({
         tournamentId,
@@ -5206,8 +5210,11 @@ function TournamentManagerModal({
         params: { pairedAmericanoCycleCommand: { action, expectedRevision: pairedCycles.revision } },
       });
       const updated = response.data ? adoptPairedCycleSnapshot(tournamentId, response.data) : null;
-      const reached = (state: typeof pairedCycles | undefined) => state && (action === "start_next"
-        ? state.number > pairedCycles.number : state.phase === "finished");
+      const reached = (state: typeof pairedCycles | undefined) => {
+        if (!state || state.revision <= pairedCycles.revision) return false;
+        if (action === "start_next") return state.number > pairedCycles.number;
+        return action === "finish" ? state.phase === "finished" : state.phase !== "finished";
+      };
       if (!reached(updated?.cycle) && !reached((await refreshPairedCycleSnapshot(tournamentId))?.cycle)) {
         showError(response.error?.message || errorMessage);
         return;
@@ -5334,6 +5341,10 @@ function TournamentManagerModal({
 
   const handleResumeTournament = async () => {
     if (!data || resumingTournament || !canResumeTournament) return;
+    if (pairedCycles) {
+      await handlePairedCycleAction("resume");
+      return;
+    }
 
     setResumingTournament(true);
     setResumeTournamentError(null);
@@ -5789,13 +5800,18 @@ function TournamentManagerModal({
     && isLocalConductedTournament
     && !isSyncedWithViva
     && !syncingWithViva
+    && !cycleActionPending
     && isOnline;
-  const canResumeTournament =
-    !pairedCycles
-    && tournamentFinished
+  const showResumeTournament =
+    tournamentFinished
+    && (!pairedCycles || pairedCycles.phase === "finished")
     && isTournamentManuallyFinished(tournamentParams, null)
-    && !isSyncedWithViva
+    && !isSyncedWithViva;
+  const canResumeTournament =
+    showResumeTournament
     && !resumingTournament
+    && !cycleActionPending
+    && !syncingWithViva
     && isOnline;
   const finishConfirmationCopy = useMemo(
     () => buildTournamentFinishConfirmationCopy({
@@ -6966,7 +6982,7 @@ function TournamentManagerModal({
                 ? "Остановить трансляцию результатов"
                 : "Трансляция результатов"}
           </button>
-          {canResumeTournament && (
+          {showResumeTournament && (
             <button
               type="button"
               className="section-cta tournament-manager-resume"
@@ -6974,7 +6990,7 @@ function TournamentManagerModal({
               disabled={!canResumeTournament}
             >
               <span aria-hidden="true">↻</span>
-              {resumingTournament ? "Возобновление..." : "Возобновить турнир"}
+              {resumingTournament || cycleActionPending ? "Возобновление..." : "Возобновить турнир"}
             </button>
           )}
           {isManualTournament && (isLocalConductedTournament || isSyncedWithViva) && (

@@ -7,6 +7,8 @@ import { AUTO_FINISH_NODES, assertAutoFinishWriters } from './lib/tournamentAuto
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 const readCycle = file => read('./nodered_paired_americano_nodes/' + file + '.js');
+const readActor = () => readCycle('auth_resolve').replace('PAIRED_AMERICANO_PROFILE_AUTH',
+  () => read('./nodered_tournament_broadcast_nodes/fn_tournament_broadcast_authorize.js'));
 const ids = {
   authorizeCreate: 'lk_paired_americano_create_auth',
   authorizeResults: 'lk_paired_americano_results_auth',
@@ -16,13 +18,27 @@ const ids = {
   response: 'lk_paired_americano_response',
 };
 const prepareAnchor = 'const input = msg.payload;';
-const writeAnchor = 'const result = (() => {';
+const legacyWriteAnchor = 'const result = (() => {';
+const writeAnchor = 'const params = msg.req?.body?.params || {};';
 const afterRecalculate = 'const set = result.mongoUpdate.$set;';
 const beforeCollectingScores = 'const results = Array.isArray(body.results) ? body.results : [];';
+const installedCycleHelpersSha256 = 'db4c85d39b1b11003efadbd1e3a44ae7cbffbbff2735033cf3d29b02e70b6aa7';
+const hash = data => createHash('sha256').update(data).digest('hex');
 
 function replaceExactly(source, before, after) {
   if (source.split(before).length !== 2) throw new Error('PAIRED_AMERICANO_FUNCTION_PREIMAGE_MISMATCH');
   return source.replace(before, () => after);
+}
+
+function preservePairedResumeTiming(source) {
+  const sessionGuard = 'if ((params.autoFinish || lifecycle.session > 1)';
+  const guarded = replaceExactly(source, sessionGuard, 'if (!cycle && (params.autoFinish || lifecycle.session > 1)');
+  return replaceExactly(guarded, 'if (next && resume) next = {', `if (next && cycle && resume) {
+  delete next.reason;
+  delete next.processedAt;
+  next.resumedAt = nowIso;
+  next.deadlineAt = null;
+} else if (next && resume) next = {`);
 }
 
 function upgradePrepare(source) {
@@ -49,8 +65,7 @@ if (multiCycle) prepared._tournamentLegacySuccessPayload = {
 };`);
 }
 
-function upgradeWrite(source) {
-  const writePrelude = `
+const writePrelude = `
 const cycle = pairedCyclePlan(original, msg.req?.body, nowIso);
 const cycleError = cycle?.error || (cycle && !msg._pairedAmericanoActor
   ? pairedCycleError('PAIRED_AMERICANO_FORBIDDEN', 'Требуется доступ организатора', 403).error : null);
@@ -66,11 +81,47 @@ if (cycle) {
   delete msg.req.body.params.pairedAmericanoMultipleCycles;
 }
 `;
-  const prepared = replaceExactly(source, writeAnchor, writePrelude + writeAnchor);
+function installPairedWritePrelude(source) {
+  // Resolve the paired plan before the generic guards read request params.
+  const prelude = replaceExactly(writePrelude, 'fail(cycleError.code, cycleError.message);', `delete msg.mongoQuery; delete msg.mongoUpdate; delete msg.query;
+  msg.payload = { error: cycleError.code, message: cycleError.message, retryable: false };`);
+  return replaceExactly(source, writeAnchor, prelude + writeAnchor);
+}
+
+function upgradeWrite(source) {
+  const prepared = installPairedWritePrelude(preservePairedResumeTiming(source));
   // Both persistence guards must snapshot the stored rounds before recalculation sees the candidate.
   const recalculate = replaceExactly(prepared, beforeCollectingScores,
     'if (cycle) tournament.rounds = cycle.rounds;\n' + beforeCollectingScores);
   return replaceExactly(recalculate, afterRecalculate, afterRecalculate + '\nif (cycle) pairedCycleProject(result, cycle);');
+}
+
+export function upgradePairedAmericanoResume(flow) {
+  if (!Array.isArray(flow) || new Set(flow.map(node => node.id)).size !== flow.length) throw new Error('INVALID_FLOW');
+  assertAutoFinishWriters(flow);
+  const candidate = structuredClone(flow);
+  const write = candidate.find(node => node.id === AUTO_FINISH_NODES.write);
+  const authorize = candidate.find(node => node.id === ids.authorizeResults);
+  const actor = candidate.find(node => node.id === ids.actor);
+  const profile = candidate.find(node => node.id === ids.profile);
+  const boundary = write.func.indexOf('const AUTO_FINISH_WRITE_FIELDS = ');
+  const installedHelpers = write.func.slice(0, boundary);
+  if (!authorize || !actor || [authorize, actor].some(node => node.z !== write.z
+      || node.type !== 'function' || node.disabled === true)
+      || authorize.func !== installedHelpers + 'const isCreate = false;\n' + readCycle('auth_prepare')
+      || actor.func !== readActor()
+      || authorize.wires?.[0]?.[0] !== write.id || authorize.wires?.[1]?.[0] !== ids.profile
+      || actor.wires?.[1]?.[0] !== write.id
+      || profile?.type !== 'http request' || profile.z !== write.z || profile.disabled === true
+      || profile.wires?.[0]?.[0] !== actor.id
+      || candidate.some(node => node !== authorize && node !== actor && node.wires?.flat().includes(write.id))
+      || boundary < 0 || hash(installedHelpers) !== installedCycleHelpersSha256) {
+    throw new Error('PAIRED_AMERICANO_RESUME_PREIMAGE_MISMATCH');
+  }
+  const priorWriter = replaceExactly(write.func.slice(boundary), writePrelude + legacyWriteAnchor, legacyWriteAnchor);
+  write.func = readCycle('cycles') + installPairedWritePrelude(preservePairedResumeTiming(priorWriter));
+  new Function('msg', write.func);
+  return candidate;
 }
 
 export function buildPairedAmericanoCycles(flow) {
@@ -112,8 +163,6 @@ export function buildPairedAmericanoCycles(flow) {
 
   const localFunction = (id, name, func, wires) => ({ id, z: prepare.z, name, func, wires, type: 'function', outputs: wires.length, x: 550, y: 1980 });
   const authPrepare = readCycle('auth_prepare');
-  const authResolve = readCycle('auth_resolve').replace('PAIRED_AMERICANO_PROFILE_AUTH',
-    () => read('./nodered_tournament_broadcast_nodes/fn_tournament_broadcast_authorize.js'));
   candidate.push(
     localFunction(ids.authorizeCreate, 'Verify multi-circle tournament creation', helpers + 'const isCreate = true;\n' + authPrepare,
       [[prepare.id], [ids.profile], [ids.response]]),
@@ -123,7 +172,7 @@ export function buildPairedAmericanoCycles(flow) {
       method: 'use', ret: 'obj', senderr: true, x: 780, y: 1980, wires: [[ids.actor]] },
     { id: ids.profileError, z: prepare.z, type: 'catch', name: 'Catch organizer profile request errors',
       scope: [ids.profile], uncaught: false, x: 780, y: 2020, wires: [[ids.actor]] },
-    localFunction(ids.actor, 'Authorize multi-circle tournament actor', authResolve, [[prepare.id], [write.id], [ids.response]]),
+    localFunction(ids.actor, 'Authorize multi-circle tournament actor', readActor(), [[prepare.id], [write.id], [ids.response]]),
     { id: ids.response, z: prepare.z, type: 'http response', name: 'Reject unauthorized multi-circle tournament write',
       headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }, x: 1000, y: 1980, wires: [] },
   );
@@ -139,13 +188,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, arg, index, input) => (
     index % 2 === 0 ? [...pairs, [arg, input[index + 1]]] : pairs
   ), []));
-  if (!args['--source'] || !args['--source-sha256'] || !args['--output']) {
-    throw new Error('Usage: --source <private-flow> --source-sha256 <sha256> --output <new-private-candidate>');
+  if (!args['--source'] || !args['--source-sha256'] || !args['--output']
+      || (Object.hasOwn(args, '--upgrade') && args['--upgrade'] !== 'resume')) {
+    throw new Error('Usage: --source <private-flow> --source-sha256 <sha256> --output <new-private-candidate> [--upgrade resume]');
   }
   const input = readFileSync(args['--source']);
-  const hash = data => createHash('sha256').update(data).digest('hex');
   if (hash(input) !== args['--source-sha256']) throw new Error('FLOW_PREIMAGE_MISMATCH');
-  const candidate = JSON.stringify(buildPairedAmericanoCycles(JSON.parse(input)), null, 2) + '\n';
+  const build = args['--upgrade'] === 'resume' ? upgradePairedAmericanoResume : buildPairedAmericanoCycles;
+  const candidate = JSON.stringify(build(JSON.parse(input)), null, 2) + '\n';
   writeFileSync(args['--output'], candidate, { flag: 'wx', mode: 0o600 });
   console.log(JSON.stringify({ candidateSha256: hash(candidate) }));
 }
