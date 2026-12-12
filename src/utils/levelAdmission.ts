@@ -1,3 +1,5 @@
+import { readGameLevelRestriction } from "./gameLevelRestriction.ts";
+
 const record = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
@@ -28,6 +30,7 @@ function eventLevelStates(value: unknown): Record<string, unknown>[] {
 /** Only explicit event admission metadata counts; rating calculation parameters do not. */
 export function hasLevelRestriction(value: unknown): boolean {
   for (const state of eventLevelStates(value)) {
+    if (readGameLevelRestriction(state.levelRestriction)) return true;
     if (["minRating", "maxRating", "ratingFrom", "ratingTo", "ratingMin", "ratingMax", "levelFrom", "levelTo", "levelLabel", "ratingLabel", "ratingRange", "level"].some(key => isLevel(state[key]))) return true;
     const precise = record(record(state.metadata)?.ratingRangePrecise);
     if (precise && (isLevel(precise.minGrade) || isLevel(precise.maxGrade))) return true;
@@ -52,6 +55,14 @@ function displayLevel(value: unknown): string | null {
 /** Display event admission settings, never player levels or calculation bounds. */
 export function getEventAllowedLevelLabel(value: unknown): string | null {
   const states = eventLevelStates(value);
+  for (const state of states) {
+    const range = readGameLevelRestriction(state.levelRestriction);
+    if (range) {
+      const min = displayLevel(range.minLevel);
+      const max = displayLevel(range.maxLevel);
+      if (min && max) return min === max ? min : `${min}–${max}`;
+    }
+  }
   for (const state of states) {
     const precise = record(record(state.metadata)?.ratingRangePrecise);
     if (!precise) continue;

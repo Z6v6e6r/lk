@@ -38,6 +38,13 @@ import { loadWidget, type WidgetGlobalName, type WidgetModule } from "./utils/wi
 import { createOverlayLifecycle, type OverlaySession } from "./utils/overlayLifecycle";
 import { trackAnalyticsEvent, trackClientError } from "./utils/analytics";
 import { PAYMENT_REF_QUERY_KEY, processPendingPaymentSyncQueue } from "./utils/paymentSync";
+import {
+  getPendingSplitRosterPaymentConfirmation,
+  isRosterPaymentReturn,
+  readCurrentGenericGamePaymentReturn,
+  shouldHoldSplitRosterPaymentReturn,
+  SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE,
+} from "./utils/splitRosterPaymentConfirmation";
 import { syncGamesCommunityAutopublish } from "./utils/gameCommunityAutopublish";
 import { resolveCommunityJoinRouteData } from "./utils/communityJoinRoute";
 import { appendCurrentAuthModeToNavigableUrl } from "./utils/authMode";
@@ -197,6 +204,7 @@ function AppContent() {
       return {
         enabled: false,
         gameId: null as string | null,
+        invitationId: null as string | null,
         cabinetUrl: DEFAULT_CABINET_URL,
         openChat: false,
       };
@@ -249,6 +257,7 @@ function AppContent() {
     return {
       enabled,
       gameId: gameId || null,
+      invitationId: current.searchParams.get("invitationId"),
       cabinetUrl,
       openChat,
     };
@@ -714,28 +723,39 @@ function AppContent() {
 
     const search = new URLSearchParams(window.location.search);
     const paymentRef = search.get(PAYMENT_REF_QUERY_KEY)?.trim() || "";
+    if (shouldHoldSplitRosterPaymentReturn(search)) return;
     if (!paymentRef) return;
 
     setAutoOpenFromPaymentHandled(true);
+    if (isRosterPaymentReturn(search)) {
+      const original = getPendingSplitRosterPaymentConfirmation(paymentRef);
+      if (original && !search.get(OPEN_GAME_QUERY_KEY)?.trim()) {
+        void openOverlayModule("games", GAMES_BUNDLE_URL, "LKWidgetGames", { openGameId: original.gameId });
+      }
+      return;
+    }
+    const cleanupUrl = () => {
+      const currentUrl = readCurrentGenericGamePaymentReturn(paymentRef);
+      if (!currentUrl) return;
+      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
+      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    };
     void processPendingPaymentSyncQueue({
       forcePaymentRef: paymentRef,
       source: "app_payment_callback",
       keepalive: true,
       maxItems: 1,
     }).then(async (result) => {
+      if (!readCurrentGenericGamePaymentReturn(paymentRef)) return;
       const resolvedRecords = result.resolved.map((item) => item.record);
       notifyGamesUpdated(resolvedRecords, "app_payment_callback");
-      await syncGamesCommunityAutopublish(resolvedRecords);
-      const currentUrl = new URL(window.location.href);
-      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
-      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
-      window.history.replaceState({}, "", nextUrl);
-    }).catch(() => {
-      const currentUrl = new URL(window.location.href);
-      currentUrl.searchParams.delete(PAYMENT_REF_QUERY_KEY);
-      const nextUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
-      window.history.replaceState({}, "", nextUrl);
-    });
+      await syncGamesCommunityAutopublish(
+        resolvedRecords,
+        () => Boolean(readCurrentGenericGamePaymentReturn(paymentRef)),
+      );
+      cleanupUrl();
+    }).catch(cleanupUrl);
   }, [view, autoOpenFromPaymentHandled, openOverlayModule]);
 
   useEffect(() => {
@@ -743,6 +763,7 @@ function AppContent() {
     if (typeof window === "undefined") return;
 
     const currentUrl = new URL(window.location.href);
+    if (shouldHoldSplitRosterPaymentReturn(currentUrl.searchParams)) return;
     const openGameId = currentUrl.searchParams.get(OPEN_GAME_QUERY_KEY)?.trim() || "";
     if (!openGameId) return;
 
@@ -758,16 +779,19 @@ function AppContent() {
   useEffect(() => {
     if (view !== "cabinet") return;
     if (typeof window === "undefined") return;
-    if (new URLSearchParams(window.location.search).get(PAYMENT_REF_QUERY_KEY)?.trim()) return;
+    const search = new URLSearchParams(window.location.search);
+    if (shouldHoldSplitRosterPaymentReturn(search) || search.get(PAYMENT_REF_QUERY_KEY)?.trim()) return;
 
     let cancelled = false;
 
     const runSync = async (source: string) => {
+      if (shouldHoldSplitRosterPaymentReturn()) return;
       const result = await processPendingPaymentSyncQueue({
         source,
         keepalive: true,
         maxItems: 3,
       });
+      if (shouldHoldSplitRosterPaymentReturn()) return;
       const resolvedRecords = result.resolved.map((item) => item.record);
       notifyGamesUpdated(resolvedRecords, source);
       await syncGamesCommunityAutopublish(resolvedRecords);
@@ -849,6 +873,7 @@ function AppContent() {
         }}
         openGameId={joinRouteData.gameId}
         inviteGameId={joinRouteData.gameId}
+        openGameInvitationId={joinRouteData.invitationId}
         openChat={joinRouteData.openChat}
         createFromBooking={null}
         publicCreateEntry={false}
@@ -1043,6 +1068,9 @@ function AppContent() {
 }
 
 export default function App() {
+  if (shouldHoldSplitRosterPaymentReturn()) {
+    return <div className="cabinet-flash-notice" role="status">{SPLIT_ROSTER_PAYMENT_HOLD_MESSAGE}</div>;
+  }
   const residencyPreviewOnly = import.meta.env.VITE_LK1_RESIDENCY_PREVIEW_ONLY === "true";
   if (!PUBLIC_GAME_STATION_ID && typeof window !== "undefined"
     && readResidencyLifecycleRoute(window.location.search, residencyPreviewOnly)) {

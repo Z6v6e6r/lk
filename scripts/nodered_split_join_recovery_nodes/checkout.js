@@ -159,10 +159,15 @@ const paidJoinRememberCheckout = (ctx) => {
   });
 };
 
-const paidJoinResponse = (checkout) => {
+const paidJoinResponse = (ctx) => {
+  const checkout = ctx.paidJoinCheckout;
+  const binding = { mode: "join", gameId: ctx.gameId, operationId: checkout.paymentRef,
+    selectedPaymentMode: "one_time", settlementState: "PAYMENT_REQUIRED" };
+  if (Object.entries(binding).some(([key, value]) => checkout[key] != null && checkout[key] !== value)
+    || !(Date.parse(checkout.deadlineAt) > Date.now())) return paidJoinPending();
   msg.statusCode = 201;
   msg.headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
-  msg.payload = { ...checkout, checkoutStored: true };
+  msg.payload = { ...checkout, ...binding, checkoutStored: true };
   // Never send the private checkout to the legacy debug output.
   return [null, msg];
 };
@@ -463,14 +468,14 @@ const paidJoinReadState = (ctx) => {
     if (!Array.isArray(body) || body.length !== 1) return paidJoinPending();
     const projection = paidJoinRoster(ctx, body[0]);
     if (!projection) return paidJoinPending();
-    if (projection.existing) return ctx.paidJoinArchive ? paidJoinPending() : paidJoinResponse(ctx.paidJoinCheckout);
+    if (projection.existing) return ctx.paidJoinArchive ? paidJoinPending() : paidJoinResponse(ctx);
     return paidJoinDb(ctx, "paid_join_game_ack", "games", "updateOne", [
       projection.filter, { $set: projection.set }, paidJoinMajority,
     ]);
   }
 
   if (step === "paid_join_game_ack") {
-    if (paidJoinWriteOk(body)) return ctx.paidJoinArchive ? paidJoinPending() : paidJoinResponse(ctx.paidJoinCheckout);
+    if (paidJoinWriteOk(body)) return ctx.paidJoinArchive ? paidJoinPending() : paidJoinResponse(ctx);
     ctx.paidJoinProjectionRetries = (ctx.paidJoinProjectionRetries || 0) + 1;
     return ctx.paidJoinProjectionRetries <= 2 ? paidJoinGameRead(ctx) : paidJoinPending();
   }

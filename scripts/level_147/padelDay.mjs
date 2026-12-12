@@ -38,6 +38,11 @@ export function connectPadelDay({ db, tenantKey, transport = fetch, now = Date.n
       || [tx.paymentDueDate, tx.cardPaymentInfo?.paymentDueDate].some(v => v != null && !(Date.parse(v) > now()))
       || typeof link !== 'string' || !/^https:\/\/pay\.vivacrm\.ru\/[^\s\\]+$/.test(link)
       || unpaidEvidenceConflict(tx, { transactionId, toPayMinor: amount, paymentUrl: link })) return null;
+    const op = await journal.findOne({ _id: row.targetKey, tenantKey, actorClientId: clientId, exerciseId,
+      operationId: idempotencyKey, padelDayGuardId: guardId, transactionId, schemaVersion: 2,
+      generation: 1, revision: 2, state: 'CREATED' }, read);
+    if (!op || op.levelAdmission?.typeId !== 1279 || op.levelAdmission.directionId !== 5245
+      || op.levelAdmission.mode !== 'enforce') return null;
     return { id: transactionId, state: 'AWAITING_PAYMENT', paymentUrl: link, amountMinor: amount };
   }
   async function claim({ tenant, clientId, exerciseId, eventDate, guardId, idempotencyKey, targetKey, productId, amountMinor }) {

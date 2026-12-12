@@ -251,7 +251,7 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
         } else if ((recoveryOnly && result.status === 202)
           || (!recoveryOnly && result.status != null && result.status >= 400 && result.status < 500)) {
           // The server can close OPEN only if the checkout writer never claimed it.
-          const released = await apiReleasePadelDayGuard(attempt.guardId, attempt.idempotencyKey);
+          const released = await apiReleasePadelDayGuard(attempt.guardId, attempt.idempotencyKey, true);
           if (!released.error && released.data?.ok) {
             setPending(previous => {
               const next = new Map(previous);
@@ -299,7 +299,7 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
       }
       return checkout(attempt, guardResult.data.recoveryOnly === true);
     }
-    if (guardResult.data.checkoutOwner !== undefined) {
+    if (import.meta.env.VITE_LK_LEVEL_GROUP_WRITER_ENABLED === "true" || guardResult.data.checkoutOwner !== undefined) {
       setPurchaseLoading(false);
       setError("Не удалось подтвердить способ оплаты.");
       return;

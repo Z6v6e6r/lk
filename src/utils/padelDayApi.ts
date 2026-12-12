@@ -96,16 +96,16 @@ export async function apiConfirmPadelDayGuard(
     method: "POST",
     auth: true,
     retries: 0,
-    body: JSON.stringify(data),
+    body: JSON.stringify({ ...data, ...(data.transactionId === undefined ? { checkoutOwner: "LK1_GROUP_V1" } : {}) }),
   });
 }
 
-export async function apiReleasePadelDayGuard(guardId: string, idempotencyKey: string) {
+export async function apiReleasePadelDayGuard(guardId: string, idempotencyKey: string, originalOnly = false) {
   return request<{ ok: boolean }>(buildGuardUrl(`/${encodeURIComponent(guardId)}/release`), {
     method: "POST",
     auth: true,
     retries: 0,
-    body: JSON.stringify({ idempotencyKey }),
+    body: JSON.stringify({ idempotencyKey, ...(originalOnly ? { checkoutOwner: "LK1_GROUP_V1" } : {}) }),
   });
 }
 

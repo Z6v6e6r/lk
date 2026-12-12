@@ -31,7 +31,7 @@ export function once(source, target, replacement) {
 
 // Only the primary Moscow collection is scanned by this worker. Do not copy
 // entitlement rules or change the independent pp_ tenant's booking router.
-function orbit(source) {
+export function orbit(source) {
   const worker = readFileSync(new URL('../lib/lk1UnpaidBookingCancellation.mjs', import.meta.url));
   const parts = checked(worker, workerSource).toString().split(/^\/\/ (?:BEGIN|END) Orbit visit-return contract.*$/m);
   if (parts.length !== 3 || source.includes('lk1OrbitVisitReturnVerified')) throw Error('ORBIT_CONTRACT_DRIFT');

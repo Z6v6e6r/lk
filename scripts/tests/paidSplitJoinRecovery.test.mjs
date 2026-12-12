@@ -133,6 +133,10 @@ test('normal checkout can return 201 only after durable claim, booking, invoice 
   const out = call(ack);
   assert.equal(out[1].statusCode, 201);
   assert.equal(out[1].payload.checkoutStored, true);
+  assert.equal(out[1].payload.operationId, firstRef);
+  assert.equal(out[1].payload.gameId, target);
+  assert.equal(out[1].payload.settlementState, 'PAYMENT_REQUIRED');
+  assert.equal(out[1].payload.selectedPaymentMode, 'one_time');
   assert.equal(out[1].payload.paymentRef, firstRef);
   assert.equal(out[2], undefined);
 });
@@ -398,6 +402,10 @@ test('all-legacy replay projects an exact private game checkout only for the aut
   assert.equal(change.$set.waitlist[0].id, user);
   const out = call(ack);
   assert.equal(out[1].payload.checkoutStored, true);
+  assert.equal(out[1].payload.operationId, firstRef);
+  assert.equal(out[1].payload.gameId, target);
+  assert.equal(out[1].payload.settlementState, 'PAYMENT_REQUIRED');
+  assert.equal(out[1].payload.selectedPaymentMode, 'one_time');
   assert.equal(out[1].payload.paymentRef, firstRef);
 });
 

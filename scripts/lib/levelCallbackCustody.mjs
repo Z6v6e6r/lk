@@ -66,15 +66,19 @@ function openInbox(path, { verify, receiver, epoch }, wire) {
     db.prepare('INSERT OR IGNORE INTO viva_writer VALUES (1, ?)').run(epoch);
     db.exec('INSERT OR IGNORE INTO viva_epochs SELECT epoch FROM viva_writer');
   }
+  const active = wire ? db.prepare('SELECT 1 FROM viva_writer WHERE id=1 AND epoch=?') : null;
+  const owns = () => !active || !!active.get(epoch);
   const select = db.prepare("SELECT * FROM callback_inbox WHERE event_key = ?");
   const insert = db.prepare("INSERT INTO callback_inbox VALUES (?, ?, ?, 'PENDING', NULL, NULL, NULL) ON CONFLICT(event_key) DO NOTHING");
   const claim = db.prepare(`UPDATE callback_inbox SET state = 'UNKNOWN', attempted_by = ?, attempt_id = ?
     WHERE event_key = ? AND fingerprint = ? AND state = 'PENDING'
       ${wire ? 'AND EXISTS (SELECT 1 FROM viva_writer WHERE id=1 AND epoch=?)' : ''} RETURNING state`);
   const receipt = db.prepare(`UPDATE callback_inbox SET state = 'DELIVERED', terminal_receipt = ?
-    WHERE event_key = ? AND fingerprint = ? AND state = 'UNKNOWN' AND attempted_by = ? AND attempt_id = ?`);
+    WHERE event_key = ? AND fingerprint = ? AND state = 'UNKNOWN' AND attempted_by = ? AND attempt_id = ?
+    ${wire ? 'AND EXISTS (SELECT 1 FROM viva_writer WHERE id=1 AND epoch=?)' : ''}`);
   const requeue = db.prepare(`UPDATE callback_inbox SET state = 'PENDING', attempted_by = NULL, attempt_id = NULL
-    WHERE event_key = ? AND fingerprint = ? AND state = 'UNKNOWN' AND attempted_by = ? AND attempt_id = ?`);
+    WHERE event_key = ? AND fingerprint = ? AND state = 'UNKNOWN' AND attempted_by = ? AND attempt_id = ?
+    ${wire ? 'AND EXISTS (SELECT 1 FROM viva_writer WHERE id=1 AND epoch=?)' : ''}`);
   const result = row => ({ custodyId: row.event_key, state: row.state, fingerprint: row.fingerprint,
     ...(row.terminal_receipt ? { receiptId: row.terminal_receipt } : {}) });
   const scan = db.prepare("SELECT rowid, event_key FROM callback_inbox WHERE state IN ('PENDING','UNKNOWN') AND rowid > ? ORDER BY rowid LIMIT ?");
@@ -84,11 +88,11 @@ function openInbox(path, { verify, receiver, epoch }, wire) {
     if (proof?.fingerprint !== before.fingerprint || proof.custodyId !== key
       || proof.priorEpoch !== before.attempted_by || proof.attemptId !== before.attempt_id) return result(before);
     if (proof.state === "ORIGINAL_ACCEPTED" && text(proof.receiptId)) {
-      receipt.run(proof.receiptId, key, before.fingerprint, before.attempted_by, before.attempt_id);
+      receipt.run(proof.receiptId, key, before.fingerprint, before.attempted_by, before.attempt_id, ...(wire ? [epoch] : []));
     }
     if (proof.state === "ORIGINAL_NOT_ACCEPTED" && proof.priorEpochFenced === true
       && proof.originalOnlyRetryAllowed === true && text(proof.receiptId)) {
-      requeue.run(key, before.fingerprint, before.attempted_by, before.attempt_id);
+      requeue.run(key, before.fingerprint, before.attempted_by, before.attempt_id, ...(wire ? [epoch] : []));
     }
     return result(select.get(key));
   }
@@ -106,7 +110,7 @@ function openInbox(path, { verify, receiver, epoch }, wire) {
     },
     async advance(key) {
       const row = select.get(key);
-      if (!row || row.state === "DELIVERED" || row.state === "REVIEW") return row ? result(row) : null;
+      if (!owns() || !row || row.state === "DELIVERED" || row.state === "REVIEW") return row ? result(row) : null;
       const original = wire ? wire.open(db, row) : JSON.parse(row.envelope);
       if (wire && row.state === "PENDING" && original.expiresAt <= Date.now()) {
         db.prepare(`UPDATE callback_inbox SET state='REVIEW' WHERE event_key=? AND state='PENDING'
@@ -187,6 +191,10 @@ export function openVivaCallbackCustody(path, { verify, receiver, epoch, key }) 
       const fingerprint = mac(JSON.stringify([id, expiresAt, digest(raw)]));
       try {
         db.exec('BEGIN IMMEDIATE');
+        if (!db.prepare('SELECT 1 FROM viva_writer WHERE id=1 AND epoch=?').get(epoch)) {
+          db.exec('ROLLBACK');
+          return reject(503);
+        }
         const prior = db.prepare('SELECT digest FROM viva_originals WHERE id=?').get(id);
         if (prior && prior.digest !== fingerprint) { db.exec('ROLLBACK'); return reject(409); }
         if (!prior) {

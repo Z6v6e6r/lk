@@ -212,6 +212,7 @@ test('raw Viva ACK follows durable encrypted fanout, both legs reconcile indepen
   assert.deepEqual((await next.drain()).map(x => x.state), ['PENDING', 'PENDING']);
   assert.deepEqual(sends, []);
   assert.equal(old.handoff('two'), true);
+  assert.equal((await call(bytes)).status, 503);
   assert.equal(old.handoff('three'), false);
   assert.equal(next.handoff('one'), false);
   assert.deepEqual((await old.drain()).map(x => x.state), ['PENDING', 'PENDING']);

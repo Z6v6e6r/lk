@@ -53,7 +53,7 @@ test('TRAINING-PD uses the existing local writer and protects the same guard aft
     const ops = db.collection('lk_trial_group_checkout_ops');
     await locks.insertOne({ ...guard });
     const host = connectPadelDay({ db, tenantKey, transport });
-    const env = { VIVA_TENANT_KEY: tenantKey, LK_TRAINING_LEVEL_MODE: 'enforce',
+    const env = { LK_PADEL_DAY_LEVEL_ENABLED: 'true', VIVA_TENANT_KEY: tenantKey, LK_TRAINING_LEVEL_MODE: 'enforce',
       LK_TRAINING_LEVEL_CUP_ORIGIN: 'http://127.0.0.1:21001', LK_TRAINING_LEVEL_CUP_TOKEN: randomUUID(),
       LK_TRAINING_LEVEL_VIVA_TENANT: tenantKey, LK_TRAINING_LEVEL_GROUP_TYPE_IDS: '1279',
       LK_TRAINING_LEVEL_VIVA_FIXTURE_ORIGIN: 'http://127.0.0.1:21002' };
@@ -67,7 +67,7 @@ test('TRAINING-PD uses the existing local writer and protects the same guard aft
       const source = graph.find(n => n.id === 'lk_level_group_local_v1_router').func;
       routers[phase] = new (Object.getPrototypeOf(async () => {}).constructor)('msg', 'global', 'node', 'env', source);
     }
-    let sent = 0;
+    let sent = 0, insertAck;
     async function run(phase, recovery, patch = {}) {
       const msg = { req: { headers: { authorization: command.authorization }, query: { operationId: idempotencyKey } },
         payload: { exerciseId, source: 'one-time', productId: product.id, padelDayGuardId: guardId,
@@ -76,7 +76,10 @@ test('TRAINING-PD uses the existing local writer and protects the same guard aft
         const out = await routers[phase](msg, { get: key => host[key] }, { warn() {} }, { get: k => env[k] });
         if (out[4]) return [msg.statusCode, msg.payload];
         if (out[1]) msg.payload = await ops.find(...msg.payload).toArray();
-        else if (out[2]) msg.payload = await ops.insertOne(...msg.payload);
+        else if (out[2]) {
+          msg.payload = await ops.insertOne(...msg.payload);
+          insertAck = structuredClone(msg);
+        }
         else if (out[3]) msg.payload = await ops.updateOne(...msg.payload);
         else {
           assert.ok(out[0]);
@@ -120,6 +123,15 @@ test('TRAINING-PD uses the existing local writer and protects the same guard aft
     assert.ok(concurrent.some(([status]) => status === 200), JSON.stringify(concurrent));
     assert.equal((await run('stop', true))[1].id, 'original-transaction');
     assert.equal(sent, 1);
+    if (process.env.LEVEL_INTEGRATED_KIT) {
+      for (const [key, value] of [['LK_PADEL_DAY_LEVEL_ENABLED', 'false'], ['LK_TRAINING_LEVEL_STOP_NEW', 'true']]) {
+        const late = structuredClone(insertAck);
+        const result = await routers.forward(late, { get: key => host[key] }, { warn() {} },
+          { get: k => k === key ? value : env[k] });
+        assert.ok(!result[0] && result[4]);
+        assert.equal(late.statusCode, 202);
+      }
+    }
     const original = await host.padelDayResumeV1(claim);
     assert.equal(original.recoveryOnly, true);
     assert.equal(original.productId, claim.productId);

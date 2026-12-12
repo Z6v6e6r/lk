@@ -3,6 +3,9 @@ import {
   resolveOverlayBundleUrl,
   resolveReleaseChannelUrl,
 } from "../utils/overlayBundleUrl";
+import { LEGACY_ROSTER_BRIDGE_ENABLED } from "./legacyRosterBridge.ts";
+
+export { LEGACY_ROSTER_BRIDGE_ENABLED };
 
 const PROD_SERV2_URL = "https://padlhub.su/seliger";
 const DEV_SERV2_URL = "https://lk-reserve.89-108-64-209.sslip.io/seliger";
@@ -39,8 +42,6 @@ export const SERV2 = resolveReleaseChannelUrl(
 export const SERV2_FALLBACK =
   (import.meta.env.VITE_SERV2_FALLBACK as string | undefined)?.trim()
   || (IS_DEV_RELEASE_CHANNEL ? PROD_SERV2_URL : DEV_SERV2_URL);
-export const LEGACY_ROSTER_BRIDGE_ENABLED =
-  String(import.meta.env.VITE_LEGACY_ROSTER_BRIDGE_ENABLED ?? "false").trim().toLowerCase() === "true";
 // Enable only after the trial checkout ingress and backend readiness are verified.
 export const TRIAL_GROUP_CHECKOUT_ENABLED = import.meta.env.VITE_TRIAL_GROUP_CHECKOUT_ENABLED === "true";
 
