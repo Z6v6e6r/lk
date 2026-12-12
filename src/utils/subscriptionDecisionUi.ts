@@ -296,7 +296,9 @@ export function resolveSubscriptionDecisionPresentation({
       };
     }
     const splitGameFull = action === "JOIN_GAME" && error.status === 409 && codes.includes("SPLIT_GAME_FULL");
-    if (splitGameFull || includesCode(codes, ACTION_UNAVAILABLE_CODES)) {
+    const splitCreateCancelled = action === "CREATE_GAME" && error.status === 409
+      && codes.includes("LK1_CREATE_REPLAY_BOOKING_CANCELLED");
+    if (splitGameFull || splitCreateCancelled || includesCode(codes, ACTION_UNAVAILABLE_CODES)) {
       const alreadyJoined = codes.some((code) => code.includes("ALREADY_JOINED"));
       const full = splitGameFull || codes.some((code) => code === "GAME_FULL" || code === "CAPACITY_FULL");
       const gameFullMessage = splitGameFull && !alreadyJoined ? errorMessage(error) : null;
