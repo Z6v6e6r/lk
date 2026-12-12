@@ -4,7 +4,7 @@ export const TIME_FOR_FRIENDS_LEAGUE_START_TS = Date.parse("2026-12-01T00:00:00+
 export const TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID = "time-for-friends";
 export const TIME_FOR_FRIENDS_LEAGUE_TITLE = "Итог Лиги";
 export const TIME_FOR_FRIENDS_LEAGUE_SETTINGS: CommunityTypeSettings = {
-  divisions: [{ id: TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, name: "Время на друзей", minLevel: 0, maxLevel: 10 }],
+  divisions: [{ id: TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, name: "Лига «Время на друзей»", minLevel: 0, maxLevel: 10 }],
 };
 
 const communityIds = new Set([
