@@ -19,7 +19,11 @@ export async function captureFrozen({ db, readCursor }) {
   const bytes = await readCursor();
   const data = JSON.parse(bytes);
   if (!Buffer.isBuffer(bytes) || data?.schema !== 1 || !data.tenantKey || !data.cohortFrom
-    || !Object.hasOwn(data, 'intentAfterId') || !Object.hasOwn(data, 'unclaimedAfterId'))
+    || !['intentAfterId', 'unclaimedAfterId', 'freeCancelAfterId'].every(field => {
+      const value = data[field];
+      return value === null || (typeof value === 'string' && value.length <= 2048
+        && value.startsWith(field === 'freeCancelAfterId' ? 'lk1-free-cancel-job:' : 'lk1-product:'));
+    }))
     throw Error('LEVEL_CURSOR_UNAVAILABLE');
   const known = new Set((await db.listCollections({ name: { $in: names } }, { nameOnly: true }).toArray()).map(c => c.name));
   const result = { cursor: digest(bytes), collections: {} };

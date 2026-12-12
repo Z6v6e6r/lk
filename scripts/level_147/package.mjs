@@ -27,14 +27,14 @@ const outputs = {
     stop: '3f0e2dfc19ad875f0b3ed8cb3c3595341f857cdddda5e1da84a6b8913eb5b2e9',
   },
   'TRAINING-PD': {
-    forward: 'd17d190ebd323870cbd63f72d57da760199a1b89b19b5551fc98f56207a2c263',
-    stop: '0f8d49d307ba702be91d51de141021cbdad99305f62c9a596677bc66ba0634ea',
+    forward: 'e9cfd615075677e90edf0ce91e7e729f6bb85317ecbf939719457e3325b09376',
+    stop: '0a8ea4f4dd83777f8a2d49d8ab599c1c6c1588aedee0eb96f1f9183c71c94a6e',
   },
 };
 
 // Keep the reviewed 147 runner, Mongo error handling and deployed free-cancel
 // helpers. Pin each graph and retain the current zero-visit cancellation scope.
-function buildWorker(base, folder, profile, sourceCommit, handoff) {
+function buildWorker(base, folder, profile, sourceCommit) {
   const prior = JSON.parse(checked(read(path.join(base, 'manifest.json')), baseManifest));
   const files = {};
   mkdir(folder);
@@ -49,7 +49,7 @@ function buildWorker(base, folder, profile, sourceCommit, handoff) {
       const flow = once(bytes.toString(), 'a1463fc266e0c5f0ef2de7c7da3432325920db11f93865ba3a2975289934d687', profile.flow);
       bytes = Buffer.from(once(flow, '78524448d9991f93988bed8ed61443678e069bc43656cefc4d8e05d253b4ed5e', profile.gateway));
     }
-    if (handoff && (file === 'lib/lk1UnpaidScanCursor.mjs' || file === 'run_lk1_unpaid_booking_cancellation.mjs'))
+    if (file === 'lib/lk1UnpaidScanCursor.mjs' || file === 'run_lk1_unpaid_booking_cancellation.mjs')
       bytes = Buffer.from(requireHandoffCursor(file, bytes.toString()));
     save(path.join(folder, file), bytes);
     files[file] = sha256(bytes);
@@ -69,7 +69,7 @@ export function buildKit(name, live, parentDir, acceptedDir, out) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   if (git('status', '--porcelain', '--untracked-files=all')) throw Error('LEVEL_DIRTY_SOURCE');
   const sourceCommit = git('rev-parse', 'HEAD');
-  const handoff = name === 'GAME-TRAINING';
+  const combinedProfile = name === 'GAME-TRAINING';
   const route = name === 'GAME' ? 'GAME' : 'TRAINING';
   const pins = outputs[name];
   const phases = {};
@@ -81,7 +81,7 @@ export function buildKit(name, live, parentDir, acceptedDir, out) {
   if (once(selected, extension, '') !== selector) throw Error('LEVEL_SELECTOR_DRIFT');
   for (const phase of ['forward', 'stop']) {
     const combined = read(path.join(acceptedDir, 'private', 'game637-' + phase + '.native.json'));
-    const { bytes, ...profile } = handoff ? composeCombined({ live, combined, phase }) : compose({
+    const { bytes, ...profile } = combinedProfile ? composeCombined({ live, combined, phase }) : compose({
       live, combined, phase, route, padelDay: name === 'TRAINING-PD',
       parent: read(path.join(parentDir, route === 'GAME' ? 'game637-' + phase + '.native.json' : 'training-graph.json')),
     });
@@ -96,11 +96,22 @@ export function buildKit(name, live, parentDir, acceptedDir, out) {
     save(path.join(out, phase + '.json'), data[phase]);
     save(path.join(out, phase + '.contract.json'), json(phase === 'forward' ? forward : stop));
     phases[phase].manifestSha256 = buildWorker(path.join(acceptedDir, 'game-637/worker-forward'),
-      path.join(out, 'worker-' + phase), phases[phase], sourceCommit, handoff);
+      path.join(out, 'worker-' + phase), phases[phase], sourceCommit);
   }
   const receipt = { name, sourceCommit, stock, selectorSha, candidateSelector: sha256(selected),
     accepted: '8fb40a0a3999a6bc6c7414e44931a952952b9a1a', baseManifest, phases, newCancellations: 'ZERO_VISITS_ONLY', installation: 'HOLD', activation: 'HOLD' };
-  if (handoff) Object.assign(receipt, { padelDay: 'UNCHANGED', callback: 'UNCHANGED', cursor: 'EXISTING_ONLY' });
+  Object.assign(receipt, { padelDay: name === 'TRAINING-PD' ? 'ORIGINAL_ONLY' : 'UNCHANGED',
+    callback: 'UNCHANGED', cursor: 'EXISTING_ONLY' });
+  if (name === 'TRAINING-PD') {
+    receipt.host = {};
+    for (const dir of ['level_147', 'lib']) mkdir(path.join(out, dir));
+    for (const file of ['level_147/padelDay.mjs', 'lib/levelPadelDayOriginalMutation.mjs',
+      'lib/lk1UnpaidBookingCancellation.mjs', 'lib/lk1FreeCancellation.mjs']) {
+      const bytes = read(path.join(root, 'scripts', file));
+      save(path.join(out, file), bytes);
+      receipt.host[file] = sha256(bytes);
+    }
+  }
   // No receipt on partial output. This tool performs no installation or switching.
   save(path.join(out, 'inventory.json'), json(receipt));
   return receipt;

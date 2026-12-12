@@ -1,3 +1,4 @@
+import type { PadelDayAttempt } from "./padelDayCheckout";
 import { API_BASE, IS_DEV_RELEASE_CHANNEL, TENANT_KEY } from "../consts/api_config";
 import {
   apiFetchBookings,
@@ -18,6 +19,11 @@ export const PADEL_DAY_TARGET_DATE = IS_DEV_RELEASE_CHANNEL
   : PADEL_DAY_PROD_DATE;
 
 export type PadelDayGuard = {
+  checkoutOwner?: "LK1_GROUP_V1";
+  recoveryOnly?: boolean;
+  idempotencyKey?: string;
+  amountMinor?: number;
+  productId?: string;
   guardId: string;
   expiresAt: string;
 };
@@ -65,7 +71,20 @@ export async function apiAcquirePadelDayGuard(params: {
     method: "POST",
     auth: true,
     retries: 0,
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, checkoutOwner: "LK1_GROUP_V1" }),
+  });
+}
+
+export async function apiCheckoutPadelDay(exerciseId: string, attempt: PadelDayAttempt, recoveryOnly: boolean) {
+  return request<unknown>(`/lk/level-group-bookings?operationId=${encodeURIComponent(attempt.idempotencyKey)}`, {
+    baseUrl: getServ2Origin(),
+    method: "POST",
+    auth: true,
+    retries: 0,
+    body: JSON.stringify({
+      exerciseId, source: "one-time", productId: attempt.productId, padelDayGuardId: attempt.guardId,
+      padelDayRecovery: recoveryOnly, padelDayAmount: attempt.amountMinor,
+    }),
   });
 }
 
