@@ -41,6 +41,7 @@ function scenario({ getFailure = 0, changedBinding = false, conflictPatch = 0, f
     detailsOrganizerPayload: stale.organizer, detailsOrganizerInMatch: true, detailsTeamSlots: [],
     detailsMaxPlayers: 8, detailsSplitShareCount: 4, detailsSplitPaymentMetadata: stale.metadata.splitPayment,
     profile: { clientId: ids.actor, clientPhone: phone(4) }, profileId: ids.actor, profilePhone: phone(4), profileName: 'Actor fixture', profilePhoto: null, profileGrade: 'D', profileRatingNumeric: 2,
+    admittedLevel: { rating: 'C', ratingNumeric: 3.25 },
     shareAmount: 0, paymentRef: 'fixture-payment', exerciseId: 'fixture-exercise',
     SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES: 10,
     normalizePhoneForGame: value => value ? String(value).replace(/\D/g, '') : null,
@@ -117,6 +118,7 @@ test('actual zero-cost continuation uses fresh roster/version/payment metadata i
   assert.ok(writes[0].payload.participants.some(row => row.id === ids.player));
   assert.ok(writes[1].payload.participants.some(row => row.id === 'foreign-between'));
   const game = fixture.current();
+  assert.equal(game.participants.find(row => row.id === ids.actor).ratingNumeric, 3.25);
   assert.equal(game.participants.find(row => row.id === ids.actor).status, 'CONFIRMED');
   for (const id of ['existing-booking', 'foreign-between-booking', 'confirmed-actor-booking']) assert.ok(game.metadata.bookingIds.includes(id), id);
   assert.equal(game.metadata.splitPayment.payments.find(row => row.clientId === ids.actor).status, 'PAID');

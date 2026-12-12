@@ -81,7 +81,17 @@ const PROD_TOURNAMENT_HISTORY_CACHE_TTL_MS = 10_000;
 const DEV_CABINET_ADVERTISING_CACHE_TTL_MS = 30_000;
 const DEV_SPLIT_PAYMENT_PROMO_CACHE_TTL_MS = 30_000;
 
+export interface PlayerLevel {
+  status: "RATED" | "UNRATED" | "UNAVAILABLE" | "CONFLICT";
+  ratingNumeric: number | null;
+  rating: string | null;
+  source: "CUP_CANONICAL";
+  version?: string | null;
+}
+
 export interface UserProfileType {
+  level?: PlayerLevel;
+
   id: string;
   email: string | null;
   firstName: string;
@@ -4765,6 +4775,25 @@ export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true }
   return { ...profile, data: { ...profile.data, customFields } };
 }
 
+// Only level-restricted events require a fresh CUP read. Keep club and ordinary profile reads independent.
+export async function apiFetchAdmissionProfile(signal: AbortSignal) {
+  const result = await apiFetchProfile(signal, { clubLevel: false });
+  if (!result.data || result.error) return result;
+  const response = await request<{ ok: boolean; items: Array<PlayerLevel & { clientId: string }> }>("/lk/games/ratings/me", {
+    method: "GET", baseUrl: getServ2Origin() || "", auth: true, cache: "no-store", retries: 0, signal,
+  });
+  signal?.throwIfAborted();
+  const row = response.data?.ok === true && response.data.items?.length === 1 ? response.data.items[0] : null;
+  const valid = row?.clientId === result.data.id && row.source === "CUP_CANONICAL"
+    && ((row.status === "UNRATED" && row.ratingNumeric === null && row.rating === null)
+      || (row.status === "RATED" && typeof row.ratingNumeric === "number" && Number.isFinite(row.ratingNumeric) && row.ratingNumeric >= 1 && row.ratingNumeric <= 7));
+  const level: PlayerLevel = valid ? row! : {
+    source: "CUP_CANONICAL", status: response.status === 409 ? "CONFLICT" : "UNAVAILABLE",
+    ratingNumeric: null, rating: null,
+  };
+  return { ...result, data: { ...result.data, level } };
+}
+
 export async function apiUpdateProfile(data: UpdateProfileData) {
   return request<UserProfileType>(vivaProfilePath, {
     method: "PATCH",
@@ -4827,7 +4856,7 @@ export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
     ? `${serv2Origin.replace(/\/+$/, "")}/lk/onboarding/level`
     : "/lk/onboarding/level";
 
-  const result = await request<{ ok?: boolean; success?: boolean; message?: string; error?: string; level?: number; grade?: string }>(onboardingUrl, {
+  const result = await request<{ ok?: boolean; success?: boolean; message?: string; error?: string; level?: number; grade?: string; items?: Array<PlayerLevel & { clientId: string }> }>(onboardingUrl, {
     method: "POST",
     auth: true,
     retries: payload.source === "tournament_start" ? 0 : 1,
