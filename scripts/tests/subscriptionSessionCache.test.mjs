@@ -129,7 +129,11 @@ test('actual list API facade uses snapshot and preserves query variants', async 
   const api = new Function('URLSearchParams', 'API_BASE', 'TENANT_KEY', 'SERV2', 'SERV2_FALLBACK', 'IS_DEV_RELEASE_CHANNEL', 'readAuthToken', 'readSubscriptionSnapshot', 'sanitizeSubscriptionSnapshot', 'request', `${js}; return apiFetchSubscriptions;`)(
     URLSearchParams, 'https://fixture.invalid', 'tenant', 'https://serv.invalid', '', true, () => token('a'), cache.readSubscriptionSnapshot, cache.sanitizeSubscriptionSnapshot,
     async (url, options) => { calls.push({ url, options }); return ok({ content: [{ subscriptionId: 'sub', type: 'VISIT' }] }); });
+  assert.equal((await api({ snapshotOnly: true })).data, null);
+  assert.equal(calls.length, 0);
   await Promise.all([api(), api()]); await api(); assert.equal(calls.length, 1);
+  assert.equal((await api({ snapshotOnly: true })).data.content[0].subscriptionId, 'sub');
+  assert.equal(calls.length, 1);
   cache.invalidateSubscriptionSnapshot();
   await api(); assert.equal(calls.length, 2);
   await api({ includeFinished: true, size: 1000 }); assert.equal(calls.length, 3);

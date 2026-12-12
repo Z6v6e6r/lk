@@ -12,7 +12,6 @@ import {
   apiFetchTournamentParticipants,
   apiFetchProfile,
   apiFetchSubscriptioName,
-  apiFetchSubscriptions,
   apiUpdatePadelGameRecord,
   type PadelGamePlayer,
   type PadelGameRecord,
@@ -51,7 +50,7 @@ import {
   filterSplitCategoryCompatibleSubscriptions,
 } from "./splitSubscriptionAvailability";
 import { excludeDeclaredResidencyFromVisitOptions } from "./residencyGameDiscovery";
-import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
+import { discoverResidencyGameSubscriptions, fetchJoinSubscriptions } from "./residencyGameSubscriptions";
 import { shouldSkipRecentSplitGameRosterSync } from "./recentPaidGameStability";
 import {
   resolveSubscriptionCategoryDailyLimitErrorMessage,
@@ -1047,7 +1046,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     setSplitSubscriptionsLoading(true);
     setSplitSubscriptionsError(null);
     try {
-      const subscriptionsResult = await apiFetchSubscriptions();
+      const subscriptionsResult = await fetchJoinSubscriptions();
       if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setSplitSubscriptionOptions([]);
@@ -1066,14 +1065,16 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent);
+      const discovered = discoverResidencyGameSubscriptions(
+        subscriptionsResult.data, ordinary, isCurrent, subscriptionsResult.latest,
+      );
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
         let resolvedName = String(subscription.name || "").trim();
         if (profile.phone) {
           try {
-            const response = await apiFetchSubscriptioName(subscriptionId, profile.phone);
+            const response = await apiFetchSubscriptioName(subscriptionId, profile.phone, { requireProductId: true });
             resolvedName = String(response.data?.sertName || "").trim() || resolvedName;
           } catch {
             // The id and balance remain explicit even if the optional name lookup fails.

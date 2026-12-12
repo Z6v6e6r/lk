@@ -3,13 +3,23 @@ import { readAuthToken } from "../../utils/authTokenStorage";
 import { sanitizeSubscriptionSnapshot } from "../../utils/subscriptionSnapshotData";
 import { includeResidencyGameSubscriptions, type SplitGameSubscription } from "./residencyGameDiscovery";
 
-let freshList: { token: string; request: Promise<SubscriptionResponse | null> } | null = null;
+type JoinListRequest = ReturnType<typeof apiFetchSubscriptions>;
+let freshList: { token: string; request: JoinListRequest } | null = null;
 
-function readFreshResidencyList(token: string): Promise<SubscriptionResponse | null> {
+// Use one current list for visit eligibility and Residency, including purchases made
+// outside LK. Share only concurrent reads within this session, never a settled result.
+function freshJoinList(token: string): JoinListRequest {
   if (freshList?.token === token) return freshList.request;
   const request = apiFetchSubscriptions({ size: 1000, fresh: true })
-    .then(({ data }) => sanitizeSubscriptionSnapshot(data))
-    .catch(() => null)
+    .then(result => {
+      if (readAuthToken() !== token || result.status === 401 || result.status === 403) return result;
+      if (!result.error && Array.isArray(result.data?.content)
+        && result.data.content.every(row => typeof row?.subscriptionId === "string")) return result;
+      return apiFetchSubscriptions();
+    }, error => {
+      if (readAuthToken() !== token) throw error;
+      return apiFetchSubscriptions();
+    })
     .finally(() => {
       if (freshList?.request === request) freshList = null;
     });
@@ -17,17 +27,30 @@ function readFreshResidencyList(token: string): Promise<SubscriptionResponse | n
   return request;
 }
 
+export async function fetchJoinSubscriptions() {
+  const token = readAuthToken();
+  if (!token) return { ...await apiFetchSubscriptions(), latest: null };
+  // Do not block a warm ordinary preview on the optional Residency refresh.
+  // A cache miss never starts a second request for the default page.
+  const snapshot = await apiFetchSubscriptions({ snapshotOnly: true });
+  if (readAuthToken() !== token) return { ...snapshot, latest: null };
+  const latest = freshJoinList(token);
+  if (snapshot.data?.content?.length) {
+    return { ...snapshot, latest: latest.then(result => result.data, () => null) };
+  }
+  return { ...await latest, latest: null };
+}
+
 export async function discoverResidencyGameSubscriptions(
   snapshot: SubscriptionResponse | null,
   ordinary: Subscription[],
   isCurrent: () => boolean,
+  latest?: Promise<SubscriptionResponse | null> | null,
 ): Promise<SplitGameSubscription[]> {
-  const token = readAuthToken();
-  if (!token || !isCurrent()) return ordinary;
-  // The normal list can predate an externally funded purchase and the worker's activation.
-  const latest = await readFreshResidencyList(token);
+  if (!readAuthToken() || !isCurrent()) return ordinary;
+  const current = latest ? await latest : null;
   if (!isCurrent()) return ordinary;
-  const subscriptions = latest?.content ?? sanitizeSubscriptionSnapshot(snapshot)?.content ?? [];
+  const subscriptions = (sanitizeSubscriptionSnapshot(current) ?? sanitizeSubscriptionSnapshot(snapshot))?.content ?? [];
   return includeResidencyGameSubscriptions(subscriptions, ordinary,
     async id => (await apiFetchSubscriptioName(id, "", { requireProductId: true })).data?.productId, isCurrent);
 }

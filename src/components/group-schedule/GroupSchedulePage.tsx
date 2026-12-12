@@ -1,5 +1,5 @@
 import { GroupTrainingInfo } from "./GroupTrainingInfo";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { AuthForm } from "../auth/AuthForm";
 import { BookingCancellationDialog } from "../cabinet/BookingCancellationDialog";
 import { CommunityTournamentCard } from "../cabinet/community-feed/CommunityTournamentCard";
@@ -19,6 +19,7 @@ import {
   type GroupTrainingSummary,
 } from "../../utils/groupScheduleApi";
 import { buildGroupScheduleReturnUrl, normalizeGroupScheduleDate } from "../../utils/groupScheduleEntry";
+import { findTournamentSkinPriceLabel } from "../../utils/tournamentCustomPricing";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isGamePlusTrainerSummary } from "../../utils/groupScheduleModel";
 import { isTrialGroupTraining } from "../../utils/trialGroupTraining";
@@ -44,6 +45,7 @@ import {
   apiCreateTournamentVivaTransaction,
   apiFetchTournamentVivaCheckout,
   apiFetchTournamentVivaMyRegistration,
+  startVivaCheckoutReads,
   apiReadGroupVisit,
   apiPreviewTournamentVivaTransaction,
   apiResolveTournamentVivaRegistrationBookingId,
@@ -394,7 +396,7 @@ export default function GroupSchedulePage({
   const [discountLoading, setDiscountLoading] = useState(false);
   const [discountError, setDiscountError] = useState<string | null>(null);
   const registrationRequestIdRef = useRef(0);
-  const discountPrefetchRef = useRef<AbortController | null>(null);
+  const registrationControllerRef = useRef<AbortController | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationLoading, setRegistrationLoading] = useState(false);
   const [pendingVisit, setPendingVisit] = useState<GroupVisit | null>(null);
@@ -410,7 +412,6 @@ export default function GroupSchedulePage({
   const [isGroupSchedulePromoExpanded, setGroupSchedulePromoExpanded] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelBookingId, setCancelBookingId] = useState<string | null>(null);
-  const initialOpenRef = useRef(false);
   const typeFilterRef = useRef<HTMLDivElement | null>(null);
   const typeFilterListboxId = useId();
   const groupSchedulePromoSectionId = useId();
@@ -446,15 +447,7 @@ export default function GroupSchedulePage({
     }
     setItems(result.data);
     setLoadingList(false);
-
-    if (!initialOpenRef.current && selectedId) {
-      const selected = result.data.find((item) => item.id === selectedId) ?? null;
-      if (selected) {
-        setSelectedDetail(selected);
-        initialOpenRef.current = true;
-      }
-    }
-  }, [selectedDate, selectedId, trainingScope]);
+  }, [selectedDate, trainingScope]);
 
   useEffect(() => {
     void loadList();
@@ -559,27 +552,31 @@ export default function GroupSchedulePage({
   const loadRegistrationState = useCallback(async (training: GroupTrainingSummary) => {
     if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled) return;
     const requestId = ++registrationRequestIdRef.current;
-    discountPrefetchRef.current?.abort();
-    const prefetch = getLkPilotAssetBase() && training.status === "AVAILABLE"
+    registrationControllerRef.current?.abort();
+    const controller = new AbortController();
+    registrationControllerRef.current = controller;
+    const reads = startVivaCheckoutReads(training.id, controller.signal);
+    const tournament = isGroupScheduleTournament(training);
+    const prefetch = (!tournament || getLkPilotAssetBase()) && training.status === "AVAILABLE"
       && !training.inBooking && !training.inWaitlist && !isSpanishTrainingExercise(training)
       && !isKidsAcademyTraining(training) && !isTopokratyExercise(training)
-      ? new AbortController() : null;
-    discountPrefetchRef.current = prefetch;
+      && !training.inReserve;
     setCheckout(null);
     setCheckoutLoadError(null);
     setRegistrationLoading(true);
     setDetailError(null);
     const [registrationResult, checkoutResult] = await Promise.all([
-      apiFetchTournamentVivaMyRegistration(training.id).catch((error) => ({
+      apiFetchTournamentVivaMyRegistration(training.id, { reads }).catch((error) => ({
         data: null,
         error: { status: null, message: error instanceof Error ? error.message : "Не удалось проверить запись" },
         status: null,
       })),
       apiFetchTournamentVivaCheckout(training.id, {
         tournament: training.raw,
+        reads,
         ...(prefetch ? { pilotDiscountPreview: {
-          kind: isGroupScheduleTournament(training) ? "TOURNAMENT" : "GROUP_TRAINING",
-          signal: prefetch.signal,
+          kind: tournament ? "TOURNAMENT" : "GROUP_TRAINING",
+          signal: controller.signal,
         } } : {}),
       }).catch((error) => ({
         data: null,
@@ -602,42 +599,33 @@ export default function GroupSchedulePage({
     setRegistrationLoading(false);
   }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
 
+  // List and detail responses replace the same training object. Only changes to the
+  // booking context should restart the authenticated reads and invalidate the quote.
+  const registrationKey = selectedDetail && selectedDetail.id === selectedId ? JSON.stringify([
+    selectedDetail.id, selectedDetail.studioId, selectedDetail.roomId, selectedDetail.timeFrom,
+    selectedDetail.timeTo, selectedDetail.typeId, selectedDetail.directionId, selectedDetail.status,
+    selectedDetail.inBooking, selectedDetail.inWaitlist, selectedDetail.inReserve,
+    findTournamentSkinPriceLabel(selectedDetail.raw),
+    spanishTrainingSelected, isKidsAcademyTraining(selectedDetail), proTrainingSelected, topokratyTrainingSelected,
+  ]) : null;
+  const openRegistration = useEffectEvent(() => {
+    if (selectedDetail) void loadRegistrationState(selectedDetail);
+  });
   useEffect(() => {
-    registrationRequestIdRef.current += 1;
     setCheckoutLoadError(null);
+    if (!registrationKey || subscriptionUsageShadowEnabled || !isAuthenticated || isRestoringSession) {
+      setCheckout(null);
+      setRegistration(null);
+      setRegistrationLoading(false);
+      if (!registrationKey || subscriptionUsageShadowEnabled) setActionMessage(null);
+    } else {
+      openRegistration();
+    }
     return () => {
       registrationRequestIdRef.current += 1;
-      discountPrefetchRef.current?.abort();
+      registrationControllerRef.current?.abort();
     };
-  }, [selectedId, selectedDetail, isAuthenticated, isRestoringSession, phone]);
-
-  useEffect(() => {
-    if (!selectedDetail) {
-      setCheckout(null);
-      setRegistration(null);
-      setActionMessage(null);
-      return;
-    }
-    if (subscriptionUsageShadowEnabled) {
-      setCheckout(null);
-      setRegistration(null);
-      setActionMessage(null);
-      return;
-    }
-    if (!isAuthenticated || isRestoringSession) {
-      setCheckout(null);
-      setRegistration(null);
-      return;
-    }
-    void loadRegistrationState(selectedDetail);
-  }, [
-    isAuthenticated,
-    isRestoringSession,
-    loadRegistrationState,
-    selectedDetail,
-    subscriptionUsageShadowEnabled,
-    phone,
-  ]);
+  }, [registrationKey, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, phone]);
 
   useEffect(() => {
     setDiscountQuotes([]);

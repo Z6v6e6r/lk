@@ -10,7 +10,7 @@ import { GameBookingCancellation } from "./GameBookingCancellation";
 import { AvatarImage } from "../UI/AvatarImage";
 import { findActiveSplitPaymentForLeave, hasActiveGameLeaveMembership, hasOtherActiveGameMembers } from "./gameLeaveMembership";
 import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } from "./residencyGameDiscovery";
-import { discoverResidencyGameSubscriptions } from "./residencyGameSubscriptions";
+import { discoverResidencyGameSubscriptions, fetchJoinSubscriptions } from "./residencyGameSubscriptions";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
 import { createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionSurchargeMinor, residencyCreateVerificationMessage } from "./subscriptionPricePreview";
@@ -8681,7 +8681,7 @@ export default function GamesPage({
         return;
       }
 
-      const subscriptionsResult = await apiFetchSubscriptions();
+      const subscriptionsResult = await fetchJoinSubscriptions();
       if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setDetailsSplitSubscriptions([]);
@@ -8705,7 +8705,9 @@ export default function GamesPage({
         ]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent);
+      const discovered = discoverResidencyGameSubscriptions(
+        subscriptionsResult.data, ordinary, isCurrent, subscriptionsResult.latest,
+      );
       setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
@@ -8717,7 +8719,7 @@ export default function GamesPage({
           const key = normalizeComparableId(subscriptionId);
           if (!subscriptionId || !key) return null;
           try {
-            const response = await apiFetchSubscriptioName(subscriptionId, phone);
+            const response = await apiFetchSubscriptioName(subscriptionId, phone, { requireProductId: true });
             const name = String(response.data?.sertName || "").trim();
             return name ? { key, name } : null;
           } catch {
