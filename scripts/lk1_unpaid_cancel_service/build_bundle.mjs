@@ -16,6 +16,7 @@ const sources = new Map([
   ['lib/lk1LiveGatewayGuard.mjs', 'scripts/lib/lk1LiveGatewayGuard.mjs'],
   ['lib/lk1FlowReadTokenAuth.cjs', 'scripts/lib/lk1FlowReadTokenAuth.cjs'],
   ['lib/lk1UnpaidScanCursor.mjs', 'scripts/lib/lk1UnpaidScanCursor.mjs'],
+  ['lib/lk1UnpaidMongoFailure.mjs', 'scripts/lib/lk1UnpaidMongoFailure.mjs'],
   ['lib/lk1FreeCancellation.mjs', 'scripts/lib/lk1FreeCancellation.mjs'],
   ['lib/lk1FreeCancellationWorker.mjs', 'scripts/lib/lk1FreeCancellationWorker.mjs'],
   ['package.json', 'scripts/lk1_unpaid_cancel_service/package.json'],
@@ -24,7 +25,21 @@ const sources = new Map([
   ['verify_bundle.mjs', 'scripts/lk1_unpaid_cancel_service/verify_bundle.mjs'],
 ]);
 
-function main(folder) {
+// The installed profile is a closed set. Never bind the Orbit implementation to 147 implicitly.
+function readSource(file, deployed147) {
+  if (deployed147 && file === 'lib/lk1UnpaidBookingCancellation.mjs') {
+    return fs.readFileSync(path.join(scriptDir, 'deployed_147/lk1UnpaidBookingCancellation.mjs'));
+  }
+  const bytes = fs.readFileSync(path.join(root, sources.get(file)));
+  if (!deployed147 || file !== 'lib/lk1LiveGatewayGuard.mjs') return bytes;
+  return Buffer.from(bytes.toString('utf8')
+    .replace('da92d76f5b679034f70be9b36d6ac8ff60b3f203a3ebafafdca102e425c7a405',
+      '250d63a1337b7c155c277cad6580f8c57527473c4fb47ad1201ea35cbb79f494')
+    .replace('4c004bd49a37ef75f4751e9d82d7d2554c8ca0aba4916b284c5d6161a4bbae13',
+      '5aac02758bff01087d634e0126604e17670d143f0dfe7f0cd6fb549542fc434c'));
+}
+
+function main(folder, deployed147) {
   const relative = path.relative(root, folder);
   if (!folder || !path.isAbsolute(folder) || fs.existsSync(folder)
     || !(relative === '..' || relative.startsWith(`..${path.sep}`))) {
@@ -42,13 +57,21 @@ function main(folder) {
   const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
     cwd: root, encoding: 'utf8', timeout: 10000,
   }).trim();
-  fs.mkdirSync(folder, { mode: 0o700 });
-  fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
+  const payload = new Map();
   const files = {};
   for (const file of BUNDLE_FILES) {
-    const bytes = fs.readFileSync(path.join(root, sources.get(file)));
-    fs.writeFileSync(path.join(folder, file), bytes, { mode: 0o600, flag: 'wx' });
+    const bytes = readSource(file, deployed147);
+    payload.set(file, bytes);
     files[file] = crypto.createHash('sha256').update(bytes).digest('hex');
+  }
+  if (deployed147) {
+    const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
+    if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
+  }
+  fs.mkdirSync(folder, { mode: 0o700 });
+  fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
+  for (const [file, bytes] of payload) {
+    fs.writeFileSync(path.join(folder, file), bytes, { mode: 0o600, flag: 'wx' });
   }
   fs.writeFileSync(path.join(folder, 'manifest.json'),
     `${JSON.stringify({ schema: 1, sourceCommit, files }, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
@@ -56,6 +79,9 @@ function main(folder) {
 }
 
 try {
-  if (process.argv.length !== 3) throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR');
-  main(process.argv[2]);
+  const deployed147 = process.argv.length === 4 && process.argv[3] === '--deployed-147';
+  if (!deployed147 && process.argv.length !== 3) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147]');
+  }
+  main(process.argv[2], deployed147);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
