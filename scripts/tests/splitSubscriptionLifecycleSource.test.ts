@@ -16,7 +16,8 @@ test("create preserves lifecycle checks and joins delegate balances and lifecycl
   assert.match(gamesSource, /Не удалось определить доступный абонемент\. Обновите список и попробуйте снова\./);
   for (const source of [gamesSource, standaloneJoinSource]) {
     assert.match(source, /const ordinary\s*=\s*excludeDeclaredResidencyFromVisitOptions\(filterSplitCategoryCompatibleSubscriptions\s*\(/);
-    assert.match(source, /discoverResidencyGameSubscriptions\(subscriptionsResult.data, ordinary, isCurrent\)/);
+    assert.match(source, /const subscriptionsResult = await fetchJoinSubscriptions\(\)/);
+    assert.match(source, /discoverResidencyGameSubscriptions\(subscriptionsResult\.data, ordinary, isCurrent, \{ activeOnly: true \}, subscriptionsResult\.latest\)/);
     assert.match(source, /createJoinSubscriptionPriceTarget/);
     assert.match(source, /<JoinSubscriptionOptions/);
     assert.match(source, /Сначала проверьте стоимость и лимиты по выбранной подписке/);
@@ -52,6 +53,7 @@ test("Residency discovery refreshes even after a complete cached list and has it
   const source = fs.readFileSync("src/components/games/residencyGameSubscriptions.ts", "utf8");
   assert.match(source, /apiFetchSubscriptions\(\{ size: 1000, fresh: true \}\)/);
   assert.match(source, /if \(freshList\?\.token === token\) return freshList.request/);
-  assert.match(source, /sanitizeSubscriptionSnapshot\(data\)/);
-  assert.match(source, /latest\?\.content \?\? sanitizeSubscriptionSnapshot\(snapshot\)\?\.content/);
+  assert.match(source, /const latest = freshJoinList\(token\);\s*if \(snapshot\.data\?\.content\?\.length\)/);
+  assert.match(source, /const current = latest === undefined\s*\? await freshJoinList\(token\)[\s\S]*?: await latest;/);
+  assert.match(source, /sanitizeSubscriptionSnapshot\(current\) \?\? sanitizeSubscriptionSnapshot\(snapshot\)/);
 });
