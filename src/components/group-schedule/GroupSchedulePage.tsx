@@ -863,11 +863,13 @@ export default function GroupSchedulePage({
     && subscriptionOffer?.show && !discountPending
     && !hasGroupTrainingSubscriptionEvidence(checkout.clientSubscriptions, currentDiscountQuotes));
   const shouldShowGroupSchedulePromoSection = Boolean(checkout && checkout.oneTimes.some(isGroupSchedulePromoProduct));
+  const priceLoadFailed = Boolean(checkoutLoadError || (checkout && checkout.exercise.id === selectedId
+    && (checkout.tariffErrors?.length ?? 0) > 0));
   const pricePanel = useBookingPriceTiming("training",
     isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled ? selectedId : null,
     checkout && checkout.exercise.id === selectedId ? checkout.profile?.id || null : null,
     !selectedTraining || patriotsTournamentSelected || selectedTraining.id !== selectedId
-      || registrationLoading || detailLoading ? null : checkoutLoadError ? "error"
+      || registrationLoading || detailLoading ? null : priceLoadFailed ? "error"
       : checkout?.exercise.id !== selectedId || discountPending ? null : discountError ? "error" : "ready",
   );
   const shouldExitInitialDetail = Boolean(returnToFindGame && initialExerciseId && selectedId === initialExerciseId);
@@ -1434,7 +1436,7 @@ export default function GroupSchedulePage({
                     )}
                     {!subscriptionUsageShadowEnabled && !registrationLoading
                       && (checkoutLoadError || (checkout?.tariffErrors?.length ?? 0) > 0) && (
-                      <div ref={checkoutLoadError ? pricePanel : undefined} className="group-schedule-promo-error" role="alert">
+                      <div ref={priceLoadFailed ? pricePanel : undefined} className="group-schedule-promo-error" role="alert">
                         {checkoutLoadError && <p>{checkoutLoadError}</p>}
                         {checkout?.tariffErrors?.map(message => <p key={message}>{message}</p>)}
                         <button
@@ -1515,7 +1517,7 @@ export default function GroupSchedulePage({
                       && !awaitingVisit
                       && !detailLoading
                       && checkout && (
-                      <div ref={pricePanel} className="tournament-signup-payment-options">
+                      <div ref={priceLoadFailed ? undefined : pricePanel} className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (
                           <div className="tournament-signup-payment-group" aria-label="Ваши разовые посещения">
                             {ownedOneTimes.map(product => (

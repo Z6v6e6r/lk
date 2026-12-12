@@ -101,3 +101,10 @@ test('minimal transport omits browser, Firebase and session context, uses no ret
   assert.ok(Date.parse(timestamp));
   assert.deepEqual(envelope, {event:'booking_price_timing',payload:{surface:'training',outcome:'ready',duration_ms:1880}});
 });
+
+test('cabinet invitation and standalone entry both carry the invitation identity', () => {
+  const cabinet = fs.readFileSync('src/MyApp.tsx','utf8');
+  assert.match(cabinet, /openGameId=\{joinRouteData.gameId\}\s+inviteGameId=\{joinRouteData.gameId\}/);
+  const games = fs.readFileSync('src/games.tsx','utf8');
+  assert.match(games, /inviteGameId=\{data\?\.joinGameId\?\.trim\(\) \|\| null\}/);
+});
