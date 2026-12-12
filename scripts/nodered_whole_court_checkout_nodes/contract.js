@@ -74,10 +74,14 @@ const wholeCourtConfig = () => {
   }
 };
 const wholeCourtBody = (p) => {
+  const scoped = gcObject(p) && Object.hasOwn(p, 'draftRevision');
+  const restriction = scoped && levelGameExplicit(p.levelRestriction);
+  if (scoped && (!restriction || !gcId(p.draftRevision) || p.draftRevision.length > 160)) return null;
   if (
     !gcKeys(
       p,
-      'contractVersion,action,operationId,draftId,stationId,roomId,startsAt,endsAt,amountMinor,currency',
+      'contractVersion,action,operationId,draftId,stationId,roomId,startsAt,endsAt,amountMinor,currency' +
+        (scoped ? ',draftRevision,levelRestriction' : ''),
     ) ||
     p.contractVersion !== 1 ||
     p.action !== 'CREATE_GAME' ||
@@ -99,6 +103,7 @@ const wholeCourtBody = (p) => {
     endsAt: p.endsAt,
     amountMinor: p.amountMinor,
     currency: 'RUB',
+    ...(scoped ? { draftRevision: p.draftRevision, levelRestriction: restriction.rule } : {}),
   };
 };
 const wholeCourtTargetMatches = (cfg, c, b) =>

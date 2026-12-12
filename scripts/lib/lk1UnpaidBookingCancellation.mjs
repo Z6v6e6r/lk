@@ -138,6 +138,46 @@ function collectIds(value) {
   return [text(value)];
 }
 
+// Extra provider evidence must never make cancellation or release more permissive.
+// Self-contained because both Node-RED readers embed the same predicate.
+export function unpaidEvidenceConflict(value, checkout, { booking = false, cancellation = false, orbit = false } = {}) {
+  const inspect = (v, kind, depth) => {
+    if (depth > 4 || !v || typeof v !== 'object' || Array.isArray(v)) return true;
+    const card = kind === 'card';
+    const allowed = card ? ['NEW', 'UNPAID'] : ['UNPAID'];
+    if (cancellation && card) {
+      allowed.push('EXPIRED', 'CANCELLED');
+      if (['CANCELLED', 'EXPIRED'].includes(v.declineOutcome)) allowed.push('REJECTED');
+    }
+    const statuses = [v.paymentStatus, v.originalStatus, v.transactionStatus];
+    if (kind !== 'booking') statuses.push(v.status, v.state);
+    if (statuses.some(status => status != null && !allowed.includes(status))) return true;
+    if ((v.transactionId != null && v.transactionId !== checkout?.transactionId)
+      || (kind === 'transaction' && v.id != null && v.id !== checkout?.transactionId)
+      || (v.currency != null && v.currency !== 'RUB')
+      || [v.amountMinor, v.totalAmountMinor, v.toPay, v.toPayMinor].some(n => n != null && n !== checkout?.toPayMinor)
+      || [v.paymentLink, v.paymentUrl].some(url => url != null && url !== checkout?.paymentUrl)
+      || v.deposit || v.possibleDoublePayment || v.processingStatus != null || v.chargeback
+      || v.chargebackAt || v.reversed || v.partiallyPaid || v.refund || v.refunded || v.refundDate
+      || v.refundedAt || v.refundStatus || v.partiallyRefunded || v.paid || v.isPaid || v.paymentDate
+      || v.paidAt || v.receiptPending || v.paidAmount || v.paidAmountMinor || v.refundAmountMinor
+      || v.refundedAmountMinor || v.refundedAmount || v.refundAmount || v.refundSum || v.settledAmountMinor
+      || v.settledAmount || (v.transactionRefunds != null && (!Array.isArray(v.transactionRefunds) || v.transactionRefunds.length))) return true;
+    if (v.receipts != null && (!Array.isArray(v.receipts) || v.receipts.some(receipt =>
+      !orbit || depth !== 0 || receipt?.status !== 'new' || (receipt.type != null && receipt.type !== 'SERVICE_SELL')
+        || receipt.paymentStatus != null || receipt.transactionStatus != null || receipt.transaction != null
+        || receipt.cardPaymentInfo != null || receipt.cardPaymentStatus != null || receipt.url || receipt.fnNumber
+        || receipt.errorCode || receipt.errorText || inspect({ ...receipt, status: 'UNPAID' }, 'draft', 1)
+        || receipt.printedAt || receipt.closedAt
+        || receipt.fiscalReceiptNumber || receipt.fiscalDocumentNumber || receipt.fiscalDocumentAttribute))) return true;
+    return [v.cardPaymentInfo, v.cardPaymentStatus].some(c => c != null && inspect(c, 'card', depth + 1))
+      || (v.transaction != null && inspect(v.transaction, 'transaction', depth + 1))
+      || [v.products, v.pricingDetails].some(rows => rows != null
+        && (!Array.isArray(rows) || rows.some(row => inspect(row, 'line', depth + 1))));
+  };
+  return inspect(value, booking ? 'booking' : 'transaction', 0);
+}
+
 export function classifyLk1Transaction(op, transaction, now = nowIso(), graceMs = 60_000) {
   if (!record(transaction)) return { reason: 'TRANSACTION_UNAVAILABLE' };
   const intent = op.lk1.transactionIntent, expectedId = op.lk1.checkout.transactionId;
@@ -188,6 +228,12 @@ export function classifyLk1Transaction(op, transaction, now = nowIso(), graceMs 
       return { reason: 'PAYMENT_OR_REFUND_EVIDENCE' };
     }
   }
+  if (unpaidEvidenceConflict(transaction, op.lk1.checkout, { cancellation: true, orbit: op.lk1.rule?.productId === '0812fb95-970a-43ad-8475-eb3c1f48f5dd' })
+    || (transaction.transaction != null && (transaction.transaction.status !== 'UNPAID'
+      || transaction.transaction.id !== expectedId
+      || (transaction.transaction.transactionId != null && transaction.transaction.transactionId !== expectedId)))) {
+    return { reason: 'PAYMENT_OR_REFUND_EVIDENCE' };
+  }
   const due = iso(transaction.paymentDueDate), created = iso(transaction.createDate), current = iso(now);
   if (due === null || created === null || due < created || current === null
     || (transaction.createdAt !== undefined && iso(transaction.createdAt) !== created)
@@ -213,6 +259,12 @@ export function classifyLk1Booking(op, booking) {
     || (booking.paymentType !== 'ON_PLACE' && booking.paymentMethod !== 'ON_PLACE')
     || (booking.paymentType !== undefined && booking.paymentType !== 'ON_PLACE')
     || (booking.paymentMethod !== undefined && booking.paymentMethod !== 'ON_PLACE')) return { reason: 'BOOKING_BINDING_INVALID' };
+  if (unpaidEvidenceConflict(booking, op.lk1?.checkout, { booking: true }) || booking.cardPaymentInfo || booking.cardPaymentStatus
+    || [booking.transactionId, booking.transaction?.id, booking.transaction?.transactionId]
+      .some(id => id != null && id !== op.lk1?.checkout?.transactionId)
+    || (booking.transaction != null && booking.transaction.status !== 'UNPAID')) {
+    return { reason: 'BOOKING_PAYMENT_STATE_UNSAFE' };
+  }
   if ((booking.transactionStatus !== undefined && booking.transactionStatus !== null)
     || (booking.paymentStatus !== undefined && booking.paymentStatus !== null)
     || (booking.pendingPayments !== undefined && (!Array.isArray(booking.pendingPayments)
@@ -245,7 +297,10 @@ export function classifyLk1Booking(op, booking) {
 }
 
 const intentQuery = (op, attemptedAt) => ({ _id: op._id, state: 'CONFIRMED', bookingId: op.bookingId,
+  'lk1.transactionId': op.lk1.transactionId,
   'lk1.checkout.transactionId': op.lk1.checkout.transactionId,
+  'lk1.unpaidCancellation.bookingId': op.bookingId,
+  'lk1.unpaidCancellation.transactionId': op.lk1.checkout.transactionId,
   'lk1.unpaidCancellation.phase': 'INTENT', 'lk1.unpaidCancellation.attemptedAt': attemptedAt });
 const matched = ack => ack?.acknowledged === true && ack.matchedCount === 1 && ack.modifiedCount === 1;
 
@@ -502,6 +557,10 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   if (eligible.reason !== 'ELIGIBLE') return { state: 'SKIPPED', reason: eligible.reason };
   if (prior && prior.phase !== 'INTENT') return { state: 'SKIPPED', reason: 'ALREADY_HANDLED' };
   if (prior && mode === 'SHADOW') return { state: 'SKIPPED', reason: 'INTENT_REQUIRES_ENFORCE_OR_REVIEW' };
+  if (prior && (iso(prior.attemptedAt) === null || prior.bookingId !== op.bookingId
+    || prior.transactionId !== op.lk1.checkout.transactionId)) {
+    return { state: 'PRECHECK_REQUIRED', reason: 'UNPAID_INTENT_BINDING_UNVERIFIED' };
+  }
   if (isOrbitVisitWithSurcharge(op)) {
     return reconcileOrbitVisitReturn({ op, operations, provider, mode, now, shouldStop });
   }
@@ -511,7 +570,13 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
     if (tx.reason !== 'DUE') return markReview(op, operations, prior.attemptedAt, tx.reason, now, shouldStop);
     const booking = classifyLk1Booking(op, await provider.readBooking(op));
     if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
-    if (booking.reason === 'CANCELLED') return releaseConfirmed(op, operations, prior.attemptedAt, now, shouldStop);
+    if (booking.reason === 'CANCELLED') {
+      const finalTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
+      if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+      return finalTx.reason === 'DUE'
+        ? releaseConfirmed(op, operations, prior.attemptedAt, now, shouldStop)
+        : markReview(op, operations, prior.attemptedAt, finalTx.reason, now, shouldStop);
+    }
     if (booking.reason === 'ACTIVE') return markReview(op, operations, prior.attemptedAt, 'CANCEL_OUTCOME_UNKNOWN', now, shouldStop);
     return { state: 'PRECHECK_REQUIRED', reason: booking.reason };
   }
@@ -547,7 +612,13 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   if (freshTx.reason !== 'DUE') return markReview(op, operations, attemptedAt, freshTx.reason, now, shouldStop);
   const freshBooking = classifyLk1Booking(op, await provider.readBooking(op));
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
-  if (freshBooking.reason === 'CANCELLED') return releaseConfirmed(op, operations, attemptedAt, now, shouldStop);
+  if (freshBooking.reason === 'CANCELLED') {
+    const finalTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
+    if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+    return finalTx.reason === 'DUE'
+      ? releaseConfirmed(op, operations, attemptedAt, now, shouldStop)
+      : markReview(op, operations, attemptedAt, finalTx.reason, now, shouldStop);
+  }
   if (freshBooking.reason !== 'ACTIVE') return markReview(op, operations, attemptedAt, freshBooking.reason, now, shouldStop);
   const freshOptions = await provider.readCancelOptions(op);
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
