@@ -1299,6 +1299,7 @@ export default function GroupSchedulePage({
                 card={toTrainingCard(training)}
                 variant="groupSchedule"
                 onOpen={() => {
+                  setDetailLoading(true);
                   setSelectedId(training.id);
                   setSelectedDetail(training);
                   setDetailError(null);
@@ -1489,6 +1490,7 @@ export default function GroupSchedulePage({
                       && !isRegistered
                       && !trialBookingBlocked
                       && !awaitingVisit
+                      && !detailLoading
                       && checkout && (
                       <div className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (

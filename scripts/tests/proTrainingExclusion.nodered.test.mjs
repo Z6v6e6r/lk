@@ -82,6 +82,7 @@ function runExerciseHook(options = {}) {
     isTopokratyExercise,
     isTopokratyClubPack,
     resolveCategory: () => options.category ?? "group_training",
+    isNewYearTournament: value => Number(value.direction?.id) === 7583,
     exerciseDirectionId: value => Number(value.direction?.id),
     findOwnedSubscriptions: () => { calls.findOwnedSubscriptions += 1; return options.selectedOwned ?? []; },
     lk1Config: () => options.rule ?? { matched: false },
