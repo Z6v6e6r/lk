@@ -695,3 +695,24 @@ outbox and exact tenant/result/revision contracts.
 `node --test scripts/tests/vskTournamentVisit.test.mjs`. Тест подставляет
 ответы MongoDB и Viva и не отправляет запросы. Подготовка кандидата не импортирует
 поток и не изменяет ранее созданные счета и брони.
+
+## LK1 subscription preview usage reads (#117)
+
+The LK1 team owns the read-only POST /lk/subscriptions/game-price-preview
+router change in lk_subscription_price_preview_20260908_router. An entire
+ordinary group batch with no managed rules, or an existing game batch with
+zero visits on every subscription, can go directly from verified catalog
+to the existing tariff lookup. This saves the active and history reads and
+the operations lookup. Mixed batches, Residency, missing metadata, PRO,
+club training 6233, tournaments and game creation retain usage reads.
+A later managed match without usage evidence stops the preview.
+No cross-request reuse, checkout approval or writes are introduced.
+
+Run node --test scripts/tests/previewUsageReads.test.mjs. For release preparation
+use a fresh verified external workspace and an empty private output directory.
+Run node scripts/prepare_preview_usage_release.mjs WORKSPACE OUTPUT HEAD_SHA FLOW_SHA256.
+The script prepares candidate.flow.json, contract.json and report.json.
+It refuses a different router generation. Check the exact graph delta, runtime,
+editor and dependent worker pins separately before an authorized activation.
+Stop on missing proof, changed price, duplicate debit or failed reads. Preserve
+the prior graph for guarded restoration. This command never imports a flow.
