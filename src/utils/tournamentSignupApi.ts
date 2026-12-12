@@ -85,7 +85,7 @@ import {
 } from "./tournamentSignupListSnapshot";
 
 import { isGroupSubscriptionDiscountQuote, type GroupSubscriptionQuote } from "./groupSubscriptionDiscount";
-import { isChildTournamentExercise, isTournamentSubscriptionDiscountQuote, type TournamentSubscriptionDiscountQuote } from "./tournamentSubscriptionDiscount";
+import { oneTimeTournamentDirection, isTournamentSubscriptionDiscountQuote, type TournamentSubscriptionDiscountQuote } from "./tournamentSubscriptionDiscount";
 
 // B-owned rollout interlock, not a runtime capability signal. Keep DEV/PROD
 // closed until compatible deployed HUB behavior is proven and frontend
@@ -2773,12 +2773,12 @@ export async function apiFetchTournamentVivaCheckout(
 
   const exercise = exerciseResult.data;
   const studio = pickNestedRecord(exercise, ["studio"]);
-  const childTournament = isChildTournamentExercise(exercise);
+  const oneTimeOnly = oneTimeTournamentDirection(exercise, options.tournament);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
   const allowPiterKids = kidsAcademyTraining && isPiterKidsAcademyTraining(exercise);
   const residentDay = isResidentDayTournament(exercise, options.tournament);
   const exactResidentDay = isExactResidentDayTournament(exercise);
-  const customPricing = childTournament || kidsAcademyTraining || residentDay
+  const customPricing = oneTimeOnly || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
@@ -2805,7 +2805,7 @@ export async function apiFetchTournamentVivaCheckout(
       auth: true,
       retries: 1,
     }),
-    childTournament ? null : residentDay ? readVivaTournamentSubscriptionProducts(exerciseId)
+    oneTimeOnly ? null : residentDay ? readVivaTournamentSubscriptionProducts(exerciseId)
       : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
       method: "GET",
       auth: true,
@@ -2813,7 +2813,7 @@ export async function apiFetchTournamentVivaCheckout(
     }),
   ]);
 
-  const clientSubscriptions = childTournament ? [] : filterClientSubscriptionsForExercise(
+  const clientSubscriptions = oneTimeOnly ? [] : filterClientSubscriptionsForExercise(
     normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
     exerciseId,
     exercise,
@@ -2821,7 +2821,7 @@ export async function apiFetchTournamentVivaCheckout(
   const ownership = exactResidentDay
     ? await apiFetchSubscriptions({ includeFinished: true, size: 1000 })
     : null;
-  const clientOneTimes = normalizeVivaProducts(
+  const clientOneTimes = oneTimeOnly === 7583 ? [] : normalizeVivaProducts(
     pickFirstArray(exercise, ["availableClientOneTimes"]),
     "client-one-time",
   );
@@ -2834,7 +2834,7 @@ export async function apiFetchTournamentVivaCheckout(
     ? (residencyOffer && await canOfferNewResidentDayMembership() ? [residencyOffer] : [])
     : catalogSubscriptions;
   const category = resolveSubscriptionCategoryDailyLimitCategoryFromEvent(exercise);
-  if (!childTournament && !kidsAcademyTraining && LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED && (category === "group_training" || category === "tournament")) {
+  if (!oneTimeOnly && !kidsAcademyTraining && LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED && (category === "group_training" || category === "tournament")) {
     // A display candidate only: the gateway re-reads the same actor-owned
     // source and active rule before any discount or payment. Do not mutate the
     // provider's availableClientSubscriptions or offer a subscription visit.
@@ -2997,11 +2997,11 @@ export async function apiFetchTournamentVivaPublicCheckout(
       ? options.tournament
       : {};
   const studio = pickNestedRecord(exercise, ["studio"]);
-  const childTournament = isChildTournamentExercise(exercise);
+  const oneTimeOnly = oneTimeTournamentDirection(exercise, options.tournament);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
   const allowPiterKids = kidsAcademyTraining && isPiterKidsAcademyTraining(exercise);
   const residentDay = isResidentDayTournament(exercise, options.tournament);
-  const customPricing = childTournament || kidsAcademyTraining || residentDay
+  const customPricing = oneTimeOnly || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
@@ -3027,7 +3027,7 @@ export async function apiFetchTournamentVivaPublicCheckout(
       method: "GET",
       retries: 1,
     }),
-    childTournament || residentDay ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
+    oneTimeOnly || residentDay ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
       method: "GET",
       retries: 1,
     }),
@@ -3493,6 +3493,9 @@ function buildTournamentVivaTransactionPayload(
 export async function apiPreviewTournamentVivaTransaction(
   params: CreateTournamentVivaTransactionParams,
 ): Promise<ApiResult<TournamentVivaTransactionPreview>> {
+  if (params.promoCode && oneTimeTournamentDirection(params.exercise, params.tournament) === 7583) {
+    return { data: null, error: { status: 409, message: "На новогодний турнир промокоды не действуют." }, status: 409 };
+  }
   if (params.product.source !== "one-time") {
     return {
       data: null,
@@ -3771,6 +3774,13 @@ export async function apiCreateTournamentVivaTransaction(
     return { data: null, error: { status: 409,
       message: "На индивидуальные/сплит тренировки с испанским тренером подписки не действуют. Выберите разовую оплату." }, status: 409 };
   }
+  const oneTimeOnly = oneTimeTournamentDirection(params.exercise, params.tournament);
+  if (oneTimeOnly === 7583 && (params.product.source !== "one-time" || params.product.type === "SUBSCRIPTION"
+    || params.promoCode || params.product.discountAmount != null || params.product.isCustomTournamentEnergy || params.product.lk1MoneyDiscountCandidate
+    || params.product.tournamentDiscountQuote || params.product.groupDiscountQuote)) {
+    return { data: null, error: { status: 409,
+      message: "На новогодний турнир доступна только разовая оплата без скидок." }, status: 409 };
+  }
   if ((isKidsAcademyTraining(params.exercise) || isKidsAcademyTraining(params.tournament))
     && (params.product.groupDiscountQuote || params.product.tournamentDiscountQuote
       || params.product.lk1MoneyDiscountCandidate || params.product.isCustomTournamentEnergy
@@ -3841,7 +3851,7 @@ export async function apiCreateTournamentVivaTransaction(
     };
   }
   if ((params.product.source === "subscription" || params.product.isCustomTournamentEnergy === true)
-    && isChildTournamentExercise(params.exercise)) {
+    && oneTimeOnly === 7108) {
     return { data: null, error: { status: 409,
       message: "На детский турнир можно записаться только с разовой оплатой." }, status: 409 };
   }
