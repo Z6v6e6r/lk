@@ -8,6 +8,8 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 const routerId = 'lk_subscription_booking_router_20260804';
 const protocolPreimage = 'e2631979117e2f5873400ec2ae0e45e78bff4250873ae6395a9a25e208682c12';
 const routerPreimage = '4c004bd49a37ef75f4751e9d82d7d2554c8ca0aba4916b284c5d6161a4bbae13';
+const liveProtocol = '37bf36eec16d7894ca57cbd39ba7130aaf0eff28f0f0eec9dda2a08eeb40b343';
+const liveRouter = '16d2c9f226bb3dc6a272e283c9376db6ff1e2fa61bbd1aa3dfcdc7f32f81f7a5';
 const sha = value => createHash('sha256').update(value).digest('hex');
 
 export function composeExhaustedPreparedCancel(liveBytes) {
@@ -15,7 +17,7 @@ export function composeExhaustedPreparedCancel(liveBytes) {
   if (!Array.isArray(flow)) throw Error('Expected a Node-RED flow array');
   const routers = flow.filter(n => n.id === routerId);
   const router = routers[0];
-  if (routers.length !== 1 || router.type !== 'function' || router.outputs !== 8
+  if (routers.length !== 1 || router.type !== 'function' || ![8, 9].includes(router.outputs)
     || router.d || router.disabled || typeof router.func !== 'string') throw Error('Cancellation router identity drift');
 
   const start = '// Native, zero-money subscription cancellation.';
@@ -24,10 +26,12 @@ export function composeExhaustedPreparedCancel(liveBytes) {
     throw Error('Cancellation protocol anchors drifted');
   }
   const from = router.func.indexOf(start), to = router.func.indexOf(end);
-  if (to < from || sha(router.func.slice(from, to).trim()) !== protocolPreimage) {
+  const current = sha(router.func.slice(from, to).trim());
+  if (to < from || (current !== protocolPreimage && current !== liveProtocol)) {
     throw Error('Cancellation protocol preimage drift');
   }
-  if (sha(router.func) !== routerPreimage) throw Error('Cancellation router preaccept preimage drift');
+  if (router.outputs !== (current === liveProtocol ? 9 : 8)
+    || sha(router.func) !== (current === liveProtocol ? liveRouter : routerPreimage)) throw Error('Cancellation router preaccept preimage drift');
   const protocol = fs.readFileSync(new URL('./lib/lk1FreeCancellation.mjs', import.meta.url), 'utf8')
     .replace(/^export /gm, '').trim();
   router.func = router.func.slice(0, from) + protocol + '\n\n' + router.func.slice(to);

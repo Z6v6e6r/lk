@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { lk1FreeBegin, lk1FreeBinding, lk1FreeJobKey, lk1FreeReturnedOperation, lk1FreeStep, lk1SeatCandidate } from '../lib/lk1FreeCancellation.mjs';
+import { lk1FreeSubscription, lk1FreeBegin, lk1FreeBinding, lk1FreeJobKey, lk1FreeReturnedOperation, lk1FreeStep, lk1SeatCandidate } from '../lib/lk1FreeCancellation.mjs';
 import { runLk1FreeCancellationJob, createLk1FreeCancellationProvider } from '../lib/lk1FreeCancellationWorker.mjs';
 import { pollNativeSubscriptionCancellation, nativeSubscriptionCancellationVerified } from '../../src/utils/nativeSubscriptionCancellation.ts';
 
@@ -259,4 +259,152 @@ test('Moscow service date is bound to the event, including a UTC previous-day st
   const g=fixture();g.op.serviceDate='2099-11-12';g.db.rows.set(g.op._id,structuredClone(g.op));
   assert.notEqual((await drive(g)).payload.state,'RELEASED');
   assert.equal(g.provider.calls.filter(c=>c.method==='PUT').length,0);
+});
+
+const puts = f => f.provider.calls.filter(c => c.method === 'PUT').length;
+function priorDay(f, attempts = 1) {
+  const old = exhaustedPrepared(f.op);
+  old.lk1.dailyVisitPolicyVersion = 1;
+  old.serviceDate = '2099-11-09';
+  old.lk1.target.startsAt = '2099-11-09T15:00:00Z';
+  old.attempts = old.reclaimCount = attempts;
+  if (!attempts) {
+    for (const key of ['reclaimCount', 'reclaimedAt', 'previousFailure', 'previousFailureAt']) delete old[key];
+    old.updatedAt = old.createdAt;
+    old.leaseUntil = '2099-11-01T11:02:00.000Z';
+  }
+  const guard = { _id: 'lk1-daily-visit:["fixture","subscription","2099-11-09"]',
+    kind: 'LK1_DAILY_VISIT_V1', tenantKey: old.tenantKey, clientSubscriptionId: old.clientSubscriptionId,
+    serviceDate: old.serviceDate, ownerOperationKey: old._id, ownerOperationId: old.operationId };
+  f.db.rows.set(old._id, old);
+  f.db.rows.set(guard._id, guard);
+  return { old, guard };
+}
+function tokenFailure(f) {
+  const { old } = priorDay(f);
+  for (const k of ['reclaimCount', 'reclaimedAt', 'previousFailure', 'previousFailureAt']) delete old[k];
+  Object.assign(old, { state: 'FAILED', upstreamAttemptedAt: old.createdAt, failedAt: old.updatedAt,
+    failure: { statusCode: 503, rawCode: 'VIVA_SERVICE_TOKEN_UNAVAILABLE',
+      message: 'Сервисный токен Viva временно недоступен' } });
+  return old;
+}
+function withGap(gap = 1) {
+  const f = fixture();
+  f.sub.visitsLeft -= gap;
+  Object.assign(f.sub, { status: 'ACTIVE', variant: 'BY_VISITS' });
+  for (const b of f.sub.bookings) b.client = { id: f.op.actorClientId };
+  const request = f.provider.request.bind(f.provider);
+  let reads = 0;
+  f.provider.request = async effect => {
+    const input = await request(effect);
+    if (effect.path.includes('/subscriptions?')) {
+      Object.assign(input.payload, { first: true, number: 0, totalPages: 1 });
+      f.onSnapshot?.(input.payload, ++reads);
+    }
+    return input;
+  };
+  return f;
+}
+
+test('expired tournament closes by full CAS, preserving day owner and unrelated consumption', async () => {
+  for (const n of [0, 1, 3]) {
+    const f = withGap(2), { old, guard } = priorDay(f, n);
+    const original = structuredClone(guard);
+    assert.equal((await drive(f)).payload.state, 'RELEASED');
+    const write = f.db.writes.find(x => x.query._id === old._id);
+    assert.equal(write.query.$expr.$eq[1].$literal.state, 'PREPARED');
+    assert.equal(old.failure.rawCode, 'LK1_PAST_TOURNAMENT_NOT_DISPATCHED');
+    assert.equal(lk1SeatCandidate(old), false);
+    assert.deepEqual(f.db.rows.get(guard._id), original);
+    assert.equal(puts(f), 1);
+    const op = f.db.rows.get(f.op._id);
+    assert.equal(op.lk1.freeCancellationReturn.before.gap, 2);
+    assert.equal(op.lk1.freeCancellationReturn.after.gap, 2);
+    assert.ok(lk1FreeReturnedOperation(op));
+    op.lk1.freeCancellationReturn.after.gap = 1;
+    assert.equal(lk1FreeReturnedOperation(op), false);
+  }
+});
+test('unknown ownership, fresh, same day, admission and ambiguous effects block before intent', async () => {
+  for (const change of [
+    (x, g) => { g.ownerOperationId = 'different'; }, (x, g) => { g.recovery = {}; },
+    (x, g, f) => f.db.rows.delete(g._id), x => { x.tournamentAdmission = {}; },
+    x => { x.tournamentAbort = {}; }, x => { x.lk1.bookingAttemptedAt = instant; },
+    x => { x.previousFailure = { statusCode: 503 }; }, x => { x.upstreamAttemptedAt = instant; },
+    x => { x.leaseUntil = instant; }, x => { x.lk1.rule.productId = 'foreign'; },
+    x => { x.reclaimedAt = x.updatedAt = instant; }, x => { x.lk1.visitJob = {}; },
+    x => { x.serviceDate = '2099-11-11'; x.lk1.target.startsAt = '2099-11-10T21:15:00Z'; },
+    x => { x.state = 'PENDING_CONFIRMATION'; },
+  ]) {
+    const f = fixture(), { old, guard } = priorDay(f);
+    change(old, guard, f);
+    const before = structuredClone(old);
+    assert.equal((await drive(f)).payload.details.code, 'LK1_FREE_CANCEL_VISIT_IN_FLIGHT', String(change));
+    assert.deepEqual(old, before); assert.equal(puts(f), 0);
+  }
+});
+test('a late admission defeats the snapshot CAS and never allows SERVICE', async () => {
+  const f = fixture(), { old } = priorDay(f);
+  const write = f.db.updateOne.bind(f.db);
+  f.db.updateOne = (q, ...args) => {
+    if (q._id === old._id) old.tournamentAdmission = { state: 'GRANTED' };
+    return write(q, ...args);
+  };
+  assert.equal((await drive(f)).status, 202);
+  assert.equal(old.state, 'PREPARED'); assert.equal(puts(f), 0);
+});
+test('only the exact legacy local token rejection is inert, other 503s remain unknown', async () => {
+  const f = fixture(), failed = tokenFailure(f), before = structuredClone(failed);
+  assert.equal((await drive(f)).payload.state, 'RELEASED');
+  assert.deepEqual(failed, before); assert.equal(puts(f), 1);
+  for (const change of [x => { x.failure.rawCode = 'UPSTREAM_UNAVAILABLE'; },
+    x => { x.failure.message = 'unknown'; }, x => { x.tournamentAdmission = {}; },
+    x => { x.correlationId = 'unknown'; }, x => { x.lk1.visitJob = {}; }, x => { x.attempts++; },
+    x => { x.actorClientId = 'different'; }, x => { x.state = 'PENDING_CONFIRMATION'; }]) {
+    const other = fixture(); change(tokenFailure(other));
+    assert.equal((await drive(other)).status, 409); assert.equal(puts(other), 0);
+  }
+});
+
+test('missing history never expands the strict non-native reader or authorizes inconsistent evidence', async () => {
+  for (const change of [
+    p => { p.first = false; }, p => { p.totalPages = 2; }, p => { p.totalElements++; },
+    (p, r) => { r.bookings[0].paymentMethod = 'CARD'; }, (p, r) => { r.bookings[1].status = 'CANCELLED'; },
+    (p, r) => { r.variant = 'UNKNOWN'; }, (p, r) => { r.status = 'EXPIRED'; },
+    (p, r) => { r.visitsLeft = r.visitsTotal; }, (p, r) => { r.bookings[1].id = 'booking'; },
+    (p, r) => { r.bookings[0].exerciseId = 'wrong'; }, (p, r) => { r.bookings[0].client.id = 'foreign'; },
+    (p, r) => { r.bookings[1].clientSubscriptionId = 'foreign'; }, (p, r) => { r.bookings[1].cancelled = true; },
+    (p, r, n) => { if (n === 2) r.visitsLeft--; }, (p, r, n) => { if (n === 2) r.bookings[1].id = 'other'; },
+  ]) {
+    const f = withGap();
+    f.onSnapshot = (p, n) => {
+      assert.equal(lk1FreeSubscription(p, lk1FreeBinding(f.op), 'product'), null);
+      change(p, p.content[0], n);
+    };
+    assert.equal((await drive(f)).payload.details.code, 'LK1_FREE_CANCEL_BASELINE_UNAVAILABLE', String(change));
+    assert.equal(puts(f), 0);
+  }
+});
+test('restart after lost ACK verifies only the original credit, never fills gaps or repeats PUT', async () => {
+  for (const changed of [false, true]) {
+    const f = withGap(3);
+    f.provider.putMode = 'LOST_ACK';
+    assert.equal((await drive(f)).status, 202);
+    if (changed) f.sub.visitsLeft++;
+    const result = await runLk1FreeCancellationJob({ job: structuredClone(jobOf(f)), operations: f.db,
+      provider: f.provider, now: () => instant });
+    assert.equal(result.state, changed ? 'PENDING_CONFIRMATION' : 'RELEASED');
+    assert.equal(puts(f), 1);
+    assert.equal(f.db.rows.get(f.op._id).state, changed ? 'CONFIRMED' : 'RELEASED');
+  }
+});
+test('conflicting payment or cancellation metadata after dispatch prevents release without a second PUT', async () => {
+  for (const change of [{ bookingStatus: 'CANCELLED' }, { state: 'CANCELED' }, { paymentMethod: 'CARD' }]) {
+    const f = withGap();
+    f.provider.afterPut = () => Object.assign(f.sub.bookings[0], change);
+    assert.equal((await drive(f)).status, 202);
+    assert.equal((await drive(f)).status, 202);
+    assert.equal(f.db.rows.get(f.op._id).state, 'CONFIRMED');
+    assert.equal(puts(f), 1);
+  }
 });
