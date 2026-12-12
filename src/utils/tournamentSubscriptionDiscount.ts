@@ -9,6 +9,19 @@ export function isChildTournamentExercise(exercise: Record<string, unknown> | nu
   return directionId === 7108 || directionId === "7108";
 }
 
+export function hasTournamentExerciseStarted(exercise: Record<string, unknown>, now = Date.now()): boolean {
+  for (const value of [exercise.timeFrom, exercise.startsAt, exercise.startAt, exercise.fromTime]) {
+    if (value == null) continue;
+    if (typeof value !== "string") return false;
+    const startsAt = Date.parse(value);
+    if (!Number.isFinite(startsAt)) continue;
+    // The preview uses the first parseable alias. Leave timestamps without an explicit
+    // offset to the server so a browser in another time zone cannot close them early.
+    return /T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(value.trim()) && startsAt <= now;
+  }
+  return false;
+}
+
 export interface TournamentSubscriptionDiscountQuote extends SubscriptionEventDiscountQuote {
   kind: "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1";
 }

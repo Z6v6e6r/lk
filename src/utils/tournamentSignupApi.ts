@@ -81,7 +81,7 @@ import { matchGroupVisit, type GroupVisit } from "./groupVisitConfirmation";
 import { pollSubscriptionBookingConfirmation } from "./subscriptionBookingConfirmation";
 
 import { isGroupSubscriptionDiscountQuote, type GroupSubscriptionQuote } from "./groupSubscriptionDiscount";
-import { isChildTournamentExercise, isTournamentSubscriptionDiscountQuote, type TournamentSubscriptionDiscountQuote } from "./tournamentSubscriptionDiscount";
+import { hasTournamentExerciseStarted, isChildTournamentExercise, isTournamentSubscriptionDiscountQuote, type TournamentSubscriptionDiscountQuote } from "./tournamentSubscriptionDiscount";
 
 // B-owned rollout interlock, not a runtime capability signal. Keep DEV/PROD
 // closed until compatible deployed HUB behavior is proven and frontend
@@ -2717,6 +2717,7 @@ export async function apiFetchTournamentVivaCheckout(
   let discountPreview: TournamentVivaCheckout["discountPreview"];
   if (preview && !preview.signal.aborted && previewSession && previewSession === readAuthToken()
     && profileResult.data.id && !childTournament && !kidsAcademyTraining
+    && (preview.kind !== "TOURNAMENT" || !hasTournamentExerciseStarted(exercise))
     && !isSpanishTrainingExercise(exercise) && !isTopokratyExercise(exercise)) {
     const isSameSession = () => previewSession === readAuthToken();
     discountPreview = preview.kind === "TOURNAMENT"

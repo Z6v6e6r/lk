@@ -182,6 +182,11 @@ if (ctx.step === 'groupExercise') {
   const start = Date.parse(canonical.eventStartsAt(exercise));
   const duration = canonical.eventDurationMinutes(exercise);
   const targetUnresolved = reason => {
+    if (reason === 'target_not_future' && eventRoute.category === 'tournament') {
+      ctx.quotes = [];
+      ctx.done = true;
+      return out(4);
+    }
     const upstreamStatus = Number(msg.statusCode);
     ctx.errorDetails = { reason,
       upstreamStatus: Number.isInteger(upstreamStatus) && upstreamStatus >= 100 && upstreamStatus <= 599

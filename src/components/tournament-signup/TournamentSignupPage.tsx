@@ -46,6 +46,7 @@ import {
 } from "../../utils/tournamentSignupApi";
 import {
   buildTournamentSubscriptionDiscountProduct,
+  hasTournamentExerciseStarted,
   isChildTournamentExercise,
   isTournamentSubscriptionDiscountQuote,
   matchTournamentSubscriptionDiscount,
@@ -1099,6 +1100,10 @@ export default function TournamentSignupPage({
     setDiscountLoading(false);
     if (childTournament || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
       || !selectedExerciseId || !checkout?.profile?.id || checkout.customPricing) return;
+    if (hasTournamentExerciseStarted(checkout.exercise)) {
+      setDiscountResolvedFor(discountContextKey);
+      return;
+    }
     const controller = new AbortController();
     const actorId = checkout.profile.id;
     const resolvedFor = discountContextKey;

@@ -90,7 +90,7 @@ function exercisePreview(change = {}, category = 'TOURNAMENT', status = 200) {
   return { msg, ctx, ports };
 }
 
-test('event target diagnostics identify every guard without weakening the refusal', () => {
+test('event target diagnostics preserve refusals and return an empty preview for a started tournament', () => {
   const cases = [[null, 200, 'target_missing'], [{}, 502, 'target_upstream_error'], [{ id: 'other' }, 200, 'target_identity'],
     [{ category: 'other' }, 200, 'target_category'], [{ startsAt: 'invalid' }, 200, 'target_start_invalid'],
     [{ startsAt: '2000-01-01T00:00:00Z' }, 200, 'target_not_future'], [{ duration: 0 }, 200, 'target_duration'],
@@ -101,17 +101,25 @@ test('event target diagnostics identify every guard without weakening the refusa
     for (const [patch, status, reason] of cases) {
       const { msg, ctx, ports } = exercisePreview(patch, category, status);
       assert.equal(ports[4], msg);
-      assert.equal(ctx.statusCode, 503);
-      assert.equal(ctx.errorDetails.reason, reason);
-      assert.equal(ctx.errorDetails.upstreamStatus, status);
-      assert.equal(ctx.error, `${category === 'TOURNAMENT' ? 'TOURNAMENT' : 'GROUP'}_DISCOUNT_TARGET_UNRESOLVED`);
       const warnings = [];
       const diagnosticEvents = [];
       const observer = createDiagnostics({ sink: event => diagnosticEvents.push(event) });
       new Function('msg', 'node', 'global', final)(msg, { warn: x => warnings.push(JSON.parse(x)) }, { get: () => observer });
-      assert.equal(msg.statusCode, 503);
       assert.deepEqual(warnings, []);
       const refusal = diagnosticEvents.find(event => event.outcome === 'refused');
+      if (category === 'TOURNAMENT' && reason === 'target_not_future') {
+        assert.equal(ctx.done, true);
+        assert.equal(ctx.error, undefined);
+        assert.equal(msg.statusCode, 200);
+        assert.deepEqual(msg.payload.quotes, []);
+        assert.equal(refusal, undefined);
+        continue;
+      }
+      assert.equal(ctx.statusCode, 503);
+      assert.equal(ctx.errorDetails.reason, reason);
+      assert.equal(ctx.errorDetails.upstreamStatus, status);
+      assert.equal(ctx.error, `${category === 'TOURNAMENT' ? 'TOURNAMENT' : 'GROUP'}_DISCOUNT_TARGET_UNRESOLVED`);
+      assert.equal(msg.statusCode, 503);
       assert.equal(refusal.reason, reason);
       assert.equal(refusal.upstreamStatus, status);
       for (const privateValue of ['fixture-room', 'fixture-event', 'fixture-studio']) {
