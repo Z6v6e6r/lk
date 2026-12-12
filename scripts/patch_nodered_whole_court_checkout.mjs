@@ -29,14 +29,19 @@ const libs = [
   { var: 'nodeUrl', module: 'url' },
 ];
 
-export function wholeCourtCheckoutSource(name) {
+export function wholeCourtCheckoutSource(name, { stop = false } = {}) {
   if (!['verify', 'router'].includes(name)) throw new Error('WHOLE_COURT_NODE_UNKNOWN');
   return [
     read('./nodered_booked_operation_receiver_nodes/_booked_operation_delegation_prelude.js'),
     read('./nodered_game_create_preparation_nodes/_game_create_preparation_contract.js'),
     'const lk1CourtMasterServices = ' + JSON.stringify(gameCreateServiceTable) + ';',
     parseVivaTimestamp.toString(),
+    read('./nodered_level_game_nodes/rule.js'),
     read('./nodered_whole_court_checkout_nodes/contract.js'),
+    ...(name === 'router' ? [
+      'const wholeCourtStopped = () => ' + Boolean(stop) + ';',
+      read('./nodered_level_game_nodes/wholeCourtAdmission.js'),
+    ] : []),
     read('./nodered_whole_court_checkout_nodes/' + name + '.js'),
   ].join('\n');
 }
