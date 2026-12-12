@@ -34,6 +34,71 @@ export const lk1FreeBinding = op => ({ tenantKey: op.tenantKey, actorClientId: o
   clientSubscriptionId: op.clientSubscriptionId, bookingId: op.bookingId || null, exerciseId: op.exerciseId,
   operationKey: op._id, operationId: op.operationId, serviceDate: op.serviceDate,
   fingerprint: op.lk1.fingerprint });
+
+// The booking gateway exhausts reclaim at five attempts. Each reclaim increments
+// both counters, but preaccept increments only attempts before any provider write.
+// Accept only the old quote/reclaim shape, so added fields (including any lease,
+// booking, debit or managed operation evidence) require separate reconciliation.
+const exhaustedPreparedFields = new Set(['_id', 'tenantKey', 'actorClientId', 'clientSubscriptionId',
+  'operationId', 'exerciseId', 'serviceDate', 'category', 'state', 'attempts', 'lk1', 'createdAt',
+  'updatedAt', 'previousFailure', 'previousFailureAt', 'reclaimCount', 'reclaimedAt']);
+const exhaustedPreparedLk1Fields = new Set(['rule', 'purchaseDate', 'target', 'fingerprint',
+  'dailyVisitPolicyVersion', 'decision']);
+const exhaustedPreparedCode = 'LK1_PREPARED_ATTEMPTS_EXHAUSTED';
+export function lk1FreeExhaustedPrepared(o, binding, at) {
+  if (o?.state !== 'PREPARED' || o.tenantKey !== binding.tenantKey || o.actorClientId !== binding.actorClientId
+    || o.clientSubscriptionId !== binding.clientSubscriptionId || o.attempts !== 5 || o.reclaimCount !== 5
+    || o.previousFailure !== null || o.previousFailureAt !== null || o.reclaimedAt !== o.updatedAt
+    || !Object.keys(o).every(k => exhaustedPreparedFields.has(k))
+    || !lk1FreeNativeOperation({ ...o, bookingId: 'not-dispatched' })
+    || !Object.keys(o.lk1).every(k => exhaustedPreparedLk1Fields.has(k))) return false;
+  const created = Date.parse(o.createdAt), updated = Date.parse(o.updatedAt);
+  return Number.isFinite(created) && created <= updated && Date.parse(at) - updated >= 30 * 60_000;
+}
+
+// Only local attempts which never reached a write can be retired. A daily
+// guard remains owned by the original operation, including after this CAS.
+const pastTournamentCode = 'LK1_PAST_TOURNAMENT_NOT_DISPATCHED';
+const localVisitFields = ['_id', 'tenantKey', 'actorClientId', 'clientSubscriptionId',
+  'operationId', 'exerciseId', 'serviceDate', 'category', 'state', 'attempts', 'lk1', 'createdAt', 'updatedAt'];
+const freeInstant = v => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+function localVisitSibling(o, s, at) {
+  return !s.seatOnly && s.job?.phase === 'QUEUED' && s.job.method === 'SERVICE'
+    && o.tenantKey === s.tenantKey && o.actorClientId === s.actorClientId
+    && o.clientSubscriptionId === s.binding.clientSubscriptionId && o.exerciseId !== s.binding.exerciseId
+    && o.operationId !== s.binding.operationId && o.serviceDate !== s.binding.serviceDate
+    && o.lk1?.dailyVisitPolicyVersion === 1 && o.lk1.rule?.productId === s.op.lk1.rule.productId
+    && lk1FreeNativeOperation({ ...o, bookingId: 'not-dispatched' })
+    && Object.keys(o.lk1).every(k => exhaustedPreparedLk1Fields.has(k))
+    && freeInstant(o.createdAt) && freeInstant(o.updatedAt) && o.createdAt <= o.updatedAt
+    && Date.parse(at) - Date.parse(o.updatedAt) >= 30 * 60_000;
+}
+function pastTournament(o, s, at) {
+  if (o.state !== 'PREPARED' || o.category !== 'tournament' || !localVisitSibling(o, s, at)
+    || !(o.serviceDate < lk1FreeServiceDate(at)) || !(o.serviceDate < s.binding.serviceDate)) return false;
+  const prior = o.rejoinPredecessor;
+  if (prior !== undefined && (!lk1FreeObject(prior) || !lk1FreeText(prior.operationId)
+    || !lk1FreeText(prior.rootOperationId) || !freeInstant(prior.releasedAt) || prior.releasedAt > o.createdAt
+    || !Object.keys(prior).every(k => ['operationId', 'rootOperationId', 'bookingId', 'releaseOperationId', 'releasedAt'].includes(k)))) return false;
+  if (o.attempts === 0) return o.createdAt === o.updatedAt && freeInstant(o.leaseUntil)
+    && Date.parse(o.leaseUntil) === Date.parse(o.createdAt) + 120_000
+    && Object.keys(o).every(k => localVisitFields.includes(k) || k === 'leaseUntil' || k === 'rejoinPredecessor');
+  return Number.isSafeInteger(o.attempts) && o.attempts > 0 && o.attempts <= 5 && o.attempts === o.reclaimCount
+    && o.reclaimedAt === o.updatedAt && o.previousFailure === null && o.previousFailureAt === null
+    && Object.keys(o).every(k => exhaustedPreparedFields.has(k) || k === 'rejoinPredecessor');
+}
+// The legacy gateway set upstreamAttemptedAt on preaccept. Its local token
+// failure was persisted before POST. A provider 503 instead stays pending.
+function failedBeforeDispatch(o, s, at) {
+  return o.state === 'FAILED' && ['group_training', 'tournament'].includes(o.category)
+    && o.attempts === 1 && localVisitSibling(o, s, at)
+    && freeInstant(o.upstreamAttemptedAt) && o.createdAt <= o.upstreamAttemptedAt
+    && o.upstreamAttemptedAt <= o.failedAt && o.failedAt === o.updatedAt
+    && Object.keys(o).every(k => localVisitFields.includes(k) || ['failure', 'failedAt', 'upstreamAttemptedAt'].includes(k))
+    && lk1FreeSame(o.failure, { statusCode: 503, rawCode: 'VIVA_SERVICE_TOKEN_UNAVAILABLE',
+      message: 'Сервисный токен Viva временно недоступен' });
+}
+
 export const lk1FreeSame = (a, b) => lk1FreeObject(a) && lk1FreeObject(b)
   && Object.keys(a).sort().join(',') === Object.keys(b).sort().join(',')
   && Object.keys(a).every(k => a[k] === b[k]);
@@ -57,6 +122,11 @@ export function lk1FreeBooking(value, b) {
   return { cancelled };
 }
 export function lk1FreeSubscription(payload, b, productId) {
+  return freeVisitSnapshot(payload, b, productId, false);
+}
+// A historical debit without a visible booking is never returned here. Only
+// explicit native SERVICE can compare two complete, identically bound reads.
+function freeVisitSnapshot(payload, b, productId, allowGap) {
   const rows = Array.isArray(payload) ? payload : payload?.content;
   if (!Array.isArray(rows) || rows.length >= 200 || (!Array.isArray(payload)
     && (payload.last !== true || (payload.totalElements !== undefined && payload.totalElements !== rows.length)))) return null;
@@ -65,10 +135,22 @@ export function lk1FreeSubscription(payload, b, productId) {
   const row = matches[0], total = row.visitsTotal, left = row.visitsLeft;
   if (row.product?.id !== productId || !Number.isSafeInteger(total) || !Number.isSafeInteger(left)
     || total < 1 || left < 0 || left > total || !Array.isArray(row.bookings)
-    || row.bookings.length !== total - left || row.bookings.length > 1000) return null;
+    || row.bookings.length > 1000) return null;
+  const gap = total - left - row.bookings.length;
+  const agrees = (values, expected) => values.every(value => value == null || value === expected);
+  if (gap !== 0 && (!allowGap || gap < 0 || payload.first !== true || payload.number !== 0
+    || payload.totalPages !== 1 || payload.totalElements !== rows.length || payload.last !== true
+    || row.variant !== 'BY_VISITS' || row.status !== 'ACTIVE'
+    || !agrees([row.id, row.clientSubscriptionId], b.clientSubscriptionId)
+    || !agrees([row.clientId, row.client?.id, row.client?.clientId], b.actorClientId))) return null;
   const consumptions = [];
   for (const item of row.bookings) {
     const id = lk1FreeText(item?.id || item?.bookingId);
+    if (gap && (!id || item.id !== id || !lk1FreeText(item.exerciseId)
+      || item.client?.id !== b.actorClientId || item.clientSubscriptionId !== b.clientSubscriptionId
+      || item.paymentType !== 'SUBSCRIPTION' || item.isCancelled !== false
+      || lk1FreeBooking(item, { ...b, bookingId: id,
+        exerciseId: id === b.bookingId ? b.exerciseId : item.exerciseId })?.cancelled !== false)) return null;
     if (!id || (item.id && item.bookingId && item.id !== item.bookingId)
       || (item.clientSubscriptionId && item.clientSubscriptionId !== b.clientSubscriptionId)
       || (item.client?.id && item.client.id !== b.actorClientId)
@@ -77,7 +159,7 @@ export function lk1FreeSubscription(payload, b, productId) {
   }
   if (new Set(consumptions.map(x => x[0])).size !== consumptions.length) return null;
   consumptions.sort((a, z) => a[0].localeCompare(z[0]));
-  return { total, left, targetPresent: consumptions.some(x => x[0] === b.bookingId),
+  return { total, left, ...(gap ? { gap } : {}), targetPresent: consumptions.some(x => x[0] === b.bookingId),
     other: JSON.stringify(consumptions.filter(x => x[0] !== b.bookingId)) };
 }
 export function lk1FreeReturnedOperation(op) {
@@ -90,12 +172,13 @@ export function lk1FreeReturnedOperation(op) {
     && p.verifiedAt === op.releasedAt && Number.isFinite(Date.parse(p.verifiedAt))
     && p.before?.targetPresent === true && p.after?.targetPresent === false
     && Number.isSafeInteger(p.before.left) && p.after.left === p.before.left + 1
-    && p.before.total === p.after.total && p.before.other === p.after.other
+    && p.before.total === p.after.total && p.before.other === p.after.other && p.before.gap === p.after.gap
     && op.releaseBookingId === op.bookingId && op.releasedBookingIds?.includes(op.bookingId);
 }
 // Calendar occupancy is separate from a SERVICE/refund receipt. A new quote
 // spends the actual provider balance; missing credits remain recovery evidence.
 export function lk1SeatCandidate(op) {
+  if (op?.tournamentAbort !== undefined || op?.failure?.rawCode === pastTournamentCode) return false;
   if (!op || ['createAttemptedAt', 'bookingAttemptedAt', 'transactionAttemptedAt', 'transactionIntent', 'checkout',
     'managedSubscriptionInstanceId', 'managedEntitlementOperationId', 'managedJoinV2', 'lk2LegacyJoin']
     .some(k => op[k] != null) || op.activationState === 'PENDING') return false;
@@ -116,7 +199,7 @@ export function lk1SeatCandidate(op) {
   const noDispatch = ['bookingId', 'upstreamBookingId', 'acceptedAt', 'correlationId', 'visitJob',
     'transactionId', 'managedEntitlementOperationId', 'managedJoinV2', 'lk2LegacyJoin']
     .every(k => op?.[k] == null);
-  return !!(op?.state === 'FAILED' && noDispatch
+  return !!(op?.state === 'FAILED' && noDispatch && op.failure?.rawCode !== exhaustedPreparedCode
     && Number.isInteger(op.failure?.statusCode) && op.failure.statusCode >= 400 && op.failure.statusCode < 500
     && ['createAttemptedAt', 'bookingAttemptedAt', 'transactionAttemptedAt', 'transactionId',
       'transactionIntent', 'checkout', 'visitJob'].every(k => op.lk1?.[k] == null)
@@ -199,6 +282,8 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
     return get('booking_page', `/api/v1/exercises/${encodeURIComponent(s.binding.exerciseId)}/bookings?showCancelled=true&size=200&page=0`);
   };
   const finalizeJob = () => update('done_ack', jobQuery(), { $set: { phase: 'DONE', updatedAt: at, completedAt: at } });
+  const pendingOperations = () => find('pending_operations', { tenantKey: s.tenantKey,
+    clientSubscriptionId: s.binding.clientSubscriptionId, 'lk1.decision.subscriptionVisitCount': 1 });
   const seatBooking = () => {
     if (s.bookingId) return get('seat_booking', `/api/v1/clients/${encodeURIComponent(s.actorClientId)}/bookings/${encodeURIComponent(s.bookingId)}`);
     s.seatPage = { page: 0, count: 0 };
@@ -325,8 +410,7 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
     s.lock = v[0];
     if (s.lock.ownerJobKey === s.job._id && s.seatOnly) return find('seat_guard', {
       _id: `lk1-daily-visit:${JSON.stringify([s.tenantKey, s.binding.clientSubscriptionId.toLowerCase(), s.binding.serviceDate])}` });
-    if (s.lock.ownerJobKey === s.job._id) return find('pending_operations', { tenantKey: s.tenantKey,
-      clientSubscriptionId: s.binding.clientSubscriptionId, 'lk1.decision.subscriptionVisitCount': 1 });
+    if (s.lock.ownerJobKey === s.job._id) return pendingOperations();
     return find('lock_owner', { _id: s.lock.ownerJobKey });
   }
   if (s.stage === 'lock_owner') {
@@ -342,22 +426,57 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
       && guard.ownerOperationId === s.op.operationId && guard.tenantKey === s.tenantKey
       && guard.clientSubscriptionId === s.binding.clientSubscriptionId.toLowerCase()
       && guard.serviceDate === s.binding.serviceDate;
-    return find('pending_operations', { tenantKey: s.tenantKey,
-      clientSubscriptionId: s.binding.clientSubscriptionId, 'lk1.decision.subscriptionVisitCount': 1 });
+    return pendingOperations();
   }
   if (s.stage === 'pending_operations') {
-    if (!Array.isArray(v) || v.length > 1000) return pending('LK1_FREE_CANCEL_LEDGER_INCOMPLETE');
+    if (!Array.isArray(v) || v.length > 1000 || !v.every(lk1FreeObject)) return pending('LK1_FREE_CANCEL_LEDGER_INCOMPLETE');
     const reservation = o => s.seatOnly && s.seatGuardOwned && o.state === 'PREPARED'
       && o.actorClientId === s.actorClientId && o.serviceDate === s.binding.serviceDate
       && !o.upstreamAttemptedAt && !o.bookingId && !o.upstreamBookingId
       && ['createAttemptedAt', 'bookingAttemptedAt', 'transactionAttemptedAt', 'visitJob'].every(k => !o.lk1?.[k]);
-    const unsafe = v.some(o => o._id !== s.op._id && !reservation(o) && (!['CONFIRMED', 'RELEASED', 'FAILED'].includes(o.state)
+    const unsafe = v.filter(o => o._id !== s.op._id && !reservation(o) && !failedBeforeDispatch(o, s, at)
+      && (!['CONFIRMED', 'RELEASED', 'FAILED'].includes(o.state)
       || o.lk1?.visitJob && !['DEBIT_CONFIRMED', 'RETURN_CONFIRMED', 'DEBIT_REJECTED', 'CANCELLED_BEFORE_DEBIT'].includes(o.lk1.visitJob.phase)
       || o.state === 'FAILED' && o.upstreamAttemptedAt && !(o.failure?.statusCode >= 400 && o.failure.statusCode < 500)));
-    if (unsafe) return decline('LK1_FREE_CANCEL_VISIT_IN_FLIGHT');
+    if (unsafe.length) {
+      if (s.seatOnly || s.job.phase !== 'QUEUED' || (s.preparedClosures || 0) >= 8
+        || unsafe.some(o => !lk1FreeExhaustedPrepared(o, s.binding, at) && !pastTournament(o, s, at))) return decline('LK1_FREE_CANCEL_VISIT_IN_FLIGHT');
+      const o = unsafe[0];
+      s.exhaustedPrepared = o;
+      return find('exhausted_prepared_guard', {
+        _id: `lk1-daily-visit:${JSON.stringify([o.tenantKey, o.clientSubscriptionId.toLowerCase(), o.serviceDate])}`,
+      });
+    }
     if (s.seatOnly && s.op.lk1?.transactionId) return get('seat_transaction', `/api/v1/transactions/${encodeURIComponent(s.op.lk1.transactionId)}`);
     if (s.seatOnly) return seatBooking();
     return get('options', `/api/v1/clients/${encodeURIComponent(s.actorClientId)}/bookings/${encodeURIComponent(s.bookingId)}/cancel`);
+  }
+  if (s.stage === 'exhausted_prepared_guard') {
+    if (!Array.isArray(v) || v.length > 1) return pending('LK1_FREE_CANCEL_LEDGER_INCOMPLETE');
+    const o = s.exhaustedPrepared;
+    const past = pastTournament(o, s, at);
+    const ownedGuard = v.length === 1 && lk1FreeSame(v[0], {
+      _id: `lk1-daily-visit:${JSON.stringify([o.tenantKey, o.clientSubscriptionId.toLowerCase(), o.serviceDate])}`,
+      kind: 'LK1_DAILY_VISIT_V1', tenantKey: o.tenantKey, clientSubscriptionId: o.clientSubscriptionId.toLowerCase(),
+      serviceDate: o.serviceDate, ownerOperationKey: o._id, ownerOperationId: o.operationId,
+    });
+    if (v.length ? !past || !ownedGuard : !lk1FreeExhaustedPrepared(o, s.binding, at)) {
+      return decline('LK1_FREE_CANCEL_VISIT_IN_FLIGHT');
+    }
+    // The provider path must win its own PREPARED CAS before sending anything.
+    // Seal this exact preimage so a concurrent continuation cannot do so.
+    return update('exhausted_prepared_ack', { _id: o._id, $expr: { $eq: ['$$ROOT', { $literal: o }] } }, {
+      $set: { state: 'FAILED', updatedAt: at, failedAt: at, failure: {
+        statusCode: 409, rawCode: past ? pastTournamentCode : exhaustedPreparedCode,
+        message: past ? 'Турнир прошёл до отправки заявки в Viva.' : 'Попытки записи исчерпаны до отправки запроса в Viva.',
+      } },
+    });
+  }
+  if (s.stage === 'exhausted_prepared_ack') {
+    if (!ack(v)) return pending('LK1_FREE_CANCEL_READ_UNAVAILABLE');
+    s.preparedClosures = (s.preparedClosures || 0) + 1;
+    delete s.exhaustedPrepared;
+    return pendingOperations();
   }
   if (s.stage === 'seat_transaction') {
     const l = s.op.lk1, t = l.transactionIntent;
@@ -443,9 +562,17 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
     if (lk1FreeBooking(v, s.binding)?.cancelled !== false) return decline('LK1_FREE_CANCEL_ACTIVE_BOOKING_UNVERIFIED');
     return subscriptions('baseline');
   }
-  if (s.stage === 'baseline') {
-    const snap = lk1FreeSubscription(v, s.binding, s.op.lk1.rule.productId);
-    if (!snap || !snap.targetPresent) return decline('LK1_FREE_CANCEL_BASELINE_UNAVAILABLE');
+  if (s.stage === 'baseline' || s.stage === 'baseline_recheck') {
+    const allowGap = !s.seatOnly && s.job.method === 'SERVICE' && s.job.phase === 'QUEUED'
+      && ['tournament', 'group_training'].includes(s.op.category);
+    const snap = freeVisitSnapshot(v, s.binding, s.op.lk1.rule.productId, allowGap);
+    if (!snap?.targetPresent || (s.stage === 'baseline_recheck' && !lk1FreeSame(s.baseline, snap))) {
+      return decline('LK1_FREE_CANCEL_BASELINE_UNAVAILABLE');
+    }
+    if (snap.gap && s.stage === 'baseline') {
+      s.baseline = snap;
+      return subscriptions('baseline_recheck');
+    }
     s.baseline = snap; s.intentAt = at;
     return update('intent_ack', jobQuery(), { $set: { phase: 'CANCEL_INTENT', updatedAt: at,
       dispatchAt: at, baseline: snap, optionsVerifiedAt: at } });
@@ -464,8 +591,9 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
     return subscriptions('returned_subscription');
   }
   if (s.stage === 'returned_subscription') {
-    const after = lk1FreeSubscription(v, s.binding, s.op.lk1.rule.productId), before = s.job.baseline;
-    if (!before || !after || !before.targetPresent || after.targetPresent || after.total !== before.total
+    const before = s.job.baseline;
+    const after = freeVisitSnapshot(v, s.binding, s.op.lk1.rule.productId, !!before?.gap);
+    if (!before || !after || after.gap !== before.gap || !before.targetPresent || after.targetPresent || after.total !== before.total
       || after.left !== before.left + 1 || after.other !== before.other) return pending('LK1_FREE_CANCEL_RETURN_UNVERIFIED');
     const proof = { schemaVersion: 1, method: 'SERVICE', count: 1, jobKey: s.job._id, requestId: s.job.requestId,
       binding: s.binding, before, after, verifiedAt: at };
