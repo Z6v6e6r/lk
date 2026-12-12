@@ -133,6 +133,15 @@ const errorCases: Array<{
     message: /нет свободных мест/,
   },
   {
+    id: "EDGE-CREATE-CANCELLED-BOOKING",
+    action: "CREATE_GAME",
+    apiError: error("LK1_CREATE_REPLAY_BOOKING_CANCELLED", 409, "Предыдущая бронь отменена. Выберите другое время."),
+    expected: "ACTION_UNAVAILABLE",
+    retryable: false,
+    continueWithoutSubscription: false,
+    message: /^Предыдущая бронь отменена\. Выберите другое время\.$/,
+  },
+  {
     id: "EDGE-STALE",
     action: "CREATE_GAME",
     apiError: error("REVISION_CONFLICT"),
