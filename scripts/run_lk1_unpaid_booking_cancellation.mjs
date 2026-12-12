@@ -5,7 +5,7 @@ import { createLk1VivaCancellationProvider, reconcileLk1UnpaidBooking,
   isValidLk1ZonedInstant, buildLk1UnpaidScanQuery } from './lib/lk1UnpaidBookingCancellation.mjs';
 import { createLk1VivaServiceToken } from './lib/lk1VivaServiceToken.mjs';
 import { createLk1LiveGatewayGuard } from './lib/lk1LiveGatewayGuard.mjs';
-import { openLk1UnpaidScanCursor, scanLk1UnpaidPage } from './lib/lk1UnpaidScanCursor.mjs';
+import { acquireLk1UnpaidScanLock, openLk1UnpaidScanCursor, scanLk1UnpaidPage } from './lib/lk1UnpaidScanCursor.mjs';
 import { lk1FreePending } from './lib/lk1FreeCancellation.mjs';
 import { createLk1FreeCancellationProvider, runLk1FreeCancellationJob } from './lib/lk1FreeCancellationWorker.mjs';
 
@@ -37,6 +37,15 @@ if (mode === 'OFF') { process.stdout.write('{"mode":"OFF"}\n'); process.exit(0);
 if (!isValidLk1ZonedInstant(cohortFrom) || !/^[A-Za-z0-9_-]{1,64}$/.test(tenantKey || '')) throw new Error('COHORT_OR_TENANT_INVALID');
 if (!uri || [Boolean(tokenFile), Boolean(serviceConfigFile), hasServiceEnvironment]
   .filter(Boolean).length !== 1) throw new Error('WORKER_CONFIGURATION_REQUIRED');
+const cursorFile = process.env.LK1_UNPAID_CANCEL_CURSOR_FILE || '/var/lib/padlhub-lk1-unpaid-cancel/scan-cursor.json';
+let scanLock;
+try {
+  scanLock = await acquireLk1UnpaidScanLock(cursorFile, process.env.STATE_DIRECTORY);
+} catch (error) {
+  const reason = error?.message === 'SCAN_LOCK_HELD' ? 'SCAN_LOCK_HELD' : 'SCAN_LOCK_UNAVAILABLE';
+  process.stdout.write(JSON.stringify({ state: 'STOPPED', reason }) + '\n');
+  process.exit(78);
+}
 let liveGuard;
 try {
   liveGuard = mode === 'ENFORCE_NEW' ? await createLk1LiveGatewayGuard() : null;
@@ -58,13 +67,17 @@ const cutoffIso = new Date(cohortFrom).toISOString();
 let cursor;
 try {
   cursor = await openLk1UnpaidScanCursor({
-    file: process.env.LK1_UNPAID_CANCEL_CURSOR_FILE || '/var/lib/padlhub-lk1-unpaid-cancel/scan-cursor.json',
+    file: cursorFile,
     tenantKey, cohortFrom: cutoffIso,
   });
 } catch {
   process.stdout.write('{"state":"STOPPED","reason":"SCAN_CURSOR_UNAVAILABLE"}\n');
   process.exit(78);
 }
+const invocation = process.env.INVOCATION_ID;
+process.stdout.write(JSON.stringify({ state: 'SCAN_LOCK_ACQUIRED', pid: process.pid,
+  device: scanLock.device, inode: scanLock.inode,
+  ...(/^[a-f0-9]{32}$/.test(invocation || '') ? { invocation } : {}) }) + '\n');
 const { MongoClient } = await import('mongodb');
 const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000, retryWrites: false });
 let stopped = false;
@@ -136,6 +149,7 @@ try {
   } while (!stopped);
 } finally {
   await client.close();
+  await scanLock.close();
   if (guardDrift) {
     process.stdout.write('{"state":"STOPPED","reason":"LIVE_RUNTIME_CHANGED"}\n');
     process.exitCode = 78;

@@ -46,6 +46,12 @@ function run(f, mutate = () => {}) {
     let body = stage === 'profile' ? { id: id(1) } : ['operation', 'operation_recheck'].includes(stage)
       ? [structuredClone(f.op)] : stage === 'exercise' ? structuredClone(f.exercise)
         : { content: [structuredClone(f.booking)], last: true, number: 0, totalElements: 1 };
+    if (stage === 'subscription_transaction') {
+      const checkout = f.op.lk1.checkout;
+      body = { id: checkout.transactionId, status: 'UNPAID', toPay: checkout.toPayMinor, client: { id: id(1) },
+        products: [{ paymentBookingIds: [f.op.bookingId] }], paymentDueDate: f.op.createReceipt.deadlineAt,
+        cardPaymentInfo: { status: 'NEW', paymentUrl: checkout.paymentUrl } };
+    }
     const event = { status: 200, body };
     mutate(stage, event, next.state);
     next = p.step(next.state, event, now + count);
@@ -86,16 +92,80 @@ test('paid Residency recovery preserves its bound checkout and refuses an expire
   };
   const { createPayload, target, ...binding } = JSON.parse(q.fingerprint);
   q.fingerprint = JSON.stringify({ ...binding, rule: q.rule, residencyBinding: q.residencyBinding, createPayload, target });
+  const levelRestriction = { schemaVersion: 1, minLevel: 3, maxLevel: 4.5 };
+  f.op.levelCreateAdmission = {
+    schemaVersion: 1, tenantKey: f.op.tenantKey, actorClientId: f.op.actorClientId,
+    operationId: f.binding.operationId, stationId: f.binding.studioId, roomId: f.binding.roomId,
+    startsAt: f.binding.fromTime, endsAt: f.binding.toTime, paymentRef: f.binding.paymentRef,
+    levelRestriction,
+  };
   const result = run(f);
   assert.equal(result.status, 200);
   assert.equal(result.body.toPay, 1_050);
   assert.equal(result.body.subscriptionVisitCount, 0);
   assert.equal(result.body.paymentUrl, q.checkout.paymentUrl);
+  assert.deepEqual(result.body.levelRestriction, levelRestriction);
+  assert.equal(run(f, (stage, event) => {
+    if (stage === 'operation_recheck') event.body[0].levelCreateAdmission.levelRestriction.maxLevel = 5;
+  }).body.code, 'SPLIT_CREATE_RESULT_CHANGED');
   assert.equal(run(f, (stage, event) => {
     if (stage === 'operation') event.body[0].lk1.residencyBinding.publicationId = 'publication:other';
   }).status, 202);
   f.op.createReceipt.deadlineAt = new Date(now - 1).toISOString();
   assert.equal(run(f).status, 202);
+});
+
+test('cash LEVEL recovery reads the original unpaid transaction before returning its receipt', () => {
+  const f = fixture(75_000);
+  const { operationId, paymentRef, studioId, roomId, fromTime, toTime } = f.binding;
+  const { deadlineAt, assembleDeadlineAt } = f.op.createReceipt;
+  const receipt = {
+    exerciseId: f.exercise.id, bookingId: f.booking.id, transactionId: id(7), deadlineAt, assembleDeadlineAt,
+    toPayMinor: 75_000, shareAmountMinor: 75_000, paymentUrl: 'https://payments.example.test/original',
+  };
+  f.op = {
+    _id: `lk1-cash-create:${JSON.stringify(['iSkq6G', id(1), operationId])}`,
+    kind: 'LEVEL_CASH_SPLIT_CREATE_V1', tenantKey: 'iSkq6G', actorClientId: id(1), state: 'RECEIPTED',
+    operationId, paymentRef, studioId, roomId, fromTime, toTime, levelRestriction: null, receipt,
+  };
+  const transaction = {
+    id: receipt.transactionId, client: { id: id(1) }, status: 'UNPAID', toPay: receipt.toPayMinor,
+    products: [{ paymentBookingIds: [receipt.bookingId] }], paymentDueDate: deadlineAt,
+    cardPaymentInfo: { status: 'NEW', paymentUrl: receipt.paymentUrl },
+  };
+  const readResult = extra => run(f, (stage, event) => {
+    if (stage === 'cash_transaction') event.body = { ...transaction, ...extra };
+  });
+  const result = readResult({});
+  assert.equal(result.status, 200);
+  assert.equal(result.body.paymentUrl, receipt.paymentUrl);
+  assert.equal(result.body.levelRestriction, null);
+  assert.ok(result.effects.some(effect => effect.path === '/api/v1/transactions/' + receipt.transactionId));
+  assert.ok(result.effects.every(effect => effect.kind !== 'http' || effect.method === 'GET'));
+  assert.equal(readResult({ possibleDoublePayment: true }).status, 202);
+  assert.equal(readResult({ status: 'PAID' }).status, 202);
+  assert.equal(readResult({ id: id(8) }).status, 202);
+  for (const conflict of [{ paidAmount: 75000 }, { transactionRefunds: [{}] }, { reversed: true },
+    { refundAmount: 75000 }, { cardPaymentStatus: { status: 'CONFIRMED' } },
+    { cardPaymentInfo: { ...transaction.cardPaymentInfo, originalStatus: 'CONFIRMED' } }]) {
+    const r = readResult(conflict);
+    assert.equal(r.status, 202);
+    assert.equal(r.body.paymentUrl, undefined);
+  }
+});
+
+test('conflicting evidence anywhere on the booking or transaction withholds the original link', () => {
+  for (const stage of ['bookings', 'subscription_transaction']) {
+    for (const conflict of [{ paidAmount: 75000 }, { transactionRefunds: [{}] }, { reversed: true },
+      { refundAmount: 75000 }, { cardPaymentStatus: { status: 'CONFIRMED' } },
+      { transaction: { status: 'UNPAID', cardPaymentInfo: { originalStatus: 'CONFIRMED' } } }]) {
+      const result = run(fixture(75000), (step, event) => {
+        if (stage === step) Object.assign(step === 'bookings' ? event.body.content[0] : event.body, conflict);
+      });
+      assert.equal(result.status, 202);
+      assert.equal(result.body.paymentUrl, undefined);
+    }
+  }
 });
 for (const [name, change] of Object.entries({
   'foreign actor': f => { f.op.actorClientId = id(9); },
@@ -210,4 +280,20 @@ test('legacy free rows keep no invented payment deadline; legacy paid rows remai
   assert.equal(r.body.referenceSource, 'LEGACY_OPERATION'); assert.equal(r.body.deadlineAt, null);
   const paid = fixture(10000); delete paid.op.createReceipt;
   assert.equal(run(paid).status, 202);
+});
+
+test('subscription recovery requires a current unpaid original before returning the persisted URL', () => {
+  for (const change of [{ paid: true }, { isPaid: true }, { paymentStatus: 'PAID' }, { transactionStatus: 'PAID' },
+    { paidAt: new Date(now).toISOString() }, { possibleDoublePayment: true }, { chargeback: true }]) {
+    for (const step of ['bookings', 'subscription_transaction']) {
+      const result = run(fixture(75000), (stage, event) => {
+        if (stage === step) Object.assign(step === 'bookings' ? event.body.content[0] : event.body, change);
+      });
+      assert.equal(result.status, 202);
+      assert.equal(result.body.paymentUrl, undefined);
+    }
+  }
+  const expired = fixture(75000);
+  expired.op.createReceipt.deadlineAt = new Date(now - 1).toISOString();
+  assert.equal(run(expired).status, 202);
 });

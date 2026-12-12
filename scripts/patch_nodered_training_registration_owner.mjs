@@ -141,12 +141,7 @@ export function composeTrainingRegistrationOwner(liveBytes, deploymentId) {
     )
       throw new Error('Training store identity drift');
   }
-  const routes = [
-    'training-registration-preparations',
-    'training-registration-admissions',
-    'training-registrations/:operationId',
-  ].map((x) => '/lk/integrations/v1/' + x);
-  if (flow.some((n) => Object.values(trainingOwnerIds).includes(n.id) || routes.includes(n.url)))
+  if (flow.some((n) => Object.values(trainingOwnerIds).includes(n.id) || trainingOwnerRoutes.includes(n.url)))
     throw new Error('Training route collision');
   const changes = [];
   for (const [name, n] of [
@@ -181,42 +176,74 @@ export function composeTrainingRegistrationOwner(liveBytes, deploymentId) {
       ];
     }
   }
+  flow.push(...trainingRegistrationOwnerNodes({ mongo, z, y: trainingOwnerLayoutY(flow, z) }));
+  const candidateBytes = Buffer.from(JSON.stringify(flow, null, 2) + '\n');
+  const contract = buildExactGraphContract({
+    liveBytes,
+    candidateBytes,
+    deploymentId,
+    allowedChanges: changes,
+    allowedAdditionIds: Object.values(trainingOwnerIds),
+  });
+  validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
+  return {
+    candidate: flow,
+    candidateBytes,
+    contract,
+    selectorSourceSha256: trainingSelectorSourceHash,
+  };
+}
+
+export const trainingOwnerRoutes = Object.freeze( [
+    'training-registration-preparations',
+    'training-registration-admissions',
+    'training-registrations/:operationId',
+  ].map((x) => '/lk/integrations/v1/' + x));
+
+export function trainingOwnerLayoutY(flow, tab) {
+  return Math.max(0, ...flow.filter(node => node.z === tab && Number.isFinite(node.y)).map(node => node.y)) + 100;
+}
+
+export function trainingRegistrationOwnerNodes({ mongo, z, y }) {
   const ids = trainingOwnerIds;
-  const fn = (id, func, outputs, wires) => ({
+  const fn = (id, func, outputs, wires, x, y) => ({
     id,
     type: 'function',
     z,
     name: id,
     func,
     outputs,
+    x, y,
     wires,
     libs: [{ var: 'nodeCrypto', module: 'crypto' }],
     initialize: '',
     finalize: '',
   });
-  const store = (key, operation) => ({
+  const store = (key, operation, offset) => ({
     ...structuredClone(mongo),
     id: ids[key],
     name: ids[key],
     operation,
+    x: 1020, y: y + offset,
     wires: [[ids.router]],
   });
-  flow.push(
+  return [
     ...['prepare', 'admit', 'read'].flatMap((mode, i) => [
       {
         id: ids[mode + 'In'],
         type: 'http in',
         z,
         name: 'Training ' + mode,
-        url: routes[i],
+        url: trainingOwnerRoutes[i],
         method: mode === 'read' ? 'get' : 'post',
         upload: false,
+        x: 180, y: y + i * 60,
         wires: [[ids[mode + 'Verify']]],
       },
       fn(ids[mode + 'Verify'], trainingRegistrationOwnerSource('verify', mode), 2, [
         [ids.router],
         [ids.response],
-      ]),
+      ], 460, y + i * 60),
     ]),
     fn(ids.router, trainingRegistrationOwnerSource('router'), 5, [
       [ids.find],
@@ -224,10 +251,10 @@ export function composeTrainingRegistrationOwner(liveBytes, deploymentId) {
       [ids.update],
       [ids.http],
       [ids.response],
-    ]),
-    store('find', 'find'),
-    store('insert', 'insertOne'),
-    store('update', 'updateOne'),
+    ], 740, y + 80),
+    store('find', 'find', 0),
+    store('insert', 'insertOne', 60),
+    store('update', 'updateOne', 120),
     {
       id: ids.http,
       type: 'http request',
@@ -242,6 +269,7 @@ export function composeTrainingRegistrationOwner(liveBytes, deploymentId) {
       persist: false,
       authType: '',
       insecureHTTPParser: false,
+      x: 1040, y: y + 180,
       wires: [[ids.router]],
     },
     {
@@ -250,6 +278,7 @@ export function composeTrainingRegistrationOwner(liveBytes, deploymentId) {
       z,
       name: 'Training receipt',
       statusCode: '',
+      x: 1020, y: y + 240,
       headers: {},
       wires: [],
     },
@@ -259,23 +288,9 @@ export function composeTrainingRegistrationOwner(liveBytes, deploymentId) {
       z,
       name: 'Training ambiguous store or transport',
       uncaught: false,
+      x: 460, y: y + 200,
       scope: [ids.find, ids.insert, ids.update, ids.http],
       wires: [[ids.router]],
     },
-  );
-  const candidateBytes = Buffer.from(JSON.stringify(flow, null, 2) + '\n');
-  const contract = buildExactGraphContract({
-    liveBytes,
-    candidateBytes,
-    deploymentId,
-    allowedChanges: changes,
-    allowedAdditionIds: Object.values(ids),
-  });
-  validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
-  return {
-    candidate: flow,
-    candidateBytes,
-    contract,
-    selectorSourceSha256: trainingSelectorSourceHash,
-  };
+  ];
 }
