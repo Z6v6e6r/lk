@@ -826,6 +826,7 @@ function AppContent() {
           ).toString();
         }}
         openGameId={joinRouteData.gameId}
+        inviteGameId={joinRouteData.gameId}
         openChat={joinRouteData.openChat}
         createFromBooking={null}
         publicCreateEntry={false}
