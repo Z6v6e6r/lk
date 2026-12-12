@@ -1,3 +1,4 @@
+import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { GroupTrainingInfo } from "./GroupTrainingInfo";
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
@@ -861,6 +862,13 @@ export default function GroupSchedulePage({
     && subscriptionOffer?.show && !discountPending
     && !hasGroupTrainingSubscriptionEvidence(checkout.clientSubscriptions, currentDiscountQuotes));
   const shouldShowGroupSchedulePromoSection = Boolean(checkout && checkout.oneTimes.some(isGroupSchedulePromoProduct));
+  const pricePanel = useBookingPriceTiming("training",
+    isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled ? selectedId : null,
+    checkout && checkout.exercise.id === selectedId ? checkout.profile?.id || null : null,
+    !selectedTraining || patriotsTournamentSelected || selectedTraining.id !== selectedId
+      || registrationLoading || detailLoading ? null : checkoutLoadError ? "error"
+      : checkout?.exercise.id !== selectedId || discountPending ? null : discountError ? "error" : "ready",
+  );
   const shouldExitInitialDetail = Boolean(returnToFindGame && initialExerciseId && selectedId === initialExerciseId);
 
   const previewSubscriptionDiscount = useCallback(async (training: GroupTrainingSummary) => {
@@ -1425,7 +1433,7 @@ export default function GroupSchedulePage({
                     )}
                     {!subscriptionUsageShadowEnabled && !registrationLoading
                       && (checkoutLoadError || (checkout?.tariffErrors?.length ?? 0) > 0) && (
-                      <div className="group-schedule-promo-error" role="alert">
+                      <div ref={checkoutLoadError ? pricePanel : undefined} className="group-schedule-promo-error" role="alert">
                         {checkoutLoadError && <p>{checkoutLoadError}</p>}
                         {checkout?.tariffErrors?.map(message => <p key={message}>{message}</p>)}
                         <button
@@ -1506,7 +1514,7 @@ export default function GroupSchedulePage({
                       && !awaitingVisit
                       && !detailLoading
                       && checkout && (
-                      <div className="tournament-signup-payment-options">
+                      <div ref={pricePanel} className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (
                           <div className="tournament-signup-payment-group" aria-label="Ваши разовые посещения">
                             {ownedOneTimes.map(product => (
