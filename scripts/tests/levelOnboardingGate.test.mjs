@@ -177,7 +177,9 @@ test('checkout replacement during level verification stops both event writers be
   for (const kind of ['training', 'tournament']) {
     const d = deferred(), requestRef = { current: 1 }; let writes = 0;
     const checkout = { profile: { ...unrated, phone: '70000000000' }, exercise: { id: 'fixture-event' } };
+    const training = { id: 'fixture-event' };
     const dependencies = {
+      admissionRef: { current: { detail: training } },
       subscriptionUsageShadowEnabled: false, selectedId: 'fixture-event', selectedExerciseId: 'fixture-event',
       actionLoading: false, isAuthenticated: true, isRestoringSession: false, checkout,
       discountPending: false, discountError: null, TRIAL_GROUP_CHECKOUT_ENABLED: false,
@@ -189,7 +191,7 @@ test('checkout replacement during level verification stops both event writers be
     const fn = kind === 'training'
       ? callback('components/group-schedule/GroupSchedulePage.tsx', 'completeRegistration', dependencies)
       : callback('components/tournament-signup/TournamentSignupPage.tsx', 'completeVivaRegistration', dependencies);
-    const pending = kind === 'training' ? fn({ id: 'fixture-event' }, checkout, {}) : fn(checkout, { source: 'one-time' });
+    const pending = kind === 'training' ? fn(training, checkout, {}) : fn(checkout, { source: 'one-time' });
     requestRef.current += 1; d.resolve(true); await pending; assert.equal(writes, 0);
   }
 });
@@ -228,4 +230,26 @@ test('event information and the onboarding prompt display the same allowed level
   const g = gate(async () => ({ data: unrated }));
   await g.render().checkLevel(restricted, unrated.id);
   assert.match(text(g.render().levelOnboardingDialog), /Допустимый уровень:\s*C–B\+/);
+});
+
+
+test('fast training offers cannot bypass missing, late or changed level requirements', async () => {
+  for (const source of ['loading', 'summary', 'detail', 'exercise', 'replaced']) {
+    const training = { id: 'fixture-event', raw: source === 'detail' ? { minRating: 3 } : {} };
+    const exercise = { id: training.id, settings: source === 'exercise' ? { minRating: 3 } : {} };
+    const admissionRef = { current: source === 'loading' ? null : {
+      detail: training, summary: source === 'summary' ? { levelLabel: 'D' } : null,
+    } };
+    let checks = 0;
+    const g = gate(async () => { checks++; return { data: unrated }; });
+    const complete = callback('components/group-schedule/GroupSchedulePage.tsx', 'completeRegistration', {
+      admissionRef, subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+      registrationRequestIdRef: { current: 1 }, checkLevel: g.render().checkLevel,
+      pendingGroupVisit: () => assert.fail('admission must stop before booking'),
+    });
+    const pending = complete(training, { exercise, profile: { ...unrated, phone: 'fixture' } }, {});
+    if (source === 'replaced') admissionRef.current = null;
+    await pending;
+    assert.equal(checks, ['loading', 'replaced'].includes(source) ? 0 : 1, source);
+  }
 });

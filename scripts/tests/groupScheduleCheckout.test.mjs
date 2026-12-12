@@ -87,8 +87,9 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     resolveClientSubscriptionProductNames: async items => items,
   };
-  const node = find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === name);
-  return { read: evaluate(node.getText(api).replace(/^export /, ""), dependencies), calls };
+  const declarations = ["startVivaCheckoutReads", name].map(id => find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === id)
+    .getText(api).replace(/^export /, "")).join("\n");
+  return { read: evaluate(`(() => { ${declarations}; return ${name}; })()`, dependencies), calls };
 }
 
 test("partial and total tariff failures remain visible without dropping owned visits or successful sources", async () => {
@@ -196,7 +197,7 @@ function paymentOptions(overrides = {}) {
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
-    trialBookingBlocked: false, awaitingVisit: false, checkout: current, selectedTraining: training,
+    trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
     ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],
@@ -211,6 +212,10 @@ function paymentOptions(overrides = {}) {
     ...overrides,
   });
 }
+
+test("a ready quote cannot expose payment options before the full training detail", () => {
+  assert.equal(paymentOptions({ detailLoading: true }), false);
+});
 
 test("training purchase offers show RA Boost duration and Energy visits", () => {
   const raBoost = {
@@ -291,7 +296,7 @@ test("booking callback forwards the promo unchanged and cannot bypass trial elig
     const calls = [];
     const complete = callback("completeRegistration", {
       pendingGroupVisit: () => null, beginGroupVisit, endGroupVisit,
-      checkLevel: async () => true, registrationRequestIdRef: { current: 1 },
+      admissionRef: { current: { detail: training } }, checkLevel: async () => true, registrationRequestIdRef: { current: 1 },
       subscriptionUsageShadowEnabled: false, selectedId: training.id,
       TRIAL_GROUP_CHECKOUT_ENABLED: true, isTrialGroupTraining: () => true,
       trialBookingBlocked: blocked, trialEligibilityKey: `${profile.id}:${training.id}`,
@@ -563,7 +568,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
     "isRecord", "pickString", "pickNumber", "pickNestedRecord", "pickFirstArray", "extractItems",
     "normalizeCost", "normalizeVivaProduct", "normalizeVivaProducts", "collectComparableIds",
     "collectExerciseTypeIds", "isClientSubscriptionActive", "filterClientSubscriptionsForExercise",
-    "pickSubscriptionLookupId", "resolveClientSubscriptionProductNames", "apiFetchTournamentVivaCheckout",
+    "pickSubscriptionLookupId", "resolveClientSubscriptionProductNames", "startVivaCheckoutReads", "apiFetchTournamentVivaCheckout",
   ].map(name => find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === name)
     .getText(api).replace(/^export /, "")).join("\n");
   const read = evaluate(`(() => { ${declarations}; return apiFetchTournamentVivaCheckout; })()`, {
@@ -932,7 +937,7 @@ test("double click and reopening a pending group visit cannot submit a second bo
   const submitted = new Promise(resolve => { finish = resolve; });
   const complete = callback("completeRegistration", {
     subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
-    checkLevel: async () => true, registrationRequestIdRef: { current: 1 }, isGroupScheduleTournament: () => false,
+    admissionRef: { current: { detail: training } }, checkLevel: async () => true, registrationRequestIdRef: { current: 1 }, isGroupScheduleTournament: () => false,
     beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
     setDetailError() {}, setActionLoading() {}, setActionMessage() {}, setPendingVisit() {},
     buildPaymentReturnUrls: () => ({}), apiCreateTournamentVivaTransaction: async params => {

@@ -1,6 +1,6 @@
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { GroupTrainingInfo } from "./GroupTrainingInfo";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { AuthForm } from "../auth/AuthForm";
 import { BookingCancellationDialog } from "../cabinet/BookingCancellationDialog";
 import { CommunityTournamentCard } from "../cabinet/community-feed/CommunityTournamentCard";
@@ -20,6 +20,7 @@ import {
   type GroupTrainingSummary,
 } from "../../utils/groupScheduleApi";
 import { buildGroupScheduleReturnUrl, normalizeGroupScheduleDate } from "../../utils/groupScheduleEntry";
+import { findTournamentSkinPriceLabel } from "../../utils/tournamentCustomPricing";
 import { isGamePlusTrainerSummary } from "../../utils/groupScheduleModel";
 import { isTrialGroupTraining } from "../../utils/trialGroupTraining";
 import { resolveTrialGroupEligibilityCheck, type TrialGroupEligibilityDecision } from "../../utils/trialGroupEligibilityCheck";
@@ -44,6 +45,7 @@ import {
   apiCreateTournamentVivaTransaction,
   apiFetchTournamentVivaCheckout,
   apiFetchTournamentVivaMyRegistration,
+  startVivaCheckoutReads,
   apiReadGroupVisit,
   apiPreviewTournamentVivaTransaction,
   apiResolveTournamentVivaRegistrationBookingId,
@@ -380,6 +382,7 @@ export default function GroupSchedulePage({
   const [selectedId, setSelectedId] = useState<string | null>(initialExerciseId || null);
   const { checkLevel, levelOnboardingDialog } = useLevelOnboardingGate(selectedId);
   const [selectedDetail, setSelectedDetail] = useState<GroupTrainingSummary | null>(null);
+  const admissionRef = useRef<{ detail: GroupTrainingSummary; summary: GroupTrainingSummary | null } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailRoster, setDetailRoster] = useState<TournamentSignupPublicRoster | null>(null);
@@ -395,6 +398,7 @@ export default function GroupSchedulePage({
   const [discountLoading, setDiscountLoading] = useState(false);
   const [discountError, setDiscountError] = useState<string | null>(null);
   const registrationRequestIdRef = useRef(0);
+  const registrationControllerRef = useRef<AbortController | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationLoading, setRegistrationLoading] = useState(false);
   const [pendingVisit, setPendingVisit] = useState<GroupVisit | null>(null);
@@ -410,7 +414,6 @@ export default function GroupSchedulePage({
   const [isGroupSchedulePromoExpanded, setGroupSchedulePromoExpanded] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelBookingId, setCancelBookingId] = useState<string | null>(null);
-  const initialOpenRef = useRef(false);
   const typeFilterRef = useRef<HTMLDivElement | null>(null);
   const typeFilterListboxId = useId();
   const groupSchedulePromoSectionId = useId();
@@ -446,15 +449,7 @@ export default function GroupSchedulePage({
     }
     setItems(result.data);
     setLoadingList(false);
-
-    if (!initialOpenRef.current && selectedId) {
-      const selected = result.data.find((item) => item.id === selectedId) ?? null;
-      if (selected) {
-        setSelectedDetail(selected);
-        initialOpenRef.current = true;
-      }
-    }
-  }, [selectedDate, selectedId, trainingScope]);
+  }, [selectedDate, trainingScope]);
 
   useEffect(() => {
     void loadList();
@@ -513,11 +508,13 @@ export default function GroupSchedulePage({
         setDetailError(getErrorMessage(result.error, "Не удалось открыть тренировку."));
         return;
       }
+      admissionRef.current = { detail: result.data, summary: fromList };
       setSelectedDetail(result.data);
     });
 
     return () => {
       cancelled = true;
+      admissionRef.current = null;
     };
   }, [items, selectedId, trainingScope]);
 
@@ -559,17 +556,33 @@ export default function GroupSchedulePage({
   const loadRegistrationState = useCallback(async (training: GroupTrainingSummary) => {
     if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled) return;
     const requestId = ++registrationRequestIdRef.current;
+    registrationControllerRef.current?.abort();
+    const controller = new AbortController();
+    registrationControllerRef.current = controller;
+    const reads = startVivaCheckoutReads(training.id, controller.signal);
+    const tournament = isGroupScheduleTournament(training);
+    const prefetch = !tournament && training.status === "AVAILABLE"
+      && !training.inBooking && !training.inWaitlist && !isSpanishTrainingExercise(training)
+      && !isKidsAcademyTraining(training) && !isTopokratyExercise(training)
+      && !training.inReserve;
     setCheckout(null);
     setCheckoutLoadError(null);
     setRegistrationLoading(true);
     setDetailError(null);
     const [registrationResult, checkoutResult] = await Promise.all([
-      apiFetchTournamentVivaMyRegistration(training.id).catch((error) => ({
+      apiFetchTournamentVivaMyRegistration(training.id, { reads }).catch((error) => ({
         data: null,
         error: { status: null, message: error instanceof Error ? error.message : "Не удалось проверить запись" },
         status: null,
       })),
-      apiFetchTournamentVivaCheckout(training.id, { tournament: training.raw }).catch((error) => ({
+      apiFetchTournamentVivaCheckout(training.id, {
+        tournament: training.raw,
+        reads,
+        ...(prefetch ? { pilotDiscountPreview: {
+          kind: tournament ? "TOURNAMENT" : "GROUP_TRAINING",
+          signal: controller.signal,
+        } } : {}),
+      }).catch((error) => ({
         data: null,
         error: { status: null, message: error instanceof Error ? error.message : "Не удалось получить способы записи" },
         status: null,
@@ -590,39 +603,33 @@ export default function GroupSchedulePage({
     setRegistrationLoading(false);
   }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
 
+  // List and detail responses replace the same training object. Only changes to the
+  // booking context should restart the authenticated reads and invalidate the quote.
+  const registrationKey = selectedDetail && selectedDetail.id === selectedId ? JSON.stringify([
+    selectedDetail.id, selectedDetail.studioId, selectedDetail.roomId, selectedDetail.timeFrom,
+    selectedDetail.timeTo, selectedDetail.typeId, selectedDetail.directionId, selectedDetail.status,
+    selectedDetail.inBooking, selectedDetail.inWaitlist, selectedDetail.inReserve,
+    findTournamentSkinPriceLabel(selectedDetail.raw),
+    spanishTrainingSelected, isKidsAcademyTraining(selectedDetail), proTrainingSelected, topokratyTrainingSelected,
+  ]) : null;
+  const openRegistration = useEffectEvent(() => {
+    if (selectedDetail) void loadRegistrationState(selectedDetail);
+  });
   useEffect(() => {
-    registrationRequestIdRef.current += 1;
     setCheckoutLoadError(null);
-    return () => { registrationRequestIdRef.current += 1; };
-  }, [selectedId, selectedDetail, isAuthenticated, isRestoringSession, phone]);
-
-  useEffect(() => {
-    if (!selectedDetail) {
+    if (!registrationKey || subscriptionUsageShadowEnabled || !isAuthenticated || isRestoringSession) {
       setCheckout(null);
       setRegistration(null);
-      setActionMessage(null);
-      return;
+      setRegistrationLoading(false);
+      if (!registrationKey || subscriptionUsageShadowEnabled) setActionMessage(null);
+    } else {
+      openRegistration();
     }
-    if (subscriptionUsageShadowEnabled) {
-      setCheckout(null);
-      setRegistration(null);
-      setActionMessage(null);
-      return;
-    }
-    if (!isAuthenticated || isRestoringSession) {
-      setCheckout(null);
-      setRegistration(null);
-      return;
-    }
-    void loadRegistrationState(selectedDetail);
-  }, [
-    isAuthenticated,
-    isRestoringSession,
-    loadRegistrationState,
-    selectedDetail,
-    subscriptionUsageShadowEnabled,
-    phone,
-  ]);
+    return () => {
+      registrationRequestIdRef.current += 1;
+      registrationControllerRef.current?.abort();
+    };
+  }, [registrationKey, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, phone]);
 
   useEffect(() => {
     setDiscountQuotes([]);
@@ -643,8 +650,11 @@ export default function GroupSchedulePage({
     setDiscountLoading(true);
     const fetchDiscounts = patriotsTournamentSelected
       ? apiFetchTournamentSubscriptionDiscounts : apiFetchGroupSubscriptionDiscounts;
-    void fetchDiscounts(selectedId, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
+    const expectedKind = patriotsTournamentSelected ? "TOURNAMENT" : "GROUP_TRAINING";
+    const request = checkout.discountPreview?.kind === expectedKind
+      ? checkout.discountPreview.read(controller.signal) : fetchDiscounts(selectedId, controller.signal);
+    void request.then(result => {
+      if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
         setDiscountError("Не удалось проверить скидку по подписке.");
@@ -974,8 +984,13 @@ export default function GroupSchedulePage({
     }
 
     const requestId = registrationRequestIdRef.current;
-    if (!await checkLevel(training, activeCheckout.profile.id)) return;
-    if (registrationRequestIdRef.current !== requestId) return;
+    // A fast quote may arrive before the full event restrictions. Only the current
+    // detail can authorize an attempt, including while the CUP profile is loading.
+    const admission = admissionRef.current;
+    if (!admission || admission.detail !== training) return;
+    const event = { details: training, raw: admission.summary, exercise: activeCheckout.exercise };
+    if (!await checkLevel(event, activeCheckout.profile.id)) return;
+    if (admissionRef.current !== admission || registrationRequestIdRef.current !== requestId) return;
 
     const clientId = activeCheckout.profile.id;
     const existing = pendingGroupVisit(clientId, training.id);
@@ -1298,6 +1313,7 @@ export default function GroupSchedulePage({
                 card={toTrainingCard(training)}
                 variant="groupSchedule"
                 onOpen={() => {
+                  setDetailLoading(true);
                   setSelectedId(training.id);
                   setSelectedDetail(training);
                   setDetailError(null);
@@ -1488,6 +1504,7 @@ export default function GroupSchedulePage({
                       && !isRegistered
                       && !trialBookingBlocked
                       && !awaitingVisit
+                      && !detailLoading
                       && checkout && (
                       <div className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (

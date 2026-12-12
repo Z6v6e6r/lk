@@ -1,3 +1,5 @@
+import { isTopokratyExercise } from "./topokratyExclusion";
+import { prefetchEventDiscount } from "../lk-pilot/prefetchEventDiscount";
 import { isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, needsKidsTrainingIdentity, withKidsTrainingIdentity } from "./kidsTrainingSubscriptions";
 import { isSpanishTrainingExercise } from "./spanishTrainingExclusion";
 import {
@@ -179,6 +181,9 @@ export interface TournamentVivaProduct {
 }
 
 export interface TournamentVivaCheckout {
+  discountPreview?:
+    | { kind: "GROUP_TRAINING"; read: ReturnType<typeof prefetchEventDiscount<GroupSubscriptionQuote>> }
+    | { kind: "TOURNAMENT"; read: ReturnType<typeof prefetchEventDiscount<TournamentSubscriptionDiscountQuote>> };
   profile: UserProfileType | null;
   exercise: Record<string, unknown>;
   studioId: string | null;
@@ -1553,32 +1558,44 @@ function normalizeVivaOwnBookingRegistration(value: unknown): TournamentRegistra
   });
 }
 
+// A single authenticated opening owns both promises. Never cache them across openings or mutations.
+export function startVivaCheckoutReads(exerciseId: string, signal?: AbortSignal) {
+  return {
+    exerciseId,
+    signal,
+    profile: request<UserProfileType>(`/end-user/api/v1/${TENANT_KEY}/profile`, {
+      method: "GET", auth: true, retries: 1, signal,
+    }),
+    exercise: request<unknown>(`/end-user/api/v1/${TENANT_KEY}/exercises/${encodeURIComponent(exerciseId)}`, {
+      method: "GET", auth: true, retries: 1, signal,
+    }),
+  };
+}
+
+type VivaCheckoutReads = ReturnType<typeof startVivaCheckoutReads>;
+
 async function fetchTournamentVivaMyBooking(
   exerciseId: string,
   options: {
     placeNumber?: number | null;
+    reads?: VivaCheckoutReads;
   } = {},
 ): Promise<ApiResult<unknown>> {
+  const reads = options.reads?.exerciseId === exerciseId ? options.reads : startVivaCheckoutReads(exerciseId);
   const [profileResult, exerciseResult, bookingsResult, ownBookingsResult] = await Promise.all([
-    request<UserProfileType>(`/end-user/api/v1/${TENANT_KEY}/profile`, {
-      method: "GET",
-      auth: true,
-      retries: 1,
-    }),
-    request<unknown>(`/end-user/api/v1/${TENANT_KEY}/exercises/${encodeURIComponent(exerciseId)}`, {
-      method: "GET",
-      auth: true,
-      retries: 1,
-    }),
+    reads.profile,
+    reads.exercise,
     request<unknown>(`/end-user/api/v1/${TENANT_KEY}/exercises/${encodeURIComponent(exerciseId)}/bookings`, {
       method: "GET",
       auth: true,
       retries: 1,
+      signal: reads.signal,
     }),
     request<unknown>(`/end-user/api/v2/${TENANT_KEY}/bookings?size=1000`, {
       method: "GET",
       auth: true,
       retries: 1,
+      signal: reads.signal,
       cache: "no-store",
     }),
   ]);
@@ -2389,9 +2406,9 @@ export async function apiReadGroupVisit(visit: GroupVisit, signal: AbortSignal) 
 
 export async function apiFetchTournamentVivaMyRegistration(
   exerciseId: string,
-  options: { checkTwoHourTournamentPayment?: boolean } = {},
+  options: { checkTwoHourTournamentPayment?: boolean; reads?: VivaCheckoutReads } = {},
 ): Promise<ApiResult<TournamentRegistrationState>> {
-  const bookingResult = await fetchTournamentVivaMyBooking(exerciseId);
+  const bookingResult = await fetchTournamentVivaMyBooking(exerciseId, { reads: options.reads });
   if (bookingResult.error) {
     return {
       data: null,
@@ -2635,20 +2652,14 @@ export async function apiFetchTournamentVivaCheckout(
   options: {
     tournament?: unknown;
     skinPriceLabel?: string | null;
+    reads?: VivaCheckoutReads;
+    pilotDiscountPreview?: { kind: "TOURNAMENT" | "GROUP_TRAINING"; signal: AbortSignal };
   } = {},
 ): Promise<ApiResult<TournamentVivaCheckout>> {
-  const [profileResult, exerciseResult] = await Promise.all([
-    request<UserProfileType>(`/end-user/api/v1/${TENANT_KEY}/profile`, {
-      method: "GET",
-      auth: true,
-      retries: 1,
-    }),
-    request<unknown>(`/end-user/api/v1/${TENANT_KEY}/exercises/${encodeURIComponent(exerciseId)}`, {
-      method: "GET",
-      auth: true,
-      retries: 1,
-    }),
-  ]);
+  const previewSession = options.pilotDiscountPreview && readAuthToken();
+  const reads = options.reads?.exerciseId === exerciseId ? options.reads : startVivaCheckoutReads(exerciseId);
+  const [profileResult, exerciseResult] = await Promise.all([reads.profile, reads.exercise]);
+  if (reads.signal?.aborted) return { data: null, error: { status: null, message: "Проверка отменена" }, status: null };
 
   if (profileResult.error || !profileResult.data) {
     return { data: null, error: profileResult.error || { status: 401, message: "Не удалось получить профиль Viva" }, status: profileResult.status };
@@ -2700,24 +2711,53 @@ export async function apiFetchTournamentVivaCheckout(
     };
   }
 
-  const [oneTimesResult, subscriptionsResult] = await Promise.all([
-    request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/one-times?exerciseId=${encodeURIComponent(exerciseId)}`, {
-      method: "GET",
-      auth: true,
-      retries: 1,
-    }),
-    childTournament ? null : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
-      method: "GET",
-      auth: true,
-      retries: 1,
-    }),
-  ]);
-
   const clientSubscriptions = childTournament ? [] : filterClientSubscriptionsForExercise(
     normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
     exerciseId,
     exercise,
   );
+  // The product lookup can populate the server's instance mapping on first use.
+  // Overlap it with tariffs, but never let the early group quote overtake it.
+  const earlyNames = options.pilotDiscountPreview?.kind === "GROUP_TRAINING"
+    && !kidsAcademyTraining && !childTournament && !LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED
+    ? resolveClientSubscriptionProductNames(clientSubscriptions, profileResult.data.phone)
+    : null;
+  const preview = options.pilotDiscountPreview;
+  let discountPreview: TournamentVivaCheckout["discountPreview"];
+  if (preview && !preview.signal.aborted && previewSession && previewSession === readAuthToken()
+    && profileResult.data.id && !childTournament && !kidsAcademyTraining
+    && !isSpanishTrainingExercise(exercise) && !isTopokratyExercise(exercise)) {
+    const isSameSession = () => previewSession === readAuthToken();
+    discountPreview = preview.kind === "TOURNAMENT"
+      ? { kind: preview.kind, read: prefetchEventDiscount(
+          signal => apiFetchTournamentSubscriptionDiscounts(exerciseId, signal), preview.signal, isSameSession,
+        ) }
+      : { kind: preview.kind, read: prefetchEventDiscount(
+          async signal => {
+            await earlyNames;
+            if (signal.aborted || !isSameSession()) throw new Error("Проверка отменена");
+            return apiFetchGroupSubscriptionDiscounts(exerciseId, signal);
+          }, preview.signal, isSameSession,
+        ) };
+  }
+
+  const [oneTimesResult, subscriptionsResult, earlyResolvedNames] = await Promise.all([
+    request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/one-times?exerciseId=${encodeURIComponent(exerciseId)}`, {
+      method: "GET",
+      auth: true,
+      retries: 1,
+      signal: reads.signal,
+    }),
+    childTournament ? null
+      : request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/subscriptions?exerciseId=${encodeURIComponent(exerciseId)}`, {
+      method: "GET",
+      auth: true,
+      retries: 1,
+      signal: reads.signal,
+    }),
+    earlyNames,
+  ]);
+
   const clientOneTimes = normalizeVivaProducts(
     pickFirstArray(exercise, ["availableClientOneTimes"]),
     "client-one-time",
@@ -2741,7 +2781,7 @@ export async function apiFetchTournamentVivaCheckout(
       }
     }
   }
-  const resolvedClientSubscriptions = await resolveClientSubscriptionProductNames(
+  const resolvedClientSubscriptions = earlyResolvedNames ?? await resolveClientSubscriptionProductNames(
     clientSubscriptions,
     profileResult.data.phone,
     kidsAcademyTraining,
@@ -2758,6 +2798,7 @@ export async function apiFetchTournamentVivaCheckout(
       clientSubscriptions: resolvedClientSubscriptions,
       oneTimes,
       subscriptions,
+      ...(discountPreview ? { discountPreview } : {}),
       tariffErrors: [
         ...(oneTimesResult.error ? ["Не удалось загрузить тарифы разовых посещений."] : []),
         ...(subscriptionsResult?.error ? ["Не удалось загрузить тарифы абонементов."] : []),
