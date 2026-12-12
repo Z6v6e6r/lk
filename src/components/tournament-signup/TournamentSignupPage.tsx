@@ -46,7 +46,7 @@ import {
 } from "../../utils/tournamentSignupApi";
 import {
   buildTournamentSubscriptionDiscountProduct,
-  isChildTournamentExercise,
+  oneTimeTournamentDirection,
   isTournamentSubscriptionDiscountQuote,
   matchTournamentSubscriptionDiscount,
   type TournamentSubscriptionDiscountQuote,
@@ -908,6 +908,7 @@ function toCommunityTournamentCard(
   summerSubscriptionOffer: TournamentPricingPromoOnlyOffer | null,
   publicRoster: TournamentSignupPublicRoster | null,
 ): CommunityTournamentCardData {
+  const newYear = oneTimeTournamentDirection(null, tournament.raw) === 7583;
   const participants = publicRoster?.participantsCount ?? tournament.participantsCount ?? 0;
   const maxParticipants = tournament.maxParticipants ?? 0;
   const isFull = maxParticipants > 0 && participants >= maxParticipants;
@@ -942,15 +943,16 @@ function toCommunityTournamentCard(
     publicUrl: tournament.publicUrl || undefined,
     waitlistCount: publicRoster?.waitlistCount ?? tournament.waitlistCount ?? 0,
     spotsLeft,
-    priceLabel: pricingPreview?.triggerLabel || resolveTournamentCardPriceLabel(tournament),
-    pricePopover: pricingPreview,
-    pricePopoverLoading: pricingPreviewLoading,
-    hasFriendlySubscriptionTag,
-    summerSubscriptionOffer,
+    priceLabel: newYear ? "Разовая оплата" : pricingPreview?.triggerLabel || resolveTournamentCardPriceLabel(tournament),
+    pricePopover: newYear ? null : pricingPreview,
+    pricePopoverLoading: !newYear && pricingPreviewLoading,
+    hasFriendlySubscriptionTag: !newYear && hasFriendlySubscriptionTag,
+    summerSubscriptionOffer: newYear ? null : summerSubscriptionOffer,
   };
 }
 
 function shouldRequestTournamentPricingPreview(tournament: TournamentSignupSummary) {
+  if (oneTimeTournamentDirection(null, tournament.raw) === 7583) return false;
   return isResidentDayTournament(null, tournament.raw)
     || (!tournament.storedPricingPreview && !tournament.storedSummerSubscriptionOffer);
 }
@@ -962,7 +964,7 @@ function buildStoredTournamentPricingState(items: TournamentSignupSummary[]) {
 
   items.forEach((item) => {
     const exerciseId = String(item.exerciseId || "").trim();
-    if (!exerciseId || isResidentDayTournament(null, item.raw)) return;
+    if (!exerciseId || isResidentDayTournament(null, item.raw) || oneTimeTournamentDirection(null, item.raw) === 7583) return;
     if (item.storedPricingPreview) {
       pricingPreviewByExerciseId[exerciseId] = item.storedPricingPreview;
     }
@@ -1073,12 +1075,12 @@ export default function TournamentSignupPage({
   const checkoutTournament = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
   const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
   const discountContextKey = `${checkoutContextKey}:${checkout?.profile?.id}`;
-  const childTournament = isChildTournamentExercise(checkout?.exercise);
-  const discountPending = Boolean(!childTournament && isAuthenticated && checkout?.profile && !checkout.customPricing
+  const oneTimeOnly = oneTimeTournamentDirection(checkout?.exercise, checkoutTournament);
+  const discountPending = Boolean(!oneTimeOnly && isAuthenticated && checkout?.profile && !checkout.customPricing
     && (discountLoading || discountResolvedFor !== discountContextKey));
   const currentDiscountQuotes = useMemo(
-    () => !childTournament && discountResolvedFor === discountContextKey ? discountQuotes : [],
-    [childTournament, discountResolvedFor, discountContextKey, discountQuotes],
+    () => !oneTimeOnly && discountResolvedFor === discountContextKey ? discountQuotes : [],
+    [oneTimeOnly, discountResolvedFor, discountContextKey, discountQuotes],
   );
 
   useEffect(() => {
@@ -1097,7 +1099,7 @@ export default function TournamentSignupPage({
     setDiscountResolvedFor(null);
     setDiscountError(null);
     setDiscountLoading(false);
-    if (childTournament || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
+    if (oneTimeOnly || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
       || !selectedExerciseId || !checkout?.profile?.id || checkout.customPricing) return;
     const controller = new AbortController();
     const actorId = checkout.profile.id;
@@ -1130,7 +1132,7 @@ export default function TournamentSignupPage({
       setDiscountLoading(false);
     });
     return () => controller.abort();
-  }, [checkout, childTournament, discountContextKey, selectedExerciseId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
+  }, [checkout, oneTimeOnly, discountContextKey, selectedExerciseId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
   const previewSubscriptionDiscount = useCallback(async (eventId: string) => {
     await subscriptionUsageShadowPreview({
       action: "BOOK_TOURNAMENT",
@@ -1837,6 +1839,9 @@ export default function TournamentSignupPage({
     () => detailPublicRoster?.participants ?? getTournamentParticipants(detail || selectedTournament),
     [detail, detailPublicRoster, selectedTournament],
   );
+  const detailPriceLabel = oneTimeOnly === 7583
+    ? (checkout?.oneTimes.length === 1 ? formatTournamentPaymentProductPrice(checkout.oneTimes[0]) : "Разовая оплата")
+    : selectedTournament?.priceLabel;
   const detailTournamentTypeLabel = selectedTournament?.format || "Турнир";
   const detailRulesInfographic = getTournamentRulesInfographic(selectedTournament);
   const detailMaxParticipants = selectedTournament?.maxParticipants ?? 0;
@@ -2315,7 +2320,7 @@ export default function TournamentSignupPage({
                         </button>
                       </div>
                     )}
-                    {subscriptionUsageShadowEnabled && isAuthenticated && selectedExerciseId && (
+                    {subscriptionUsageShadowEnabled && !oneTimeOnly && isAuthenticated && selectedExerciseId && (
                       <div className="tournament-signup-auth">
                         <div className="tournament-signup-auth-head">
                           <strong>
@@ -2402,7 +2407,7 @@ export default function TournamentSignupPage({
                                     onClick={() => setPurchasableListOpen((current) => !current)}
                                     disabled={actionLoading}
                                   >
-                                    {childTournament ? "Разовая оплата" : isPurchasableListOpen ? "Скрыть абонементы" : "Записаться разово или по абонементу"}
+                                    {oneTimeOnly ? "Разовая оплата" : isPurchasableListOpen ? "Скрыть абонементы" : "Записаться разово или по абонементу"}
                                   </button>
                                 )}
                                 {(residentDay || isPurchasableListOpen) && (
@@ -2440,7 +2445,7 @@ export default function TournamentSignupPage({
                                 )}
                               </div>
                             )}
-                            {childTournament ? null : isAuthenticated ? (
+                            {oneTimeOnly ? null : isAuthenticated ? (
                               !residentDay && purchasableSubscriptionProducts.length > 0 && (
                                 <div className="tournament-signup-payment-group">
                                   <button
@@ -2537,7 +2542,7 @@ export default function TournamentSignupPage({
                     {selectedTournament.address && <div><span>Адрес</span><strong>{selectedTournament.address}</strong></div>}
                     {selectedTournament.format && <div><span>Формат</span><strong>{selectedTournament.format}</strong></div>}
                     {selectedTournament.levelLabel && <div><span>Уровень</span><strong>{selectedTournament.levelLabel}</strong></div>}
-                    {selectedTournament.priceLabel && <div><span>Стоимость</span><strong>{selectedTournament.priceLabel}</strong></div>}
+                    {detailPriceLabel && <div><span>Стоимость</span><strong>{detailPriceLabel}</strong></div>}
                   </div>
                   {detail?.description && <p className="tournament-signup-copy">{detail.description}</p>}
                   {detail?.rules ? (

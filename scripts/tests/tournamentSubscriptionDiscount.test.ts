@@ -8,6 +8,7 @@ import ts from "typescript";
 import { isTrialGroupTraining } from "../../src/utils/trialGroupTraining.ts";
 import { isGroupSubscriptionDiscountQuote, matchGroupSubscriptionDiscount } from "../../src/utils/groupSubscriptionDiscount.ts";
 import {
+  oneTimeTournamentDirection,
   buildTournamentSubscriptionDiscountProduct,
   isTournamentSubscriptionDiscountQuote,
   matchTournamentSubscriptionDiscount,
@@ -42,7 +43,7 @@ const params = {
 };
 
 function loadFunction(name: string, dependencies: Record<string, unknown> = {}) {
-  dependencies = { isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
+  dependencies = { oneTimeTournamentDirection, isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("api.ts", fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert.ok(declaration, name);

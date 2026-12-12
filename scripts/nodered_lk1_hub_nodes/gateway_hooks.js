@@ -308,6 +308,11 @@ if (isSpanishTrainingExercise(exercise)) {
     code: "SPANISH_TRAINING_SUBSCRIPTION_UNAVAILABLE",
   });
 }
+if (isNewYearTournament(exercise)) {
+  return finishError(ctx, 409, "На новогодний турнир доступна только разовая оплата без скидок.", {
+    code: "NEW_YEAR_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE",
+  });
+}
 if (exerciseDirectionId(exercise) === 7108) {
   return finishError(ctx, 409, "На детский турнир можно записаться только с разовой оплатой.", {
     code: "CHILD_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE",
