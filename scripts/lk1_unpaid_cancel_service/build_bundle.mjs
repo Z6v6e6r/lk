@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { bindGroupTrainingWorker } from './group_training_147.mjs';
 import { BUNDLE_FILES, verifyBundle } from './verify_bundle.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -39,7 +40,8 @@ function readSource(file, deployed147) {
       '5aac02758bff01087d634e0126604e17670d143f0dfe7f0cd6fb549542fc434c'));
 }
 
-function main(folder, deployed147) {
+function main(folder, profile) {
+  const deployed147 = profile !== undefined;
   const relative = path.relative(root, folder);
   if (!folder || !path.isAbsolute(folder) || fs.existsSync(folder)
     || !(relative === '..' || relative.startsWith(`..${path.sep}`))) {
@@ -68,6 +70,7 @@ function main(folder, deployed147) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
+  if (profile === '--group-training-147') bindGroupTrainingWorker(payload, files);
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   for (const [file, bytes] of payload) {
@@ -79,9 +82,9 @@ function main(folder, deployed147) {
 }
 
 try {
-  const deployed147 = process.argv.length === 4 && process.argv[3] === '--deployed-147';
-  if (!deployed147 && process.argv.length !== 3) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147]');
+  const [folder, profile, ...extra] = process.argv.slice(2);
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147]');
   }
-  main(process.argv[2], deployed147);
+  main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
