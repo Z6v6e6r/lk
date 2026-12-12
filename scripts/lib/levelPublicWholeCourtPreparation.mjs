@@ -25,7 +25,7 @@ const reply = (status, body) => Response.json(body, { status, headers: { 'cache-
 const refusal = (status, code) => reply(status, { code });
 const unavailable = () => refusal(503, 'WHOLE_COURT_PREPARATION_UNAVAILABLE');
 
-async function readJson(body, limit) {
+export async function readWholeCourtJson(body, limit) {
   const reader = body?.getReader();
   if (!reader) return null;
   let length = 0;
@@ -52,7 +52,7 @@ async function boundJson(response, url) {
     await response.body?.cancel();
     return null;
   }
-  return readJson(response.body, 8192);
+  return readWholeCourtJson(response.body, 8192);
 }
 
 function normalizedPhone(value) {
@@ -121,7 +121,7 @@ function readWindow(draft, now) {
 // The local ingress injects the LK1 identity and issued-draft owners explicitly.
 // Success is bound evidence for the UI, not an admission or authorization to pay.
 export function createLevelPublicWholeCourtOwnerPreparation({
-  lookupActor, readIssuedPaymentDraft, vivaFetch, cupFetch, cupOrigin, cupToken, now = Date.now,
+  lookupActor, readIssuedPaymentDraft, acceptsAmount, vivaFetch, cupFetch, cupOrigin, cupToken, now = Date.now,
 }) {
   if (![lookupActor, readIssuedPaymentDraft, vivaFetch, cupFetch, now].every(value => typeof value === 'function')
     || typeof cupOrigin !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cupOrigin)
@@ -144,7 +144,7 @@ export function createLevelPublicWholeCourtOwnerPreparation({
 
     let body;
     try {
-      body = await readJson(request.body, LEVEL_WHOLE_COURT_PREPARE_BODY_LIMIT);
+      body = await readWholeCourtJson(request.body, LEVEL_WHOLE_COURT_PREPARE_BODY_LIMIT);
     } catch {
       return refusal(400, 'WHOLE_COURT_REQUEST_INVALID');
     }
@@ -176,7 +176,9 @@ export function createLevelPublicWholeCourtOwnerPreparation({
       const quoteExpiresAt = Date.parse(quote.expiresAt);
       if (!money(quote.wholeCourtMinor) || quote.currency !== 'RUB' || !Number.isFinite(observedAt)
         || observedAt > now() || quoteExpiresAt - observedAt !== 30_000 || quoteExpiresAt <= now()) return unavailable();
-      if (quote.wholeCourtMinor !== body.acceptedAmountMinor) return refusal(409, 'WHOLE_COURT_PRICE_CHANGED');
+      if (quote.wholeCourtMinor !== body.acceptedAmountMinor
+        || (acceptsAmount && !acceptsAmount({ ...draft, initialQuote: { amountMinor: quote.wholeCourtMinor, currency: quote.currency } })))
+        return refusal(409, 'WHOLE_COURT_PRICE_CHANGED');
 
       const admission = await readAdmission(actor, draft, restriction.rule, { cupFetch, cupUrl, cupToken, now, signal });
       if (!admission) return unavailable();
@@ -202,4 +204,10 @@ export function createLevelPublicWholeCourtOwnerPreparation({
       return unavailable();
     }
   };
+}
+
+export const parseWholeCourtRule = levelGameExplicit;
+export async function readWholeCourtActor(authorization, signal, vivaFetch, lookupActor) {
+  if (!bearerPattern.test(authorization ?? '')) return null;
+  return readActor(authorization, signal, createVivaFetch(vivaFetch), lookupActor);
 }
