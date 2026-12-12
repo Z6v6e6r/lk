@@ -7,7 +7,7 @@ import { assertHubOutputPath } from './patch_live_lk1_hub.mjs';
 import { verifyWorkspace } from './verify_nodered_source_origin.mjs';
 
 export const ROUTER_ID = 'lk_subscription_booking_router_20260804';
-export const SOURCE_SHA256 = 'd9fd7071169f75b7adc45336205e1dea8d01a9138eba401f888fafd515fb6631';
+export const SOURCE_SHA256 = 'aa7545aa7ed7ef693e5b565e2ed3442cac6d47825f804db6b310be1cc856ffa2';
 const INGRESS = 'if (ctx.step === "lk1_ingress_operation_find") {';
 const REPLAY = '    ctx.confirmedBookingId = operation.bookingId;\n    // Split join/create only:';
 const REPLAY_WITH_CHECK = `    ctx.confirmedBookingId = operation.bookingId;
