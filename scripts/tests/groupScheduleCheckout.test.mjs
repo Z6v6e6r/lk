@@ -348,7 +348,7 @@ function paymentOptions(overrides = {}) {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
-    ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
+    pricePanel: { current: null }, ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],
     patriotsTournamentSelected: false, shouldShowSubscriptionPurchaseLink: false,
     shouldShowGroupSchedulePromoSection: true, isGroupSchedulePromoExpanded: true,
@@ -430,7 +430,7 @@ test("tariff error alert retries reads, and failed tariffs are not reported as a
   for (const checkoutLoadError of [null, "Не удалось получить способы записи."]) {
     const calls = [];
     const tree = evaluate(expression.expression.getText(page), {
-      subscriptionUsageShadowEnabled: false, registrationLoading: false, checkoutLoadError,
+      pricePanel: { current: null }, subscriptionUsageShadowEnabled: false, registrationLoading: false, checkoutLoadError,
       checkout: current, selectedTraining: training, actionLoading: false,
       loadRegistrationState: value => calls.push(value),
     });

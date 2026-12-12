@@ -8,8 +8,8 @@
     ];
 
     var url = new URL(window.location.href);
-    var releaseTimeoutMs = 5000;
-    var scriptTimeoutMs = 10000;
+    var releaseTimeoutMs = 2500;
+    var slowScriptMs = 6000;
     var cacheBust = String(Date.now()) + "-" + Math.random().toString(36).slice(2);
 
     function normalizeOrigin(value) {
@@ -106,24 +106,41 @@
       return addParam(src, "force_ts", cacheBust);
     }
 
-    function fetchWithTimeout(src, timeoutMs) {
-      if (typeof AbortController === "undefined") {
-        return fetch(src, {
-          cache: "no-store"
-        });
-      }
-
-      var controller = new AbortController();
-      var timeoutId = setTimeout(function () {
-        controller.abort();
-      }, timeoutMs);
-
-      return fetch(src, {
+    function fetchRelease(src) {
+      var controller = typeof AbortController === "undefined" ? null : new AbortController();
+      var timeoutId;
+      // Bound the entire manifest read, including a stalled response body.
+      var deadline = new Promise(function (_, reject) {
+        timeoutId = setTimeout(function () {
+          reject(new Error("release timeout"));
+          if (controller) controller.abort();
+        }, releaseTimeoutMs);
+      });
+      var request = fetch(src, {
         cache: "no-store",
-        signal: controller.signal
-      }).finally(function () {
+        signal: controller ? controller.signal : undefined
+      }).then(function (response) {
+        if (!response.ok) throw new Error("release manifest unavailable");
+        return response.json();
+      });
+      return Promise.race([request, deadline]).finally(function () {
         clearTimeout(timeoutId);
       });
+    }
+
+    function showSlowLoad() {
+      var root = document.getElementById("root");
+      if (!root) return;
+      var message = document.createElement("div");
+      message.setAttribute("role", "status");
+      message.textContent = "Загрузка занимает больше времени, чем обычно. ";
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Обновить страницу";
+      button.onclick = function () { window.location.reload(); };
+      message.appendChild(button);
+      root.appendChild(message);
+      return message;
     }
 
     function mountWidget() {
@@ -152,7 +169,7 @@
       window.LKWidgetGames = undefined;
     }
 
-    function loadScriptFromCandidates(candidates, version, index) {
+    function loadScriptFromCandidates(candidates, version, index, retried) {
       if (index >= candidates.length) {
         showError();
         return;
@@ -169,20 +186,33 @@
       }
       var script = document.createElement("script");
       var settled = false;
+      // Removing an in-flight script does not guarantee cancellation.
+      var message;
       var timeoutId = setTimeout(function () {
-        retry();
-      }, scriptTimeoutMs);
+        if (!settled && document.getElementById(script.id) === script) message = showSlowLoad();
+      }, slowScriptMs);
 
-      function retry() {
-        if (settled) return;
+      function finish() {
+        if (settled || document.getElementById(script.id) !== script) return false;
         settled = true;
         clearTimeout(timeoutId);
+        if (message && message.parentNode) message.parentNode.removeChild(message);
+        return true;
+      }
+
+      function retry() {
+        if (!finish()) return;
 
         if (script.parentNode) {
           script.parentNode.removeChild(script);
         }
 
-        loadScriptFromCandidates(candidates, version || String(Date.now()), index + 1);
+        if (!retried) {
+          cacheBust += "-retry";
+          loadScriptFromCandidates(candidates, version, index, true);
+          return;
+        }
+        loadScriptFromCandidates(candidates, version, index + 1);
       }
 
       script.id = "padlhub-games-composite-create-script";
@@ -190,9 +220,7 @@
       script.async = true;
       script.crossOrigin = "anonymous";
       script.onload = function () {
-        settled = true;
-        clearTimeout(timeoutId);
-        mountWidget();
+        if (finish()) mountWidget();
       };
       script.onerror = retry;
 
@@ -208,11 +236,7 @@
       var origin = assetOrigins[index];
       var releaseUrl = buildReleaseUrl(origin);
 
-      fetchWithTimeout(releaseUrl, releaseTimeoutMs)
-        .then(function (response) {
-          if (!response.ok) throw new Error("release manifest unavailable");
-          return response.json();
-        })
+      fetchRelease(releaseUrl)
         .then(function (release) {
           var version = release && release.version ? String(release.version) : null;
           var orderedOrigins = assetOrigins.slice(index).concat(assetOrigins.slice(0, index));

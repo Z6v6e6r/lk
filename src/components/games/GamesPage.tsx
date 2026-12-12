@@ -1,3 +1,4 @@
+import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
@@ -205,6 +206,7 @@ interface GamesPageProps {
   onBack: () => void;
   openChat?: boolean;
   openGameId?: string | null;
+  inviteGameId?: string | null;
   createFromBooking?: GamesCreateFromBookingData | null;
   initialGameRecord?: PadelGameRecord | null;
   publicCreateEntry?: boolean;
@@ -4889,6 +4891,7 @@ function getGeoErrorMessage(error: GeolocationPositionError): string {
 export default function GamesPage({
   onBack,
   openGameId = null,
+  inviteGameId = null,
   openChat = false,
   createFromBooking = null,
   initialGameRecord = null,
@@ -8780,6 +8783,16 @@ export default function GamesPage({
   });
   const shouldShowCurrentUserLeaveActionInDetails = !isCurrentUserOrganizerOfActiveGame
     && !isCurrentUserOrganizerByDetails;
+  const pricePanel = useBookingPriceTiming(
+    inviteGameId && inviteGameId === gameRecordId ? "game_invite" : "game_details",
+    step === "details" && !isSelfLeavePreviewMode ? gameRecordId : null, profileId,
+    activeGameRecord?.id !== gameRecordId || !canCurrentUserCheckSplitSubscriptionsInDetails
+      || subscriptionUsageShadowEnabled ? null
+      : detailsSplitSubscriptionsLoading || detailsJoinPricePreview.state === "checking" ? "loading"
+      : detailsSplitSubscriptionsError ? "error"
+      : !detailsSplitSubscriptionOptions.length ? "no_subscription"
+      : detailsJoinPricePreview.state === "available" ? "ready" : "unavailable",
+  );
   const canCurrentUserLeaveGameInDetails = Boolean(
     gameRecordId
     && (!isReadOnlySyntheticGame || isSelfLeavePreviewMode)
@@ -17539,7 +17552,7 @@ export default function GamesPage({
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
                 ) : (
-                  <div className="game-join-split-pay-actions">
+                  <div ref={pricePanel} className="game-join-split-pay-actions">
                     {detailsSplitSubscriptionsLoading && (
                       <div className="game-empty">Проверяем доступные абонементы...</div>
                     )}
