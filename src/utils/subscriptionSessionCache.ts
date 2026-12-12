@@ -87,19 +87,21 @@ export async function readSubscriptionSnapshot<T>(options: {
   key: string;
   token: string | null;
   currentToken: () => string | null;
+  snapshotOnly?: boolean;
   load: () => Promise<Result<T>>;
   sanitize: (data: unknown) => T | null;
 }): Promise<Result<T>> {
   const snapshot = state();
+  const miss = { data: null, error: null, status: null };
   const stale = (): Result<T> => ({ data: null, error: { status: 409, message: "Данные абонементов изменились. Обновите список." }, status: 409 });
   if (!options.token) {
     invalidateSubscriptionSnapshot();
-    return options.load();
+    return options.snapshotOnly ? miss : options.load();
   }
   const invalidationBeforeScope = snapshot.invalidation;
   const scope = await accountScope(options.token);
   if (options.currentToken() !== options.token || snapshot.invalidation !== invalidationBeforeScope) return stale();
-  if (!scope) return options.load();
+  if (!scope) return options.snapshotOnly ? miss : options.load();
   restore(snapshot, scope);
   const generation = snapshot.generation;
   const current = () => snapshot.generation === generation && snapshot.scope === scope
@@ -109,6 +111,7 @@ export async function readSubscriptionSnapshot<T>(options: {
     const data = options.sanitize(cached.data);
     if (data !== null) return { data: clone(data), error: null, status: 200 };
   }
+  if (options.snapshotOnly) return miss;
   const pending = snapshot.pending.get(options.key);
   if (pending) {
     const result = await pending;

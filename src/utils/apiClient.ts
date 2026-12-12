@@ -5343,6 +5343,7 @@ export interface SubscriptionFetchOptions {
   size?: number;
   sort?: string[];
   fresh?: boolean;
+  snapshotOnly?: boolean;
 }
 
 export async function apiFetchSubscriptions(options: SubscriptionFetchOptions = {}) {
@@ -5362,6 +5363,7 @@ export async function apiFetchSubscriptions(options: SubscriptionFetchOptions = 
   }
   return readSubscriptionSnapshot<SubscriptionResponse>({
     key: JSON.stringify(["list", url, SERV2, SERV2_FALLBACK, IS_DEV_RELEASE_CHANNEL]),
+    snapshotOnly: options.snapshotOnly,
     token: readAuthToken(),
     currentToken: readAuthToken,
     sanitize: sanitizeSubscriptionSnapshot,

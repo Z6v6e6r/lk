@@ -17,7 +17,8 @@ function declaredSplitProductIds(subscription: Subscription): Set<string> {
 }
 
 export function excludeDeclaredResidencyFromVisitOptions(subscriptions: Subscription[]): Subscription[] {
-  return subscriptions.filter(subscription => !declaredSplitProductIds(subscription).has(RESIDENCY_PRODUCT_ID));
+  // A larger Viva page must not invalidate every option at the 20-id preview limit.
+  return subscriptions.filter(subscription => !declaredSplitProductIds(subscription).has(RESIDENCY_PRODUCT_ID)).slice(0, 20);
 }
 
 /** Discover the money-discount option without changing the Viva visit filters. */
@@ -32,6 +33,7 @@ export async function includeResidencyGameSubscriptions(
   const ordinaryIds = new Set(visitOptions.map(subscription => subscription.subscriptionId));
   const extraCapacity = Math.max(0, 20 - ordinaryIds.size);
   const candidates = subscriptions.filter(subscription => {
+    if (!extraCapacity && !ordinaryIds.has(subscription.subscriptionId)) return false;
     if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(subscription.subscriptionId)) return false;
     // The CUP derives the entitlement term from the verified payment.
     const status = String(subscription.status || "").trim().toUpperCase();

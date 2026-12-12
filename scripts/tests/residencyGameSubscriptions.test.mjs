@@ -25,10 +25,14 @@ const paid = { subscriptionId: id, status: "ACTIVE", productId, cost: 79000 };
 const ordinary = [{ subscriptionId: "ordinary", status: "ACTIVE" }];
 const cached = { last: true, totalElements: 0, content: [] };
 
-function fixture(fetchSubscriptions, fetchProduct = async () => ({ data: { productId } })) {
+function client(fetchSubscriptions, fetchProduct = async () => ({ data: { productId } })) {
   const module = { exports: {} };
   vm.runInNewContext(bundle.outputFiles[0].text, { fetchSubscriptions, fetchProduct, module });
-  return module.exports.discoverResidencyGameSubscriptions;
+  return module.exports;
+}
+
+function fixture(...args) {
+  return client(...args).discoverResidencyGameSubscriptions;
 }
 
 test("an active right is discovered after an older complete list cached no right", async () => {
@@ -78,4 +82,47 @@ test("the serving CREATE path still discovers its paid NEW Residency", async () 
   const discover = fixture(async () => ({ data: { last: true, content: [row] } }));
   const choices = await discover(cached, ordinary, () => true);
   assert.deepEqual(Array.from(choices, choice => choice.subscriptionId), ["ordinary", id]);
+});
+
+test("warm JOIN can render ordinary visits while a single fresh read discovers a new Residency", async () => {
+  const fresh = Promise.withResolvers();
+  let requests = 0;
+  const api = client(options => {
+    if (options.snapshotOnly) return { data: { content: ordinary } };
+    requests++;
+    return fresh.promise;
+  });
+  const result = await api.fetchJoinSubscriptions();
+  assert.equal(result.data.content, ordinary);
+  const discovery = api.discoverResidencyGameSubscriptions(result.data, ordinary, () => true, { activeOnly: true }, result.latest);
+  fresh.resolve({ data: { content: [paid] } });
+  assert.equal((await discovery)[1].subscriptionId, id);
+  assert.equal(requests, 1);
+});
+
+test("cold JOIN reuses the full list and never falls back through an authorization refusal", async () => {
+  for (const status of [200, 401, 403, 503]) {
+    const calls = [];
+    const api = client(async options => {
+      if (options?.snapshotOnly) return { data: null };
+      calls.push(options?.size ?? "default");
+      if (status !== 200 && options?.fresh) return { error: { status }, status, data: null };
+      return { data: { content: [...ordinary, paid] } };
+    });
+    const result = await api.fetchJoinSubscriptions();
+    if (status === 401 || status === 403) assert.equal(result.error.status, status);
+    else {
+      assert.equal(result.data.content.length, 2);
+      const choices = await api.discoverResidencyGameSubscriptions(result.data, ordinary, () => true, { activeOnly: true }, result.latest);
+      assert.equal(choices[1].subscriptionId, id);
+    }
+    assert.deepEqual(calls, status === 503 ? [1000, "default"] : [1000]);
+  }
+});
+
+test("a full page of visits keeps the first 20 priceable without exceeding the preview contract", async () => {
+  const visits = Array.from({ length: 21 }, (_, index) => ({ subscriptionId: 'visit-' + index }));
+  const api = client(() => assert.fail("unexpected fetch"));
+  const result = await api.discoverResidencyGameSubscriptions({ content: visits }, visits, () => true, { activeOnly: true }, null);
+  assert.deepEqual(Array.from(result), visits.slice(0, 20));
 });
