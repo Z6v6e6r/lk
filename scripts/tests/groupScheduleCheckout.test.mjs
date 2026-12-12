@@ -348,7 +348,7 @@ function paymentOptions(overrides = {}) {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
-    ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
+    pricePanel: { current: null }, priceLoadFailed: false, ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],
     patriotsTournamentSelected: false, shouldShowSubscriptionPurchaseLink: false,
     shouldShowGroupSchedulePromoSection: true, isGroupSchedulePromoExpanded: true,
@@ -428,13 +428,20 @@ test("tariff error alert retries reads, and failed tariffs are not reported as a
     && node.expression.getText(page).startsWith("!subscriptionUsageShadowEnabled && !registrationLoading")
     && node.expression.getText(page).includes("checkoutLoadError"));
   for (const checkoutLoadError of [null, "Не удалось получить способы записи."]) {
+    const pricePanel = { current: null };
+    const flag = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "priceLoadFailed");
+    const priceLoadFailed = evaluate(flag.initializer.getText(page), {
+      checkoutLoadError, selectedId: current.exercise.id, checkout: checkoutLoadError ? null : current,
+    });
+    assert.equal(priceLoadFailed, true);
     const calls = [];
     const tree = evaluate(expression.expression.getText(page), {
-      subscriptionUsageShadowEnabled: false, registrationLoading: false, checkoutLoadError,
+      pricePanel, priceLoadFailed, subscriptionUsageShadowEnabled: false, registrationLoading: false, checkoutLoadError,
       checkout: current, selectedTraining: training, actionLoading: false,
       loadRegistrationState: value => calls.push(value),
     });
     assert.match(renderToStaticMarkup(tree), /role="alert"/);
+    assert.equal(tree.props.ref, pricePanel);
     elements(tree, "button")[0].props.onClick();
     assert.deepEqual(calls, [training]);
   }
