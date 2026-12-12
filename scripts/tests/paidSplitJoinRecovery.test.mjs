@@ -450,3 +450,12 @@ test('all-legacy inventory blocks preexisting active bookings with mixed-case ac
   stop(out);
   assert.equal(out[1].payload.details.code, 'SPLIT_JOIN_ACTIVE_BOOKING');
 });
+
+test('conflicting stored JOIN bindings stop before provider read or game projection', () => {
+  for (const mismatch of [{ operationId: 'other' }, { gameId: 'other' }, { mode: 'create' },
+    { selectedPaymentMode: 'subscription' }, { settlementState: 'CONFIRMED' }]) {
+    const call = harness();
+    authenticate(call);
+    stop(call(row({ checkout: checkout(mismatch) })));
+  }
+});

@@ -16,7 +16,7 @@ const mkdir = folder => fs.mkdirSync(folder, { mode: 0o700 });
 const selectorSha = '60d42b6a175e9fe892637d006b654125c115b4bd74034951b6ee9f3b14568329';
 const referenceSha = 'ed8af6bd4379f07cba8c165288d46aa225e5cd4c115a303173c2bc795a33afc2';
 const pins = {
-  forward: '8bf23e366ee8e23e8fb59dcf3c843cf0c53d8015319567919949880cfddbac61',
+  forward: '67e2017cc86e795afc1d89ab074fa76d6032b8ee353def1cf29b10e386180772',
   stop: '4851c6c4d24172e870ed418cd3df8dd3856132e1ef00255fe650575a2af78bef',
 };
 
@@ -58,7 +58,7 @@ function packageHost(dir) {
   const files = [
     'src/components/games/bookingLeadTime.ts',
     ...['callback', 'runtime', 'padelDay', 'continuity'].map(f => 'scripts/level_147/' + f + '.mjs'),
-    ...['levelCallbackCustody', 'levelServerRuntime', 'levelWholeCourtRuntime', 'levelWholeCourtTarget',
+    ...['levelCallbackCustody', 'levelStoppedGameJoinRead', 'levelServerRuntime', 'levelWholeCourtRuntime', 'levelWholeCourtTarget',
       'levelWholeCourtDraft', 'levelWholeCourtIssuedDraftRead', 'levelPublicWholeCourtPreparation',
       'levelPadelDayOriginalMutation', 'levelTrainingBookingOwner', 'levelTrainingConnections', 'levelCupTraining',
       'vivaUserAgent', 'lk1FreeCancellation', 'lk1UnpaidBookingCancellation', 'gameCreateScheduleRead',
@@ -104,7 +104,8 @@ export function release(liveFile, previousFile, parents, selector, out) {
   const phases = {};
   let from = live;
   for (const phase of ['forward', 'stop']) {
-    const { bytes, ...profile } = integratedGraph(live, previous, read(path.join(parents, phase + '-parent.json')), phase);
+    const { bytes, ...profile } = integratedGraph(live, previous, read(path.join(parents, phase + '-parent.json')), phase,
+      read(path.join(parents, 'stop-parent.json')));
     const contract = transition(from, bytes, 'level-integrated-' + phase,
       phase === 'forward' ? installed : pins.forward, pins[phase]);
     save(path.join(out, phase + '.json'), bytes);

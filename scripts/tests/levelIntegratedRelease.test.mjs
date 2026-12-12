@@ -85,6 +85,17 @@ test('integrated graph preserves stock and enforces the paired worker, original 
       assert.match(router, /NEW_YEAR_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE/);
       assert.match(byId.get('pd5245_mutation_prepare').func, /checkoutOwner: \{ \$exists: false \}/);
       assert.match(byId.get('level_pd5245_mutation_mongo').func, /padelDayOriginalMutationV1/);
+      assert.equal(byId.get('level_game_stop_join_result_in_v1').method, 'get');
+      const held = { get: key => key === 'LK_GAME_LEVEL_STOP_NEW' ? 'true' : undefined };
+      for (const id of ['a17820b033171104', 'e92e68bf3f08a70c', '8f7bd5b482fe9763']) {
+        const run = new Function('msg', 'env', 'global', 'node', byId.get(id).func);
+        const msg = { _splitCtx: { action: 'join', step: 'paid_join_claim_insert' } };
+        const out = run(msg, held, { get() {} }, { warn() {} });
+        assert.equal(out[0], null);
+        assert.equal(out[1].statusCode, 503);
+        assert.equal(out[1].payload.code, 'SPLIT_JOIN_ORIGINAL_READBACK_REQUIRED');
+        assert.equal(out[6], undefined);
+      }
       if (phase === 'forward') {
         for (const id of ['8f7bd5b482fe9763', 'lk_level_game_preview_v1_router'])
           assert.match(byId.get(id).func, /result\?\.mode !== levelGameMode\(\).toUpperCase/);

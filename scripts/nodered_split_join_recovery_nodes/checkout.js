@@ -81,6 +81,11 @@ const paidJoinCheckoutUrl = (value) => typeof value === "string"
 const paidJoinCheckoutValid = (ctx, checkout) => checkout?.exerciseId === ctx.exerciseId
   && !!paidJoinBodyId(checkout.bookingId) && !!paidJoinBodyId(checkout.transactionId)
   && !!paidJoinBodyId(checkout.paymentRef)
+  && (checkout.operationId == null || checkout.operationId === checkout.paymentRef)
+  && (checkout.gameId == null || checkout.gameId === ctx.gameId)
+  && (checkout.mode == null || checkout.mode === "join")
+  && (checkout.selectedPaymentMode == null || checkout.selectedPaymentMode === "one_time")
+  && (checkout.settlementState == null || checkout.settlementState === "PAYMENT_REQUIRED")
   && Number.isSafeInteger(checkout.toPayMinor) && checkout.toPayMinor > 0
   && Number.isFinite(Date.parse(checkout.deadlineAt))
   && paidJoinCheckoutUrl(checkout.paymentUrl);

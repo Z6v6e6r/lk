@@ -37,6 +37,10 @@ function patchGame(nodes, stop) {
     const response = 'const paidJoinResponse = ';
     const end = 'const paidJoinActorMatches = ';
     const helper = read('nodered_split_join_recovery_nodes/checkout.js');
+    const valid = 'const paidJoinCheckoutValid = ';
+    const filter = 'const paidJoinOwnedFilter = ';
+    const validator = s => s.slice(s.indexOf(valid), s.indexOf(filter));
+    router.func = once(router.func, validator(router.func), validator(helper));
     const part = s => s.slice(s.indexOf(response), s.indexOf(end));
     router.func = once(router.func, part(router.func), part(helper));
     const call = 'paidJoinResponse(ctx.paidJoinCheckout)';
@@ -120,7 +124,46 @@ function patchTraining(nodes, stop) {
     + " return ctx.step === 'booking_create' ? levelGroupManagedDispatchPending(ctx) : levelGroupManagedFailure(ctx);");
 }
 
-export function integratedGraph(live, previous, parent, phase) {
+// Use the very same stop handlers for a GAME-only pause. In the shared
+// gateway import only the JOIN / CREATE fences, never TRAINING's STOP flag.
+function gamePause(nodes, stopParent) {
+  const stopped = new Map(composeLevelLk1Routes(stopParent, 'stop').candidate.map(n => [n.id, n]));
+  const paused = "env.get('LK_GAME_LEVEL_STOP_NEW') === 'true'";
+  for (const id of orderedLast) {
+    if (nodes.has(id) || !stopped.has(id)) throw Error('LEVEL_ORIGINAL_READER_DRIFT');
+    nodes.set(id, stopped.get(id));
+  }
+  for (const id of ['a17820b033171104', 'e92e68bf3f08a70c',
+    ...['prepare', 'build', 'response'].map(k => 'legacy_roster_bridge_' + k + '_20260816')]) {
+    const n = nodes.get(id);
+    const hold = stopped.get(id);
+    if (JSON.stringify(n.wires) !== JSON.stringify(hold.wires)) throw Error('LEVEL_PAUSE_WIRE_DRIFT');
+    n.func = `if (${paused}) {\n${hold.func}\n} else {\n${n.func}\n}`;
+  }
+  function before(id, start, end, wrap = true) {
+    const source = stopped.get(id).func;
+    const a = source.indexOf(start), b = source.indexOf(end, a);
+    if (a < 0 || b <= a) throw Error('LEVEL_PAUSE_SOURCE_DRIFT');
+    const body = source.slice(a, b);
+    const n = nodes.get(id);
+    n.func = once(n.func, end, (wrap ? `if (${paused}) {\n${body}\n}\n` : body) + end);
+  }
+  before(split, 'if (msg._splitCtx?.action === "join" || String(msg._splitCtx?.step',
+    'const ctx = msg._splitCtx && typeof msg._splitCtx');
+  before('lk_subscription_booking_prepare_20260804', 'if (managedJoinV2 || body.lk2LegacyJoin === true)',
+    'msg._subscriptionBooking = {\n  caller: "http",');
+  before('lk_subscription_booking_finalize_20260804', 'if (msg._levelGameStopJoinHeld === true)',
+    'const splitCreateEndDate = (ctx) => {', false);
+  before(gateway, 'const levelStopHubReply = (value) => {', '// Only an explicit DIRECTION response', false);
+  const router = nodes.get(gateway);
+  router.func = once(router.func, 'const stoppedJoin = msg._subscriptionBooking;',
+    `if (${paused}) {\nconst stoppedJoin = msg._subscriptionBooking;`);
+  router.func = once(router.func, '// Only an explicit DIRECTION response', '}\n// Only an explicit DIRECTION response');
+  before(gateway, 'if (ctx?.caller === "http" && ctx.action === "book" && ctx.category === "open_game"',
+    "if (index === OUTPUT_MONGO_INSERT && ctx?.levelManaged && ctx.step === 'operation_insert'");
+}
+
+export function integratedGraph(live, previous, parent, phase, stopParent) {
   checked(live, installed);
   const before = JSON.parse(checked(previous, stock));
   const deployed = new Map(JSON.parse(live).map(n => [n.id, n]));
@@ -138,6 +181,7 @@ export function integratedGraph(live, previous, parent, phase) {
   preserveLegacy(nodes, deployed);
   patchGame(nodes, stop);
   patchTraining(nodes, stop);
+  if (!stop) gamePause(nodes, stopParent);
   if (stop) for (const id of orderedLast) {
     const node = nodes.get(id);
     if (!node) throw Error('LEVEL_STOP_MISSING');
