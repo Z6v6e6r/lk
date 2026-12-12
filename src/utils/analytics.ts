@@ -88,6 +88,7 @@ const MAX_PENDING_EVENTS = 100;
 const CLICK_DEDUPE_MS = 350;
 const ANALYTICS_DISABLE_TTL_MS = 10 * 60 * 1000;
 const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 404, 405, 410, 413, 415, 422]);
+const ANALYTICS_DISABLED = import.meta.env?.VITE_LK_READ_ONLY_PILOT === "true";
 const ANALYTICS_ERRORS_ONLY = String(
   import.meta.env.VITE_ANALYTICS_ERRORS_ONLY ?? "true",
 ).toLowerCase() !== "false";
@@ -556,6 +557,24 @@ export function identifyAnalyticsUser(payload: IdentifyAnalyticsUserPayload) {
   if (!changed) return;
   userContext = nextContext;
   saveUserContext();
+}
+
+// Keep price timing independent of Firebase identity, userContext, URLs and the offline queue.
+export function trackBookingPriceTiming(
+  surface: "game_details" | "game_invite" | "training",
+  outcome: "ready" | "no_subscription" | "unavailable" | "error",
+  elapsed: number,
+) {
+  if (ANALYTICS_DISABLED || isLkIdleRequestPaused() || isAnalyticsTemporarilyDisabled()) return;
+  const [endpoint] = resolveAnalyticsEndpoints();
+  if (!endpoint || !Number.isFinite(elapsed)) return;
+  const duration_ms = Math.min(120000, Math.max(0, Math.round(elapsed)));
+  void fetch(endpoint, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    credentials: "omit", referrerPolicy: "no-referrer", keepalive: true,
+    body: JSON.stringify({ event: "booking_price_timing", timestamp: new Date().toISOString(),
+      payload: { surface, outcome, duration_ms } }),
+  }).catch(() => { /* Best effort only. Never retry a timing sample. */ });
 }
 
 export function trackAnalyticsEvent(
