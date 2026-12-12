@@ -142,8 +142,15 @@ test('the exact 147 candidate releases an owner and lets a successor claim the d
     const live = fs.readFileSync(process.env.LK1_DAILY_VISIT_SOURCE_FLOW);
     const { candidateBytes, contract } = composeDailyVisitPreDispatchRelease(live);
     const flow = JSON.parse(candidateBytes);
-    assert.equal(flow.length, JSON.parse(live).length);
+    const sourceFlow = JSON.parse(live);
+    assert.equal(flow.length, sourceFlow.length);
     assert.ok(contract);
+    const router = sourceFlow.find(node => node.id === 'lk_subscription_booking_router_20260804');
+    const candidateRouter = flow.find(node => node.id === router.id);
+    assert.equal(candidateRouter.outputs, router.outputs);
+    assert.deepEqual(candidateRouter.wires, router.wires);
+    router.wires.pop();
+    assert.throws(() => composeDailyVisitPreDispatchRelease(Buffer.from(JSON.stringify(sourceFlow))), /preimage drift/);
     const source = id => flow.find(node => node.id === id).func;
     const createNode = id => new Function('msg', 'node', 'global', 'env', 'flow', 'context', 'RED', source(id));
     const gateway = createNode('lk_subscription_booking_router_20260804');
