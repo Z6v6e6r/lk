@@ -332,6 +332,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                     failUrl: config.failUrl,
                     timeoutMs: config.timeoutMs,
                     paymentTtlMs: config.paymentTtlMs,
+                    readOnlyPreview: config.previewOnly && !config.createEnabled,
                   },
                   clock: { now: () => Date.now() },
                   actorToken: actor.actorToken,
