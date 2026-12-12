@@ -17,6 +17,12 @@ const groupReadResult = ctx => {
   delete ctx.groupRead;
   const url = VIVA_API_BASE + groupReadPath(ctx);
   const retry = ctx.step === "group_confirmation_retry";
+  // The HTTP request node routes transport errors away from this function. The
+  // request object is shared by Node-RED clones and lives only for this request.
+  if (retry) {
+    if (msg.req?.lkGroupReadWaiting !== true) return null;
+    delete msg.req.lkGroupReadWaiting;
+  }
   if (!proof || (retry ? proof.retried !== true : proof.retried !== undefined)
     || typeof proof.acceptedAt !== "string" || !Number.isFinite(Date.parse(proof.acceptedAt))
     || new Date(proof.acceptedAt).toISOString() !== proof.acceptedAt
@@ -34,10 +40,23 @@ const groupReadResult = ctx => {
     || (row.client !== undefined && !isObj(row.client)))) return groupReadPending(ctx);
   const matches = rows.filter(row => normalizeId(bookingExerciseId(row)) === normalizeId(ctx.exerciseId));
   if (!matches.length && !retry) {
+    const req = msg.req;
+    if (!req || !Object.isExtensible(req) || req.lkGroupReadWaiting !== undefined) return groupReadPending(ctx);
     ctx.groupRead = { ...proof, retried: true };
     const output = prepareUserGet(ctx, "group_confirmation_retry", groupReadPath(ctx));
-    msg.requestTimeout = 3000;
-    return new Promise(resolve => setTimeout(() => resolve(output), 1500));
+    // Keep an independent message for a missing callback. The first of the
+    // response and timer takes the flag before returning 202 or starting CAS.
+    output[OUTPUT_HTTP] = { ...msg, _subscriptionBooking: { ...ctx }, requestTimeout: 3000 };
+    delete ctx.groupRead;
+    return new Promise(resolve => setTimeout(() => {
+      req.lkGroupReadWaiting = true;
+      setTimeout(() => {
+        if (req.lkGroupReadWaiting !== true) return;
+        delete req.lkGroupReadWaiting;
+        node.send(groupReadPending(ctx));
+      }, 3500);
+      resolve(output);
+    }, 1500));
   }
   const row = matches[0];
   const sub = row?.clientSubscription;

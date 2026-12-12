@@ -11,15 +11,18 @@ const ack = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCou
 const list = content => ({ content, totalElements: content.length, number: 0, totalPages: 1, last: true });
 const host = { get() {} };
 function harness(code, changes = {}) {
-  const delays = [];
+  const delays = [], deadlines = [], sent = [];
   const execute = new Function('msg', 'node', 'global', 'env', 'context', 'setTimeout', code);
-  const ctx = { step: 'booking_create', caller: 'http', action: 'book', category: 'group_training',
+  let ctx = { step: 'booking_create', caller: 'http', action: 'book', category: 'group_training',
     tenantKey: 'fixture', operationId: 'operation', operationKey: 'key', actorClientId: 'actor',
     authHeader: 'Bearer fixture-only', exerciseId: 'training', clientSubscriptionId: 'subscription',
     serviceDate: '2099-12-10', ...changes };
-  const msg = { _subscriptionBooking: ctx, statusCode: 202, payload: { correlationId: 'receipt' } };
-  const run = () => execute(msg, { warn() {}, error() {} }, host, host, host,
-    (callback, delay) => { delays.push(delay); callback(); });
+  let msg = { req: {}, _subscriptionBooking: ctx, statusCode: 202, payload: { correlationId: 'receipt' } };
+  const run = () => execute(msg, { warn() {}, error() {}, send(out) { sent.push(out); } }, host, host, host,
+    (callback, delay) => {
+      if (delay === 3500) deadlines.push(callback);
+      else { delays.push(delay); callback(); }
+    });
   const reply = (rows, overrides) => {
     Object.assign(msg, { statusCode: 200, responseUrl: msg.url, payload: list(rows), headers: {} }, overrides);
     return run();
@@ -30,12 +33,18 @@ function harness(code, changes = {}) {
   msg.payload = ack;
   assert.equal(run()[0], msg);
   assert.equal(msg.method, 'GET');
-  return { ctx, msg, run, reply, delays, acceptedAt };
+  return { get ctx() { return ctx; }, get msg() { return msg; }, run, reply, delays, acceptedAt,
+    next(request) { msg = request; ctx = msg._subscriptionBooking; }, deadlines, sent };
 }
 async function retry(code) {
   const h = harness(code);
   const url = h.msg.url;
-  assert.equal((await h.reply([]))[0], h.msg);
+  const first = h.msg;
+  const request = (await h.reply([]))[0];
+  assert.notEqual(request, first);
+  assert.equal(request.req, first.req);
+  h.next(request);
+  assert.equal(h.deadlines.length, 1);
   assert.deepEqual(h.delays, [1500]);
   assert.equal(h.msg.method, 'GET');
   assert.equal(h.msg.url, url);
@@ -47,10 +56,25 @@ async function retry(code) {
 }
 
 function scenarios(code, label) {
+  test(label + ' missing HTTP callback yields one pending response and discards late results', async () => {
+    const h = await retry(code);
+    h.deadlines[0]();
+    assert.equal(h.sent.length, 1);
+    const pending = h.sent[0][4];
+    assert.equal(pending.statusCode, 202);
+    assert.equal(pending.payload.state, 'PENDING_CONFIRMATION');
+    assert.equal(pending.headers.Authorization, undefined);
+    assert.equal(await h.reply([booking]), null);
+    h.deadlines[0]();
+    assert.equal(h.sent.length, 1);
+    assert.equal(h.ctx.step, 'group_confirmation_retry');
+  });
   test(label + ' delayed booking confirms once under original pending receipt', async () => {
     const h = await retry(code);
     await h.reply([booking]);
     assert.equal(h.ctx.step, 'operation_confirm');
+    h.deadlines[0]();
+    assert.equal(h.sent.length, 0);
     const [query, update] = h.msg.payload;
     assert.equal(query._id, 'key');
     assert.equal(query.operationId, 'operation');
