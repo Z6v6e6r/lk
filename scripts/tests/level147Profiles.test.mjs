@@ -56,7 +56,7 @@ test('release rejects foreign input, partial images and reordered nodes', () => 
   assert.throws(() => transition(before, after.subarray(1), 'level-test', sha256(before), sha256(after)), /LEVEL_INPUT_DRIFT/);
 });
 
-test('combined worker cannot initialize a new position during takeover', async t => {
+test('147 worker cannot initialize a new position during takeover', async t => {
   const relative = 'lib/lk1UnpaidScanCursor.mjs';
   const base = readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
   const source = requireHandoffCursor(relative, base);
@@ -69,6 +69,9 @@ test('combined worker cannot initialize a new position during takeover', async t
   const file = join(dir, 'fixture.json');
   const config = { file, tenantKey: 'fixture', cohortFrom: '2026-01-01T00:00:00.000Z', resumeOnly: true };
   await assert.rejects(open(config), { code: 'ENOENT' });
+  writeFileSync(file, JSON.stringify({ schema: 1, tenantKey: config.tenantKey, cohortFrom: config.cohortFrom,
+    intentAfterId: null, unclaimedAfterId: null }), { mode: 0o600 });
+  await assert.rejects(open(config), /SCAN_CURSOR_FILE_INVALID/);
   const original = JSON.stringify({ schema: 1, tenantKey: config.tenantKey, cohortFrom: config.cohortFrom,
     intentAfterId: 'lk1-product:initial', freeCancelAfterId: 'lk1-free-cancel-job:active', unclaimedAfterId: 'lk1-product:later' });
   writeFileSync(file, original, { mode: 0o600 });
@@ -126,14 +129,23 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
           || (!game && ['8f7bd5b482fe9763', 'a17820b033171104', 'f3f9a60354d394da'].includes(id)))
           assert.ok(isDeepStrictEqual(nodes.get(id), n), id);
       }
-      if (!game && phase === 'stop')
-        assert.deepEqual(contract.allowedChanges.map(n => n.id).sort(), ['lk_level_cup_training_verify', gateway].sort());
+      if (!game && phase === 'stop') {
+        const changes = ['lk_level_cup_training_verify', gateway];
+        if (name === 'TRAINING-PD') changes.push('pd5245_profile_resolve', 'lk_level_group_local_v1_router');
+        assert.deepEqual(contract.allowedChanges.map(n => n.id).sort(), changes.sort());
+      }
+      if (name === 'TRAINING-PD') {
+        assert.equal(Object.keys(inventory.host).length, 4);
+        for (const [path, digest] of Object.entries(inventory.host)) assert.equal(sha256(file(path)), digest);
+      }
       const folder = 'worker-' + phase + '/';
+      assert.equal(inventory.cursor, 'EXISTING_ONLY');
+      assert.equal(inventory.padelDay, name === 'TRAINING-PD' ? 'ORIGINAL_ONLY' : 'UNCHANGED');
+      assert.equal(inventory.callback, 'UNCHANGED');
+      assert.match(file(folder + 'run_lk1_unpaid_booking_cancellation.mjs').toString(), /resumeOnly: true/);
+      assert.match(file(folder + 'lib/lk1UnpaidScanCursor.mjs').toString(), /if \(resumeOnly \|\|/);
+      assert.match(file(folder + 'lib/lk1UnpaidScanCursor.mjs').toString(), /resumeOnly \|\| saved.freeCancelAfterId/);
       if (combined) {
-        assert.equal(inventory.cursor, 'EXISTING_ONLY');
-        assert.equal(inventory.padelDay, 'UNCHANGED');
-        assert.match(file(folder + 'run_lk1_unpaid_booking_cancellation.mjs').toString(), /resumeOnly: true/);
-        assert.match(file(folder + 'lib/lk1UnpaidScanCursor.mjs').toString(), /if \(resumeOnly \|\|/);
         for (const [other, ids] of [
           ['GAME', ['8f7bd5b482fe9763', 'a17820b033171104', 'f3f9a60354d394da', 'lk_split_create_result_handler_20261113']],
           ['TRAINING', ['lk_level_managed_training_verify', 'lk_level_cup_training_verify']],
@@ -159,7 +171,7 @@ test('private kits isolate GAME, TRAINING, Padel Day and both worker phases', { 
 test('frozen cutover fails closed on moved cursor, replaced payment, missing journal or partial read', async () => {
   const { captureFrozen, verifyFrozen } = await import('../level_147/continuity.mjs');
   const cursor = Buffer.from(JSON.stringify({ schema: 1, tenantKey: 'fixture', cohortFrom: '2026-01-01T00:00:00Z',
-    intentAfterId: null, unclaimedAfterId: null }));
+    intentAfterId: null, unclaimedAfterId: null, freeCancelAfterId: null }));
   const db = { databaseName: 'games',
     listCollections: ({ name }) => ({ toArray: async () => name.$in.map(id => ({ name: id })) }),
     collection: () => ({ find: (query, options) => {
@@ -171,6 +183,10 @@ test('frozen cutover fails closed on moved cursor, replaced payment, missing jou
     } }),
   };
   const readCursor = async () => cursor;
+  for (const freeCancelAfterId of [undefined, 'lk1-product:wrong-queue']) {
+    const incomplete = Buffer.from(JSON.stringify({ ...JSON.parse(cursor), freeCancelAfterId }));
+    await assert.rejects(captureFrozen({ db, readCursor: async () => incomplete }), /CURSOR_UNAVAILABLE/);
+  }
   const snapshot = await captureFrozen({ db, readCursor });
   assert.equal(verifyFrozen(snapshot, structuredClone(snapshot)).journalsUnchanged, true);
   let reads = 0;

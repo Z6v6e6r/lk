@@ -28,7 +28,9 @@ export function requireHandoffCursor(file, source) {
   if (file === 'lib/lk1UnpaidScanCursor.mjs') {
     const signature = 'openLk1UnpaidScanCursor({ file, tenantKey, cohortFrom })';
     const adapted = once(source, signature, 'openLk1UnpaidScanCursor({ file, tenantKey, cohortFrom, resumeOnly = false })');
-    return once(adapted, "if (error?.code !== 'ENOENT') throw error;",
+    const complete = once(adapted, 'saved.freeCancelAfterId !== undefined &&',
+      '(resumeOnly || saved.freeCancelAfterId !== undefined) &&');
+    return once(complete, "if (error?.code !== 'ENOENT') throw error;",
       "if (resumeOnly || error?.code !== 'ENOENT') throw error;");
   }
   if (file !== 'run_lk1_unpaid_booking_cancellation.mjs') throw Error('LEVEL_HANDOFF_FILE_INVALID');

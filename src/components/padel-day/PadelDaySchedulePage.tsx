@@ -1,8 +1,10 @@
+import { padelDayPaymentLink, type PadelDayAttempt } from "../../utils/padelDayCheckout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthForm } from "../auth/AuthForm";
 import { useAuth } from "../../context/AuthContext";
 import {
   apiAcquirePadelDayGuard,
+  apiCheckoutPadelDay,
   apiConfirmPadelDayGuard,
   apiFetchPadelDayBookings,
   apiFetchPadelDaySlots,
@@ -220,6 +222,9 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
     setNotice("Вы добавлены в лист ожидания. Мы свяжемся с вами перед следующим праздником.");
   };
 
+  const [pending, setPending] = useState(() => new Map<string, PadelDayAttempt>());
+  const selectedScope = JSON.stringify([profile?.profile?.id, selectedSlot?.id, PADEL_DAY_TARGET_DATE]);
+  const previousAttempt = pending.get(selectedScope);
   const startPurchase = async () => {
     if (!selectedSlot || !product || !profile?.profile || purchaseLoading) return;
     if (ownSlot && ownSlot.id !== selectedSlot.id) {
@@ -230,6 +235,42 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
     setPurchaseLoading(true);
     setError(null);
     setNotice(null);
+    const slot = selectedSlot.id;
+    const scope = selectedScope;
+    const checkout = async (attempt: PadelDayAttempt, recoveryOnly: boolean) => {
+      setPending(previous => new Map(previous).set(scope, attempt));
+      try {
+        const result = await apiCheckoutPadelDay(slot, attempt, recoveryOnly);
+        const link = result.error ? null : padelDayPaymentLink(result.data, attempt.amountMinor);
+        if (!result.error && result.status === 200) {
+          const receipt = await apiConfirmPadelDayGuard(attempt.guardId, { idempotencyKey: attempt.idempotencyKey });
+          if (!receipt.error && receipt.data?.ok && link) {
+            window.location.assign(link);
+            return;
+          }
+        } else if ((recoveryOnly && result.status === 202)
+          || (!recoveryOnly && result.status != null && result.status >= 400 && result.status < 500)) {
+          // The server can close OPEN only if the checkout writer never claimed it.
+          const released = await apiReleasePadelDayGuard(attempt.guardId, attempt.idempotencyKey);
+          if (!released.error && released.data?.ok) {
+            setPending(previous => {
+              const next = new Map(previous);
+              next.delete(scope);
+              return next;
+            });
+            setError(result.error?.message || "Отправки на оплату не было. Можно оформить запись заново.");
+            return;
+          }
+        }
+        setNotice("Проверяем исходную оплату. Повторное нажатие проверит ту же операцию.");
+      } catch {
+        setNotice("Нет ответа сервера. Проверьте исходную оплату ещё раз.");
+      } finally {
+        setPurchaseLoading(false);
+      }
+    };
+    if (previousAttempt) return checkout(previousAttempt, true);
+
     const idempotencyKey = createPadelDayIdempotencyKey(selectedSlot.id);
     const guardResult = await apiAcquirePadelDayGuard({
       exerciseId: selectedSlot.id,
@@ -244,6 +285,25 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
     }
 
     const guardId = guardResult.data.guardId;
+    if (guardResult.data.checkoutOwner === "LK1_GROUP_V1") {
+      const attempt = {
+        guardId, idempotencyKey: guardResult.data.idempotencyKey ?? idempotencyKey,
+        productId: guardResult.data.productId ?? product.id,
+        amountMinor: guardResult.data.amountMinor ?? product.cost ?? 0,
+      };
+      if (guardResult.data.recoveryOnly && attempt.amountMinor !== product.cost) {
+        setPending(previous => new Map(previous).set(scope, attempt));
+        setNotice("Цена изменилась. Проверьте сумму исходного платежа перед переходом к оплате.");
+        setPurchaseLoading(false);
+        return;
+      }
+      return checkout(attempt, guardResult.data.recoveryOnly === true);
+    }
+    if (guardResult.data.checkoutOwner !== undefined) {
+      setPurchaseLoading(false);
+      setError("Не удалось подтвердить способ оплаты.");
+      return;
+    }
     const transactionResult = await apiCreateTournamentVivaTransaction({
       exerciseId: selectedSlot.id,
       studioId: profile.studioId,
@@ -422,11 +482,13 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
       {selectedSlot ? (
         <div className="padel-day-modal-backdrop" role="presentation" onMouseDown={() => !purchaseLoading && setSelectedSlot(null)}>
           <section className="padel-day-modal" role="dialog" aria-modal="true" aria-label="Запись на Padel Day" onMouseDown={(event) => event.stopPropagation()}>
-            <button className="padel-day-modal-close" type="button" onClick={() => setSelectedSlot(null)} aria-label="Закрыть">×</button>
+            <button className="padel-day-modal-close" type="button" disabled={purchaseLoading} onClick={() => setSelectedSlot(null)} aria-label="Закрыть">×</button>
             <p className="padel-day-eyebrow">Запись на День Падела {formatEventDate(PADEL_DAY_TARGET_DATE)}</p>
             <h2>{selectedSlot.timeLabel}</h2>
             <p>{selectedSlot.studioName}</p>
 
+            {notice && <p role="status">{notice}</p>}
+            {error && <p role="alert">{error}</p>}
             {!isAuthenticated ? (
               <div className="padel-day-auth">
                 <p>Войдите, чтобы проверить ограничение и продолжить запись.</p>
@@ -436,7 +498,8 @@ export default function PadelDaySchedulePage({ onBack }: Props) {
               <div className="padel-day-state">Проверяем услугу…</div>
             ) : product ? (
               <button className="padel-day-purchase" type="button" disabled={purchaseLoading} onClick={() => void startPurchase()}>
-                {purchaseLoading ? "Проверяем запись…" : `Оплатить ${formatPrice(product)}`}
+                {purchaseLoading ? "Проверяем запись…" : previousAttempt
+                  ? `Проверить оплату ${(previousAttempt.amountMinor / 100).toLocaleString("ru-RU")} ₽` : `Оплатить ${formatPrice(product)}`}
               </button>
             ) : null}
           </section>

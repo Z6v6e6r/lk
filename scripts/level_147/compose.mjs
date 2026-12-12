@@ -1,3 +1,4 @@
+import { bindPadelDay } from './padelDaySource.mjs';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { composeLevelTrainingSignedOwner, trainingCanonicalId, trainingSignedOwnerParent } from '../compose_level_training_signed_owner.mjs';
@@ -85,6 +86,10 @@ export function compose({ live, parent, combined, route, phase, padelDay = false
     finalize.func = readFileSync(new URL('../nodered_training_registration_nodes/managed_finalize.js', import.meta.url), 'utf8')
       + '\n' + finalize.func;
     if (!padelDay) restorePadelDay(live, nodes);
+    else {
+      bindPadelDay(nodes, once, phase === 'stop');
+      ids.push('pd5245_profile_resolve', 'pd5245_guard_prepare', 'pd5245_lock_response', 'pd5245_exercise_resolve', 'lk_level_group_local_v1_router');
+    }
     const router = nodes.get(gateway);
     router.func = managedTrainingRouter(router.func, phase === 'stop');
   }
