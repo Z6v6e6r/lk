@@ -115,10 +115,20 @@ lease, PM2 restart and exact live readback. The patcher pins the live full-flow
 and gateway preimages; any drift requires a new review. Do not use quarantined
 wide modular regeneration or an older LK1 hotfix wrapper.
 
-Build the worker only from a clean, pushed commit with
-`node scripts/lk1_unpaid_cancel_service/build_bundle.mjs ABSOLUTE_NEW_PRIVATE_DIR`.
-The bundle contains the launcher, runner, four libraries, pinned MongoDB 7.2.0
-package and lockfile, systemd unit, and an exact SHA-256 manifest. Run
+To reproduce the 147 worker from a clean, pushed commit, run
+`node scripts/lk1_unpaid_cancel_service/build_bundle.mjs ABSOLUTE_NEW_PRIVATE_DIR --deployed-147`.
+This profile verifies all 14 payload hashes against the installed release
+`114c6dd0ea88106a048222329e40153be510876e` before writing any files. The new
+manifest records the actual checkout commit. Treat payload drift as a review
+requirement. Keep the 147 guard pins and cancellation module together.
+
+The default build and direct source runner retain the separate Orbit logic
+and its original guard pins. The 147 snapshot excludes one-visit debits
+and lacks the Orbit-specific closed-card check for zero-visit bookings.
+Do not enable Orbit on this snapshot. Historical 13-file MAX and Photos
+contracts cannot be used to rebind this 14-file release.
+
+For an authorized release run
 `node verify_bundle.mjs ABSOLUTE_BUNDLE_DIR` before transfer and again on 147,
 passing the locally recorded manifest digest as `--expect-manifest-sha256 SHA`
 on 147.

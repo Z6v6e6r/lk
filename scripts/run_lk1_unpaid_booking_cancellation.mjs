@@ -6,6 +6,7 @@ import { createLk1VivaCancellationProvider, reconcileLk1UnpaidBooking,
 import { createLk1VivaServiceToken } from './lib/lk1VivaServiceToken.mjs';
 import { createLk1LiveGatewayGuard } from './lib/lk1LiveGatewayGuard.mjs';
 import { openLk1UnpaidScanCursor, scanLk1UnpaidPage } from './lib/lk1UnpaidScanCursor.mjs';
+import { mongoFailure } from './lib/lk1UnpaidMongoFailure.mjs';
 import { lk1FreePending } from './lib/lk1FreeCancellation.mjs';
 import { createLk1FreeCancellationProvider, runLk1FreeCancellationJob } from './lib/lk1FreeCancellationWorker.mjs';
 
@@ -66,7 +67,9 @@ try {
   process.exit(78);
 }
 const { MongoClient } = await import('mongodb');
-const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000, retryWrites: false });
+const mongoOptions = { serverSelectionTimeoutMS: 5000, retryWrites: false };
+const once = args.includes('--once');
+let client;
 let stopped = false;
 let guardDrift = false;
 let guardRestart = false;
@@ -84,8 +87,59 @@ const shouldStop = () => {
   }
   return false;
 };
+function waitForNextCycle() {
+  return new Promise(resolve => {
+    const timer = setTimeout(finish, intervalMs);
+    function finish() { clearTimeout(timer); wake = () => {}; resolve(); }
+    wake = finish;
+  });
+}
+function reportMongoFailure(error, connecting = false) {
+  const failure = mongoFailure(error);
+  if (failure === 'PERMANENT' || (connecting && failure !== 'TRANSIENT')) {
+    process.stdout.write('{"state":"STOPPED","reason":"MONGO_CONFIGURATION_OR_ACCESS_FAILED"}\n');
+    process.exitCode = 78;
+    return false;
+  }
+  if (failure !== 'TRANSIENT') throw error;
+  process.stdout.write(JSON.stringify({
+    state: once ? 'STOPPED' : 'WAITING',
+    reason: 'MONGO_UNAVAILABLE',
+  }) + '\n');
+  if (once) process.exitCode = 75;
+  return !once;
+}
 try {
-  await client.connect();
+  while (!shouldStop()) {
+    try {
+      client = new MongoClient(uri, mongoOptions);
+      await client.connect();
+      break;
+    } catch (error) {
+      await client?.close();
+      client = undefined;
+      if (!reportMongoFailure(error, true) || shouldStop()) break;
+      await waitForNextCycle();
+    }
+  }
+  if (client && !shouldStop()) {
+    await runCycles();
+  }
+} finally {
+  await client?.close();
+  if (guardDrift) {
+    process.stdout.write('{"state":"STOPPED","reason":"LIVE_RUNTIME_CHANGED"}\n');
+    process.exitCode = 78;
+  } else if (guardRestart) {
+    process.stdout.write('{"state":"STOPPED","reason":"LIVE_RUNTIME_RESTART_PENDING"}\n');
+    process.exitCode = 75;
+  } else if (cursorFailure) {
+    process.stdout.write('{"state":"STOPPED","reason":"SCAN_CURSOR_WRITE_FAILED"}\n');
+    process.exitCode = 78;
+  }
+}
+
+async function runCycles() {
   const operations = client.db(database).collection('lk_subscription_daily_booking_ops');
   const token = serviceConfigFile
     ? createLk1VivaServiceToken({ readConfig: async () => JSON.parse(await readPrivateFile(serviceConfigFile)) })
@@ -107,10 +161,13 @@ try {
           let result;
           try { result = phase === 'FREE'
             ? mode === 'ENFORCE_NEW' ? await runLk1FreeCancellationJob({ job: op, operations,
-              provider: freeProvider, shouldStop }) : { state: 'FREE_CANCEL_SHADOW' }
+              provider: freeProvider, shouldStop, isDatabaseFailure: error => Boolean(mongoFailure(error)) }) : { state: 'FREE_CANCEL_SHADOW' }
             : await reconcileLk1UnpaidBooking({ op, operations, provider, cohortFrom: cutoffIso, mode, shouldStop }); }
-          catch (error) { result = { state: 'PRECHECK_REQUIRED',
-            reason: /^[A-Z_]+$/.test(error?.message || '') ? error.message : 'READ_UNAVAILABLE' }; }
+          catch (error) {
+            if (mongoFailure(error)) throw error;
+            result = { state: 'PRECHECK_REQUIRED',
+              reason: /^[A-Z_]+$/.test(error?.message || '') ? error.message : 'READ_UNAVAILABLE' };
+          }
           if (result.state !== 'SKIPPED' || !['NOT_DUE', 'PAID'].includes(result.reason)) {
             process.stdout.write(JSON.stringify({ operation: label(op._id), state: result.state,
               ...(result.reason ? { reason: result.reason } : {}) }) + '\n');
@@ -123,27 +180,17 @@ try {
     }
   }
   do {
-    // Reconcile outstanding INTENT first. Together the two pages never exceed
+    // Reconcile outstanding INTENT first. Together the three pages never exceed
     // 100 rows per cycle, while durable cursors survive PM2/worker restarts.
-    const intents = await scanPhase('INTENT', 20);
-    const free = stopped ? 0 : await scanPhase('FREE', 20);
-    if (!stopped) await scanPhase('UNCLAIMED', 100 - intents - free);
-    if (args.includes('--once') || stopped) break;
-    // A large cohort is traversed one bounded page per interval. Never burst
-    // through the full history with unbounded Viva GET traffic.
-    await new Promise(resolve => { const timer = setTimeout(resolve, intervalMs);
-      wake = () => { clearTimeout(timer); resolve(); }; });
-  } while (!stopped);
-} finally {
-  await client.close();
-  if (guardDrift) {
-    process.stdout.write('{"state":"STOPPED","reason":"LIVE_RUNTIME_CHANGED"}\n');
-    process.exitCode = 78;
-  } else if (guardRestart) {
-    process.stdout.write('{"state":"STOPPED","reason":"LIVE_RUNTIME_RESTART_PENDING"}\n');
-    process.exitCode = 75;
-  } else if (cursorFailure) {
-    process.stdout.write('{"state":"STOPPED","reason":"SCAN_CURSOR_WRITE_FAILED"}\n');
-    process.exitCode = 78;
-  }
+    try {
+      const intents = await scanPhase('INTENT', 20);
+      const free = stopped ? 0 : await scanPhase('FREE', 20);
+      if (!stopped) await scanPhase('UNCLAIMED', 100 - intents - free);
+    } catch (error) {
+      if (!reportMongoFailure(error)) break;
+    }
+    if (once || stopped) break;
+    // Keep retries and paged scans bounded while the database is unavailable.
+    await waitForNextCycle();
+  } while (!shouldStop());
 }

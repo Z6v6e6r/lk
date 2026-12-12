@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { classifyLk1Transaction, classifyLk1Booking, eligibleLk1UnpaidOperation,
   reconcileLk1UnpaidBooking, releaseAlreadyCancelledLk1Allowance, createLk1VivaCancellationProvider,
   buildLk1UnpaidScanQuery, lk1OrbitVisitReturnVerified } from '../lib/lk1UnpaidBookingCancellation.mjs';
+import { eligibleLk1UnpaidOperation as eligible147 }
+  from '../lk1_unpaid_cancel_service/deployed_147/lk1UnpaidBookingCancellation.mjs';
 import { createLk1VivaServiceToken } from '../lib/lk1VivaServiceToken.mjs';
 import { createLk1LiveGatewayGuard, lk1VivaBinding } from '../lib/lk1LiveGatewayGuard.mjs';
 import { openLk1UnpaidScanCursor, scanLk1UnpaidPage } from '../lib/lk1UnpaidScanCursor.mjs';
@@ -235,6 +237,13 @@ test('Orbit refuses paid, still-active or unbound checkout and respects another 
     assert.equal(f.provider.calls.includes('SERVICE'), false);
     assert.equal(lk1OrbitVisitReturnVerified(f.store.row), false);
   }
+});
+
+test('deployed 147 profile excludes Orbit visit debits from unpaid cancellation', () => {
+  assert.equal(eligible147(fixture().op, cohort, instant).reason, 'ELIGIBLE');
+  const { op } = orbitVisitFixture();
+  assert.equal(eligibleLk1UnpaidOperation(op, cohort, instant).reason, 'ELIGIBLE');
+  assert.notEqual(eligible147(op, cohort, instant).reason, 'ELIGIBLE');
 });
 
 test('Orbit without a visit debit still requires a provider-confirmed closed card', async () => {
