@@ -2,6 +2,7 @@ import { isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, PADE
 import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
+import { prefetchEventDiscount } from "../../src/lk-pilot/prefetchEventDiscount.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -66,7 +67,7 @@ const residentOffer = {
 const completeOwnedList = (content = []) => ({ content, last: true, totalElements: content.length, number: 0 });
 
 function checkoutReader(name, failed, extraExercise = {}, sellable = [product()], resolveTournamentCustomPricing = () => null,
-  ownership = { data: completeOwnedList(), error: null, status: 200 }) {
+  ownership = { data: completeOwnedList(), error: null, status: 200 }, overrides = {}) {
   const calls = [];
   const ownedReads = [];
   const exercise = { id: training.id, availableClientSubscriptions: [product("client-subscription", "owned-pack")],
@@ -97,12 +98,19 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     extractItems: value => value,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     resolveClientSubscriptionProductNames: async items => items,
+    selectTournamentVivaOwnBooking: () => null, isSpanishTrainingExercise: () => false,
+    isTopokratyExercise: () => false, prefetchEventDiscount,
+    ...overrides,
   };
   const declarations = [
-    "readVivaTournamentSubscriptionProducts", "readResidentDayMembershipOffer", "canOfferNewResidentDayMembership", name,
+    "readVivaTournamentSubscriptionProducts", "readResidentDayMembershipOffer", "canOfferNewResidentDayMembership",
+    "startVivaCheckoutReads", "fetchTournamentVivaMyBooking", name,
   ].map(id => find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === id)
     .getText(api).replace(/^export /, "")).join("\n");
-  return { read: evaluate(`(() => { ${declarations}; return ${name}; })()`, dependencies), calls, ownedReads };
+  const methods = evaluate(`(() => { ${declarations}; return {
+    read: ${name}, start: startVivaCheckoutReads, booking: fetchTournamentVivaMyBooking,
+  }; })()`, dependencies);
+  return { ...methods, calls, ownedReads };
 }
 
 test("partial and total tariff failures remain visible without dropping owned visits or successful sources", async () => {
@@ -338,7 +346,7 @@ function paymentOptions(overrides = {}) {
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
-    trialBookingBlocked: false, awaitingVisit: false, checkout: current, selectedTraining: training,
+    trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
     ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],
@@ -353,6 +361,10 @@ function paymentOptions(overrides = {}) {
     ...overrides,
   });
 }
+
+test("a ready quote cannot expose payment options before the full training detail", () => {
+  assert.equal(paymentOptions({ detailLoading: true }), false);
+});
 
 test("training purchase offers show RA Boost duration and Energy visits", () => {
   const raBoost = {
@@ -494,7 +506,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
     "isRecord", "pickString", "pickNumber", "pickNestedRecord", "pickFirstArray", "extractItems",
     "normalizeCost", "normalizeVivaProduct", "normalizeVivaProducts", "collectComparableIds",
     "collectExerciseTypeIds", "isClientSubscriptionActive", "filterClientSubscriptionsForExercise",
-    "apiFetchTournamentVivaCheckout",
+    "startVivaCheckoutReads", "apiFetchTournamentVivaCheckout",
   ].map(name => find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === name)
     .getText(api).replace(/^export /, "")).join("\n");
   const read = evaluate(`(() => { ${declarations}; return apiFetchTournamentVivaCheckout; })()`, {
@@ -858,4 +870,73 @@ test("double click and reopening a pending group visit cannot submit a second bo
   assert.equal(pendingGroupVisit(profile.id, "other"), null);
   forgetGroupVisit(visit);
   assert.equal(pendingGroupVisit(profile.id, training.id), null);
+});
+
+test("group booking and checkout share one profile and exercise per opening, not across exercises", async () => {
+  const { start, booking, read, calls } = checkoutReader("apiFetchTournamentVivaCheckout", []);
+  const controller = new AbortController();
+  const reads = start(training.id, controller.signal);
+  await Promise.all([booking(training.id, { reads }), read(training.id, { reads })]);
+  assert.equal(calls.filter(call => call.url.endsWith("/profile")).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith("/exercises/" + training.id)).length, 1);
+  assert.equal(calls.length, 6);
+  assert.ok(calls.every(call => call.options.signal === controller.signal));
+  await read("another-training", { reads });
+  assert.equal(calls.filter(call => call.url.endsWith("/profile")).length, 2);
+  assert.ok(calls.some(call => call.url.endsWith("/exercises/another-training")));
+});
+
+test("group quote waits for cold product identity, overlaps tariffs and stops on close", async () => {
+  for (const close of [false, true]) {
+    const names = Promise.withResolvers();
+    const tariffs = Promise.withResolvers();
+    const controller = new AbortController();
+    const events = [];
+    const { read, start } = checkoutReader("apiFetchTournamentVivaCheckout", [], {}, [], undefined, undefined, {
+      request: async url => {
+        if (url.includes("/products/")) { events.push("tariff"); return tariffs.promise; }
+        return { data: url.endsWith("/profile") ? profile : { id: training.id }, status: 200 };
+      },
+      resolveClientSubscriptionProductNames: () => { events.push("names"); return names.promise; },
+      apiFetchGroupSubscriptionDiscounts: async () => { events.push("quote"); return { data: { quotes: [] } }; },
+    });
+    const checkout = read(training.id, { reads: start(training.id, controller.signal),
+      pilotDiscountPreview: { kind: "GROUP_TRAINING", signal: controller.signal } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ["names", "tariff", "tariff"]);
+    if (close) controller.abort();
+    names.resolve([]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(events.filter(item => item === "quote").length, close ? 0 : 1);
+    tariffs.resolve({ data: [], status: 200 });
+    const result = await checkout;
+    if (!close) {
+      const quote = await result.data.discountPreview.read(new AbortController().signal);
+      assert.deepEqual(quote.data.quotes, []);
+      assert.equal(events.filter(item => item === "quote").length, 1);
+    }
+  }
+});
+
+test("equivalent list and detail objects keep one registration context, material changes invalidate it", () => {
+  const variable = name => find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === name);
+  const key = detail => evaluate(variable("registrationKey").initializer.getText(page), {
+    selectedId: training.id, selectedDetail: detail, isKidsAcademyTraining,
+    spanishTrainingSelected: false, proTrainingSelected: false, topokratyTrainingSelected: false,
+    findTournamentSkinPriceLabel: raw => raw.skinPriceLabel,
+  });
+  const original = key(training);
+  assert.ok(original);
+  assert.equal(key({ ...training, raw: {}, clientsCount: 1 }), original);
+  for (const change of [{ directionId: 2 }, { timeFrom: "18:00" }, { inBooking: true },
+    { status: "FULL" }, { raw: { skinPriceLabel: "2500" } }]) {
+    assert.notEqual(key({ ...training, ...change }), original);
+  }
+  assert.equal(key({ ...training, id: "another" }), null);
+  const deps = variable("loadList").initializer.arguments[1].elements.map(item => item.getText(page));
+  assert.ok(!deps.includes("selectedId"), "opening a card must not refetch the schedule");
+  const effect = find(page, node => ts.isCallExpression(node) && node.expression.getText(page) === "useEffect"
+    && node.arguments[0].getText(page).includes("openRegistration()"));
+  const triggers = effect.arguments[1].elements.map(item => item.getText(page));
+  assert.ok(triggers.includes("registrationKey") && triggers.includes("phone") && !triggers.includes("selectedDetail"));
 });

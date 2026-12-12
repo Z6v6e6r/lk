@@ -14,7 +14,7 @@ const fixtureSource = `
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {useSubscriptionPricePreview} from './src/components/games/useSubscriptionPricePreview';
 import {createJoinSubscriptionPriceTarget} from './src/components/games/subscriptionPricePreview';
-const apiFetchSubscriptions = () => globalThis.loadSubscriptions();
+const fetchJoinSubscriptions = () => globalThis.loadSubscriptions();
 const apiFetchSubscriptioName = (...args) => globalThis.loadName(...args);
 const toFiniteNumber = value => value == null ? null : Number(value);
 const buildComparableIdSet = values => new Set(values);

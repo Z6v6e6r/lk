@@ -51,7 +51,7 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
       }).catch(() => {
         if (current) setState({scope, loading: false, quotes: null, receivedAt: 0});
       }).finally(() => { settled = true; clearTimeout(deadline); });
-    }, 300);
+    }, target.targetKind === "EXISTING_GAME" ? 0 : 300);
     return () => {
       current = false; clearTimeout(debounce); clearTimeout(deadline);
       if (settled) return;
