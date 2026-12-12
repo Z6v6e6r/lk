@@ -1,5 +1,5 @@
 import { hubGatewaySource } from '../lib/eventPaymentSources.mjs';
-import { composeSplitCreateReplay, ROUTER_ID } from '../patch_nodered_split_create_replay.mjs';
+import { composeSplitCreateReplay, patchSplitCreateReplayGateway, ROUTER_ID } from '../patch_nodered_split_create_replay.mjs';
 import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,7 +30,8 @@ const prepareMongoUpdate = (ctx, step, query, change) => {
 };
 const ctx = msg._subscriptionBooking;
 `;
-const run = new Function('msg', prefix + source + '\nreturn {fresh:ctx.step === "lk1_profile_continue", msg};');
+const run = new Function('msg', prefix + patchSplitCreateReplayGateway(source)
+  + '\nreturn {fresh:ctx.step === "lk1_profile_continue", msg};');
 // Helpers are evaluated in the same Node-RED function scope, with no I/O.
 const helperValues = new Function('msg', prefix + source.split('// HUB_STEPS')[0] + '\nreturn {lk1Fingerprint,lk1RejoinNextId,lk1FenceOperationUpdate};')({ _subscriptionBooking: {} });
 const base = 'lk-split-join-fixture';

@@ -10,20 +10,22 @@ export const ROUTER_ID = 'lk_subscription_booking_router_20260804';
 export const SOURCE_SHA256 = 'd9fd7071169f75b7adc45336205e1dea8d01a9138eba401f888fafd515fb6631';
 const INGRESS = 'if (ctx.step === "lk1_ingress_operation_find") {';
 const REPLAY = '    ctx.confirmedBookingId = operation.bookingId;\n    // Split join/create only:';
-const BRANCH_END = '    // Split join/create only:';
+const REPLAY_WITH_CHECK = `    ctx.confirmedBookingId = operation.bookingId;
+    if (ctx.caller === "split_create_readonly_preflight") {
+      return prepareAdminGet(ctx, LK1_CREATE_REPLAY_BOOKING, lk1CreateReplayBookingPath(ctx));
+    }
+    // Split join/create only:`;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const gatewaySource = () => fs.readFileSync(new URL('./nodered_lk1_hub_nodes/gateway.js', import.meta.url), 'utf8');
 
 function replaceOnce(source, before, after) {
   if (source.split(before).length !== 2) throw new Error('Split CREATE replay anchor drift');
   return source.replace(before, () => after);
 }
 
-function sourceSection(source, start, end) {
-  const first = source.indexOf(start);
-  const last = source.indexOf(end, first + start.length);
-  if (first < 0 || last < 0) throw new Error('Split CREATE replay source section missing');
-  return source.slice(first, last);
+export function patchSplitCreateReplayGateway(source) {
+  const replayCheck = fs.readFileSync(new URL('./nodered_lk1_hub_nodes/create_replay_booking.js', import.meta.url), 'utf8');
+  const withCheck = replaceOnce(source, INGRESS, replayCheck + '\n' + INGRESS);
+  return replaceOnce(withCheck, REPLAY, REPLAY_WITH_CHECK);
 }
 
 export function composeSplitCreateReplay(liveBytes) {
@@ -31,12 +33,7 @@ export function composeSplitCreateReplay(liveBytes) {
   const live = JSON.parse(liveBytes);
   const router = live.find(node => node.id === ROUTER_ID);
   if (router?.type !== 'function') throw new Error('Split CREATE replay router missing');
-  const source = gatewaySource();
-  const replayCheck = sourceSection(source, '// Read-only CREATE replays must verify', INGRESS);
-  const replayBranch = sourceSection(source, '    ctx.confirmedBookingId = operation.bookingId;\n'
-    + '    if (ctx.caller === "split_create_readonly_preflight") {', BRANCH_END);
-  const withCheck = replaceOnce(router.func, INGRESS, replayCheck + INGRESS);
-  const func = replaceOnce(withCheck, REPLAY, replayBranch + BRANCH_END);
+  const func = patchSplitCreateReplayGateway(router.func);
   new Function('msg', 'node', 'env', 'global', 'context', func);
   const candidate = live.map(node => node.id === ROUTER_ID ? { ...node, func } : node);
   const candidateBytes = Buffer.from(JSON.stringify(candidate));
