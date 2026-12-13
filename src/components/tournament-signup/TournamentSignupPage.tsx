@@ -1,3 +1,5 @@
+import { BookingChoices } from "../booking-ui/BookingChoices";
+import tournamentSkin from "../booking-ui/tournament.css?inline";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isTournamentCapacityError } from "../../utils/tournamentCapacityError";
@@ -105,6 +107,7 @@ const TOURNAMENT_RULES_INFOGRAPHICS: TournamentRulesInfographic[] = [
   },
 ];
 
+const TOURNAMENT_BOOKING_UI = import.meta.env.VITE_LK1_BOOKING_V2_TOURNAMENT === "1";
 const ALL_FILTER_VALUE = "__all__";
 const IS_READ_ONLY_PILOT = import.meta.env.VITE_LK_READ_ONLY_PILOT === "true";
 const DAYS_BEFORE_TODAY = 0;
@@ -1979,6 +1982,7 @@ export default function TournamentSignupPage({
 
   return (
     <div className="tournament-signup-page">
+      {TOURNAMENT_BOOKING_UI && <style>{tournamentSkin}</style>}
       <header className="tournament-signup-header">
         <button className="page-back" onClick={selectedId ? () => setSelectedId(null) : onBack} type="button">
           ← Назад
@@ -2412,6 +2416,15 @@ export default function TournamentSignupPage({
                                 )}
                                 {(residentDay || isPurchasableListOpen) && (
                                   <div className="tournament-signup-payment-purchase-list">
+                                    <BookingChoices
+                                      enabled={TOURNAMENT_BOOKING_UI && !residentDay}
+                                      title="Выберите вариант участия"
+                                      key={TOURNAMENT_BOOKING_UI && !residentDay ? JSON.stringify([
+                                        selectedId, selectedExerciseId, checkout.profile?.id, isAuthenticated, isRestoringSession, oneTimeOnly,
+                                        actionLoading, discountPending, discountError, currentDiscountQuotes,
+                                        purchasableSubscriptionProducts.map(p => [p.source, p.id, p.name, p.cost, p.priceLabel, p.visitsTotal, p.isCustomTournamentEnergy, p.targetAmount]),
+                                      ]) : undefined}
+                                    >
                                     {purchasableSubscriptionProducts.map((product) => {
                                       const discount = matchTournamentSubscriptionDiscount(currentDiscountQuotes, product);
                                       const bookingProduct = discount ? buildTournamentSubscriptionDiscountProduct(discount) : product;
@@ -2441,6 +2454,7 @@ export default function TournamentSignupPage({
                                       </button>
                                       );
                                     })}
+                                    </BookingChoices>
                                   </div>
                                 )}
                               </div>

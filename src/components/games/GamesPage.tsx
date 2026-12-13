@@ -1,3 +1,5 @@
+import joinSkin from "../booking-ui/join.css?inline";
+import createSkin from "../booking-ui/create.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -15312,6 +15314,7 @@ export default function GamesPage({
   if (step === "place") {
     return (
       <div className="app-container game-container game-container-place-step">
+        {import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
         <div className="page-header">
           <button className="page-back" onClick={() => setStep("create")} type="button">
             ← Назад
@@ -15414,6 +15417,7 @@ export default function GamesPage({
   if (step === "time") {
     return (
       <div className="app-container game-container game-container-time-step">
+        {import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
         <div className="page-header">
           <button
             className="page-back"
@@ -16982,6 +16986,7 @@ export default function GamesPage({
 
     return (
       <div className="app-container game-container">
+        {import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" && <style>{joinSkin}</style>}
         {levelOnboardingDialog}
         <div className="page-header">
           <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
@@ -17585,7 +17590,7 @@ export default function GamesPage({
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length > 0 && (
-                      <JoinSubscriptionOptions options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
+                      <JoinSubscriptionOptions key={import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" ? JSON.stringify([profileId, gameRecordId, activeGameRecord?.booking?.studioId, activeGameRecord?.booking?.roomId, activeGameRecord?.booking?.date, activeGameRecord?.booking?.timeFrom, detailsDurationMinutes]) : undefined} options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
                         disabled={!canCurrentUserJoinSplitGameInDetails} shareLabel={`1/${detailsSplitShareCount}`}
                         onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
                         onJoin={id => { void handleSplitJoinCurrentUserFromDetails("subscription", id); }} />
@@ -17763,6 +17768,7 @@ export default function GamesPage({
 
   return (
     <div className="app-container game-container">
+      {import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
       <div className="page-header">
         <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
           Закрыть
