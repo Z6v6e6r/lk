@@ -11,7 +11,7 @@
 .booking-v2-option-copy > span { color: #787287; font-size: 12px; }
 .booking-v2-option-copy .booking-v2-reason { color: #9b2c22; }
 .booking-v2-option-value { text-align: right; flex: 0 1 40%; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-.booking-v2-option:has(input:focus-visible), .booking-v2-confirm:focus-visible { outline: 3px solid #ab88f5; outline-offset: 3px; }
+.booking-v2-option:focus-within, .booking-v2-confirm:focus-visible { outline: 3px solid #ab88f5; outline-offset: 3px; }
 .booking-v2-confirm { display: block; width: 100%; min-height: 54px; border: 0; border-radius: var(--radius, 16px); background: var(--purple, #7353d9); color: #fff; font-size: 15px; font-weight: 650; padding: 14px 12px; margin-top: 18px; cursor: pointer; }
 .booking-v2-confirm:disabled { background: #dad6e2; color: #8d8499; cursor: default; }
 .booking-v2-secondary { display: block; width: 100%; min-height: 48px; margin-top: 10px; border: 1px solid #d9d2ea; border-radius: var(--radius, 16px); background: #fff; color: #4b3a7a; cursor: pointer; }
