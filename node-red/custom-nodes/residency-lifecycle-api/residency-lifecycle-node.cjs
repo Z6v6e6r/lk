@@ -395,7 +395,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                   status: ports.status,
                   external: ports.external,
                   targets: ports.targets,
-                  readGroupCheckout: (binding, receipt) => node.groupCheckoutEnabled()
+                  readGroupCheckout: (binding, receipt) => node.groupWriterFenceEnabled()
                     ? checkout.readPayment(binding, receipt, ports.targets.readGroupCheckoutPayment) : null,
                   ...checkoutOverrides,
                 });
@@ -409,8 +409,8 @@ module.exports = function registerResidencyLifecycleApi(RED) {
                 cupIntegrationToken: config.cupIntegrationToken, timeoutMs: config.timeoutMs,
                 ownsProviderClient: (actor, id) => createPorts(actor).targets.owns(id) }),
               sequentialTraining: config.trainingOriginalTarget && config.externalGuard
-                && (config.createAudience === "pilot" || (config.createAudience === "all" && node.groupCheckoutEnabled()
-                  && readEnv(process.env, "LK_RESIDENCY_GROUP_QUOTE_ENABLED", "false") === "true"))
+                && (config.createAudience === "pilot" || config.createAudience === "all")
+                && node.groupCheckoutEnabled() && readEnv(process.env, "LK_RESIDENCY_GROUP_QUOTE_ENABLED", "false") === "true"
                 && config.returnTargets?.lk1training?.successUrl === TRAINING_BANK_RETURN
                 && config.returnTargets?.lk1training?.failUrl === TRAINING_BANK_RETURN,
               sequentialGames: (config.joinOriginalTarget || config.createOriginalTarget) && config.externalGuard,
@@ -500,8 +500,16 @@ module.exports = function registerResidencyLifecycleApi(RED) {
       return result;
     };
 
-    node.groupCheckoutEnabled = () => readEnv(process.env, "LK_RESIDENCY_LIFECYCLE_PREVIEW_ONLY", "false") !== "true"
+    // Keep ownership and receipt reads active when new purchases are stopped.
+    node.groupWriterFenceEnabled = () => readEnv(process.env, "LK_RESIDENCY_GROUP_WRITER_FENCE_ENABLED", "false") === "true";
+    node.groupCheckoutEnabled = () => node.groupWriterFenceEnabled()
+      && readEnv(process.env, "LK_RESIDENCY_LIFECYCLE_PREVIEW_ONLY", "false") !== "true"
       && readEnv(process.env, "LK_RESIDENCY_GROUP_CHECKOUT_ENABLED", "false") === "true";
+
+    node.admitNativeGroup = async function admitNativeGroup(scope) {
+      const runtime = await node.getRuntime();
+      return runtime.groupCheckout.admitNative(scope);
+    };
 
     node.inspectGroupCheckout = async function inspectGroupCheckout(req, body) {
       const runtime = await node.getRuntime();
@@ -548,7 +556,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
       const runtime = await node.getRuntime();
       const actor = await authenticate(msg.req, runtime.config);
       const { scope } = msg._residencyGroupCheckout.proof;
-      if (!node.groupCheckoutEnabled() || !actor || actor.tenantId !== scope.tenantId
+      if (!node.groupWriterFenceEnabled() || !actor || actor.tenantId !== scope.tenantId
         || actor.userId !== scope.userId) return false;
       return runtime.groupCheckout.finish(msg._residencyGroupCheckout, msg._subscriptionBooking, msg.payload,
         runtime.createPorts(actor).targets);
@@ -770,6 +778,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
           case "claim": {
             const { proof, orderRevision } = msg._residencyGroupCheckoutQuote;
             const claim = await store.beginGroupCheckout(msg.req, proof, orderRevision);
+            if (claim?.nativeOwner) { reply(409, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" }); break; }
             if (!claim?.attemptId) { pending(claim?.operationId); break; }
             msg._residencyGroupCheckout = claim;
             const { scope, quote } = proof;
@@ -797,6 +806,12 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               && !(msg.method === "POST" && ctx?.step === "lk1_group_payment_products")) {
               pending(data.operationId);
               break;
+            }
+            if (nativeEffect && !data && (ctx.category === "group_training" || ctx.managedAction === "BOOK_GROUP_TRAINING")
+              && store.groupWriterFenceEnabled()) {
+              const admitted = await store.admitNativeGroup({ tenantId: ctx.tenantKey,
+                providerClientId: ctx.actorClientId, exerciseId: ctx.exerciseId });
+              if (admitted !== true) { reply(409, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" }); break; }
             }
             if (!data || !nativeEffect) { send([msg, null, null]); break; }
             if (!(await store.advanceGroupCheckout(msg))) { pending(data.operationId); break; }

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readGroupBookingBinding } from "./residency-group-booking-receipt.mjs";
 
 export const GROUP_BOOKING_OPERATIONS = "lk_subscription_daily_booking_ops";
+const NATIVE_ROUTE = "RESIDENCY_GROUP_NATIVE_V1";
 const TYPE = "RESIDENCY_GROUP_CUSTODY_V1";
 const READ = { readConcern: { level: "majority" }, maxTimeMS: 2000 };
 const WRITE = { writeConcern: { w: "majority", j: true, wtimeoutMS: 5000 } };
@@ -14,7 +15,11 @@ function digest(value) {
 }
 
 export function groupCheckoutKey(tenant, holder, exercise) {
-  return "lk1-group-c06:" + digest([tenant, holder, exercise]);
+  if (![tenant, holder, exercise].every(id => typeof id === "string" && id.length && id.trim() === id)) {
+    throw new Error("GROUP_TARGET_INVALID");
+  }
+  // The provider router compares both IDs via normalizeId. Tenant keys retain case.
+  return "lk1-group-c06:" + digest([tenant, holder.toLowerCase(), exercise.toLowerCase()]);
 }
 
 function owner(ctx, proof, operationId) {
@@ -40,6 +45,25 @@ export function createResidencyGroupCheckout({ operations, orders, store, now = 
   const seal = data => ({ _id: data.key, kind: TYPE, attemptId: data.attemptId, operationId: data.operationId,
     orderId: data.proof.scope.orderId, quoteId: data.proof.quoteId, quoteSha256: data.proof.quoteSha256,
     sourceRevision: data.proof.revision });
+
+  // The unique _id is also used by begin(). This selects a single route for the
+  // occurrence. Native idempotency, cancellation and rebooking still own that route.
+  // Never expire a route on timeout: a provider write may already be in flight.
+  async function admitNative({ tenantId, providerClientId, exerciseId }) {
+    const key = groupCheckoutKey(tenantId, providerClientId, exerciseId);
+    let result;
+    try {
+      result = await operations.updateOne({ _id: key, kind: NATIVE_ROUTE },
+        { $setOnInsert: { nativeSelectedAt: new Date(now()) } }, { ...WRITE, upsert: true });
+    } catch (error) {
+      if (error?.code === 11000) return false;
+      throw error;
+    }
+    if (result?.acknowledged !== true || !(result.matchedCount === 1 || result.upsertedId === key)) {
+      throw new Error("GROUP_ROUTE_ACK_UNKNOWN");
+    }
+    return true;
+  }
 
   async function begin(proof, orderRevision, createLifecycle) {
     const { scope, quote } = proof;
@@ -67,7 +91,12 @@ export function createResidencyGroupCheckout({ operations, orders, store, now = 
     try {
       inserted = await operations.insertOne({ ...exact, phase: "CLAIMING", orderRevision,
         target: scope.target, issuedInstance: scope.clientSubscriptionId, createdAt: new Date(now()) }, WRITE);
-    } catch { return null; }
+    } catch (error) {
+      if (error?.code === 11000 && await operations.findOne({ _id: data.key, kind: NATIVE_ROUTE }, READ)) {
+        return { nativeOwner: true };
+      }
+      return null;
+    }
     if (inserted?.acknowledged !== true) return null;
 
     let claimAcknowledged = false;
@@ -199,5 +228,5 @@ export function createResidencyGroupCheckout({ operations, orders, store, now = 
       amountMinor: binding.quote.amountMinor, paymentUrl: native.lk1.checkout.paymentUrl });
   }
 
-  return { begin, advance, finish, readPayment };
+  return { admitNative, begin, advance, finish, readPayment };
 }
