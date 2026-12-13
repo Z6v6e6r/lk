@@ -15,6 +15,7 @@ interface CommunityTournamentCardProps {
   card: CommunityTournamentCardData;
   onOpen: () => void;
   onRequestPriceDetails?: () => void;
+  trainingId?: string;
   variant?: "default" | "groupSchedule";
 }
 
@@ -107,6 +108,7 @@ export function CommunityTournamentCard({
   card,
   onOpen,
   onRequestPriceDetails,
+  trainingId,
   variant = "default",
 }: CommunityTournamentCardProps) {
   const [isEnergyPopoverOpen, setIsEnergyPopoverOpen] = useState(false);
@@ -167,7 +169,7 @@ export function CommunityTournamentCard({
   }, [isEnergyPopoverOpen]);
 
   return (
-    <CommunityFeedCardBase variant="tournament" className={styles.card}>
+    <CommunityFeedCardBase variant="tournament" className={styles.card} data-training-id={trainingId}>
       <div className={styles.layout}>
         <div className={styles.author}>
           <div className={styles.avatar}>

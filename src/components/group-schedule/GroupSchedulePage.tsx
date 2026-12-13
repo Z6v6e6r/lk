@@ -1,4 +1,4 @@
-import { trainingSchedulePrice } from "../booking-matrix/trainingSchedulePrice";
+import { useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedulePrices";
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
@@ -296,11 +296,14 @@ function getTrainingCtaLabel(training: GroupTrainingSummary) {
   return "Записаться";
 }
 
-function toTrainingCard(training: GroupTrainingSummary, matrix: boolean): CommunityTournamentCardData {
-  const schedulePrice = matrix && training.status !== "CANCELLED" && training.directionId !== 6538
+function hasPublicTrainingPrice(training: GroupTrainingSummary) {
+  return training.status !== "CANCELLED" && training.directionId !== 6538
     && !isTrialGroupTraining(training) && !isKidsAcademyTraining(training) && !isProTraining(training)
     && !isTopokratyExercise(training) && !isSpanishTrainingExercise(training) && !isGroupScheduleTournament(training)
-    ? trainingSchedulePrice(training) : null;
+    && !findTournamentSkinPriceLabel(training.raw);
+}
+
+function toTrainingCard(training: GroupTrainingSummary, schedulePrice?: string): CommunityTournamentCardData {
   const spotsLeft = training.spotsLeft;
   const stationLabel = training.studioName || "Станция уточняется";
   const startTime = formatClock(training.timeFrom);
@@ -809,6 +812,10 @@ function GroupScheduleDetails({
     [isLinkDirectionFilterActive, items, linkDirectionIdSet, selectedTypeFilterSet, stationFilter],
   );
 
+  const priceIds = useMemo(() => MATRIX_GROUP && !scope
+    ? filteredItems.filter(hasPublicTrainingPrice).map(training => training.id) : [], [MATRIX_GROUP, scope, filteredItems]);
+  const { listRef, prices } = useTrainingSchedulePrices(priceIds,
+    MATRIX_GROUP && !scope && !subscriptionUsageShadowEnabled && !selectedId && !loadingList && !listError);
   const selectedTraining = selectedDetail;
   const raBoostPurchaseKey = useMemo(() => {
     const values = new URLSearchParams(window.location.search).getAll("raBoostPurchase");
@@ -1419,11 +1426,12 @@ function GroupScheduleDetails({
             <div className="tournament-signup-muted">По выбранным фильтрам тренировок нет</div>
           )}
 
-          <div className="tournament-signup-list group-schedule-list">
+          <div ref={listRef} className="tournament-signup-list group-schedule-list">
             {filteredItems.map((training) => (
               <CommunityTournamentCard
                 key={training.id}
-                card={toTrainingCard(training, MATRIX_GROUP && !scope)}
+                card={toTrainingCard(training, prices?.get(training.id))}
+                trainingId={MATRIX_GROUP && !scope ? training.id : undefined}
                 variant="groupSchedule"
                 onOpen={() => {
                   if (onOpenTraining) {
