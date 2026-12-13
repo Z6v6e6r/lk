@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { residencyLifecycleClient } from "./residencyLifecycleTransport";
 
-type PilotAccess = { state: "checking" | "closed" | "unavailable" } | { state: "open"; canCreate: boolean };
+type PilotAccess = { state: "checking" | "closed" | "unavailable" } | { state: "open"; canCreate: boolean; sequentialTraining?: true; sequentialGames?: true; sequentialJoinOnly?: true; sequentialCreateOnly?: true };
 const CHECKING: PilotAccess = { state: "checking" };
 const CHECK_INTERVAL_MS = 5_000;
 
-export function useResidencyPilotAccess(check: boolean): PilotAccess {
+export function useResidencyPilotAccess(check: boolean, monitor = true, sequential = false): PilotAccess {
   const [access, setAccess] = useState<PilotAccess>(CHECKING);
 
   useEffect(() => {
@@ -23,8 +23,8 @@ export function useResidencyPilotAccess(check: boolean): PilotAccess {
       lastCheck = performance.now();
       let result: PilotAccess;
       try {
-        const response = await residencyLifecycleClient.readPilotAccess(controller.signal);
-        if (response.ok) result = { state: "open", canCreate: response.value.canCreate };
+        const response = await residencyLifecycleClient.readPilotAccess(controller.signal, sequential);
+        if (response.ok) result = { state: "open", ...response.value };
         else {
           const { code, status } = response.failure;
           result = { state: status === 403 || status === 404 || code === "RESIDENCY_PILOT_CLOSED"
@@ -40,6 +40,7 @@ export function useResidencyPilotAccess(check: boolean): PilotAccess {
     };
 
     void refresh();
+    if (!monitor) return () => { stopped = true; pending?.abort(); };
     const interval = window.setInterval(refresh, CHECK_INTERVAL_MS);
     window.addEventListener("focus", refresh);
     window.addEventListener("pageshow", refresh);
@@ -52,7 +53,7 @@ export function useResidencyPilotAccess(check: boolean): PilotAccess {
       window.removeEventListener("pageshow", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [check]);
+  }, [check, monitor, sequential]);
 
   return check ? access : CHECKING;
 }

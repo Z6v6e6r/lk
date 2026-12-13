@@ -2,6 +2,7 @@ import type {
   PadelGameRecord,
   PadelGameRecordPayload,
 } from "./apiClient";
+import { moscowBookingEndIso } from "./bookingEndTime.ts";
 
 export interface RecoveredPendingPaidGameDraft {
   paymentRef: string;
@@ -83,6 +84,14 @@ export function isConfirmedPaymentReadbackBound(
     && expectedBookingIds.length > 0
     && expectedBookingIds.every((bookingId) => recordBookingIds.includes(bookingId))
   );
+}
+
+export function isResidencyParticipantPaymentRef(record: PadelGameRecord, paymentRef: string): boolean {
+  const metadata = record.metadata;
+  const split = metadata?.splitPayment;
+  if (!split || typeof split !== "object" || !("payments" in split) || !Array.isArray(split.payments)) return false;
+  return split.payments.some(row => row?.role === "PARTICIPANT" && row.paymentRef === paymentRef
+    && row.residencyOrderId === paymentRef);
 }
 
 export function isPersistedGamePaymentTerminal(record: PadelGameRecord): boolean {
@@ -195,7 +204,7 @@ export function buildPendingPaidGameDraftFromRecord(
         timeFrom,
         timeTo,
         timeFromIso: `${date}T${timeFrom}:00+03:00`,
-        timeToIso: `${date}T${timeTo}:00+03:00`,
+        timeToIso: moscowBookingEndIso(date, timeFrom, timeTo),
         durationMinutes: durationMinutes as number,
         slotId: null,
         bookingIds,

@@ -1,0 +1,15 @@
+{
+  "name": "@padlhub/node-red-residency-c06",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated original-order owners for LK1 sequential game CREATE and JOIN.",
+  "main": "residency-lifecycle-node.cjs",
+  "dependencies": {
+    "mongodb": "7.2.0"
+  },
+  "node-red": {
+    "nodes": {
+      "residency-c06": "residency-lifecycle-node.cjs"
+    }
+  }
+}

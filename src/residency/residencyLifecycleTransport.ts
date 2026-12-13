@@ -25,6 +25,7 @@ export const residencyLifecycleTransport: LifecycleTransport = async ({ method, 
     retries: 0,
     signal,
     cache: "no-store",
+    ...(idempotencyKey && method === "GET" ? { dedupe: false } : {}),
     headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });

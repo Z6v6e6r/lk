@@ -92,7 +92,7 @@ function cryptoRandomId() {
  * @param {function} [deps.createPolicy] Authorization for a new lifecycle order.
  * @param {function} [deps.pilotPolicy] Authorization for entry to the pilot screen.
  */
-export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false }) {
+export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*", createPolicy, pilotPolicy, previewOnly = false, sequentialTraining = false, sequentialGames = false, sequentialCreateReturn = false, sequentialJoinOnly = false, sequentialCreateOnly = false, sequentialTournament = false, readRaBoostContext }) {
   if (typeof createLifecycle !== "function") throw new Error("RESIDENCY_CREATE_LIFECYCLE_REQUIRED");
   if (typeof allowOrigin !== "string" || !allowOrigin) throw new Error("RESIDENCY_ORIGIN_INVALID");
   // Missing policy is a closed gate, never "allow everyone". Only the Node-RED transport
@@ -139,6 +139,19 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       || !actor.tenantId || !actor.userId) {
       return respond(401, { code: "RESIDENCY_AUTH_REQUIRED", message: "Authentication required" }, correlation, origin);
     }
+    const returnTarget = headers["x-residency-return-target"];
+    if (route.name === "order" && ["lk1game", "lk1tournament"].includes(returnTarget) && rawPath.includes("?")) {
+      return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+    }
+    if (route.name === "order" && query.getAll("state").includes("ra-boost")) {
+      if (!readRaBoostContext || query.size !== 1) {
+        return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+      }
+      try {
+        const [, purchaseKey] = route.pattern.exec(path);
+        return respond(200, await readRaBoostContext({ actor, purchaseKey }), correlation, origin);
+      } catch (error) { return errorResponse(error, correlation, origin); }
+    }
     if (previewOnly && !["pilotAccess", "catalog", "status", "orders"].includes(route.name)) {
       return route.name === "create"
         ? respond(503, { code: "RESIDENCY_ORDERS_DISABLED", message: "New residency orders are disabled" }, correlation, origin)
@@ -147,8 +160,10 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
     // In checkout mode, existing orders and bank returns bypass the hot admission switch.
     if (previewOnly || route.name === "create" || route.name === "pilotAccess") {
       const policy = route.name === "create" ? createPolicy : pilotPolicy;
+      const sequential = route.name === "pilotAccess" && query.size === 1 && query.get("purpose") === "sequential"
+        && (sequentialTraining || sequentialGames || sequentialTournament);
       let decision;
-      try { decision = await (policy ?? unavailable)({ tenantId: actor.tenantId, userId: actor.userId }); }
+      try { decision = await (policy ?? unavailable)({ tenantId: actor.tenantId, userId: actor.userId }, { sequential }); }
       catch { decision = unavailable(); }
       if (!decision || decision.allowed !== true) {
         return respond(Number.isInteger(decision?.statusCode) ? decision.statusCode : 503, {
@@ -157,7 +172,9 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         }, correlation, origin);
       }
       if (route.name === "pilotAccess") {
-        return respond(200, { schemaVersion: 1, canCreate: !previewOnly && decision.canCreate === true }, correlation, origin);
+        return respond(200, { schemaVersion: 1, canCreate: !previewOnly && decision.canCreate === true,
+          ...(!previewOnly && sequentialTraining && decision.canCreate === true ? { sequentialTraining: true } : {}),
+          ...(!previewOnly && sequentialGames && decision.canCreate === true ? { sequentialGames: true, ...(sequentialJoinOnly ? { sequentialJoinOnly: true } : {}), ...(sequentialCreateOnly ? { sequentialCreateOnly: true } : {}) } : {}) }, correlation, origin);
       }
     }
     let lifecycle;
@@ -174,8 +191,17 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
       if (route.name === "status") return respond(200, await lifecycle.status({ tenantId: actor.tenantId, userId: actor.userId }), correlation, origin);
       if (route.name === "create") {
         const body = parseBody(request.body, headers);
-        if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId"].includes(key))) {
+        if (Object.keys(body).some((key) => !["mode", "expectedTotalMinor", "expectedProductId", "selection", "expectedActivityPriceMinor"].includes(key))) {
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Unknown request fields");
+        }
+        if (headers["x-residency-return-target"] === "lk1game" && !sequentialGames) {
+          throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential games are not configured");
+        }
+        if (headers["x-residency-return-target"] === "lk1training" && !sequentialTraining) {
+          throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential training is not configured");
+        }
+        if (returnTarget === "lk1tournament" && !sequentialTournament) {
+          throw new ResidencyLifecycleError(503, "RESIDENCY_ORDERS_DISABLED", "Sequential tournament is not configured");
         }
         const result = await lifecycle.createOrder({
           tenantId: actor.tenantId, userId: actor.userId,
@@ -184,6 +210,8 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
           expectedTotalMinor: body.expectedTotalMinor,
           expectedProductId: body.expectedProductId,
           returnTarget: headers["x-residency-return-target"] || undefined,
+          selection: body.selection,
+          expectedActivityPriceMinor: body.expectedActivityPriceMinor,
         });
         return respond(200, { schemaVersion: 1, order: result.order, idempotentReplay: result.idempotentReplay === true,
           recoveryRequired: result.order.recovery.required === true, recovery: result.order.recovery }, correlation, origin);
@@ -199,10 +227,38 @@ export function createResidencyLifecycleApi({ createLifecycle, allowOrigin = "*"
         if (limit !== null && limit !== "20") {
           throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "limit must be 20");
         }
+        if (state === "attempt") {
+          if (previewOnly || query.getAll("state").length !== 1 || limit !== null) {
+            throw new ResidencyLifecycleError(400, "RESIDENCY_REQUEST_INVALID", "Invalid purchase attempt request");
+          }
+          const result = await lifecycle.readPurchaseAttempt({
+            tenantId: actor.tenantId, userId: actor.userId, idempotencyKey: readIdempotencyKey(headers),
+            returnTarget: headers["x-residency-return-target"] || "lk1training",
+          });
+          return respond(200, result, correlation, origin);
+        }
         const result = await lifecycle.listOrders({ tenantId: actor.tenantId, userId: actor.userId, state });
         return respond(200, result, correlation, origin);
       }
       if (route.name === "order") {
+        const states = query.getAll("state");
+        if (states.includes("group-booking-result")) {
+          const operationIds = query.getAll("operationId");
+          if (returnTarget !== "lk1training" || query.size !== 2 || states.length !== 1 || operationIds.length !== 1) {
+            return respond(404, { code: "RESIDENCY_ROUTE_NOT_FOUND", message: "Route not found" }, correlation, origin);
+          }
+          const result = await lifecycle.getGroupBookingResult({ tenantId: actor.tenantId, userId: actor.userId,
+            orderId: params.orderId, operationId: operationIds[0] });
+          return respond(result.state === "UNKNOWN" ? 202 : 200, result, correlation, origin);
+        }
+        if (["lk1training", "lk1game", "lk1tournament"].includes(returnTarget)) {
+          const createReturn = returnTarget === "lk1game";
+          const activity = await lifecycle.getActivityReturn({ tenantId: actor.tenantId, userId: actor.userId,
+            orderId: params.orderId, returnTarget, ...(createReturn ? { verifyCreateRight: sequentialCreateReturn === true } : {}) });
+          const bankStatus = createReturn || returnTarget === "lk1tournament";
+          const view = bankStatus ? { ...activity, payment: { ...activity.payment, paymentUrl: null, instruction: null } } : activity;
+          return respond(200, view, correlation, origin);
+        }
         const result = await lifecycle.getOrder({ tenantId: actor.tenantId, userId: actor.userId, orderId: params.orderId });
         return respond(200, result.order, correlation, origin);
       }

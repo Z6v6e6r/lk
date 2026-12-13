@@ -5,6 +5,7 @@ interface RemoteWidgetHostProps {
   src?: string;
   globalName: WidgetGlobalName;
   data?: unknown;
+  onClose?: () => void;
   forceReload?: boolean;
   loadingText?: string;
   errorTitle?: string;
@@ -20,6 +21,7 @@ export function RemoteWidgetHost({
   src,
   globalName,
   data,
+  onClose,
   forceReload = false,
   loadingText = "Загрузка...",
   errorTitle = "Не удалось загрузить модуль",
@@ -49,7 +51,7 @@ export function RemoteWidgetHost({
         if (cancelled) return;
 
         widgetRef.current = widget;
-        widget.mount({ targetId, data });
+        widget.mount({ targetId, data, onClose });
         mountedRef.current = true;
         setError(null);
         setIsReady(true);
@@ -71,17 +73,17 @@ export function RemoteWidgetHost({
       }
       widgetRef.current = null;
     };
-  }, [forceReload, globalName, src, targetId]);
+  }, [forceReload, globalName, src, targetId, onClose]);
 
   useEffect(() => {
     if (!mountedRef.current || !widgetRef.current) return;
     const widget = widgetRef.current;
     if (widget.update) {
-      widget.update({ targetId, data });
+      widget.update({ targetId, data, onClose });
       return;
     }
-    widget.mount({ targetId, data });
-  }, [data, targetId]);
+    widget.mount({ targetId, data, onClose });
+  }, [data, targetId, onClose]);
 
   if (error) {
     return (

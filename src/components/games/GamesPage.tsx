@@ -1,6 +1,10 @@
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
+import { gameShareMinor, splitSequentialQuote } from "./gameResidencyReturn";
+import { resolveSplitOrdinaryPriceContract } from "./splitOrdinaryPricing";
+import { readGameResidencyReference, ReturnedResidencyGame, StartResidencyForGame, useVerifiedGamePurchase } from "./GameResidencySequence";
+import { sameResidencyGame } from "../../residency/residencyTrainingSequence";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
@@ -16,7 +20,7 @@ import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } 
 import { discoverResidencyGameSubscriptions, fetchJoinSubscriptions } from "./residencyGameSubscriptions";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
-import { createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionSurchargeMinor, residencyCreateVerificationMessage } from "./subscriptionPricePreview";
+import { type SubscriptionPriceQuote, createSubscriptionPriceTarget, createJoinSubscriptionPriceTarget, subscriptionPriceSelectionKey, subscriptionSurchargeMinor, residencyCreateVerificationMessage } from "./subscriptionPricePreview";
 import { useSubscriptionPricePreview } from "./useSubscriptionPricePreview";
 import { SubscriptionPricePreviewAside } from "./SubscriptionPricePreviewAside";
 import type { CSSProperties } from "react";
@@ -33,6 +37,7 @@ import type {
   PadelGameResultActionResponse,
   PadelGameResultSessionResponse,
   PadelSplitPaymentPromoConfig,
+  SplitSequentialQuote,
   Subscription,
   Studio,
   StudioGameModes,
@@ -51,6 +56,7 @@ import {
   hasPendingPadelSplitCreate,
   completePadelSplitCreate,
   apiCreatePadelSplitParticipantPayment,
+  apiReadPadelSplitSequentialJoin,
   apiCancelPadelSplitParticipantBookings,
   apiLeavePadelGameAsCurrentUser,
   apiCleanupPadelGameByOrganizer,
@@ -4911,6 +4917,11 @@ export default function GamesPage({
   );
   const leaveCurrentUserRequest = selfLeavePreview?.request ?? apiLeavePadelGameAsCurrentUser;
   const [step, setStep] = useState<Step>("create");
+  const [residencyGameReference] = useState(() => publicCreateEntry || openGameId ? readGameResidencyReference() : null);
+  const { purchase: returnedGamePurchase, checking: returnedGameChecking } = useVerifiedGamePurchase(residencyGameReference,
+    publicCreateEntry ? "NEW_GAME" : openGameId ? "EXISTING_GAME" : null, openGameId ?? null);
+  const restoredResidencySlot = useRef(false);
+
   const isGameUnavailable = step === "unavailable";
   const [studios, setStudios] = useState<Studio[]>([]);
   const [timeslots, setTimeslots] = useState<GameTimeSlot[]>([]);
@@ -4953,7 +4964,7 @@ export default function GamesPage({
   const [promoError, setPromoError] = useState<string | null>(null);
   const [splitSubscriptionsLoading, setSplitSubscriptionsLoading] = useState(false);
   const [splitSubscriptionsError, setSplitSubscriptionsError] = useState<string | null>(null);
-  const [splitSubscriptions, setSplitSubscriptions] = useState<Subscription[]>([]);
+  const [splitSubscriptions, setSplitSubscriptions] = useState<SplitGameSubscription[]>([]);
   const [splitSubscriptionNamesById, setSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [detailsSplitSubscriptionsLoading, setDetailsSplitSubscriptionsLoading] = useState(false);
   const [detailsSplitSubscriptionsError, setDetailsSplitSubscriptionsError] = useState<string | null>(null);
@@ -7065,14 +7076,16 @@ export default function GamesPage({
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
         const name = resolveSplitSubscriptionDisplayName(subscription, splitSubscriptionNamesById);
-        const balanceLabel = formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
+        const balanceLabel = subscription.residencyGameCandidate ? "Скидка без списания посещения"
+          : formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
         return {
           subscriptionId,
           name,
           balanceLabel,
+          residencyGameCandidate: Boolean(subscription.residencyGameCandidate),
         };
       })
-        .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item));
+        .filter(item => item !== null);
     },
     [splitSubscriptions, splitSubscriptionNamesById],
   );
@@ -7338,13 +7351,22 @@ export default function GamesPage({
   const loadSplitSubscriptions = useCallback(async () => {
     const requestId = splitSubscriptionRequestRef.current + 1;
     splitSubscriptionRequestRef.current = requestId;
+    const auth = readAuthToken();
+    const isCurrent = () => splitSubscriptionRequestRef.current === requestId && readAuthToken() === auth;
+    if (!profileId) {
+      setSplitSubscriptions([]);
+      setSplitSubscriptionNamesById({});
+      setSplitSubscriptionsError(null);
+      setSplitSubscriptionsLoading(false);
+      return;
+    }
 
     setSplitSubscriptionsLoading(true);
     setSplitSubscriptionsError(null);
 
     try {
       const result = await apiFetchSubscriptions();
-      if (splitSubscriptionRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       if (result.error) {
         setSplitSubscriptions([]);
         setSplitSubscriptionNamesById({});
@@ -7353,7 +7375,7 @@ export default function GamesPage({
       }
 
       const subscriptions = Array.isArray(result.data?.content) ? result.data.content : [];
-      const eligible = filterSplitEligibleSubscriptions(
+      const ordinary = excludeDeclaredResidencyFromVisitOptions(filterSplitEligibleSubscriptions(
         subscriptions,
         splitRequiredTypeIds,
         splitRequiredDirectionIds,
@@ -7363,14 +7385,15 @@ export default function GamesPage({
         1,
         duration,
         selectedDate ? formatDateLocalIso(selectedDate) : null,
-      );
+      ));
+      const discovered = discoverResidencyGameSubscriptions(result.data, ordinary, isCurrent);
       const eligibleNameKeys = new Set(
-        eligible
+        ordinary
           .map((item) => normalizeComparableId(item.subscriptionId))
           .filter((value): value is string => Boolean(value)),
       );
 
-      setSplitSubscriptions(eligible);
+      setSplitSubscriptions(ordinary);
       setSplitSubscriptionNamesById((current) => {
         if (eligibleNameKeys.size === 0) return {};
         const next: Record<string, string> = {};
@@ -7383,15 +7406,15 @@ export default function GamesPage({
       });
       setSplitSubscriptionsError(null);
 
-      if (eligible.length > 0) {
+      if (ordinary.length > 0) {
         try {
           const profileResult = await apiFetchProfile();
-          if (splitSubscriptionRequestRef.current !== requestId) return;
+          if (!isCurrent()) return;
 
           const phone = String(profileResult.data?.phone || "").trim();
           if (phone) {
             const names = await Promise.all(
-              eligible.map(async (item) => {
+              ordinary.map(async (item) => {
                 const subscriptionId = String(item.subscriptionId || "").trim();
                 const key = normalizeComparableId(subscriptionId);
                 if (!subscriptionId || !key) return null;
@@ -7402,7 +7425,7 @@ export default function GamesPage({
                 return { key, name };
               }),
             );
-            if (splitSubscriptionRequestRef.current !== requestId) return;
+            if (!isCurrent()) return;
             setSplitSubscriptionNamesById((current) => {
               const next = { ...current };
               names.forEach((entry) => {
@@ -7415,19 +7438,23 @@ export default function GamesPage({
         } catch {
           // intentionally ignore name lookup errors; fallback labels are still usable
         }
+        if (isCurrent()) setSplitSubscriptionsLoading(false);
       }
+      const eligible = await discovered;
+      if (isCurrent()) setSplitSubscriptions(eligible);
     } catch {
-      if (splitSubscriptionRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       setSplitSubscriptions([]);
       setSplitSubscriptionNamesById({});
       setSplitSubscriptionsError("Не удалось получить абонементы");
     } finally {
-      if (splitSubscriptionRequestRef.current === requestId) {
+      if (isCurrent()) {
         setSplitSubscriptionsLoading(false);
       }
     }
   }, [
     duration,
+    profileId,
     selectedDate,
     splitRequiredDirectionIds,
     splitRequiredTypeIds,
@@ -8712,7 +8739,7 @@ export default function GamesPage({
         studioId,
       ));
       const discovered = discoverResidencyGameSubscriptions(
-        subscriptionsResult.data, ordinary, isCurrent, subscriptionsResult.latest,
+        subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest,
       );
       setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
@@ -8806,6 +8833,83 @@ export default function GamesPage({
       || Boolean(detailsCurrentUserLeavePayment)
     ),
   );
+  const returnedCreateSlot = returnedGamePurchase?.intent.game.targetKind === "NEW_GAME" ? returnedGamePurchase.intent.game : null;
+  useEffect(() => {
+    if (!returnedCreateSlot || restoredResidencySlot.current || step !== "place" || loadingStudios) return;
+    const station = studios.find(item => item.id === returnedCreateSlot.stationId && item.masterServiceId === returnedCreateSlot.masterServiceId);
+    const index = dates.findIndex(date => formatDateLocalIso(date) === returnedCreateSlot.startsAt.slice(0, 10));
+    if (!station || index < 0) return;
+    setStudio(station);
+    setDateIndex(index);
+    setDuration(returnedCreateSlot.durationMinutes);
+    setStep("time");
+  }, [returnedCreateSlot, step, loadingStudios, studios, dates]);
+
+  useEffect(() => {
+    if (!returnedCreateSlot || restoredResidencySlot.current || step !== "time" || studioId !== returnedCreateSlot.stationId
+      || loadingStudioGameModes || studioGameModesStudioId !== studioId) return;
+    const format = returnedCreateSlot.shareCount === 2 ? "singles" : "doubles";
+    if (gameFormat !== format) { setGameFormat(format); return; }
+    const from = returnedCreateSlot.startsAt.slice(11, 16);
+    if (loadingTimeslots || !durationScopedSlots.some(slot => slot.roomId === returnedCreateSlot.roomId && slot.time === from
+      && slot.date === returnedCreateSlot.startsAt.slice(0, 10)
+      && slot.durationMinutes === returnedCreateSlot.durationMinutes
+      && slot.subServiceIds.length === returnedCreateSlot.subServiceIds.length
+      && returnedCreateSlot.subServiceIds.every(id => slot.subServiceIds.includes(id)))) return;
+    restoredResidencySlot.current = true;
+    setTime(from);
+    setCourtId(returnedCreateSlot.roomId);
+    setPaymentMode("split");
+  }, [returnedCreateSlot, step, studioId, loadingStudioGameModes, studioGameModesStudioId,
+    gameFormat, loadingTimeslots, durationScopedSlots]);
+
+  const createResidencyTarget = publicSplitPricePreview.target?.targetKind === "NEW_GAME" ? publicSplitPricePreview.target : null;
+  const joinResidencyTarget = detailsJoinPricePreview.target?.targetKind === "EXISTING_GAME" ? detailsJoinPricePreview.target : null;
+  const joinResidencyPrice = resolveSplitOrdinaryPriceContract({ booking: activeGameRecord?.booking,
+    metadata: isRecordObject(activeGameRecord?.metadata) ? activeGameRecord.metadata : null, shareCount: detailsSplitShareCount });
+  const joinResidencyExerciseId = activeGameRecord ? resolveGameVivaExerciseId(activeGameRecord) : null;
+  const joinResidencyBinding = joinResidencyPrice && joinResidencyExerciseId ? JSON.stringify([
+    joinResidencyExerciseId, joinResidencyPrice.studioId, joinResidencyPrice.roomId, joinResidencyPrice.masterServiceId,
+    [...joinResidencyPrice.subServiceIds].sort(), joinResidencyPrice.date, joinResidencyPrice.fromTime,
+    joinResidencyPrice.toTime, joinResidencyPrice.shareCount,
+  ]) : "";
+  const joinRecoveryIdentity = returnedGamePurchase?.intent.game.targetKind === "EXISTING_GAME"
+    && returnedGamePurchase.intent.game.gameId === gameRecordId
+    && joinResidencyExerciseId && activeGameRecord?.booking?.date && activeGameRecord.booking.timeFrom
+    && activeGameRecord.booking.timeTo && activeGameRecord.booking.roomId && profileId && (profilePhone || profilePhoneNorm)
+    ? { date: activeGameRecord.booking.date.trim(), fromTime: activeGameRecord.booking.timeFrom.trim(),
+      toTime: activeGameRecord.booking.timeTo.trim(), roomId: activeGameRecord.booking.roomId.trim(),
+      clientId: profileId, clientPhone: profilePhone || profilePhoneNorm, clientSubscriptionId: returnedGamePurchase.activeSubscriptionId,
+      residencyOrderId: returnedGamePurchase.order.orderId,
+      exerciseId: joinResidencyExerciseId, spot: null } : null;
+  const joinRecoveryTarget = useRef<string | null>(null);
+  joinRecoveryTarget.current = gameRecordId;
+
+  const savedResidencyBasePrice = returnedGamePurchase?.intent.basePriceMinor ?? 0;
+  const matchesReturnedCreate = returnedGamePurchase && createResidencyTarget && splitPaymentSelected
+    && returnedGamePurchase.intent.binding === "split"
+    && sameResidencyGame(returnedGamePurchase.intent, createResidencyTarget, savedResidencyBasePrice);
+  const matchesReturnedJoin = returnedGamePurchase && joinResidencyTarget && joinResidencyBinding
+    && (returnedGamePurchase.intent.binding === null
+      ? subscriptionPriceSelectionKey(returnedGamePurchase.intent.game) === subscriptionPriceSelectionKey(joinResidencyTarget)
+      : returnedGamePurchase.intent.binding === joinResidencyBinding
+        && sameResidencyGame(returnedGamePurchase.intent, joinResidencyTarget, savedResidencyBasePrice));
+
+  async function readCreateResidencyBasePrice() {
+    if (!createResidencyTarget || activeSplitPaymentPromoConfig.enabled) return null;
+    const { startsAt, stationId, roomId, masterServiceId, subServiceIds, durationMinutes, shareCount } = createResidencyTarget;
+    const fromTime = startsAt.slice(11, 16);
+    const result = await apiFetchMasterServicePrice({ date: startsAt.slice(0, 10), fromTime,
+      toTime: addMinutesToTime(fromTime, durationMinutes), studioId: stationId, roomId, masterServiceId,
+      subServiceIds, requireExactSubServicePrice: true });
+    return result.error ? null : gameShareMinor(result.data, shareCount);
+  }
+
+  async function readJoinResidencyBasePrice() {
+    if (!joinResidencyPrice || !joinResidencyBinding || detailsSplitOrganizerUsedSubscription) return null;
+    const result = await apiFetchMasterServicePrice({ ...joinResidencyPrice, requireExactSubServicePrice: true });
+    return result.error ? null : gameShareMinor(result.data, joinResidencyPrice.shareCount);
+  }
   const detailsTeamSlotKeys = useMemo(
     () => detailsTeamSlots.map((player) => getPadelPlayerIdentityKey(player) || null),
     [detailsTeamSlots],
@@ -10949,6 +11053,7 @@ export default function GamesPage({
   const handleSplitGamePay = useCallback(async (
     preferredPaymentMode?: "subscription" | "one_time",
     preferredClientSubscriptionId?: string | null,
+    sequentialSession?: { token: string; clientId: string; quote: SplitSequentialQuote; orderId: string },
   ) => {
     if (subscriptionUsageShadowEnabled) {
       await previewSubscriptionUsageShadow(subscriptionUsageShadowCreatePreview);
@@ -10970,7 +11075,7 @@ export default function GamesPage({
     const fromTime = time;
     const toTime = addMinutesToTime(fromTime, duration);
     const subServiceIds = resolvedSelectedSubServiceIds;
-    let paymentRef = generatePaymentRef();
+    let paymentRef = sequentialSession?.orderId ?? generatePaymentRef();
     let baseRedirectUrl = buildBaseRedirectUrl(fromDate, {
       [PAYMENT_REF_QUERY_KEY]: paymentRef,
       splitPayment: "organizer",
@@ -10979,9 +11084,14 @@ export default function GamesPage({
     const profile = await prepareGamePayment((actor) => preferredPaymentMode === "subscription"
       && hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
         clientId: actor.clientId, clientPhone: actor.clientPhone,
-        clientSubscriptionId: preferredClientSubscriptionId, spot: 1 }));
+        clientSubscriptionId: preferredClientSubscriptionId, spot: 1, residencyOrderId: sequentialSession?.orderId }));
     if (!profile) {
       setLoadingPay(false);
+      return;
+    }
+    if (sequentialSession && (sequentialSession.token !== readAuthToken() || sequentialSession.clientId !== profile.clientId)) {
+      setLoadingPay(false);
+      setPayError("Аккаунт изменился. Вернитесь к исходной покупке.");
       return;
     }
     const clientId = profile.clientId;
@@ -11002,6 +11112,15 @@ export default function GamesPage({
         : null;
     if (resolvedPaymentMode === "subscription" && !resolvedClientSubscriptionId) {
       setPayError("Не удалось определить выбранный абонемент. Выберите его повторно.");
+      setLoadingPay(false);
+      return;
+    }
+    if (!sequentialSession && resolvedClientSubscriptionId
+      && splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate)
+      && publicSplitPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.state !== "available"
+      && !hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
+        clientId, clientPhone, clientSubscriptionId: resolvedClientSubscriptionId, spot: 1 })) {
+      setPayError("Цена по резидентству не подтверждена. Обновите условия или выберите оплату картой.");
       setLoadingPay(false);
       return;
     }
@@ -11035,6 +11154,8 @@ export default function GamesPage({
       paymentRef,
       paymentMode: resolvedPaymentMode,
       clientSubscriptionId: resolvedClientSubscriptionId,
+      sequentialQuote: sequentialSession?.quote,
+      residencyOrderId: sequentialSession?.orderId,
       baseRedirectUrl,
       successUrl: baseRedirectUrl,
       failUrl: baseRedirectUrl,
@@ -11394,6 +11515,8 @@ export default function GamesPage({
     activeSplitPaymentPromoConfig,
     splitShareCount,
     splitHasEligibleSubscriptions,
+    splitSubscriptions,
+    publicSplitPricePreview.bySubscriptionId,
     resolvedGameFormat,
     publicCreatePreciseRatingMetadata,
     buildCommunityAutopublishMetadata,
@@ -11410,12 +11533,13 @@ export default function GamesPage({
   const submitSplitGamePayment = useCallback(async (
     preferredPaymentMode?: "subscription" | "one_time",
     preferredClientSubscriptionId?: string | null,
+    sequentialSession?: { token: string; clientId: string; quote: SplitSequentialQuote; orderId: string },
   ) => {
     const guarded = preferredPaymentMode === "subscription";
     if (guarded && splitSubscriptionSubmitInFlightRef.current) return;
     if (guarded) splitSubscriptionSubmitInFlightRef.current = true;
     try {
-      await handleSplitGamePay(preferredPaymentMode, preferredClientSubscriptionId);
+      await handleSplitGamePay(preferredPaymentMode, preferredClientSubscriptionId, sequentialSession);
     } catch (unexpectedError) {
       if (guarded) {
         setPayError(formatSubscriptionDecisionPresentation(
@@ -14482,19 +14606,34 @@ export default function GamesPage({
   const handleSplitJoinCurrentUserFromDetails = useCallback(async (
     preferredPaymentMode: "subscription" | "one_time",
     preferredClientSubscriptionId?: string | null,
+    returnedQuote?: SubscriptionPriceQuote,
+    recoveryOnly = false,
   ) => {
+    if (recoveryOnly && !joinRecoveryIdentity) return;
     if (subscriptionUsageShadowEnabled) {
       await previewSubscriptionUsageShadow(subscriptionUsageShadowJoinPreview);
       return;
     }
-    if (!canCurrentUserJoinSplitGameInDetails || !gameRecordId || !activeGameRecord) return;
+    if ((!recoveryOnly && !canCurrentUserJoinSplitGameInDetails) || !gameRecordId || !activeGameRecord) return;
     if (joiningSplitPayment) return;
-    if (preferredPaymentMode === "subscription"
-      && detailsJoinPricePreview.bySubscriptionId[String(preferredClientSubscriptionId || "")]?.state !== "available") {
+    if (!recoveryOnly && preferredPaymentMode === "subscription"
+      && detailsJoinPricePreview.bySubscriptionId[String(preferredClientSubscriptionId || "")]?.state !== "available"
+      && !(matchesReturnedJoin && returnedQuote?.subscriptionId === preferredClientSubscriptionId
+        && returnedQuote?.subscriptionId === returnedGamePurchase?.activeSubscriptionId)) {
       setGameRosterError("Сначала проверьте стоимость и лимиты по выбранной подписке");
       return;
     }
 
+
+    const sequential = Boolean(returnedQuote) || recoveryOnly;
+    const sequenceToken = sequential ? readAuthToken() : null;
+    const sequenceQuote = returnedQuote && detailsJoinPricePreview.target
+      ? splitSequentialQuote(returnedQuote, detailsJoinPricePreview.target) : null;
+    if (returnedQuote && (!matchesReturnedJoin || !sequenceToken || !profileId || !sequenceQuote)) return;
+    if (sequential && (!sequenceToken || LEGACY_ROSTER_BRIDGE_ENABLED)) {
+      setGameRosterError("Запись с подтверждённой ценой пока недоступна на этом маршруте");
+      return;
+    }
 
     const normalizedProfileId = normalizeComparableId(profileId);
     const normalizedPhone = profilePhoneNorm ?? normalizePhoneForGame(profilePhone);
@@ -14526,13 +14665,21 @@ export default function GamesPage({
       detailsSplitPaymentMetadata,
       splitPendingNowTs,
     );
+    const residencyOrderId = sequential ? returnedGamePurchase?.order.orderId : undefined;
+    if (sequential && !residencyOrderId) { setGameRosterError("Исходный заказ резидентства недоступен."); return; }
     if (pendingPayment && isSplitPaymentReservationActive(pendingPayment.status) && !pendingPaymentExpired) {
-      if (pendingPaymentStatus === "PAYMENT_PENDING" && pendingPaymentUrl) {
+      if (sequential && pendingPayment.paymentRef !== residencyOrderId) {
+        setGameRosterError("В этой игре уже есть другая попытка записи.");
+        return;
+      }
+      if (!recoveryOnly && pendingPaymentStatus === "PAYMENT_PENDING" && pendingPaymentUrl) {
         navigateToExternalUrl(pendingPaymentUrl);
         return;
       }
-      setGameRosterError("Вы уже присоединились к этой игре");
-      return;
+      if (!recoveryOnly || pendingPaymentStatus === "PAID") {
+        setGameRosterError("Вы уже присоединились к этой игре");
+        return;
+      }
     }
 
     if (!activeGameRecord || activeGameRecord.id !== gameRecordId) return;
@@ -14555,7 +14702,7 @@ export default function GamesPage({
     }
 
     const shareAmount = detailsSplitShareAmount ?? (detailsSplitShareCount === 2 ? 5000 : 2500);
-    const paymentRef = generatePaymentRef();
+    const paymentRef = residencyOrderId ?? generatePaymentRef();
     const callbackUrl = (() => {
       if (typeof window === "undefined") return null;
       try {
@@ -14584,6 +14731,10 @@ export default function GamesPage({
     setDetailsSplitJoinPending(null);
     try {
       const profile = await resolveCurrentClientProfile();
+      if (sequential && (readAuthToken() !== sequenceToken || profile.clientId !== profileId)) {
+        setGameRosterError("Аккаунт изменился. Вернитесь к исходной покупке.");
+        return;
+      }
       const clientPhone = profile.clientPhone ?? normalizedPhone;
       if (!clientPhone) {
         setGameRosterError("В профиле отсутствует номер телефона");
@@ -14629,7 +14780,13 @@ export default function GamesPage({
         resolvedClientSubscriptionId = requestedClientSubscriptionId;
       }
 
-      const paymentResult = await apiCreatePadelSplitParticipantPayment(gameRecordId, {
+      if (sequential && (readAuthToken() !== sequenceToken || joinRecoveryTarget.current !== gameRecordId)) {
+        setGameRosterError("Аккаунт изменился. Вернитесь к исходной покупке.");
+        return;
+      }
+      const paymentResult = recoveryOnly && joinRecoveryIdentity
+        ? await apiReadPadelSplitSequentialJoin(gameRecordId, joinRecoveryIdentity)
+        : await apiCreatePadelSplitParticipantPayment(gameRecordId, {
         date: bookingDate,
         fromTime,
         toTime,
@@ -14641,8 +14798,10 @@ export default function GamesPage({
         paymentRef,
         paymentMode: preferredPaymentMode,
         clientSubscriptionId: resolvedClientSubscriptionId,
-        joinQuoteProductId: resolvedClientSubscriptionId
-          ? detailsJoinPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.appliedSubscriptionProductId : undefined,
+        joinQuoteProductId: returnedQuote?.appliedSubscriptionProductId ?? (resolvedClientSubscriptionId
+          ? detailsJoinPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.appliedSubscriptionProductId : undefined),
+        sequentialQuote: sequenceQuote ?? undefined,
+        residencyOrderId,
         baseRedirectUrl: callbackUrl,
         successUrl: callbackUrl,
         failUrl: callbackUrl,
@@ -14651,13 +14810,19 @@ export default function GamesPage({
         totalAmount,
         oneTimeBaseAmount,
         shareAmountIncludesDuration: true,
-        durationMinutes: bookingDurationMinutes,
+        durationMinutes: sequenceQuote?.durationMinutes ?? bookingDurationMinutes,
         maxClientsCount: Math.max(detailsMaxPlayers, detailsSplitShareCount),
         spot: null,
         vivaDirectionId: directionId != null ? Math.round(directionId) : SPLIT_OPEN_GAME_DIRECTION_ID,
         vivaExerciseTypeId: exerciseTypeId != null ? Math.round(exerciseTypeId) : SPLIT_OPEN_GAME_EXERCISE_TYPE_ID,
         paymentDeadlineMinutes: SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES,
       });
+
+      if (sequential && (readAuthToken() !== sequenceToken || joinRecoveryTarget.current !== gameRecordId)) return;
+      if (recoveryOnly && !paymentResult.data) {
+        setGameRosterError(paymentResult.error?.message || "Исходная запись пока ожидает подтверждения Viva");
+        return;
+      }
 
       if (paymentResult.error || !paymentResult.data) {
         const dailyLimitMessage = preferredPaymentMode === "subscription"
@@ -14787,15 +14952,17 @@ export default function GamesPage({
         setGameRosterError("Бронь создана, но не удалось обновить состав. Обновите игру перед проверкой участия.");
         return;
       }
+      if (sequential && (readAuthToken() !== sequenceToken || joinRecoveryTarget.current !== gameRecordId)) return;
       const pendingBaseRecord = pendingBaseResult.data;
       const pendingBaseMetadata = isRecordObject(pendingBaseRecord.metadata) ? pendingBaseRecord.metadata : {};
       const bookingIds = paymentResult.data.bookingId ? [paymentResult.data.bookingId] : [];
-      enqueuePendingPaymentSync(paymentRef, bookingIds, "details_split_join_pay_click");
+      const pendingPaymentRef = paymentResult.data.paymentRef ?? paymentRef;
+      enqueuePendingPaymentSync(sequential ? pendingPaymentRef : paymentRef, bookingIds,
+        recoveryOnly ? "details_split_join_recovery" : "details_split_join_pay_click");
 
       const pendingCurrentClientId = profile.clientId ?? profileId ?? null;
       const pendingCurrentClientPhone = profile.clientPhone ?? profilePhone ?? null;
       const pendingCurrentClientPhoneNorm = normalizePhoneForGame(pendingCurrentClientPhone);
-      const pendingPaymentRef = paymentResult.data.paymentRef ?? paymentRef;
       const pendingPaymentSpotRaw = toFiniteNumber(paymentResult.data.spot);
       const pendingPaymentSpot = pendingPaymentSpotRaw != null
         ? Math.max(1, Math.floor(pendingPaymentSpotRaw))
@@ -14857,6 +15024,7 @@ export default function GamesPage({
             role: "PARTICIPANT",
             status: "PAYMENT_PENDING",
             paymentRef: pendingPaymentRef,
+            ...(residencyOrderId ? { residencyOrderId } : {}),
             clientId: pendingCurrentClientId,
             phone: pendingCurrentClientPhone,
             phoneNorm: pendingCurrentClientPhoneNorm,
@@ -15028,6 +15196,7 @@ export default function GamesPage({
               role: "PARTICIPANT",
               status: shouldJoinAsConfirmed ? "PAID" : "WAITLIST",
               paymentRef: paymentRefResolved,
+              ...(residencyOrderId ? { residencyOrderId } : {}),
               clientId: currentClientId,
               phone: currentClientPhone,
               phoneNorm: currentClientPhoneNorm,
@@ -15102,6 +15271,11 @@ export default function GamesPage({
     }
   }, [
     detailsJoinPricePreview.bySubscriptionId,
+    detailsJoinPricePreview.target,
+    matchesReturnedJoin,
+    returnedGamePurchase?.activeSubscriptionId,
+    returnedGamePurchase?.order.orderId,
+    joinRecoveryIdentity,
     canCurrentUserJoinSplitGameInDetails,
     gameRecordId,
     activeGameRecord,
@@ -15116,7 +15290,6 @@ export default function GamesPage({
     detailsMaxPlayers,
     detailsParticipants,
     detailsWaitlist,
-    detailsMetadata,
     resolveCurrentClientProfile,
     upsertGameRecordInStores,
     isCurrentUserPlayer,
@@ -15128,7 +15301,6 @@ export default function GamesPage({
     profileRatingNumeric,
     patchGameRoster,
     buildDetailsRosterMetadata,
-    detailsDurationMinutes,
     previewSubscriptionUsageShadow,
     subscriptionUsageShadowJoinPreview,
     subscriptionUsageShadowEnabled,
@@ -15661,6 +15833,9 @@ export default function GamesPage({
           </div>
         </div>
 
+        {residencyGameReference && !canProceedToPayment && (
+          <p role="status">{returnedGameChecking ? "Проверяем активацию резидентства…" : "Запись доступна только на исходный слот с подтверждённой ценой."}</p>
+        )}
         {!CLUB_ON_SITE_BOOKING && usePublicCreateWizard && canProceedToPayment && (
           <>
             <div className="game-section">
@@ -16512,13 +16687,17 @@ export default function GamesPage({
             </div>
           </div>
           {gameRosterError && <div className="game-empty game-pay-error">{gameRosterError}</div>}
+          {joinRecoveryIdentity && <button type="button" className="details-roster-action" disabled={joiningSplitPayment}
+            onClick={() => void handleSplitJoinCurrentUserFromDetails("subscription", joinRecoveryIdentity.clientSubscriptionId, undefined, true)}>
+            Проверить исходную запись
+          </button>}
           {detailsSplitJoinPending && detailsSplitJoinPending.gameId === gameRecordId && (
             <div className="game-empty details-roster-join-status" role="status" aria-live="polite">
               <span>{detailsSplitJoinPending.message}</span>
               {detailsSplitJoinPending.reason && (
                 <span className="details-roster-join-status-reason">{detailsSplitJoinPending.reason}</span>
               )}
-              <button
+              {!residencyGameReference && <button
                 data-lk-leave-action="GAME_JOIN"
                 type="button"
                 className="details-roster-action"
@@ -16531,7 +16710,7 @@ export default function GamesPage({
                 }}
               >
                 {detailsSplitJoinPending.released ? "Присоединиться снова" : "Проверить снова"}
-              </button>
+              </button>}
             </div>
           )}
           {leavePendingMessage && (
@@ -17553,6 +17732,15 @@ export default function GamesPage({
                   </button>
                 ) : (
                   <div ref={pricePanel} className="game-join-split-pay-actions">
+                    {residencyGameReference ? (matchesReturnedJoin && returnedGamePurchase && detailsJoinPricePreview.target
+                      && canCurrentUserJoinSplitGameInDetails && profileId && !subscriptionUsageShadowEnabled
+                      ? <ReturnedResidencyGame purchase={returnedGamePurchase} target={detailsJoinPricePreview.target}
+                          basePriceMinor={returnedGamePurchase.intent.basePriceMinor} busy={joiningSplitPayment}
+                          onConfirm={quote => handleSplitJoinCurrentUserFromDetails("subscription", quote.subscriptionId, quote)} />
+                      : <p role="status">{returnedGameChecking ? "Проверяем активацию резидентства…" : "Не удалось подтвердить исходную игру и право резидента."}</p>) : <>
+                    {canCurrentUserJoinSplitGameInDetails && !subscriptionUsageShadowEnabled && joinResidencyTarget
+                      && joinResidencyBinding && joinResidencyPrice?.subServiceIds.length === 1 && !detailsSplitOrganizerUsedSubscription
+                      && <StartResidencyForGame target={joinResidencyTarget} binding={joinResidencyBinding} readBasePrice={readJoinResidencyBasePrice} />}
                     {detailsSplitSubscriptionsLoading && (
                       <div className="game-empty">Проверяем доступные абонементы...</div>
                     )}
@@ -17601,6 +17789,7 @@ export default function GamesPage({
                     >
                       {detailsSplitJoinOneTimeLabel}
                     </button>
+                    </>}
                   </div>
                 )
               ) : (
@@ -18346,7 +18535,7 @@ export default function GamesPage({
                           || subscriptionUsageShadow.busy}
                       >
                         <span className="game-split-subscription-option-copy">
-                          <strong>{`Списать с «${option.name}»`}</strong>
+                          <strong>{option.residencyGameCandidate ? option.name : `Списать с «${option.name}»`}</strong>
                           <span>
                             <SubscriptionOptionPrice
                               preview={publicSplitPricePreview.bySubscriptionId[option.subscriptionId]}
@@ -18382,6 +18571,23 @@ export default function GamesPage({
                 <div className={`game-create-progress-track${gameCreationPending && !loadingPay ? " is-paused" : ""}`} aria-hidden="true" />
               </div>
             )}
+            {usePublicCreateWizard && splitPaymentSelected && !subscriptionUsageShadowEnabled
+              && !residencyGameReference && canProceedToPayment && !loadingPay && !gameCreationPending && !promoCodeApplied
+              && createResidencyTarget?.subServiceIds.length === 1 && !activeSplitPaymentPromoConfig.enabled && (
+                <StartResidencyForGame target={createResidencyTarget} binding="split" readBasePrice={readCreateResidencyBasePrice} />
+              )}
+            {residencyGameReference ? (matchesReturnedCreate && returnedGamePurchase && publicSplitPricePreview.target
+              && canProceedToPayment && profileId && !subscriptionUsageShadowEnabled && !promoCodeApplied && !activeSplitPaymentPromoConfig.enabled
+              ? <ReturnedResidencyGame purchase={returnedGamePurchase} target={publicSplitPricePreview.target}
+                  basePriceMinor={savedResidencyBasePrice} busy={loadingPay}
+                  onConfirm={async quote => {
+                    const token = readAuthToken();
+                    const confirmed = publicSplitPricePreview.target ? splitSequentialQuote(quote, publicSplitPricePreview.target) : null;
+                    const orderId = returnedGamePurchase.order.orderId;
+                    if (token && profileId && confirmed) await submitSplitGamePayment("subscription", quote.subscriptionId,
+                      { token, clientId: profileId, quote: confirmed, orderId });
+                  }} />
+              : <p role="status">{returnedGameChecking ? "Проверяем активацию резидентства…" : "Исходный слот, цена и право резидента должны совпасть для записи."}</p>) : (
             <button
               className={`game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
               onClick={() => {
@@ -18416,6 +18622,7 @@ export default function GamesPage({
               <span className="game-submit-meta">{paymentStationCourt}</span>
               <span className="game-submit-meta">{paymentTimeRange}</span>
             </button>
+            )}
             {IS_DEV_RELEASE_CHANNEL && !subscriptionUsageShadowEnabled && (
               <A3PayGameCreateDemo
                 amountLabel={a3PayDemoAmountLabel}

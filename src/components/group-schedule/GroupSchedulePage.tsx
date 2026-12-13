@@ -1,5 +1,5 @@
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
-import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
+import { RaBoostTrainingReturn } from "./RaBoostTrainingReturn";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { GroupTrainingInfo } from "./GroupTrainingInfo";
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
@@ -77,10 +77,15 @@ import {
   matchGroupScheduleSubscriptionDiscount,
   type GroupScheduleSubscriptionQuote,
 } from "../../utils/groupScheduleSubscriptionDiscount";
+import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
+import { RESIDENCY_TRAINING_RETURN } from "../../residency/residencyTrainingSequence";
+import { ReturnedResidencyTraining, StartResidencyForTraining } from "./ResidencyTrainingSequence";
+import { groupReceiptReference, ResidencyGroupReceipt } from "./ResidencyGroupReceipt";
 import "./GroupSchedulePage.css";
 
 interface GroupSchedulePageProps {
   onBack: () => void;
+  onOpenTraining?: (id: string, date: string | null) => void;
   initialExerciseId?: string | null;
   initialDate?: string | null;
   initialStudioId?: string | null;
@@ -346,7 +351,13 @@ function buildPaymentReturnUrls(training: GroupTrainingSummary) {
   };
 }
 
-export default function GroupSchedulePage({
+export default function GroupSchedulePage(props: GroupSchedulePageProps) {
+  const receipt = !props.scope && typeof window !== "undefined" ? groupReceiptReference(window.location) : null;
+  return receipt ? <ResidencyGroupReceipt reference={receipt} /> : <GroupScheduleDetails {...props} />;
+}
+
+function GroupScheduleDetails({
+  onOpenTraining,
   onBack,
   initialExerciseId,
   initialDate,
@@ -775,6 +786,26 @@ export default function GroupSchedulePage({
   );
 
   const selectedTraining = selectedDetail;
+  const raBoostPurchaseKey = useMemo(() => {
+    const values = new URLSearchParams(window.location.search).getAll("raBoostPurchase");
+    return values.length === 1 ? values[0] : null;
+  }, []);
+  const residencyTrainingReference = useMemo(() => {
+    const references = new URLSearchParams(window.location.search).getAll(RESIDENCY_TRAINING_RETURN);
+    return references.length ? references.length === 1 && references[0] || "invalid" : null;
+  }, []);
+  const residencyTrainingTarget = useMemo(() => {
+    const startsAt = Date.parse(selectedDetail?.timeFrom ?? "");
+    return selectedDetail?.date && Number.isFinite(startsAt)
+      ? { exerciseId: selectedDetail.id, date: selectedDetail.date, startsAt } : null;
+  }, [selectedDetail]);
+  const returningWithResidency = Boolean(residencyTrainingReference && selectedId === initialExerciseId);
+  const residencyTrainingEligible = Boolean(residencyTrainingTarget && !scope && !getLkPilotAssetBase() && !subscriptionUsageShadowEnabled
+    && selectedDetail?.status === "AVAILABLE" && !selectedDetail.inBooking && !selectedDetail.inWaitlist
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected
+    && !topokratyTrainingSelected && !patriotsTournamentSelected && selectedDetail.directionId !== 6538
+    && !isTrialGroupTraining(selectedDetail));
+
   const discountContextKey = `${selectedId}:${checkout?.profile?.id}:${patriotsTournamentSelected}`;
   const discountPending = Boolean(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyExcluded
     && (discountLoading || discountResolvedFor !== discountContextKey));
@@ -969,6 +1000,18 @@ export default function GroupSchedulePage({
       previewsByProductId,
     });
   }, [promoInput, subscriptionUsageShadowEnabled, subscriptionUsageShadowReject]);
+
+  const checkResidencyAdmission = async () => {
+    const admission = admissionRef.current;
+    const requestId = registrationRequestIdRef.current;
+    const clientId = checkout?.profile?.id;
+    if (!clientId || !selectedId || !admission || admission.detail !== selectedTraining
+      || checkout.exercise.id !== selectedId || selectedTraining.id !== selectedId
+      || pendingGroupVisit(clientId, selectedId)) return false;
+    const event = { details: selectedTraining, raw: admission.summary, exercise: checkout.exercise };
+    return await checkLevel(event, clientId) && admissionRef.current === admission
+      && registrationRequestIdRef.current === requestId && !pendingGroupVisit(clientId, selectedId);
+  };
 
   const completeRegistration = useCallback(async (
     training: GroupTrainingSummary,
@@ -1324,6 +1367,10 @@ export default function GroupSchedulePage({
                 card={toTrainingCard(training)}
                 variant="groupSchedule"
                 onOpen={() => {
+                  if (onOpenTraining) {
+                    onOpenTraining(training.id, training.date);
+                    return;
+                  }
                   setDetailLoading(true);
                   setSelectedId(training.id);
                   setSelectedDetail(training);
@@ -1342,6 +1389,9 @@ export default function GroupSchedulePage({
           {!detailLoading && detailError && <div className="tournament-signup-error">{detailError}</div>}
           {!detailLoading && !selectedTraining && !detailError && (
             <div className="tournament-signup-muted">Тренировка не найдена</div>
+          )}
+          {returningWithResidency && !detailLoading && !selectedTraining && (
+            <p role="status">Резидентство сохранено. <a href="/group">Выбрать другую тренировку</a></p>
           )}
           {selectedTraining && (
             <>
@@ -1510,12 +1560,28 @@ export default function GroupSchedulePage({
                       </div>
                     )}
 
+                    {isAuthenticated && !scope && raBoostPurchaseKey && selectedId === initialExerciseId && selectedTraining.timeFrom && (
+                      <RaBoostTrainingReturn key={JSON.stringify([raBoostPurchaseKey, selectedTraining.id, selectedTraining.timeFrom])}
+                        purchaseKey={raBoostPurchaseKey} exerciseId={selectedTraining.id} startsAt={selectedTraining.timeFrom} />
+                    )}
+                    {returningWithResidency && !registrationLoading && !isRegistered && !awaitingVisit && !detailLoading && (
+                      residencyTrainingEligible && residencyTrainingTarget && residencyTrainingReference && checkout?.profile?.id && checkout.exercise.id === selectedId
+                        ? <ReturnedResidencyTraining key={JSON.stringify([residencyTrainingTarget, checkout.profile.id])}
+                            reference={residencyTrainingReference} target={residencyTrainingTarget} checkAdmission={checkResidencyAdmission} />
+                        : <p role="status">Исходная тренировка недоступна для записи. Резидентство сохранено. <a href="/group">Выбрать другую тренировку</a></p>
+                    )}
+                    {!returningWithResidency && residencyTrainingEligible && residencyTrainingTarget
+                      && checkout?.profile?.id && checkout.exercise.id === selectedId && checkout.oneTimes.length > 0
+                      && !registrationLoading && !isRegistered && !awaitingVisit && !detailLoading && (
+                      <StartResidencyForTraining key={residencyTrainingTarget.exerciseId} target={residencyTrainingTarget} checkAdmission={checkResidencyAdmission} />
+                    )}
                     {!subscriptionUsageShadowEnabled
                       && !registrationLoading
                       && !isRegistered
                       && !trialBookingBlocked
                       && !awaitingVisit
                       && !detailLoading
+                      && !returningWithResidency
                       && checkout && (
                       <div ref={priceLoadFailed ? undefined : pricePanel} className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (
