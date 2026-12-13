@@ -808,7 +808,7 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               pending(data.operationId);
               break;
             }
-            if (nativeEffect && !data && isResidencyGroupBooking(ctx)) {
+            if (nativeEffect && !data && store.groupCheckoutEnabled() && isResidencyGroupBooking(ctx)) {
               reply(409, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
               break;
             }

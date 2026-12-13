@@ -270,8 +270,9 @@ test("GROUP keeps ordinary bookings and stops a confirmed duplicate before check
 test("GROUP excludes the legacy Residency writer and keeps ordinary group bookings", async () => {
   const stages = new Map();
   let grants = 0;
+  let enabled = true;
   const store = {
-    groupCheckoutEnabled: () => true,
+    groupCheckoutEnabled: () => enabled,
     async advanceGroupCheckout() { grants += 1; return true; },
     finishGroupCheckout() { assert.fail("The writer fence must stop before checkout"); },
   };
@@ -301,6 +302,12 @@ test("GROUP excludes the legacy Residency writer and keeps ordinary group bookin
     assert.deepEqual(refused[1].payload, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
   }
   assert.equal(grants, 0);
+
+  enabled = false;
+  const disabled = { method: "POST", _subscriptionBooking: { ...ctx, lk1: { rule: { productId: residency } } } };
+  assert.deepEqual(await run(disabled), [disabled, null, null]);
+  assert.equal(grants, 0);
+  enabled = true;
 
   const ordinary = { ...ctx, managedAction: "BOOK_GROUP_TRAINING", lk1: { rule: { productId: "another-product" } } };
   const passed = { method: "POST", _subscriptionBooking: ordinary };
