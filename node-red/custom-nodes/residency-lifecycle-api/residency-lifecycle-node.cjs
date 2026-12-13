@@ -16,16 +16,6 @@ const DEFAULT_KEYCLOAK = "https://kc.vivacrm.ru/realms/clients/protocol/openid-c
 const DEFAULT_PRODUCT = "4037a3a3-e551-4f9a-a9db-1410e46b8635";
 const COLLECTION = "lk_residency_lifecycle_orders";
 
-// The GROUP checkout is a gate around the native booking owner, not a second writer.
-// A Residency GROUP dispatch that does not carry the C06 claim is the legacy writer and
-// must not create a booking or a SERVICE checkout alongside the claimed order. Ordinary
-// group bookings use another product and keep the native route unchanged.
-function isResidencyGroupBooking(ctx) {
-  if (ctx?.category !== "group_training") return false;
-  const product = String(ctx?.lk1?.rule?.productId || ctx?.lk1ProductIdentity?.productId || "").toLowerCase();
-  return product === DEFAULT_PRODUCT || ctx?.residencyContext !== undefined;
-}
-
 // A payment attempt must be journaled before the provider POST is attempted. The same
 // options object is used by the integration test so the write guarantee is verified, not
 // assumed.
@@ -513,6 +503,22 @@ module.exports = function registerResidencyLifecycleApi(RED) {
     node.groupCheckoutEnabled = () => readEnv(process.env, "LK_RESIDENCY_LIFECYCLE_PREVIEW_ONLY", "false") !== "true"
       && readEnv(process.env, "LK_RESIDENCY_GROUP_CHECKOUT_ENABLED", "false") === "true";
 
+    // A native GROUP dispatch without the C06 claim is only excluded when the exact
+    // provider/tenant/exercise target is already claimed. Other group bookings keep
+    // the native route. A malformed scope fails closed.
+    node.hasGroupClaim = async function hasGroupClaim(query) {
+      if (!query || typeof query.tenantId !== "string" || !query.tenantId
+        || typeof query.providerClientId !== "string" || !query.providerClientId
+        || typeof query.exerciseId !== "string" || !query.exerciseId) return true;
+      const runtime = await node.getRuntime();
+      const row = await runtime.collection.findOne({
+        tenantId: query.tenantId,
+        "groupC06.binding.providerClientId": query.providerClientId,
+        "groupC06.binding.target.exerciseId": query.exerciseId,
+      }, { projection: { _id: 1 }, readConcern: { level: "majority" }, maxTimeMS: 2000 });
+      return Boolean(row);
+    };
+
     node.inspectGroupCheckout = async function inspectGroupCheckout(req, body) {
       const runtime = await node.getRuntime();
       const selector = runtime.groupQuoteSelector(body);
@@ -808,7 +814,9 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               pending(data.operationId);
               break;
             }
-            if (nativeEffect && !data && store.groupCheckoutEnabled() && isResidencyGroupBooking(ctx)) {
+            if (nativeEffect && !data && ctx?.category === "group_training" && store.groupCheckoutEnabled()
+              && await store.hasGroupClaim({ tenantId: ctx?.tenantKey, providerClientId: ctx?.actorClientId,
+                exerciseId: ctx?.exerciseId })) {
               reply(409, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
               break;
             }
@@ -857,4 +865,3 @@ module.exports.MONGO_CLIENT_OPTIONS = MONGO_CLIENT_OPTIONS;
 module.exports.runtimeConfigError = runtimeConfigError;
 module.exports.bearer = bearer;
 module.exports.readUserinfo = readUserinfo;
-module.exports.isResidencyGroupBooking = isResidencyGroupBooking;

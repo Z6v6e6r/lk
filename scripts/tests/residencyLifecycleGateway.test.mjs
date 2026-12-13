@@ -231,6 +231,7 @@ test("GROUP keeps ordinary bookings and stops a confirmed duplicate before check
   let effectGrants = 0;
   const store = {
     groupCheckoutEnabled: () => true,
+    async hasGroupClaim() { return false; },
     async advanceGroupCheckout() { effectGrants += 1; return false; },
     finishGroupCheckout() { assert.fail("An existing booking must not create checkout"); },
   };
@@ -267,12 +268,17 @@ test("GROUP keeps ordinary bookings and stops a confirmed duplicate before check
   assert.deepEqual(found[1].payload, { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
 });
 
-test("GROUP excludes the legacy Residency writer and keeps ordinary group bookings", async () => {
+test("GROUP excludes a legacy writer only for the exact claimed target", async () => {
   const stages = new Map();
   let grants = 0;
   let enabled = true;
+  const scope = { tenantId: "iSkq6G", providerClientId: "provider-client", exerciseId: "exercise-claimed" };
   const store = {
     groupCheckoutEnabled: () => enabled,
+    async hasGroupClaim(query) {
+      return query.tenantId === scope.tenantId && query.providerClientId === scope.providerClientId
+        && query.exerciseId === scope.exerciseId;
+    },
     async advanceGroupCheckout() { grants += 1; return true; },
     finishGroupCheckout() { assert.fail("The writer fence must stop before checkout"); },
   };
@@ -289,36 +295,29 @@ test("GROUP excludes the legacy Residency writer and keeps ordinary group bookin
     assert.equal(outputs.length, 1);
     return outputs[0];
   }
-  const ctx = { step: "booking_create", category: "group_training", operationId: "lk-subscription-fixture" };
-  const residency = "4037a3a3-e551-4f9a-a9db-1410e46b8635";
-  for (const legacy of [
-    { ...ctx, managedAction: "BOOK_GROUP_TRAINING", lk1: { rule: { productId: residency } } },
-    { ...ctx, lk1ProductIdentity: { productId: residency } },
-    { ...ctx, residencyContext: { schemaVersion: 1 } },
-  ]) {
-    const refused = await run({ method: "POST", _subscriptionBooking: legacy });
-    assert.equal(refused[0], null);
-    assert.equal(refused[1].statusCode, 409);
-    assert.deepEqual(refused[1].payload, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
-  }
+  const ctx = { step: "booking_create", category: "group_training", operationId: "lk-subscription-fixture",
+    tenantKey: scope.tenantId, actorClientId: scope.providerClientId, exerciseId: scope.exerciseId };
+  const legacy = { method: "POST", _subscriptionBooking: ctx };
+  const refused = await run(legacy);
+  assert.equal(refused[0], null);
+  assert.equal(refused[1].statusCode, 409);
+  assert.deepEqual(refused[1].payload, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
+  assert.equal(grants, 0);
+
+  const otherTarget = { method: "POST", _subscriptionBooking: { ...ctx, exerciseId: "exercise-other" } };
+  assert.deepEqual(await run(otherTarget), [otherTarget, null, null]);
   assert.equal(grants, 0);
 
   enabled = false;
-  const disabled = { method: "POST", _subscriptionBooking: { ...ctx, lk1: { rule: { productId: residency } } } };
-  assert.deepEqual(await run(disabled), [disabled, null, null]);
+  assert.deepEqual(await run(legacy), [legacy, null, null]);
   assert.equal(grants, 0);
   enabled = true;
 
-  const ordinary = { ...ctx, managedAction: "BOOK_GROUP_TRAINING", lk1: { rule: { productId: "another-product" } } };
-  const passed = { method: "POST", _subscriptionBooking: ordinary };
-  assert.deepEqual(await run(passed), [passed, null, null]);
-  const game = { ...ctx, category: "open_game", lk1: { rule: { productId: residency } } };
-  const gameMsg = { method: "POST", _subscriptionBooking: game };
+  const gameMsg = { method: "POST", _subscriptionBooking: { ...ctx, category: "open_game" } };
   assert.deepEqual(await run(gameMsg), [gameMsg, null, null]);
   assert.equal(grants, 0);
 
-  const claimed = { ...ctx, lk1: { rule: { productId: residency } } };
-  const c06 = { method: "POST", _subscriptionBooking: claimed,
+  const c06 = { method: "POST", _subscriptionBooking: ctx,
     _residencyGroupCheckout: { operationId: ctx.operationId } };
   assert.deepEqual(await run(c06), [c06, null, null]);
   assert.equal(grants, 1);

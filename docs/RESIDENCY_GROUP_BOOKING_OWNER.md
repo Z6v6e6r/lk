@@ -29,17 +29,18 @@ New path: the return page calls `POST /lk/subscription-bookings` with
 `residencyOrderId` + `quoteId`. The GROUP entry issues the order-bound quote,
 the claim creates `groupC06.binding`, and only then does the native router run.
 
-Old path: a legacy or cached client calls the same native route with a Residency
-GROUP product but without `msg._residencyGroupCheckout`. With the GROUP
-checkout flag enabled, the dispatch node now refuses that request with
-`409 RESIDENCY_GROUP_WRITER_EXCLUDED` before either `booking_create` or
-`lk1_transaction_create`. It cannot create a second booking or a separate
-SERVICE checkout beside the claimed order.
+Old path: a legacy or cached client calls the same native route without
+`msg._residencyGroupCheckout`. With the GROUP checkout flag enabled, the
+dispatch node checks whether the exact target (tenant, Viva provider client and
+exercise) is already present in `groupC06.binding`; only then it refuses the
+request with `409 RESIDENCY_GROUP_WRITER_EXCLUDED` before either
+`booking_create` or `lk1_transaction_create`. It cannot create a second
+booking or a separate SERVICE checkout beside the claimed order.
 
-Ordinary group bookings use another subscription product and keep the native
-route unchanged. The fence is decided from the server context
-(`ctx.lk1.rule.productId`, `ctx.lk1ProductIdentity.productId` or the legacy
-`ctx.residencyContext`), not from a client price.
+All other group bookings keep the native route: another exercise, another
+client, an ordinary subscription or a flag-off deployment. The fence does not
+use a client price and does not need the product id. A malformed scope fails
+closed, and a store read error is handled by the existing pending/503 path.
 
 ## Existing booking and repeat
 
@@ -58,9 +59,10 @@ route unchanged. The fence is decided from the server context
 ## Delta in this branch
 
 - `node-red/custom-nodes/residency-lifecycle-api/residency-lifecycle-node.cjs`:
-  scoped `RESIDENCY_GROUP_WRITER_EXCLUDED` fence and exported predicate.
-- `scripts/tests/residencyLifecycleGateway.test.mjs`: legacy Residency writer
-  refusal, ordinary group pass-through and C06 disclosure.
+  flag-gated `hasGroupClaim` lookup and `RESIDENCY_GROUP_WRITER_EXCLUDED`
+  fence.
+- `scripts/tests/residencyLifecycleGateway.test.mjs`: exact claimed target
+  refusal, another target/flag-off/ordinary pass-through and C06 disclosure.
 
 No common payment, activation, quote or existing-booking code was changed.
 
