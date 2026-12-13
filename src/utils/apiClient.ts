@@ -3273,6 +3273,7 @@ export interface PadelGameRecord {
     durationMinutes: number | null;
     studioId?: string | null;
     roomId?: string | null;
+    slotId?: string | null;
     masterServiceId?: string | null;
     bookingId?: string | null;
     bookingIds?: string[];
@@ -6703,6 +6704,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
             ]),
             studioId: pickString(bookingPayload, ["studioId", "stationId"]),
             roomId: pickString(bookingPayload, ["roomId", "courtId"]),
+            slotId: pickString(bookingPayload, ["slotId"]),
             masterServiceId: pickString(bookingPayload, ["masterServiceId", "master_service_id"]),
             bookingId: pickString(bookingPayload, ["bookingId", "id"]),
             bookingIds: uniqueIds(
@@ -9527,7 +9529,7 @@ async function requestPadelSplitCreateWithPendingPoll(
   const attempt = options?.recoveryOnly
     ? { paymentRef: splitCreateAttempts.paymentRef(splitRequest.operationId), recoveryOnly: true }
     : splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
-  if (!attempt.paymentRef) return retryRequired();
+  if (!attempt.paymentRef || (params.residencyOrderId && attempt.paymentRef !== params.residencyOrderId)) return retryRequired();
   params = { ...params, paymentRef: attempt.paymentRef };
   let response: ApiResult<unknown>;
   try {
@@ -9559,6 +9561,10 @@ async function requestPadelSplitCreateWithPendingPoll(
     }), options?.signal), {
     signal: options?.signal, session: readAuthToken, delaysMs: options?.delaysMs, wait: options?.wait,
   });
+  if (params.residencyOrderId && recovered.status === 200
+    && (!isRecord(recovered.data) || recovered.data.paymentRef !== params.residencyOrderId)) {
+    return pendingSplitCreateResult(splitRequest.operationId);
+  }
   if (!recovered.error && recovered.status === 200 && isRecord(recovered.data)
     && typeof recovered.data.paymentRef === "string") splitCreateAttempts.adopt(splitRequest.operationId, recovered.data.paymentRef);
   return recovered;
@@ -9624,7 +9630,8 @@ export async function apiCreatePadelSplitGamePayment(
       status: response.status,
     };
   }
-  if (!hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {
+  if ((params.residencyOrderId && (parsed.operationId !== splitRequest.operationId || parsed.paymentRef !== params.residencyOrderId))
+    || !hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {
     action: "create",
     paymentRef: getSplitCreateAttempts().paymentRef(splitRequest.operationId) ?? paymentRef,
     operationId: splitRequest.operationId,

@@ -1,6 +1,7 @@
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
+import { exactCreateCheckout, exactCreateDraft } from "./residencyCreateDraft";
 import { gameShareMinor, splitSequentialQuote } from "./gameResidencyReturn";
 import { resolveSplitOrdinaryPriceContract } from "./splitOrdinaryPricing";
 import { readGameResidencyReference, ReturnedResidencyGame, StartResidencyForGame, useVerifiedGamePurchase } from "./GameResidencySequence";
@@ -6416,14 +6417,12 @@ export default function GamesPage({
       if (!alive) return;
 
       const resolvedItem = syncResult.resolved.find((item) => item.paymentRef === paymentRef)
-        ?? syncResult.resolved[0]
         ?? null;
       if (resolvedItem?.record?.id) {
         applyResolvedRecord(resolvedItem.record, parsedDraft?.payload ?? null);
         cleanupUrl();
       } else {
         const failedItem = syncResult.failed.find((item) => item.paymentRef === paymentRef)
-          ?? syncResult.failed[0]
           ?? null;
         if (failedItem?.terminal) cleanupUrl();
         setGameRecordError(
@@ -11225,6 +11224,12 @@ export default function GamesPage({
       setLoadingPay(false);
       return;
     }
+    if (sequentialSession && !exactCreateCheckout(paymentResult.data, sequentialSession.orderId, sequentialSession.quote.amountMinor)) {
+      setGameCreationPending(true);
+      setLoadingPay(false);
+      setPayError("Проверяем исходный счёт. Повторно создавать игру не нужно.");
+      return;
+    }
     setGameCreationPending(false);
     paymentRef = paymentResult.data.paymentRef || paymentRef;
     baseRedirectUrl = buildBaseRedirectUrl(fromDate, { [PAYMENT_REF_QUERY_KEY]: paymentRef, splitPayment: "organizer" });
@@ -11466,6 +11471,12 @@ export default function GamesPage({
         return;
       }
 
+      if (sequentialSession && (!exactCreateDraft(persistedDraft.record, payload, paymentResult.data)
+        || !exactCreateCheckout(paymentResult.data, sequentialSession.orderId, sequentialSession.quote.amountMinor))) {
+        setPayError("Исходный слот и счёт не подтверждены. Не создавайте игру повторно.");
+        setLoadingPay(false);
+        return;
+      }
       upsertGameRecordInStores(persistedDraft.record, { communityMode: "upsert" });
       completePadelSplitCreate(paymentResult.data.operationId);
       enqueuePendingPaymentSync(paymentRef, resolvedBookingIds, "split_pay_click");
