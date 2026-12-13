@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   getPendingSplitRosterPaymentConfirmation,
   removePendingSplitRosterPaymentConfirmation,
+  resolveSplitRosterPaymentLocator,
   savePendingSplitRosterPaymentConfirmation,
 } from "../../src/utils/splitRosterPaymentConfirmation.ts";
 
@@ -119,4 +120,32 @@ test("split payment confirmation fails closed when browser storage is blocked", 
       });
     }
   }
+});
+
+test("JOIN pending confirmation follows the settled checkout type over the selected subscription", () => {
+  const checkout = {
+    bookingId: "booking-1",
+    transactionId: "transaction-1",
+    selectedPaymentMode: "one_time",
+    toPayMinor: 70000,
+  };
+  assert.deepEqual(resolveSplitRosterPaymentLocator("subscription", checkout), {
+    bookingId: "booking-1",
+    operationType: "TRANSACTION",
+    operationId: "transaction-1",
+  });
+  assert.equal(resolveSplitRosterPaymentLocator("subscription", { ...checkout, transactionId: null }), null);
+  assert.equal(resolveSplitRosterPaymentLocator("subscription", { ...checkout, transactionId: " booking-1 " }), null);
+  assert.deepEqual(resolveSplitRosterPaymentLocator("subscription", {
+    ...checkout, selectedPaymentMode: "subscription", toPayMinor: 0,
+  }), {
+    bookingId: "booking-1",
+    operationType: "SUBSCRIPTION_BOOKING",
+    operationId: "booking-1",
+  });
+  assert.deepEqual(resolveSplitRosterPaymentLocator("one_time", { ...checkout, selectedPaymentMode: null }), {
+    bookingId: "booking-1",
+    operationType: "TRANSACTION",
+    operationId: "transaction-1",
+  });
 });
