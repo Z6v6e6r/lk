@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
+import { scopeBookingSkin } from '../../src/components/booking-matrix/scopeBookingSkin.ts';
 import type { TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
 
 const tariff: TournamentVivaProduct = { id: 'tariff', source: 'one-time', type: 'SERVICE', name: 'Разовое участие',
@@ -94,4 +95,14 @@ test('ordinary price responses may omit SKU, but only verified metadata of the e
   const discount = { ...original, amountMinor: 70000, paidMinutes: 60 };
   assert.equal(gameBenefit([{ ...options[0], verifiedProductId: resident }], { original: discount }, 100000, 60), null);
   assert.equal(gameBenefit(options, { original: { ...discount, appliedSubscriptionProductId: resident } }, 100000, 60), null);
+});
+
+test('preview fonts and backgrounds apply to the route itself after Vite minification', () => {
+  const skin = readFileSync(new URL('../../src/lk-pilot/lk2-skin.css', import.meta.url), 'utf8');
+  for (const css of [skin, skin.replaceAll("'lk2'", 'lk2').replaceAll(', ', ',')]) {
+    const scoped = scopeBookingSkin(css);
+    assert.ok(scoped.includes('[data-matrix-route]:is(.game-container, .group-schedule-page, .matrix-comparison)'));
+    assert.ok(scoped.includes('[data-matrix-route="TOURNAMENT"] { font-family: var(--ui-font); }'));
+    assert.doesNotMatch(scoped, /html\[data-preview-skin|\) :is\(\.game-container/);
+  }
 });
