@@ -286,6 +286,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
     ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
+    holdMonthlyFriendship: storefrontCatalog.holdMonthlyFriendship,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
@@ -924,6 +925,28 @@ test('VSK retains uncertain payments and returns only to its own landing', async
   f.breakTransport();
   await assert.rejects(f.adapter.createZeroPayment('vsk', fixturePhone, 680000, () => true, quote));
   await assert.rejects(f.adapter.createZeroPayment('vsk', fixturePhone, 680000, () => true, quote));
+  assert.equal(f.writes.length, 1);
+});
+
+test('monthly hold isolates new one-hour purchases on sub_hab and preserves the original invoice', async () => {
+  const f = zeroFixture({ holdMonthlyFriendship: (path: string) => storefrontCatalog.holdMonthlyFriendship(path, true) });
+  for (const suffix of ['', '/', '?offer=friendship', '/?offerKey=friendship']) {
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab' + suffix;
+    assert.equal(f.adapter.canOpenZeroOffer('friendship'), false);
+    await assert.rejects(f.adapter.loadZeroOfferQuote('friendship'), /недоступно/);
+    await assert.rejects(f.adapter.createZeroPayment('friendship', fixturePhone, 980000, () => true), /недоступно/);
+  }
+  assert.equal(f.counterRequests.length + f.writes.length + f.stored.size, 0);
+  assert.equal(f.adapter.canOpenZeroOffer('friendship-two-hours'), true);
+  assert.equal(await f.adapter.loadZeroOfferPrice('friendship-two-hours'), 1980000);
+  f.globals.window.location.href = 'https://padlhub.ru/ab_leto';
+  await f.adapter.createZeroPayment('friendship', fixturePhone, 980000, () => true);
+  const paymentRef = f.writes[0][0].paymentRef;
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  assert.equal(f.adapter.canOpenZeroOffer('friendship'), true);
+  await assert.rejects(f.adapter.loadZeroOfferPrice('friendship'), /недоступно/);
+  f.setConfirmation({ data: { paymentRef, counterKey: 'friendship', status: 'PENDING', paymentUrl: 'https://bank.example/existing' } });
+  assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'redirect');
   assert.equal(f.writes.length, 1);
 });
 
