@@ -78,3 +78,14 @@ No common payment, activation, quote or existing-booking code was changed.
 The graph-level `C06_TEST_GRAPH` run and Viva/bank effects are not repeated
 here; #587, #590 and A1 keep their accepted isolated results. Production still
 requires the separate A1/H2 decision, the exact flags and an operator window.
+
+## Residual boundary
+
+- The fence covers the reviewed `/lk/subscription-bookings` graph only. A
+  writer outside that graph is out of scope and must be controlled by the
+  release decision.
+- A simultaneous legacy write that lands before the claim is caught by the
+  native history read (`RESIDENCY_GROUP_ALREADY_BOOKED`); Viva duplicate
+  validation remains the last provider guard. Source-only tests cannot prove
+  that provider behaviour.
+- No live Viva, CUP or bank operation was performed for this delta.
