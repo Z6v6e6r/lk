@@ -1,3 +1,4 @@
+import { bookingStorefrontPath } from "../components/booking-storefront/bookingStorefrontRoute.ts";
 import { subscriptionPriceSelectionKey, type SubscriptionPriceTarget } from "../components/games/subscriptionPricePreview.ts";
 import { sessionIdentityBinding } from "../utils/authSessionIdentity.ts";
 import { isGroupSubscriptionDiscountQuote, type GroupSubscriptionDiscountQuote } from "../utils/groupSubscriptionDiscount.ts";
@@ -27,7 +28,13 @@ export const GAME_BANK_RETURN = "phResidencyLifecycleGameReturn";
 export const RESIDENCY_JOIN_ORDER_RETURN = "phResidencyJoinOrder";
 
 export function joinOrderReturnUrl(orderId: string, gameId: string): string {
-  return "/game_join?" + new URLSearchParams({ joinGame: gameId, [RESIDENCY_JOIN_ORDER_RETURN]: orderId });
+  const ref = new URLSearchParams({ [RESIDENCY_JOIN_ORDER_RETURN]: orderId });
+  // Only legacy game keys outside the storefront's eventId contract need the old route.
+  if (!/^[a-z0-9_-]{1,128}$/i.test(gameId) || gameId.startsWith("demo-")) {
+    ref.set("joinGame", gameId);
+    return "/game_join?" + ref;
+  }
+  return bookingStorefrontPath("game-join", gameId) + "&" + ref;
 }
 
 function validGameTarget(game: SubscriptionPriceTarget, basePriceMinor: number) {
@@ -42,6 +49,15 @@ function validGameTarget(game: SubscriptionPriceTarget, basePriceMinor: number) 
 
 export function sameResidencyGame(intent: Pick<GameIntent, "game" | "basePriceMinor">, game: SubscriptionPriceTarget, basePriceMinor: number) {
   const original = intent.game;
+  if (original.targetKind === "NEW_GAME" && game.targetKind === "NEW_GAME" && original.slotId !== game.slotId) {
+    // normalizeMasterServiceTimeslot generates a list index when Viva omits its ID.
+    // Only that index can change when another court disappears from the list.
+    const indexed = (slot: typeof game) => {
+      const prefix = slot.roomId + "-" + slot.startsAt.slice(11, 16) + "-";
+      return slot.slotId.startsWith(prefix) && /^[1-9]\d*$/.test(slot.slotId.slice(prefix.length));
+    };
+    if (!indexed(original) || !indexed(game)) return false;
+  }
   const left = original.targetKind === "NEW_GAME" ? { ...original, slotId: "" } : original;
   const right = game.targetKind === "NEW_GAME" ? { ...game, slotId: "" } : game;
   return intent.basePriceMinor === basePriceMinor
@@ -206,7 +222,8 @@ export function sequentialPurchaseUrl(intent: SequentialIntent, returning = fals
     params.set("buyResidency", "lifecycle");
     return `/lk_new?${params}`;
   }
-  if (intent.game.targetKind === "NEW_GAME") return `/game_create?${params}`;
+  if (intent.game.targetKind === "NEW_GAME") return bookingStorefrontPath("game-booking") + "&" + params;
+  if (intent.orderId) return joinOrderReturnUrl(intent.orderId, intent.game.gameId);
   params.set("joinGame", intent.game.gameId);
   return `/game_join?${params}`;
 }

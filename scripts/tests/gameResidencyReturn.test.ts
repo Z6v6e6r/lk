@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { type LifecycleOrder, RESIDENCY_LIFECYCLE_PRODUCT_ID as PRODUCT } from "../../src/residency/residencyLifecycleClient.ts";
-import { attachTrainingOrder, claimTrainingPurchase, ownsTrainingIntent, saveGameTarget, sequentialPurchaseUrl } from "../../src/residency/residencyTrainingSequence.ts";
+import { readBookingStorefrontRoute } from "../../src/components/booking-storefront/bookingStorefrontRoute.ts";
+import { sameResidencyGame, joinOrderReturnUrl, RESIDENCY_JOIN_ORDER_RETURN, attachTrainingOrder, claimTrainingPurchase, ownsTrainingIntent, saveGameTarget, sequentialPurchaseUrl } from "../../src/residency/residencyTrainingSequence.ts";
 import { gameShareMinor, readExactSelectedServicePrice, returnedGameQuote, verifiedGamePurchase } from "../../src/components/games/gameResidencyReturn.ts";
 import { subscriptionPriceSelectionKey, type SubscriptionPriceTarget } from "../../src/components/games/subscriptionPricePreview.ts";
 
@@ -48,8 +49,9 @@ for (const target of [{ ...create, subServiceIds: [...create.subServiceIds] }, j
     const bound = attachTrainingOrder(attempt, orderId);
     assert.ok(bound?.game);
     const returnUrl = new URL(sequentialPurchaseUrl(bound, true), "https://example.test");
-    assert.equal(returnUrl.pathname, target.targetKind === "NEW_GAME" ? "/game_create" : "/game_join");
+    assert.equal(returnUrl.pathname, target.targetKind === "NEW_GAME" ? "/lk_new" : "/game_join");
     if (target.targetKind === "EXISTING_GAME") assert.equal(returnUrl.searchParams.get("joinGame"), target.gameId);
+    else assert.equal(readBookingStorefrontRoute(returnUrl, "paymentRef")?.screen, "game-booking");
     assert.equal(verifiedGamePurchase(bound, bound.id, { order: { ...order, state: "PAID_ACTIVATION_PENDING" }, activeSubscriptionId: null }, now), null);
     assert.equal(verifiedGamePurchase(bound, bound.id, { order: { ...order, orderId: crypto.randomUUID() }, activeSubscriptionId }, now), null);
     assert.equal(verifiedGamePurchase(bound, crypto.randomUUID(), { order, activeSubscriptionId }, now), null);
@@ -65,3 +67,18 @@ for (const target of [{ ...create, subServiceIds: [...create.subServiceIds] }, j
     assert.equal(returnedGameQuote(purchase, target, 137513, { quotes: [quote], serverTimeMs: now }, 31000), null);
   });
 }
+
+test("native game order restores the BOOKING V2 game card outside the organizer callback", () => {
+  const gameId = "pay_" + crypto.randomUUID();
+  const url = new URL(joinOrderReturnUrl(orderId, gameId), "https://example.test");
+  assert.deepEqual(readBookingStorefrontRoute(url, "paymentRef"), { screen: "game-join", eventId: gameId, date: null });
+  assert.equal(url.searchParams.get(RESIDENCY_JOIN_ORDER_RETURN), orderId);
+  assert.equal(url.searchParams.has("paymentRef"), false);
+});
+
+test("CREATE rejects another durable slot ID while allowing a reordered generated index", () => {
+  const game = { ...create, subServiceIds: [...create.subServiceIds] };
+  assert.equal(sameResidencyGame({ game, basePriceMinor: 137500 }, { ...game, slotId: "other" }, 137500), false);
+  const slot = game.roomId + "-" + game.startsAt.slice(11, 16) + "-";
+  assert.ok(sameResidencyGame({ game: { ...game, slotId: slot + 1 }, basePriceMinor: 137500 }, { ...game, slotId: slot + 2 }, 137500));
+});

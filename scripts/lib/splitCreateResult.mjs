@@ -102,7 +102,8 @@ export function createSplitCreateResultProtocol() {
       const amount = op.lk1.decision.benefit.finalPriceMinor;
       const checkout = op.lk1.checkout;
       if (isSequentialResidency(op) && amount > 0
-        && (!(s.expiresAt > now) || !(instant(op.createReceipt?.deadlineAt) > now))) {
+        && (!(s.expiresAt > now) || !(instant(op.createReceipt?.deadlineAt) > now)
+          || 'lk-split-create-' + op.createReceipt.paymentRef.replaceAll('-', '') !== s.binding.operationId)) {
         return pending(s, 'SPLIT_CREATE_RESULT_TRANSACTION_UNVERIFIED');
       }
       // Whitelist only. No actor data, quote, credentials, raw provider row or headers.
