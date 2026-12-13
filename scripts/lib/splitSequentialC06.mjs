@@ -107,11 +107,48 @@ export function createSplitSequentialJoinResultProtocol() {
     if (!record(value)) return value === bookingId;
     return same([value.id, value.uuid, value.bookingId, value.clientBookingId], bookingId);
   }
+  function saleEcho(item, op) {
+    const q = op.lk1, intent = q.transactionIntent;
+    return record(item) && !cancelled(item) && !item.isCanceled
+      && [item.bookingId, item.bookingIds, item.clientBookingId, item.paymentBookingIds]
+        .every(value => bookingEchoAgrees(value, op.bookingId))
+      && [item.clientId, item.client?.id, item.client?.uuid, item.actorClientId].every(v => v == null || v === op.actorClientId)
+      && [item.exerciseId, item.exercise?.id, item.linkedExerciseId].every(v => v == null || v === op.exerciseId)
+      && [item.transactionId, item.transactionUuid].every(v => v == null || v === q.transactionId)
+      && [item.paymentStatus, item.transactionStatus].every(v => v == null || v === 'PAID')
+      && [item.toPay, item.toPayMinor, item.paidAmountMinor].every(v => v == null || v === intent.chargeMinor)
+      && [item.productId, item.product?.id].every(v => v == null || v === intent.productId)
+      && (item.productType == null || item.productType === 'SERVICE')
+      && (item.format == null || item.format === 'BOOKING_PAYMENT')
+      && [item.cancelledAt, item.canceledAt, item.cancellationDate, item.refundedAt, item.refundDate, item.refundMethod,
+        item.oneTimeRefundMethod, item.transactionRefundMethod, item.groupPayerBookingId].every(v => v == null)
+      && [item.refundSum, item.refundAmount, item.refundAmountMinor, item.refundedAmountMinor, item.refundSumMinor]
+        .every(v => v == null || v === 0)
+      && [item.refunds, item.transactionRefunds].every(v => v == null || (Array.isArray(v) && !v.length))
+      && (item.refundStatus == null || item.refundStatus === 'NONE') && !item.isRefunded && !item.refunded;
+  }
+  // A personal booking can move from ON_PLACE to ONE_TIME after the sale.
+  // This form is evidence for reconciliation only, never for a new checkout.
+  function personalSale(booking, op) {
+    const q = op.lk1;
+    const payer = booking.payedBy, sale = payer?.transaction, product = payer?.product;
+    return q.rule.productId === residencyProduct && booking.groupPayerBookingId === null && booking.clientSubscriptionId === null
+      && booking.transactionId === q.transactionId && sale?.id === q.transactionId
+      && sale.paymentMethod === 'SMS' && sale.toPay === q.transactionIntent.chargeMinor
+      && product?.id === q.transactionIntent.productId && product.productType === 'SERVICE'
+      && product.format === 'BOOKING_PAYMENT'
+      && [sale.status, sale.state].every(v => v == null || v === 'PAID')
+      && [sale.paid, sale.isPaid, sale.settled].every(v => v == null || v === true)
+      && (sale.possibleDoublePayment == null || sale.possibleDoublePayment === false)
+      && [booking, payer, sale, product].every(item => saleEcho(item, op));
+  }
   function transaction(s, row) {
     const q = s.op.lk1, intent = q.transactionIntent;
     const total = intent.chargeMinor;
     const rows = row?.products;
     const service = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    const bookingIds = s.oneTime && record(service) && !Object.hasOwn(service, 'bookingIds')
+      ? service.paymentBookingIds : service?.bookingIds;
     if (!record(row) || cancelled(row)
       || (q.rule.productId === residencyProduct && [row.refundSum, row.refundAmount].some(value => value != null && value !== 0))
       || !same([row.id, row.transactionId], q.transactionId)
@@ -125,7 +162,7 @@ export function createSplitSequentialJoinResultProtocol() {
       || !same([service.id, service.productId, service.product?.id], intent.productId)
       || !same([service.type, service.productType], 'SERVICE')
       || service.count !== 1 || service.discount !== intent.discountMinor
-      || !Array.isArray(service.bookingIds) || service.bookingIds.length !== 1 || service.bookingIds[0] !== s.op.bookingId
+      || !Array.isArray(bookingIds) || bookingIds.length !== 1 || bookingIds[0] !== s.op.bookingId
       || (service.pricingDetails != null && !Array.isArray(service.pricingDetails))) return null;
     const bookingFields = ['bookingId', 'bookingIds', 'paymentBookingIds', 'clientBookingId'];
     const bookingBindings = [row, service, ...(service.pricingDetails || [])];
@@ -142,6 +179,15 @@ export function createSplitSequentialJoinResultProtocol() {
       // to this participant, independently of the earlier WIDGET purchase.
       const evidence = [row, service, ...(service.pricingDetails || []), row.cardPaymentInfo,
         ...(Array.isArray(row.paymentLegs) ? row.paymentLegs : [])];
+      if (s.oneTime) {
+        const sold = row.purchasedServices?.[0];
+        if (!Array.isArray(service.paymentBookingIds) || service.paymentBookingIds.length !== 1
+          || service.paymentBookingIds[0] !== s.op.bookingId || service.linkedExerciseId !== s.op.exerciseId
+          || !Array.isArray(row.purchasedServices) || row.purchasedServices.length !== 1
+          || sold?.bookingId !== s.op.bookingId || sold.product?.id !== intent.productId || sold.isUsed !== true
+          || ![service, sold, sold.product].every(item => saleEcho(item, s.op))) return null;
+        evidence.push(sold, sold.product);
+      }
       if (record(row.cardPaymentStatus)) evidence.push(row.cardPaymentStatus);
       if (row.bookingSettlement != null) evidence.push(row.bookingSettlement);
       if (evidence.some(item => !record(item) || cancelled(item)
@@ -226,18 +272,20 @@ export function createSplitSequentialJoinResultProtocol() {
       const booking = exact[0];
       const lk1 = s.op.lk1;
       const paid = lk1.decision.benefit.finalPriceMinor > 0;
+      const oneTime = paid && booking?.paymentType === 'ONE_TIME';
+      if (oneTime && !personalSale(booking, s.op)) return pending(s);
       if (exact.length !== 1 || cancelled(booking) || booking.isCancelled !== false
         || !same([booking.id, booking.bookingId], s.op.bookingId)
         || !same([booking.clientId, booking.client?.id, booking.client?.clientId], s.actor)
         || (booking.exerciseId != null && booking.exerciseId !== s.op.exerciseId)
         || (booking.exercise?.id != null && booking.exercise.id !== s.op.exerciseId)
-        || (paid && (booking.clientSubscriptionId || booking.paymentType !== 'ON_PLACE'
+        || (paid && (booking.clientSubscriptionId || (!oneTime && booking.paymentType !== 'ON_PLACE')
           || (lk1.rule.productId !== residencyProduct && (booking.settled === true || booking.bookingSettlement?.status === 'PAID'))))
         || (!paid && lk1.decision.subscriptionVisitCount === 1
           && (booking.clientSubscriptionId !== s.op.clientSubscriptionId || booking.paymentType !== 'SUBSCRIPTION'))
         || (booking.clientSubscriptionId && booking.clientSubscriptionId !== s.op.clientSubscriptionId)) return pending(s);
-      const bound = { ...s, rows: undefined,
-        settled: booking.settled === true || booking.bookingSettlement?.status === 'PAID',
+      const bound = { ...s, rows: undefined, oneTime,
+        settled: oneTime || booking.settled === true || booking.bookingSettlement?.status === 'PAID',
         bookingMatches: same([booking.exerciseId, booking.exercise?.id], s.op.exerciseId)
           && booking.settled !== false && (!booking.bookingSettlement?.status || booking.bookingSettlement.status === 'PAID')
           && !cancelled(booking.bookingSettlement) && !booking.isCanceled && !booking.isRefunded

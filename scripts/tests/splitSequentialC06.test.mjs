@@ -283,7 +283,7 @@ test('A1 composes one graph, preserving FPR first refusal, ordinary CREATE custo
     }
     assert.ok(Buffer.from(JSON.stringify(restored, null, 4)).equals(source), 'inverse must restore the exact disk bytes');
   });
-test('original Residency JOIN accepts only its exact paid SERVICE, including after the checkout deadline', () => {
+function residencyJoin() {
   const orderId = id(21);
   const operationId = 'lk-split-join-' + orderId.replaceAll('-', '');
   const row = op({ checkout: true });
@@ -306,10 +306,63 @@ test('original Residency JOIN accepts only its exact paid SERVICE, including aft
   const lookup = next(profile, { id: actorClientId });
   const found = next(lookup, [row]);
   assert.equal(found.effect.kind, 'http');
-  const bill = next(found, [{ ...booking, settled: true }]);
-  assert.equal(bill.effect.method, 'GET');
   const paid = { ...transaction, status: 'PAID', paymentMethod: 'SMS', paymentDate: at,
     paymentLegs: [{ source: 'CARD_ONLINE', amountKopecks: amountMinor }], cardPaymentInfo: { status: 'CONFIRMED' } };
+  return { row, next, found, paid };
+}
+
+test('ONE_TIME JOIN binds a paid personal SERVICE to the original order and never reopens a bill', () => {
+  const { row, next, found, paid } = residencyJoin();
+  const payedBy = { product: { id: productId, productType: 'SERVICE', format: 'BOOKING_PAYMENT' },
+    transaction: { id: transactionId, toPay: amountMinor, paymentMethod: 'SMS' } };
+  const seat = { ...booking, paymentType: 'ONE_TIME', transactionId, clientSubscriptionId: null, groupPayerBookingId: null, payedBy };
+  const product = { id: productId, type: 'SERVICE', count: 1, discount: 1_000_000 - amountMinor,
+    paymentBookingIds: [bookingId], linkedExerciseId: exerciseId };
+  const sold = { product: { id: productId }, bookingId, isUsed: true };
+  const tx = { ...paid, products: [product], purchasedServices: [sold] };
+  const bill = next(found, [seat]);
+  assert.equal(bill.effect.method, 'GET');
+  const read = next(bill, tx);
+  assert.equal(read.effect.kind, 'find');
+  const reply = next(read, [row]).effect.body;
+  assert.equal(reply.settlementState, 'PAID');
+  assert.equal(reply.clientId, actorClientId);
+  assert.equal(reply.bookingId, bookingId);
+  assert.equal(reply.paymentUrl, null);
+  for (const change of [{ groupPayerBookingId: id(90) }, { transactionId: id(91) }, { cancelledAt: at },
+    { payedBy: { ...payedBy, transaction: { ...payedBy.transaction, id: id(92) } } },
+    { payedBy: { ...payedBy, product: { ...payedBy.product, id: id(93) } } },
+    { clientSubscriptionId: undefined }, { clientSubscriptionId: '' }, { groupPayerBookingId: undefined },
+    ...[{ paid: false }, { isPaid: false }, { settled: false }, { state: 'UNPAID' }, { possibleDoublePayment: true },
+      { status: 'WAITING' }, { paymentStatus: 'REFUNDED' }, { client: { id: id(93) } },
+      { linkedExerciseId: id(94) }, { oneTimeRefundMethod: 'CARD' }, { refundAmount: 1 }]
+      .map(change => ({ payedBy: { ...payedBy, transaction: { ...payedBy.transaction, ...change } } })),
+    { payedBy: null }, { clientId: id(94) }, { exerciseId: id(95) }]) {
+    assert.equal(next(found, [{ ...seat, ...change }]).effect.status, 202);
+  }
+  for (const change of [{ paymentBookingIds: [id(96)] }, { paymentBookingIds: [bookingId, bookingId] },
+    { bookingIds: [id(97)] }, { bookingIds: null }, { bookingIds: [] }, { linkedExerciseId: id(98) }]) {
+    assert.equal(next(bill, { ...tx, products: [{ ...product, ...change }] }).effect.status, 202);
+  }
+  for (const purchasedServices of [[], [sold, sold], [{ ...sold, bookingId: id(99) }],
+    [{ ...sold, exerciseId: id(99) }], [{ ...sold, clientBookingId: id(99) }], [{ ...sold, bookingIds: [id(99)] }],
+    [{ ...sold, product: { id: productId, format: 'OTHER' } }], [{ ...sold, product: { id: productId, productType: 'OTHER' } }],
+    [{ ...sold, refunded: true }], [{ ...sold, product: { id: id(100) } }]]) {
+    assert.equal(next(bill, { ...tx, purchasedServices }).effect.status, 202);
+  }
+  // An unexpired invoice is still unusable once Viva reports a one-time sale.
+  const current = structuredClone(row);
+  current.joinReceipt.deadlineAt = deadlineAt;
+  const open = next({ state: { ...found.state, op: current } }, [seat]);
+  assert.equal(open.effect.method, 'GET');
+  assert.equal(next(open, transaction).effect.status, 202);
+  assert.equal(next(readOperation().found, [seat]).effect.status, 202);
+});
+
+test('original Residency JOIN accepts only its exact paid SERVICE, including after the checkout deadline', () => {
+  const { row, next, found, paid } = residencyJoin();
+  const bill = next(found, [{ ...booking, settled: true }]);
+  assert.equal(bill.effect.method, 'GET');
   const reread = next(bill, paid);
   assert.equal(reread.effect.kind, 'find');
   const reply = next(reread, [row]).effect;
@@ -317,7 +370,7 @@ test('original Residency JOIN accepts only its exact paid SERVICE, including aft
   assert.equal(reply.body.paymentUrl, null);
   assert.equal(reply.body.settlementState, 'PAID');
   assert.equal(reply.body.clientId, actorClientId);
-  assert.equal(reply.body.paymentRef, orderId);
+  assert.equal(reply.body.paymentRef, row.joinReceipt.paymentRef);
   assert.equal(reply.body.transactionId, transactionId);
   assert.equal(next(reread, [{ ...row, releasedAt: at }]).effect.status, 202);
   for (const change of [{ paymentMethod: 'WIDGET' }, { transactionRefunds: [{}] }, { possibleDoublePayment: true },
