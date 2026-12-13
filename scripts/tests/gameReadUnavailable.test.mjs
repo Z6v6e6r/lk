@@ -237,3 +237,34 @@ test('matrix JOIN retry does not trigger indirect publication for a paid game wi
   execute(repair, scope)();
   assert.deepEqual(writes, [['different-game', 'existing_open'], ['fixture-game', 'existing_open']]);
 });
+
+test('recovered JOIN skips timeout cleanup, roster reconciliation and related identity repair only for that game', () => {
+  const handlers = [
+    effect('apiCleanupPadelGameByOrganizer(activeGameRecord.id'),
+    effect('if (!detailsNeedsVivaRosterSync)'),
+    effect('const repairKey = `${activeGameRecord.id}:${nextKey}`'),
+  ];
+  function readEffects(recoveredId) {
+    const calls = [];
+    const scope = {
+      activeGameRecord: { id: 'fixture-game' }, recoveredJoin: { current: recoveredId },
+      step: 'details', subscriptionUsageShadowEnabled: false, isReadOnlySyntheticGame: false,
+      isDetailsSplitPaymentGame: true, detailsExpiredSplitPendingCleanupKeys: ['expired'],
+      splitTimeoutCleanupInFlightRef: { current: false }, splitTimeoutCleanupAttemptAtRef: { current: {} },
+      detailsNeedsVivaRosterSync: true, updatingGameRoster: false, resolveGameVivaExerciseId: () => 'exercise',
+      shouldSkipRecentSplitGameRosterSync: () => false, detailsSourceParticipants: [], detailsLeaveEvents: [],
+      trackRosterSyncEvent: () => {}, detailsSplitPaymentMetadata: {}, detailsMetadata: {},
+      detailsOrganizerPayload: {}, detailsParticipants: [], detailsWaitlist: [],
+      normalizePhoneForGame: () => null, extractSplitPaymentPhones: () => ['fixture'],
+      splitRelatedPhonesRepairAttemptRef: { current: null },
+      apiCleanupPadelGameByOrganizer: async () => { calls.push('cleanup'); return { error: true }; },
+      apiFetchTournamentParticipants: async () => { calls.push('roster'); return {}; },
+      apiUpdatePadelGameRecord: async () => { calls.push('repair'); return {}; },
+    };
+    for (const handler of handlers) execute(handler, scope)()?.();
+    return calls;
+  }
+  assert.deepEqual(readEffects('fixture-game'), []);
+  assert.deepEqual(readEffects('another-game'), ['cleanup', 'roster', 'repair']);
+  assert.deepEqual(readEffects(null), ['cleanup', 'roster', 'repair']);
+});

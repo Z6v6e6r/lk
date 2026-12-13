@@ -9005,9 +9005,12 @@ export default function GamesPage({
     };
   }, [step]);
 
+  // Reading a JOIN again must not start background repairs for the restored game.
+  const recoveredJoin = useRef<string | null>(null);
   useEffect(() => {
     if (subscriptionUsageShadowEnabled) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (!isDetailsSplitPaymentGame) return;
     if (detailsExpiredSplitPendingCleanupKeys.length === 0) return;
     if (splitTimeoutCleanupInFlightRef.current) return;
@@ -9067,6 +9070,7 @@ export default function GamesPage({
   useEffect(() => {
     if (subscriptionUsageShadowEnabled) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (isReadOnlySyntheticGame) return;
     if (!detailsNeedsVivaRosterSync) return;
     if (updatingGameRoster) return;
@@ -9163,6 +9167,7 @@ export default function GamesPage({
           };
         }
 
+        if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
         void apiUpdatePadelGameRecord(activeGameRecord.id, patchPayload).then(async (patchResult) => {
           if (!alive) return;
           const durationMs = Date.now() - syncStartedAt;
@@ -9266,6 +9271,7 @@ export default function GamesPage({
   useEffect(() => {
     if (subscriptionUsageShadowEnabled) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (!isDetailsSplitPaymentGame || !detailsSplitPaymentMetadata) return;
 
     const splitPhones = extractSplitPaymentPhones(detailsSplitPaymentMetadata);
@@ -10611,7 +10617,6 @@ export default function GamesPage({
     return task;
   }, [syncPaidGameCommunityMembershipAndPublication]);
 
-  const recoveredJoin = useRef<string | null>(null);
   useEffect(() => {
     if (isBookingPresetMode) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) {
