@@ -1,3 +1,4 @@
+import { bookingStorefrontPath } from "../components/booking-storefront/bookingStorefrontRoute.ts";
 import { subscriptionPriceSelectionKey, type SubscriptionPriceTarget } from "../components/games/subscriptionPricePreview.ts";
 import { sessionIdentityBinding } from "../utils/authSessionIdentity.ts";
 import { isGroupSubscriptionDiscountQuote, type GroupSubscriptionDiscountQuote } from "../utils/groupSubscriptionDiscount.ts";
@@ -27,7 +28,13 @@ export const GAME_BANK_RETURN = "phResidencyLifecycleGameReturn";
 export const RESIDENCY_JOIN_ORDER_RETURN = "phResidencyJoinOrder";
 
 export function joinOrderReturnUrl(orderId: string, gameId: string): string {
-  return "/game_join?" + new URLSearchParams({ joinGame: gameId, [RESIDENCY_JOIN_ORDER_RETURN]: orderId });
+  const ref = new URLSearchParams({ [RESIDENCY_JOIN_ORDER_RETURN]: orderId });
+  // Only legacy game keys outside the storefront's eventId contract need the old route.
+  if (!/^[a-z0-9_-]{1,128}$/i.test(gameId) || gameId.startsWith("demo-")) {
+    ref.set("joinGame", gameId);
+    return "/game_join?" + ref;
+  }
+  return bookingStorefrontPath("game-join", gameId) + "&" + ref;
 }
 
 function validGameTarget(game: SubscriptionPriceTarget, basePriceMinor: number) {
@@ -206,7 +213,8 @@ export function sequentialPurchaseUrl(intent: SequentialIntent, returning = fals
     params.set("buyResidency", "lifecycle");
     return `/lk_new?${params}`;
   }
-  if (intent.game.targetKind === "NEW_GAME") return `/game_create?${params}`;
+  if (intent.game.targetKind === "NEW_GAME") return bookingStorefrontPath("game-booking") + "&" + params;
+  if (intent.orderId) return joinOrderReturnUrl(intent.orderId, intent.game.gameId);
   params.set("joinGame", intent.game.gameId);
   return `/game_join?${params}`;
 }

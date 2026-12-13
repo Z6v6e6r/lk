@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { bookingStorefrontPath } from "../components/booking-storefront/bookingStorefrontRoute";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
 import { parseCreateActivity, parseLifecycleJoinSelection, parseLifecycleOrder, type CreateActivity, type LifecycleOrder } from "./residencyLifecycleClient";
 import { residencyLifecycleClient, residencyLifecycleTransport } from "./residencyLifecycleTransport";
@@ -51,8 +52,7 @@ async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
   if (order?.orderId !== orderId || order.mode !== "NEW" || !startsAt || (right !== null && !isUuid(right))) {
     return { kind: "unavailable" };
   }
-  const active = isUuid(right) && (join ? activeTrainingOrder({ orderId, startsAt: Date.parse(startsAt) }, order)
-    : order.state === "ACTIVE" && order.payment.status === "PAID" && !order.recovery.required);
+  const active = isUuid(right) && activeTrainingOrder({ orderId, startsAt: Date.parse(startsAt) }, order);
   const priceChanged = record(body?.joinActivity)?.state === "PRICE_CHANGED";
   return {
     kind: "order", startsAt, state: order.state, payment: order.payment.status,
@@ -114,7 +114,7 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
     reconcileAttempt.current = { orderId, identity, key };
     setReconciling(true);
     try {
-      const result = await residencyLifecycleClient.reconcile(orderId, { idempotencyKey: key, eventId: key });
+      const result = await residencyLifecycleClient.reconcile(orderId, { idempotencyKey: key, eventId: key, returnTarget: GAME_BANK_TARGET });
       if (result.ok) reconcileAttempt.current = null;
     } finally {
       setReconciling(false);
@@ -132,12 +132,12 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
       {view.kind === "order" && view.gameUrl && <a className="ph-button ph-button--primary"
         href={appendCurrentAuthModeToNavigableUrl(view.gameUrl).href}>Вернуться к исходной игре</a>}
       {view.kind === "order" && view.join && view.state === "ACTIVE" && !view.active
-        && <a href={appendCurrentAuthModeToNavigableUrl("/games").href}>Выбрать другую игру</a>}
+        && <a href={appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-list")).href}>Выбрать другую игру</a>}
 
       {view.kind === "order" && view.active && view.activity?.state === "AVAILABLE" && orderId && <>
         <p>Текущая стоимость доли {new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" })
           .format(view.activity.basePriceMinor / 100)}</p>
-        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create?" +
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-booking") + "&" +
           new URLSearchParams({ [RESIDENCY_CREATE_ORDER_RETURN]: orderId })).href}>Вернуться к исходному слоту</a>
       </>}
       {view.kind === "order" && view.state === "ACTIVE" && view.activity?.state === "PRICE_CHANGED" &&
@@ -145,7 +145,7 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
           .format(view.activity.basePriceMinor / 100)}</p>}
       {view.kind === "order" && view.state === "ACTIVE" &&
         (view.activity?.state === "UNAVAILABLE" || view.activity?.state === "PRICE_CHANGED") &&
-        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create").href}>Выбрать другой слот</a>}
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-booking")).href}>Выбрать другой слот</a>}
     </article>
   </main>;
 }

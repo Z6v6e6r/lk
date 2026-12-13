@@ -283,3 +283,49 @@ test('A1 composes one graph, preserving FPR first refusal, ordinary CREATE custo
     }
     assert.ok(Buffer.from(JSON.stringify(restored, null, 4)).equals(source), 'inverse must restore the exact disk bytes');
   });
+test('original Residency JOIN accepts only its exact paid SERVICE, including after the checkout deadline', () => {
+  const orderId = id(21);
+  const operationId = 'lk-split-join-' + orderId.replaceAll('-', '');
+  const row = op({ checkout: true });
+  row.operationId = operationId;
+  row._id = 'lk1-product:' + JSON.stringify([tenantKey, actorClientId, operationId]);
+  row.joinReceipt.paymentRef = orderId;
+  row.joinReceipt.deadlineAt = at;
+  row.residencyJoinCustody = { schemaVersion: 1, orderId, gameId: split.gameId, exerciseId, operationId,
+    providerClientId: actorClientId, clientSubscriptionId, paymentRef: orderId, purchaseTransactionId: id(22), targetDigest: 'a'.repeat(64) };
+  const q = row.lk1;
+  q.rule.productId = '4037a3a3-e551-4f9a-a9db-1410e46b8635';
+  q.residencyBinding = { providerProductId: q.rule.productId, clientSubscriptionId, subscriptionInstanceId: id(23),
+    mappingId: 'fixture', publicationId: 'fixture', policyVersion: 1, policyDigest: 'sha256:' + 'b'.repeat(64),
+    activeFrom: at, activeTo: new Date(now + 30 * 86400000).toISOString() };
+  q.fingerprint = JSON.stringify({ tenantKey, actorClientId, clientSubscriptionId, action: 'JOIN_GAME',
+    rule: q.rule, purchaseDate: q.purchaseDate, residencyBinding: q.residencyBinding, target });
+  const p = createSplitSequentialJoinResultProtocol();
+  const next = (stage, value) => p.step(stage.state, event(value), now + 1);
+  const profile = p.begin({ operationId }, now);
+  const lookup = next(profile, { id: actorClientId });
+  const found = next(lookup, [row]);
+  assert.equal(found.effect.kind, 'http');
+  const bill = next(found, [{ ...booking, settled: true }]);
+  assert.equal(bill.effect.method, 'GET');
+  const paid = { ...transaction, status: 'PAID', paymentMethod: 'SMS', paymentDate: at,
+    paymentLegs: [{ source: 'CARD_ONLINE', amountKopecks: amountMinor }], cardPaymentInfo: { status: 'CONFIRMED' } };
+  const reread = next(bill, paid);
+  assert.equal(reread.effect.kind, 'find');
+  const reply = next(reread, [row]).effect;
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.paymentUrl, null);
+  assert.equal(reply.body.settlementState, 'PAID');
+  assert.equal(reply.body.clientId, actorClientId);
+  assert.equal(reply.body.paymentRef, orderId);
+  assert.equal(reply.body.transactionId, transactionId);
+  assert.equal(next(reread, [{ ...row, releasedAt: at }]).effect.status, 202);
+  for (const change of [{ paymentMethod: 'WIDGET' }, { transactionRefunds: [{}] }, { possibleDoublePayment: true },
+    { products: [{ ...paid.products[0], refunded: true }] }, { paymentLegs: [{ ...paid.paymentLegs[0], refundAmount: 1 }] },
+    { paymentDate: null }, { paymentLegs: [] }, { paymentLegs: [{ source: 'CARD_ONLINE', amountKopecks: 79000 }] },
+    { id: id(22) }, { clientId: id(24) }, { exerciseId: id(25) }, { refundSum: 1 }, { paidAmountMinor: 79000 },
+    { currency: 'USD' }, { paymentStatus: 'REFUNDED' }, { status: 'UNKNOWN' }, { cardPaymentInfo: { status: 'PENDING' } },
+    { products: [{ ...paid.products[0], bookingIds: [id(29)] }] }]) {
+    assert.equal(next(bill, { ...paid, ...change }).effect.status, 202);
+  }
+});

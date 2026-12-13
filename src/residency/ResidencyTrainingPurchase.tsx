@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { subscriptionPriceSelectionKey } from "../components/games/subscriptionPricePreview";
+import { GamePurchaseSummary } from "./GamePurchaseSummary";
 import { hasZeroAttempt } from "../components/subscription-storefront/zeroCheckoutPayment";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
 import { appendCurrentAuthModeToNavigableUrl, resolveConfiguredAuthMode } from "../utils/authMode";
@@ -34,10 +36,12 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
   const [message, setMessage] = useState("");
   const operation = useRef(false);
   const reconcileAttempt = useRef<{ orderId: string; key: string } | null>(null);
-  const access = useResidencyPilotAccess(!bankReturn && !intent?.purchaseKey, true, true);
+  const access = useResidencyPilotAccess(!bankReturn && !intent?.purchaseKey, true, true, gamePurchase);
   const gameKind = intent?.game?.targetKind;
   const canCreate = access.state === "open" && access.canCreate && (gameKind
-    ? access.sequentialGames === true && (!access.sequentialJoinOnly || gameKind === "EXISTING_GAME")
+    ? import.meta.env.VITE_LK1_SEQUENTIAL_SPLIT_PRICE_FENCE === "true"
+      && (gameKind === "NEW_GAME" ? import.meta.env.VITE_LK1_BOOKING_CREATE === "true" : import.meta.env.VITE_LK1_BOOKING_JOIN === "true")
+      && access.sequentialGames === true && (!access.sequentialJoinOnly || gameKind === "EXISTING_GAME")
       && (!access.sequentialCreateOnly || gameKind === "NEW_GAME")
     : access.sequentialTraining === true);
 
@@ -74,6 +78,8 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
     const result = await client.readPurchaseAttempt(current.purchaseKey, signal, sequentialBankTarget(current));
     if (signal?.aborted || !await ownsTrainingIntent(current, checkoutSessionIdentity)) return;
     if (!result.ok || !trainingOrderMatches(current, result.value.order)
+      || (current.game && (!result.value.gameTarget
+        || subscriptionPriceSelectionKey(current.game) !== subscriptionPriceSelectionKey(result.value.gameTarget)))
       || (!current.game && result.value.originalTarget && !matchesTrainingSelection(current, result.value.originalTarget))) {
       setOrder(null);
       setReturnUrl(null);
@@ -93,7 +99,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
       const key = reconcileAttempt.current?.orderId === next.orderId
         ? reconcileAttempt.current.key : crypto.randomUUID();
       reconcileAttempt.current = { orderId: next.orderId, key };
-      const refreshed = await client.reconcile(next.orderId, { idempotencyKey: key, eventId: key, signal });
+      const refreshed = await client.reconcile(next.orderId, { idempotencyKey: key, eventId: key, signal, returnTarget: current.game ? "lk1game" : undefined });
       if (refreshed.ok) reconcileAttempt.current = null;
       await readAttempt(bound, false, signal);
     }
@@ -220,6 +226,8 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
       if (!intent?.purchaseKey || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return;
       const read = await client.readPurchaseAttempt(intent.purchaseKey, undefined, sequentialBankTarget(intent));
       if (!read.ok || !trainingOrderMatches({ orderId: order.orderId }, read.value.order)
+        || (intent.game && (!read.value.gameTarget
+          || subscriptionPriceSelectionKey(intent.game) !== subscriptionPriceSelectionKey(read.value.gameTarget)))
         || (!intent.game && read.value.originalTarget && !matchesTrainingSelection(intent, read.value.originalTarget))
         || !await ownsTrainingIntent(intent, checkoutSessionIdentity)) return;
       setOrder(read.value.order);
@@ -235,6 +243,7 @@ export function ResidencyTrainingPurchase({ reference, bankReturn, gamePurchase,
       <h1>{game ? "Резидентство для выбранной игры" : "Резидентство для выбранной тренировки"}</h1>
       {orderReference && !order && !message && <p role="status">Проверяем исходный заказ…</p>}
       {!intent && !orderReference && <p role="status">Откройте выбранное занятие в исходной вкладке и аккаунте.</p>}
+      {intent?.game && ready && canCreate && !purchaseKey && <GamePurchaseSummary target={intent.game} basePriceMinor={intent.basePriceMinor} />}
       {intent && <p>{game ? "Игра" : "Тренировка"} {new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeStyle: "short", timeZone: "Europe/Moscow" }).format(intent.startsAt)}</p>}
       {intent && !purchaseKey && !canCreate && <p role="status">Проверяем доступ к последовательной покупке. Оформление возможно после подтверждения доступа.</p>}
       {message && <p role="status">{message}</p>}

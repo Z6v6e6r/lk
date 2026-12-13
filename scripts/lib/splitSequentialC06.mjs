@@ -134,6 +134,51 @@ export function createSplitSequentialJoinResultProtocol() {
     const statuses = [row.status, row.paymentStatus];
     const cardStates = [row.cardPaymentInfo?.status,
       record(row.cardPaymentStatus) ? row.cardPaymentStatus.status : row.cardPaymentStatus];
+    // A settled SERVICE is never a payable checkout. Require positive participant
+    // evidence from the original authenticated operation and the provider.
+    if (q.rule.productId === residencyProduct && row.status === 'PAID') {
+      const custody = s.op.residencyJoinCustody;
+      // The managed SERVICE dispatch is SMS. Its confirmed online card leg belongs
+      // to this participant, independently of the earlier WIDGET purchase.
+      const evidence = [row, service, ...(service.pricingDetails || []), row.cardPaymentInfo,
+        ...(Array.isArray(row.paymentLegs) ? row.paymentLegs : [])];
+      if (record(row.cardPaymentStatus)) evidence.push(row.cardPaymentStatus);
+      if (row.bookingSettlement != null) evidence.push(row.bookingSettlement);
+      if (evidence.some(item => !record(item) || cancelled(item)
+        || [item.transactionId, item.transactionUuid].some(v => v != null && v !== q.transactionId)
+        || [item.clientId, item.client?.id].some(v => v != null && v !== s.actor)
+        || [item.currency, item.organization?.currency].some(v => v != null && v !== 'RUB')
+        || [item.transactionStatus, item.paymentStatus].some(v => v != null && v !== 'PAID')
+        || (item.status != null && item.status !== 'PAID'
+          && !([row.cardPaymentInfo, row.cardPaymentStatus].includes(item) && item.status === 'CONFIRMED'))
+        || [item.refundSum, item.refundAmount, item.refundAmountMinor, item.refundedAmountMinor, item.refundedKopecks].some(v => v != null && v !== 0)
+        || [item.cancelledAt, item.canceledAt, item.cancellationDate, item.refundedAt, item.refundDate, item.refundMethod,
+          item.declineOutcome, item.declineReason, item.declineMessage, item.transactionRefundMethod].some(v => v != null)
+        || (item.refundStatus != null && item.refundStatus !== 'NONE')
+        || [item.refunds, item.transactionRefunds, item.paidByOtherSaleBookingIds, item.notRestoredBookingIds]
+          .some(v => v != null && (!Array.isArray(v) || v.length))
+        || [item.refunded, item.isRefunded, item.possibleDoublePayment, item.isCanceled].some(v => v != null && v !== false)
+        || [item.paid, item.isPaid, item.settled].some(v => v != null && v !== true)
+        || [item.paidAmountMinor, item.paidMinor, item.paidKopecks].some(v => v != null && v !== total))) return null;
+      if (!same([...statuses, row.state, row.transactionStatus], 'PAID')
+        || ![row.currency, row.organization?.currency, service.currency].includes('RUB')
+        || !same([row.toPay, row.toPayMinor, row.amountMinor, row.totalAmountMinor, row.paidAmountMinor], total)
+        || ![row.exerciseId, row.exercise?.id, service.exerciseId].every(id => id == null || id === s.op.exerciseId)
+        || row.cardPaymentInfo?.status !== 'CONFIRMED' || !same(cardStates, 'CONFIRMED')
+        || !Number.isFinite(time(row.paymentDate)) || time(row.paymentDate) > s.readAt + 5000
+        || time(row.paymentDate) < time(q.transactionAttemptedAt) - 5000
+        || !Array.isArray(row.paymentLegs) || row.paymentLegs.length !== 1
+        || row.paymentLegs[0]?.source !== 'CARD_ONLINE' || row.paymentLegs[0].amountKopecks !== total
+        || row.paymentMethod !== 'SMS'
+        || custody.purchaseTransactionId === q.transactionId
+        || 'lk-split-join-' + custody.orderId.replaceAll('-', '') !== s.operationId
+        || q.decision.subscriptionVisitCount !== 0 || total !== q.target.basePriceMinor - Math.floor(q.target.basePriceMinor * 30 / 100)
+        || time(q.target.startsAt) < time(q.residencyBinding.activeFrom)
+        || time(q.target.startsAt) + q.target.durationMinutes * 60000 > time(q.residencyBinding.activeTo)
+        || !s.bookingMatches || (q.checkout && (q.checkout.transactionId !== q.transactionId || q.checkout.toPayMinor !== total))) return null;
+      return { paid: true, transactionId: q.transactionId };
+    }
+    if (s.settled) return null;
     const waiting = same(statuses, 'WAITING');
     const activeCard = ((waiting || same(statuses, 'UNPAID')) && same(cardStates, 'PENDING'))
       || (waiting && same(cardStates, 'NEW'));
@@ -187,11 +232,18 @@ export function createSplitSequentialJoinResultProtocol() {
         || (booking.exerciseId != null && booking.exerciseId !== s.op.exerciseId)
         || (booking.exercise?.id != null && booking.exercise.id !== s.op.exerciseId)
         || (paid && (booking.clientSubscriptionId || booking.paymentType !== 'ON_PLACE'
-          || booking.settled === true || booking.bookingSettlement?.status === 'PAID'))
+          || (lk1.rule.productId !== residencyProduct && (booking.settled === true || booking.bookingSettlement?.status === 'PAID'))))
         || (!paid && lk1.decision.subscriptionVisitCount === 1
           && (booking.clientSubscriptionId !== s.op.clientSubscriptionId || booking.paymentType !== 'SUBSCRIPTION'))
         || (booking.clientSubscriptionId && booking.clientSubscriptionId !== s.op.clientSubscriptionId)) return pending(s);
-      const bound = { ...s, rows: undefined, spot: Number.isSafeInteger(booking.spot) ? booking.spot : null };
+      const bound = { ...s, rows: undefined,
+        settled: booking.settled === true || booking.bookingSettlement?.status === 'PAID',
+        bookingMatches: same([booking.exerciseId, booking.exercise?.id], s.op.exerciseId)
+          && booking.settled !== false && (!booking.bookingSettlement?.status || booking.bookingSettlement.status === 'PAID')
+          && !cancelled(booking.bookingSettlement) && !booking.isCanceled && !booking.isRefunded
+          && [booking.transactionId, booking.bookingSettlement?.transactionId].every(id => id == null || id === lk1.transactionId)
+          && [booking.client?.uuid, booking.actorClientId].every(id => id == null || id === s.actor),
+        spot: Number.isSafeInteger(booking.spot) ? booking.spot : null };
       return paid ? http(bound, 'transaction', `/api/v1/transactions/${encodeURIComponent(lk1.transactionId)}`)
         : find(bound, 'recheck');
     }
@@ -204,6 +256,14 @@ export function createSplitSequentialJoinResultProtocol() {
       if (!Array.isArray(event.body) || event.body.length !== 1 || !validOperation(s, op)
         || JSON.stringify(op) !== JSON.stringify(s.op)) return pending(s);
       const amount = op.lk1.decision.benefit.finalPriceMinor;
+      if (s.checkout?.paid === true) {
+        return { state: null, effect: { kind: 'reply', status: 200, body: {
+          schemaVersion: 1, recovery: 'SPLIT_JOIN_RESULT_V1', mode: 'join', state: 'CONFIRMED', settlementState: 'PAID',
+          operationId: s.operationId, gameId: op.joinReceipt.gameId, paymentRef: op.joinReceipt.paymentRef,
+          exerciseId: op.exerciseId, bookingId: op.bookingId, clientId: s.actor, transactionId: s.checkout.transactionId,
+          toPayMinor: amount, currency: 'RUB', paymentUrl: null, spot: s.spot,
+        } } };
+      }
       if (amount > 0 && (!(time(op.joinReceipt.deadlineAt) > now) || !(s.checkout?.expiresAt > now))) return pending(s);
       return { state: null, effect: { kind: 'reply', status: 200, body: {
         schemaVersion: 1, recovery: 'SPLIT_JOIN_RESULT_V1', state: 'CONFIRMED', mode: 'join',
