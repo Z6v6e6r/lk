@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
+import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
+import type { TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
+
+const tariff: TournamentVivaProduct = { id: 'tariff', source: 'one-time', type: 'SERVICE', name: 'Разовое участие',
+  cost: 122550, visitsTotal: null, raw: {} };
+const pass: TournamentVivaProduct = { ...tariff, id: 'instance', source: 'client-subscription',
+  type: 'SUBSCRIPTION', name: 'Энергия 5', visitsTotal: 5,
+  raw: { visitsLeft: 2, clientSubscriptionId: 'instance', productId: 'dfa72adf-233b-4285-8d69-e5eab4234fbe' } };
+
+test('native quote preserves original objects, uses minor units once, and defaults to money before pass consent', () => {
+  const match = ordinaryTariff([tariff], [pass])!;
+  assert.equal(match.pass, pass);
+  assert.equal(match.tariff, tariff);
+  assert.equal(match.remaining, 2);
+  for (const service of ['training', 'tournament'] as const) {
+    const quote = ordinaryQuote(service, match.amountMinor, 90, match);
+    assert.equal(defaultPaymentOption(quote.options)?.amount, 1225.5);
+    assert.equal(bookingButtonText(quote.options[1]), 'Списать 1 тренировку и записаться');
+    assert.equal(ordinaryQuote(service, match.amountMinor, 90, { remaining: 0 }).options.length, 1);
+  }
+  assert.equal(ordinaryQuote('game', 12345, 60).options[0].amount, 123.45);
+});
+
+test('rejects uncertain tariffs and cannot debit an unknown, empty or incompatible pack', () => {
+  for (const cost of [null, 0, -1, 0.1, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(ordinaryTariff([{ ...tariff, cost }], []), null);
+  }
+  assert.equal(ordinaryTariff([tariff, tariff], []), null);
+  assert.equal(ordinaryTariff([tariff], [pass, pass]), null);
+  const valid = pass.raw as Record<string, unknown>;
+  for (const raw of [{}, { visitsLeft: 2 }, { ...valid, clientSubscriptionId: 'other' },
+    { ...valid, visitsLeft: 2.5 }, { ...valid, visitsLeft: 6 }, { ...valid, visitsLeft: -1 },
+    { ...valid, product: { id: 'other' } }, { ...valid, productId: 'other' }]) {
+    assert.equal(ordinaryTariff([tariff], [{ ...pass, raw }]), null);
+  }
+  assert.equal(ordinaryTariff([tariff], [{ ...pass, lk1MoneyDiscountCandidate: true }]), null);
+  assert.equal(ordinaryTariff([tariff], [{ ...pass, name: 'Энергия 25', raw: { ...valid, productId: '9fb759fd-f70c-4395-84e7-57716df97e14' } }]), null);
+  assert.throws(() => ordinaryQuote('game', 1, 90, { remaining: 1 }));
+  assert.throws(() => ordinaryQuote('tournament', 1, NaN));
+});
+
+test('a catalogue price never creates an event quote, free booking or order', () => {
+  const option = { kind: 'subscription', mode: 'offer', amount: null } as const;
+  const item = { id: 'ra', name: 'РА', days: 30, price: 25000, option };
+  assert.equal(orderSummary(option, null, item.price), null);
+  assert.equal(recommendedPurchaseChoice([item]), undefined);
+  assert.equal(purchasePickerOption([item])?.amount, null);
+  assert.equal(defaultPaymentOption([option]), undefined);
+  assert.equal(orderSummary({ ...option, amount: 0 }, null, null), null);
+  assert.equal(orderSummary({ ...option, amount: 150.25 }, null, 123.45)?.total, 273.7);
+});
+
+test('runtime contains no simulator, user-controlled eligibility, implicit checkout or mock success', () => {
+  const root = new URL('../../src/components/booking-matrix/', import.meta.url);
+  for (const file of readdirSync(root).filter(name => /\.tsx?$/.test(name))) {
+    assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'),
+      /location\.search|URLSearchParams|setRegistered|setPurchased|setPassRemaining|createPreviewOrder|apiCreate|startCheckout\(\s*['"]|PREVIEW_|\/dev\/booking-preview/);
+  }
+});
+
+test('only an unambiguous original game quote can be used, with its own participant price and minutes', () => {
+  const options = [{ subscriptionId: 'original' }];
+  const original = {
+    state: 'available' as const, confirmedSubscriptionId: 'original', basePriceMinor: 150000, amountMinor: 35000,
+    paidMinutes: 30, discounted: true, detail: null, label: '', appliedSubscriptionProductId: 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',
+  };
+  const benefit = gameBenefit(options, { original }, 150000, 90);
+  assert.equal(benefit?.option.amount, 350);
+  assert.equal(benefit?.option.freeMinutes, 60);
+  assert.equal(benefit?.option.benefit, 'partial-hour');
+  assert.equal(benefit?.id, 'original');
+  assert.equal(gameBenefit([...options, ...options], { original }, 150000, 90), null);
+  const resident = { ...original, paidMinutes: 90, amountMinor: 105000, appliedSubscriptionProductId: '4037a3a3-e551-4f9a-a9db-1410e46b8635' };
+  assert.equal(gameBenefit(options, { original: resident }, 150000, 90)?.option.kind, 'residency');
+  for (const change of [{ basePriceMinor: 200000 }, { amountMinor: null }, { paidMinutes: 91 },
+    { appliedSubscriptionProductId: 'unknown' }, { confirmedSubscriptionId: 'another' }, { state: 'checking' as const },
+    { amountMinor: 0 }, { ...resident, amountMinor: 0 }]) {
+    assert.equal(gameBenefit(options, { original: { ...original, ...change } }, 150000, 90), null);
+  }
+});
+
+test('ordinary price responses may omit SKU, but only verified metadata of the exact instance can supply it', () => {
+  const options = [{ subscriptionId: 'original', verifiedProductId: 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759' }];
+  const original = { state: 'available' as const, label: '', detail: null, confirmedSubscriptionId: 'original',
+    amountMinor: 0, basePriceMinor: 100000, paidMinutes: 0, discounted: true };
+  assert.equal(gameBenefit(options, { original }, 100000, 60)?.option.subscriptionPlan, 'ra');
+  assert.equal(gameBenefit([{ subscriptionId: 'original' }], { original }, 100000, 60), null);
+  const resident = '4037a3a3-e551-4f9a-a9db-1410e46b8635';
+  const discount = { ...original, amountMinor: 70000, paidMinutes: 60 };
+  assert.equal(gameBenefit([{ ...options[0], verifiedProductId: resident }], { original: discount }, 100000, 60), null);
+  assert.equal(gameBenefit(options, { original: { ...discount, appliedSubscriptionProductId: resident } }, 100000, 60), null);
+});

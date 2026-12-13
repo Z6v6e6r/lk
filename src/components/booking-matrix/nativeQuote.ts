@@ -1,0 +1,88 @@
+import { RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase.ts';
+import { SUBSCRIPTION_CATEGORY_LIMIT_PRODUCT_IDS as plans } from '../../utils/subscriptionCategoryDailyLimit.ts';
+import type { SubscriptionPricePreview } from '../games/subscriptionPricePreview';
+import type { PaymentOption, ServiceKind } from './paymentMatrix';
+import { pickSubscriptionVisitsLeft } from '../../utils/subscriptionValidity.ts';
+import type { TournamentVivaProduct } from '../../utils/tournamentSignupApi.ts';
+import type { MatrixQuote } from './MatrixPaymentOptions';
+
+export function positiveMinor(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+const energyFive = 'dfa72adf-233b-4285-8d69-e5eab4234fbe';
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+function exactPass(pass: TournamentVivaProduct) {
+  const raw = record(pass.raw);
+  const catalog = record(raw.product);
+  const subscription = record(raw.subscription);
+  const ids = [raw.productId, raw.subscriptionProductId, raw.templateId, catalog.id, catalog.uuid,
+    catalog.productId, subscription.productId, subscription.subscriptionProductId].filter(id => id != null);
+  return pass.type === 'SUBSCRIPTION' && pass.source === 'client-subscription' && !!pass.id.trim()
+    && raw.clientSubscriptionId === pass.id && pass.id !== energyFive && !pass.lk1MoneyDiscountCandidate
+    && ids.length > 0 && ids.every(id => id === energyFive);
+}
+
+// Only adapt unambiguous ordinary tariffs and a single eligible Energy 5.
+// Unknown, custom and conflicting products stay with the native checkout.
+export function ordinaryTariff(products: TournamentVivaProduct[], owned: TournamentVivaProduct[]) {
+  const [tariff] = products;
+  if (products.length !== 1 || tariff.source !== 'one-time' || tariff.type !== 'SERVICE' || !tariff.id.trim()
+    || tariff.isCustomTournamentEnergy || !positiveMinor(tariff.cost) || owned.length > 1) return null;
+  const [pass] = owned;
+  if (pass && !exactPass(pass)) return null;
+  const remaining = pass ? pickSubscriptionVisitsLeft(pass.raw) : 0;
+  if (remaining === null || !Number.isSafeInteger(remaining) || remaining < 0 || remaining > 5) return null;
+  return { tariff, amountMinor: tariff.cost, pass, remaining };
+}
+
+export function ordinaryQuote(service: ServiceKind, amountMinor: number, durationMinutes: number,
+  pass?: { remaining: number }): MatrixQuote {
+  if (!positiveMinor(amountMinor) || !Number.isFinite(durationMinutes) || durationMinutes <= 0
+    || (pass && (service === 'game' || !Number.isInteger(pass.remaining) || pass.remaining < 0 || pass.remaining > 5))) {
+    throw new Error('Invalid booking quote');
+  }
+  return {
+    profile: { subscription: false, residency: false, pass: !!pass },
+    applicability: { subscription: false, pass: !!pass },
+    context: { durationMinutes, excludedGroups: false },
+    discount: service === 'game' ? 30 : 50,
+    residencyPrice: null, boostPrice: null, passRemaining: pass?.remaining ?? 0,
+    options: [
+      { kind: 'full', mode: 'book', amount: amountMinor / 100 },
+      ...(pass?.remaining ? [{ kind: 'pass', mode: 'book', amount: 0 } as const] : []),
+    ],
+    purchaseChoices: [],
+  };
+}
+
+// Game quotes already contain the participant amount. Never divide it by four
+// again, guess a discount from a title, or turn a missing quote into zero.
+export function gameBenefit(options: { subscriptionId: string; verifiedProductId?: string }[], prices: Record<string, SubscriptionPricePreview>,
+  baseMinor: number, duration: number): { id: string; option: PaymentOption } | null {
+  if (options.length !== 1 || !positiveMinor(baseMinor) || !positiveMinor(duration)) return null;
+  const id = options[0].subscriptionId;
+  const price = prices[id];
+  if (!id || !price || price.state !== 'available' || price.confirmedSubscriptionId !== id
+    || price.basePriceMinor !== baseMinor || price.amountMinor === null
+    || !Number.isSafeInteger(price.amountMinor) || price.amountMinor < 0 || price.amountMinor >= baseMinor
+    || !Number.isSafeInteger(price.paidMinutes) || price.paidMinutes < 0 || price.paidMinutes > duration) return null;
+  const amount = price.amountMinor / 100;
+  const verified = options[0].verifiedProductId;
+  if (verified && price.appliedSubscriptionProductId && verified !== price.appliedSubscriptionProductId) return null;
+  const sku = price.appliedSubscriptionProductId || verified;
+  if (sku === RESIDENCY_PRODUCT_ID) {
+    if (price.appliedSubscriptionProductId !== RESIDENCY_PRODUCT_ID || price.paidMinutes !== duration || price.amountMinor !== Math.round(baseMinor * 0.7)) return null;
+    return { id, option: { kind: 'residency', mode: 'book', amount, benefit: 'discount' } };
+  }
+  const plan = sku === plans.friendship ? 'friendship' : sku === plans.friendship_two_hours ? 'friendship-2'
+    : sku === plans.ra ? 'ra' : null;
+  if (!plan || (price.paidMinutes === 0) !== (amount === 0)) return null;
+  const free = duration - price.paidMinutes;
+  if (free === 0 && price.amountMinor !== Math.round(baseMinor * 0.7)) return null;
+  return { id, option: { kind: 'subscription', mode: 'book', subscriptionPlan: plan, amount,
+    benefit: free === 0 ? 'discount' : price.paidMinutes ? 'partial-hour' : 'free-hour',
+    freeMinutes: free, paidMinutes: price.paidMinutes } };
+}

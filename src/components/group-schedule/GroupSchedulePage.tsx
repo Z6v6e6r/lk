@@ -1,3 +1,5 @@
+import { BookingSkin } from "../booking-matrix/BookingSkin";
+import { nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -1192,9 +1194,30 @@ function GroupScheduleDetails({
     subscriptionUsageShadowEnabled,
   ]);
 
+  const MATRIX_GROUP = import.meta.env.VITE_LK1_MATRIX_GROUP === "1";
+  const matrixPanel = MATRIX_GROUP && selectedTraining && checkout?.profile?.id && isAuthenticated
+    && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
+    && registration?.status === "NONE" && registration.canRegister === true && !trialBookingBlocked && !awaitingVisit && !returningWithResidency
+    && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve && selectedTraining.directionId !== 6538
+    && !priceLoadFailed && !discountPending && !discountError && !currentDiscountQuotes.length
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected
+    && !patriotsTournamentSelected && !proTrainingSelected && !isTrialGroupTraining(selectedTraining)
+    && !appliedPromo && !ownedOneTimes.length && !checkout.customPricing
+    && selectedTraining.status === "AVAILABLE" && selectedTraining.id === selectedId
+    && checkout.exercise.id === selectedId && checkout.clientSubscriptions.length === ownedSubscriptions.length
+    ? nativeEventPanel({
+      ownerKey: checkout.profile.id, service: "training", eventKey: selectedTraining.id, eventName: selectedTraining.title,
+      durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
+      eventDetails: { date: selectedTraining.date, time: selectedTraining.timeLabel, station: selectedTraining.studioName,
+        court: selectedTraining.roomName, location: [selectedTraining.studioName, selectedTraining.studioAddress, selectedTraining.roomName].filter(Boolean).join(" · ") },
+      products: purchasableProducts, owned: ownedSubscriptions, disabled: actionLoading || promoLoading,
+      onSchedule: handleBackClick, register: product => completeRegistration(selectedTraining, checkout, product),
+    }) : null;
+
   return (
-    <div className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
-      {GROUP_BOOKING_UI && <style>{groupSkin}</style>}
+    <div data-matrix-route={MATRIX_GROUP ? "GROUP" : undefined} className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
+      {MATRIX_GROUP && <BookingSkin />}
+      {GROUP_BOOKING_UI && !MATRIX_GROUP && <style>{groupSkin}</style>}
       {levelOnboardingDialog}
       <header className="tournament-signup-header">
         <button
@@ -1463,13 +1486,13 @@ function GroupScheduleDetails({
 
                 {!isRestoringSession && isAuthenticated && (
                   <>
-                    <div className="tournament-signup-auth-head">
+                    {!matrixPanel && <div className="tournament-signup-auth-head">
                       <strong>
                         <span className="tournament-signup-auth-title">
                           Записаться
                         </span>
                       </strong>
-                    </div>
+                    </div>}
                     {subscriptionUsageShadowEnabled && !spanishTrainingSelected && !proTrainingSelected && (
                       <div className="tournament-signup-payment-options">
                         <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
@@ -1588,6 +1611,7 @@ function GroupScheduleDetails({
                       && !returningWithResidency
                       && checkout && (
                       <div ref={priceLoadFailed ? undefined : pricePanel} className="tournament-signup-payment-options">
+                        {matrixPanel ?? <>
                         {ownedOneTimes.length > 0 && (
                           <div className="tournament-signup-payment-group" aria-label="Ваши разовые посещения">
                             {ownedOneTimes.map(product => (
@@ -1720,6 +1744,7 @@ function GroupScheduleDetails({
                           </div>
                         )}
 
+                        </>}
                         {shouldShowGroupSchedulePromoSection && (
                           <>
                             <button

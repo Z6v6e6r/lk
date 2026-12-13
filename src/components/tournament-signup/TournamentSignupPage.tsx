@@ -1,3 +1,5 @@
+import { BookingSkin } from "../booking-matrix/BookingSkin";
+import { nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isTournamentCapacityError } from "../../utils/tournamentCapacityError";
@@ -1979,8 +1981,27 @@ export default function TournamentSignupPage({
     };
   }, [detailParticipants, selectedId, subscriptionUsageShadowEnabled]);
 
+  const MATRIX_TOURNAMENT = import.meta.env.VITE_LK1_MATRIX_TOURNAMENT === "1";
+  const matrixPanel = MATRIX_TOURNAMENT && canRegister && registration?.status === "NONE" && registration.canRegister === true
+    && !canPayPending && !canCancel && !residentDay
+    && !oneTimeOnly && !subscriptionUsageShadowEnabled && !isRestoringSession && isAuthenticated
+    && !discountPending && !discountError && !currentDiscountQuotes.length && !pendingPaymentProduct
+    && selectedExerciseId && selectedTournament && checkout?.profile?.id && checkout.exercise.id === selectedExerciseId
+    && checkoutPreparedFor === checkoutContextKey && !checkout.customPricing
+    && checkout.purchasedProducts.every(product => checkout.clientSubscriptions.includes(product))
+    && !checkout.tariffErrors?.length && !checkout.subscriptions.length
+    ? nativeEventPanel({
+      ownerKey: checkout.profile.id, service: "tournament", eventKey: selectedExerciseId, eventName: "Турнир",
+      durationMinutes: (Date.parse(selectedTournament.endsAt || "") - Date.parse(selectedTournament.startsAt || "")) / 60000,
+      eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
+        location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
+      products: purchasableSubscriptionProducts, owned: checkout.clientSubscriptions, disabled: actionLoading,
+      onSchedule: () => setSelectedId(null), register: product => completeVivaRegistration(checkout, product),
+    }) : null;
+
   return (
-    <div className="tournament-signup-page">
+    <div data-matrix-route={MATRIX_TOURNAMENT ? "TOURNAMENT" : undefined} className="tournament-signup-page">
+      {MATRIX_TOURNAMENT && <BookingSkin />}
       <header className="tournament-signup-header">
         <button className="page-back" onClick={selectedId ? () => setSelectedId(null) : onBack} type="button">
           ← Назад
@@ -2246,6 +2267,7 @@ export default function TournamentSignupPage({
                     </div>
                   )}
 
+                  <TournamentRoster collapsed={MATRIX_TOURNAMENT} count={detailParticipantCount}>
                   <div className="details-roster-card">
                     <div className="details-roster-head">
                       <div className="details-roster-title">Участники турнира</div>
@@ -2310,7 +2332,9 @@ export default function TournamentSignupPage({
                       </button>
                     </div>
                   </div>
+                  </TournamentRoster>
 
+                  {matrixPanel ?? (
                   <div className="tournament-signup-register-stack">
                     {registration?.status === "PAYMENT_PENDING" && (
                       <div className="tournament-signup-notice" role="status" aria-live="polite">
@@ -2524,6 +2548,7 @@ export default function TournamentSignupPage({
                       </div>
                     )}
                   </div>
+                  )}
                 </>
               )}
 
@@ -2595,4 +2620,10 @@ export default function TournamentSignupPage({
       )}
     </div>
   );
+}
+
+
+function TournamentRoster({ collapsed, count, children }: { collapsed: boolean; count: number; children: React.ReactNode }) {
+  if (!collapsed) return <>{children}</>;
+  return <details className="preview-roster"><summary>Участники турнира · {count}</summary>{children}</details>;
 }

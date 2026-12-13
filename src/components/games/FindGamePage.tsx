@@ -1,3 +1,4 @@
+import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { bookingStorefrontPath } from "../booking-storefront/bookingStorefrontRoute";
 import { AvatarImage } from "../UI/AvatarImage";
 import type { CSSProperties } from "react";
@@ -86,7 +87,8 @@ const DEFAULT_GAME_CREATE_PATH =
   (PUBLIC_GAME_CREATE_PATH || "/game_create").replace(/\/+$/, "") || "/game_create";
 const DEFAULT_GAME_JOIN_PATH =
   (PUBLIC_INVITE_PATH || "/game_join").replace(/\/+$/, "") || "/game_join";
-const FRIENDLY_TAG_LABEL = "Лето.Падел";
+const matrixList = import.meta.env.VITE_LK1_MATRIX_JOIN === "1";
+const FRIENDLY_TAG_LABEL = matrixList ? "РА" : "Лето.Падел";
 const FRIENDLY_TAG_SUBSCRIPTION_URL = "https://padlhub.ru/ab_leto";
 const GAME_PLUS_TRAINER_GROUP_PATH = "/group";
 const GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL = "5500";
@@ -299,6 +301,10 @@ function getGamePlusTrainerPriceLabel(training: GroupTrainingSummary): string {
     ? toNumber(source.targetAmount ?? source.price ?? source.amount)
     : null;
   const priceValueLabel = explicitLabel || (price && price > 0 ? String(Math.round(price)) : "");
+  if (matrixList && !isProTraining(training) && !isSpanishTrainingExercise(training)) {
+    if (explicitLabel) return explicitLabel;
+    return price && price > 0 ? `${price.toLocaleString("ru-RU")} ₽ · льготы при записи` : "Цена уточняется";
+  }
   // A PRO training is paid at its full one-time price: the plans in the usual
   // footer label are not a way to pay for it, so they are not promised here.
   if (isProTraining(training) || isSpanishTrainingExercise(training)) return priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;
@@ -914,7 +920,7 @@ function OccupiedPlayerSlot() {
   return (
     <div className="find-game-player find-game-player-occupied">
       <span className="find-game-player-ring" aria-hidden="true">
-        <span className="find-game-player-avatar find-game-player-fallback">PH</span>
+        <span className="find-game-player-avatar find-game-player-fallback" aria-label={matrixList ? "Участник" : undefined}>{matrixList ? "•" : "PH"}</span>
       </span>
     </div>
   );
@@ -1745,7 +1751,8 @@ export default function FindGamePage({
     : "";
 
   return (
-    <div className="app-container game-container find-game-container">
+    <div data-matrix-route={matrixList ? "JOIN" : undefined} className="app-container game-container find-game-container">
+      {matrixList && <BookingSkin />}
       <div className="page-header">
         <button className="page-back" onClick={handleBack} type="button">
           В личный кабинет
