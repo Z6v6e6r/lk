@@ -11,6 +11,8 @@ export interface BookingMethodPickerProps<TProduct> {
   busy?: boolean;
   emptyLabel?: string;
   confirmLabel?: string;
+  /** Host guard (auth, LEVEL, capacity); the picker never derives it itself. */
+  canConfirm?: boolean;
   onConfirm: (method: BookingMethod<TProduct>) => void;
 }
 
@@ -43,8 +45,9 @@ export function BookingMethodPicker<TProduct>(props: BookingMethodPickerProps<TP
 
   const selected = selectedBookingMethod(props.methods, selectedKey);
   const locked = Boolean(props.busy) || props.loading === true;
+  const canConfirm = props.canConfirm !== false;
   const confirm = () => {
-    if (inFlight.current || locked || !selected) return;
+    if (inFlight.current || locked || !canConfirm || !selected) return;
     inFlight.current = true;
     setTimeout(() => { inFlight.current = false; }, 0);
     props.onConfirm(selected);
@@ -95,7 +98,7 @@ export function BookingMethodPicker<TProduct>(props: BookingMethodPickerProps<TP
     <button
       type="button"
       className="booking-v2-confirm"
-      disabled={!selected || locked}
+      disabled={!selected || locked || !canConfirm}
       onClick={confirm}
     >
       {props.busy ? "Готовим запись…" : props.confirmLabel || defaultConfirmLabel(props.route)}

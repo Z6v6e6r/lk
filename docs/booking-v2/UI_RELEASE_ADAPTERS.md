@@ -106,6 +106,19 @@ preferred over a second UI. On confirm call
 `handleSplitJoinCurrentUserFromDetails(method.kind, subscriptionId?)`; never
 show a local “paid” state.
 
+## Route-ready components
+
+| Component | Input | Existing handler to call from `onConfirm` |
+| --- | --- | --- |
+| `GroupBookingCheckout` | host-filtered `ownedSubscriptions`, `ownedOneTimes`, `purchasableProducts` | `completeRegistration(selectedTraining, checkout, product)` |
+| `TournamentBookingCheckout` | `checkout.clientSubscriptions`, `purchasableSubscriptionProducts` | `completeVivaRegistration(checkout, product)` |
+| `CreateGameCheckout` | `paymentMode`, share/court minor amounts, subscription options, `canProceed` | existing create dispatcher |
+| `JoinBookingCheckout` | the `StorefrontJoinInput` fields | `handleSplitJoinCurrentUserFromDetails` / pay / leave |
+
+Each component renders loading, error, empty and unavailable states. The host keeps
+the auth, LEVEL, promo, capacity and payment guards; the component does not duplicate
+them.
+
 ## Files
 
 - `src/components/booking-v2/types.ts` — route-independent contract.
@@ -113,6 +126,7 @@ show a local “paid” state.
 - `src/components/booking-v2/checkoutMethods.ts` — shared group/tournament product mapping.
 - `src/components/booking-v2/group.ts`, `tournament.ts`, `create.ts`, `join.ts` — route adapters.
 - `src/components/booking-v2/BookingMethodPicker.tsx` — accessible picker with loading/error/empty states.
+- `src/components/booking-v2/GroupBookingCheckout.tsx`, `TournamentBookingCheckout.tsx`, `CreateGameCheckout.tsx`, `JoinBookingCheckout.tsx` — route-ready wrappers.
 - `src/components/booking-v2/booking-v2.css` — scoped styles, mobile-safe.
 - `src/components/booking-v2/flags.ts` — independent route flags.
 - `scripts/tests/bookingV2Adapters.test.ts` — pure adapter checks.
