@@ -1495,7 +1495,7 @@ function GroupScheduleDetails({
 
               </div>
 
-              <div className="tournament-signup-registration group-schedule-registration group-schedule-registration--trainer">
+              <div className={matrixPanel ? undefined : "tournament-signup-registration group-schedule-registration group-schedule-registration--trainer"}>
                 {TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(selectedTraining) && (
                   <p className="tournament-signup-muted">
                     Условие пробной тренировки: не более двух подтверждённых посещений занятий в сети за 6 месяцев до записи.
