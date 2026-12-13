@@ -5,7 +5,7 @@ type PilotAccess = { state: "checking" | "closed" | "unavailable" } | { state: "
 const CHECKING: PilotAccess = { state: "checking" };
 const CHECK_INTERVAL_MS = 5_000;
 
-export function useResidencyPilotAccess(check: boolean, monitor = true, sequential = false): PilotAccess {
+export function useResidencyPilotAccess(check: boolean, monitor = true, sequential = false, game = false): PilotAccess {
   const [access, setAccess] = useState<PilotAccess>(CHECKING);
 
   useEffect(() => {
@@ -23,7 +23,7 @@ export function useResidencyPilotAccess(check: boolean, monitor = true, sequenti
       lastCheck = performance.now();
       let result: PilotAccess;
       try {
-        const response = await residencyLifecycleClient.readPilotAccess(controller.signal, sequential);
+        const response = await residencyLifecycleClient.readPilotAccess(controller.signal, sequential, game);
         if (response.ok) result = { state: "open", ...response.value };
         else {
           const { code, status } = response.failure;
@@ -53,7 +53,7 @@ export function useResidencyPilotAccess(check: boolean, monitor = true, sequenti
       window.removeEventListener("pageshow", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [check, monitor, sequential]);
+  }, [check, monitor, sequential, game]);
 
   return check ? access : CHECKING;
 }

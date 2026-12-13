@@ -9310,8 +9310,8 @@ async function requestPadelSplitPayment(
 
   try {
     const response = await runWithAbortTimeout(
-      (splitRequest.path.includes("/split/join?") || splitRequest.path.includes("/split/sequential-join?"))
-        && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
+      (splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID)
+        || splitRequest.path.includes("/split/sequential-join?")
         ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
@@ -9401,6 +9401,7 @@ async function requestPadelSplitSequentialJoin(
   if (!session) return padelSplitJoinAuthChanged();
   const attempts = getSplitJoinAttempts();
   const attempt = attempts.begin(operationId, params.paymentRef || "");
+  if (params.residencyOrderId && attempt.paymentRef !== params.residencyOrderId) return padelSplitJoinAuthChanged();
   if (!attempt.recoveryOnly) {
     let first: ApiResult<unknown> | null = null;
     try {
@@ -9459,6 +9460,7 @@ async function readPadelSplitSequentialJoin(
     || row.clientSubscriptionId !== params.clientSubscriptionId
     || (params.residencyOrderId && row.paymentRef !== params.residencyOrderId)
     || typeof row.paymentRef !== "string" || !/^[A-Za-z0-9._:-]{1,200}$/.test(row.paymentRef)) return pending();
+  if (row.settlementState === "PAID") return pending();
   const result = normalizePadelSplitPaymentResult(row);
   if (!result || !hasDeterministicSubscriptionDecision(result, "subscription", {
     action: "join", paymentRef: row.paymentRef, operationId, gameId, exerciseId: params.exerciseId,

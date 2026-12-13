@@ -42,8 +42,8 @@ function joinResultNodes(tab, client) {
   const inherited = splitCreateResultNode.toString().replaceAll('/lk/games/split/create-result', JOIN_RESULT_PATH)
     .replaceAll('_splitCreateResult', '_splitC06JoinResult').replaceAll('SPLIT_CREATE_RESULT', 'SPLIT_JOIN_RESULT');
   const body = exact(inherited, 'next.state.binding.operationId', 'next.state.operationId');
-  const disabled = `if (env.get("LK1_SEQUENTIAL_SPLIT_PRICE_FENCE_ENABLED") !== "true"
-  || env.get("LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_JOIN_ORIGINAL_TARGET") !== "true") {
+  const disabled = `if (env.get("LK1_SEQUENTIAL_JOIN_RESULT_ENABLED") !== "true" && (env.get("LK1_SEQUENTIAL_SPLIT_PRICE_FENCE_ENABLED") !== "true"
+  || env.get("LK_RESIDENCY_LIFECYCLE_SEQUENTIAL_JOIN_ORIGINAL_TARGET") !== "true")) {
   return [null, null, { ...msg, statusCode: 404,
     headers: { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" },
     payload: { code: "SPLIT_JOIN_RESULT_CLOSED" } }];
