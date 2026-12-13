@@ -134,6 +134,92 @@ async function requestJson(fetchImpl, url, options, config) {
   }
 }
 
+// A partial payment leg is not the invoice total. Reject conflicting aliases or
+// a sum that cannot describe the single confirmed charge.
+function consistentLegs(legs, expected) {
+  if (legs == null) return true;
+  if (!Array.isArray(legs)) return false;
+  let sum = 0;
+  let known = 0;
+  for (const leg of legs) {
+    if (!leg || typeof leg !== "object" || Array.isArray(leg)) return false;
+    const amounts = [leg.paidKopecks, leg.paidAmountMinor, leg.paidMinor].filter(v => v != null);
+    if (!amounts.length) continue;
+    known++;
+    const [value] = amounts;
+    if (!Number.isSafeInteger(value) || value < 0 || amounts.some(v => v !== value)) return false;
+    sum += value;
+    if (sum > expected) return false;
+  }
+  return known === 0 || (known === legs.length && sum === expected);
+}
+
+// Only evidence for the original subscription attempt can release or activate it.
+function coherentPurchase(transaction, amountMinor, requireConfirmedCard) {
+  const groups = [
+    ["PAID", "COMPLETED", "SUCCESS"],
+    ["PENDING", "UNPAID", "WAITING", "CREATED", "NEW"],
+    ["FAILED", "CANCELLED", "CANCELED", "DECLINED"],
+  ];
+  const state = groups.findIndex(g => g.includes(transaction.status || transaction.transactionStatus));
+  if (state < 0 || !Number.isSafeInteger(amountMinor) || transaction.toPay !== amountMinor) return false;
+  if (!Array.isArray(transaction.products) || transaction.products.length !== 1) return false;
+  if (transaction.toPayMinor != null && transaction.toPayMinor !== amountMinor) return false;
+  const line = transaction.products[0];
+  if (!line || [transaction.productId, line.productId, line.uuid, line.product?.id].some(v => v != null && v !== line.id)) return false;
+  if (state === 1) {
+    const card = transaction.cardPaymentInfo;
+    if ([transaction.paymentUrl, card?.paymentUrl].some(url => url != null && (!httpsUrl(url) || httpsUrl(url) !== httpsUrl(card?.paymentUrl)))
+      || [card?.paymentDueDate, card?.expiresAt, transaction.expiresAt].some(v => v != null
+        && (!iso(v) || Date.parse(v) !== Date.parse(transaction.paymentDueDate)))) return false;
+  }
+  const details = line.pricingDetails;
+  if (details != null && !Array.isArray(details)) return false;
+  const rows = [transaction, transaction.products[0], ...(details ?? [])];
+  const confirmedCard = transaction.cardPaymentInfo?.status === "CONFIRMED";
+  // Legacy orders can have a link-only cardPaymentInfo. New original-target
+  // checkouts require the confirmed card receipt, even if method is omitted.
+  if (state === 0 && (requireConfirmedCard || transaction.paymentMethod === "WIDGET"
+    || transaction.cardPaymentInfo?.status != null) && !confirmedCard) return false;
+  if (confirmedCard && (state !== 0 || !iso(transaction.paymentDate)
+    || transaction.paymentLegs?.length !== 1 || transaction.paymentLegs[0]?.source !== "CARD_ONLINE"
+    || transaction.paymentLegs[0].amountKopecks !== amountMinor)) return false;
+  if (!consistentLegs(transaction.paymentLegs, state === 0 ? amountMinor : 0)) return false;
+  const legs = new Set(transaction.paymentLegs ?? []);
+  const amounts = [...legs].map(leg => leg.amountKopecks);
+  if (amounts.some(amount => amount != null)
+    && (state === 2 || amounts.some(amount => !Number.isSafeInteger(amount) || amount < 0)
+      || amounts.reduce((sum, amount) => sum + amount, 0) !== amountMinor)) return false;
+  rows.push(...legs);
+  for (const key of ["cardPaymentInfo", "cardPaymentStatus", "amountDue", "bookingSettlement"]) {
+    const value = transaction[key];
+    if (value != null) rows.push(typeof value === "string" && key === "cardPaymentStatus" ? { status: value } : value);
+  }
+  return rows.every(row => {
+    if (!row || typeof row !== "object" || Array.isArray(row)
+      || ((row === transaction || row === transaction.amountDue) && row.state != null && !groups[state].includes(row.state))
+      || [row.transactionId, row.transactionUuid].some(v => v != null && v !== transaction.id)
+      || [row.transactionStatus, row.paymentStatus].some(v => v != null && !groups[state].includes(v))
+      || (row.status != null && !groups[state].includes(row.status)
+        && !(row === transaction.cardPaymentInfo && state === 0 && row.status === "CONFIRMED"))
+      || [row.currency, row.organization?.currency, row.paymentStudio?.organization?.currency].some(v => v != null && v !== "RUB")
+      || [row.refundSum, row.refundedAmountMinor, row.refundAmountMinor, row.refundAmount, row.refundedKopecks].some(v => v != null && v !== 0)
+      || [row.declineOutcome, row.declineReason, row.declineMessage, row.transactionRefundMethod].some(v => v != null)
+      || [row.paidByOtherSaleBookingIds, row.notRestoredBookingIds].some(v => v != null && (!Array.isArray(v) || v.length))
+      || (state !== 2 && [row.cancelledAt, row.canceledAt, row.cancellationDate].some(v => v != null))
+      || [row.refundedAt, row.refundDate, row.refundMethod].some(v => v != null)
+      || (row.refundStatus != null && !(row === transaction.products[0] && row.type === "SUBSCRIPTION" && row.refundStatus === "NONE" && row.refunded === false))
+      || [row.refunds, row.transactionRefunds].some(v => v != null && (!Array.isArray(v) || v.length))
+      || [row.isRefunded, row.refunded, row.possibleDoublePayment].some(v => v != null && v !== false)
+      || [row.cancelled, row.isCancelled, row.canceled, row.isCanceled].some(v => v != null && v !== false && state !== 2)
+      || [row.paid, row.isPaid, row.settled].some(v => v != null && v !== (state === 0))
+      || [row.paidAmount, ...(!legs.has(row) ? [row.paidAmountMinor, row.paidMinor, row.paidKopecks] : [])]
+        .some(v => v != null && v !== (state === 0 ? amountMinor : 0))) return false;
+    return [row.paymentDate, row.paidAt, row.settledAt].every(value => value == null ||
+      (state === 0 && iso(value) && Date.parse(value) === Date.parse(transaction.paymentDate)));
+  });
+}
+
 function agreed(values, normalize = value => value) {
   const present = values.filter(value => value != null).map(normalize);
   return present.length > 0 && present.every(value => value === present[0]) ? present[0] : null;
@@ -618,7 +704,7 @@ export function createVivaCupResidencyPorts({
     return { ...product, benefits: [], renewalEligible: false, checkedAt: now().toISOString() };
   }
 
-  async function createPayment({ amountMinor, successUrl, failUrl, requireCausalPayment = false, dispatchBeforeMs }) {
+  async function createPayment({ amountMinor, successUrl, failUrl, requireCausalPayment = false, requireConfirmedCard = false, dispatchBeforeMs }) {
     if (c.readOnlyPreview) throw withOutcome(providerError("RESIDENCY_ORDERS_DISABLED"), "REJECTED");
     const returnSuccess = httpsUrl(successUrl || c.successUrl);
     const returnFail = httpsUrl(failUrl || c.failUrl);
@@ -677,7 +763,7 @@ export function createVivaCupResidencyPorts({
         // A paid response with the full amount is not trusted on its own: read the
         // Admin transaction and require the same terminal evidence as a callback.
         if (!transactionId) throw providerError("RESIDENCY_PAYMENT_INVALID");
-        const verified = await readPayment({ amountMinor, providerTransactionId: transactionId, requireCausalPayment });
+        const verified = await readPayment({ amountMinor, providerTransactionId: transactionId, requireCausalPayment, requireConfirmedCard });
         if (verified?.status !== "PAID") throw providerError("RESIDENCY_PAYMENT_INVALID");
         return verified;
       }
@@ -692,7 +778,7 @@ export function createVivaCupResidencyPorts({
     }
   }
 
-  async function readPayment({ amountMinor, providerTransactionId, requireCausalPayment = false }) {
+  async function readPayment({ amountMinor, providerTransactionId, requireCausalPayment = false, requireConfirmedCard = false }) {
     if (!text(providerTransactionId, 128)) return { status: "UNKNOWN" };
     const adminToken = getAdminToken();
     if (!text(adminToken, 8192)) throw providerError("RESIDENCY_ADMIN_TOKEN_UNAVAILABLE");
@@ -713,6 +799,7 @@ export function createVivaCupResidencyPorts({
     if (!Array.isArray(transaction.products) || transaction.products.length !== 1
       || transaction.products[0]?.id !== c.productId || transaction.products[0]?.type !== "SUBSCRIPTION"
       || transaction.products[0]?.count !== 1) throw providerError("RESIDENCY_PAYMENT_PRODUCT_MISMATCH");
+    if (requireCausalPayment && !coherentPurchase(transaction, amountMinor, requireConfirmedCard)) return { status: "UNKNOWN" };
     if (Number.isInteger(transaction.refundSum) && transaction.refundSum > 0) return { status: "FAILED" };
     if (Array.isArray(transaction.transactionRefunds) && transaction.transactionRefunds.length > 0) return { status: "FAILED" };
     const status = String(transaction.status || transaction.transactionStatus || "").toUpperCase();
@@ -732,7 +819,10 @@ export function createVivaCupResidencyPorts({
         paymentUrl: httpsUrl(transaction.cardPaymentInfo?.paymentUrl) || null,
         expiresAt: iso(transaction.paymentDueDate) ? isoMillis(transaction.paymentDueDate) : null };
     }
-    if (["REFUND", "REFUNDED", "CANCELLED", "CANCELED", "FAILED", "DECLINED"].includes(status)) return { status: "FAILED" };
+    if (["CANCELLED", "CANCELED", "FAILED", "DECLINED"].includes(status)) {
+      return requireCausalPayment ? { status: "FAILED", providerTransactionId, amountMinor } : { status: "FAILED" };
+    }
+    if (["REFUND", "REFUNDED"].includes(status)) return { status: "FAILED" };
     return { status: "UNKNOWN" };
   }
 
@@ -786,15 +876,24 @@ export function createVivaCupResidencyPorts({
         }
       }
       if (rowProduct !== productId) continue;
-      if (rowClient !== holder.clientId) throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
+      // Only the authenticated owned list, an exact transaction match and
+      // the actor-bound CUP proof allow a missing optional client alias.
+      if (rowClient !== holder.clientId && (!requireCausalBinding || rowClient != null)) {
+        throw providerError("RESIDENCY_SUBSCRIPTION_OWNERSHIP_CONFLICT", 403);
+      }
+      if (requireCausalBinding && [row.subscriptionStatus, row.state].some(v => v != null && v !== row.status)) {
+        throw providerError("RESIDENCY_SUBSCRIPTION_BINDING_CONFLICT");
+      }
       const state = String(row.status || "").toUpperCase();
       if (!["NEW", "ACTIVE", "HOLD", "FROZEN", "FINISHED", "EXPIRED"].includes(state)) throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
       const frozen = row.holdUntil && iso(row.holdUntil) && Date.parse(row.holdUntil) > now().getTime();
       if (state !== "ACTIVE" && state !== "NEW") continue;
       if (frozen) continue;
-      const purchasedAt = iso(row.purchaseDate) ? isoMillis(row.purchaseDate)
-        : !requireCausalBinding && iso(row.activationDate) ? isoMillis(row.activationDate) : null;
-      if (!purchasedAt) continue;
+      // Viva NEW may have a zone-less purchaseDate. The financial window
+      // starts at the linked transaction's paymentDate, as it does in CUP.
+      const purchasedAt = requireCausalBinding ? isoMillis(paidAt) : iso(row.purchaseDate) ? isoMillis(row.purchaseDate)
+        : iso(row.activationDate) ? isoMillis(row.activationDate) : null;
+      if (!purchasedAt) throw providerError("RESIDENCY_SUBSCRIPTIONS_INVALID");
       matches.push({ clientSubscriptionId: id, purchasedAt });
     }
     if (matches.length === 0) return null;
@@ -848,6 +947,32 @@ export function createVivaCupResidencyPorts({
       ...(includeEvidence ? { quoteEvidence: body } : {}) };
   }
 
+  // The existing public-payment worker owns issuance. C06 only reads its
+  // transaction-bound proof. validUntil is the proof TTL, activeTo is the term.
+  async function readPaidRight({ clientSubscriptionId, providerTransactionId, paidAt }) {
+    if (!text(clientSubscriptionId, 128) || !text(providerTransactionId, 128) || !iso(paidAt)) {
+      throw providerError("RESIDENCY_EVIDENCE_INVALID");
+    }
+    const proof = await requestJson(fetchImpl, c.cupBaseUrl + "/internal/subscriptions/residency-activation-readback",
+      { method: "POST", headers: {
+        Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer " + actorToken,
+        "X-Subscriptions-Integration-Token": c.cupIntegrationToken,
+      }, body: JSON.stringify({ clientSubscriptionId, providerTransactionId }) }, c);
+    const at = now().getTime();
+    if (proof?.state !== "ACTIVE" || proof.clientSubscriptionId !== clientSubscriptionId
+      || proof.providerTransactionId !== providerTransactionId
+      || ![proof.activeFrom, proof.activeTo, proof.observedAt, proof.validUntil].every(iso)
+      || Date.parse(proof.activeFrom) !== Date.parse(paidAt)
+      || Date.parse(proof.activeTo) !== Date.parse(paidAt) + 30 * 86400000
+      || Date.parse(proof.observedAt) < Date.parse(paidAt) || Date.parse(proof.observedAt) > at
+      || Date.parse(proof.validUntil) <= at || Date.parse(proof.validUntil) > Date.parse(proof.activeTo)
+      || Date.parse(proof.validUntil) - Date.parse(proof.observedAt) > 30000) {
+      throw providerError("RESIDENCY_EVIDENCE_INVALID");
+    }
+    return { state: "ACTIVE", validFrom: isoMillis(proof.activeFrom), validUntil: isoMillis(proof.activeTo),
+      observedAt: isoMillis(proof.observedAt), proofExpiresAt: isoMillis(proof.validUntil), source: "CUP_RESIDENCY_POLICY" };
+  }
+
   async function activate({ clientSubscriptionId }) {
     try {
       return await cupContext({ clientSubscriptionId, refresh: true });
@@ -889,7 +1014,7 @@ export function createVivaCupResidencyPorts({
     catalog: { read: catalogRead },
     targets: { ...(typeof readGames === "function" ? { resolveGameJoin } : {}), ...(config.createOriginalTarget === true ? { resolveGameCreate } : {}), ...(typeof readTournament === "function" ? { resolveTournament } : {}), resolveTraining, readGroupBooking, readGroupCheckoutPayment, readGroupTargetAvailability, async owns(providerClientId) { return (await profile()).clientId === providerClientId; } },
     payments: { create: createPayment, read: readPayment },
-    activation: { findInstance, activate, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
+    activation: { findInstance, activate, readPaidRight, read: readContext, readForGroupQuote({ clientSubscriptionId }) {
       return cupContext({ clientSubscriptionId, refresh: false, includeEvidence: true });
     } },
     discounts: { quote: discountsQuote },

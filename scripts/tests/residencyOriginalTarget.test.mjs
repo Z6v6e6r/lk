@@ -100,7 +100,8 @@ function setup() {
             return state.causalInstance ? { clientSubscriptionId: rightId, purchasedAt: now } : null;
           },
           async activate() { state.refreshed += 1; return active; },
-          async read() { return state.activeRight ? active : { state: "NOT_ACTIVE" }; },
+          async readPaidRight() { return state.activeRight
+            ? { ...active, proofExpiresAt: new Date(Date.parse(state.now) + 30000).toISOString() } : { state: "NOT_ACTIVE" }; },
         },
       });
     };
@@ -139,7 +140,7 @@ test("durable original: persist before checkout, restart without browser key, re
   assert.deepEqual(returned.body.originalTarget, selection);
   assert.equal(returned.body.activeSubscriptionId, rightId);
   assert.equal(returned.headers["Cache-Control"], "no-store");
-  assert.equal(state.refreshed, 1);
+  assert.equal(state.refreshed, 0);
   assert.equal(state.dispatched, 1);
 
   state.roomId = otherId;
@@ -150,7 +151,7 @@ test("durable original: persist before checkout, restart without browser key, re
   state.activeRight = true;
   state.payment = "FAILED";
   assert.equal((await read(api(), orderId)).body.activeSubscriptionId, null);
-  assert.equal(state.refreshed, 1);
+  assert.equal(state.refreshed, 0);
   assert.equal(state.dispatched, 1);
 });
 

@@ -49,7 +49,7 @@ async function serve(database) {
         ids: { orderId: () => randomUUID(), eventId: () => randomUUID() }, sha256,
         store: { ...store, async insertOrder(order) {
           const inserted = await store.insertOrder(order);
-          if ((await state())?.cutoffDuringInsert) clockNow = Date.parse(selection.startsAt);
+          if ((await state())?.cutoffDuringInsert) clockNow = Date.parse(selection.startsAt) - 30 * 60000 + 1;
           return inserted;
         } },
         config: { createOriginalTarget: true, requireOriginalForSequentialReturn: true,
@@ -71,7 +71,7 @@ async function serve(database) {
             const row = await orders.findOne({ orderId });
             assert.ok(row?.originalTarget?.targetDigest);
             assert.equal(requireCausalPayment, true);
-            assert.equal(dispatchBeforeMs, Date.parse(selection.startsAt));
+            assert.equal(dispatchBeforeMs, Date.parse(selection.startsAt) - 30 * 60000 + 1);
             for (const candidate of [successUrl, failUrl]) {
               const url = new URL(candidate);
               assert.equal(url.searchParams.get("phResidencyOrder"), orderId);
@@ -94,8 +94,8 @@ async function serve(database) {
         activation: {
           findInstance: async ({ providerTransactionId }) => (await state())?.instance === true && providerTransactionId === uuid(8)
             ? { clientSubscriptionId: uuid(3), purchasedAt: time } : null,
-          activate: async () => success,
-          read: async () => (await state())?.expiredRight ? { state: "NOT_ACTIVE" } : success,
+          readPaidRight: async () => (await state())?.expiredRight ? { state: "NOT_ACTIVE" }
+            : { ...success, proofExpiresAt: new Date(clockNow + 30000).toISOString() },
         },
       });
     },
