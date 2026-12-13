@@ -126,7 +126,7 @@ test("JOIN purchase stores the immutable server target before payment dispatch a
     }, async read() { return { status:"PAID", amountMinor:79000, paidAt, providerTransactionId:uuid(9) }; } },
     activation: {
       async findInstance() { return { clientSubscriptionId:subscriptionId, purchasedAt:paidAt }; },
-      async activate() { return { state:"ACTIVE", validFrom:paidAt, validUntil }; },
+      async readPaidRight() { return { state:"ACTIVE", validFrom:paidAt, validUntil, proofExpiresAt:new Date(now + 30000).toISOString() }; },
       async read() { return { state:"ACTIVE", validFrom:paidAt, validUntil }; },
     },
   });
@@ -165,5 +165,10 @@ test("JOIN purchase stores the immutable server target before payment dispatch a
   assert.equal(check.operationId,won.operationId);
   assert.equal(check.paymentRef,won.paymentRef);
   assert.equal(check.claim,undefined);
+  const reopened = await core.getActivityReturn({ ...location, returnTarget: "lk1game" });
+  assert.equal(reopened.activeSubscriptionId, null);
+  assert.equal(reopened.continuation.operationId, operation.operationId);
+  persisted.joinC06.purchaseTransactionId = uuid(99);
+  assert.deepEqual((await core.getActivityReturn({ ...location, returnTarget: "lk1game" })).continuation, { state: "UNKNOWN" });
   assert.equal(paymentEffects, 1);
 });

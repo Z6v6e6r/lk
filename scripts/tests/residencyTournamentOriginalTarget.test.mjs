@@ -76,7 +76,7 @@ test("ordinary tournament purchase stores the immutable mapped target before pay
     }, async read() { return { status:"PAID", amountMinor:79000, paidAt, providerTransactionId:uuid(9) }; } },
     activation: {
       async findInstance() { return { clientSubscriptionId:uuid(10), purchasedAt:paidAt }; },
-      async activate() { return { state:"ACTIVE", validFrom:paidAt, validUntil }; },
+      async readPaidRight() { return { state:"ACTIVE", validFrom:paidAt, validUntil, proofExpiresAt:new Date(now + 30000).toISOString() }; },
       async read() { return { state:"ACTIVE", validFrom:paidAt, validUntil }; },
     },
   });

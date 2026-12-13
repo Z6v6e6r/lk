@@ -138,6 +138,8 @@ export function createResidencyLifecycle(deps) {
       && Date.parse(receipt.paidAt) >= Date.parse(order.createdAt);
   }
 
+  const confirmedFailure = (order, read) => read?.status === "FAILED" && !!order.payment.providerTransactionId
+    && read.providerTransactionId === order.payment.providerTransactionId && read.amountMinor === order.pricing.totalMinor;
   const requiresCausalBinding = (order) => order.returnTarget === "lk1game" || order.originalTarget != null;
 
   function trainingSelection(value) {
@@ -441,8 +443,9 @@ export function createResidencyLifecycle(deps) {
     };
   }
 
-  function paymentView(order) {
-    const payable = order.state === ORDER_STATES.PENDING_PAYMENT && order.payment.status === "PENDING";
+  function paymentView(order, linkVerified) {
+    const payable = order.state === ORDER_STATES.PENDING_PAYMENT && order.payment.status === "PENDING"
+      && (!requiresCausalBinding(order) || (linkVerified && iso(order.payment.expiresAt) && clock.now() < Date.parse(order.payment.expiresAt)));
     const recovery = recoveryView(order);
     return {
       status: order.payment.status === "DISPATCHING" ? "UNKNOWN" : order.payment.status,
@@ -463,7 +466,7 @@ export function createResidencyLifecycle(deps) {
     };
   }
 
-  function publicOrder(order) {
+  function publicOrder(order, linkVerified = false) {
     assertOrderShape(order);
     const recovery = recoveryView(order);
     const residency = order.residency ? {
@@ -500,7 +503,7 @@ export function createResidencyLifecycle(deps) {
         ? { baseValidUntil: order.renewalBaseValidUntil,
           minimumValidUntil: new Date(Date.parse(order.renewalBaseValidUntil) + term).toISOString() }
         : null,
-      payment: paymentView(order),
+      payment: paymentView(order, linkVerified),
       recovery,
       activation: {
         state: order.activation.state,
@@ -647,6 +650,10 @@ export function createResidencyLifecycle(deps) {
     const isBoundJoin = returnTarget === GAME_RETURN_TARGET && config.joinOriginalTarget === true
       && command.selection?.targetKind === "EXISTING_GAME";
     const isBoundCreate = returnTarget === GAME_RETURN_TARGET && config.createOriginalTarget === true && !isBoundJoin;
+    if (returnTarget === GAME_RETURN_TARGET && !isBoundJoin && !isBoundCreate
+      && (config.joinOriginalTarget === true || config.requireOriginalForSequentialReturn === true)) {
+      fail(400, "RESIDENCY_ORIGINAL_TARGET_INVALID", "Confirm a game on an enabled route");
+    }
     let selection = null;
     if (isBoundTournament) {
       selection = residencyTournamentSelection(command.selection, true);
@@ -683,7 +690,7 @@ export function createResidencyLifecycle(deps) {
         fail(409, "RESIDENCY_IDEMPOTENCY_CONFLICT", "The key was used for another request");
       }
       if (!await ownsOriginalTarget(order)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
-      return { order: publicOrder(order), idempotentReplay: true };
+      return { order: await recoverPaymentLink(order), idempotentReplay: true };
     }
 
     const replay = await store.findOrderByKey(tenantId, keyHash);
@@ -869,9 +876,12 @@ export function createResidencyLifecycle(deps) {
 
     let payment;
     try {
-      const dispatchBeforeMs = isBoundCreate ? Date.parse(originalTarget.startsAt) : undefined;
-      if (dispatchBeforeMs !== undefined && clock.now() >= dispatchBeforeMs) {
-        throw Object.assign(new Error("Original CREATE slot has started"), {
+      // CREATE admits equality at the 30-minute cutoff. The provider uses an exclusive bound.
+      const dispatchBeforeMs = !originalTarget ? undefined
+        : isBoundCreate ? Date.parse(originalTarget.startsAt) - 30 * 60_000 + 1
+        : Date.parse(isBoundTournament ? originalTarget.cutoffAt : originalTarget.startsAt);
+      if (dispatchBeforeMs !== undefined && !(clock.now() < dispatchBeforeMs)) {
+        throw Object.assign(new Error("Original activity deadline has passed"), {
           code: "RESIDENCY_ORIGINAL_TARGET_EXPIRED", outcome: "REJECTED",
         });
       }
@@ -881,7 +891,7 @@ export function createResidencyLifecycle(deps) {
         successUrl: paymentReturnUrl(returnTargets?.[returnTarget]?.successUrl, order),
         failUrl: paymentReturnUrl(returnTargets?.[returnTarget]?.failUrl, order),
         ...(dispatchBeforeMs === undefined ? {} : { dispatchBeforeMs }),
-        ...(requiresCausalBinding(order) ? { requireCausalPayment: true } : {}),
+        ...(requiresCausalBinding(order) ? { requireCausalPayment: true, requireConfirmedCard: !!order.originalTarget } : {}),
       });
     } catch (error) {
       const rejected = error?.outcome === "REJECTED";
@@ -978,7 +988,7 @@ export function createResidencyLifecycle(deps) {
       },
       activation: { ...order.activation, state: "NOT_STARTED" },
     });
-    return { order: publicOrder(updated), idempotentReplay: false };
+    return { order: publicOrder(updated, true), idempotentReplay: false };
   }
 
   /**
@@ -1005,7 +1015,7 @@ export function createResidencyLifecycle(deps) {
       read = await payments.read({
         tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
         amountMinor: order.pricing.totalMinor, providerTransactionId: order.payment.providerTransactionId,
-        ...(requiresCausalBinding(order) ? { requireCausalPayment: true } : {}),
+        ...(requiresCausalBinding(order) ? { requireCausalPayment: true, requireConfirmedCard: !!order.originalTarget } : {}),
       });
     } catch { return order; }
     if (read?.status === "PAID") {
@@ -1019,6 +1029,7 @@ export function createResidencyLifecycle(deps) {
       return activate(paid);
     }
     if (CONFIRMED_TERMINAL_PAYMENT.includes(read?.status)) {
+      if (requiresCausalBinding(order) && !confirmedFailure(order, read)) return order;
       return transition(order, ORDER_STATES.PAYMENT_FAILED, {
         payment: { ...order.payment, status: "FAILED", paymentUrl: null, lastCheckedAt: nowIso(), lastErrorCode: "PAYMENT_FAILED" },
       });
@@ -1042,6 +1053,31 @@ export function createResidencyLifecycle(deps) {
     assertOrderShape(order);
     if (!await ownsOriginalTarget(order)) fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     return order;
+  }
+
+  // A replay may recover the same pending checkout, never a cached or
+  // substituted bank link. A late read cannot override a concurrent settlement.
+  async function recoverPaymentLink(order) {
+    const view = publicOrder(order);
+    if (!requiresCausalBinding(order) || order.state !== ORDER_STATES.PENDING_PAYMENT
+      || order.payment.status !== "PENDING" || !order.payment.providerTransactionId
+      || !iso(order.payment.expiresAt) || clock.now() >= Date.parse(order.payment.expiresAt)) return view;
+    try {
+      const read = await payments.read({ tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
+        providerTransactionId: order.payment.providerTransactionId, amountMinor: order.pricing.totalMinor, requireCausalPayment: true, requireConfirmedCard: true });
+      if (!samePending(order, read)) return view;
+      const current = await store.getOrder(order.tenantId, order.userId, order.orderId, GROUP_ORDER_READ);
+      if (current && stable(current) === stable(order) && samePending(order, read)) return publicOrder(order, true);
+    } catch { /* Keep the original operation available for reconciliation. */ }
+    return view;
+  }
+
+  function samePending(order, read) {
+    return read?.status === "PENDING" && read.providerTransactionId === order.payment.providerTransactionId
+      && read.amountMinor === order.pricing.totalMinor && text(read.paymentUrl, 4096)
+      && (!order.payment.paymentUrl || read.paymentUrl === order.payment.paymentUrl)
+      && iso(read.expiresAt) && Date.parse(read.expiresAt) > clock.now()
+      && (!order.payment.expiresAt || Date.parse(order.payment.expiresAt) > clock.now());
   }
 
   async function getOrder(query) {
@@ -1185,7 +1221,7 @@ export function createResidencyLifecycle(deps) {
     if (!config.joinOriginalTarget || typeof store.claimJoinBooking !== "function") {
       fail(503, "RESIDENCY_JOIN_CLAIM_UNAVAILABLE", "Join claim authority is unavailable");
     }
-    const { view } = await resolveActivityReturn(order, { returnTarget: GAME_RETURN_TARGET });
+    const { view, proofExpiresAt } = await resolveActivityReturn(order, { returnTarget: GAME_RETURN_TARGET });
     if (!view.activeSubscriptionId) {
       const current = await store.getOrder(order.tenantId, order.userId, order.orderId, GROUP_ORDER_READ);
       const original = replay(current);
@@ -1217,6 +1253,7 @@ export function createResidencyLifecycle(deps) {
       const latest = await store.getOrder(order.tenantId, order.userId, order.orderId, GROUP_ORDER_READ);
       const result = replay(latest);
       return acknowledged && result.operationId === attempt.operationId && latest.revision === order.revision + 1
+        && clock.now() < Math.min(Date.parse(target.startsAt), Date.parse(proofExpiresAt))
         ? { ...result, claim: attempt, revision: latest.revision } : result;
     } catch { return replay(null); }
   }
@@ -1252,20 +1289,40 @@ export function createResidencyLifecycle(deps) {
     };
   }
 
-  async function resolveActivityReturn(order, query, readActivation = activation.read) {
+  async function resolveActivityReturn(order, query, readQuote) {
     const noWriteRead = { readConcern: { level: "majority" }, maxTimeMS: 2000 };
     const original = order.originalTarget;
     if (!original || order.returnTarget !== query.returnTarget) {
       fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     }
-    const view = publicOrder(order);
+    const view = await recoverPaymentLink(order);
     const originalTarget = publicSelection(original);
     const create = original.targetKind === "NEW_GAME";
     const join = original.targetKind === "EXISTING_GAME";
+    // A previous continuation may itself have taken the last seat. Never turn its
+    // existence into a new entitlement or require the original slot to still be free.
+    if (query.returnTarget === GAME_RETURN_TARGET && (Object.hasOwn(order, "createC06") || Object.hasOwn(order, "joinC06"))) {
+      const mode = create ? "create" : "join";
+      const attempt = create && validCreateTarget(original) && original.createOffer ? order.createC06
+        : join && validJoinTarget(original) ? ownedJoinAttempt(order) : null;
+      const verified = !!attempt && !(order.createC06 && order.joinC06)
+        && view.state === ORDER_STATES.ACTIVE && view.payment.status === "PAID" && !view.recovery.required
+        && hasCausalPaymentBinding(order, order.payment) && attempt.schemaVersion === 1
+        && attempt.operationId === "lk-split-" + mode + "-" + order.orderId.replaceAll("-", "")
+        && attempt.paymentRef === order.orderId && attempt.targetDigest === original.targetDigest
+        && (!create || attempt.offerDigest === original.createOffer.digest)
+        && uuid(attempt.clientSubscriptionId) && attempt.clientSubscriptionId === order.activation.clientSubscriptionId
+        && attempt.purchaseTransactionId === order.payment.providerTransactionId
+        && iso(attempt.claimedAt) && Date.parse(attempt.claimedAt) >= Date.parse(order.payment.paidAt)
+        && Date.parse(attempt.claimedAt) < Date.parse(original.startsAt);
+      return { view: { ...view, originalTarget, activeSubscriptionId: null,
+        continuation: verified ? { mode, operationId: attempt.operationId, clientSubscriptionId: attempt.clientSubscriptionId,
+          ...(join ? { exerciseId: attempt.exerciseId } : {}) } : { state: "UNKNOWN" } }, activation: null };
+    }
     const tournament = order.returnTarget === TOURNAMENT_RETURN_TARGET;
     const resolveTarget = create ? targets?.resolveGameCreate : join ? targets?.resolveGameJoin
       : tournament ? targets?.resolveTournament : targets?.resolveTraining;
-    let activeSubscriptionId = null, confirmedActivation = null, joinActivity = join ? { state: "UNKNOWN" } : null;
+    let proofExpiresAt = null, activeSubscriptionId = null, confirmedActivation = null, joinActivity = join ? { state: "UNKNOWN" } : null;
     let createActivity = create && view.state === ORDER_STATES.ACTIVE && view.payment.status === "PAID"
       && Date.parse(original.startsAt) <= clock.now() ? { state: "UNAVAILABLE" } : undefined;
     const targetCutoff = Date.parse(tournament ? original.cutoffAt : original.startsAt);
@@ -1273,15 +1330,17 @@ export function createResidencyLifecycle(deps) {
       && targetCutoff > clock.now() && view.state === ORDER_STATES.ACTIVE
       && view.payment.status === "PAID" && !view.recovery.required && uuid(order.activation.clientSubscriptionId)
       && hasCausalPaymentBinding(order, order.payment)
-      && typeof resolveTarget === "function" && typeof readActivation === "function") {
+      && typeof resolveTarget === "function" && typeof activation.readPaidRight === "function") {
       const binding = { productId: order.product.productId, providerTransactionId: order.payment.providerTransactionId,
         paidAt: order.payment.paidAt };
       try {
-        const [selected, payment, instance, current] = await Promise.all([
+        const [selected, payment, instance, current, quote] = await Promise.all([
           join || create || tournament ? null : resolveTarget(originalTarget),
-          payments.read({ ...binding, amountMinor: order.pricing.totalMinor, requireCausalPayment: true }),
+          payments.read({ ...binding, amountMinor: order.pricing.totalMinor, requireCausalPayment: true, requireConfirmedCard: true }),
           activation.findInstance({ ...binding, requireCausalBinding: true }),
-          readActivation.call(activation, { ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
+          activation.readPaidRight({ ...binding, clientSubscriptionId: order.activation.clientSubscriptionId }),
+          !readQuote ? null : readQuote.call(activation, { ...binding,
+            clientSubscriptionId: order.activation.clientSubscriptionId }),
         ]);
         const activityEnd = Date.parse(original.startsAt) + original.durationMinutes * 60_000;
         let now = clock.now();
@@ -1290,14 +1349,18 @@ export function createResidencyLifecycle(deps) {
           && payment.amountMinor === order.pricing.totalMinor
           && instance?.clientSubscriptionId === order.activation.clientSubscriptionId
           && current?.state === "ACTIVE" && current.validFrom === order.payment.paidAt
+          && iso(current.proofExpiresAt) && Date.parse(current.proofExpiresAt) > now
+          && (!readQuote || (quote?.state === "ACTIVE"
+            && quote.validFrom === current.validFrom && quote.validUntil === current.validUntil))
           && current.validFrom === view.residency?.validFrom && current.validUntil === view.residency?.validUntil
           && Date.parse(current.validFrom) <= now && Date.parse(current.validUntil) > now
           && Date.parse(current.validUntil) >= activityEnd;
+        if (exactRight) proofExpiresAt = current.proofExpiresAt;
         if (exactRight && create) {
           createActivity = { state: "UNKNOWN" };
           const slot = await resolveTarget(originalTarget);
           const latest = await store.getOrder(order.tenantId, order.userId, order.orderId, noWriteRead);
-          if (latest && stable(latest) === stable(order) && Date.parse(current.validUntil) > clock.now()) {
+          if (latest && stable(latest) === stable(order) && Date.parse(current.proofExpiresAt) > clock.now()) {
             if (slot?.state === "UNAVAILABLE" || slot?.state === "UNKNOWN") createActivity = { state: slot.state };
             const sameTarget = slot?.providerClientId === original.providerClientId
               && stable(residencyCreateSelection(slot)) === stable(originalTarget);
@@ -1330,15 +1393,15 @@ export function createResidencyLifecycle(deps) {
               joinActivity = { state: "PRICE_CHANGED", basePriceMinor: target.basePriceMinor, currency: "RUB" };
             } else joinActivity = { state: "UNAVAILABLE" };
           }
-          if (sameTarget && targetCutoff > now && Date.parse(current.validUntil) > now) {
+          if (sameTarget && targetCutoff > now && Date.parse(current.proofExpiresAt) > now) {
             activeSubscriptionId = order.activation.clientSubscriptionId;
-            confirmedActivation = current;
+            confirmedActivation = quote ?? current;
           }
         }
       } catch { /* Continue recovering the owned order without a booking entitlement. */ }
     }
     return { view: { ...view, originalTarget, activeSubscriptionId, ...(join ? { joinActivity } : {}),
-      ...(createActivity ? { createActivity } : {}) }, activation: confirmedActivation };
+      ...(createActivity ? { createActivity } : {}) }, activation: confirmedActivation, proofExpiresAt };
   }
 
   async function claimCreateContinuation(query, body) {
@@ -1360,7 +1423,8 @@ export function createResidencyLifecycle(deps) {
     if (typeof store.claimCreateContinuation !== "function" || !config.createOriginalTarget) {
       fail(503, "RESIDENCY_CREATE_LINK_UNAVAILABLE", "The original create flow is not configured");
     }
-    const { activeSubscriptionId, createActivity } = await getActivityReturn({ ...query, returnTarget: GAME_RETURN_TARGET, verifyCreateRight: true });
+    const { view: { activeSubscriptionId, createActivity }, proofExpiresAt } = await resolveActivityReturn(order,
+      { ...query, returnTarget: GAME_RETURN_TARGET, verifyCreateRight: true });
     if (!activeSubscriptionId && hasOriginalAttempt(await store.getOrder(order.tenantId, order.userId, order.orderId, readOptions))) {
       return pending;
     }
@@ -1383,7 +1447,8 @@ export function createResidencyLifecycle(deps) {
       offerDigest: target.createOffer.digest, clientSubscriptionId: activeSubscriptionId,
       purchaseTransactionId: order.payment.providerTransactionId, claimedAt: nowIso() };
     try {
-      if (await store.claimCreateContinuation(order, attempt)) return { ...pending, granted: true };
+      if (await store.claimCreateContinuation(order, attempt) && clock.now() <= Date.parse(start) - 30 * 60_000
+        && clock.now() < Date.parse(proofExpiresAt)) return { ...pending, granted: true };
     } catch { /* An uncertain claim permits only readback. */ }
     return pending;
   }
@@ -1431,7 +1496,7 @@ export function createResidencyLifecycle(deps) {
 
   async function getPayment(query) {
     const order = await requireOrder(query);
-    const view = publicOrder(order);
+    const view = await recoverPaymentLink(order);
     return { ...paymentPayload(view), state: view.state, paymentStatus: view.payment.status,
       paymentUrl: view.payment.paymentUrl };
   }
@@ -1822,6 +1887,20 @@ export function createResidencyLifecycle(deps) {
       return retryActivation(order, paymentConfirmed,
         { state: "PENDING", lastErrorCode: "INSTANCE_BEFORE_ORDER" }, recovering);
     }
+    if (order.originalTarget) {
+      // The bank return is not an activation command. Even a lost response
+      // or a restart can only read the original pair from CUP.
+      let proof;
+      try {
+        proof = await activation.readPaidRight({ clientSubscriptionId: instance.clientSubscriptionId,
+          providerTransactionId: order.payment.providerTransactionId, paidAt: order.payment.paidAt });
+      } catch { /* Automatic activation can lag the payment. */ }
+      if (proof?.state !== "ACTIVE" || proof.validFrom !== order.payment.paidAt
+        || !iso(proof.proofExpiresAt) || Date.parse(proof.proofExpiresAt) <= clock.now()) {
+        return retryActivation(order, paymentConfirmed, { state: "PENDING", lastErrorCode: "ACTIVATION_CONTEXT_UNAVAILABLE" }, recovering);
+      }
+      return recordActivation(order, instance, proof, paymentConfirmed);
+    }
     // A crash or a lost response may have left a refresh that already executed. The
     // durable marker (IN_FLIGHT or UNKNOWN) must survive every inconclusive answer:
     // read the CUP context without refresh first and finalize from it. Only an explicit
@@ -1923,7 +2002,11 @@ export function createResidencyLifecycle(deps) {
       fail(404, "RESIDENCY_ORDER_NOT_FOUND", "Order not found");
     }
 
-    if (eventId && order.events.some((event) => event.eventId === eventId)) {
+    // Bank returns reuse their event ID while the provider and CUP catch up.
+    // Re-read an unresolved original without dispatching another command.
+    if (eventId && order.events.some((event) => event.eventId === eventId)
+      && !(order.originalTarget && [ORDER_STATES.PENDING_PAYMENT, ORDER_STATES.PAID,
+        ORDER_STATES.ACTIVATION_PENDING].includes(order.state))) {
       return { order: publicOrder(order), idempotentReplay: true };
     }
     if (requiresCausalBinding(order) && !text(order.payment.providerTransactionId, 128)
@@ -2007,11 +2090,12 @@ export function createResidencyLifecycle(deps) {
         tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
         amountMinor: order.pricing.totalMinor,
         providerTransactionId: order.payment.providerTransactionId,
-        ...(requiresCausalBinding(order) ? { requireCausalPayment: true } : {}),
+        ...(requiresCausalBinding(order) ? { requireCausalPayment: true, requireConfirmedCard: !!order.originalTarget } : {}),
       });
     } catch { return failClosedRead(); }
     if (!read || !["PAID", "PENDING", "FAILED", "UNKNOWN"].includes(read.status)) return failClosedRead();
 
+    if (read.status === "FAILED" && requiresCausalBinding(order) && !confirmedFailure(order, read)) return failClosedRead();
     if (read.status === "PAID") {
       if (requiresCausalBinding(order) && (!hasCausalPaymentBinding(order, read)
         || read.providerTransactionId !== order.payment.providerTransactionId)) return failClosedRead();
@@ -2080,6 +2164,7 @@ export function createResidencyLifecycle(deps) {
       return { order: publicOrder(order), idempotentReplay: false };
     }
     if (read.status === "PENDING") {
+      if (requiresCausalBinding(order) && !samePending(order, read)) return failClosedRead();
       const pending = await transition(order, ORDER_STATES.PENDING_PAYMENT, {
         payment: {
           ...order.payment,
@@ -2090,7 +2175,7 @@ export function createResidencyLifecycle(deps) {
         },
         events: appendEvent(order, eventId),
       });
-      return { order: publicOrder(pending), idempotentReplay: false };
+      return { order: publicOrder(pending, samePending(pending, read)), idempotentReplay: false };
     }
     const unknown = await transition(order, ORDER_STATES.PENDING_PAYMENT, {
       payment: { ...order.payment, status: "UNKNOWN", lastCheckedAt: nowIso(), lastErrorCode: "PAYMENT_STATUS_UNKNOWN" },
@@ -2100,7 +2185,7 @@ export function createResidencyLifecycle(deps) {
   }
 
   function appendEvent(order, eventId) {
-    if (!eventId) return order.events;
+    if (!eventId || order.events.some(event => event.eventId === eventId)) return order.events;
     const events = order.events.concat({ eventId, at: nowIso() });
     return events.slice(-50);
   }
@@ -2131,6 +2216,7 @@ export function createResidencyLifecycle(deps) {
         read = await payments.read({
           tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
           amountMinor: order.pricing.totalMinor, providerTransactionId: order.payment.providerTransactionId,
+          ...(requiresCausalBinding(order) ? { requireCausalPayment: true, requireConfirmedCard: !!order.originalTarget } : {}),
         });
       } catch {
         fail(503, "RESIDENCY_PAYMENT_STATUS_UNAVAILABLE", "Payment status is unavailable; retry before cancelling");
@@ -2138,7 +2224,7 @@ export function createResidencyLifecycle(deps) {
       if (read?.status === "PAID") {
         fail(409, "RESIDENCY_ORDER_PAID", "A paid order requires activation or review");
       }
-      if (read?.status === "PENDING" || read?.status === "UNKNOWN" || !read) {
+      if (requiresCausalBinding(order) ? !confirmedFailure(order, read) : !read || ["PENDING", "UNKNOWN"].includes(read.status)) {
         fail(409, "RESIDENCY_PAYMENT_STATUS_UNKNOWN", "Payment status is unresolved; retry later or contact support");
       }
     } else if (order.payment.status === "PENDING") {
