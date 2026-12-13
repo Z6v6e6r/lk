@@ -30,7 +30,7 @@ export function addResidencyJoinCheckout(flow) {
   const receiptCheck = "      if (!c06JoinReceipt) return finishError";
   if (router.func.split(anchor).length !== 2 || router.func.split(receiptCheck).length !== 2) throw new Error("C06 join receipt anchor drift");
   router.func = router.func.replace(receiptCheck, () => `      const owner = msg._residencyJoinCustody;
-      if (owner && (owner.operationId !== ctx.operationId || owner.providerClientId !== ctx.actorClientId
+      if (!owner || (owner.operationId !== ctx.operationId || owner.providerClientId !== ctx.actorClientId
         || owner.exerciseId !== ctx.exerciseId || owner.gameId !== c06JoinReceipt?.gameId
         || owner.paymentRef !== c06JoinReceipt?.paymentRef || owner.clientSubscriptionId !== ctx.clientSubscriptionId)) {
         return finishError(ctx, 409, "Исходная игра или право изменились", {code: "RESIDENCY_JOIN_TARGET_CHANGED"});

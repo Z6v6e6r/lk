@@ -60,7 +60,7 @@ export type LifecycleJoinSelection = { targetKind: "EXISTING_GAME"; gameId: stri
 
 export function parseLifecycleJoinSelection(value: unknown): LifecycleJoinSelection | null {
   const row = record(value);
-  if (row?.targetKind !== "EXISTING_GAME" || typeof row.gameId !== "string" || !UUID.test(row.gameId)
+  if (row?.targetKind !== "EXISTING_GAME" || typeof row.gameId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(row.gameId)
     || typeof row.startsAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+03:00$/.test(row.startsAt)
     || (row.durationMinutes !== 60 && row.durationMinutes !== 90 && row.durationMinutes !== 120)) return null;
   const start = Date.parse(row.startsAt);
@@ -421,8 +421,8 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
   }
 
   const client = {
-    async readPilotAccess(signal?: AbortSignal, sequential = false): Promise<LifecycleResult<{ canCreate: boolean; sequentialTraining?: true; sequentialGames?: true; sequentialJoinOnly?: true; sequentialCreateOnly?: true }>> {
-      const result = await call("/lk/residency/pilot-access" + (sequential ? "?purpose=sequential" : ""), { method: "GET", signal });
+    async readPilotAccess(signal?: AbortSignal, sequential = false, game = false): Promise<LifecycleResult<{ canCreate: boolean; sequentialTraining?: true; sequentialGames?: true; sequentialJoinOnly?: true; sequentialCreateOnly?: true }>> {
+      const result = await call("/lk/residency/pilot-access" + (sequential ? "?purpose=sequential" : ""), { method: "GET", signal, ...(game ? { returnTarget: "lk1game" } : {}) });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const body = record(result.data);
       return body?.schemaVersion === 1 && typeof body.canCreate === "boolean"
@@ -467,7 +467,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
     },
 
     async readPurchaseAttempt(idempotencyKey: string, signal?: AbortSignal, returnTarget?: string): Promise<LifecycleResult<{
-      order: LifecycleOrder; activeSubscriptionId: string | null; originalTarget: LifecycleTrainingSelection | null; createActivity?: CreateActivity;
+      order: LifecycleOrder; activeSubscriptionId: string | null; originalTarget: LifecycleTrainingSelection | null; gameTarget?: SubscriptionPriceTarget; createActivity?: CreateActivity;
     }>> {
       const result = await call("/lk/residency/orders?state=attempt", { method: "GET", idempotencyKey, signal, returnTarget });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
@@ -475,13 +475,15 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       const body = record(result.data);
       const id = body?.activeSubscriptionId;
       const originalTarget = parseLifecycleTrainingSelection(body?.originalTarget);
+      const gameTarget = parseCreateSelection(body?.originalTarget) ?? parseLifecycleJoinSelection(body?.originalTarget);
+      if (returnTarget === "lk1game" && !gameTarget) return invalid(result);
       return order && (id === null || typeof id === "string" && UUID.test(id))
-        ? { ok: true, value: { order, activeSubscriptionId: id, originalTarget,
+        ? { ok: true, value: { order, activeSubscriptionId: id, originalTarget, ...(gameTarget ? { gameTarget } : {}),
             ...(parseCreateActivity(body?.createActivity) ? { createActivity: parseCreateActivity(body?.createActivity)! } : {}) } } : invalid(result);
     },
 
     async readCreateReturn(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<{
-      order: LifecycleOrder; target: LifecycleCreateSelection; activeSubscriptionId: string | null; activity: CreateActivity | null;
+      order: LifecycleOrder; target: LifecycleCreateSelection; hasContinuation?: true; activeSubscriptionId: string | null; activity: CreateActivity | null;
     }>> {
       const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal, returnTarget: "lk1game" });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
@@ -490,7 +492,8 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       const target = parseCreateSelection(body?.originalTarget);
       const id = body?.activeSubscriptionId;
       return order?.orderId === orderId && target && (id === null || typeof id === "string" && UUID.test(id))
-        ? { ok: true, value: { order, target, activeSubscriptionId: id, activity: parseCreateActivity(body?.createActivity) } }
+        ? { ok: true, value: { order, target, activeSubscriptionId: id, activity: parseCreateActivity(body?.createActivity),
+            ...(body?.continuation !== undefined ? { hasContinuation: true as const } : {}) } }
         : invalid(result);
     },
 
@@ -508,7 +511,7 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
     },
 
     async readJoinReturn(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<{
-      order: LifecycleOrder; activeSubscriptionId: string | null; target: LifecycleJoinSelection; basePriceMinor: number | null;
+      order: LifecycleOrder; activeSubscriptionId: string | null; target: LifecycleJoinSelection; hasContinuation?: true; basePriceMinor: number | null;
     }>> {
       const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId), { method: "GET", signal, returnTarget: "lk1game" });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
@@ -522,7 +525,8 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
         && typeof price === "number" && Number.isSafeInteger(price) && price > 0 && price <= 1_000_000 ? price : null;
       return order?.orderId === orderId && order.mode === "NEW" && target
         && (id === null || typeof id === "string" && UUID.test(id) && basePriceMinor !== null)
-        ? { ok: true, value: { order, target, activeSubscriptionId: id, basePriceMinor } } : invalid(result);
+        ? { ok: true, value: { order, target, activeSubscriptionId: id, basePriceMinor,
+            ...(body?.continuation !== undefined ? { hasContinuation: true as const } : {}) } } : invalid(result);
     },
 
     async getOrder(orderId: string, signal?: AbortSignal): Promise<LifecycleResult<LifecycleOrder>> {
@@ -568,12 +572,13 @@ export function createResidencyLifecycleClient(transport: LifecycleTransport) {
       return parsed ? { ok: true, value: parsed } : invalid(result);
     },
 
-    async reconcile(orderId: string, input: { idempotencyKey: string; eventId: string; signal?: AbortSignal }): Promise<LifecycleResult<{ order: LifecycleOrder; retryable: boolean; reviewRequired: boolean }>> {
+    async reconcile(orderId: string, input: { idempotencyKey: string; eventId: string; signal?: AbortSignal; returnTarget?: string }): Promise<LifecycleResult<{ order: LifecycleOrder; retryable: boolean; reviewRequired: boolean }>> {
       const result = await call("/lk/residency/orders/" + encodeURIComponent(orderId) + "/reconcile", {
         method: "POST",
         idempotencyKey: input.idempotencyKey,
         signal: input.signal,
         body: { eventId: input.eventId },
+        returnTarget: input.returnTarget,
       });
       if (!okStatus(result.status)) return { ok: false, failure: failure(result) };
       const parsed = orderEnvelope(result.data);

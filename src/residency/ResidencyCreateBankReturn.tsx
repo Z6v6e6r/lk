@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { bookingStorefrontPath } from "../components/booking-storefront/bookingStorefrontRoute";
 import { checkoutSessionIdentity } from "../components/subscription-storefront/zeroCheckoutSession";
-import { parseCreateActivity, parseLifecycleJoinSelection, parseLifecycleOrder, type CreateActivity, type LifecycleOrder } from "./residencyLifecycleClient";
+import { apiFetchPadelGameByPaymentRef, apiFetchProfile, getServ2Origin, request } from "../utils/apiClient";
+import { originalCreateInvoice } from "../components/games/residencyCreateDraft";
+import { parseCreateSelection, parseCreateActivity, parseLifecycleJoinSelection, parseLifecycleOrder, type CreateActivity, type LifecycleOrder } from "./residencyLifecycleClient";
 import { residencyLifecycleClient, residencyLifecycleTransport } from "./residencyLifecycleTransport";
 import { activeTrainingOrder, GAME_BANK_TARGET, RESIDENCY_CREATE_ORDER_RETURN, joinOrderReturnUrl } from "./residencyTrainingSequence";
 import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
@@ -15,24 +18,9 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function readOriginalStart(value: unknown): string | null {
-  const target = record(value);
-  if (target?.targetKind !== "NEW_GAME" || typeof target.slotId !== "string"
-    || !/^[A-Za-z0-9._:-]{1,200}$/.test(target.slotId)
-    || ![target.stationId, target.roomId, target.masterServiceId].every(isUuid)
-    || !Array.isArray(target.subServiceIds) || target.subServiceIds.length < 1 || target.subServiceIds.length > 20
-    || !target.subServiceIds.every(isUuid)
-    || new Set(target.subServiceIds.map(id => id.toLowerCase())).size !== target.subServiceIds.length
-    || ![60, 90, 120].some(duration => duration === target.durationMinutes)
-    || (target.shareCount !== 2 && target.shareCount !== 4)
-    || typeof target.startsAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+03:00$/.test(target.startsAt)) return null;
-  const start = Date.parse(target.startsAt);
-  return Number.isFinite(start) && new Date(start + 3 * 3600000).toISOString().slice(0, 19) === target.startsAt.slice(0, 19)
-    ? target.startsAt : null;
-}
-
 type View = { kind: "login" | "unavailable" | "retry" | "loading" } | {
   kind: "order"; startsAt: string; state: LifecycleOrder["state"]; payment: LifecycleOrder["payment"]["status"]; active: boolean;
+  existing?: true; invoice?: ReturnType<typeof originalCreateInvoice>;
   gameUrl: string | null; join: boolean; priceChanged: boolean; activity: CreateActivity | null;
 };
 
@@ -46,13 +34,37 @@ async function readOrder(orderId: string, signal: AbortSignal): Promise<View> {
   const order = parseLifecycleOrder(result.data);
   const body = record(result.data);
   const join = parseLifecycleJoinSelection(body?.originalTarget);
-  const startsAt = join?.startsAt ?? readOriginalStart(body?.originalTarget);
+  const create = parseCreateSelection(body?.originalTarget);
+  const startsAt = join?.startsAt ?? create?.startsAt;
   const right = body?.activeSubscriptionId;
   if (order?.orderId !== orderId || order.mode !== "NEW" || !startsAt || (right !== null && !isUuid(right))) {
     return { kind: "unavailable" };
   }
-  const active = isUuid(right) && (join ? activeTrainingOrder({ orderId, startsAt: Date.parse(startsAt) }, order)
-    : order.state === "ACTIVE" && order.payment.status === "PAID" && !order.recovery.required);
+  if (body?.continuation !== undefined) {
+    const view: Extract<View, { kind: "order" }> = { kind: "order", existing: true, startsAt, state: order.state,
+      payment: order.payment.status, active: false, join: !!join, priceChanged: false, activity: null, gameUrl: null };
+    const attempt = record(body.continuation);
+    const mode = join ? "join" : "create";
+    const operationId = "lk-split-" + mode + "-" + orderId.replaceAll("-", "");
+    if (right !== null || order.state !== "ACTIVE" || order.payment.status !== "PAID" || order.recovery.required
+      || attempt?.mode !== mode || attempt.operationId !== operationId || !isUuid(attempt.clientSubscriptionId)) return view;
+    if (join && import.meta.env.VITE_LK1_BOOKING_JOIN === "true") {
+      view.gameUrl = joinOrderReturnUrl(orderId, join.gameId) + "&phJoinSettlement=1";
+    }
+    if (create && import.meta.env.VITE_LK1_BOOKING_CREATE === "true") {
+      const [profile, draft, receipt] = await Promise.all([
+        apiFetchProfile(signal, { clubLevel: false }),
+        apiFetchPadelGameByPaymentRef(orderId, [], { mode: "paymentRef" }),
+        request<unknown>("/lk/games/split/create-result?" + new URLSearchParams({ operationId }), {
+          method: "GET", baseUrl: getServ2Origin() || "", auth: true, retries: 0, cache: "no-store", signal }),
+      ]);
+      if (profile.data?.id && !profile.error && draft.data && !draft.error && !receipt.error && receipt.status === 200) {
+        view.invoice = originalCreateInvoice(create, orderId, attempt.clientSubscriptionId, profile.data.id, draft.data, receipt.data);
+      }
+    }
+    return view;
+  }
+  const active = isUuid(right) && activeTrainingOrder({ orderId, startsAt: Date.parse(startsAt) }, order);
   const priceChanged = record(body?.joinActivity)?.state === "PRICE_CHANGED";
   return {
     kind: "order", startsAt, state: order.state, payment: order.payment.status,
@@ -75,6 +87,8 @@ function status(view: View): string {
   if (view.kind === "retry") return "Не удалось проверить заказ. Обновите страницу позже.";
   if (view.kind === "loading") return "Проверяем исходный заказ…";
   if (view.kind !== "order") return "";
+  if (view.existing) return view.invoice ? "Игра ожидает оплаты. Можно открыть исходный счёт."
+    : "Оформление уже начато. Проверьте статус исходной записи. Не оплачивайте повторно.";
   if (view.state === "ACTIVE" && view.activity?.state === "UNAVAILABLE") return "Исходный слот недоступен. Резидентство действует.";
   if (view.state === "ACTIVE" && view.activity?.state === "PRICE_CHANGED") return "Цена исходного слота изменилась. Резидентство действует.";
   if (view.active) return "Резидентство для выбранной игры подтверждено.";
@@ -105,7 +119,7 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
 
   const view: View = !orderId ? { kind: "unavailable" } : !identity ? { kind: "login" }
     : readback?.orderId === orderId && readback.identity === identity ? readback.view : { kind: "loading" };
-  const canReconcile = view.kind === "order" && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(view.state);
+  const canReconcile = view.kind === "order" && !view.existing && ["PENDING_PAYMENT", "PAID", "PAID_ACTIVATION_PENDING"].includes(view.state);
 
   async function reconcile() {
     if (!orderId || !identity || !canReconcile || reconciling || checkoutSessionIdentity() !== identity) return;
@@ -114,7 +128,7 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
     reconcileAttempt.current = { orderId, identity, key };
     setReconciling(true);
     try {
-      const result = await residencyLifecycleClient.reconcile(orderId, { idempotencyKey: key, eventId: key });
+      const result = await residencyLifecycleClient.reconcile(orderId, { idempotencyKey: key, eventId: key, returnTarget: GAME_BANK_TARGET });
       if (result.ok) reconcileAttempt.current = null;
     } finally {
       setReconciling(false);
@@ -131,13 +145,21 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
         onClick={() => void reconcile().catch(() => undefined)}>Проверить исходный заказ</button>}
       {view.kind === "order" && view.gameUrl && <a className="ph-button ph-button--primary"
         href={appendCurrentAuthModeToNavigableUrl(view.gameUrl).href}>Вернуться к исходной игре</a>}
-      {view.kind === "order" && view.join && view.state === "ACTIVE" && !view.active
-        && <a href={appendCurrentAuthModeToNavigableUrl("/games").href}>Выбрать другую игру</a>}
+      {view.kind === "order" && view.existing && <>
+        {view.invoice && <button className="ph-residency-cta" type="button" onClick={() => {
+          if (view.invoice && identity && checkoutSessionIdentity() === identity && Date.now() < view.invoice.expires) {
+            window.location.assign(view.invoice.url);
+          } else { setReadback(null); reload(current => current + 1); }
+        }}>Открыть исходный счёт</button>}
+        <button type="button" onClick={() => { setReadback(null); reload(current => current + 1); }}>Проверить запись</button>
+      </>}
+      {view.kind === "order" && !view.existing && view.join && view.state === "ACTIVE" && !view.active
+        && <a href={appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-list")).href}>Выбрать другую игру</a>}
 
       {view.kind === "order" && view.active && view.activity?.state === "AVAILABLE" && orderId && <>
         <p>Текущая стоимость доли {new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" })
           .format(view.activity.basePriceMinor / 100)}</p>
-        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create?" +
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-booking") + "&" +
           new URLSearchParams({ [RESIDENCY_CREATE_ORDER_RETURN]: orderId })).href}>Вернуться к исходному слоту</a>
       </>}
       {view.kind === "order" && view.state === "ACTIVE" && view.activity?.state === "PRICE_CHANGED" &&
@@ -145,7 +167,7 @@ export function ResidencyCreateBankReturn({ orderId: reference }: { orderId: str
           .format(view.activity.basePriceMinor / 100)}</p>}
       {view.kind === "order" && view.state === "ACTIVE" &&
         (view.activity?.state === "UNAVAILABLE" || view.activity?.state === "PRICE_CHANGED") &&
-        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl("/game_create").href}>Выбрать другой слот</a>}
+        <a className="ph-residency-cta" href={appendCurrentAuthModeToNavigableUrl(bookingStorefrontPath("game-booking")).href}>Выбрать другой слот</a>}
     </article>
   </main>;
 }

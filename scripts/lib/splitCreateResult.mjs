@@ -102,7 +102,8 @@ export function createSplitCreateResultProtocol() {
       const amount = op.lk1.decision.benefit.finalPriceMinor;
       const checkout = op.lk1.checkout;
       if (isSequentialResidency(op) && amount > 0
-        && (!(s.expiresAt > now) || !(instant(op.createReceipt?.deadlineAt) > now))) {
+        && (!(s.expiresAt > now) || !(instant(op.createReceipt?.deadlineAt) > now)
+          || 'lk-split-create-' + op.createReceipt.paymentRef.replaceAll('-', '') !== s.binding.operationId)) {
         return pending(s, 'SPLIT_CREATE_RESULT_TRANSACTION_UNVERIFIED');
       }
       // Whitelist only. No actor data, quote, credentials, raw provider row or headers.
@@ -119,7 +120,8 @@ export function createSplitCreateResultProtocol() {
         shareAmountMinor: op.lk1.target.basePriceMinor, shareAmount: op.lk1.target.basePriceMinor / 100,
         paymentUrl: checkout?.paymentUrl || null, transactionId: checkout?.transactionId || null,
         subscriptionVisitCount: op.lk1.decision.subscriptionVisitCount,
-        deadlineAt: op.createReceipt?.deadlineAt || null,
+        deadlineAt: s.expiresAt ? new Date(Math.min(instant(op.createReceipt.deadlineAt), s.expiresAt)).toISOString()
+          : op.createReceipt?.deadlineAt || null,
         assembleDeadlineAt: new Date(instant(s.binding.fromTime) - 24 * 60 * 60_000).toISOString(),
         directionId: op.lk1.createPayload.directionId, exerciseTypeId: op.lk1.createPayload.typeId,
       } } };

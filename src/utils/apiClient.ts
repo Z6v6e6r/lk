@@ -3273,6 +3273,7 @@ export interface PadelGameRecord {
     durationMinutes: number | null;
     studioId?: string | null;
     roomId?: string | null;
+    slotId?: string | null;
     masterServiceId?: string | null;
     bookingId?: string | null;
     bookingIds?: string[];
@@ -6703,6 +6704,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
             ]),
             studioId: pickString(bookingPayload, ["studioId", "stationId"]),
             roomId: pickString(bookingPayload, ["roomId", "courtId"]),
+            slotId: pickString(bookingPayload, ["slotId"]),
             masterServiceId: pickString(bookingPayload, ["masterServiceId", "master_service_id"]),
             bookingId: pickString(bookingPayload, ["bookingId", "id"]),
             bookingIds: uniqueIds(
@@ -9310,8 +9312,8 @@ async function requestPadelSplitPayment(
 
   try {
     const response = await runWithAbortTimeout(
-      (splitRequest.path.includes("/split/join?") || splitRequest.path.includes("/split/sequential-join?"))
-        && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
+      (splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID)
+        || splitRequest.path.includes("/split/sequential-join?")
         ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
@@ -9401,6 +9403,7 @@ async function requestPadelSplitSequentialJoin(
   if (!session) return padelSplitJoinAuthChanged();
   const attempts = getSplitJoinAttempts();
   const attempt = attempts.begin(operationId, params.paymentRef || "");
+  if (params.residencyOrderId && attempt.paymentRef !== params.residencyOrderId) return padelSplitJoinAuthChanged();
   if (!attempt.recoveryOnly) {
     let first: ApiResult<unknown> | null = null;
     try {
@@ -9459,6 +9462,7 @@ async function readPadelSplitSequentialJoin(
     || row.clientSubscriptionId !== params.clientSubscriptionId
     || (params.residencyOrderId && row.paymentRef !== params.residencyOrderId)
     || typeof row.paymentRef !== "string" || !/^[A-Za-z0-9._:-]{1,200}$/.test(row.paymentRef)) return pending();
+  if (row.settlementState === "PAID") return pending();
   const result = normalizePadelSplitPaymentResult(row);
   if (!result || !hasDeterministicSubscriptionDecision(result, "subscription", {
     action: "join", paymentRef: row.paymentRef, operationId, gameId, exerciseId: params.exerciseId,
@@ -9527,7 +9531,7 @@ async function requestPadelSplitCreateWithPendingPoll(
   const attempt = options?.recoveryOnly
     ? { paymentRef: splitCreateAttempts.paymentRef(splitRequest.operationId), recoveryOnly: true }
     : splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
-  if (!attempt.paymentRef) return retryRequired();
+  if (!attempt.paymentRef || (params.residencyOrderId && attempt.paymentRef !== params.residencyOrderId)) return retryRequired();
   params = { ...params, paymentRef: attempt.paymentRef };
   let response: ApiResult<unknown>;
   try {
@@ -9559,6 +9563,10 @@ async function requestPadelSplitCreateWithPendingPoll(
     }), options?.signal), {
     signal: options?.signal, session: readAuthToken, delaysMs: options?.delaysMs, wait: options?.wait,
   });
+  if (params.residencyOrderId && recovered.status === 200
+    && (!isRecord(recovered.data) || recovered.data.paymentRef !== params.residencyOrderId)) {
+    return pendingSplitCreateResult(splitRequest.operationId);
+  }
   if (!recovered.error && recovered.status === 200 && isRecord(recovered.data)
     && typeof recovered.data.paymentRef === "string") splitCreateAttempts.adopt(splitRequest.operationId, recovered.data.paymentRef);
   return recovered;
@@ -9624,7 +9632,8 @@ export async function apiCreatePadelSplitGamePayment(
       status: response.status,
     };
   }
-  if (!hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {
+  if ((params.residencyOrderId && (parsed.operationId !== splitRequest.operationId || parsed.paymentRef !== params.residencyOrderId))
+    || !hasDeterministicSubscriptionDecision(parsed, params.paymentMode, {
     action: "create",
     paymentRef: getSplitCreateAttempts().paymentRef(splitRequest.operationId) ?? paymentRef,
     operationId: splitRequest.operationId,

@@ -1,10 +1,12 @@
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
+import { exactCreateCheckout, exactCreateDraft } from "./residencyCreateDraft";
 import { gameShareMinor, splitSequentialQuote } from "./gameResidencyReturn";
 import { resolveSplitOrdinaryPriceContract } from "./splitOrdinaryPricing";
 import { readGameResidencyReference, ReturnedResidencyGame, StartResidencyForGame, useVerifiedGamePurchase } from "./GameResidencySequence";
-import { sameResidencyGame } from "../../residency/residencyTrainingSequence";
+import { JoinPaymentReturn } from "./JoinPaymentReturn";
+import { joinOrderReturnUrl, sameResidencyGame, validOrderReturnReference } from "../../residency/residencyTrainingSequence";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
@@ -6416,14 +6418,12 @@ export default function GamesPage({
       if (!alive) return;
 
       const resolvedItem = syncResult.resolved.find((item) => item.paymentRef === paymentRef)
-        ?? syncResult.resolved[0]
         ?? null;
       if (resolvedItem?.record?.id) {
         applyResolvedRecord(resolvedItem.record, parsedDraft?.payload ?? null);
         cleanupUrl();
       } else {
         const failedItem = syncResult.failed.find((item) => item.paymentRef === paymentRef)
-          ?? syncResult.failed[0]
           ?? null;
         if (failedItem?.terminal) cleanupUrl();
         setGameRecordError(
@@ -8407,6 +8407,7 @@ export default function GamesPage({
           ? item.phoneNorm
           : (typeof item.phone === "string" ? item.phone : null),
       );
+      if (item.residencyOrderId && (!currentUserId || paymentId !== currentUserId)) continue;
       if (currentUserId && paymentId && currentUserId === paymentId) return item;
       if (currentUserPhone && paymentPhone && currentUserPhone === paymentPhone) return item;
     }
@@ -8882,6 +8883,16 @@ export default function GamesPage({
       clientId: profileId, clientPhone: profilePhone || profilePhoneNorm, clientSubscriptionId: returnedGamePurchase.activeSubscriptionId,
       residencyOrderId: returnedGamePurchase.order.orderId,
       exerciseId: joinResidencyExerciseId, spot: null } : null;
+  // Reopening the game must work even when this booking took the last seat.
+  // The row locates the authenticated reader, it is never evidence of payment.
+  const storedOrders = Array.isArray(detailsSplitPaymentMetadata?.payments) ? detailsSplitPaymentMetadata.payments
+    .filter(row => row?.role === "PARTICIPANT" && profileId && row.clientId === profileId
+      && row.paymentRef === row.residencyOrderId && validOrderReturnReference(row.residencyOrderId)
+      && ["PAYMENT_PENDING", "PAID"].includes(row.status)) : [];
+  const originalOrder = residencyGameReference?.startsWith("join:") ? residencyGameReference.slice(5) : null;
+  const settlementOrder = originalOrder && new URLSearchParams(window.location.search).get("phJoinSettlement") === "1"
+    ? originalOrder : storedOrders.length === 1 && (!residencyGameReference || originalOrder === storedOrders[0].paymentRef)
+      ? String(storedOrders[0].paymentRef) : null;
   const joinRecoveryTarget = useRef<string | null>(null);
   joinRecoveryTarget.current = gameRecordId;
 
@@ -11225,6 +11236,12 @@ export default function GamesPage({
       setLoadingPay(false);
       return;
     }
+    if (sequentialSession && !exactCreateCheckout(paymentResult.data, sequentialSession.orderId, sequentialSession.quote.amountMinor)) {
+      setGameCreationPending(true);
+      setLoadingPay(false);
+      setPayError("Проверяем исходный счёт. Повторно создавать игру не нужно.");
+      return;
+    }
     setGameCreationPending(false);
     paymentRef = paymentResult.data.paymentRef || paymentRef;
     baseRedirectUrl = buildBaseRedirectUrl(fromDate, { [PAYMENT_REF_QUERY_KEY]: paymentRef, splitPayment: "organizer" });
@@ -11466,6 +11483,12 @@ export default function GamesPage({
         return;
       }
 
+      if (sequentialSession && (!exactCreateDraft(persistedDraft.record, payload, paymentResult.data)
+        || !exactCreateCheckout(paymentResult.data, sequentialSession.orderId, sequentialSession.quote.amountMinor))) {
+        setPayError("Исходный слот и счёт не подтверждены. Не создавайте игру повторно.");
+        setLoadingPay(false);
+        return;
+      }
       upsertGameRecordInStores(persistedDraft.record, { communityMode: "upsert" });
       completePadelSplitCreate(paymentResult.data.operationId);
       enqueuePendingPaymentSync(paymentRef, resolvedBookingIds, "split_pay_click");
@@ -14652,6 +14675,7 @@ export default function GamesPage({
           ? item.phoneNorm
           : (typeof item.phone === "string" ? item.phone : null),
       );
+      if (sequential || item.residencyOrderId) return !!normalizedProfileId && normalizedProfileId === itemClientId;
       if (normalizedProfileId && itemClientId && normalizedProfileId === itemClientId) return true;
       if (normalizedPhone && itemPhone && normalizedPhone === itemPhone) return true;
       return false;
@@ -14668,11 +14692,11 @@ export default function GamesPage({
     const residencyOrderId = sequential ? returnedGamePurchase?.order.orderId : undefined;
     if (sequential && !residencyOrderId) { setGameRosterError("Исходный заказ резидентства недоступен."); return; }
     if (pendingPayment && isSplitPaymentReservationActive(pendingPayment.status) && !pendingPaymentExpired) {
-      if (sequential && pendingPayment.paymentRef !== residencyOrderId) {
+      if ((sequential || pendingPayment.residencyOrderId) && pendingPayment.paymentRef !== residencyOrderId) {
         setGameRosterError("В этой игре уже есть другая попытка записи.");
         return;
       }
-      if (!recoveryOnly && pendingPaymentStatus === "PAYMENT_PENDING" && pendingPaymentUrl) {
+      if (!sequential && !recoveryOnly && pendingPaymentStatus === "PAYMENT_PENDING" && pendingPaymentUrl) {
         navigateToExternalUrl(pendingPaymentUrl);
         return;
       }
@@ -14705,6 +14729,9 @@ export default function GamesPage({
     const paymentRef = residencyOrderId ?? generatePaymentRef();
     const callbackUrl = (() => {
       if (typeof window === "undefined") return null;
+      if (residencyOrderId) {
+        return appendCurrentAuthModeToNavigableUrl(joinOrderReturnUrl(residencyOrderId, gameRecordId) + "&phJoinSettlement=1").href;
+      }
       try {
         const url = new URL(window.location.href);
         url.searchParams.set(PAYMENT_REF_QUERY_KEY, paymentRef);
@@ -14858,6 +14885,15 @@ export default function GamesPage({
 
       setDetailsSplitJoinPending(null);
 
+      if (sequential && (paymentResult.data.paymentRef !== residencyOrderId || paymentResult.data.checkoutStored
+        || paymentResult.data.settlementState !== "PAYMENT_REQUIRED"
+        || !paymentResult.data.transactionId || !paymentResult.data.bookingId || !paymentResult.data.paymentUrl
+        || !/^https:\/\/pay\.vivacrm\.ru(?::443)?\/[^\s\\]*$/i.test(paymentResult.data.paymentUrl)
+        || paymentResult.data.exerciseId !== exerciseId || paymentResult.data.gameId !== gameRecordId
+        || !(Date.parse(paymentResult.data.deadlineAt ?? "") > Date.now()))) {
+        setGameRosterError("Исходный счёт не подтверждён. Не оплачивайте повторно.");
+        return;
+      }
       if (paymentResult.data.checkoutStored) {
         const checkout = paymentResult.data;
         if (!checkout.paymentUrl || !checkout.paymentRef || !checkout.bookingId) {
@@ -14957,7 +14993,7 @@ export default function GamesPage({
       const pendingBaseMetadata = isRecordObject(pendingBaseRecord.metadata) ? pendingBaseRecord.metadata : {};
       const bookingIds = paymentResult.data.bookingId ? [paymentResult.data.bookingId] : [];
       const pendingPaymentRef = paymentResult.data.paymentRef ?? paymentRef;
-      enqueuePendingPaymentSync(sequential ? pendingPaymentRef : paymentRef, bookingIds,
+      if (!sequential) enqueuePendingPaymentSync(paymentRef, bookingIds,
         recoveryOnly ? "details_split_join_recovery" : "details_split_join_pay_click");
 
       const pendingCurrentClientId = profile.clientId ?? profileId ?? null;
@@ -14974,6 +15010,12 @@ export default function GamesPage({
         : [];
       const pendingCurrentSplitBookingIds = parseBookingIdsFromUnknown(pendingSplitPaymentSource?.bookingIds);
       const pendingCurrentMetadataBookingIds = parseBookingIdsFromUnknown(pendingBaseMetadata.bookingIds);
+      if (sequential && pendingCurrentSplitPayments.some(row => row.clientId === pendingCurrentClientId
+        && (row.status === "PAID" || row.residencyOrderId !== residencyOrderId
+          || row.transactionId !== paymentResult.data?.transactionId || row.bookingId !== paymentResult.data?.bookingId))) {
+        setGameRosterError("Состав изменился. Проверьте исходную оплату участия.");
+        return;
+      }
       const pendingFilteredSplitPayments = pendingCurrentSplitPayments.filter((item) => {
         const itemClientId = normalizeComparableId(item.clientId);
         const itemPhoneNorm = normalizePhoneForGame(
@@ -14983,7 +15025,7 @@ export default function GamesPage({
         );
         const currentClientIdNorm = normalizeComparableId(pendingCurrentClientId);
         if (currentClientIdNorm && itemClientId && currentClientIdNorm === itemClientId) return false;
-        if (pendingCurrentClientPhoneNorm && itemPhoneNorm && pendingCurrentClientPhoneNorm === itemPhoneNorm) return false;
+        if (!sequential && pendingCurrentClientPhoneNorm && itemPhoneNorm && pendingCurrentClientPhoneNorm === itemPhoneNorm) return false;
         return true;
       });
       const pendingPlayer: PadelGamePlayer = {
@@ -15063,11 +15105,18 @@ export default function GamesPage({
         baseRecord: pendingBaseRecord,
         fallbackErrorMessage: "Не удалось сохранить ожидающую оплату участия",
       });
-      if (!pendingSaved) {
+      if (!pendingSaved || (sequential && (readAuthToken() !== sequenceToken || joinRecoveryTarget.current !== gameRecordId))) {
         return;
       }
 
       if (paymentResult.data.paymentUrl) {
+        if (sequential && !(Date.parse(paymentResult.data.deadlineAt ?? "") > Date.now())) {
+          setGameRosterError("Срок действия счёта истёк. Проверьте исходную запись.");
+          return;
+        }
+        if (sequential && callbackUrl) {
+          window.history.replaceState(window.history.state, "", callbackUrl);
+        }
         if (!navigateToExternalUrl(paymentResult.data.paymentUrl)) {
           setGameRosterError("Не удалось открыть страницу оплаты");
         }
@@ -16687,7 +16736,17 @@ export default function GamesPage({
             </div>
           </div>
           {gameRosterError && <div className="game-empty game-pay-error">{gameRosterError}</div>}
-          {joinRecoveryIdentity && <button type="button" className="details-roster-action" disabled={joiningSplitPayment}
+          {import.meta.env.VITE_LK1_BOOKING_JOIN === "true" && settlementOrder && gameRecordId
+            && (!openGameId || gameRecordId === openGameId) && profileId &&
+            <JoinPaymentReturn key={[settlementOrder, gameRecordId, profileId].join(":")} orderId={settlementOrder}
+              gameId={gameRecordId} clientId={profileId} capacity={resolveGameDetailsMaxPlayers}
+              onConfirmed={record => {
+                setActiveGameRecordStore(record);
+                setParticipants(record.participants ?? []);
+                setWaitlistPlayers(record.waitlist ?? []);
+                upsertGameRecordInStores(record, { communityMode: "if_exists" });
+              }} />}
+          {!settlementOrder && joinRecoveryIdentity && <button type="button" className="details-roster-action" disabled={joiningSplitPayment}
             onClick={() => void handleSplitJoinCurrentUserFromDetails("subscription", joinRecoveryIdentity.clientSubscriptionId, undefined, true)}>
             Проверить исходную запись
           </button>}
@@ -17690,7 +17749,7 @@ export default function GamesPage({
                     : "Проверить присоединение без записи"}
                 </button>
               ) : isDetailsSplitPaymentGame ? (
-                detailsCurrentUserPendingSplitPayment && !detailsCurrentUserPendingSplitPaymentIsExpired ? (
+                settlementOrder || detailsCurrentUserPendingSplitPayment?.residencyOrderId ? null : detailsCurrentUserPendingSplitPayment && !detailsCurrentUserPendingSplitPaymentIsExpired ? (
                   <div className="game-join-split-pay-actions">
                     <div className="game-empty">
                       {detailsCurrentUserPendingSplitPaymentCountdownLabel
@@ -17732,7 +17791,7 @@ export default function GamesPage({
                   </button>
                 ) : (
                   <div ref={pricePanel} className="game-join-split-pay-actions">
-                    {residencyGameReference ? (matchesReturnedJoin && returnedGamePurchase && detailsJoinPricePreview.target
+                    {residencyGameReference ? (settlementOrder ? null : matchesReturnedJoin && returnedGamePurchase && detailsJoinPricePreview.target
                       && canCurrentUserJoinSplitGameInDetails && profileId && !subscriptionUsageShadowEnabled
                       ? <ReturnedResidencyGame purchase={returnedGamePurchase} target={detailsJoinPricePreview.target}
                           basePriceMinor={returnedGamePurchase.intent.basePriceMinor} busy={joiningSplitPayment}

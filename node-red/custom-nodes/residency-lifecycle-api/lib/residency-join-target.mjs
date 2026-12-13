@@ -9,7 +9,7 @@ const startPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+03:00$/;
 const toMoscow = time => new Date(time + 180 * 60_000).toISOString().slice(0, 19) + "+03:00";
 
 export function residencyJoinSelection(value, input = false) {
-  if (!record(value) || value.targetKind !== "EXISTING_GAME" || !isUuid(value.gameId)
+  if (!record(value) || value.targetKind !== "EXISTING_GAME" || typeof value.gameId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value.gameId)
     || (input && Object.keys(value).sort().join(",") !== "durationMinutes,gameId,startsAt,targetKind")
     || ![60, 90, 120].includes(value.durationMinutes)
     || typeof value.startsAt !== "string" || !startPattern.test(value.startsAt)) return null;
