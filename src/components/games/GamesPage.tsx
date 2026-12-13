@@ -1,7 +1,7 @@
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState, type ScheduleState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { NativeBooking } from "../booking-matrix/NativeBooking";
+import { FullBooking, NativeBooking } from "../booking-matrix/NativeBooking";
 import { gameBenefit, positiveMinor } from "../booking-matrix/nativeQuote";
 import { GamePayerChoice } from "../booking-matrix/GamePayerChoice";
 import { useOfferPrices } from "../booking-matrix/useOfferPrices";
@@ -17336,6 +17336,12 @@ export default function GamesPage({
 
     const joinBenefit = matrixJoin && detailsSplitShareAmount != null ? gameBenefit(detailsSplitSubscriptions,
       detailsJoinPricePreview.bySubscriptionId, detailsSplitShareAmount * 100, detailsDurationMinutes) : null;
+    const matrixJoinFull = matrixDirectJoin && gameRecordId && activeGameRecord?.id === gameRecordId
+      && isDetailsSplitPaymentGame && detailsMaxPlayers === 4 && detailsSplitShareCount === 4 && !detailsHasFreeSlots
+      && !isReadOnlySyntheticGame && !isGameCancelledStatus(gameRecordStatus) && !activeGameRecord.archived
+      && !isCurrentUserInWaitlist && !hasCurrentUserActiveSplitPayment && !detailsCurrentUserLeavePayment
+      && !leavePendingMessage && !updatingGameMeta && !updatingGameRoster && canShowScheduleState
+      && import.meta.env.VITE_LK1_BOOKING_JOIN !== "true";
     const matrixJoinReady = matrixJoin && !subscriptionUsageShadowEnabled && !residencyGameReference
       && import.meta.env.VITE_LK1_BOOKING_JOIN !== "true" && profileId && gameRecordId && isDetailsSplitPaymentGame
       && canCurrentUserJoinSplitGameInDetails && !settlementOrder && !detailsCurrentUserPendingSplitPayment
@@ -17863,7 +17869,13 @@ export default function GamesPage({
           )}
 
           {!isCurrentUserConfirmedParticipant && !isCurrentUserOrganizerByDetails && (
-            matrixJoinReady ? (
+            matrixJoinFull ? (
+              <FullBooking service="game" eventKey={gameRecordId} durationMinutes={detailsDurationMinutes}
+                amountMinor={hasCanonicalSplitSharePrice(detailsSplitPaymentMetadata)
+                  && positiveMinor(detailsSplitShareAmount) && positiveMinor(detailsSplitShareAmount * 100)
+                  && toFiniteNumber(detailsSplitPaymentMetadata?.shareAmount) === detailsSplitShareAmount
+                  ? detailsSplitShareAmount * 100 : null} onSchedule={onSchedule} />
+            ) : matrixJoinReady ? (
               <NativeBooking service="game" ownerKey={profileId} eventKey={gameRecordId} eventName="Игра 2×2" gamePaymentScope="quarter"
                 amountMinor={detailsSplitShareAmount * 100} durationMinutes={detailsDurationMinutes}
                 eventDetails={{ date: detailsDateLabel, time: [detailsTimeFrom, detailsTimeTo].filter(Boolean).join("–"),

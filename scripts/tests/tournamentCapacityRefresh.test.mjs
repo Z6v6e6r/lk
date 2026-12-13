@@ -196,3 +196,20 @@ test('matrix recovery does not cache a roster for an unresolved event or skip pe
     assert.deepEqual(registrations, ['link', resolved ? 'exercise' : 'link']);
   }
 });
+
+test('late roster data after leaving a full tournament cannot override the next schedule', async () => {
+  const request = deferred();
+  const controller = new AbortController();
+  const writes = [];
+  const load = hook('loadPublicRoster', {
+    publicRosterByExerciseIdRef: { current: {} },
+    apiFetchTournamentParticipants: () => request.promise,
+    normalizeTournamentSignupPublicRoster: value => value,
+    setPublicRosterByExerciseId: update => writes.push(update({})),
+  });
+  const result = load('event', { signal: controller.signal });
+  controller.abort();
+  request.resolve({ data: { participantsCount: 16 } });
+  await result;
+  assert.deepEqual(writes, []);
+});

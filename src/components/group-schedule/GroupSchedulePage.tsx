@@ -2,7 +2,8 @@ import { useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedule
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { FullBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -1234,14 +1235,29 @@ function GroupScheduleDetails({
       }} onRetry={() => setDetailRetry(value => value + 1)} />;
     }
   }
-  const matrixPanel = MATRIX_GROUP && selectedTraining && checkout?.profile?.id && isAuthenticated
+  const matrixFull = MATRIX_GROUP && selectedTraining && selectedTraining.id === selectedId
+    && fullEvent(selectedTraining.status, selectedTraining.clientsCount, selectedTraining.maxClientsCount, registration)
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected && !patriotsTournamentSelected
+    && !proTrainingSelected && !isTrialGroupTraining(selectedTraining) && selectedTraining.directionId !== 6538
+    && selectedTraining.spotsLeft === 0 && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve
+    && isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
+    && !trialBookingBlocked && !awaitingVisit && !returningWithResidency && !actionLoading && !promoLoading
+    && checkout?.exercise.id === selectedTraining.id && !!checkout.profile?.id;
+  const matrixPanel = matrixFull ? (
+    <FullBooking service="training" eventKey={selectedTraining.id}
+      durationMinutes={(Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000}
+      amountMinor={fullEventPrice(checkout, selectedTraining.id)} onSchedule={() => {
+        if (!shouldExitInitialDetail) void loadList(true);
+        handleBackClick();
+      }} />
+  ) : MATRIX_GROUP && selectedTraining && checkout?.profile?.id && isAuthenticated
     && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
     && registration?.status === "NONE" && registration.canRegister === true && !trialBookingBlocked && !awaitingVisit && !returningWithResidency
     && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve && selectedTraining.directionId !== 6538
     && !priceLoadFailed && !discountPending && !discountError && !currentDiscountQuotes.length
     && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected
     && !patriotsTournamentSelected && !proTrainingSelected && !isTrialGroupTraining(selectedTraining)
-    && !appliedPromo && !ownedOneTimes.length && !checkout.customPricing
+    && !appliedPromo && !isGroupSchedulePromoExpanded && !promoLoading && !ownedOneTimes.length && !checkout.customPricing
     && selectedTraining.status === "AVAILABLE" && selectedTraining.id === selectedId
     && checkout.exercise.id === selectedId && checkout.clientSubscriptions.length === ownedSubscriptions.length
     ? nativeEventPanel({
@@ -1785,7 +1801,7 @@ function GroupScheduleDetails({
                         )}
 
                         </>}
-                        {shouldShowGroupSchedulePromoSection && (
+                        {!matrixPanel && shouldShowGroupSchedulePromoSection && (
                           <>
                             <button
                               type="button"

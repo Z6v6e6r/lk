@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { fullEvent, fullEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
 import { trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
 import { scheduleReadState } from '../../src/components/booking-matrix/scheduleState.ts';
 import { scopeBookingSkin } from '../../src/components/booking-matrix/scopeBookingSkin.ts';
-import type { TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
+import type { TournamentRegistrationState, TournamentVivaCheckout, TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
 
 const tariff: TournamentVivaProduct = { id: 'tariff', source: 'one-time', type: 'SERVICE', name: 'Разовое участие',
   cost: 122550, visitsTotal: null, raw: {} };
@@ -132,5 +132,40 @@ test('calendar requires one public SERVICE cost in minor units and never assumes
   }
   for (const payload of [null, [], [service, service], { items: [service], total: 3 }, { items: [service], hasMore: true }]) {
     assert.equal(label(payload), null);
+  }
+});
+
+test('full events require positive capacity and never replace existing places or pending payments', () => {
+  const none: TournamentRegistrationState = {
+    status: 'NONE', canCancel: false, canRegister: false, message: null, waitlistNumber: null, placeNumber: null,
+  };
+  assert.equal(fullEvent('FULL', 4, 4, none), true);
+  assert.equal(fullEvent('FULL', 5, 4, { ...none, canRegister: true }), true);
+  for (const status of ['AVAILABLE', 'CANCELLED', 'CLOSED', undefined]) {
+    assert.equal(fullEvent(status, 4, 4, none), false);
+  }
+  for (const capacity of [null, 0, -1, 0.5, 5, Infinity]) assert.equal(fullEvent('FULL', 4, capacity, none), false);
+  assert.equal(fullEvent('FULL', NaN, 4, none), false);
+  assert.equal(fullEvent('FULL', 4, 4, null), false);
+  const existing: Partial<TournamentRegistrationState>[] = [
+    { status: 'REGISTERED' }, { status: 'WAITLIST' }, { status: 'PAYMENT_PENDING' },
+    { bookingId: 'original' }, { paymentUrl: 'pending' }, { paymentExpiresAt: 'unverified' },
+    { canCancel: true }, { placeNumber: 1 }, { waitlistNumber: 1 },
+  ];
+  for (const fields of existing) assert.equal(fullEvent('FULL', 4, 4, { ...none, ...fields }), false);
+});
+
+test('display price on a full event must belong to its own unambiguous checkout', () => {
+  const checkout: TournamentVivaCheckout = {
+    profile: null, exercise: { id: 'target' }, studioId: null, customPricing: null,
+    oneTimes: [tariff], subscriptions: [], clientSubscriptions: [], purchasedProducts: [],
+  };
+  assert.equal(fullEventPrice(checkout, 'target'), tariff.cost);
+  assert.equal(fullEventPrice(checkout, 'different'), null);
+  assert.equal(fullEventPrice(null, 'target'), null);
+  assert.equal(fullEventPrice({ ...checkout, tariffErrors: ['unavailable'] }, 'target'), null);
+  for (const oneTimes of [[], [tariff, tariff], [pass], [{ ...tariff, cost: 0 }],
+    [{ ...tariff, raw: { exerciseId: 'other' } }], [{ ...tariff, raw: { currency: 'USD' } }]]) {
+    assert.equal(fullEventPrice({ ...checkout, oneTimes }, 'target'), null);
   }
 });

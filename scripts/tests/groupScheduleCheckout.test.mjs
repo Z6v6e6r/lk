@@ -964,11 +964,11 @@ test("GROUP opt-in requires a choice and retains the original promo entry and pr
   assert.match(html, /Есть промокод/);
 });
 
-test("the matrix replaces only the ordinary tariff picker and keeps the native promo action", () => {
+test("preview matrix replaces the native picker and promo controls without affecting existing visit or return", () => {
   const panel = require("react").createElement("section", { className: "matrix-payment" });
   const html = renderToStaticMarkup(paymentOptions({ GROUP_BOOKING_UI: true, matrixPanel: panel }));
   assert.match(html, /matrix-payment/);
-  assert.match(html, /Есть промокод/);
+  assert.doesNotMatch(html, /Есть промокод|group-schedule-promo-trigger|group-schedule-promo-section/);
   assert.doesNotMatch(html, /lk-booking-confirm/);
   assert.equal(paymentOptions({ awaitingVisit: true, matrixPanel: panel }), false);
   assert.equal(paymentOptions({ returningWithResidency: true, matrixPanel: panel }), false);

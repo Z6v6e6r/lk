@@ -1,8 +1,8 @@
-import { MatrixPaymentOptions } from './MatrixPaymentOptions';
+import { MatrixPaymentOptions, type MatrixQuote } from './MatrixPaymentOptions';
 import type { BookingEventDetails } from './bookingEventDetails';
 import type { GamePaymentScope, ServiceKind } from './paymentMatrix';
 import type { TournamentVivaProduct } from '../../utils/tournamentSignupApi';
-import { ordinaryQuote, ordinaryTariff, type gameBenefit } from './nativeQuote';
+import { ordinaryQuote, ordinaryTariff, positiveMinor, type gameBenefit } from './nativeQuote';
 import { useOfferPrices } from './useOfferPrices';
 import { purchasePickerOption } from './purchaseChoices';
 
@@ -16,6 +16,39 @@ type BookingProps = {
   disabled: boolean;
   onSchedule: () => void;
 };
+
+function addOfferPrices(quote: MatrixQuote, prices: ReturnType<typeof useOfferPrices>, active: boolean) {
+  const picker = purchasePickerOption(prices.purchaseChoices);
+  if (!active && prices.residencyPrice !== null) {
+    quote.residencyPrice = prices.residencyPrice;
+    quote.options.push({ kind: 'residency', mode: 'offer', amount: null });
+  }
+  if (picker) {
+    quote.purchaseChoices = prices.purchaseChoices;
+    quote.options.push(picker);
+  }
+}
+
+// A full event shares the preview panel but cannot receive a registration,
+// payment, cancellation or pass handler. A missing tariff never becomes zero.
+export function FullBooking({ amountMinor, ...props }: Pick<BookingProps, 'eventKey' | 'service' | 'durationMinutes' | 'onSchedule'> & {
+  amountMinor: number | null;
+}) {
+  const quote: MatrixQuote = {
+    profile: { subscription: false, residency: false, pass: false },
+    applicability: { subscription: false, pass: false },
+    context: { durationMinutes: props.durationMinutes, excludedGroups: false },
+    discount: props.service === 'game' ? 30 : 50, passRemaining: 0, residencyPrice: null, boostPrice: null,
+    options: !positiveMinor(amountMinor) ? [] : [{ kind: 'full', mode: 'book', amount: amountMinor / 100 }],
+    purchaseChoices: [],
+  };
+  const prices = useOfferPrices(JSON.stringify(['full', props.eventKey, props.service]), props.service);
+  addOfferPrices(quote, prices, false);
+  return <MatrixPaymentOptions {...props} full disabled actions={{}} ownerKey="full"
+    gamePaymentScope={props.service === 'game' ? 'quarter' : undefined}
+    eventName={props.service === 'game' ? 'Игра 2×2' : props.service === 'training' ? 'Тренировка' : 'Турнир'}
+    quote={quote} />;
+}
 
 export function NativeBooking({ amountMinor, pass, onPay, gamePaymentScope, benefit, onBenefit, ...props }: BookingProps & {
   amountMinor: number;
@@ -40,15 +73,7 @@ export function NativeBooking({ amountMinor, pass, onPay, gamePaymentScope, bene
   }
   const prices = useOfferPrices(gamePaymentScope === 'court' || quote.profile.subscription ? null :
     JSON.stringify([props.ownerKey, props.eventKey, props.service, props.durationMinutes, amountMinor]), props.service);
-  const picker = purchasePickerOption(prices.purchaseChoices);
-  if (!active && prices.residencyPrice !== null) {
-    quote.residencyPrice = prices.residencyPrice;
-    quote.options.push({ kind: 'residency', mode: 'offer', amount: null });
-  }
-  if (picker) {
-    quote.purchaseChoices = prices.purchaseChoices;
-    quote.options.push(picker);
-  }
+  addOfferPrices(quote, prices, !!active);
   return <MatrixPaymentOptions key={active?.id} {...props} gamePaymentScope={gamePaymentScope} quote={quote}
     actions={{ 'full:book': onPay, 'pass:book': pass?.onUse,
       ...(active && onBenefit ? { [active.option.kind + ':book']: () => onBenefit(active.id) } : {}) }} />;

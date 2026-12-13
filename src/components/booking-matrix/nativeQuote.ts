@@ -3,7 +3,7 @@ import { SUBSCRIPTION_CATEGORY_LIMIT_PRODUCT_IDS as plans } from '../../utils/su
 import type { SubscriptionPricePreview } from '../games/subscriptionPricePreview';
 import type { PaymentOption, ServiceKind } from './paymentMatrix';
 import { pickSubscriptionVisitsLeft } from '../../utils/subscriptionValidity.ts';
-import type { TournamentVivaProduct } from '../../utils/tournamentSignupApi.ts';
+import type { TournamentRegistrationState, TournamentVivaCheckout, TournamentVivaProduct } from '../../utils/tournamentSignupApi.ts';
 import type { MatrixQuote } from './MatrixPaymentOptions';
 
 export function positiveMinor(value: unknown): value is number {
@@ -56,6 +56,26 @@ export function ordinaryQuote(service: ServiceKind, amountMinor: number, duratio
     ],
     purchaseChoices: [],
   };
+}
+
+// Only a confirmed capacity limit can replace the booking actions. A failed
+// registration lookup, existing place or payment takes precedence.
+export function fullEvent(status: string | undefined, occupied: number, capacity: number | null,
+  registration: TournamentRegistrationState | null | undefined) {
+  return status === 'FULL' && positiveMinor(capacity) && Number.isSafeInteger(occupied) && occupied >= capacity
+    && registration?.status === 'NONE' && registration.canCancel === false && !registration.bookingId
+    && !registration.paymentUrl && !registration.paymentExpiresAt && registration.placeNumber == null
+    && registration.waitlistNumber == null;
+}
+
+export function fullEventPrice(checkout: TournamentVivaCheckout | null | undefined, eventKey: string) {
+  if (!eventKey || !checkout || checkout.exercise.id !== eventKey || checkout.customPricing || checkout.tariffErrors?.length) return null;
+  const match = ordinaryTariff(checkout.oneTimes, []);
+  if (!match) return null;
+  const raw = record(match.tariff.raw);
+  if ((raw.exerciseId != null && raw.exerciseId !== eventKey)
+    || [raw.currency, raw.currencyCode].some(value => value != null && value !== 'RUB')) return null;
+  return match.amountMinor;
 }
 
 // Game quotes already contain the participant amount. Never divide it by four

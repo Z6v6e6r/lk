@@ -1,7 +1,8 @@
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { FullBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isTournamentCapacityError } from "../../utils/tournamentCapacityError";
@@ -988,6 +989,28 @@ function buildStoredTournamentPricingState(items: TournamentSignupSummary[]) {
   };
 }
 
+// Full tournaments normally skip checkout. Keep the public display tariff
+// separate from the authenticated registration state and discard stale reads.
+function FullTournament({ exerciseId, tournament, durationMinutes, onSchedule, useExisting, checkout }: {
+  exerciseId: string; tournament: unknown; durationMinutes: number; onSchedule: () => void;
+  useExisting: boolean; checkout: TournamentVivaCheckout | null;
+}) {
+  const [amount, setAmount] = useState<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setAmount(null);
+    if (useExisting) return;
+    void apiFetchTournamentVivaPublicCheckout(exerciseId, {
+      tournament, skinPriceLabel: findTournamentSkinPriceLabel(tournament),
+    }).then(result => {
+      if (alive && !result.error) setAmount(fullEventPrice(result.data, exerciseId));
+    }).catch(() => { if (alive) setAmount(null); });
+    return () => { alive = false; };
+  }, [exerciseId, tournament, useExisting]);
+  return <FullBooking service="tournament" eventKey={exerciseId} durationMinutes={durationMinutes}
+    amountMinor={useExisting ? fullEventPrice(checkout, exerciseId) : amount} onSchedule={onSchedule} />;
+}
+
 export default function TournamentSignupPage({
   onOpenTournament,
   onBack,
@@ -1228,7 +1251,7 @@ export default function TournamentSignupPage({
       fresh: options.force,
     })
       .then((result) => {
-        if (!result.data) return cachedRoster;
+        if (options.signal?.aborted || !result.data) return cachedRoster;
         const roster = normalizeTournamentSignupPublicRoster(result.data);
         setPublicRosterByExerciseId((current) => ({
           ...current,
@@ -2012,7 +2035,29 @@ export default function TournamentSignupPage({
       }} onRetry={() => void loadDetail(selectedId)} />;
     }
   }
-  const matrixPanel = MATRIX_TOURNAMENT && canRegister && registration?.status === "NONE" && registration.canRegister === true
+  const matrixFull = MATRIX_TOURNAMENT && selectedId && selectedExerciseId && detail && detail.id === selectedId
+    && detail.exerciseId === selectedExerciseId && registrationResolvedFor === `${selectedId}:${selectedExerciseId}`
+    && fullEvent(detail.status, detailParticipantCount, detail.maxParticipants, registration)
+    && !subscriptionUsageShadowEnabled && !isRestoringSession && !loadingDetail
+    && !authRequired && !pendingPaymentProduct && !cancelDialogBookingId && !confirmingSubscriptionProductKey
+    && !subscriptionConfirmationNotice && !canPayPending && !canCancel && !residentDay && !oneTimeOnly;
+  const matrixPanel = matrixFull ? (
+    <FullTournament key={selectedExerciseId} exerciseId={selectedExerciseId} tournament={checkoutTournament}
+      useExisting={canRegister} checkout={checkout}
+      durationMinutes={(Date.parse(detail.endsAt || "") - Date.parse(detail.startsAt || "")) / 60000}
+      onSchedule={() => {
+        // A full detail roster must not override a fresher count from the list.
+        publicRosterDetailAbortRef.current?.abort();
+        setPublicRosterByExerciseId(current => {
+          const next = { ...current };
+          delete next[selectedExerciseId];
+          return next;
+        });
+        if (targetDeepLinkKey) deepLinkAutoOpenKeyRef.current = `${targetDeepLinkKey}:${selectedId}`;
+        if (shouldLoadTournamentList) void loadList({ openCalendar: true });
+        setSelectedId(null);
+      }} />
+  ) : MATRIX_TOURNAMENT && canRegister && registration?.status === "NONE" && registration.canRegister === true
     && !canPayPending && !canCancel && !residentDay
     && !oneTimeOnly && !subscriptionUsageShadowEnabled && !isRestoringSession && isAuthenticated
     && !discountPending && !discountError && !currentDiscountQuotes.length && !pendingPaymentProduct
