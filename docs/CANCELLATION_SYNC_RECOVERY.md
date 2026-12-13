@@ -113,3 +113,48 @@ This replaces only the embedded protocol in
 private workspace. The worker bundle uses the same canonical protocol. A future
 release needs a matching worker bundle with the new gateway binding. The
 candidate command performs no import or restart.
+
+## Immediate daily limit release for organizer cancellations
+
+The LK1 game owner starts reconciliation inside `POST /lk/games/split/cleanup`
+after a successful `cancel_game` archive. The authenticated organizer, booking,
+exercise, tenant and exact stored operation must match. A failed write, dry run,
+scheduler run or partial cancellation bypasses this path. The original cleanup
+join receives one result even if the limit cannot be released. A disconnected
+browser does not have to send another request to start the check.
+
+For an eligible zero-money open game the existing SEAT_ONLY protocol checks
+Viva using GET, takes the per-subscription lock and releases the exact owner
+by full-document CAS. It leaves the guard in place for atomic takeover by the
+next booking. The public `POST /lk/subscription-bookings` release action can
+also run the check after its normal actor and history checks. Its RELEASED
+response carries `details.seatOnly` and `visitReturnVerified: false`. Visit
+returns remain separate.
+
+Cleanup, explicit release and concurrent rebooking use one key per attempt.
+Only an already declined usage or in-flight check advances to a new key on
+a subsequent request, up to three attempts. Incomplete evidence, another
+active use or a pending return keeps the reservation. Monitor
+`GAME_SEAT_RELEASE_PENDING` and open SEAT_ONLY jobs. The scheduled reconciliation
+remains available for missed callbacks and external cancellations.
+
+### Offline verification and paired release
+
+Run `node --test scripts/tests/gameSeatRelease.test.mjs`. Set `GAME_SEAT_SOURCE`
+and `GAME_SEAT_SELECTOR` to the private verified flow and launcher selector for
+the compiled-router, guard takeover, concurrency and profile checks.
+`composeGameSeatRelease` in `scripts/patch_nodered_game_seat_release.mjs`
+returns the full graph and exact contract. It appends one output each to
+`organizer_handoff_20260913_cleanup_write_ack` and
+`lk_subscription_booking_router_20260804`. Importing a single tab is unsupported.
+
+Use `prepareGameSeatProfiles` in `scripts/lk1_unpaid_cancel_service/game_seat_147.mjs`
+and build the matching worker from a clean commit with
+`node scripts/lk1_unpaid_cancel_service/build_bundle.mjs ABSOLUTE_NEW_PRIVATE_DIR --game-seat-147`.
+Keep the source, candidate, selector and inverse private. Follow the
+[paired worker runbook](LK1_UNPAID_BOOKING_CANCELLATION.md) for a separately
+authorized release. Stop on graph, selector, or worker drift, unfinished
+cancellations or unconfirmed writes. Drain in-flight callbacks before any
+switch. Restore the previous graph, selector and worker together only after
+reconciling pending jobs. Never reverse completed releases or repeat a provider
+cancellation as part of rollback.

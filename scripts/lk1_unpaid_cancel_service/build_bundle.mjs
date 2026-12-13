@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { bindGameSeatWorker } from './game_seat_147.mjs';
 import { bindGroupTrainingWorker } from './group_training_147.mjs';
 import { BUNDLE_FILES, verifyBundle } from './verify_bundle.mjs';
 
@@ -70,7 +71,8 @@ function main(folder, profile) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
-  if (profile === '--group-training-147') bindGroupTrainingWorker(payload, files);
+  if (profile === '--group-training-147' || profile === '--game-seat-147') bindGroupTrainingWorker(payload, files);
+  if (profile === '--game-seat-147') bindGameSeatWorker(payload, files);
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   for (const [file, bytes] of payload) {
@@ -83,8 +85,8 @@ function main(folder, profile) {
 
 try {
   const [folder, profile, ...extra] = process.argv.slice(2);
-  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147'].includes(profile))) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147]');
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147]');
   }
   main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
