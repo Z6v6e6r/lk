@@ -33,7 +33,8 @@ export function composeResidencySequentialCheckout(sourceBytes) {
   const additions = [
     ...group.contract.allowedAdditions.map(({ id }) => groupNodes.get(id)),
   ];
-  const candidateBytes = Buffer.from(JSON.stringify(flow.concat(additions), null, 2) + "\n");
+  // The installed Node-RED serializer and cancellation worker pin these exact bytes.
+  const candidateBytes = Buffer.from(JSON.stringify(flow.concat(additions), null, 4));
   const contract = buildExactGraphContract({
     liveBytes: sourceBytes,
     candidateBytes,

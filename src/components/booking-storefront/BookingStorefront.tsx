@@ -5,7 +5,11 @@ import { appendCurrentAuthModeToNavigableUrl } from "../../utils/authMode";
 import FindGamePage from "../games/FindGamePage";
 import GamesPage from "../games/GamesPage";
 import { bookingScreens, bookingStorefrontPath, type BookingRoute, type BookingScreen } from "./bookingStorefrontRoute";
+import lk2Skin from "../../lk-pilot/lk2-skin.css?inline";
 import "./BookingStorefront.css";
+
+// The preview owns its document. In Tilda the same skin belongs only to the mounted booking widget.
+const bookingSkin = lk2Skin.replace(/html\[data-preview-skin(?:=['"]?lk2['"]?)?\](?: (?:body|#root))?/g, ".lk-booking-storefront");
 
 const GROUP_SCHEDULE_BUNDLE_URL = resolveOverlayBundleUrl(undefined, "group-schedule", IS_DEV_RELEASE_CHANNEL);
 const detailLists = {
@@ -65,6 +69,7 @@ function BookingScreenContent({ screen, eventId, date }: BookingRoute) {
 export default function BookingStorefront({ route }: { route: BookingRoute }) {
   const activeList = detailLists[route.screen as keyof typeof detailLists];
   return <div className="lk-booking-storefront">
+    <style>{bookingSkin}</style>
     <header className="lk-booking-header">
       <a href={appendCurrentAuthModeToNavigableUrl("/lk_new").href}>Личный кабинет</a>
       <nav aria-label="Экраны записи">

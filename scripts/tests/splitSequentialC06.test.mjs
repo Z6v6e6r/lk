@@ -259,6 +259,7 @@ test('A1 composes one graph, preserving FPR first refusal, ordinary CREATE custo
     const { candidateBytes, contract } = composeResidencySequentialCheckout(source);
     assert.throws(() => composeResidencySequentialCheckout(Buffer.concat([source, Buffer.from(' ')])), /preimage/);
     const before = JSON.parse(source), after = JSON.parse(candidateBytes);
+    assert.ok(candidateBytes.equals(Buffer.from(JSON.stringify(after, null, 4))));
     const nodes = new Map(after.map(n => [n.id, n]));
     assert.equal(nodes.size, before.length + 21);
     assert.equal(contract.allowedChanges.length, 10);
@@ -280,5 +281,5 @@ test('A1 composes one graph, preserving FPR first refusal, ordinary CREATE custo
       const original = before.find(n => n.id === id);
       for (const field of fields) nodes.get(id)[field] = original[field];
     }
-    assert.ok(JSON.stringify(restored) === JSON.stringify(before), 'inverse must restore every field and native node order');
+    assert.ok(Buffer.from(JSON.stringify(restored, null, 4)).equals(source), 'inverse must restore the exact disk bytes');
   });
