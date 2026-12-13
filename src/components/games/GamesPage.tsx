@@ -10611,12 +10611,15 @@ export default function GamesPage({
     return task;
   }, [syncPaidGameCommunityMembershipAndPublication]);
 
+  const recoveredJoin = useRef<string | null>(null);
   useEffect(() => {
     if (isBookingPresetMode) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) {
       communityAutopublishRepairAttemptRef.current = null;
       return;
     }
+    // A successful JOIN retry hydrates the record but is not a new game open.
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (!ENABLE_GAME_COMMUNITY_AUTOPUBLISH) return;
     if (String(activeGameRecord.status || "").trim().toUpperCase().includes("CANCEL")) return;
     if (!isGamePaidForCommunityAutopublish(activeGameRecord)) return;
@@ -10726,7 +10729,6 @@ export default function GamesPage({
     usePublicCreateWizard,
   ]);
 
-  const recoveredJoin = useRef<string | null>(null);
   const matrixDirectJoin = matrixJoin && !openChat && !initialGameRecord && !createFromBooking
     && !residencyGameReference && !paymentReturnEntry && !subscriptionUsageShadowEnabled
     && !!openGameId && openGameId.trim() === gameRecordId;

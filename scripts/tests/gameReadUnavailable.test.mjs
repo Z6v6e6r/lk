@@ -213,3 +213,27 @@ test('matrix JOIN retry reads only its game once, ignores stale callbacks and do
   assert.deepEqual(h.calls, ['game', 'game', 'game', 'game']);
   assert.deepEqual(effects, []);
 });
+
+test('matrix JOIN retry does not trigger indirect publication for a paid game with pending communities', () => {
+  const repair = effect('runPaidGameCommunityMembershipAndPublication(activeGameRecord, "existing_open")');
+  const writes = [];
+  const scope = {
+    isBookingPresetMode: false, step: 'details', ENABLE_GAME_COMMUNITY_AUTOPUBLISH: true,
+    recoveredJoin: { current: 'fixture-game' },
+    activeGameRecord: { id: 'fixture-game', status: 'PAID' },
+    isGamePaidForCommunityAutopublish: () => true,
+    detailsPendingCommunityAutopublishIds: ['community'],
+    communityAutopublishRepairAttemptRef: { current: null },
+    setGameDetailsMetaError: () => {},
+    runPaidGameCommunityMembershipAndPublication: async (record, source) => writes.push([record.id, source]),
+  };
+  execute(repair, scope)();
+  assert.equal(scope.communityAutopublishRepairAttemptRef.current, null);
+  assert.deepEqual(writes, []);
+  scope.activeGameRecord = { id: 'different-game', status: 'PAID' };
+  execute(repair, scope)();
+  scope.activeGameRecord = { id: 'fixture-game', status: 'PAID' };
+  scope.recoveredJoin.current = null;
+  execute(repair, scope)();
+  assert.deepEqual(writes, [['different-game', 'existing_open'], ['fixture-game', 'existing_open']]);
+});
