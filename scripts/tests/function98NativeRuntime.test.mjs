@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -42,7 +43,12 @@ test('real Node-RED 4.0.9 modified-nodes preserves inject/HTTP instances and mak
       return result;
     };
     try {
-      await RED.start();
+      // RED.start() schedules the initial flow load. A POST during bootstrap can
+      // emit runtime-deploy while the runtime still has no active instances.
+      await Promise.all([
+        once(RED.events, 'flows:started', { signal: AbortSignal.timeout(10000) }),
+        RED.start(),
+      ]);
       const source = `const endpoint = 'http://127.0.0.1:${provider.address().port}/?probe=synthetic-query-marker';\nnode.warn(endpoint);\nmsg.url = endpoint;\nreturn msg;`;
       const flow = [{ id: 'tab', type: 'tab', label: 'synthetic isolated function98 fixture', disabled: false },
         { id: 'inject', type: 'inject', z: 'tab', once: false, repeat: '', crontab: '0 0 1 1 *', wires: [['target']] },
