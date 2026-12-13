@@ -37,7 +37,7 @@ function harness() {
     activeModeSubServiceIds: [], activeModePreferredRoomIds: [], resolvedGameFormat: 'doubles',
     duration: 60, profileId: 'synthetic-actor', selectedDate: '2030-01-01', splitRequiredDirectionIds: new Set(),
     splitRequiredTypeIds: new Set(), splitRequiredSubscriptionVisits: 1,
-    usePublicCreateWizard: true, splitPaymentSelected: false,
+    matrixCreate: false, usePublicCreateWizard: true, splitPaymentSelected: false,
     subscriptionPrefetchReady: false, loadingTimeslots: false, timeslotsError: null,
     splitSubscriptionsError: null, splitSubscriptionRequestRef: { current: 0 },
     subscriptionPrefetchReadyRef: { current: false },
@@ -159,4 +159,21 @@ test('selected split payment waits for the new schedule then resumes even while 
   h.state.subscriptionPrefetchReady = false; h.state.loadingTimeslots = true; h.render();
   h.state.subscriptionPrefetchReady = true; h.state.loadingTimeslots = false;
   h.state.subscriptionPrefetchReadyRef.current = true; h.render(); assert.equal(h.calls(), 2);
+});
+
+test('matrix CREATE requests and keeps verified product identity on the original instance', async () => {
+  const h = harness();
+  h.state.matrixCreate = true;
+  h.state.apiFetchProfile = async () => ({ data: { phone: 'synthetic-phone' } });
+  h.state.apiFetchSubscriptioName = async (id, _phone, options) => {
+    assert.equal(options?.requireProductId, true);
+    return { data: { sertName: 'Synthetic', productId: 'catalog-' + id } };
+  };
+  h.render();
+  h.timetable.resolve({ data: [], error: null }); await tick(); h.render();
+  h.subscriptions.resolve({ data: { content: [{ subscriptionId: 'first' }] } });
+  await tick(); h.render();
+  assert.equal(h.state.splitSubscriptions[0].verifiedProductId, 'catalog-first');
+  assert.equal(h.calls(), 1);
+  h.unmount();
 });

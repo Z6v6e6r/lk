@@ -28,6 +28,7 @@ const formatSplitSubscriptionValidityLabel = () => 'synthetic expiry';
 const SPLIT_OPEN_GAME_EXERCISE_TYPE_ID = 1613, SPLIT_OPEN_GAME_DIRECTION_ID = 4588;
 const detailsSplitShareAmount = null;
 export function useFixture(props) {
+ const matrixJoin = props.matrixJoin === true;
  const {activeGameRecord,profileId,profilePhone,updatingGameMeta,updatingGameRoster,joiningSplitPayment,leavePendingMessage=null} = props;
  const gameRecordId=activeGameRecord.id, detailsDateKey=activeGameRecord.booking.date;
  const detailsDurationMinutes=activeGameRecord.booking.durationMinutes, detailsSplitPaymentMetadata=activeGameRecord.metadata.splitPayment;
@@ -40,7 +41,7 @@ export function useFixture(props) {
  const [detailsSplitSubscriptionNamesById,setDetailsSplitSubscriptionNamesById]=useState({});
  const detailsSplitSubscriptionRequestRef=useRef(0);
  ${source.slice(start,end)}
- return {options:detailsSplitSubscriptionOptions,loading:detailsSplitSubscriptionsLoading,error:detailsSplitSubscriptionsError,
+ return {instances:detailsSplitSubscriptions,options:detailsSplitSubscriptionOptions,loading:detailsSplitSubscriptionsLoading,error:detailsSplitSubscriptionsError,
  canJoin:canCurrentUserJoinSplitGameInDetails,preview:detailsJoinPricePreview,retry:loadDetailsSplitSubscriptions};
 }`;
 const bundle = await build({stdin:{contents:fixtureSource,loader:'ts',resolveDir:process.cwd()},bundle:true,write:false,
@@ -66,7 +67,7 @@ function harness() {
  require:name=>{assert.equal(name,'react');return React;},Date:class extends Date{static now(){return now;}},performance:{now:()=>now},
  setTimeout:(callback,delay)=>{timers.set(++timerId,{at:now+delay,callback});return timerId;},clearTimeout:id=>timers.delete(id),
  loadSubscriptions:()=>new Promise(resolve=>subscriptions.push({resolve})),
- loadName:id=>{names.push(id);return Promise.resolve({data:{sertName:'Subscription '+id}});},
+ loadName:id=>{names.push(id);return Promise.resolve({data:{sertName:'Subscription '+id,productId:'catalog-'+id}});},
  loadPreview:(target,ids,signal)=>{previews.push({target,ids,signal});return Promise.resolve({data:{quotes:ids.map(subscriptionId=>({
  subscriptionId,selectionKey:JSON.stringify([target.targetKind,target.gameId,target.startsAt,target.durationMinutes]),
  status:'AVAILABLE',basePriceMinor:37500,amountMinor:26250,freeMinutes:60,paidMinutes:target.durationMinutes-60,reasonCode:'ALLOWED',evaluatedAt:now,expiresAt:now+30000,
@@ -171,4 +172,14 @@ test('pending retry stays bound to the game it was raised for',()=>{
  const gateStart=source.lastIndexOf('{detailsSplitJoinPending',renderStart);
  assert.ok(gateStart>0&&gateStart<renderStart);
  assert.match(source.slice(gateStart,renderStart),/detailsSplitJoinPending\.gameId === gameRecordId/);
+});
+
+test('matrix JOIN preserves the verified SKU for each original instance',async()=>{
+ const h=harness();
+ h.props.matrixJoin=true;
+ h.render();
+ await h.resolve(h.subscriptions.length-1,['first','second']);
+ assert.deepEqual(Array.from(h.result.instances,item=>[item.subscriptionId,item.verifiedProductId]),
+   [['first','catalog-first'],['second','catalog-second']]);
+ h.unmount();
 });
