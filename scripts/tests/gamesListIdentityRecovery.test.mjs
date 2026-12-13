@@ -18,7 +18,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const SOURCE_DIR = path.join(REPO_ROOT, 'scripts/nodered_games_nodes');
 const TEMP_ROOTS = [];
 const NORMALIZER_CANDIDATE_SHA256 =
-  '355db4a4ea94e4fab1ff5918842eeb891e4bca0f4b9e0e6a3f8a080b6b8692c7';
+  '34bf512376c9d5e78f62c005e5dab179f2c90e8a32184954795448b8f2f8ddf2';
 
 function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
