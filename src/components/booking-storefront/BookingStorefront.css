@@ -1,0 +1,72 @@
+.lk-booking-storefront {
+  --booking-background: #f7f7f8;
+  --booking-text: #1f1e20;
+  --booking-border: #e9e7ed;
+  --booking-accent: #5738aa;
+  min-width: 0;
+  background: var(--booking-background);
+  color: var(--booking-text);
+}
+
+.lk-booking-storefront .lk-booking-header,
+.lk-booking-storefront .lk-booking-information {
+  padding: 16px clamp(16px, 3vw, 32px);
+  background: #fff;
+  border-bottom: 1px solid var(--booking-border);
+}
+
+.lk-booking-storefront .lk-booking-header > a,
+.lk-booking-storefront .lk-booking-information > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--booking-accent);
+  text-decoration: underline;
+}
+
+.lk-booking-storefront .lk-booking-header nav,
+.lk-booking-storefront .lk-booking-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lk-booking-storefront :is(.lk-booking-header nav, .lk-booking-methods) a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--booking-border);
+  border-radius: 12px;
+  color: var(--booking-accent);
+  text-decoration: none;
+}
+
+.lk-booking-storefront .lk-booking-header a[aria-current='page'] {
+  color: #3c2690;
+  background: #f0e7ff;
+  border-color: #bcaaf0;
+  font-weight: 700;
+}
+
+.lk-booking-storefront :is(.lk-booking-header, .lk-booking-information) a:focus-visible {
+  outline: 3px solid #7253d8;
+  outline-offset: 3px;
+}
+
+.lk-booking-storefront .lk-booking-information {
+  max-width: 700px;
+  margin: clamp(12px, 3vw, 32px) auto;
+  border: 1px solid var(--booking-border);
+  border-radius: 24px;
+}
+
+.lk-booking-storefront :is(.game-payment-stack, .details-join-action-row, .group-schedule-registration--trainer, .tournament-signup-register-stack) {
+  border-color: var(--booking-border);
+  border-radius: 14px;
+}
+
+.lk-booking-storefront :is(.game-payment-choice-card, .game-join-split-pay-option, .tournament-signup-payment-option):focus-visible {
+  outline: 3px solid #7253d8;
+  outline-offset: 3px;
+}

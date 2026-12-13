@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthForm } from "../components/auth/AuthForm";
 import { useAuth } from "../context/authShared";
 import { appendCurrentAuthModeToNavigableUrl } from "../utils/authMode";
+import { PAYMENT_REF_QUERY_KEY } from "../utils/paymentSync";
 import { hasZeroAttempt } from "../components/subscription-storefront/zeroCheckoutPayment";
 import {
   RESIDENCY_LIFECYCLE_RETURN_TARGET,
@@ -21,10 +22,14 @@ import {
 import { readResidencyLifecycleRoute, residencyLifecycleLegacyUrl } from "./residencyLifecycleRoute.ts";
 import { useResidencyPilotAccess } from "./useResidencyPilotAccess";
 import {
+  describeActiveResidency,
   formatResidencyDate,
   formatResidencyMoney,
   resolveResidencyLifecycleDecision,
 } from "./residencyLifecyclePurchase.ts";
+import { ResidencyCreateBankReturn } from "./ResidencyCreateBankReturn";
+import { ResidencyTrainingPurchase } from "./ResidencyTrainingPurchase";
+import { GAME_BANK_RETURN, RESIDENCY_GAME_RETURN, RESIDENCY_ORDER_RETURN_PARAM, RESIDENCY_TRAINING_RETURN, TRAINING_BANK_RETURN, validOrderReturnReference } from "./residencyTrainingSequence";
 import "./residency-purchase.css";
 import "./residency-lifecycle-purchase.css";
 
@@ -63,6 +68,27 @@ export function ResidencyLifecyclePurchasePage() {
         <AuthForm onLogin={() => { window.location.reload(); }} />
       </article>
     </main>;
+  }
+  const search = window.location.search;
+  const route = readResidencyLifecycleRoute(search);
+  const params = new URLSearchParams(search);
+  const gameReferences = params.getAll(RESIDENCY_GAME_RETURN);
+  const references = [...params.getAll(RESIDENCY_TRAINING_RETURN), ...gameReferences];
+  const gameReturnMarkers = params.getAll(GAME_BANK_RETURN);
+  const returnMarkers = [...params.getAll(TRAINING_BANK_RETURN), ...gameReturnMarkers];
+  const bankReturn = route === "return" && !references.length && returnMarkers.length === 1 && returnMarkers[0] === "1";
+  const orderReferences = params.getAll(RESIDENCY_ORDER_RETURN_PARAM);
+  if (gameReturnMarkers.length && orderReferences.length) {
+    const orderId = bankReturn && orderReferences.length === 1 && validOrderReturnReference(orderReferences[0])
+      && !params.has(PAYMENT_REF_QUERY_KEY) ? orderReferences[0].toLowerCase() : null;
+    return <ResidencyCreateBankReturn orderId={orderId} />;
+  }
+  const orderReference = bankReturn && !gameReturnMarkers.length && orderReferences.length === 1
+    && validOrderReturnReference(orderReferences[0]) ? orderReferences[0] : null;
+  if (references.length || returnMarkers.length || orderReferences.length) {
+    return <ResidencyTrainingPurchase key={auth.phone} gamePurchase={gameReferences.length === 1 || gameReturnMarkers.length === 1}
+      reference={route === "purchase" && !returnMarkers.length && !orderReferences.length && references.length === 1 ? references[0] : null}
+      bankReturn={bankReturn && (!orderReferences.length || orderReference !== null)} orderReference={orderReference} />;
   }
   return <ResidencyLifecycleSession key={auth.phone} />;
 }
@@ -314,6 +340,7 @@ function ResidencyLifecycleSession() {
   }
 
   const totalMinor = catalog?.product.priceMinor ?? 79000;
+  const activePreview = phase === "ready" && !canCreate ? describeActiveResidency(status) : null;
   const modeLabel = decision?.kind === "READY" && decision.mode === "RENEWAL" ? "Продлить резидентство" : "Стать резидентом";
   const paymentUrl = safePaymentUrl(order?.payment.paymentUrl ?? null);
 
@@ -344,7 +371,9 @@ function ResidencyLifecycleSession() {
         <a className="ph-residency-pilot-link" href={residencyLifecycleLegacyUrl()}>Открыть прежнее оформление</a>
       </>}
 
-      {phase === "ready" && decision?.kind === "BLOCKED" && <>
+      {activePreview && <p role="status" className="ph-residency-pilot-order"><strong>{activePreview}</strong></p>}
+
+      {phase === "ready" && !activePreview && decision?.kind === "BLOCKED" && <>
         <p role="status">{decision.message}</p>
         {(decision.code === "LEGACY_CHECKOUT_PENDING" || decision.code === "EXTERNAL_CHECKOUT_PENDING")
           && <a className="ph-residency-pilot-link" href={residencyLifecycleLegacyUrl()}>Проверить прежнее оформление</a>}

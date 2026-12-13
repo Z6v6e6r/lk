@@ -7,6 +7,7 @@ import {
   isPaymentSyncRecordBoundToPaymentRef,
   isPersistedGamePaymentFailedTerminal,
   isPersistedGamePaymentTerminal,
+  isResidencyParticipantPaymentRef,
   resolvePaymentSyncExpectedGameId,
 } from "../../src/utils/paymentSyncDraftRecovery.ts";
 
@@ -200,4 +201,37 @@ test("concurrent callback recovery resolves the canonical payload gameId", () =>
   assert.equal(resolvePaymentSyncExpectedGameId(null, "game-from-draft", "game-from-readback"), "game-from-draft");
   assert.equal(resolvePaymentSyncExpectedGameId(undefined, "  ", "game-from-readback"), "game-from-readback");
   assert.equal(resolvePaymentSyncExpectedGameId(undefined, null, ""), null);
+});
+
+test("a Residency participant reference never confirms the organizer's paid draft", () => {
+  const record = {
+    ...pendingRecord,
+    status: "PAID",
+    metadata: {
+      ...pendingRecord.metadata,
+      splitPayment: { payments: [
+        { role: "ORGANIZER", paymentRef: "pay-1" },
+        { role: "PARTICIPANT", paymentRef: "order-2", residencyOrderId: "order-2", status: "PAYMENT_PENDING" },
+        { role: "PARTICIPANT", paymentRef: "ordinary-3" },
+      ] },
+    },
+  };
+  assert.equal(isResidencyParticipantPaymentRef(record, "order-2"), true);
+  assert.equal(isResidencyParticipantPaymentRef(record, "pay-1"), false);
+  assert.equal(isResidencyParticipantPaymentRef(record, "ordinary-3"), false);
+  const source = fs.readFileSync("src/utils/paymentSync.ts", "utf8");
+  const participant = source.indexOf("isResidencyParticipantPaymentRef(persistedRecord, paymentRef)");
+  const organizer = source.indexOf("isPersistedGamePaymentTerminal(persistedRecord)");
+  assert.ok(participant > 0 && participant < organizer);
+  assert.match(source.slice(participant, organizer), /registerPendingPaymentSyncFailure[\s\S]*continue;/);
+});
+
+test("an original draft closing at midnight keeps its start-day tariff and next-day end", () => {
+  const draft = buildPendingPaidGameDraftFromRecord({
+    ...pendingRecord,
+    booking: { ...pendingRecord.booking, timeFrom: "23:00", timeTo: "00:00", durationMinutes: 60 },
+  }, "pay-1");
+  assert.ok(draft);
+  assert.equal(draft.payload.booking.date, "2026-08-30");
+  assert.equal(draft.payload.booking.timeToIso, "2026-08-31T00:00:00+03:00");
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createSplitCreateResultProtocol } from '../lib/splitCreateResult.mjs';
-import { RESIDENCY_PRODUCT_ID } from '../lib/residencyBookingContext.mjs';
+import { RESIDENCY_PRODUCT_ID, residencyStoredBinding } from '../lib/residencyBookingContext.mjs';
 import { composeSplitCreateResultFlow, splitCreateResultNode, SPLIT_CREATE_RESULT_IDS } from '../lib/splitCreateResultFlow.mjs';
 import { splitCreateTiming, SPLIT_CREATE_TIMING_TARGETS, SPLIT_CREATE_RECEIPT_ANCHOR, SPLIT_CREATE_RECEIPT_FIELD } from '../lib/splitCreateTiming.mjs';
 
@@ -97,6 +97,41 @@ test('paid Residency recovery preserves its bound checkout and refuses an expire
   f.op.createReceipt.deadlineAt = new Date(now - 1).toISOString();
   assert.equal(run(f).status, 202);
 });
+const residencyProduct = '4037a3a3-e551-4f9a-a9db-1410e46b8635';
+function setResidency(f, sequential) {
+  const q = f.op.lk1;
+  q.rule.productId = residencyProduct;
+  const fingerprint = JSON.parse(q.fingerprint);
+  fingerprint.rule = q.rule;
+  q.residencyBinding = {
+    activeFrom: '2034-12-24T09:00:00.000Z', activeTo: '2035-01-23T09:00:00.000Z',
+    clientSubscriptionId: f.binding.clientSubscriptionId, mappingId: 'mapping-1', publicationId: 'publication-1',
+    policyDigest: 'sha256:' + '1'.repeat(64), policyVersion: 1, providerProductId: residencyProduct,
+    subscriptionInstanceId: 'instance-fixture',
+  };
+  if (sequential) f.op.sequentialQuote = { action: 'CREATE_GAME' };
+  const { createPayload, target, ...body } = fingerprint;
+  q.fingerprint = JSON.stringify({ ...body, residencyBinding: residencyStoredBinding(q, f.binding.clientSubscriptionId), createPayload, target });
+}
+
+test('existing ordinary GAME30 CREATE result does not enter the sequential transaction step', () => {
+  const f = fixture(75000);
+  setResidency(f, false);
+  const r = run(f);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.toPayMinor, 75000);
+  assert.equal(r.effects.some(e => e.path?.startsWith('/api/v1/transactions/')), false);
+});
+
+test('only stored sequential custody uses the bound transaction and rejects a missing ACK', () => {
+  const f = fixture(75000);
+  setResidency(f, true);
+  const r = run(f);
+  assert.equal(r.status, 202);
+  assert.equal(r.body.code, 'SPLIT_CREATE_RESULT_TRANSACTION_UNVERIFIED');
+  assert.equal(r.effects.filter(e => e.path?.startsWith('/api/v1/transactions/')).length, 1);
+});
+
 for (const [name, change] of Object.entries({
   'foreign actor': f => { f.op.actorClientId = id(9); },
   'foreign tenant': f => { f.op.tenantKey = 'foreign'; },

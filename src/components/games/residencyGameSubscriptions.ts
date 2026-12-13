@@ -45,12 +45,17 @@ export async function discoverResidencyGameSubscriptions(
   snapshot: SubscriptionResponse | null,
   ordinary: Subscription[],
   isCurrent: () => boolean,
+  options: { activeOnly?: boolean } = {},
   latest?: Promise<SubscriptionResponse | null> | null,
 ): Promise<SplitGameSubscription[]> {
-  if (!readAuthToken() || !isCurrent()) return ordinary;
-  const current = latest ? await latest : null;
-  if (!isCurrent()) return ordinary;
+  const token = readAuthToken();
+  if (!token || !isCurrent()) return ordinary;
+  // CREATE has only a snapshot. JOIN passes null for an already refreshed list.
+  const current = latest === undefined
+    ? await freshJoinList(token).then(result => result.data, () => null)
+    : await latest;
+  if (readAuthToken() !== token || !isCurrent()) return ordinary;
   const subscriptions = (sanitizeSubscriptionSnapshot(current) ?? sanitizeSubscriptionSnapshot(snapshot))?.content ?? [];
   return includeResidencyGameSubscriptions(subscriptions, ordinary,
-    async id => (await apiFetchSubscriptioName(id, "", { requireProductId: true })).data?.productId, isCurrent);
+    async id => (await apiFetchSubscriptioName(id, "", { requireProductId: true })).data?.productId, isCurrent, options);
 }

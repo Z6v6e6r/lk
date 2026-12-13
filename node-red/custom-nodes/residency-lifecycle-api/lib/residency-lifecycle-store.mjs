@@ -37,8 +37,8 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     return clone(withoutMongoId(row));
   }
 
-  async function getOrder(tenantId, userId, orderId) {
-    const row = await collection.findOne({ tenantId, userId, orderId });
+  async function getOrder(tenantId, userId, orderId, options) {
+    const row = await collection.findOne({ tenantId, userId, orderId }, options);
     return clone(withoutMongoId(row));
   }
 
@@ -60,11 +60,75 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     delete fields.revision;
     delete fields.createdAt;
     delete fields._id;
+    delete fields.originalTarget;
+    // GROUP custody is owned by the receiving writer, outside lifecycle transitions.
+    delete fields.groupC06;
+    delete fields.joinC06;
+
+    delete fields.createC06;
+    delete fields.returnTarget;
+    delete fields.requestHash;
+    delete fields.idempotencyKeyHash;
+    delete fields.tenantId;
+    delete fields.userId;
+    delete fields.orderId;
     const result = await collection.updateOne(
       { tenantId, orderId, revision: expectedRevision },
       { $set: fields, $inc: { revision: 1 } },
     );
     return { ok: result?.acknowledged === true && result.matchedCount === 1 };
+  }
+
+  async function claimGroupBooking(order, binding) {
+    const result = await collection.updateOne({
+      tenantId: order.tenantId, userId: order.userId, orderId: order.orderId,
+      revision: order.revision, requestHash: order.requestHash, returnTarget: "lk1training",
+      state: "ACTIVE", "payment.status": "PAID",
+      "payment.providerTransactionId": binding.purchaseTransactionId,
+      "activation.state": "ACTIVE", "activation.clientSubscriptionId": binding.clientSubscriptionId,
+      groupC06: { $exists: false },
+      $expr: { $and: [
+        { $gte: ["$$NOW", new Date(binding.claimedAt)] },
+        { $lt: ["$$NOW", new Date(binding.quote.expiresAt)] },
+      ] },
+    }, { $set: { "groupC06.binding": clone(binding) }, $inc: { revision: 1 } }, {
+      writeConcern: { w: "majority", j: true, wtimeoutMS: 5000 },
+    });
+    return result?.acknowledged === true && result.modifiedCount === 1;
+  }
+
+  async function claimJoinBooking(order, attempt) {
+    const result = await collection.updateOne({
+      _id: order.orderId, tenantId: order.tenantId, userId: order.userId,
+      revision: order.revision, requestHash: order.requestHash, returnTarget: "lk1game",
+      state: "ACTIVE", "payment.status": "PAID",
+      "payment.providerTransactionId": attempt.purchaseTransactionId,
+      "activation.state": "ACTIVE", "activation.clientSubscriptionId": attempt.clientSubscriptionId,
+      "originalTarget.targetDigest": attempt.targetDigest, joinC06: { $exists: false },
+      $expr: { $and: [
+        { $gte: ["$$NOW", new Date(attempt.claimedAt)] },
+        { $lt: ["$$NOW", new Date(order.originalTarget.startsAt)] },
+      ] },
+    }, { $set: { joinC06: clone(attempt) }, $inc: { revision: 1 } }, {
+      writeConcern: { w: "majority", j: true, wtimeoutMS: 5000 },
+    });
+    return result?.acknowledged === true && result.modifiedCount === 1;
+  }
+
+  async function claimCreateContinuation(order, attempt) {
+    const result = await collection.updateOne({
+      _id: order.orderId, tenantId: order.tenantId, userId: order.userId,
+      revision: order.revision, requestHash: order.requestHash, returnTarget: "lk1game",
+      state: "ACTIVE", "payment.status": "PAID",
+      "payment.providerTransactionId": attempt.purchaseTransactionId,
+      "activation.state": "ACTIVE", "activation.clientSubscriptionId": attempt.clientSubscriptionId,
+      "originalTarget.targetDigest": attempt.targetDigest, "originalTarget.createOffer.digest": attempt.offerDigest,
+      createC06: { $exists: false },
+      $expr: { $lte: ["$$NOW", new Date(Date.parse(order.originalTarget.startsAt) - 30 * 60_000)] },
+    }, { $set: { createC06: clone(attempt) }, $inc: { revision: 1 } }, {
+      writeConcern: { w: "majority", j: true, wtimeoutMS: 5000 },
+    });
+    return result?.acknowledged === true && result.modifiedCount === 1;
   }
 
   async function findUnresolvedOrder(tenantId, userId) {
@@ -113,7 +177,7 @@ export function createMongoResidencyLifecycleStore({ collection }) {
     return rows.map((row) => clone(withoutMongoId(row)));
   }
 
-  return { findOrderByKey, getOrder, insertOrder, updateOrder, findUnresolvedOrder, listUnresolvedOrders,
+  return { findOrderByKey, getOrder, insertOrder, updateOrder, claimGroupBooking, claimJoinBooking, claimCreateContinuation, findUnresolvedOrder, listUnresolvedOrders,
     listRecentOrders, findOrdersByTransactionIds, listExpiredPending };
 }
 

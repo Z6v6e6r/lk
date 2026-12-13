@@ -1,0 +1,49 @@
+/* LK1 · CREATE · place, time and checkout. Keep unavailable and promo states intact. */
+.game-container:is(.game-container-place-step, .game-container-time-step, :has(.game-create-summary-card--review)) {
+  --purple: #7253d8;
+  --bg: #f7f7f8;
+  --text: #1f1e20;
+  --text-secondary: #69676e;
+  --border: #e2e0e5;
+  --ui-font: "Inter Display", Arial, sans-serif;
+  background: var(--bg);
+  font-family: var(--ui-font);
+}
+
+.game-container:is(.game-container-place-step, .game-container-time-step) .page-title {
+  font: 800 22px/1.25 "RF Dewi UltraBold", sans-serif;
+  letter-spacing: -.55px;
+}
+
+.game-container-place-step .game-card:not(.game-station-card--inactive),
+.game-container .game-create-summary-card,
+.game-container .game-create-payment-card,
+.game-container .game-create-payment-method-card {
+  border-radius: 20px;
+  box-shadow: 0 12px 40px #1f1e2006;
+}
+
+.game-container :is(.game-create-payment-card, .game-create-payment-method-card) .game-payment-choice-card {
+  border-radius: 14px;
+  padding: 15px 12px;
+  gap: 10px;
+  font: 500 14px/1.4 "Inter Display", Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.game-container :is(.game-create-payment-card, .game-create-payment-method-card) .game-payment-choice-card.selected {
+  background: #f8f6fe;
+  border-color: #7253d8;
+  box-shadow: inset 0 0 0 .5px #7253d8;
+}
+
+.game-container .game-payment-stack .game-submit-booking.active:not(:disabled) {
+  border-radius: 12px;
+  background: #7253d8;
+  color: #fff;
+}
+
+.game-container:is(.game-container-place-step, .game-container-time-step, :has(.game-create-summary-card--review)) button:focus-visible {
+  outline: 3px solid #51349e;
+  outline-offset: 2px;
+}

@@ -1,3 +1,4 @@
+import joinSkin from "../booking-ui/join.css?inline";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { createJoinSubscriptionPriceTarget } from "./subscriptionPricePreview";
@@ -1069,7 +1070,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         studioId,
       ));
       const discovered = discoverResidencyGameSubscriptions(
-        subscriptionsResult.data, ordinary, isCurrent, subscriptionsResult.latest,
+        subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest,
       );
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
@@ -2043,6 +2044,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
 
   return (
     <div className="app-container game-container game-join-container">
+      {import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" && <style>{joinSkin}</style>}
       {levelOnboardingDialog}
       <div className="page-header">
         <button className="page-back" type="button" onClick={() => navigateBackFromGameJoin(cabinetUrl)}>
@@ -2146,7 +2148,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
               && splitSubscriptionOptions.length > 0 && (
-              <JoinSubscriptionOptions options={splitSubscriptionOptions} preview={joinPricePreview}
+              <JoinSubscriptionOptions key={import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" ? JSON.stringify([profile?.id, game.id, game.booking?.studioId, game.booking?.roomId, game.booking?.date, game.booking?.timeFrom, game.booking?.durationMinutes]) : undefined} options={splitSubscriptionOptions} preview={joinPricePreview}
                 disabled={!canPrimaryAction} shareLabel={`1/${splitShareCount}`}
                 onRefresh={() => { void loadSplitSubscriptionOptions().then(joinPricePreview.refresh); }}
                 onJoin={id => { void submitDecision("join", "subscription", id); }} />
