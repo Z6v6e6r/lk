@@ -18,6 +18,10 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
     && !params.has('offer') && !params.has('offerKey');
 }
 
+export function holdMonthlyFriendship(pathname: string, hold = import.meta.env?.VITE_SUB_HAB_HOLD_MONTHLY_FRIENDSHIP === 'true'): boolean {
+  return hold && (pathname === '/sub_hab' || pathname === '/sub_hab/');
+}
+
 export const RA_BOOST_PRICE_MINOR = 880000;
 export const RA_BOOST_SALE_ENABLED = import.meta.env?.VITE_SUB_HAB_RA_BOOST_SALE === 'true';
 export const SUB_HAB_RECOVERY_ENABLED = import.meta.env?.VITE_SUB_HAB_CHECKOUT_RECOVERY === 'true';

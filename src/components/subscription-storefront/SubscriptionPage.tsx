@@ -12,7 +12,7 @@ import { SubscriptionStorefront } from './SubscriptionStorefront';
 import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentation } from './presentation';
 import {
   billingFromStatus, canContinue, energy5BillingOptions, storefrontPlanKeysForSearch,
-  friendshipBillingOptions, isSubHabCatalogue, readSubHabProductPrice,
+  friendshipBillingOptions, holdMonthlyFriendship, isSubHabCatalogue, readSubHabProductPrice,
   scopedStorefrontStatuses, subHabAdditionalPlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
   parseFriendshipTwoHoursProduct, type StorefrontStatus, type SubHabPrices,
@@ -187,6 +187,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     } catch (failure) { setFailure(failure instanceof Error ? failure.message : 'Не удалось открыть оформление.'); }
   }
 
+  const monthlyHeld = typeof window !== 'undefined' && holdMonthlyFriendship(window.location.pathname);
   const planKeys = storefrontPlanKeysForSearch(search);
   const counterPlans = isAtlantyVariant
     ? [{
@@ -207,6 +208,10 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
           .map(option => ({
             ...option,
             ...(showSubHabOffers ? { label: option.id === 'monthly-two-hours' ? '2 часа' : '1 час' } : {}),
+            ...(monthlyHeld && option.id === 'monthly' ? {
+              ctaDisabled: true, ctaLabel: 'Сейчас недоступно', progress: undefined,
+              statusMessage: 'Новые покупки временно недоступны',
+            } : {}),
             benefitGroups: friendshipVariantBenefits[option.id],
           }))
         : key === 'energy5'
@@ -218,6 +223,8 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       if (!billingOptions.length) return [];
       return [{
         ...summerPlanPresentation[key], id: key, billingOptions,
+        ...(key === 'friendship' && monthlyHeld && !hasZeroAttempt(key)
+          ? { initialBillingOptionId: 'monthly-two-hours' } : {}),
         ctaLabel: key === 'ra' ? 'Оформить подписку' : 'Оплатить',
         ctaDisabled: (key === 'friendship' ? error : !status || !canContinue(status, error)),
       }];

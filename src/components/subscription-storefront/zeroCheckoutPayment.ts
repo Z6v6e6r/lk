@@ -11,7 +11,7 @@ import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, holdMonthlyFriendship, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
 
 import { isOrbitStorefront, ORBIT_OFFER_KEY, parseOrbitProductQuote } from './orbitOffer';
 
@@ -225,7 +225,12 @@ export function orbitSaleEnabled(): boolean {
   return supportedHost && isOrbitStorefront(url.pathname) && ORBIT_SALE_ENABLED;
 }
 
+function isHeldMonthlyOffer(key: string): boolean {
+  return key === 'friendship' && holdMonthlyFriendship(new URL(window.location.href).pathname);
+}
+
 export function canOpenZeroOffer(key: string): boolean {
+  if (isHeldMonthlyOffer(key)) return hasRecordedZeroAttempt(key);
   if (key === ORBIT_OFFER_KEY) {
     return isOrbitStorefront(new URL(window.location.href).pathname) && (orbitSaleEnabled() || hasRecordedZeroAttempt(key));
   }
@@ -269,6 +274,7 @@ async function readZeroOfferQuote(key: string, signal?: AbortSignal, cabinetRaBo
 }
 
 export async function loadZeroOfferPrice(key: string, signal?: AbortSignal): Promise<number> {
+  if (isHeldMonthlyOffer(key)) throw new StorefrontPaymentError('Предложение недоступно.');
   const offer = resolveZeroOffer(key);
   if (!offer) throw new StorefrontPaymentError('Предложение не найдено.');
   if (offer.promo) return offer.promo.priceMinor;
