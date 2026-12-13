@@ -1,3 +1,4 @@
+import { sameResidencyGame } from "../../src/residency/residencyTrainingSequence.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -61,4 +62,13 @@ test("current 147 draft function to LK readback, lost ACK never repeats POST", {
   assert.deepEqual(calls, ["POST", "GET"]);
   assert.equal(persisted.record?.id, "pay_" + paymentRef);
   assert.ok(exactCreateDraft(persisted.record!, payload, result));
+});
+
+test("CREATE rejects another durable slot ID while allowing a reordered generated index", () => {
+  const game = { targetKind: "NEW_GAME" as const, slotId: booking.slotId, stationId: booking.studioId,
+    roomId: booking.roomId, masterServiceId: booking.masterServiceId, subServiceIds: booking.subServiceIds,
+    startsAt: booking.timeFromIso, durationMinutes: 60 as const, shareCount: 4 as const };
+  assert.equal(sameResidencyGame({ game, basePriceMinor: 137500 }, { ...game, slotId: "other" }, 137500), false);
+  const slot = game.roomId + "-" + game.startsAt.slice(11, 16) + "-";
+  assert.ok(sameResidencyGame({ game: { ...game, slotId: slot + 1 }, basePriceMinor: 137500 }, { ...game, slotId: slot + 2 }, 137500));
 });
