@@ -1,42 +1,90 @@
-import { useId, useState, type ComponentProps, type ReactElement } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 
-type Action = ReactElement<ComponentProps<"button">, "button">;
-
-// The host owns the quote, disabled state and final action. Never derive an amount
-// from product type. The parent keys the picker by target, holder and current terms.
-export function BookingChoices({ enabled, title, children }: {
-  enabled: boolean;
+export type BookingMethod = {
+  id: string;
   title: string;
-  children: Action[];
-}) {
-  const name = useId();
-  const [choice, setChoice] = useState<string | null>(null);
-  if (!enabled || !children.length) return <>{children}</>;
-  const keys = children.map(button => button.key);
-  if (keys.includes(null) || new Set(keys).size !== keys.length) return <>{children}</>;
+  detail?: string;
+  value: string;
+  original?: string;
+  disabled?: boolean;
+  offer?: boolean;
+  terms?: string;
+  confirm?: string;
+  run: () => void;
+};
 
-  const selected = children.find(button => button.key === choice && !button.props.disabled);
-  return (
-    <fieldset className="lk-booking-choices">
-      <legend>{title}</legend>
-      {children.map((button, index) => {
-        const id = `${name}-${index}`;
-        return (
-          <div className={`lk-booking-option ${button === selected ? "is-selected" : ""}`} key={button.key}>
-            <input id={id} type="radio" name={name} disabled={button.props.disabled}
-              checked={button === selected} onChange={() => setChoice(button.key)} />
-            <label htmlFor={id} className={button.props.className}>{button.props.children}</label>
-          </div>
-        );
-      })}
-      <button className="lk-booking-confirm" type="button" disabled={!selected}
-        onClick={event => {
-          if (!selected) return;
-          setChoice(null);
-          selected.props.onClick?.(event);
-        }}>
-        Подтвердить запись
-      </button>
+type Props = {
+  service: "game" | "training" | "tournament";
+  methods: BookingMethod[];
+  wholeCourt?: boolean;
+  join?: boolean;
+  onPick?: (id: string) => void;
+  notice?: ReactNode;
+  extra?: ReactNode;
+};
+
+const labels = { game: "Игра", training: "Групповая тренировка", tournament: "Турнир" };
+
+// A choice belongs to the current terms only. The host also keys the component
+// by actor and booking target. Never retain a callback from a previous render.
+export function BookingChoices(props: Props) {
+  const { methods } = props;
+  if (!methods.length) return <p role="status">Способы записи пока недоступны</p>;
+  if (new Set(methods.map(m => m.id)).size !== methods.length) {
+    return <p role="alert">Не удалось различить способы записи. Обновите варианты.</p>;
+  }
+  return <MethodList {...props} />;
+}
+
+function MethodList({ service, methods, wholeCourt, join, onPick, notice, extra }: Props) {
+  const name = useId();
+  const [selected, select] = useState<string | null>(null);
+  const choice = selected === null
+    ? methods.find(m => !m.offer && !m.disabled)
+    : methods.find(m => JSON.stringify(m) === selected && !m.disabled);
+  return <section className="matrix-payment" aria-label={`Способы записи: ${labels[service]}`}>
+    {wholeCourt && <p className="matrix-notice">Полная оплата корта: подписка, Резидентство и абонементы не применяются.</p>}
+    {notice}
+    <fieldset className="matrix-options">
+      <legend>Выберите способ записи</legend>
+      {methods.map((method, index) => <Fragment key={method.id}>
+        {method.offer && !methods[index - 1]?.offer && (
+          <div className="matrix-method-group-label">Записаться с дополнительными опциями</div>
+        )}
+        <label className={`matrix-option${choice === method ? " is-selected" : ""}`}>
+          <input type="radio" name={name} value={method.id} checked={choice === method}
+            disabled={method.disabled} onChange={() => { select(JSON.stringify(method)); onPick?.(method.id); }} />
+          <span className="matrix-option-copy">
+            <strong>{method.title}</strong>
+            {method.detail && <span>{method.detail}</span>}
+          </span>
+          <span className="matrix-option-value">
+            {method.original && <span className="matrix-base-price matrix-option-base-price">
+              <span>Полная цена</span><del>{method.original}</del>
+            </span>}
+            <strong>{method.value}</strong>
+          </span>
+        </label>
+      </Fragment>)}
     </fieldset>
-  );
+    {!wholeCourt && <details className="matrix-unavailable">
+      <summary>Применимость льгот</summary>
+      <ul><li>Скидки подписки и Резидентства не суммируются.</li>
+        <li>Доступность зависит от события, тарифа и остатка лимита.</li></ul>
+    </details>}
+    {extra}
+    <div className="matrix-booking-footer">
+      {choice?.offer && <p role="status">Цена участия ориентировочная и зависит от тарифа и доступного лимита. Оформление оплачивается отдельно.</p>}
+      <button type="button" className="matrix-confirm" disabled={!choice}
+        data-lk-leave-action={join && !choice?.offer ? "GAME_JOIN" : undefined}
+        onClick={() => choice?.run()}>
+        {choice?.confirm || "Подтвердить запись"}
+      </button>
+      <details className="matrix-booking-terms">
+        <summary>Условия записи<span aria-hidden="true">⌄</span></summary>
+        <p>{wholeCourt ? "Стоимость оплачивается полностью за всех игроков. Льготы не расходуются."
+          : "Выбран один способ записи. Скидки подписки и Резидентства не суммируются. Абонемент списывается только при выборе абонемента."}</p>
+      </details>
+    </div>
+  </section>;
 }

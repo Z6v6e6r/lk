@@ -1,5 +1,8 @@
-import { BookingChoices } from "../booking-ui/BookingChoices";
-import groupSkin from "../booking-ui/group.css?inline";
+import bookingSkin from "../booking-ui/lk2.css?inline";
+import { BookingPanel } from "../booking-ui/BookingPanel";
+import type { BookingMethod } from "../booking-ui/BookingChoices";
+import { storefrontMethods } from "../booking-ui/bookingMethods";
+import { confirmsNoOwnedResidency } from "../../utils/tournamentPricingPreview";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -397,7 +400,7 @@ export default function GroupSchedulePage({
   const [checkoutLoadError, setCheckoutLoadError] = useState<string | null>(null);
   const [trialEligibility, setTrialEligibility] = useState<(TrialGroupEligibilityDecision & { key: string }) | null>(null);
   const [trialEligibilityRetry, setTrialEligibilityRetry] = useState(0);
-  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean } | null>(null);
+  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean; noResidency: boolean } | null>(null);
   const [discountQuotes, setDiscountQuotes] = useState<GroupScheduleSubscriptionQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
@@ -711,6 +714,7 @@ export default function GroupSchedulePage({
       const subscriptions = result.data;
       setSubscriptionOffer({
         owner: phone,
+        noResidency: GROUP_BOOKING_UI && confirmsNoOwnedResidency(subscriptions),
         show: subscriptions.last === true && !hasGroupTrainingSubscription(subscriptions.content),
       });
     }).catch(() => { /* Keep this optional offer hidden when ownership cannot be checked. */ });
@@ -1149,9 +1153,62 @@ export default function GroupSchedulePage({
     subscriptionUsageShadowEnabled,
   ]);
 
+  function trainingMethods(training: GroupTrainingSummary, active: TournamentVivaCheckout): BookingMethod[] {
+    const busy = actionLoading || promoLoading;
+    const methods: BookingMethod[] = purchasableProducts.map(product => {
+      const promo = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
+        exerciseId: training.id, clientId: active.profile?.id,
+      });
+      const quote = promo ? null : matchGroupScheduleSubscriptionDiscount(
+        currentDiscountQuotes, product, patriotsTournamentSelected, training.directionId,
+      );
+      const target = quote ? buildGroupScheduleSubscriptionDiscountProduct(quote) : product;
+      const amount = promo ? promo.toPayMinor : quote?.amountMinor;
+      const single = product.source === "one-time";
+      const full = single && active.oneTimes.length === 1 && !isTrialGroupTraining(training);
+      const value = amount != null ? formatMoneyMinor(amount) : formatProductPrice(product);
+      return {
+        id: product.source + "-" + product.id, terms: JSON.stringify([quote, promo, appliedPromo?.code]),
+        title: quote && quote.amountMinor === 0 ? `По подписке ${quote.subscriptionName} — бесплатно`
+          : quote ? quote.subscriptionName : promo ? "По промокоду" : full ? "Полная цена" : product.name,
+        detail: quote?.amountMinor === 0 ? `Занятие входит в ${quote.subscriptionName} · без доплаты за участие`
+          : quote?.kind === "GROUP_TRAINING_COURT_COPAY_V1" ? `Доплата за ${quote.chargeableHours} ч`
+          : quote && isPartialSubscriptionEventDiscountQuote(quote) ? `Доплата за ${quote.paidMinutes} мин`
+          : quote ? `Скидка ${quote.discountPercent}%` : formatProductPurchaseSuffix(product).replace(/^ \/ /, ""),
+        original: quote ? formatMoneyMinor(quote.basePriceMinor) : promo ? formatMoneyMinor(promo.sumMinor) : undefined,
+        value: amount === 0 ? "Бесплатно" : value,
+        confirm: amount === 0 ? "Записаться бесплатно" : single && target.cost != null ? `Записаться за ${value}` : "Подтвердить запись",
+        disabled: busy || (!promo && discountPending),
+        run: () => void completeRegistration(training, active, target, promo ? appliedPromo?.code : null),
+      };
+    });
+    for (const product of [...ownedOneTimes, ...ownedSubscriptions]) {
+      const single = product.source === "client-one-time";
+      methods.push({
+        id: product.source + "-" + product.id,
+        title: single ? product.name : `По абонементу ${getProEnergyPackName(product) || product.name}`,
+        detail: single ? "Использовать разовое посещение" : resolveSubscriptionUsageDisplay({
+          subscriptionName: product.name, raw: product.raw, visitsPrefix: "Осталось", validityPrefix: "действует до",
+        })?.label,
+        value: single ? "1 посещение" : "По абонементу",
+        confirm: single ? "Использовать разовое посещение" : "Записаться по абонементу",
+        disabled: busy, run: () => void completeRegistration(training, active, product),
+      });
+    }
+    if (shouldShowSubscriptionPurchaseLink && !discountError && !priceLoadFailed && !appliedPromo
+      && !patriotsTournamentSelected && !topokratyTrainingSelected && !isTrialGroupTraining(training)
+      && training.status === "AVAILABLE" && active.oneTimes.length > 0) {
+      methods.push(...storefrontMethods("training", busy, url => {
+        if (!navigateToExternalUrl(url)) setDetailError("Не удалось открыть страницу подписки. Попробуйте снова.");
+      }, GROUP_SCHEDULE_SUBSCRIPTION_URL, Boolean(subscriptionOffer?.noResidency && !currentDiscountQuotes.length),
+      active.oneTimes.length === 1 && !active.oneTimes[0].priceLabel ? active.oneTimes[0].cost : null));
+    }
+    return methods;
+  }
+
   return (
-    <div className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
-      {GROUP_BOOKING_UI && <style>{groupSkin}</style>}
+    <div data-lk-booking={GROUP_BOOKING_UI ? "lk2" : undefined} className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
+      {GROUP_BOOKING_UI && <style>{bookingSkin}</style>}
       {levelOnboardingDialog}
       <header className="tournament-signup-header">
         <button
@@ -1522,6 +1579,15 @@ export default function GroupSchedulePage({
                       && !detailLoading
                       && checkout && (
                       <div ref={priceLoadFailed ? undefined : pricePanel} className="tournament-signup-payment-options">
+                        {GROUP_BOOKING_UI ? (
+                          <>
+                            {discountPending && <div role="status">Проверяем скидку по подписке…</div>}
+                            {discountError && <div role="status">{discountError}</div>}
+                            <BookingPanel service="training"
+                              key={JSON.stringify([selectedTraining.id, checkout.profile?.id])}
+                              methods={trainingMethods(selectedTraining, checkout)} />
+                          </>
+                        ) : (<>
                         {ownedOneTimes.length > 0 && (
                           <div className="tournament-signup-payment-group" aria-label="Ваши разовые посещения">
                             {ownedOneTimes.map(product => (
@@ -1566,15 +1632,6 @@ export default function GroupSchedulePage({
                         {purchasableProducts.length > 0 && (
                           <div className="tournament-signup-payment-group">
                             <div className="tournament-signup-payment-purchase-list">
-                              <BookingChoices
-                                enabled={GROUP_BOOKING_UI}
-                                title="Выберите вариант записи"
-                                key={GROUP_BOOKING_UI ? JSON.stringify([
-                                  selectedTraining.id, checkout.profile?.id, actionLoading, promoLoading,
-                                  discountPending, discountError, appliedPromo, currentDiscountQuotes,
-                                  purchasableProducts.map(p => [p.source, p.id, p.name, p.cost, p.priceLabel, p.visitsTotal]),
-                                ]) : undefined}
-                              >
                               {purchasableProducts.map((product) => {
                                 const promoPreview = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
                                   exerciseId: selectedTraining.id,
@@ -1632,7 +1689,6 @@ export default function GroupSchedulePage({
                                   </button>
                                 );
                               })}
-                              </BookingChoices>
                             </div>
                           </div>
                         )}
@@ -1654,6 +1710,7 @@ export default function GroupSchedulePage({
                           </div>
                         )}
 
+                        </>)}
                         {shouldShowGroupSchedulePromoSection && (
                           <>
                             <button
@@ -1704,7 +1761,7 @@ export default function GroupSchedulePage({
                                 {appliedPromo && (
                                   <div className="group-schedule-promo-success" role="status">
                                     Промокод применён. Viva подтвердила специальную цену.
-                                    {checkout.oneTimes.map(product => {
+                                    {!GROUP_BOOKING_UI && checkout.oneTimes.map(product => {
                                       const preview = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
                                         exerciseId: selectedTraining.id,
                                         clientId: checkout.profile?.id,
