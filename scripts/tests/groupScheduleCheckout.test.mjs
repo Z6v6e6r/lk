@@ -353,7 +353,7 @@ function paymentOptions(overrides = {}) {
     && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   const dependencies = {
-    BookingPanel, isTrialGroupTraining, GROUP_BOOKING_UI: false,
+    BookingPanel, isTrialGroupTraining, GROUP_BOOKING_UI: false, bookingUnavailable: false,
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
@@ -1007,4 +1007,18 @@ test("GROUP LK2 sends the matched subscription instance and preserves a real zer
     assert.equal(calls[0][2], target);
     assert.equal(calls[0][3], null);
   }
+});
+
+test("GROUP LK2 cannot offer a tariff or promo on a full, cancelled or refused event", () => {
+  const predicate = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "bookingUnavailable");
+  for (const [status, canRegister] of [["FULL", true], ["CANCELLED", true], ["AVAILABLE", false]]) {
+    const bookingUnavailable = evaluate(predicate.initializer.getText(page), {
+      GROUP_BOOKING_UI: true, selectedTraining: { status }, registration: { canRegister },
+    });
+    assert.equal(bookingUnavailable, true);
+    assert.equal(paymentOptions({ GROUP_BOOKING_UI: true, bookingUnavailable }), false);
+  }
+  assert.equal(evaluate(predicate.initializer.getText(page), {
+    GROUP_BOOKING_UI: false, selectedTraining: { status: "FULL" }, registration: { canRegister: false },
+  }), false);
 });

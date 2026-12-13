@@ -1396,8 +1396,8 @@ export default function TournamentSignupPage({
   }, [refreshTournamentList, shouldLoadTournamentList]);
 
   useEffect(() => {
-    // Pilot ID links already open their detail directly. Back should stay on the list.
-    if (!targetDeepLinkKey || selectedId || (IS_READ_ONLY_PILOT && targetTournamentId)) return;
+    // Direct ID entries already opened the card. Do not reopen it when returning to the list.
+    if (!targetDeepLinkKey || selectedId || ((IS_READ_ONLY_PILOT || TOURNAMENT_BOOKING_UI) && targetTournamentId)) return;
 
     const targetTournament = findTournamentByDeepLink(items, {
       tournamentId: targetTournamentId,
@@ -1830,7 +1830,10 @@ export default function TournamentSignupPage({
   const canPayPending = isAuthenticated && !isRestoringSession && Boolean(registrationSessionIdentity)
     && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken()) && canPayTournamentPending(registration);
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
-  const canRegister = !subscriptionConfirmationNotice
+  const tournamentFull = TOURNAMENT_BOOKING_UI && !residentDay && !oneTimeOnly
+    && (detail?.status ?? selectedTournament?.status) === "FULL"
+    && !subscriptionConfirmationNotice && (!registration || registration.status === "NONE");
+  const canRegister = !tournamentFull && !subscriptionConfirmationNotice
     && canOfferTournamentRegistration(detail?.status, registration);
   const detailDateParts = getDateParts(selectedTournament?.date ?? null);
   const detailStartTime = formatClock(selectedTournament?.startsAt ?? null);
@@ -1913,6 +1916,10 @@ export default function TournamentSignupPage({
 
   useEffect(() => {
     if (subscriptionUsageShadowEnabled) return;
+    if (tournamentFull && pendingPaymentProduct) {
+      setPendingPaymentProduct(null);
+      return;
+    }
     if (!pendingPaymentProduct || !isAuthenticated || !checkout?.profile || actionLoading || discountPending) return;
     if (discountError) {
       setPendingPaymentProduct(null);
@@ -1937,6 +1944,7 @@ export default function TournamentSignupPage({
     discountPending,
     isAuthenticated,
     pendingPaymentProduct,
+    tournamentFull,
     residentDay,
     subscriptionUsageShadowEnabled,
   ]);
@@ -2384,6 +2392,14 @@ export default function TournamentSignupPage({
                             : "Проверить скидку 50% без записи и оплаты"}
                         </button>
                       </div>
+                    )}
+                    {!subscriptionUsageShadowEnabled && tournamentFull && (
+                      <section className="matrix-payment">
+                        <p role="status" className="matrix-notice">Все места заняты. Запись на это событие недоступна.</p>
+                        <button type="button" className="matrix-confirm" onClick={() => setSelectedId(null)}>
+                          Выбрать другое событие
+                        </button>
+                      </section>
                     )}
                     {!subscriptionUsageShadowEnabled && canRegister && (
                       <div className="tournament-signup-auth">

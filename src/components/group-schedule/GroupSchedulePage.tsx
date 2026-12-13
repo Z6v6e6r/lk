@@ -824,6 +824,9 @@ export default function GroupSchedulePage({
   }, [awaitingVisit, pendingVisit, visitRetry, phone]);
 
   const isRegistered = Boolean(registration && registration.status !== "NONE");
+  const bookingUnavailable = GROUP_BOOKING_UI && (
+    selectedTraining?.status === "FULL" || selectedTraining?.status === "CANCELLED" || registration?.canRegister === false
+  );
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
   const ownedOneTimes = checkout?.purchasedProducts.filter(product => product.source === "client-one-time") ?? [];
   const requiresTrialEligibility = TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(selectedTraining);
@@ -1571,10 +1574,23 @@ export default function GroupSchedulePage({
                       </div>
                     )}
 
+                    {bookingUnavailable && !subscriptionUsageShadowEnabled && !registrationLoading
+                      && !detailLoading && !isRegistered && !awaitingVisit && (
+                      <section className="matrix-payment">
+                        <p role="status" className="matrix-notice">
+                          {selectedTraining.status === "FULL" ? "Все места заняты. Запись на это событие недоступна."
+                            : selectedTraining.status === "CANCELLED" ? "Тренировка отменена."
+                            : registration?.message || "Запись на это событие недоступна."}
+                        </p>
+                        <button type="button" className="matrix-confirm" onClick={handleBackClick}>Выбрать другое событие</button>
+                      </section>
+                    )}
+
                     {!subscriptionUsageShadowEnabled
                       && !registrationLoading
                       && !isRegistered
                       && !trialBookingBlocked
+                      && !bookingUnavailable
                       && !awaitingVisit
                       && !detailLoading
                       && checkout && (
