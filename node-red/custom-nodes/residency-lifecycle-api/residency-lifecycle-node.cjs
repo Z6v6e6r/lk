@@ -16,6 +16,16 @@ const DEFAULT_KEYCLOAK = "https://kc.vivacrm.ru/realms/clients/protocol/openid-c
 const DEFAULT_PRODUCT = "4037a3a3-e551-4f9a-a9db-1410e46b8635";
 const COLLECTION = "lk_residency_lifecycle_orders";
 
+// The GROUP checkout is a gate around the native booking owner, not a second writer.
+// A Residency GROUP dispatch that does not carry the C06 claim is the legacy writer and
+// must not create a booking or a SERVICE checkout alongside the claimed order. Ordinary
+// group bookings use another product and keep the native route unchanged.
+function isResidencyGroupBooking(ctx) {
+  if (ctx?.category !== "group_training") return false;
+  const product = String(ctx?.lk1?.rule?.productId || ctx?.lk1ProductIdentity?.productId || "").toLowerCase();
+  return product === DEFAULT_PRODUCT || ctx?.residencyContext !== undefined;
+}
+
 // A payment attempt must be journaled before the provider POST is attempted. The same
 // options object is used by the integration test so the write guarantee is verified, not
 // assumed.
@@ -798,6 +808,10 @@ module.exports = function registerResidencyLifecycleApi(RED) {
               pending(data.operationId);
               break;
             }
+            if (nativeEffect && !data && isResidencyGroupBooking(ctx)) {
+              reply(409, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
+              break;
+            }
             if (!data || !nativeEffect) { send([msg, null, null]); break; }
             if (!(await store.advanceGroupCheckout(msg))) { pending(data.operationId); break; }
             send([msg, null, null]);
@@ -843,3 +857,4 @@ module.exports.MONGO_CLIENT_OPTIONS = MONGO_CLIENT_OPTIONS;
 module.exports.runtimeConfigError = runtimeConfigError;
 module.exports.bearer = bearer;
 module.exports.readUserinfo = readUserinfo;
+module.exports.isResidencyGroupBooking = isResidencyGroupBooking;

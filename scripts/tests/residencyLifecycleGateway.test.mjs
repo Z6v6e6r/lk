@@ -267,6 +267,56 @@ test("GROUP keeps ordinary bookings and stops a confirmed duplicate before check
   assert.deepEqual(found[1].payload, { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
 });
 
+test("GROUP excludes the legacy Residency writer and keeps ordinary group bookings", async () => {
+  const stages = new Map();
+  let grants = 0;
+  const store = {
+    groupCheckoutEnabled: () => true,
+    async advanceGroupCheckout() { grants += 1; return true; },
+    finishGroupCheckout() { assert.fail("The writer fence must stop before checkout"); },
+  };
+  helpers({ nodes: {
+    createNode(node) { node.on = (_event, handler) => { node.input = handler; }; },
+    registerType(name, Type) { stages.set(name, Type); },
+    getNode: () => store,
+  } });
+  const Stage = stages.get("padlhub-residency-group-checkout");
+  const dispatch = new Stage({ stage: "dispatch" });
+  async function run(msg) {
+    const outputs = [];
+    await dispatch.input(msg, output => outputs.push(output));
+    assert.equal(outputs.length, 1);
+    return outputs[0];
+  }
+  const ctx = { step: "booking_create", category: "group_training", operationId: "lk-subscription-fixture" };
+  const residency = "4037a3a3-e551-4f9a-a9db-1410e46b8635";
+  for (const legacy of [
+    { ...ctx, managedAction: "BOOK_GROUP_TRAINING", lk1: { rule: { productId: residency } } },
+    { ...ctx, lk1ProductIdentity: { productId: residency } },
+    { ...ctx, residencyContext: { schemaVersion: 1 } },
+  ]) {
+    const refused = await run({ method: "POST", _subscriptionBooking: legacy });
+    assert.equal(refused[0], null);
+    assert.equal(refused[1].statusCode, 409);
+    assert.deepEqual(refused[1].payload, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
+  }
+  assert.equal(grants, 0);
+
+  const ordinary = { ...ctx, managedAction: "BOOK_GROUP_TRAINING", lk1: { rule: { productId: "another-product" } } };
+  const passed = { method: "POST", _subscriptionBooking: ordinary };
+  assert.deepEqual(await run(passed), [passed, null, null]);
+  const game = { ...ctx, category: "open_game", lk1: { rule: { productId: residency } } };
+  const gameMsg = { method: "POST", _subscriptionBooking: game };
+  assert.deepEqual(await run(gameMsg), [gameMsg, null, null]);
+  assert.equal(grants, 0);
+
+  const claimed = { ...ctx, lk1: { rule: { productId: residency } } };
+  const c06 = { method: "POST", _subscriptionBooking: claimed,
+    _residencyGroupCheckout: { operationId: ctx.operationId } };
+  assert.deepEqual(await run(c06), [c06, null, null]);
+  assert.equal(grants, 1);
+});
+
 test("the Node-RED boundary handles OPTIONS before auth and passes the verified actor", async () => {
   const calls = [];
   const flowStore = new Map();
