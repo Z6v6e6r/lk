@@ -35,7 +35,7 @@ export function createGroupClaimFixtureLifecycle({ sample, store, clock = Date.n
     activation: {
       activate: forbidden,
       findInstance: async () => { onCall("instance-get"); return order.activation; },
-      read: async () => { onCall("right-get"); return order.residency; },
+      readPaidRight: async () => { onCall("right-get"); return { ...order.residency, proofExpiresAt: new Date(clock() + 30000).toISOString() }; },
     },
     targets: targetPorts ?? {
       owns: async client => client === order.originalTarget.providerClientId,

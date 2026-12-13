@@ -37,7 +37,8 @@ jobs:
       - run: >-
           node --experimental-strip-types --test
           scripts/tests/residencyOriginalTarget.test.mjs scripts/tests/raBoostReturnContext.test.mjs
-          scripts/tests/residencyC06ClosedNodes.test.mjs scripts/tests/residencyGroupQuote.test.mjs
+          scripts/tests/residencyC06ClosedNodes.test.mjs scripts/tests/residencyC06PaidReturn.test.mjs
+          scripts/tests/residencyGroupQuote.test.mjs
           scripts/tests/residencyGroupBookingClaim.test.mjs scripts/tests/residencyJoinOriginalTarget.test.mjs
           scripts/tests/residencyCreateSlot.test.mjs scripts/tests/splitSequentialC06.test.mjs
           scripts/tests/bookingStorefrontRoute.test.ts scripts/tests/gameResidencyReturn.test.ts

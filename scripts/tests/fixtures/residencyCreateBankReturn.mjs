@@ -82,9 +82,9 @@ export function createBankReturnFixture({ sequentialCreateReturn, withReadAuthor
       activation: { activate: write, async findInstance() {
         effects.rightReads += 1;
         return { clientSubscriptionId: fixtureOrderId(51) };
-      }, async read() {
+      }, async readPaidRight() {
         effects.rightReads += 1;
-        return { state: "ACTIVE", validFrom: paidAt, validUntil };
+        return { state: "ACTIVE", validFrom: paidAt, validUntil, proofExpiresAt: "2030-12-02T09:10:30.000Z" };
       } },
       discounts: {},
       status: {},
