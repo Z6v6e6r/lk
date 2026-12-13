@@ -65,6 +65,8 @@ jobs:
           node-version: '22.13.1'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node --test scripts/tests/residencyCreateOriginalTarget.test.mjs
+      - run: >-
+          node --test scripts/tests/residencyCreateOriginalTarget.test.mjs
+          scripts/tests/residencyGroupDispatch.test.mjs scripts/tests/residencyLifecycleGateway.test.mjs
         env:
           LK_C06_TEST_MONGO_URI: mongodb://127.0.0.1:27017/

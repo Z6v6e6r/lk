@@ -230,7 +230,8 @@ test("GROUP keeps ordinary bookings and stops a confirmed duplicate before check
   const stages = new Map();
   let effectGrants = 0;
   const store = {
-    groupCheckoutEnabled: () => true,
+    groupWriterFenceEnabled: () => true,
+    async admitNativeGroup() { return true; },
     async advanceGroupCheckout() { effectGrants += 1; return false; },
     finishGroupCheckout() { assert.fail("An existing booking must not create checkout"); },
   };
@@ -265,6 +266,61 @@ test("GROUP keeps ordinary bookings and stops a confirmed duplicate before check
   assert.equal(found[0], null);
   assert.equal(found[1].statusCode, 409);
   assert.deepEqual(found[1].payload, { code: "RESIDENCY_GROUP_ALREADY_BOOKED" });
+});
+
+test("GROUP excludes a legacy writer only for the exact claimed target", async () => {
+  const stages = new Map();
+  let grants = 0;
+  let enabled = true;
+  const scope = { tenantId: "iSkq6G", providerClientId: "provider-client", exerciseId: "exercise-claimed" };
+  const store = {
+    groupWriterFenceEnabled: () => enabled,
+    async admitNativeGroup(query) {
+      return !(query.tenantId === scope.tenantId && query.providerClientId === scope.providerClientId
+        && query.exerciseId === scope.exerciseId);
+    },
+    async advanceGroupCheckout() { grants += 1; return true; },
+    finishGroupCheckout() { assert.fail("The writer fence must stop before checkout"); },
+  };
+  helpers({ nodes: {
+    createNode(node) { node.on = (_event, handler) => { node.input = handler; }; },
+    registerType(name, Type) { stages.set(name, Type); },
+    getNode: () => store,
+  } });
+  const Stage = stages.get("padlhub-residency-group-checkout");
+  const dispatch = new Stage({ stage: "dispatch" });
+  async function run(msg) {
+    const outputs = [];
+    await dispatch.input(msg, output => outputs.push(output));
+    assert.equal(outputs.length, 1);
+    return outputs[0];
+  }
+  const ctx = { step: "booking_create", category: "group_training", operationId: "lk-subscription-fixture",
+    tenantKey: scope.tenantId, actorClientId: scope.providerClientId, exerciseId: scope.exerciseId };
+  const legacy = { method: "POST", _subscriptionBooking: ctx };
+  const refused = await run(legacy);
+  assert.equal(refused[0], null);
+  assert.equal(refused[1].statusCode, 409);
+  assert.deepEqual(refused[1].payload, { code: "RESIDENCY_GROUP_WRITER_EXCLUDED" });
+  assert.equal(grants, 0);
+
+  const otherTarget = { method: "POST", _subscriptionBooking: { ...ctx, exerciseId: "exercise-other" } };
+  assert.deepEqual(await run(otherTarget), [otherTarget, null, null]);
+  assert.equal(grants, 0);
+
+  enabled = false;
+  assert.deepEqual(await run(legacy), [legacy, null, null]);
+  assert.equal(grants, 0);
+  enabled = true;
+
+  const gameMsg = { method: "POST", _subscriptionBooking: { ...ctx, category: "open_game" } };
+  assert.deepEqual(await run(gameMsg), [gameMsg, null, null]);
+  assert.equal(grants, 0);
+
+  const c06 = { method: "POST", _subscriptionBooking: ctx,
+    _residencyGroupCheckout: { operationId: ctx.operationId } };
+  assert.deepEqual(await run(c06), [c06, null, null]);
+  assert.equal(grants, 1);
 });
 
 test("the Node-RED boundary handles OPTIONS before auth and passes the verified actor", async () => {
