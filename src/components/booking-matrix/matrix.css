@@ -176,3 +176,5 @@ html[data-preview-skin] .find-game-training-price { max-width: 160px; white-spac
 
 html[data-preview-skin] .details-date-capitalize { text-transform: none; }
 html[data-preview-skin] .details-date-capitalize::first-letter { text-transform: uppercase; }
+
+.matrix-state[data-matrix-route] { font-family: var(--ui-font); }

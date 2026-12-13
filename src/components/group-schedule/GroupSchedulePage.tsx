@@ -1,3 +1,5 @@
+import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
+import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
@@ -389,7 +391,10 @@ function GroupScheduleDetails({
   const [dateIndex, setDateIndex] = useState(0);
   const selectedDate = formatDate(dates[dateIndex] ?? dates[0] ?? new Date());
   const [items, setItems] = useState<GroupTrainingSummary[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
+  const MATRIX_GROUP = import.meta.env.VITE_LK1_MATRIX_GROUP === "1";
+  const [loadingList, setLoadingList] = useState(MATRIX_GROUP);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const scheduleRequest = useRef(0);
   const [listError, setListError] = useState<string | null>(null);
   const [selectedTypeFilters, setSelectedTypeFilters] = useState<string[]>([]);
   const [typeFilterOptions, setTypeFilterOptions] = useState<string[]>([]);
@@ -402,6 +407,8 @@ function GroupScheduleDetails({
   const [selectedDetail, setSelectedDetail] = useState<GroupTrainingSummary | null>(null);
   const admissionRef = useRef<{ detail: GroupTrainingSummary; summary: GroupTrainingSummary | null } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailRetry, setDetailRetry] = useState(0);
+  const [detailReadState, setDetailReadState] = useState<ReturnType<typeof scheduleReadState>>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailRoster, setDetailRoster] = useState<TournamentSignupPublicRoster | null>(null);
   const [detailRosterLoading, setDetailRosterLoading] = useState(false);
@@ -455,10 +462,14 @@ function GroupScheduleDetails({
   const topokratyExcluded = topokratyTrainingSelected && !topokratyClubOwned;
   const patriotsTournamentSelected = isGroupScheduleTournament(selectedDetail);
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (openCalendar = false) => {
+    const requestId = ++scheduleRequest.current;
+    setScheduleOpen(openCalendar);
     setLoadingList(true);
     setListError(null);
     const result = await apiFetchGroupTrainingsByDate(selectedDate, trainingScope);
+    // Opening the calendar may supersede an unfinished schedule read.
+    if (MATRIX_GROUP && requestId !== scheduleRequest.current) return;
     if (result.error || !result.data) {
       setItems([]);
       setListError(getErrorMessage(result.error, "Не удалось загрузить расписание."));
@@ -467,7 +478,7 @@ function GroupScheduleDetails({
     }
     setItems(result.data);
     setLoadingList(false);
-  }, [selectedDate, trainingScope]);
+  }, [selectedDate, trainingScope, MATRIX_GROUP]);
 
   useEffect(() => {
     void loadList();
@@ -505,6 +516,7 @@ function GroupScheduleDetails({
 
   useEffect(() => {
     if (!selectedId) {
+      setDetailReadState(null);
       setSelectedDetail(null);
       setDetailError(null);
       return;
@@ -517,10 +529,12 @@ function GroupScheduleDetails({
 
     let cancelled = false;
     setDetailLoading(true);
+    setDetailReadState(null);
     setDetailError(null);
     void apiFetchGroupTrainingDetail(selectedId, trainingScope).then((result) => {
       if (cancelled) return;
       setDetailLoading(false);
+      if (MATRIX_GROUP) setDetailReadState(scheduleReadState(result));
       if (result.error || !result.data) {
         setSelectedDetail(null);
         setDetailError(getErrorMessage(result.error, "Не удалось открыть тренировку."));
@@ -534,7 +548,7 @@ function GroupScheduleDetails({
       cancelled = true;
       admissionRef.current = null;
     };
-  }, [items, selectedId, trainingScope]);
+  }, [items, selectedId, trainingScope, detailRetry, MATRIX_GROUP]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -1194,7 +1208,20 @@ function GroupScheduleDetails({
     subscriptionUsageShadowEnabled,
   ]);
 
-  const MATRIX_GROUP = import.meta.env.VITE_LK1_MATRIX_GROUP === "1";
+  if (MATRIX_GROUP && !scope && !subscriptionUsageShadowEnabled && !actionLoading && !actionMessage
+    && !cancelDialogOpen && !pendingVisit && !returningWithResidency && !raBoostPurchaseKey) {
+    if (!selectedId && !scheduleOpen && !items.length) {
+      return <MatrixScheduleState state={loadingList ? "loading" : listError ? "error" : "empty"}
+        onSchedule={() => void loadList(true)} onRetry={() => void loadList()} />;
+    }
+    if (selectedId && !selectedTraining && !registrationLoading && !registration) {
+      const state = detailLoading ? "loading" : detailReadState;
+      if (state) return <MatrixScheduleState state={state} onSchedule={() => {
+        if (!shouldExitInitialDetail) void loadList(true);
+        handleBackClick();
+      }} onRetry={() => setDetailRetry(value => value + 1)} />;
+    }
+  }
   const matrixPanel = MATRIX_GROUP && selectedTraining && checkout?.profile?.id && isAuthenticated
     && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
     && registration?.status === "NONE" && registration.canRegister === true && !trialBookingBlocked && !awaitingVisit && !returningWithResidency

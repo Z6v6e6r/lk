@@ -1,3 +1,5 @@
+import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
+import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
@@ -1020,9 +1022,13 @@ export default function TournamentSignupPage({
   const [detail, setDetail] = useState<TournamentSignupDetail | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationSessionIdentity, setRegistrationSessionIdentity] = useState<string | null>(null);
-  const [loadingList, setLoadingList] = useState(false);
+  const MATRIX_TOURNAMENT = import.meta.env.VITE_LK1_MATRIX_TOURNAMENT === "1";
+  const [loadingList, setLoadingList] = useState(MATRIX_TOURNAMENT);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [deepLinkLookupPending, setDeepLinkLookupPending] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [listReadFailed, setListReadFailed] = useState(false);
+  const [detailReadState, setDetailReadState] = useState<ReturnType<typeof scheduleReadState>>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1235,12 +1241,14 @@ export default function TournamentSignupPage({
 
   const loadList = useCallback(async (options: {
     requestRefresh?: boolean;
+    openCalendar?: boolean;
     background?: boolean;
   } = {}): Promise<void> => {
     const requestId = listRequestIdRef.current + 1;
     listRequestIdRef.current = requestId;
     if (!options.background) {
       listForegroundRequestIdRef.current = requestId;
+      setScheduleOpen(!!options.openCalendar);
       setLoadingList(true);
       setError(null);
     }
@@ -1256,6 +1264,7 @@ export default function TournamentSignupPage({
       return;
     }
 
+    if (MATRIX_TOURNAMENT && !options.background) setListReadFailed(!!result.error);
     if (result.error) {
       if (!options.background) {
         setError(result.error.message || "Не удалось загрузить турниры");
@@ -1281,7 +1290,7 @@ export default function TournamentSignupPage({
     if (!options.background && listForegroundRequestIdRef.current === requestId) {
       setLoadingList(false);
     }
-  }, [selectedDateStr]);
+  }, [selectedDateStr, MATRIX_TOURNAMENT]);
 
   const refreshTournamentList = useCallback(async () => {
     await loadList({
@@ -1321,6 +1330,7 @@ export default function TournamentSignupPage({
       : [null, null];
     if (!isCurrentDetail()) return;
 
+    if (MATRIX_TOURNAMENT) setDetailReadState(scheduleReadState(detailResult));
     if (detailResult.error) {
       setError(detailResult.error.message || "Не удалось открыть турнир");
       setDetail(null);
@@ -1337,7 +1347,7 @@ export default function TournamentSignupPage({
     setRegistration(resolvedRegistration);
     setRegistrationResolvedFor(`${tournamentId}:${exerciseId}`);
     setLoadingDetail(false);
-  }, [isAuthenticated, items, loadPublicRoster, subscriptionUsageShadowEnabled]);
+  }, [isAuthenticated, items, loadPublicRoster, subscriptionUsageShadowEnabled, MATRIX_TOURNAMENT]);
 
   const ensurePricingPreviewLoaded = useCallback(async (tournament: TournamentSignupSummary | null | undefined) => {
     if (subscriptionUsageShadowEnabled) return;
@@ -1981,7 +1991,23 @@ export default function TournamentSignupPage({
     };
   }, [detailParticipants, selectedId, subscriptionUsageShadowEnabled]);
 
-  const MATRIX_TOURNAMENT = import.meta.env.VITE_LK1_MATRIX_TOURNAMENT === "1";
+  if (MATRIX_TOURNAMENT && !subscriptionUsageShadowEnabled && !authRequired && !actionLoading && !pendingPaymentProduct
+    && !cancelDialogBookingId && !confirmingSubscriptionProductKey && !subscriptionConfirmationNotice
+    && !deepLinkLookupPending && !deepLinkMessage && !canPayPending && !canCancel) {
+    if (!selectedId && !scheduleOpen && !items.length && (!error || listReadFailed)) {
+      return <MatrixScheduleState state={loadingList ? "loading" : listReadFailed ? "error" : "empty"}
+        onSchedule={() => void loadList({ openCalendar: true })} onRetry={() => void loadList()} />;
+    }
+    if (selectedId && !selectedTournament && (!registration || registration.status === "NONE")) {
+      const resolved = registrationResolvedFor === `${selectedId}:${selectedExerciseId}`;
+      const state = loadingDetail ? "loading" : resolved && detailReadState;
+      if (state) return <MatrixScheduleState state={state} onSchedule={() => {
+        if (targetDeepLinkKey) deepLinkAutoOpenKeyRef.current = `${targetDeepLinkKey}:${selectedId}`;
+        if (shouldLoadTournamentList) void loadList({ openCalendar: true });
+        setSelectedId(null);
+      }} onRetry={() => void loadDetail(selectedId)} />;
+    }
+  }
   const matrixPanel = MATRIX_TOURNAMENT && canRegister && registration?.status === "NONE" && registration.canRegister === true
     && !canPayPending && !canCancel && !residentDay
     && !oneTimeOnly && !subscriptionUsageShadowEnabled && !isRestoringSession && isAuthenticated

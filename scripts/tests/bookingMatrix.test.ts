@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
+import { scheduleReadState } from '../../src/components/booking-matrix/scheduleState.ts';
 import { scopeBookingSkin } from '../../src/components/booking-matrix/scopeBookingSkin.ts';
 import type { TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
 
@@ -105,4 +106,16 @@ test('preview fonts and backgrounds apply to the route itself after Vite minific
     assert.ok(scoped.includes('[data-matrix-route="TOURNAMENT"] { font-family: var(--ui-font); }'));
     assert.doesNotMatch(scoped, /html\[data-preview-skin|\) :is\(\.game-container/);
   }
+});
+
+test('schedule reads separate a missing event from failed transport without inferring registration', () => {
+  for (const status of [404, 410]) {
+    assert.equal(scheduleReadState({ status, error: {}, data: null }), 'empty');
+  }
+  for (const status of [null, 401, 403, 429, 500, 503]) {
+    assert.equal(scheduleReadState({ status, error: {}, data: null }), 'error');
+  }
+  assert.equal(scheduleReadState({ status: 200, error: {}, data: null }), 'error');
+  assert.equal(scheduleReadState({ status: 200, error: null, data: null }), 'empty');
+  assert.equal(scheduleReadState({ status: 200, error: null, data: { id: 'event' } }), null);
 });
