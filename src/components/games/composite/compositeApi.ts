@@ -2,7 +2,7 @@ import { API_BASE } from "../../../consts/api_config";
 import { trackClientError } from "../../../utils/analytics";
 import { readAuthToken } from "../../../utils/authTokenStorage";
 import { resolvePreferredLkApiBaseUrl } from "../../../utils/lkApiBaseUrls";
-import type { GameTimeSlot } from "../../../utils/apiClient";
+import { allowsConfirmReceiptReadback, type GameTimeSlot } from "../../../utils/apiClient";
 import type { CompositeSlotCandidate, CompositeSlotSegment } from "./compositeSlotBuilder";
 
 type CompositePatternKey =
@@ -142,6 +142,7 @@ async function rawCompositeRequest<T>(
   path: string,
   init: RequestInit,
   normalize: (payload: unknown) => T | null,
+  baseUrl = getCompositeApiBaseUrl(),
 ): Promise<CompositeApiResult<T>> {
   const headers = new Headers(init.headers ?? {});
   const token = readAuthToken();
@@ -152,7 +153,7 @@ async function rawCompositeRequest<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const fullUrl = `${getCompositeApiBaseUrl()}${path}`;
+  const fullUrl = `${baseUrl}${path}`;
 
   let response: Response;
   try {
@@ -415,12 +416,19 @@ export async function apiCreateCompositeBooking(
 export async function apiConfirmCompositeBooking(
   compositeId: string,
 ): Promise<CompositeApiResult<CompositeBookingRecord>> {
-  return rawCompositeRequest(
-    "/lk/games/composite/confirm",
-    {
-      method: "POST",
-      body: JSON.stringify({ compositeId }),
-    },
-    normalizeCompositeBookingRecord,
-  );
+  const url = "/lk/games/composite/confirm";
+  const baseUrl = getCompositeApiBaseUrl();
+  const options = { method: "POST", redirect: "error", body: JSON.stringify({ compositeId }) } as const;
+  const normalize = (payload: unknown) => {
+    const record = normalizeCompositeBookingRecord(payload);
+    return record?.id === compositeId && record.status === "NOT_READY_FOR_PAYMENT" ? record : null;
+  };
+  const confirmation = await rawCompositeRequest(url, options, normalize, baseUrl);
+  if (!allowsConfirmReceiptReadback(confirmation)) return confirmation;
+
+  const readback = await rawCompositeRequest(url, {
+    ...options,
+    body: JSON.stringify({ compositeId, receiptRecovery: "readback" }),
+  }, normalize, baseUrl);
+  return readback.data ? readback : confirmation;
 }
