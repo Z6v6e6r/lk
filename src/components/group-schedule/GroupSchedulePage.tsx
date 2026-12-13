@@ -1,3 +1,4 @@
+import { trainingSchedulePrice } from "../booking-matrix/trainingSchedulePrice";
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
@@ -295,7 +296,11 @@ function getTrainingCtaLabel(training: GroupTrainingSummary) {
   return "Записаться";
 }
 
-function toTrainingCard(training: GroupTrainingSummary): CommunityTournamentCardData {
+function toTrainingCard(training: GroupTrainingSummary, matrix: boolean): CommunityTournamentCardData {
+  const schedulePrice = matrix && training.status !== "CANCELLED" && training.directionId !== 6538
+    && !isTrialGroupTraining(training) && !isKidsAcademyTraining(training) && !isProTraining(training)
+    && !isTopokratyExercise(training) && !isSpanishTrainingExercise(training) && !isGroupScheduleTournament(training)
+    ? trainingSchedulePrice(training) : null;
   const spotsLeft = training.spotsLeft;
   const stationLabel = training.studioName || "Станция уточняется";
   const startTime = formatClock(training.timeFrom);
@@ -332,11 +337,11 @@ function toTrainingCard(training: GroupTrainingSummary): CommunityTournamentCard
     profileHandle: training.studioName || undefined,
     waitlistCount: training.inWaitlist ? 1 : 0,
     spotsLeft,
-    priceLabel: training.status === "FULL"
+    priceLabel: schedulePrice ?? (training.status === "FULL"
       ? "мест нет"
       : spotsLeft == null
         ? "запись"
-        : `осталось ${spotsLeft}`,
+        : `осталось ${spotsLeft}`),
   };
 }
 
@@ -1418,7 +1423,7 @@ function GroupScheduleDetails({
             {filteredItems.map((training) => (
               <CommunityTournamentCard
                 key={training.id}
-                card={toTrainingCard(training)}
+                card={toTrainingCard(training, MATRIX_GROUP && !scope)}
                 variant="groupSchedule"
                 onOpen={() => {
                   if (onOpenTraining) {
@@ -1450,7 +1455,7 @@ function GroupScheduleDetails({
           {selectedTraining && (
             <>
               <div className="details-card group-schedule-details-card group-schedule-details-card--trainer">
-                <GroupTrainingInfo training={selectedTraining} />
+                <GroupTrainingInfo training={selectedTraining} matrix={MATRIX_GROUP && !scope} />
 
                 {detailDescription && (
                   <div className="group-schedule-trainer-description">

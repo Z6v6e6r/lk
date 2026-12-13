@@ -1315,13 +1315,17 @@ export default function TournamentSignupPage({
     const endsAt = Date.parse(tournament?.endsAt || listedTournament?.endsAt || "");
     const checkTwoHourTournamentPayment = endsAt - startsAt === 120 * 60_000;
     publicRosterDetailAbortRef.current?.abort();
-    const rosterAbortController = new AbortController();
-    publicRosterDetailAbortRef.current = rosterAbortController;
-    void loadPublicRoster(exerciseId, { signal: rosterAbortController.signal }).finally(() => {
-      if (publicRosterDetailAbortRef.current === rosterAbortController) {
-        publicRosterDetailAbortRef.current = null;
-      }
-    });
+    // A missing event cannot supply a roster. Caching an empty result under
+    // the link ID would override a later schedule's actual participant count.
+    if (!MATRIX_TOURNAMENT || tournament) {
+      const rosterAbortController = new AbortController();
+      publicRosterDetailAbortRef.current = rosterAbortController;
+      void loadPublicRoster(exerciseId, { signal: rosterAbortController.signal }).finally(() => {
+        if (publicRosterDetailAbortRef.current === rosterAbortController) {
+          publicRosterDetailAbortRef.current = null;
+        }
+      });
+    }
     const [registrationResult, vivaRegistrationResult] = isAuthenticated && !subscriptionUsageShadowEnabled
       ? await Promise.all([
           apiFetchTournamentMyRegistration(tournamentId),

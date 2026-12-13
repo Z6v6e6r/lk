@@ -174,3 +174,25 @@ test('forced refresh waits for every old reader when the latest subscriber is ab
   fresh.resolve({ status: 200, data: { participantsCount: 12 }, error: null });
   assert.deepEqual(await forced, { participantsCount: 12 });
 });
+
+test('matrix recovery does not cache a roster for an unresolved event or skip pending registration reads', async () => {
+  for (const [matrix, resolved, expected] of [[true, false, []], [true, true, ['exercise']], [false, false, ['link']]]) {
+    const rosters = [], registrations = [];
+    const idle = () => {};
+    const load = hook('loadDetail', {
+      MATRIX_TOURNAMENT: matrix, detailRequestIdRef: { current: 0 }, publicRosterDetailAbortRef: { current: null },
+      items: [], readAuthToken: () => null, tournamentPaymentSessionIdentity: value => value,
+      setLoadingDetail: idle, setError: idle, setRegistrationResolvedFor: idle, setDetail: idle,
+      setDetailReadState: idle, scheduleReadState: () => null, setRegistrationSessionIdentity: idle,
+      setRegistration: idle, isAuthenticated: true, subscriptionUsageShadowEnabled: false,
+      apiFetchTournamentSignupDetail: async () => ({ data: resolved ? { id: 'link', exerciseId: 'exercise' } : null }),
+      loadPublicRoster: async id => { rosters.push(id); },
+      apiFetchTournamentMyRegistration: async id => { registrations.push(id); },
+      apiFetchTournamentVivaMyRegistration: async id => { registrations.push(id); },
+      mergeTournamentPendingPayment: async () => null,
+    });
+    await load('link');
+    assert.deepEqual(rosters, expected);
+    assert.deepEqual(registrations, ['link', resolved ? 'exercise' : 'link']);
+  }
+});

@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
+import { trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
 import { scheduleReadState } from '../../src/components/booking-matrix/scheduleState.ts';
 import { scopeBookingSkin } from '../../src/components/booking-matrix/scopeBookingSkin.ts';
 import type { TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
@@ -118,4 +119,16 @@ test('schedule reads separate a missing event from failed transport without infe
   assert.equal(scheduleReadState({ status: 200, error: {}, data: null }), 'error');
   assert.equal(scheduleReadState({ status: 200, error: null, data: null }), 'empty');
   assert.equal(scheduleReadState({ status: 200, error: null, data: { id: 'event' } }), null);
+});
+
+test('calendar uses only the selected exercise price and never assumes a tariff', () => {
+  const label = (raw: Record<string, unknown>) => trainingSchedulePrice({ id: 'group', raw: { id: 'group', ...raw } });
+  assert.equal(label({ price: 6100 }), '6 100 ₽ · льготы при записи');
+  assert.equal(label({ priceMinor: 123450 }), '1 234,5 ₽ · льготы при записи');
+  assert.equal(label({ price: 7400, priceMinor: 740000, currencyCode: 'RUB' }), '7 400 ₽ · льготы при записи');
+  for (const raw of [{}, { price: 0 }, { price: -1 }, { price: 1.001 }, { price: Infinity }, { priceMinor: -1 },
+    { price: '5800' }, { price: 200, currency: 'USD' }, { price: 500, priceMinor: 500 }, { price: 200, targetAmount: 100 },
+    { id: 'other', price: 200 }, { price: 123, skin: { priceLabel: 'Custom' } }]) {
+    assert.equal(label(raw), null);
+  }
 });
