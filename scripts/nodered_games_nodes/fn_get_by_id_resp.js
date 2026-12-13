@@ -64,7 +64,7 @@ const redactPhoneData = (value) => {
   if (isPlainRecord(value)) {
     const next = {};
     Object.entries(value).forEach(([key, item]) => {
-      if (isPhoneField(key)) return;
+      if (key === "canonicalRosterClosedBookingIds" || isPhoneField(key)) return;
       const redacted = redactPhoneData(item);
       if (redacted !== null || item === null) {
         next[key] = redacted;

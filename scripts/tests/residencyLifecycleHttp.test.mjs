@@ -82,8 +82,9 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
     if (url.endsWith("/profile")) return response({ id: CLIENT, phone: "+15550000000" });
     if (url.includes("/products/subscriptions/")) return response({ id: RESIDENCY_PRODUCT_ID, title: "Резидентство ПадлхАБ",
       cost: 79000, discountPrice: 79000, validityDays: 30, visits: 30, activationDays: 0, type: "GROUP", variant: "BY_VISITS",
-      appliesTo: "BOOKING", hasStudioLimitation: false, hasDirectionLimitation: false, hasTypeLimitation: true,
-      availableTypes: [{ id: 2572 }], hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false });
+      appliesTo: "BOOKING", hasStudioLimitation: false, hasDirectionLimitation: true, hasTypeLimitation: true,
+      availableDirections: [{ id: 7291 }], availableTypes: [{ id: 839 }, { id: 2572 }],
+      hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false });
     if (url.endsWith("/transactions") && !url.includes("/api/v1/transactions/")) {
       state.createCalls += 1;
       state.lastCreateBody = JSON.parse(arguments[1]?.body || "null");
