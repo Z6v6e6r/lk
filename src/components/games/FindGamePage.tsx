@@ -1,3 +1,4 @@
+import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { bookingStorefrontPath } from "../booking-storefront/bookingStorefrontRoute";
 import { AvatarImage } from "../UI/AvatarImage";
@@ -1223,6 +1224,8 @@ export default function FindGamePage({
   const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [scheduleRefresh, setScheduleRefresh] = useState(0);
+  const [openCalendarDate, setOpenCalendarDate] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<FindGameCategory>(() => readAtlasChoice(
     FIND_GAME_QUERY_KEYS.category,
@@ -1610,7 +1613,7 @@ export default function FindGamePage({
     setOffset(0);
     setHasMore(true);
     void loadPage(0, "replace");
-  }, [loadPage]);
+  }, [loadPage, scheduleRefresh]);
 
   useEffect(() => {
     let alive = true;
@@ -1645,7 +1648,7 @@ export default function FindGamePage({
     return () => {
       alive = false;
     };
-  }, [presetStudioId, presetStudioName, selectedDateKey, shouldIncludeGamePlusTrainer]);
+  }, [presetStudioId, presetStudioName, selectedDateKey, shouldIncludeGamePlusTrainer, scheduleRefresh]);
 
   const filteredGames = useMemo(() => {
     if (kindFilters.length > 0 && !kindFilters.includes("game")) return [];
@@ -1743,6 +1746,15 @@ export default function FindGamePage({
   const hasActiveFilters = activeFilterCount > 0;
   const totalWithGamePlusTrainer = total + (shouldIncludeGamePlusTrainer ? gamePlusTrainerTrainings.length : 0);
   const sourceHasItems = games.length > 0 || gamePlusTrainerTrainings.length > 0;
+
+  if (matrixList && !sourceHasItems && !loadingMore && !hasActiveFilters && openCalendarDate !== selectedDateKey) {
+    const state = loading ? "loading" : error ? "error"
+      : !gamePlusTrainerLoading && !hasMore && total === 0 ? "empty" : null;
+    if (state) return <MatrixScheduleState state={state} onSchedule={() => {
+      setOpenCalendarDate(selectedDateKey);
+      setScheduleRefresh(value => value + 1);
+    }} onRetry={() => setScheduleRefresh(value => value + 1)} />;
+  }
 
   const visibleCountLabel = filteredItems.length > 0
     ? (hasActiveFilters

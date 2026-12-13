@@ -1,3 +1,5 @@
+import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
+import { scheduleReadState, type ScheduleState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { NativeBooking } from "../booking-matrix/NativeBooking";
 import { gameBenefit, positiveMinor } from "../booking-matrix/nativeQuote";
@@ -219,6 +221,7 @@ import {
 
 interface GamesPageProps {
   onBack: () => void;
+  onSchedule?: () => void;
   openChat?: boolean;
   openGameId?: string | null;
   inviteGameId?: string | null;
@@ -4905,6 +4908,7 @@ function getGeoErrorMessage(error: GeolocationPositionError): string {
 
 export default function GamesPage({
   onBack,
+  onSchedule = onBack,
   openGameId = null,
   inviteGameId = null,
   openChat = false,
@@ -5037,7 +5041,10 @@ export default function GamesPage({
   const [participants, setParticipants] = useState<PadelGamePlayer[]>([]);
   const [waitlistPlayers, setWaitlistPlayers] = useState<PadelGamePlayer[]>([]);
   const [waitlistEnabled, setWaitlistEnabled] = useState(true);
-  const [loadingStudios, setLoadingStudios] = useState(false);
+  const [loadingStudios, setLoadingStudios] = useState(matrixCreate);
+  const [stationRetry, setStationRetry] = useState(0);
+  const [paymentReturnEntry] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).has(PAYMENT_REF_QUERY_KEY));
+  const [joinRead, setJoinRead] = useState<{ id: string; state: ScheduleState; retry: () => void } | null>(null);
   const [studiosError, setStudiosError] = useState<string | null>(null);
   const [communityGames, setCommunityGames] = useState<PadelGameRecord[]>([]);
   const [activeGameRecordStore, setActiveGameRecordStore] = useState<PadelGameRecord | null>(null);
@@ -5325,7 +5332,7 @@ export default function GamesPage({
     return () => {
       alive = false;
     };
-  }, [step, publicCreateEntry]);
+  }, [step, publicCreateEntry, stationRetry]);
 
   useEffect(() => {
     if (!publicCreateEntry || publicCreatePresetHandledRef.current) return;
@@ -5369,64 +5376,70 @@ export default function GamesPage({
     studios,
   ]);
 
-  useEffect(() => {
-    apiFetchProfile().then((res) => {
-      if (!res.data) return;
-      const fullName = [res.data.firstName, res.data.lastName]
-        .filter(Boolean)
-        .join(" ");
-      setProfileId(res.data.id ?? null);
-      setProfilePhone(res.data.phone ?? null);
-      setProfileName(fullName || "Организатор");
-      setProfilePhoto(res.data.photo ?? null);
+  const applyGameProfile = useCallback((res: Awaited<ReturnType<typeof apiFetchProfile>>, initializeRoster: boolean) => {
+    if (!res.data) return;
+    const fullName = [res.data.firstName, res.data.lastName]
+      .filter(Boolean)
+      .join(" ");
+    setProfileId(res.data.id ?? null);
+    setProfilePhone(res.data.phone ?? null);
+    setProfileName(fullName || "Организатор");
+    setProfilePhoto(res.data.photo ?? null);
 
-      const explicitGrade = getCustomFieldValue(
-        res.data,
-        CUSTOM_FIELD_IDS.lkPadelLevel,
-      );
-      const numericValue = parseNumericLevel(
-        getCustomFieldValue(res.data, CUSTOM_FIELD_IDS.lkPadelLevelNumeric),
-      );
-      const gradeFallback: Record<string, number> = {
-        D: 2.0,
-        "D+": 2.5,
-        C: 3.0,
-        "C+": 3.5,
-        B: 4.2,
-        "B+": 5.0,
-        A: 6.0,
-      };
-      const numeric =
-        numericValue ??
-        (explicitGrade && gradeFallback[explicitGrade]
-          ? gradeFallback[explicitGrade]
-          : null);
-      const fraction =
-        numeric != null
-          ? Math.max(0, Math.min(1, numeric - Math.floor(numeric)))
-          : 0;
-      setProfileRatingNumeric(numeric);
-      setRingFraction(fraction);
-      if (explicitGrade) {
-        setProfileGrade(explicitGrade);
-      } else if (numeric !== null) {
-        setProfileGrade(getLetterGrade(numeric));
-      }
+    const explicitGrade = getCustomFieldValue(
+      res.data,
+      CUSTOM_FIELD_IDS.lkPadelLevel,
+    );
+    const numericValue = parseNumericLevel(
+      getCustomFieldValue(res.data, CUSTOM_FIELD_IDS.lkPadelLevelNumeric),
+    );
+    const gradeFallback: Record<string, number> = {
+      D: 2.0,
+      "D+": 2.5,
+      C: 3.0,
+      "C+": 3.5,
+      B: 4.2,
+      "B+": 5.0,
+      A: 6.0,
+    };
+    const numeric =
+      numericValue ??
+      (explicitGrade && gradeFallback[explicitGrade]
+        ? gradeFallback[explicitGrade]
+        : null);
+    const fraction =
+      numeric != null
+        ? Math.max(0, Math.min(1, numeric - Math.floor(numeric)))
+        : 0;
+    setProfileRatingNumeric(numeric);
+    setRingFraction(fraction);
+    if (explicitGrade) {
+      setProfileGrade(explicitGrade);
+    } else if (numeric !== null) {
+      setProfileGrade(getLetterGrade(numeric));
+    }
 
-      setParticipants([
-        {
-          id: res.data.id ?? null,
-          name: fullName || "Организатор",
-          phone: res.data.phone ?? null,
-          photo: res.data.photo ?? null,
-          rating: explicitGrade ?? (numeric !== null ? getLetterGrade(numeric) : null),
-          ratingNumeric: numeric,
-          source: "ORGANIZER",
-          status: "CONFIRMED",
-        },
-      ]);
-    });
+    if (initializeRoster) setParticipants([
+      {
+        id: res.data.id ?? null,
+        name: fullName || "Организатор",
+        phone: res.data.phone ?? null,
+        photo: res.data.photo ?? null,
+        rating: explicitGrade ?? (numeric !== null ? getLetterGrade(numeric) : null),
+        ratingNumeric: numeric,
+        source: "ORGANIZER",
+        status: "CONFIRMED",
+      },
+    ]);
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void apiFetchProfile().then(result => {
+      if (alive) applyGameProfile(result, true);
+    });
+    return () => { alive = false; };
+  }, [applyGameProfile, stationRetry]);
 
   useEffect(() => {
     const phone = (profilePhone || "").trim();
@@ -10713,14 +10726,28 @@ export default function GamesPage({
     usePublicCreateWizard,
   ]);
 
+  const recoveredJoin = useRef<string | null>(null);
+  const matrixDirectJoin = matrixJoin && !openChat && !initialGameRecord && !createFromBooking
+    && !residencyGameReference && !paymentReturnEntry && !subscriptionUsageShadowEnabled
+    && !!openGameId && openGameId.trim() === gameRecordId;
+
   useEffect(() => {
+    if (!matrixDirectJoin || step !== "details" || recoveredJoin.current !== gameRecordId) recoveredJoin.current = null;
     if ((step !== "details" && step !== "chat") || !gameRecordId) return;
-    if (isReadOnlySyntheticGame) return;
+    if (isReadOnlySyntheticGame || recoveredJoin.current === gameRecordId) return;
 
     let alive = true;
-    const run = async () => {
+    let reading = false;
+    const run = async (retryRead = false) => {
+      if (!alive || reading) return;
+      reading = true;
+      const showRead = (state: ScheduleState) => {
+        if (matrixDirectJoin) setJoinRead({ id: gameRecordId, state, retry: () => void run(true) });
+      };
+      showRead("loading");
       setCheckingGameStatus(true);
       try {
+        const retryIdentity = retryRead ? readAuthToken() : null;
         const result = await apiFetchPadelGameRecord(gameRecordId);
         if (!alive) return;
         if (result.status === 404) {
@@ -10729,6 +10756,27 @@ export default function GamesPage({
         }
 
         const fetchedRecord = result.data ?? null;
+        if (matrixDirectJoin) {
+          const state = scheduleReadState(result);
+          if (state || fetchedRecord?.id !== gameRecordId) {
+            setGameRecordError(result.error?.message || "Не удалось получить запись игры");
+            showRead(state ?? "error");
+            return;
+          }
+          if (retryRead) {
+            // The profile can have failed alongside the initial game GET.
+            // Restore it without seeding a new organizer or replaying settlement.
+            const profile = await apiFetchProfile();
+            if (!alive) return;
+            if (profile.error || !profile.data?.id || retryIdentity !== readAuthToken()) {
+              showRead("error");
+              return;
+            }
+            recoveredJoin.current = gameRecordId;
+            applyGameProfile(profile, false);
+          }
+          setJoinRead(null);
+        }
         if (fetchedRecord) {
           if (fetchedRecord.status) {
             setGameRecordStatus(fetchedRecord.status);
@@ -10750,7 +10798,9 @@ export default function GamesPage({
             setGameRecordError(null);
           }
 
-          if (shouldSkipRecentPaidGameBackgroundSync(fetchedRecord)) {
+          // A manual retry of a failed initial read must not dispatch the
+          // background payment reconciliation or community publication.
+          if (retryRead || shouldSkipRecentPaidGameBackgroundSync(fetchedRecord)) {
             return;
           }
 
@@ -10830,8 +10880,10 @@ export default function GamesPage({
         }
       } catch {
         if (!alive) return;
+        showRead("error");
         setGameRecordError("Не удалось получить статус оплаты игры");
       } finally {
+        reading = false;
         if (alive) setCheckingGameStatus(false);
       }
     };
@@ -10845,6 +10897,8 @@ export default function GamesPage({
     step,
     gameRecordId,
     isReadOnlySyntheticGame,
+    matrixDirectJoin,
+    applyGameProfile,
     hideCancelledGameRecord,
     resolveGamePaymentByVivaBookings,
     runPaidGameCommunityMembershipAndPublication,
@@ -15542,6 +15596,19 @@ export default function GamesPage({
     onBack();
   }, [onBack]);
 
+  const canShowScheduleState = !paymentReturnEntry && !gameCreationPending && !creatingFromBooking
+    && !joiningSplitPayment && !detailsSplitJoinPending && !settlementOrder && !gamePaymentUrl
+    && !detailsCurrentUserPendingSplitPayment && !confirmCancelUnpaidGame && !subscriptionUsageShadowEnabled;
+  if (matrixDirectJoin && canShowScheduleState && !activeGameRecord && !gameSnapshot && !gameRecordStatus
+    && (step === "details" || step === "unavailable")) {
+    const read = joinRead?.id === gameRecordId ? joinRead : null;
+    return <MatrixScheduleState state={step === "unavailable" ? "empty" : read?.state ?? "loading"}
+      onSchedule={onSchedule} onRetry={() => read?.retry()} />;
+  }
+  if (step === "place" && matrixCreate && canShowScheduleState && !studios.length) {
+    return <MatrixScheduleState state={loadingStudios ? "loading" : studiosError ? "error" : "empty"}
+      onSchedule={onSchedule} onRetry={() => setStationRetry(attempt => attempt + 1)} />;
+  }
   if (step === "unavailable") {
     return (
       <div className="app-container game-container">
