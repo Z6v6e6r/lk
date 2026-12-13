@@ -1069,7 +1069,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         studioId,
       ));
       const discovered = discoverResidencyGameSubscriptions(
-        subscriptionsResult.data, ordinary, isCurrent, subscriptionsResult.latest,
+        subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest,
       );
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();

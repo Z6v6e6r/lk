@@ -346,7 +346,7 @@ function paymentOptions(overrides = {}) {
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
-    trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
+    trialBookingBlocked: false, returningWithResidency: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
     pricePanel: { current: null }, priceLoadFailed: false, ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],

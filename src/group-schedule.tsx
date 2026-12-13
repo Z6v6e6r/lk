@@ -19,6 +19,7 @@ import type { GroupTrainingScope } from "./utils/groupScheduleModel";
 type GroupScheduleMountData = {
   exerciseId?: string | null;
   date?: string | null;
+  onOpenTraining?: (id: string, date: string | null) => void;
   studioId?: string | null;
   directionIds?: number[] | null;
   directionLabel?: string | null;
@@ -71,6 +72,7 @@ function GroupScheduleContent({ data, onClose }: { data?: GroupScheduleMountData
   return (
     <GroupSchedulePage
       onBack={() => onClose?.()}
+      onOpenTraining={data?.onOpenTraining}
       initialExerciseId={data?.exerciseId ?? locationData.exerciseId ?? null}
       initialDate={data?.date ?? locationData.date ?? null}
       initialStudioId={data?.studioId ?? locationData.studioId ?? null}

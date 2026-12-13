@@ -9,6 +9,7 @@ import {
   createResidencyLifecycle,
 } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle.mjs";
 import { createResidencyLifecycleApi } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle-http.mjs";
+import { createMongoResidencyLifecycleStore } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle-store.mjs";
 import { createVivaCupResidencyPorts } from "../../node-red/custom-nodes/residency-lifecycle-api/lib/residency-lifecycle-provider.mjs";
 
 const TENANT = "iSkq6G";
@@ -75,9 +76,9 @@ function response(body, status = 200) {
   return { status, headers: { get: () => "application/json" }, async text() { return JSON.stringify(body); } };
 }
 
-function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
+function harness(engineConfig, createPolicy = () => ({ allowed: true }), options = {}) {
   const state = { paid: false, failed: false, subscription: null, createCalls: 0, activationCalls: 0, cupCalls: 0,
-    now: NOW.getTime(), lastCreateBody: null };
+    now: NOW.getTime(), lastCreateBody: null, paymentDate: "2026-11-18T09:05:00.000Z", providerAmount: 79000, createReply: null };
   const fetchImpl = async (url) => {
     if (url.endsWith("/profile")) return response({ id: CLIENT, phone: "+15550000000" });
     if (url.includes("/products/subscriptions/")) return response({ id: RESIDENCY_PRODUCT_ID, title: "Резидентство ПадлхАБ",
@@ -87,16 +88,17 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
     if (url.endsWith("/transactions") && !url.includes("/api/v1/transactions/")) {
       state.createCalls += 1;
       state.lastCreateBody = JSON.parse(arguments[1]?.body || "null");
-      return response({ id: TXN, paymentUrl: "https://bank.example/pay/1", toPay: 79000, paymentDueDate: "2026-11-18T09:20:00.000Z" });
+      return response(state.createReply ?? { id: TXN, paymentUrl: "https://bank.example/pay/1", toPay: 79000, paymentDueDate: "2026-11-18T09:20:00.000Z" });
     }
     if (url.includes("/api/v1/transactions/")) {
-      return response({ id: TXN, status: state.failed ? "CANCELLED" : state.paid ? "PAID" : "UNPAID", toPay: 79000,
-        paymentDate: "2026-11-18T09:05:00.000Z", client: { id: CLIENT },
+      return response({ id: TXN, status: state.failed ? "CANCELLED" : state.paid ? "PAID" : "UNPAID", toPay: state.providerAmount,
+        paymentDate: state.paymentDate, client: { id: CLIENT },
         products: [{ id: RESIDENCY_PRODUCT_ID, type: "SUBSCRIPTION", count: 1 }],
         refundSum: 0, transactionRefunds: [], cardPaymentInfo: { paymentUrl: "https://bank.example/pay/1" },
         paymentDueDate: "2026-11-18T09:20:00.000Z" });
     }
-    if (url.includes("/subscriptions?")) return response(state.subscription ? [state.subscription] : []);
+    if (url.includes("/subscriptions?")) return response(Array.isArray(state.subscription) ? state.subscription
+      : state.subscription ? [state.subscription] : []);
     if (url.includes("/residency-booking-refresh") || url.includes("/residency-booking-context")) {
       state.cupCalls += 1;
       if (url.includes("refresh")) state.activationCalls += 1;
@@ -123,8 +125,8 @@ function harness(engineConfig, createPolicy = () => ({ allowed: true })) {
       discounts: { async quote({ baseAmountMinor }) { return { discountLines: [], totalMinor: baseAmountMinor }; } },
     });
   };
-  const api = createResidencyLifecycleApi({ createLifecycle, createPolicy });
-  return { api, state, store };
+  const api = createResidencyLifecycleApi({ createLifecycle, createPolicy, ...options });
+  return { api, state, store, createLifecycle };
 }
 
 const actor = { tenantId: TENANT, userId: USER, actorToken: "u".repeat(32) };
@@ -308,6 +310,23 @@ test("missing create policy is a closed gate, not an implicit allow", async () =
   assert.equal(result.body.code, "RESIDENCY_CREATE_POLICY_INVALID");
 });
 
+test("public capability discovery is limited to enabled sequential scenarios", async () => {
+  const createApi = (capabilities) => createResidencyLifecycleApi({
+    createLifecycle: () => assert.fail("Discovery must not open the lifecycle"),
+    pilotPolicy: (_actor, { sequential }) => sequential
+      ? { allowed: true, canCreate: true }
+      : { allowed: false, statusCode: 403 },
+    ...capabilities,
+  });
+  const request = "/lk/residency/pilot-access?purpose=sequential";
+  const configured = createApi({ sequentialGames: true, sequentialJoinOnly: true });
+  const enabled = await configured.handle(req("GET", request));
+  assert.deepEqual(enabled.body, { schemaVersion: 1, canCreate: true, sequentialGames: true, sequentialJoinOnly: true });
+  assert.equal((await configured.handle(req("GET", "/lk/residency/pilot-access"))).statusCode, 403);
+  assert.equal((await configured.handle(req("GET", request + "&purpose=sequential"))).statusCode, 403);
+  assert.equal((await createApi({}).handle(req("GET", request))).statusCode, 403);
+});
+
 test("pilot discovery is authenticated, uncached and independent of order recovery", async () => {
   let policyCalls = 0;
   let lifecycleCalls = 0;
@@ -417,4 +436,323 @@ test("a failed provider payment is terminal and visible through the order endpoi
   const read = await api.handle(req("GET", "/lk/residency/orders/" + created.body.order.orderId));
   assert.equal(read.body.state, ORDER_STATES.PAYMENT_FAILED);
   assert.equal(read.body.payment.paymentUrl, null);
+});
+
+test("training return recovers a lost checkout acknowledgement by owned key through paid activation", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const { api, state, store } = harness({ returnTargets: { widget: target, lk1training: target } },
+    () => ({ allowed: true }), { sequentialTraining: true, pilotPolicy: () => ({ allowed: true, canCreate: true }) });
+  const headers = { "Idempotency-Key": KEY, "X-Residency-Return-Target": "lk1training" };
+  const lookup = (key = KEY, who = actor) =>
+    api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined, { "Idempotency-Key": key }, who));
+  const consent = { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID };
+  assert.equal((await api.handle(req("GET", "/lk/residency/pilot-access"))).body.sequentialTraining, true);
+  assert.equal((await lookup()).statusCode, 404);
+  assert.equal(state.createCalls, 0);
+  // Drop the create response. All following browser recovery reads use the original key.
+  assert.equal((await api.handle(req("POST", "/lk/residency/orders", consent, headers))).statusCode, 200);
+  const pending = await lookup();
+  assert.equal(pending.body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(pending.body.activeSubscriptionId, null);
+  const orderId = pending.body.orderId;
+  assert.equal((await lookup(KEY2)).statusCode, 404);
+  assert.equal((await lookup(KEY, { ...actor, userId: "another-user" })).statusCode, 404);
+  assert.equal((await lookup(KEY, { ...actor, tenantId: "foreign-tenant" })).statusCode, 404);
+  assert.deepEqual(store.orders.get(orderId).revision, pending.body.revision);
+  state.paid = true;
+  state.now = Date.parse("2026-11-18T09:06:00.000Z");
+  const verify = eventId => api.handle(req("POST", "/lk/residency/orders/" + orderId + "/reconcile",
+    { eventId }, { "Idempotency-Key": KEY2 + eventId }));
+  await verify("training-first-check");
+  const activationPending = await lookup();
+  assert.equal(activationPending.body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(activationPending.body.payment.status, "PAID");
+  assert.equal(activationPending.body.activeSubscriptionId, null);
+  assert.equal(activationPending.body.payment.paymentUrl, null);
+  state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
+    purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
+  await verify("training-next-check");
+  const active = await lookup();
+  assert.equal(active.body.state, ORDER_STATES.ACTIVE);
+  assert.equal(active.body.orderId, orderId);
+  assert.equal(active.body.activeSubscriptionId, SUB);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders?state=unresolved"))).body.count, 0);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders/" + orderId))).body.activeSubscriptionId, undefined);
+  assert.equal(state.createCalls, 1);
+});
+
+test("training capability and order lookup stay closed outside the dedicated checkout", async () => {
+  const { api, state } = harness();
+  const consent = { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID };
+  const headers = { "Idempotency-Key": KEY };
+  const refused = await api.handle(req("POST", "/lk/residency/orders", consent,
+    { ...headers, "X-Residency-Return-Target": "lk1training" }));
+  assert.equal(refused.statusCode, 503);
+  assert.equal(state.createCalls, 0);
+  assert.equal((await api.handle(req("POST", "/lk/residency/orders", consent, headers))).statusCode, 200);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined, headers))).statusCode, 404);
+  assert.equal((await api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined))).statusCode, 400);
+  assert.equal(state.createCalls, 1);
+});
+
+test("game sequence HTTP only admits the configured pilot and recovers the original actor's payment", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const config = { returnTargets: { widget: target, lk1training: target, lk1game: target } };
+  const allow = () => ({ allowed: true, canCreate: true });
+  const { api, state, createLifecycle } = harness(config, allow, { pilotPolicy: allow, sequentialTraining: true, sequentialGames: true });
+  const closed = harness(config, allow, { pilotPolicy: allow });
+  const consent = { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID };
+  const headers = { "Idempotency-Key": KEY, "X-Residency-Return-Target": "lk1game" };
+  const create = (server, requestHeaders = headers) => server.handle(req("POST", "/lk/residency/orders", consent, requestHeaders));
+  const read = (requestHeaders = headers, who = actor) => api.handle(req("GET", "/lk/residency/orders?state=attempt", undefined, requestHeaders, who));
+  assert.equal((await closed.api.handle(req("GET", "/lk/residency/pilot-access"))).body.sequentialGames, undefined);
+  assert.equal((await create(closed.api)).body.code, "RESIDENCY_ORDERS_DISABLED");
+  assert.equal(closed.state.createCalls, 0);
+  assert.equal((await api.handle(req("GET", "/lk/residency/pilot-access"))).body.sequentialGames, true);
+
+  // Simulate a dropped create response and another submission with the original key.
+  await create(api);
+  const pending = await read();
+  const orderId = pending.body.orderId;
+  assert.equal(pending.body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(pending.body.activeSubscriptionId, null);
+  assert.equal((await create(api)).body.order.orderId, orderId);
+  assert.equal((await create(api, { ...headers, "X-Residency-Return-Target": "lk1training" })).body.code, "RESIDENCY_IDEMPOTENCY_CONFLICT");
+  assert.equal((await read({ "Idempotency-Key": KEY })).statusCode, 404);
+  assert.equal((await read(headers, { ...actor, userId: "another-user" })).statusCode, 404);
+  assert.equal((await read({ ...headers, "Idempotency-Key": KEY2 })).statusCode, 404);
+  assert.equal(state.createCalls, 1);
+
+  state.paid = true;
+  state.now = Date.parse("2026-11-18T09:21:00.000Z");
+  const reconcile = eventId => api.handle(req("POST", `/lk/residency/orders/${orderId}/reconcile`,
+    { eventId }, { "Idempotency-Key": KEY2 + eventId }));
+  state.paymentDate = "2026-11-18T08:00:00.000Z";
+  await createLifecycle(actor).sweepExpired({ tenantId: actor.tenantId });
+  await reconcile("game-predates");
+  assert.equal((await read()).body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(state.activationCalls, 0);
+  state.paymentDate = "2026-11-18T09:05:00.000Z";
+  state.providerAmount = 0;
+  await reconcile("game-zero-receipt");
+  assert.equal((await read()).body.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(state.activationCalls, 0);
+  state.providerAmount = 79000;
+  await reconcile("game-paid");
+  const activating = await read();
+  assert.equal(activating.body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(activating.body.activeSubscriptionId, null);
+  state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
+    purchaseDate: "2026-11-18T09:05:00.000Z", activationDate: "2026-11-18T09:05:00.000Z" };
+  await reconcile("game-unbound-instance");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription.transactionId = TXN;
+  state.subscription.transaction = { id: "another-transaction" };
+  await reconcile("game-conflicting-instance");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription.transaction = { id: TXN };
+  state.subscription.client = { id: "another-client" };
+  await reconcile("game-foreign-instance");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  delete state.subscription.client;
+  const issued = state.subscription;
+  state.subscription = { ...issued, subscriptionProductId: "another-product" };
+  await reconcile("game-conflicting-product-alias");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription = [issued, { ...issued, productId: "another-product", subscriptionId: "another-instance" }];
+  await reconcile("game-shared-transaction");
+  assert.equal((await read()).body.state, ORDER_STATES.ACTIVATION_PENDING);
+  assert.equal(state.activationCalls, 0);
+  state.subscription = issued;
+  await reconcile("game-active");
+  const active = await read();
+  assert.equal(active.body.state, ORDER_STATES.ACTIVE);
+  assert.equal(active.body.orderId, orderId);
+  assert.equal(active.body.activeSubscriptionId, SUB);
+  assert.equal(state.createCalls, 1);
+});
+
+test("C06 split purchase without an original transaction ID stays unknown despite a matching issued instance", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const allow = () => ({ allowed: true, canCreate: true });
+  const { api, state } = harness({ returnTargets: { widget: target, lk1game: target } },
+    allow, { pilotPolicy: allow, sequentialGames: true });
+  state.createReply = { paid: true, toPay: 0 };
+  const headers = { "Idempotency-Key": KEY, "X-Residency-Return-Target": "lk1game" };
+  const create = () => api.handle(req("POST", "/lk/residency/orders",
+    { mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID }, headers));
+  const { statusCode, body } = await create();
+  assert.equal(statusCode, 200);
+  const orderId = body.order.orderId;
+  assert.equal(body.order.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(body.order.payment.status, "UNKNOWN");
+  state.subscription = { subscriptionId: SUB, productId: RESIDENCY_PRODUCT_ID, clientId: CLIENT, status: "ACTIVE",
+    purchaseDate: "2026-11-18T09:05:00.000Z", transactionId: TXN };
+  const replay = await api.handle(req("POST", `/lk/residency/orders/${orderId}/reconcile`, {}, { "Idempotency-Key": KEY2 }));
+  assert.equal(replay.body.order.state, ORDER_STATES.PENDING_PAYMENT);
+  assert.equal(replay.body.order.payment.status, "UNKNOWN");
+  assert.equal((await create()).body.order.orderId, orderId);
+  assert.equal(state.createCalls, 1);
+  assert.equal(state.activationCalls, 0);
+});
+
+test("game sequence concurrent replay cannot adopt a training order created on the same key", async () => {
+  const target = { successUrl: CONFIG.successUrl, failUrl: CONFIG.failUrl };
+  const { api, state, store } = harness({ returnTargets: { widget: target, lk1training: target, lk1game: target } },
+    () => ({ allowed: true }), { sequentialTraining: true, sequentialGames: true });
+  const create = kind => api.handle(req("POST", "/lk/residency/orders", {
+    mode: "NEW", expectedTotalMinor: 79000, expectedProductId: RESIDENCY_PRODUCT_ID,
+  }, { "Idempotency-Key": KEY, "X-Residency-Return-Target": kind }));
+  assert.equal((await create("lk1training")).statusCode, 200);
+  const findOrderByKey = store.findOrderByKey;
+  let first = true;
+  store.findOrderByKey = async (...args) => {
+    if (first) { first = false; return null; }
+    return findOrderByKey(...args);
+  };
+  store.findUnresolvedOrder = async () => null;
+  assert.equal((await create("lk1game")).body.code, "RESIDENCY_IDEMPOTENCY_CONFLICT");
+  assert.equal(state.createCalls, 1);
+});
+
+test("CREATE bank return reads the owned original slot, fails closed, and never opens checkout", async () => {
+  const { createBankReturnFixture, fixtureBuyer, fixtureCreateSelection, fixtureOrderId } = await import("./fixtures/residencyCreateBankReturn.mjs");
+  const read = ({ api }, n, who = fixtureBuyer, suffix = "", target = "lk1game") =>
+    api.handle(req("GET", "/lk/residency/orders/" + fixtureOrderId(n) + suffix, undefined,
+      target ? { "X-Residency-Return-Target": target } : {}, who));
+  const baseline = createBankReturnFixture({ withReadAuthorities: true });
+  const result = await read(baseline, 1);
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.headers["Cache-Control"], "no-store");
+  assert.equal(result.body.orderId, fixtureOrderId(1));
+  assert.equal(result.body.state, "ACTIVE");
+  assert.deepEqual(result.body.originalTarget, fixtureCreateSelection);
+  assert.equal(result.body.activeSubscriptionId, null);
+  assert.equal(baseline.effects.rightReads, 0);
+  assert.equal((await read(baseline, 1, null)).statusCode, 401);
+
+  const missing = await read(baseline, 9);
+  assert.equal(missing.statusCode, 404);
+  assert.equal(missing.body.code, "RESIDENCY_ORDER_NOT_FOUND");
+  for (const other of [
+    await read(baseline, 2),
+    await read(baseline, 5),
+    await read(baseline, 1, { ...fixtureBuyer, tenantId: "another-tenant" }),
+    await read(baseline, 1, { ...fixtureBuyer, userId: "another-user" }),
+    await read(baseline, 1, { ...fixtureBuyer, providerClientId: fixtureOrderId(21) }),
+  ]) {
+    assert.equal(other.statusCode, 404);
+    assert.deepEqual(other.body, missing.body);
+  }
+
+  const pending = (await read(baseline, 4)).body;
+  assert.equal(pending.payment.status, "PENDING");
+  assert.equal(pending.payment.paymentUrl, null);
+  assert.equal(pending.payment.instruction, null);
+  assert.equal((await read(baseline, 1, fixtureBuyer, "?state=ra-boost")).statusCode, 404);
+  assert.equal(baseline.effects.raReads, 0);
+  assert.equal((await read(baseline, 1, fixtureBuyer, "?state=ra-boost", null)).statusCode, 200);
+  assert.equal(baseline.effects.raReads, 1);
+  assert.equal((await read(baseline, 2, fixtureBuyer, "", null)).body.originalTarget, undefined);
+  assert.equal((await read(baseline, 2, fixtureBuyer, "", "lk1training")).body.originalTarget.kind, "GROUP_TRAINING");
+
+  const noResolver = createBankReturnFixture({ sequentialCreateReturn: true });
+  assert.equal((await read(noResolver, 1)).body.activeSubscriptionId, null);
+  assert.equal(noResolver.effects.rightReads, 0);
+  const invalidOptIn = createBankReturnFixture({ sequentialCreateReturn: "false", withReadAuthorities: true });
+  assert.equal((await read(invalidOptIn, 1)).body.activeSubscriptionId, null);
+  assert.equal(invalidOptIn.effects.rightReads, 0);
+  const optedIn = createBankReturnFixture({ sequentialCreateReturn: true, withReadAuthorities: true });
+  const unknown = (await read(optedIn, 3)).body;
+  assert.equal(unknown.payment.status, "UNKNOWN");
+  assert.equal(unknown.recovery.required, true);
+  assert.equal(unknown.activeSubscriptionId, null);
+  assert.equal(optedIn.effects.rightReads, 0);
+  assert.equal((await read(optedIn, 1)).body.activeSubscriptionId, fixtureOrderId(51));
+  assert.equal(optedIn.effects.rightReads, 4);
+  assert.equal(baseline.effects.writes + noResolver.effects.writes + invalidOptIn.effects.writes + optedIn.effects.writes, 0);
+});
+
+test("GROUP result GET restores only the owner's original durable receipt without writes", async () => {
+  const { groupReceiptOrder, receiptActor, receiptOperation, receiptExercise, receiptHolder, receiptBooking, receiptId, sha } =
+    await import("./fixtures/residencyGroupBookingReceipt.mjs");
+  const now = Date.parse("2032-03-03T11:00:00.000Z");
+  const { order, binding, receipt } = groupReceiptOrder(1, now);
+  const url = "/lk/residency/orders/" + order.orderId;
+  const query = "?state=group-booking-result&operationId=" + receiptOperation;
+  const headers = { "X-Residency-Return-Target": "lk1training" };
+  const calls = [];
+  let provider = { id: receiptBooking, clientId: receiptHolder, exerciseId: receiptExercise, status: "ACTIVE", paymentType: "ON_PLACE" };
+  let duringProviderRead;
+  const config = { ...CONFIG, tenantKey: receiptActor.tenantId };
+  const api = createResidencyLifecycleApi({
+    createLifecycle: actor => {
+      const ports = createVivaCupResidencyPorts({
+        fetch: async (target, options) => {
+          assert.equal(options.method, "GET");
+          calls.push(new URL(target).pathname);
+          if (target.endsWith("/profile")) return response({ id: actor.foreignViva ? receiptId(98) : receiptHolder, phone: "+15550000000" });
+          assert.equal(target, config.vivaBaseUrl + "/api/v1/clients/" + receiptHolder + "/bookings/" + receiptBooking);
+          duringProviderRead?.();
+          return response(provider);
+        },
+        config, clock: { now: () => now }, actorToken: "fixture-user", getAdminToken: () => "fixture-admin",
+      });
+      const collection = {
+        async findOne(filter, options) {
+          if (filter.orderId !== order.orderId || filter.userId !== order.userId || filter.tenantId !== order.tenantId) return null;
+          if (options) assert.deepEqual(options, { readConcern: { level: "majority" }, maxTimeMS: 2000 });
+          return structuredClone(order);
+        },
+        insertOne() { assert.fail("reader attempted an insert"); },
+        updateOne() { assert.fail("reader attempted an update"); },
+        find() { assert.fail("reader attempted a collection scan"); },
+      };
+      return createResidencyLifecycle({ clock: { now: () => now }, ids: {}, sha256: sha,
+        store: createMongoResidencyLifecycleStore({ collection }), catalog: ports.catalog,
+        payments: ports.payments, activation: ports.activation, discounts: ports.discounts, status: ports.status, targets: ports.targets });
+    },
+  });
+  const read = (who = receiptActor, suffix = query, h = headers) => api.handle(req("GET", url + suffix, undefined, h, who));
+  assert.equal((await read(null)).statusCode, 401);
+  assert.equal((await read({ ...receiptActor, userId: "foreign" })).statusCode, 404);
+  assert.equal((await read({ ...receiptActor, foreignViva: true })).statusCode, 404);
+  assert.equal((await read(receiptActor, query + "&operationId=" + receiptOperation)).statusCode, 404);
+  assert.equal((await read(receiptActor, query + "&state=ra-boost")).statusCode, 404);
+  assert.equal((await read(receiptActor, query, {})).statusCode, 404);
+  const unknown = await read();
+  assert.equal(unknown.statusCode, 202);
+  assert.deepEqual(unknown.body, { schemaVersion: 1, state: "UNKNOWN", orderId: order.orderId, operationId: receiptOperation });
+  assert.equal(unknown.headers["Cache-Control"], "no-store");
+  assert.ok(calls.every(path => path.endsWith("/profile")));
+  order.groupC06 = { binding };
+  assert.equal((await read()).statusCode, 202);
+  assert.equal((await read(receiptActor, query.replace(receiptOperation, "lk-subscription-mismatch"))).statusCode, 404);
+
+  order.groupC06.receipt = receipt;
+  assert.equal((await read()).statusCode, 200);
+  assert.deepEqual((await read()).body, { ...unknown.body, state: "BOOKING_CONFIRMED", bookingId: receiptBooking });
+  const valid = provider;
+  for (const change of [{ clientId: receiptId(98) }, { exercise: { id: receiptId(98) } }, { bookingId: receiptId(98) },
+    { playerId: receiptId(97) }, { profileId: receiptId(97) }, { startsAt: "2032-03-03T11:00:00.000Z" }, { userId: null }, { client: null }, { isCancelled: "true" },
+    { isCancelled: true }, { transactionStatus: "PENDING" }, { pendingPayments: [{}] }, { paymentType: "SUBSCRIPTION" }, { status: "UNKNOWN" }]) {
+    const readsBefore = calls.length;
+    provider = { ...valid, ...change };
+    const refused = await read();
+    assert.equal(refused.statusCode, 202);
+    assert.deepEqual(refused.body, unknown.body);
+    assert.equal(calls.length, readsBefore + 2);
+  }
+  provider = valid;
+  duringProviderRead = () => { order.groupC06.receipt = null; };
+  assert.equal((await read()).statusCode, 202);
+  duringProviderRead = undefined;
+  order.groupC06 = { binding: { ...binding, clientSubscriptionId: receiptId(99) }, receipt };
+  const count = calls.length;
+  assert.equal((await read()).statusCode, 202);
+  assert.equal(calls.length, count + 1);
 });
