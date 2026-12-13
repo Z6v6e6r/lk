@@ -8,6 +8,9 @@ on:
       - 'scripts/lib/splitSequentialC06*.mjs'
       - 'scripts/patch_nodered_residency_*checkout.mjs'
       - 'src/components/games/GameResidencySequence.tsx'
+      - 'src/components/booking-ui/**'
+      - 'scripts/lk1_unpaid_cancel_service/booking_v2_147.mjs'
+      - 'scripts/lk1_unpaid_cancel_service/build_bundle.mjs'
       - 'src/components/booking-storefront/**'
       - 'src/residency/**'
       - 'src/components/group-schedule/**'
@@ -41,6 +44,8 @@ jobs:
           scripts/tests/residencyGroupQuote.test.mjs
           scripts/tests/residencyGroupBookingClaim.test.mjs scripts/tests/residencyJoinOriginalTarget.test.mjs
           scripts/tests/residencyCreateSlot.test.mjs scripts/tests/splitSequentialC06.test.mjs
+          scripts/tests/bookingUiChoices.test.mjs scripts/tests/groupScheduleCheckout.test.mjs
+          scripts/tests/bookingV2Release.test.mjs scripts/tests/lk1UnpaidBundle.test.mjs
           scripts/tests/bookingCreateDraft.test.ts scripts/tests/bookingJoinSettlement.test.mjs
           scripts/tests/bookingStorefrontRoute.test.ts scripts/tests/gameResidencyReturn.test.ts
           scripts/tests/splitSequentialC06Client.test.ts scripts/tests/paymentSyncDraftRecovery.test.ts

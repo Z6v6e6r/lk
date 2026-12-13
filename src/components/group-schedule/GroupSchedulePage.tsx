@@ -1,3 +1,5 @@
+import { BookingChoices } from "../booking-ui/BookingChoices";
+import groupSkin from "../booking-ui/group.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { RaBoostTrainingReturn } from "./RaBoostTrainingReturn";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -100,6 +102,7 @@ interface GroupSchedulePageProps {
   scope?: GroupTrainingScope | null;
 }
 
+const GROUP_BOOKING_UI = import.meta.env.VITE_LK1_BOOKING_V2_GROUP === "1";
 const ALL_FILTER_VALUE = "__all__";
 const TYPE_FILTER_ALL_LABEL = "Все типы";
 const LINK_DIRECTION_FILTER_FALLBACK_LABEL = "Направление из ссылки";
@@ -1191,6 +1194,7 @@ function GroupScheduleDetails({
 
   return (
     <div className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
+      {GROUP_BOOKING_UI && <style>{groupSkin}</style>}
       {levelOnboardingDialog}
       <header className="tournament-signup-header">
         <button
@@ -1628,6 +1632,15 @@ function GroupScheduleDetails({
                         {purchasableProducts.length > 0 && (
                           <div className="tournament-signup-payment-group">
                             <div className="tournament-signup-payment-purchase-list">
+                              <BookingChoices
+                                enabled={GROUP_BOOKING_UI}
+                                title="Выберите вариант записи"
+                                key={GROUP_BOOKING_UI ? JSON.stringify([
+                                  selectedTraining.id, checkout.profile?.id, actionLoading, promoLoading,
+                                  discountPending, discountError, appliedPromo, currentDiscountQuotes,
+                                  purchasableProducts.map(p => [p.source, p.id, p.name, p.cost, p.priceLabel, p.visitsTotal]),
+                                ]) : undefined}
+                              >
                               {purchasableProducts.map((product) => {
                                 const promoPreview = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
                                   exerciseId: selectedTraining.id,
@@ -1685,6 +1698,7 @@ function GroupScheduleDetails({
                                   </button>
                                 );
                               })}
+                              </BookingChoices>
                             </div>
                           </div>
                         )}

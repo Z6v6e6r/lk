@@ -339,12 +339,17 @@ function elements(node, type) {
   if (!node || typeof node !== "object") return [];
   return [...(node.type === type ? [node] : []), ...elements(node.props?.children, type)];
 }
+const picker = parse("src/components/booking-ui/BookingChoices.tsx");
+const BookingChoices = evaluate(find(picker, node => ts.isFunctionDeclaration(node)
+  && node.name?.text === "BookingChoices").getText(picker).replace("export ", ""), { useId: require("react").useId, useState: require("react").useState });
+
 function paymentOptions(overrides = {}) {
   const current = overrides.checkout || checkout();
   const expression = find(page, node => ts.isJsxExpression(node) && node.expression
     && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
+    BookingChoices, GROUP_BOOKING_UI: false,
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, returningWithResidency: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
@@ -948,4 +953,13 @@ test("equivalent list and detail objects keep one registration context, material
     && node.arguments[0].getText(page).includes("openRegistration()"));
   const triggers = effect.arguments[1].elements.map(item => item.getText(page));
   assert.ok(triggers.includes("registrationKey") && triggers.includes("phone") && !triggers.includes("selectedDetail"));
+});
+
+
+test("GROUP opt-in requires a choice and retains the original promo entry and price", () => {
+  const html = renderToStaticMarkup(paymentOptions({ GROUP_BOOKING_UI: true }));
+  assert.match(html, /type="radio"/);
+  assert.match(html, /1500 ₽/);
+  assert.match(html, /lk-booking-confirm[^>]+disabled/);
+  assert.match(html, /Есть промокод/);
 });
