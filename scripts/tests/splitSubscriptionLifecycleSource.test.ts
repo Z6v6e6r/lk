@@ -16,7 +16,7 @@ test("create preserves lifecycle checks and joins delegate balances and lifecycl
   assert.match(gamesSource, /Не удалось определить доступный абонемент\. Обновите список и попробуйте снова\./);
   for (const source of [gamesSource, standaloneJoinSource]) {
     assert.match(source, /const ordinary\s*=\s*excludeDeclaredResidencyFromVisitOptions\(filterSplitCategoryCompatibleSubscriptions\s*\(/);
-    assert.match(source, /discoverResidencyGameSubscriptions\(subscriptionsResult.data, ordinary, isCurrent, \{ activeOnly: true \}, subscriptionsResult\.latest\)/);
+    assert.match(source, /discoverResidencyGameSubscriptions\(subscriptionsResult.data, ordinary, isCurrent, \{ forJoin: true \}, subscriptionsResult\.latest\)/);
     assert.match(source, /createJoinSubscriptionPriceTarget/);
     assert.match(source, /<JoinSubscriptionOptions/);
     assert.match(source, /Сначала проверьте стоимость и лимиты по выбранной подписке/);
@@ -41,7 +41,7 @@ test("all split join entrypoints require an explicit client subscription selecti
 
 test("create uses the verified Residency quote for a new attempt and permits exact pending recovery", () => {
   assert.match(gamesSource, /const ordinary = excludeDeclaredResidencyFromVisitOptions\(filterSplitEligibleSubscriptions\(/);
-  assert.match(gamesSource, /discoverResidencyGameSubscriptions\(result.data, ordinary, isCurrent\)/);
+  assert.match(gamesSource, /discoverResidencyGameSubscriptions\(result.data, ordinary, isCurrent, \{\s+onNoPlans:/);
   const checkout = gamesSource.slice(gamesSource.indexOf("const handleSplitGamePay = "), gamesSource.indexOf("const submitSplitGamePayment = "));
   assert.match(checkout, /\.residencyGameCandidate\)[\s\S]*?\.state !== "available"[\s\S]*?!hasPendingPadelSplitCreate\(/);
   assert.ok(checkout.indexOf("Цена по резидентству не подтверждена") < checkout.indexOf("await apiCreatePadelSplitGamePayment"));

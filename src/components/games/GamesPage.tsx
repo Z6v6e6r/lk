@@ -1,5 +1,5 @@
 import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
-import { GamePayerChoice, MatrixPaymentOptions } from "./GamePaymentMatrix";
+import { GamePayerChoice, MatrixPaymentOptions, gameOffers, GameOfferAction, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
 import joinSkin from "./booking-join.css?inline";
 import createSkin from "./booking-create.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -7271,7 +7271,12 @@ export default function GamesPage({
         return null;
     }
   };
+  const [createOfferCheck, setCreateOfferCheck] = useState<OfferCheck | null>(null);
+  const [createOffer, setCreateOffer] = useState<GameOffer | null>(null);
   const matrixCheckout = matrixCreate && !subscriptionUsageShadowEnabled;
+  const selectedOffer = matrixCheckout && splitPaymentSelected && !gameCreationPending ? createOffer : null;
+  const offers = gameOffers(createOfferCheck, splitShareAmount, duration,
+    Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length));
   const matrixSelectedId = splitPaymentSelected && splitCheckoutMode === "subscription"
     ? selectedSplitSubscriptionId ?? undefined : null;
   const matrixQuoteMissing = matrixCheckout && splitPaymentSelected && !gameCreationPending
@@ -7317,6 +7322,7 @@ export default function GamesPage({
         : "Создать игру"
     );
   const loadSplitSubscriptions = useCallback(async () => {
+    setCreateOfferCheck(null);
     const requestId = splitSubscriptionRequestRef.current + 1;
     splitSubscriptionRequestRef.current = requestId;
     const auth = readAuthToken();
@@ -7354,7 +7360,9 @@ export default function GamesPage({
         duration,
         selectedDate ? formatDateLocalIso(selectedDate) : null,
       ));
-      const discovered = discoverResidencyGameSubscriptions(result.data, ordinary, isCurrent);
+      const discovered = discoverResidencyGameSubscriptions(result.data, ordinary, isCurrent, {
+        onNoPlans: () => setCreateOfferCheck({ isCurrent }),
+      });
       const eligibleNameKeys = new Set(
         ordinary
           .map((item) => normalizeComparableId(item.subscriptionId))
@@ -8656,7 +8664,9 @@ export default function GamesPage({
     detailsSplitPaymentMetadata?.directionId,
     detailsSplitPaymentMetadata?.vivaDirectionId,
   ]);
+  const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
   const loadDetailsSplitSubscriptions = useCallback(async () => {
+    setJoinOfferCheck(null);
     if (subscriptionUsageShadowEnabled || !profileId) {
       detailsSplitSubscriptionRequestRef.current += 1;
       setDetailsSplitSubscriptionsLoading(false);
@@ -8681,7 +8691,9 @@ export default function GamesPage({
         return;
       }
 
-      const subscriptionsResult = await fetchJoinSubscriptions();
+      const subscriptionsResult = await fetchJoinSubscriptions(() => {
+        if (isCurrent()) setJoinOfferCheck({ isCurrent });
+      });
       if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setDetailsSplitSubscriptions([]);
@@ -8705,7 +8717,7 @@ export default function GamesPage({
         ]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest);
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { forJoin: true }, subscriptionsResult.latest);
       setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
@@ -15586,6 +15598,7 @@ export default function GamesPage({
               count={splitShareCount} share={splitShareAmount}
               options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
               onChange={mode => {
+                setCreateOffer(null);
                 setPaymentMode(mode);
                 if (mode === "self") setIsPrivate(false);
               }} />
@@ -17488,7 +17501,8 @@ export default function GamesPage({
                   </button>
                 ) : matrixJoin ? (
                   <div ref={pricePanel}>
-                    <JoinPaymentMatrix key={JSON.stringify([gameRecordId, profileId])}
+                    <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
+                      key={JSON.stringify([gameRecordId, profileId])}
                       options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
                       count={detailsSplitShareCount} share={detailsSplitShareAmount}
                       loading={detailsSplitSubscriptionsLoading} error={detailsSplitSubscriptionsError}
@@ -18270,8 +18284,10 @@ export default function GamesPage({
                   count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
                   options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
                   disabled={loadingPay || splitSubscriptionsLoading && splitPaymentSelected}
+                  offers={offers} offer={selectedOffer} onOffer={setCreateOffer}
                   selected={matrixSelectedId}
                   onChange={id => {
+                    setCreateOffer(null);
                     setSplitCheckoutMode(id ? "subscription" : "one_time");
                     if (id) setSelectedSplitSubscriptionId(id);
                   }} />
@@ -18347,6 +18363,8 @@ export default function GamesPage({
                 <div className={`game-create-progress-track${gameCreationPending && !loadingPay ? " is-paused" : ""}`} aria-hidden="true" />
               </div>
             )}
+            {selectedOffer ? <GameOfferAction selected={selectedOffer} offers={offers} check={createOfferCheck}
+              disabled={!canProceedToPayment || loadingPay || subscriptionUsageShadow.busy} /> :
             <button
               className={matrixCheckout ? "matrix-confirm" : `game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
               onClick={() => {
@@ -18388,7 +18406,7 @@ export default function GamesPage({
                   <span className="game-submit-meta">{paymentTimeRange}</span>
                 </>
               )}
-            </button>
+            </button>}
             {IS_DEV_RELEASE_CHANNEL && !subscriptionUsageShadowEnabled && (
               <A3PayGameCreateDemo
                 amountLabel={a3PayDemoAmountLabel}

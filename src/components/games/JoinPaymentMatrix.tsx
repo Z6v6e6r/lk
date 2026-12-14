@@ -1,7 +1,9 @@
 import { useState, type ComponentProps } from "react";
-import { MatrixPaymentOptions } from "./GamePaymentMatrix";
+import { GameOfferAction, gameOffers, MatrixPaymentOptions, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
 
 type Props = Pick<ComponentProps<typeof MatrixPaymentOptions>, "options" | "preview" | "share" | "count" | "disabled"> & {
+  offerCheck: OfferCheck | null;
+  duration: number;
   loading: boolean;
   error: string | null;
   busy: boolean;
@@ -10,9 +12,11 @@ type Props = Pick<ComponentProps<typeof MatrixPaymentOptions>, "options" | "prev
   onJoin: (mode: "subscription" | "one_time", id?: string) => void;
 };
 
-export function JoinPaymentMatrix({ loading, error, busy, full, disabled, onRefresh, onJoin, ...prices }: Props) {
+export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, full, disabled, onRefresh, onJoin, ...prices }: Props) {
   // A disappearing or stale right must never turn a subscription click into a card payment.
   const [selected, setSelected] = useState<string | null>(null);
+  const [offer, setOffer] = useState<GameOffer | null>(null);
+  const offers = gameOffers(offerCheck, prices.share, duration, Boolean(loading || error || full || prices.options.length));
   const quote = selected && prices.preview.bySubscriptionId[selected];
   const hasShare = prices.share != null && Number.isFinite(prices.share) && prices.share > 0;
   const confirmed = selected === null ? hasShare : (!loading && !error && quote && quote.state === "available"
@@ -23,14 +27,16 @@ export function JoinPaymentMatrix({ loading, error, busy, full, disabled, onRefr
     {full ? <p className="matrix-notice" role="status">Все места заняты. Запись на это событие недоступна.</p>
       : loading ? <p role="status">Проверяем доступные абонементы...</p>
       : error ? <p role="alert" className="game-pay-error">{error}</p>
-      : !prices.options.length && <p role="status">Подходящий абонемент не найден</p>}
+      : !offers.length && !prices.options.length && <p role="status">Подходящий абонемент не найден</p>}
     <MatrixPaymentOptions {...prices} ordinaryDisabled={!hasShare} options={loading || error || full ? [] : prices.options}
-      selected={selected} onChange={setSelected} disabled={locked} />
+      offers={offers} offer={offer} onOffer={setOffer}
+      selected={selected} onChange={id => { setOffer(null); setSelected(id); }} disabled={locked} />
     {!full && !loading && <button type="button" className="game-summary-edit-button"
       onClick={onRefresh} disabled={locked}>
       {error || !prices.options.length ? "Проверить снова" : "Обновить стоимость по подпискам"}
     </button>}
     <div className="matrix-booking-footer">
+      {offer ? <GameOfferAction selected={offer} offers={offers} check={offerCheck} disabled={locked} /> :
       <button type="button" className="matrix-confirm" data-lk-leave-action="GAME_JOIN"
         disabled={locked || !confirmed}
         onClick={() => {
@@ -42,7 +48,7 @@ export function JoinPaymentMatrix({ loading, error, busy, full, disabled, onRefr
           : !confirmed ? "Выберите доступный способ оплаты"
           : selected && amount === 0 ? "Присоединиться по абонементу"
           : amount == null ? "Оплатить стоимость" : `Оплатить ${amount.toLocaleString("ru-RU")} ₽`}
-      </button>
+      </button>}
     </div>
   </div>;
 }

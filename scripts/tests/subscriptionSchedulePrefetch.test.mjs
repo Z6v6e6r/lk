@@ -52,7 +52,7 @@ function harness() {
     apiFetchProfile: async () => ({ data: { phone: '' } }),
     useCallback: callback => callback,
   };
-  for (const name of ['LoadingTimeslots', 'TimeslotsError', 'Timeslots', 'SubscriptionPrefetchReady', 'SplitSubscriptionsLoading', 'SplitSubscriptionsError', 'SplitSubscriptions', 'SplitSubscriptionNamesById']) {
+  for (const name of ['LoadingTimeslots', 'TimeslotsError', 'Timeslots', 'SubscriptionPrefetchReady', 'SplitSubscriptionsLoading', 'SplitSubscriptionsError', 'SplitSubscriptions', 'SplitSubscriptionNamesById', 'CreateOfferCheck']) {
     const key = name[0].toLowerCase() + name.slice(1);
     state[`set${name}`] = value => { state[key] = typeof value === 'function' ? value(state[key]) : value; };
   }

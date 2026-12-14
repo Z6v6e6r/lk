@@ -1,3 +1,4 @@
+import type { OfferCheck } from "./GamePaymentMatrix";
 import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
 import joinSkin from "./booking-join.css?inline";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
@@ -1021,7 +1022,9 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     }
   }, [game, myDecision]);
 
+  const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
   const loadSplitSubscriptionOptions = useCallback(async () => {
+    setJoinOfferCheck(null);
     const requestId = ++subscriptionOptionsRequestRef.current;
     const auth = readAuthToken();
     const isCurrent = () => subscriptionOptionsRequestRef.current === requestId && readAuthToken() === auth;
@@ -1051,7 +1054,9 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     setSplitSubscriptionsLoading(true);
     setSplitSubscriptionsError(null);
     try {
-      const subscriptionsResult = await fetchJoinSubscriptions();
+      const subscriptionsResult = await fetchJoinSubscriptions(() => {
+        if (isCurrent()) setJoinOfferCheck({ isCurrent });
+      });
       if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setSplitSubscriptionOptions([]);
@@ -1070,7 +1075,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest);
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { forJoin: true }, subscriptionsResult.latest);
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
@@ -2112,7 +2117,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               {currentPayment.status === "PAYMENT_PENDING" && currentPayment.paymentUrl ? "Оплатить" : "Открыть игру"}
             </button>
           ) : (
-            <JoinPaymentMatrix key={JSON.stringify([game.id, profile?.id])}
+            <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={game.booking?.durationMinutes ?? 0}
+              key={JSON.stringify([game.id, profile?.id])}
               options={splitSubscriptionOptions} preview={joinPricePreview}
               count={splitShareCount} share={splitShareAmount}
               loading={splitSubscriptionsLoading} error={splitSubscriptionsError}
