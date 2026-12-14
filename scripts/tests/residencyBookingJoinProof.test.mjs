@@ -201,10 +201,11 @@ return {kind:'continue',step:ctx.step};`);
   assert.deepEqual(invoke(proofMessage(200,evidence)),{kind:'continue',step:'exercise_recheck'});
 });
 
+const paidJoin = process.env.RESIDENCY_PAID_JOIN_FIXTURE;
 const live = process.env.LK_RESIDENCY_JOIN_PROOF_FLOW;
 test('exact installed preview recovers a transient 503 for a 90-minute split-game JOIN',
-  {skip:!live}, () => {
-    const {candidate} = composeResidencyJoinProof(fs.readFileSync(live));
+  {skip:!live && !paidJoin}, () => {
+    const candidate = paidJoin ? JSON.parse(fs.readFileSync(paidJoin)) : composeResidencyJoinProof(fs.readFileSync(live)).candidate;
     const compiled = suffix => new Function('msg','global','env','node',candidate
       .find(row=>row.id==='lk_subscription_price_preview_20260908_'+suffix).func);
     const router=compiled('router'), final=compiled('final');
@@ -221,6 +222,10 @@ test('exact installed preview recovers a transient 503 for a 90-minute split-gam
         timeTo:new Date(Date.parse(context.target.startsAt)+5400000).toISOString(),
         availableClientSubscriptions:[]}});
     context.target.targetKind='EXISTING_GAME';
+    if (paidJoin) {
+      context.basePriceMinor = 262500;
+      Object.assign(context.subscriptions[id], {status:'NEW', activationDate:null, expirationDate:null});
+    }
     let msg={_subscriptionPricePreview:context};
     for (const outcome of [proofMessage(503,providerUnavailable),proofMessage(200,evidence)]) {
       const step=router(msg,runtime,env,node);
@@ -233,8 +238,8 @@ test('exact installed preview recovers a transient 503 for a 90-minute split-gam
     assert.equal(completion.findIndex(Boolean),4);
     const quote=final(completion[4],runtime,env,node).payload.quotes[0];
     assert.equal(quote.status,'AVAILABLE');
-    assert.equal(quote.basePriceMinor,150000);
-    assert.equal(quote.amountMinor,105000);
+    assert.equal(quote.basePriceMinor,paidJoin ? 262500 : 150000);
+    assert.equal(quote.amountMinor,paidJoin ? 183750 : 105000);
     assert.equal(quote.appliedSubscriptionProductId,RESIDENCY_PRODUCT_ID);
   });
 

@@ -12,6 +12,7 @@ import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {composeResidencyFlow,RESIDENCY_TARGETS,assertResidencyOutputPath} from '../patch_nodered_residency_booking.mjs';
 import {residencyFixture} from './fixtures/residency-booking-context.mjs';
+import {composeResidencyPaidJoin,withPaidJoinWindow} from '../patch_nodered_residency_paid_join.mjs';
 import {composeResidencyRefreshFlow,refreshResidencyFunction} from '../patch_nodered_residency_refresh.mjs';
 import {composeFriendshipSpecialArtifacts} from '../patch_live_friendship_special_residency_preview.mjs';
 import {composeResidencyGroupDiscoveryArtifacts,includeFirstUseResidencyInGroupDiscovery} from '../patch_live_residency_group_quote_discovery.mjs';
@@ -236,10 +237,48 @@ test('private live snapshot composes only four function bodies, preserving graph
   for(const compose of [composeResidencyGateway,composeResidencyPreview]) assert.throws(()=>compose('unrelated body'),/anchor drift/);
 });
 
-for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false,true]:[false]) test('actual composed gateway uses owned discount-only residency: '+(tournament?'tournament / ':'game / ')+(envOnly?'private environment':'globals'),
-  {skip:!friendshipLive&&((!live&&!refreshLive)||(envOnly&&!refreshLive))},()=>{
-  const flow=JSON.parse(fs.readFileSync(friendshipLive||refreshLive||live));
-  const preparedFlow=friendshipLive?JSON.parse(composeFriendshipSpecialArtifacts(fs.readFileSync(friendshipLive)).candidateBytes):refreshLive?composeResidencyRefreshFlow(flow).candidate:null;
+test('paid JOIN refuses unknown router generations and missing ownership anchors', () => {
+  assert.throws(() => composeResidencyPaidJoin(Buffer.from('[]')), /PREIMAGE_DRIFT/);
+  assert.throws(() => withPaidJoinWindow(''), /anchor drift/);
+});
+
+test('NEW JOIN needs a fresh CUP term for the entire game and both money reads', () => {
+  const {target, residencyContext} = input('GAME', 90, 262500);
+  const source = withPaidJoinWindow(`
+    const residencyNewCreateWindow = (ctx, row, exercise) => { return 'create'; };
+    const accepted = (ctx, row, exercise) => !residencyNewCreateWindow(ctx, row, exercise) ? false : true;
+    const read = (ctx, subscription, exercise) => {
+      const residencyPurchaseWindow = residencyNewCreateWindow(ctx, subscription, exercise);
+      return residencyPurchaseWindow;
+    };
+    return {accepted,read};
+  `);
+  const {accepted, read} = new Function('residencyIdentity', 'lk1GameCapacityJoin', 'resolveCategory',
+    'residencyTarget', 'validateResidencyBookingContext', source)(
+    ctx => ctx.resident, ctx => ctx.bound, () => 'open_game', () => target, validateResidencyBookingContext);
+  const ctx = {step:'lk1_money_owned_subscriptions', managedAction:'JOIN_GAME', exerciseId:'exercise',
+    clientSubscriptionId:'instance:fixture', resident:true, bound:true, residencyContext};
+  const exercise = {id:ctx.exerciseId};
+  const row = {status:'NEW', activationDate:null, expirationDate:null};
+  assert.equal(accepted(ctx,row,exercise), true);
+  assert.equal(read(ctx,row,exercise).activeTo, residencyContext.context.instance.activeTo);
+  assert.equal(read({...ctx,managedAction:'CREATE_GAME'},row,exercise), 'create');
+  for (const change of [{bound:false}, {resident:false}, {exerciseId:'other'}, {clientSubscriptionId:'other'},
+    {residencyContext:null}, {residencyContext:{...residencyContext,validUntil:new Date(0).toISOString()}}]) {
+    assert.equal(accepted({...ctx,...change},row,exercise), false);
+    assert.equal(read({...ctx,...change},row,exercise), null);
+  }
+  target.startsAt = new Date(Date.parse(residencyContext.context.instance.activeTo) - 89*60000).toISOString();
+  assert.equal(read(ctx,row,exercise), null);
+});
+
+const paidJoin = process.env.RESIDENCY_PAID_JOIN_FIXTURE;
+for(const envOnly of [false,true]) for(const tournament of friendshipLive && !paidJoin?[false,true]:[false])
+for(const status of paidJoin?['NEW','ACTIVE']:['ACTIVE']) test('actual composed gateway uses owned discount-only residency: '+status+' / '+(tournament?'tournament / ':'game / ')+(envOnly?'private environment':'globals'),
+  {skip:!paidJoin&&!friendshipLive&&((!live&&!refreshLive)||(envOnly&&!refreshLive))},()=>{
+  const flow=paidJoin?null:JSON.parse(fs.readFileSync(friendshipLive||refreshLive||live));
+  const preparedFlow=paidJoin?composeResidencyPaidJoin(fs.readFileSync(paidJoin)).candidate
+    :friendshipLive?JSON.parse(composeFriendshipSpecialArtifacts(fs.readFileSync(friendshipLive)).candidateBytes):refreshLive?composeResidencyRefreshFlow(flow).candidate:null;
   const body=preparedFlow?preparedFlow.find(n=>n.id===RESIDENCY_TARGETS[0].id).func:composeResidencyGateway(flow.find(n=>n.id===RESIDENCY_TARGETS[0].id).func);
   const run=new Function('msg','node','env','global',body);
   const evaluatorBody=preparedFlow?preparedFlow.find(n=>n.id===RESIDENCY_TARGETS[2].id).func:composeResidencyEvaluator(flow.find(n=>n.id===RESIDENCY_TARGETS[2].id).func);
@@ -263,7 +302,16 @@ for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false
     operationId:'operation:residency-fixture',exerciseId:exercise.id,authHeader:'Bearer fixture-token',
     lk1ProductIdentity:{tenantKey:'iSkq6G',actorClientId:'client:fixture',subscriptionId:'instance:fixture',productId:RESIDENCY_PRODUCT_ID,name:'Резидентство',purchaseDate:owned.purchaseDate,subscription:owned},
     lk1TariffProof:{source:'VIVA_EXISTING_TARIFF',amountMinor:100000,stationId:station,roomId:room,durationMinutes:60,startsAt:exercise.timeFrom,observedAt:now}};
-  let msg={_subscriptionBooking:ctx,payload:exercise,statusCode:200};
+  const split = paidJoin ? {} : undefined;
+  if (paidJoin) {
+    delete ctx.action; // Native split JOIN has no explicit action on the booking envelope.
+    Object.assign(split, { action:'join', operationId:ctx.operationId, exerciseId:ctx.exerciseId,
+      clientId:ctx.actorClientId, clientSubscriptionId:ctx.clientSubscriptionId });
+    exercise.timeTo = new Date(Date.parse(exercise.timeFrom) + 90 * 60000).toISOString();
+    Object.assign(ctx.lk1TariffProof, { amountMinor:262500, durationMinutes:90 });
+    if (status === 'NEW') Object.assign(owned, { status, activationDate:null, expirationDate:null });
+  }
+  let msg={_subscriptionBooking:ctx,_splitCtx:split,payload:exercise,statusCode:200};
   let reads=0;const trace=[];
   for(let hop=0;hop<35;hop++) {
     const outputs=run(msg,{warn(){},error(){}},runtimeEnv,host);
@@ -274,13 +322,15 @@ for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false
       new Function('msg',evaluatorBody)(msg);
       assert.equal(msg._managedSubscriptionPolicyDecision.eligible,true,JSON.stringify(msg._managedSubscriptionPolicyDecision.blockers));
       assert.equal(msg._managedSubscriptionPolicyDecision.subscriptionVisitCount,0);
-      assert.equal(msg._managedSubscriptionPolicyDecision.benefit.finalPriceMinor,tournament?50000:70000);
+      assert.equal(msg._managedSubscriptionPolicyDecision.benefit.finalPriceMinor,paidJoin?183750:tournament?50000:70000);
       assert.ok(reads>=1);
       // Let the real router persist its PREPARED intent (mocked Mongo output only).
       const prepared=run(msg,{warn(){},error(){}},runtimeEnv,host).find(Boolean);
       assert.equal(prepared._subscriptionBooking.lk1.decision.subscriptionVisitCount,0);
       const saved=structuredClone(prepared._subscriptionBooking);
-      const extracted=extractSubscriptionPricePreviewSource({source:body,label:'residency replay',roots:['lk1Fingerprint','lk1ReplayIdentityMatches']});
+      // The installed timing wrapper nests the router declarations in try/finally.
+      const source = paidJoin ? body.slice(body.indexOf('\ntry {\n') + 7, body.lastIndexOf('\n} finally {')) : body;
+      const extracted=extractSubscriptionPricePreviewSource({source,label:'residency replay',roots:['lk1Fingerprint','lk1ReplayIdentityMatches']});
       const replay=new Function(extracted.source+';return {lk1Fingerprint,lk1ReplayIdentityMatches};')();
       const retry={tenantKey:ctx.tenantKey,actorClientId:ctx.actorClientId,clientSubscriptionId:ctx.clientSubscriptionId,
         operationId:ctx.operationId,managedAction:action,caller:'split',exerciseId:ctx.exerciseId};
@@ -298,16 +348,29 @@ for(const envOnly of [false,true]) for(const tournament of friendshipLive?[false
 
       function recheck(change) {
         const state=structuredClone(saved);state.step='exercise_recheck';
-        let current={_subscriptionBooking:state,payload:exercise,statusCode:200};
-        const proof=structuredClone(evidence);if(change) change(proof,state);
+        const fresh = structuredClone(owned);
+        let current={_subscriptionBooking:state,_splitCtx:structuredClone(split),payload:exercise,statusCode:200};
+        const proof=structuredClone(evidence);if(change) change(proof,state,fresh,current._splitCtx);
         for(let n=0;n<20;n++) {
           const out=run(current,{warn(){},error(){}},runtimeEnv,host);const port=out.findIndex(Boolean);current=out[port];
           if(port===4 || (state.step==='booking_create' && current.method==='POST')) return {port,message:current};
           if(state.step==='residency_context') current={...current,payload:proof,statusCode:200,responseUrl:current.url};
-          else if(['lk1_money_owned_subscriptions','product_owned_recheck'].includes(state.step)) current={...current,payload:{content:[owned],totalElements:1},statusCode:200,responseUrl:current.url};
+          else if(['lk1_money_owned_subscriptions','product_owned_recheck'].includes(state.step)) current={...current,payload:{content:[fresh],totalElements:1},statusCode:200,responseUrl:current.url};
           else assert.fail('Unexpected prewrite step: '+state.step+'/'+JSON.stringify(current.payload));
         }
         assert.fail('Prewrite did not terminate');
+      }
+      if (paidJoin && status === 'NEW') {
+        for (const change of [
+          proof => { proof.context.instance.state = 'PENDING'; },
+          proof => { proof.context.clientSubscriptionId = 'other'; },
+          (_, state) => { state.action = 'release'; },
+          (_, state, row, join) => { join.operationId = 'other'; },
+          (_, state, row, join) => { join.ownsExercise = true; },
+          ...[{clientId:'other'}, {productId:station}, {holdUntil:evidence.purchasedAt},
+            {isFrozen:true}, {activationDate:evidence.purchasedAt}, {refundedAt:evidence.purchasedAt},
+            {status:'CANCELLED'}].map(fields => (_, state, row) => Object.assign(row, fields)),
+        ]) assert.equal(recheck(change).port,4, String(change));
       }
       const allowed=recheck();
       assert.equal(allowed.message._subscriptionBooking.step,'booking_create',JSON.stringify(allowed.message.payload));
