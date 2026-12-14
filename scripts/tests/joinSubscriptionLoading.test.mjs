@@ -33,6 +33,7 @@ export function useFixture(props) {
  const detailsDurationMinutes=activeGameRecord.booking.durationMinutes, detailsSplitPaymentMetadata=activeGameRecord.metadata.splitPayment;
  const isReadOnlySyntheticGame=false,isDetailsSplitPaymentGame=true,isCurrentUserOrganizerByDetails=false;
  const hasCurrentUserIdentityInDetails=Boolean(profileId),isCurrentUserConfirmedParticipant=false,isCurrentUserInWaitlist=false;
+ const mayStartGameJoin=true,mayContinueSplitJoin=false;
  const hasCurrentUserActiveSplitPayment=false,detailsHasFreeSlots=true,subscriptionUsageShadowEnabled=false,step='details';
  const [detailsSplitSubscriptionsLoading,setDetailsSplitSubscriptionsLoading]=useState(false);
  const [detailsSplitSubscriptionsError,setDetailsSplitSubscriptionsError]=useState(null);

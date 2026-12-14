@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import ts from "typescript";
+import { SplitPaymentAmbiguityGuard } from "../../src/utils/splitPaymentAmbiguityGuard.ts";
+import { isAmbiguousSplitCreate } from "../../src/utils/splitCreateRecovery.ts";
 import { resolveSplitPromoShareAmount } from "../../src/components/games/splitPromoPricing.ts";
 import type { PadelSplitPaymentPromoConfig } from "../../src/utils/apiClient.ts";
 
@@ -304,7 +307,9 @@ test("subscription create recovers with GET while join retains its existing idem
   const joinPollFunction = extractFunctionBlock("async function requestPadelSplitJoinWithPendingPoll");
   const createPollFunction = extractFunctionBlock("async function requestPadelSplitCreateWithPendingPoll");
 
-  assert.match(joinFunction, /requestPadelSplitJoinWithPendingPoll\(splitRequest, baseUrl, params\)/);
+  assert.match(joinFunction, /requestPadelSplitJoinWithPendingPoll\(\s*boundRequest,\s*baseUrl,\s*params,/);
+  assert.match(joinFunction, /const boundRequest = managedBaseUrl[\s\S]*?: splitRequest;/);
+  assert.match(joinFunction, /readOriginalStoppedPadelSplitJoin\(\s*normalizedGameId, splitRequest.operationId,/);
   assert.doesNotMatch(joinFunction, /await requestPadelSplitPayment\(splitRequest, baseUrl, params\)/);
   assert.match(createFunction, /requestPadelSplitCreateWithPendingPoll\(splitRequest, baseUrl, params, options\)/);
   assert.doesNotMatch(createFunction, /await requestPadelSplitPayment\(splitRequest, baseUrl, params\)/);
@@ -530,3 +535,36 @@ test("the production pending predicate drives the retry loop", async () => {
 
 // CREATE transport ambiguity, bounded GET-only recovery and stable references
 // are covered by splitCreateRecovery.test.ts using the actual production adapter.
+
+
+test("uncertain managed cash CREATE blocks another payment method for the same booking", async () => {
+  const marker = "async function requestPadelSplitPayment";
+  const { outputText } = ts.transpileModule(extractFunctionBlock(marker), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  const guard = new SplitPaymentAmbiguityGuard();
+  let posts = 0;
+  const checkout = new Function(
+    "getBrowserPadelSplitAmbiguityGuard", "buildPadelSplitAmbiguityScope", "buildPadelSplitAmbiguityIntent",
+    "buildPadelSplitPaymentPayload", "PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS", "runWithAbortTimeout",
+    "request", "isAmbiguousSplitCreate", outputText + "\nreturn requestPadelSplitPayment;",
+  )(
+    () => guard, () => "same-actor-and-slot", (input: { operationId: string }) => input.operationId,
+    () => ({}), 10000, (_timeout: number, work: () => Promise<unknown>) => work(),
+    () => {
+      posts++;
+      return Promise.resolve({ data: { state: "PENDING_CONFIRMATION" }, error: null, status: 202 });
+    },
+    isAmbiguousSplitCreate,
+  );
+  const first = await checkout({
+    path: "/lk/games/split/create?operationId=original", operationId: "original", options: {},
+  }, "https://games.example.invalid", { paymentMode: "one_time" });
+  assert.equal(first.status, 202);
+  const alternate = await checkout({
+    path: "/lk/games/split/create?operationId=alternate", operationId: "alternate", options: {},
+  }, "https://games.example.invalid", { paymentMode: "subscription" });
+  assert.equal(alternate.status, 409);
+  assert.equal(alternate.error?.raw.code, "SUBSCRIPTION_AMBIGUOUS_INTENT_LOCKED");
+  assert.equal(posts, 1);
+});

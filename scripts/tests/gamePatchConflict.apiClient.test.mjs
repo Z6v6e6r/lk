@@ -68,6 +68,7 @@ function matches(source, predicate) {
   return found;
 }
 function runnable(expression, source, scope) {
+  scope.shouldHoldSplitRosterPaymentReturn = () => false;
   return new Function(...Object.keys(scope), compile(`return (${expression.getText(source)});`))(...Object.values(scope));
 }
 function callback(name, scope) {
@@ -209,6 +210,8 @@ for (const [index, block] of inviteContinuations.entries()) {
       const start = block.statements.findIndex((statement) => ts.isVariableStatement(statement)
         && statement.declarationList.declarations.some((node) => node.name.getText(pages[1]) === "updateResult"));
       const scope = {
+        paymentRef: "original", readCurrentGenericGamePaymentReturn: ref => ref === "original",
+        stopForSplitReturn: () => false,
         updateResult, actualGame: stale, setGame: (update) => { current = update(current); },
         setDecisionError: (value) => errors.push(value), setSubmitting: (value) => busy.push(value),
         setConfirmingSplitPaymentRef: (value) => busy.push(value),

@@ -18,7 +18,9 @@ function load(path, deps = {}) {
   }, class FixtureImage { set src(_value) { this.onload?.(); } });
   return exports;
 }
-const helpers = load('utils/levelAdmission.ts');
+const helpers = load('utils/levelAdmission.ts', {
+  './gameLevelRestriction.ts': load('utils/gameLevelRestriction.ts'),
+});
 const { hasLevelRestriction, parseDeclaredLevel } = helpers;
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const unrated = { id: 'fixture-player', level: { status: 'UNRATED', source: 'CUP_CANONICAL', ratingNumeric: null, rating: null } };
@@ -72,6 +74,12 @@ test('only explicit admission limits require onboarding, including skins, subdiv
     { settings: { ratingGame: true } }, { params: { minRating: 1, maxRating: 7 } },
     { description: 'История: уровень C' }, { levelLabel: 'Уровень уточняется' }]) assert.equal(hasLevelRestriction(event), false, JSON.stringify(event));
   const cycle = {}; cycle.raw = cycle; assert.equal(hasLevelRestriction(cycle), false);
+});
+test('game LEVEL range takes precedence in the existing admission label', () => {
+  const event = { settings: { minRating: 1, maxRating: 7, levelRestriction: { schemaVersion: 1, minLevel: 3.25, maxLevel: 4 } } };
+  assert.equal(helpers.getEventAllowedLevelLabel(event), '3,25–4');
+  assert.equal(helpers.hasLevelRestriction({ settings: { levelRestriction: event.settings.levelRestriction } }), true);
+  assert.equal(helpers.getEventAllowedLevelLabel({ settings: { levelRestriction: { schemaVersion: 1, minLevel: 7, maxLevel: 1 } } }), null);
 });
 test('known level accepts the existing 1–7 precision and rejects partial or invented values', () => {
   for (const [value, expected] of [['1', 1], ['7', 7], [' 3,25 ', 3.25], ['4.12345', 4.12345]]) assert.equal(parseDeclaredLevel(value), expected);
@@ -179,7 +187,7 @@ test('checkout replacement during level verification stops the training writer b
     const checkout = { profile: { ...unrated, phone: 'fixture' }, exercise: { id: 'fixture-event' } };
     const training = { id: 'fixture-event' };
     const dependencies = {
-      admissionRef: { current: { detail: training } },
+      pendingLevelCheckouts: new Set(), admissionRef: { current: { detail: training } },
       subscriptionUsageShadowEnabled: false, selectedId: 'fixture-event', selectedExerciseId: 'fixture-event',
       actionLoading: false, isAuthenticated: true, isRestoringSession: false, checkout,
       discountPending: false, discountError: null, TRIAL_GROUP_CHECKOUT_ENABLED: false,
@@ -240,7 +248,7 @@ test('fast training offers cannot bypass missing, late or changed level requirem
     let checks = 0;
     const g = gate(async () => { checks++; return { data: unrated }; });
     const complete = callback('components/group-schedule/GroupSchedulePage.tsx', 'completeRegistration', {
-      admissionRef, subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+      pendingLevelCheckouts: new Set(), admissionRef, subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
       registrationRequestIdRef: { current: 1 }, checkLevel: g.render().checkLevel,
       pendingGroupVisit: () => assert.fail('admission must stop before booking'),
     });

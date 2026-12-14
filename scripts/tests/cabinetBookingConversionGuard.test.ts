@@ -124,6 +124,7 @@ async function publishFromBooking(roster: Record<string, unknown>[], organizerDr
   const payloads: PadelGameRecordPayload[] = [];
   const noop = () => {};
   const scope = {
+    selectedGameLevelRestriction: undefined,
     isBookingPresetMode: true, creatingFromBooking: false, bookingPreset,
     setCreatingFromBooking: noop, setGameRecordError: noop, setGameRosterError: noop,
     activeGameRecordStore: null, communityGames: [], createFromBooking: bookingPreset,

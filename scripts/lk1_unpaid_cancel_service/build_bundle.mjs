@@ -29,8 +29,9 @@ const sources = new Map([
 
 // The installed profile is a closed set. Never bind the Orbit implementation to 147 implicitly.
 function readSource(file, deployed147) {
-  if (deployed147 && file === 'lib/lk1UnpaidBookingCancellation.mjs') {
-    return fs.readFileSync(path.join(scriptDir, 'deployed_147/lk1UnpaidBookingCancellation.mjs'));
+  if (deployed147 && ['lib/lk1UnpaidBookingCancellation.mjs', 'run_lk1_unpaid_booking_cancellation.mjs',
+    'lib/lk1UnpaidScanCursor.mjs'].includes(file)) {
+    return fs.readFileSync(path.join(scriptDir, 'deployed_147', path.basename(file)));
   }
   const bytes = fs.readFileSync(path.join(root, sources.get(file)));
   if (!deployed147 || file !== 'lib/lk1LiveGatewayGuard.mjs') return bytes;

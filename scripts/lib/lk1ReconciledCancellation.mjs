@@ -4,6 +4,13 @@ import { lk1FreeBinding, lk1FreeBooking, lk1FreeSubscription, lk1FreeServiceDate
 export const lk1ReconciledDraftReceipts = receipts => receipts == null || Array.isArray(receipts)
   && receipts.every(r => r && typeof r === 'object' && !Array.isArray(r)
     && r.status === 'new' && r.type === 'SERVICE_SELL'
+    && ['paid', 'isPaid', 'refunded', 'chargeback', 'partiallyPaid', 'partiallyRefunded', 'possibleDoublePayment']
+      .every(key => r[key] == null || r[key] === false)
+    && ['paidAmount', 'paidAmountMinor', 'settledAmount', 'settledAmountMinor', 'deposit', 'refundSum',
+      'refundedAmountMinor', 'refundAmountMinor'].every(key => r[key] == null || r[key] === 0)
+    && (r.transactionRefunds == null || (Array.isArray(r.transactionRefunds) && !r.transactionRefunds.length))
+    && ['paymentStatus', 'transactionStatus', 'processingStatus', 'refundStatus', 'refundDate', 'refundedAt',
+      'transaction', 'cardPaymentInfo', 'cardPaymentStatus'].every(key => r[key] == null)
     && ['url', 'fnNumber', 'fiscalReceiptNumber', 'fiscalDocumentNumber', 'fiscalDocumentAttribute',
       'printedAt', 'closedAt', 'paymentDate', 'paidAt', 'errorCode', 'errorText']
       .every(k => r[k] == null || r[k] === ''));
@@ -41,8 +48,12 @@ export function lk1ReconciledCandidate(op) {
 export function lk1ReconciledReadback(op, booking, transaction, subscriptions, now) {
   if (!lk1ReconciledCandidate(op)) return null;
   const b = lk1FreeBinding(op);
+  // Only this historical path accepts unissued SERVICE_SELL drafts. Keep the
+  // worker's live cancellation rules strict and preserve the original DTO.
+  if (!transaction || !lk1ReconciledDraftReceipts(transaction.receipts)) return null;
+  const evidence = transaction.receipts?.length ? { ...transaction, receipts: [] } : transaction;
   if (lk1FreeBooking(booking, b)?.cancelled !== true || booking.visitConfirmed !== false
-    || lk1ReconciledTransaction(op, transaction, now).reason !== 'DUE') return null;
+    || lk1ReconciledTransaction(op, evidence, now).reason !== 'DUE') return null;
   // A closed SMS link does not exclude a separate cash/terminal settlement.
   if ([booking.paid, booking.isPaid].some(v => v != null && v !== false)
     || ['paidAt', 'paymentDate', 'refundDate', 'refundedAt', 'refundMethod', 'oneTimeRefundMethod']
@@ -63,7 +74,6 @@ export function lk1ReconciledReadback(op, booking, transaction, subscriptions, n
   const card = transaction.cardPaymentInfo;
   if (card?.status !== 'REJECTED' || !['EXPIRED', 'CANCELLED'].includes(card.declineOutcome)
     || transaction.possibleDoublePayment === true || (transaction.deposit != null && transaction.deposit !== 0)
-    || !lk1ReconciledDraftReceipts(transaction.receipts)
     || (transaction.refundSum != null && transaction.refundSum !== 0)
     || (transaction.transactionRefunds != null && (!Array.isArray(transaction.transactionRefunds)
       || transaction.transactionRefunds.length !== 0))) return null;

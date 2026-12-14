@@ -31,7 +31,7 @@ import { isStableTournamentClientId } from "./tournamentRosterSearch";
 import { readAuthToken } from "./authTokenStorage";
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin";
 import { isTrialGroupTraining, trialGroupCheckoutOperationId, clearTrialGroupCheckoutOperations } from "./trialGroupTraining";
-import { appendCurrentAuthModeToNavigableUrl } from "./authMode";
+import { appendCurrentAuthModeToNavigableUrl, resolveConfiguredAuthMode } from "./authMode";
 import { buildProjectUrlCandidates } from "./lkApiBaseUrls";
 import {
   findBookingCancellationActionByRefundMethod,
@@ -88,6 +88,8 @@ import { oneTimeTournamentDirection, isTournamentSubscriptionDiscountQuote, type
 // enablement is separately approved; changing this constant requires review.
 // A DEV URL, owned subscription or client flag cannot prove backend readiness.
 const LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED = false;
+const LEVEL_GROUP_WRITER_ENABLED = import.meta.env?.VITE_LK_LEVEL_GROUP_WRITER_ENABLED === "true";
+const LEVEL_GROUP_FIXTURE_ORIGIN = import.meta.env?.VITE_LK_LEVEL_GROUP_LOCAL_ORIGIN;
 
 export type { TournamentSignupListSnapshotState } from "./tournamentSignupListSnapshot";
 
@@ -1352,19 +1354,21 @@ function readVivaOperationResolution(
 async function fetchTournamentVivaOperationResolution(
   transactionId: string,
   fallbackPaymentExpiresAt: string | null,
+  session?: string,
 ): Promise<TournamentVivaPaymentResolution | null> {
   const normalizedTransactionId = String(transactionId || "").trim();
-  if (!normalizedTransactionId) return null;
+  if (!normalizedTransactionId || (session && readAuthToken() !== session)) return null;
 
   const result = await request<unknown>(
     `/end-user/api/v2/${TENANT_KEY}/operations/${encodeURIComponent(normalizedTransactionId)}`,
     {
       method: "GET",
       auth: true,
-      retries: 1,
+      retries: session ? 0 : 1,
+      ...(session ? { headers: { Authorization: `Bearer ${session}` }, redirect: "error" } : {}),
     },
   );
-  if (result.error) return null;
+  if (result.error || (session && readAuthToken() !== session)) return null;
 
   return readVivaOperationResolution(result.data, fallbackPaymentExpiresAt);
 }
@@ -1445,6 +1449,7 @@ async function pollTournamentVivaTransactionResolution(
 async function pollTournamentVivaOperationResolution(
   transactionId: string | null,
   transactionStartedAtMs: number,
+  session?: string,
 ): Promise<TournamentVivaPaymentResolution | null> {
   const normalizedTransactionId = String(transactionId || "").trim();
   if (!normalizedTransactionId) return null;
@@ -1455,9 +1460,11 @@ async function pollTournamentVivaOperationResolution(
   // polling is enough for the link while the 25 s budget still ends the whole wait (this
   // loop itself is not cancelled when the budget fires, so it stays intentionally short).
   for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (session && readAuthToken() !== session) break;
     const resolution = await fetchTournamentVivaOperationResolution(
       normalizedTransactionId,
       fallbackPaymentExpiresAt,
+      session,
     );
     // A failed operation is terminal: keep its payload for the diagnosis and stop.
     if (isVivaFailedOperation(resolution?.raw)) return resolution;
@@ -2976,6 +2983,8 @@ type TournamentTransactionResponse = ApiResult<TournamentVivaTransactionResult> 
 
 type CreateTournamentVivaTransactionParams = {
   groupVisitReadback?: boolean;
+  ordinaryGroupCheckout?: boolean;
+  groupCheckoutSession?: string | null;
   preservePendingTournamentPayment?: boolean;
   exerciseId: string;
   studioId: string | null;
@@ -3469,6 +3478,90 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   return result;
 }
 
+function isClosedLevelGroupPayment(value: unknown): boolean {
+  if (typeof value === "string") {
+    return /^(CANCELLED|CANCELED|VOIDED|VOID|REFUND|REFUNDED|EXPIRED|DECLINED|FAILED|REJECTED)$/i.test(value.trim());
+  }
+  if (Array.isArray(value)) return value.some(isClosedLevelGroupPayment);
+  if (!isRecord(value)) return false;
+  return ["status", "state", "transactionStatus", "paymentStatus", "originalStatus", "cardPaymentStatus",
+    "transaction", "cardPaymentInfo", "payment", "paymentInfo", "data", "payload", "result"]
+    .some(key => isClosedLevelGroupPayment(value[key]));
+}
+
+async function apiCreateLevelGroupCheckout(
+  params: CreateTournamentVivaTransactionParams,
+): Promise<ApiResult<TournamentVivaTransactionResult>> {
+  const session = readAuthToken();
+  const actorId = params.clientId || params.profile?.id;
+  if (!session || session !== params.groupCheckoutSession || !actorId) {
+    return { data: null, error: { status: 401, message: "Подтвердите сеанс для записи на тренировку." }, status: 401 };
+  }
+
+  const fixtureOrigin = LEVEL_GROUP_FIXTURE_ORIGIN;
+  let url: URL;
+  try {
+    const origin = new URL(fixtureOrigin || SERV2);
+    if (origin.username || origin.password || origin.search || origin.hash
+      || (fixtureOrigin ? !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(fixtureOrigin) : origin.protocol !== "https:")) {
+      throw new Error("Invalid group checkout origin");
+    }
+    url = new URL(`${origin.pathname.replace(/\/+$/, "")}/lk/level-group-bookings`, origin);
+  } catch {
+    return { data: null, error: { status: 503, message: "Запись на тренировку временно недоступна." }, status: 503 };
+  }
+
+  const promoCode = params.promoCode ?? null;
+  const { id: productId, source } = params.product;
+  url.searchParams.set("operationId", trialGroupCheckoutOperationId(params.exerciseId, actorId, productId, promoCode, source));
+  const startedAt = Date.now();
+  const pending: ApiResult<TournamentVivaTransactionResult> = {
+    data: null, status: 202, error: { status: 202, raw: { code: "LEVEL_GROUP_CHECKOUT_PENDING" },
+      message: "Запись ожидает подтверждения. Повторно оплачивать не нужно." },
+  };
+  const result = await request<unknown>(url.toString(), {
+    method: "POST",
+    auth: true,
+    headers: { Authorization: `Bearer ${session}` },
+    redirect: "error",
+    retries: 0,
+    body: JSON.stringify({ exerciseId: params.exerciseId, productId, source, promoCode, returnAuthMode: resolveConfiguredAuthMode() }),
+  });
+  if (readAuthToken() !== session) return pending;
+
+  const code = isRecord(result.error?.raw) && isRecord(result.error.raw.details)
+    ? result.error.raw.details.code : null;
+  const knownPreDispatchRefusal = result.status === 503
+    && (code === "PARTICIPATION_LEVEL_UNAVAILABLE" || code === "LEVEL_GROUP_CHECKOUT_DISABLED");
+  if (result.error && (knownPreDispatchRefusal
+    || (result.status !== null && result.status < 500 && result.status !== 408
+      && result.status !== 429 && code !== "TRIAL_CHECKOUT_TARGET_CONFLICT"))) {
+    return { data: null, error: result.error, status: result.status };
+  }
+  if (result.status === 200 && isRecord(result.data)) {
+    // The writer returns the original transaction ID as the top-level `id`.
+    const transactionId = pickString(result.data, ["id"]);
+    if (transactionId && /^[A-Za-z0-9._:-]{1,200}$/.test(transactionId) && !isClosedLevelGroupPayment(result.data)) {
+      const payment = normalizeServerTournamentTransactionResult(result.data, null);
+      const paid = readVivaPaymentPaidState(result.data) === true;
+      if (paid && payment.bookingId && payment.bookingId !== transactionId) {
+        return { data: { ...payment, paid: true, paymentUrl: null }, error: null, status: 200 };
+      }
+      if (!paid) {
+        const existing = payment.paymentUrl ? payment : await withTournamentPaymentBudget([
+          pollTournamentVivaOperationResolution(transactionId, startedAt, session),
+        ]);
+        if (existing?.paymentUrl && readAuthToken() === session && !isClosedLevelGroupPayment(existing.raw)) {
+          return { data: { ...payment, paid: false, paymentUrl: existing.paymentUrl,
+            paymentExpiresAt: existing.paymentExpiresAt ?? payment.paymentExpiresAt }, error: null, status: 200 };
+        }
+      }
+    }
+  }
+
+  return pending;
+}
+
 export async function apiCreateTournamentVivaTransaction(
   params: CreateTournamentVivaTransactionParams,
 ): Promise<TournamentTransactionResponse> {
@@ -3569,6 +3662,14 @@ export async function apiCreateTournamentVivaTransaction(
 
   const residentDayPurchase = params.product.source === "subscription"
     && isResidentDayTournament(params.exercise, params.tournament);
+  if (params.ordinaryGroupCheckout && LEVEL_GROUP_WRITER_ENABLED
+    && !isTrialGroupTraining(params.exercise) && !isTrialGroupTraining(params.tournament)
+    && !isSpanishTrainingExercise(params.exercise) && !isSpanishTrainingExercise(params.tournament)
+    && !oneTimeOnly && !isResidentDayTournament(params.exercise, params.tournament)
+    && resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise) !== "tournament"
+    && resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.tournament) !== "tournament") {
+    return apiCreateLevelGroupCheckout(params);
+  }
   const purchaseSession = residentDayPurchase ? readAuthToken() : null;
   let purchaseProduct = params.product;
   if (residentDayPurchase) {

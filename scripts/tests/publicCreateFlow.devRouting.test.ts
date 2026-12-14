@@ -166,7 +166,7 @@ test("public game create flow uses dedicated summary and split checkout selectio
   );
   assert.match(
     gamesPageSource,
-    /const guarded = preferredPaymentMode === "subscription";[\s\S]*splitSubscriptionSubmitInFlightRef\.current/,
+    /const guarded = preferredPaymentMode === "subscription" \|\| levelCreateEnabled;[\s\S]*splitSubscriptionSubmitInFlightRef\.current/,
   );
   assert.match(gamesPageSource, /<SubscriptionPricePreviewAside/);
   assert.match(gamesPageSource, /preview=\{publicSplitPricePreview\}/);

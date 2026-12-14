@@ -48,6 +48,7 @@ function harness(stage) {
     apiFetchProfile: signal => { state.profileReads++; state.signal = signal; return read.promise; },
     apiFetchMasterServiceTimeslots: (_date, { signal }) => { state.slotReads++; state.signal = signal; return read.promise; },
     validateGamePublicationFields: () => true, splitPaymentAvailable: true,
+    levelSplitEnabled: false, levelCreateEnabled: false, selectedGameLevelRestriction: undefined,
     setLoadingPay: value => { context.loadingPay = value; }, setPayError: value => { state.error = value; },
     setGameRecordError: () => {}, setGamePreparationStage: value => { context.gamePreparationStage = value; },
     gamePreparationRef: { current: null }, splitSubscriptionSubmitInFlightRef: { current: false },
@@ -396,4 +397,40 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   owner.abort();
   read.resolve({ data: [] });
   await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('managed CASH CREATE sends the selected range once while the original is pending', async () => {
+  const h = harness('slot');
+  h.context.levelCreateEnabled = true;
+  h.context.selectedGameLevelRestriction = { schemaVersion: 1, minLevel: 3, maxLevel: 4.5 };
+  const submit = deferred();
+  h.context.apiCreatePadelSplitGamePayment = async (parameters) => {
+    assert.equal(parameters.paymentMode, 'one_time');
+    assert.deepEqual(parameters.settings.levelRestriction, h.context.selectedGameLevelRestriction);
+    h.state.writes++;
+    return submit.promise;
+  };
+  const first = h.context.submitSplitGamePayment('one_time');
+  await flush();
+  h.read.resolve({ data: [] });
+  await flush();
+  await h.context.submitSplitGamePayment('one_time');
+  assert.equal(h.state.writes, 1);
+  submit.resolve({ data: null, status: 202, error: { status: 202, raw: { state: 'PENDING_CONFIRMATION' } } });
+  await first;
+  assert.equal(h.context.gameCreationPending, true);
+});
+
+test('managed CREATE level selection requires a trusted writer and split checkout', () => {
+  const enabled = declarations.get('levelCreateEnabled').initializer.getText(file);
+  const scope = vm.createContext({ levelSplitEnabled: false, splitPaymentSelected: true, managedGameLevelBaseUrl: null });
+  assert.equal(vm.runInContext(enabled, scope), false);
+  scope.managedGameLevelBaseUrl = 'https://games.example.invalid';
+  assert.equal(vm.runInContext(enabled, scope), true);
+  scope.splitPaymentSelected = false;
+  assert.equal(vm.runInContext(enabled, scope), false);
+  scope.levelSplitEnabled = true;
+  assert.equal(vm.runInContext(enabled, scope), false);
+  scope.splitPaymentSelected = true;
+  assert.equal(vm.runInContext(enabled, scope), true);
 });

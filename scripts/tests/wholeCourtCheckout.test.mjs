@@ -222,7 +222,7 @@ class Harness {
     else if (http.url.includes('/price?')) payload = { total: this.price, currency: 'RUB' };
     else if (http.url.endsWith('/pay')) payload = { ...payment, ...this.changePayment };
     else if (http.url.endsWith('/transactions/' + payment.transactionId + '/status'))
-      payload = { transactionStatus: this.status };
+      payload = { transactionStatus: this.status, ...this.changeTransactionStatus };
     else if (http.url.endsWith('/transactions/' + payment.transactionId)) {
       payload = {
         id: payment.transactionId,
@@ -391,6 +391,9 @@ test('known admin response can omit aliases, but the provider must confirm the o
   h.status = 'REFUND';
   assert.equal(h.run('confirm').payload.status, 'UNKNOWN');
   h.status = 'PAID';
+  // A stale NEW card and a PAID result disagree. Wait for consistent original evidence.
+  assert.equal(h.run('confirm').payload.status, 'UNKNOWN');
+  delete h.changeTransaction.cardPaymentInfo;
   assert.equal(h.run('confirm').payload.status, 'CONFIRMED');
   const confirmed = [...h.rows.values()].find((row) => row.phase === 'CONFIRMED');
   assert.equal(confirmed.confirmation.providerStatus, 'PAID');
@@ -539,4 +542,116 @@ test('real Mongo allows only one concurrent provider dispatch', { skip: !mongoUr
   );
   assert.equal(outputs.filter((entry) => entry[2]?.method === 'POST').length, 1);
   assert.equal(await rows.countDocuments({}), 1);
+});
+
+const signedDraft = { changeBody: { draftRevision: 'issue-7',
+  levelRestriction: { schemaVersion: 1, minLevel: 3, maxLevel: 5.5 } } };
+function levelOwner(h, override = {}) {
+  const values = h.global.get;
+  h.probes = 0;
+  h.global.get = name => name !== 'levelWholeCourtAdmissionV1' ? values(name) : async input => {
+    ++h.probes;
+    const { actor, command, authorization } = input;
+    assert.equal(authorization, 'Bearer ' + actorToken);
+    assert.deepEqual(actor, { actorId, tenantId, providerClientId, tenantKey: 'iSkq6G' });
+    assert.equal(command.acceptedAmountMinor, target.amountMinor);
+    assert.equal(command.draftRevision, 'issue-7');
+    const slot = hash(JSON.stringify([target.roomId, '2035-04-02T13:00:00+03:00', '2035-04-02T14:00:00+03:00'])).slice(7);
+    return { status: 200, mode: 'ENFORCE', actorHash: hash(JSON.stringify([tenantId, 'iSkq6G', actorId, providerClientId])),
+      body: { ...request('reserve', signedDraft).payload, state: 'PREPARED_FOR_PAYMENT_ADMISSION',
+        slotId: slot, expiresAt: Date.now() + 9000, ...override } };
+  };
+}
+async function finishLevel(h, output) {
+  for (let i = 0; i < 30; i++) {
+    output = await output;
+    if (output[3]) return output[3];
+    output = h.advance(output);
+  }
+  assert.fail('unbounded LEVEL checkout');
+}
+test('signed revision and fresh admission precede claims, recovery uses the same checkout without admission', async () => {
+  const h = new Harness({ LK_GAME_LEVEL_MODE: 'enforce' });
+  levelOwner(h);
+  const [a, b] = await Promise.all([1, 2].map(() => finishLevel(h, h.start('reserve', signedDraft))));
+  assert.ok([a, b].some(result => result.payload.status === 'AWAITING_PAYMENT'));
+  assert.equal(h.posts().length, 1);
+  const probes = h.probes;
+  assert.equal(h.run('reserve', signedDraft).payload.paymentUrl, checkoutUrl);
+  assert.equal(h.run('reserve', { changeBody: { ...signedDraft.changeBody, draftRevision: 'other' } }).statusCode, 409);
+  h.status = 'PAID';
+  assert.equal(h.run('confirm', signedDraft).payload.status, 'CONFIRMED');
+  assert.equal(h.probes, probes);
+  assert.equal(h.posts().length, 1);
+});
+test('unsigned ranges, changed proof, timeout, mode drift and lost ACK never authorize a second payment', async () => {
+  for (const bad of [{ slotId: 'foreign' }, { amountMinor: 1 }, { expiresAt: 0 }, { operationId: 'different' },
+    { draftRevision: 'replaced' }, { levelRestriction: null }, { stationId: 'foreign' }]) {
+    const h = new Harness({ LK_GAME_LEVEL_MODE: 'enforce' });
+    levelOwner(h, bad);
+    assert.equal((await finishLevel(h, h.start('reserve', signedDraft))).statusCode, 503);
+    assert.equal(h.rows.size, 0);
+    assert.equal(h.posts().length, 0);
+  }
+  const flags = { LK_GAME_LEVEL_MODE: 'enforce' };
+  const h = new Harness(flags);
+  assert.equal(h.run('reserve').statusCode, 409);
+  assert.equal(h.run('reserve', signedDraft).statusCode, 503);
+  levelOwner(h);
+  let result = h.start('reserve', signedDraft);
+  while (result[1]?._wholeCourt.phase !== 'claimed') result = await h.advance(result);
+  flags.LK_GAME_LEVEL_MODE = 'invalid';
+  assert.equal(h.finish(result).statusCode, 202);
+  flags.LK_GAME_LEVEL_MODE = 'enforce';
+  assert.equal(h.run('reserve', signedDraft).payload.status, 'UNKNOWN');
+  assert.equal(h.posts().length, 0);
+  const lost = new Harness(flags);
+  levelOwner(lost);
+  lost.dropAck = 'claimed';
+  assert.equal((await finishLevel(lost, lost.start('reserve', signedDraft))).statusCode, 202);
+  assert.equal(lost.run('reserve', signedDraft).statusCode, 202);
+  assert.equal(lost.posts().length, 0);
+});
+
+test('conflicting evidence in either provider read suppresses checkout and confirmation', () => {
+  for (const field of ['changeTransaction', 'changeTransactionStatus']) {
+    for (const paid of [true, false]) {
+      const h = new Harness();
+      assert.equal(h.run('reserve').payload.status, 'AWAITING_PAYMENT');
+      if (paid) h.status = 'PAID';
+      for (const conflict of [{ possibleDoublePayment: true }, { isPaid: !paid }, { processingStatus: 'PROCESSING' },
+        { paidAmountMinor: 1 }, { chargeback: true }, { bookingId: 'other' }, { exerciseId: 'other' },
+        { clientId: 'other' }, { products: [{ bookingId: 'other' }] }, { paymentUrl: 'https://invalid.example/' },
+        { paymentStatus: paid ? 'UNPAID' : 'PAID' },
+        { cardPaymentInfo: { status: paid ? 'NEW' : 'CONFIRMED' } },
+        ...(!paid ? [{ paidAt: stamp(-10) }, { receipts: [{}] }] : [])]) {
+        h[field] = conflict;
+        const result = h.run(paid ? 'confirm' : 'reserve');
+        assert.equal(result.payload.status, 'UNKNOWN', JSON.stringify(conflict));
+        assert.equal(result.payload.paymentUrl, undefined);
+        assert.equal(h.rows.size, 2);
+      }
+      assert.equal(h.posts().length, 1);
+    }
+  }
+});
+
+test('STOP rejects a new admission and keeps a held original readable without another POST', async () => {
+  const stopped = new Function('msg', 'env', 'global', 'nodeCrypto', 'nodeUrl',
+    wholeCourtCheckoutSource('router', { stop: true }));
+  const useStop = h => { h.route = msg => stopped(msg, h.env, h.global, crypto, url); };
+  const clean = new Harness({ LK_GAME_LEVEL_MODE: 'enforce' });
+  levelOwner(clean);
+  useStop(clean);
+  assert.equal((await finishLevel(clean, clean.start('reserve', signedDraft))).statusCode, 503);
+  assert.equal(clean.posts().length, 0);
+  assert.equal(clean.rows.size, 0);
+  const old = new Harness({ LK_GAME_LEVEL_MODE: 'enforce' });
+  levelOwner(old);
+  assert.equal((await finishLevel(old, old.start('reserve', signedDraft))).payload.paymentUrl, checkoutUrl);
+  useStop(old);
+  old.status = 'PAID';
+  assert.equal(old.run('confirm', signedDraft).payload.status, 'CONFIRMED');
+  assert.equal(old.run('reserve', signedDraft).payload.status, 'CONFIRMED');
+  assert.equal(old.posts().length, 1);
 });

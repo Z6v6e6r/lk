@@ -38,6 +38,7 @@ function toRunnableFunctionExpression(marker: string) {
 
   const signature = `${rawSignature
     .slice(0, signatureEnd + 1)
+    .replace(/\?(?=:)/g, "")
     .replace(/:\s*[^,)={]+/g, "")}${rawSignature
       .slice(signatureEnd + 1)
       .replace(/\s*:\s*[\s\S]*$/, "")}`;
