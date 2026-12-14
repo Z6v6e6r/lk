@@ -301,7 +301,7 @@ test('each precise boundary matches the player ledger, including plus grades and
 });
 
 test('waitlist intent never turns into a payment after a refresh, reservation or expiry', async () => {
-  for (const change of ['seat opened', 'reserved', 'pending', 'disabled', 'read error', 'same']) {
+  for (const split of [true, false]) for (const change of ['seat opened', 'reserved', 'pending', 'disabled', 'read error', 'same']) {
     const commands = [];
     const game = { id: 'full', participants: [] };
     const decide = callback('components/games/GameJoinPage.tsx', 'applyDecision', {
@@ -309,10 +309,10 @@ test('waitlist intent never turns into a payment after a refresh, reservation or
       LEGACY_ROSTER_BRIDGE_ENABLED: true, normalizePhone: String,
       setSubmitting() {}, setDecisionError() {}, setGame() {},
       apiFetchPadelGameRecord: async () => change === 'read error' ? { error: {} } : { data: game },
-      isFullSplitGame: () => change !== 'seat opened', resolveWaitlistEnabled: () => change !== 'disabled',
+      isFullForJoin: () => change !== 'seat opened', resolveWaitlistEnabled: () => change !== 'disabled',
       resolveCanonicalReservationId: () => change === 'reserved' ? 'reserved' : null,
       findMySplitPayment: () => change === 'pending' ? { status: 'PAYMENT_PENDING' } : null,
-      isSplitPaymentGame: () => true, resolveMyDecision: () => 'NONE', checkLevel: async () => true,
+      isSplitPaymentGame: () => split, resolveMyDecision: () => 'NONE', checkLevel: async () => true,
       dedupePlayers: x => x, resolveMaxPlayers: () => 4,
       apiCommandPadelGameRoster: async (_, action) => { commands.push(action); return { error: {} }; },
       apiCreatePadelSplitParticipantPayment: () => assert.fail('payment must not start'),

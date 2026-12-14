@@ -452,8 +452,8 @@ function hasSplitPaymentSignal(splitPayment: Record<string, unknown> | null): bo
   return false;
 }
 
-function isFullSplitGame(game: PadelGameRecord, clientId: unknown): boolean {
-  if (!isSplitPaymentGame(game)) return false;
+function isFullForJoin(game: PadelGameRecord, clientId: unknown): boolean {
+  if (!isSplitPaymentGame(game)) return dedupePlayers(game.participants ?? []).length >= resolveMaxPlayers(game);
   const splitPayment = resolveSplitPaymentMetadata(game);
   const maxPlayers = resolveMaxPlayers(game);
   return resolveSplitPaymentOccupancy({
@@ -1369,7 +1369,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       // A waitlist click is never consent to a new payment or a checkout redirect.
       if (target === "waitlist" && (!LEGACY_ROSTER_BRIDGE_ENABLED
         || !freshRecordResult.data || freshRecordResult.error || actualGame.id !== game.id
-        || !isFullSplitGame(actualGame, profile?.id) || !resolveWaitlistEnabled(actualGame)
+        || !isFullForJoin(actualGame, profile?.id) || !resolveWaitlistEnabled(actualGame)
         || resolveCanonicalReservationId(actualGame, profile) || findMySplitPayment(actualGame, profile))) {
         if (freshRecordResult.data && actualGame.id === game.id) setGame(actualGame);
         setSubmitting(null);
@@ -1409,7 +1409,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
 
       if (!await checkLevel(actualGame, profile.id)) { setSubmitting(null); return; }
 
-      if (target === "join" && LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId && isFullSplitGame(actualGame, profile?.id)) {
+      if (target === "join" && LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId && isFullForJoin(actualGame, profile?.id)) {
         setGame(actualGame);
         setSubmitting(null);
         setDecisionError("Количество свободных мест изменилось. Проверьте условия и повторите запись.");
@@ -2057,7 +2057,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const stationLabel = game.booking?.studioName || "Станция";
   const alreadyJoined = myDecision === "JOINED";
   const splitPaymentGame = isSplitPaymentGame(game);
-  const splitWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && (isFullSplitGame(game, profile?.id) || (splitPaymentGame && myDecision === "WAITLIST")) && profile
+  const showWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && profile
+    && (myDecision === "WAITLIST" || isFullForJoin(game, profile.id))
     && !resolveCanonicalReservationId(game, profile) && !findMySplitPayment(game, profile);
   const splitShareAmount = resolveSplitDisplayShareAmount({
     promoShareAmount: resolvedSplitPromoShareAmount,
@@ -2164,7 +2165,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               ? "Проверяем ограничения..."
               : "Проверить присоединение без записи"}
           </button>
-        ) : splitWaitlist && !alreadyJoined ? (
+        ) : showWaitlist && !alreadyJoined ? (
           <button type="button" className="section-cta" disabled={!canPrimaryAction || !resolveWaitlistEnabled(game) || myDecision === "WAITLIST"}
             onClick={() => { void submitDecision("waitlist"); }}>
             {myDecision === "WAITLIST" ? "Вы в листе ожидания" : resolveWaitlistEnabled(game) ? "В лист ожидания" : "Нет мест"}

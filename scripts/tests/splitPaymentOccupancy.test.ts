@@ -271,7 +271,7 @@ test("bridge row merges earlier id-only and phone-only reservation groups", () =
 test("Games details use shared occupancy for the counter and both join CTAs", () => {
   const source = fs.readFileSync("src/components/games/GamesPage.tsx", "utf8");
   const resolverIndex = source.indexOf("const detailsSplitOccupancy = useMemo");
-  const occupiedIndex = source.indexOf("return detailsSplitOccupancy.occupiedSlotsCount", resolverIndex);
+  const occupiedIndex = source.indexOf("return Math.min(detailsMaxPlayers, detailsSplitOccupancy.occupiedSlotsCount", resolverIndex);
   const freeSlotsIndex = source.indexOf(
     "const detailsHasFreeSlots = detailsOccupiedSlotsCount < detailsMaxPlayers",
     occupiedIndex,
@@ -288,6 +288,7 @@ test("Games details use shared occupancy for the counter and both join CTAs", ()
     source.includes("if (!isDetailsSplitPaymentGame) {\n      return Math.min(detailsParticipants.length, detailsMaxPlayers);"),
     "non-split occupancy must keep using the participant roster only",
   );
+  assert.match(source.slice(occupiedIndex, freeSlotsIndex), /\+ heldByOthers\(activeGameRecord, profileId, splitPendingNowTs\)/);
   assert.ok(freeSlotsIndex > occupiedIndex, "free-slot guard must use the same count");
   assert.ok(joinGuardIndex > freeSlotsIndex, "join guard must depend on corrected free-slot state");
   assert.ok(
