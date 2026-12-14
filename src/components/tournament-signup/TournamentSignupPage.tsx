@@ -1,7 +1,7 @@
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { eventTariffs, fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
+import { eventTariffs, hasVisitOwnerConflict, fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
 import { friendsTournamentDirection, type FriendsDirection } from "../booking-matrix/subscriptionOffers";
 import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
@@ -1730,7 +1730,7 @@ export default function TournamentSignupPage({
     if (checkoutRequestIdRef.current !== requestId) return;
     setActionLoading(false);
 
-    if (result.error || !result.data) {
+    if (result.error || !result.data || (MATRIX_TOURNAMENT && hasVisitOwnerConflict(result.data))) {
       setError(result.error?.message || "Не удалось подготовить запись через Viva");
       return;
     }
@@ -1761,6 +1761,7 @@ export default function TournamentSignupPage({
     setCheckoutResolvedFor(checkoutContextKey);
   }, [
     actionLoading,
+    MATRIX_TOURNAMENT,
     checkoutContextKey,
     checkoutTournament,
     selectedExerciseId,

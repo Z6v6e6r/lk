@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { hasVisitOwnerConflict } from "../../src/components/booking-matrix/nativeQuote.ts";
 
 const pageSource = fs.readFileSync(
   "src/components/tournament-signup/TournamentSignupPage.tsx",
@@ -153,13 +154,16 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
   };
 
   const emptyCheckout = { oneTimes: [], subscriptions: [], clientSubscriptions: [], purchasedProducts: [], customPricing: null };
-  for (const result of [{ data: null, error: { message: "Fixture service unavailable" } }, { data: emptyCheckout, error: null }]) {
+  const conflicting = { ...emptyCheckout, profile: { id: "actor" }, clientSubscriptions: [{ raw: { clientId: "other" } }] };
+  for (const result of [{ data: null, error: { message: "Fixture service unavailable" } },
+    { data: emptyCheckout, error: null }, { data: conflicting, error: null }]) {
     const state = { checkoutPreparedFor: null as string | null, checkout: null, actionLoading: false,
       checkoutContextKey: "event:exercise:auth:actor-a", selectedId: "event", selectedExerciseId: "exercise",
       registrationResolvedFor: "event:exercise", error: null as string | null };
     let requests = 0;
     const pending: Promise<void>[] = [];
     const common = {
+      MATRIX_TOURNAMENT: result.data === conflicting, hasVisitOwnerConflict,
       subscriptionUsageShadowEnabled: false, canRegister: true, isAuthenticated: true, isRestoringSession: false,
       setCheckoutPreparedFor: (key: string | null) => { state.checkoutPreparedFor = key; },
       setCheckout: (value: null) => { state.checkout = value; },

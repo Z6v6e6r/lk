@@ -2,7 +2,7 @@ import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matr
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { eventTariffs, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { eventTariffs, hasVisitOwnerConflict, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
 import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
@@ -651,14 +651,14 @@ function GroupScheduleDetails({
     const pending = clientId ? pendingGroupVisit(clientId, training.id) : null;
     setPendingVisit(pending);
     setRegistration(pending ? null : registrationResult.data ?? null);
-    if (checkoutResult.error || !checkoutResult.data) {
+    if (checkoutResult.error || !checkoutResult.data || (MATRIX_GROUP && hasVisitOwnerConflict(checkoutResult.data))) {
       setCheckout(null);
       setCheckoutLoadError(getErrorMessage(checkoutResult.error, "Не удалось получить способы записи."));
     } else {
       setCheckout(checkoutResult.data);
     }
     setRegistrationLoading(false);
-  }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
+  }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, MATRIX_GROUP]);
 
   // List and detail responses replace the same training object. Only changes to the
   // booking context should restart the authenticated reads and invalidate the quote.

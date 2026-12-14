@@ -25,17 +25,23 @@ function exactPass(pass: TournamentVivaProduct) {
     && ids.length > 0 && ids.every(id => id === energyFive);
 }
 
+// Reject conflicting rights before either payment form can display them.
+// Absence of optional owner fields does not prove a right to use the pass.
+export function hasVisitOwnerConflict(checkout: TournamentVivaCheckout) {
+  const actor = checkout.profile?.id;
+  return checkout.clientSubscriptions.some(pass => {
+    const raw = record(pass.raw);
+    return !actor || [raw, record(raw.subscription), record(raw.clientSubscription)].some(row =>
+      [row.clientId, record(row.client).id].some(id => id != null && id !== actor));
+  });
+}
+
 // The event catalog lists products for sale, not visits the player owns.
 // Keep the original SERVICE object for registration. Never turn a listing,
 // a partial response or a filtered promo tariff into a selectable service.
 export function eventTariffs(checkout: TournamentVivaCheckout, eventKey: string, visible: TournamentVivaProduct[]) {
   const { subscriptions, oneTimes, purchasedProducts, clientSubscriptions } = checkout;
-  for (const pass of clientSubscriptions) {
-    const raw = record(pass.raw);
-    const subscription = record(raw.subscription);
-    const owners = [raw.clientId, record(raw.client).id, subscription.clientId, record(subscription.client).id];
-    if (!checkout.profile?.id || owners.some(id => id != null && id !== checkout.profile?.id)) return [];
-  }
+  if (hasVisitOwnerConflict(checkout)) return [];
   if (!subscriptions.length) return visible;
   if (!eventKey || checkout.exercise.id !== eventKey || checkout.verifiedExerciseId !== eventKey
     || !checkout.privateCatalogVerified || !checkout.profile?.id || checkout.customPricing || checkout.tariffErrors?.length

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { eventTariffs, fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { eventTariffs, hasVisitOwnerConflict, fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { friendsTournamentDirection, twoHourOfferPrice } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
@@ -263,11 +263,14 @@ test('private event catalog is separate from the exact tariff and purchased visi
   assert.equal(match?.tariff, service);
   assert.equal(match?.pass, pass);
   assert.equal(match?.amountMinor, service.cost);
-  for (const extra of [{ clientId: 'other' }, { client: { id: 'other' } },
+  assert.equal(hasVisitOwnerConflict(checkout), false);
+  assert.equal(hasVisitOwnerConflict({ ...checkout, clientSubscriptions: [{ ...pass, raw: { clientId: 'actor' } }] }), false);
+  for (const extra of [{ clientId: 'other' }, { client: { id: 'other' } }, { clientSubscription: { clientId: 'other' } },
     { clientId: 'actor', subscription: { clientId: 'other' } }]) {
     const foreign = { ...pass, raw: { ...pass.raw as object, ...extra } };
     for (const subscriptions of [[], [offer]]) {
       const current = { ...checkout, subscriptions, purchasedProducts: [foreign], clientSubscriptions: [foreign] };
+      assert.equal(hasVisitOwnerConflict(current), true);
       assert.deepEqual(eventTariffs(current, 'event', [service, ...subscriptions]), []);
     }
   }
