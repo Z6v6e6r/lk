@@ -1,5 +1,5 @@
-import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
-import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { isKidsAcademyTraining, isPiterKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { isSpanishTrainingExercise } from "../../src/utils/spanishTrainingExclusion.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -18,7 +18,7 @@ import { selectTournamentVivaOwnBooking } from "../../src/utils/tournamentVivaBo
 function loadCheckoutFunction(name: string, dependencies: Record<string, unknown>) {
   dependencies = {
     hasExactResidentDayProduct, isExactResidentDayTournament, matchesResidentDayConfirmation, normalizeResidentDayQuote,
-    isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isSpanishTrainingExercise,
+    isKidsAcademyTraining, isPiterKidsAcademyTraining, oneTimeTournamentDirection, isResidentDayTournament, isSpanishTrainingExercise,
     isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies,
   };
   const source = ts.createSourceFile("tournamentSignupApi.ts",

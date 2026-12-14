@@ -1,3 +1,7 @@
+import { BookingSkin } from "../booking-matrix/BookingSkin";
+import { registrationReadFailed, eventTariffs, rejectEventCheckout } from "../booking-matrix/nativeQuote";
+import { nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { markBooking, uncertainBooking, unresolvedBooking } from "../booking-matrix/bookingAttempt";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { readAuthToken } from "../../utils/authTokenStorage";
@@ -88,6 +92,9 @@ import {
 } from "../../utils/subscriptionValidity";
 import type { CommunityTournamentCard as CommunityTournamentCardData } from "../cabinet/community-feed/feedTypes";
 import americanoRulesImage from "../../assets/americano-info.png?inline";
+
+const MATRIX_TOURNAMENT = import.meta.env.VITE_LK1_MATRIX_TOURNAMENT === "1";
+const CHECK_BOOKING = "Запись проверяется. Не оплачивайте повторно. Проверьте запись или обратитесь в клуб.";
 
 interface TournamentSignupPageProps {
   onBack: () => void;
@@ -1007,6 +1014,7 @@ export default function TournamentSignupPage({
   const [inviteFeedback, setInviteFeedback] = useState<"shared" | "copied" | null>(null);
   const [confirmingSubscriptionProductKey, setConfirmingSubscriptionProductKey] = useState<string | null>(null);
   const [subscriptionConfirmationNotice, setSubscriptionConfirmationNotice] = useState<string | null>(null);
+  const [registrationFailed, setRegistrationFailed] = useState(false);
   const [registrationResolvedFor, setRegistrationResolvedFor] = useState<string | null>(null);
   const [checkoutPreparedFor, setCheckoutPreparedFor] = useState<string | null>(null);
   const [isPurchasableListOpen, setPurchasableListOpen] = useState(false);
@@ -1356,6 +1364,11 @@ export default function TournamentSignupPage({
       }
       setRegistrationSessionIdentity(sessionIdentity);
       if (resolvedRegistration?.paymentStatusVerified) clearStoredPendingPayment(exerciseId);
+      if (MATRIX_TOURNAMENT) {
+        setRegistrationFailed(isAuthenticated && !subscriptionUsageShadowEnabled && resolvedRegistration?.status === "NONE"
+          && (registrationReadFailed(vivaRegistrationResult) || registrationReadFailed(registrationResult)
+            || vivaRegistrationResult?.data?.status !== "NONE" || registrationResult?.data?.status !== "NONE"));
+      }
       setRegistration(resolvedRegistration);
       if (checkoutRequestIdRef.current === checkoutRequestId && resolvedRegistration?.status === "REGISTERED" && resolvedRegistration.bookingId) {
         setSubscriptionConfirmationNotice(null);
@@ -1611,6 +1624,12 @@ export default function TournamentSignupPage({
     if (checkoutRequestIdRef.current !== requestId || paymentToken !== readAuthToken()) return;
 
     const profile = nextCheckout.profile;
+    if (MATRIX_TOURNAMENT && (registrationSessionIdentity !== tournamentPaymentSessionIdentity(paymentToken)
+      || unresolvedBooking(profile.id, selectedExerciseId))) {
+      setCheckout(null);
+      setError(CHECK_BOOKING);
+      return;
+    }
     const subscriptionProductKey = product.source === "client-subscription"
       ? `${product.source}:${product.id}`
       : null;
@@ -1619,6 +1638,7 @@ export default function TournamentSignupPage({
     setSubscriptionConfirmationNotice(null);
     setConfirmingSubscriptionProductKey(subscriptionProductKey);
     try {
+      if (MATRIX_TOURNAMENT) markBooking(profile.id, selectedExerciseId, true);
       const result = await apiCreateTournamentVivaTransaction({
         preservePendingTournamentPayment: true,
         exerciseId: selectedExerciseId,
@@ -1632,7 +1652,14 @@ export default function TournamentSignupPage({
         tournament: detail?.raw ?? selectedTournament?.raw ?? selectedTournament,
         exercise: nextCheckout.exercise,
       });
+      const unknown = MATRIX_TOURNAMENT && uncertainBooking(result);
+      if (MATRIX_TOURNAMENT) markBooking(profile.id, selectedExerciseId, unknown);
       if (checkoutRequestIdRef.current !== requestId || tournamentPaymentSessionIdentity(paymentToken) !== tournamentPaymentSessionIdentity(readAuthToken())) return;
+      if (unknown) {
+        setCheckout(null);
+        setError(CHECK_BOOKING);
+        return;
+      }
       if (result.error || !result.data) {
         const levelDenial = subscriptionProductKey && getTournamentBookingLevelDenial(result.error);
         if (levelDenial) {
@@ -1722,6 +1749,7 @@ export default function TournamentSignupPage({
       }
     }
   }, [
+    registrationSessionIdentity,
     checkLevel,
     actionLoading,
     checkout,
@@ -1786,6 +1814,16 @@ export default function TournamentSignupPage({
     if (checkoutRequestIdRef.current !== requestId) return;
     setActionLoading(false);
 
+    if (MATRIX_TOURNAMENT && mode === "auth" && result.data) {
+      if (result.data.profile?.id && unresolvedBooking(result.data.profile.id, selectedExerciseId)) {
+        setError(CHECK_BOOKING);
+        return;
+      }
+      if (rejectEventCheckout(result.data)) {
+        setError("Не удалось проверить тарифы. Обновите варианты записи.");
+        return;
+      }
+    }
     if (result.error || !result.data) {
       setError(result.error?.message || "Не удалось подготовить запись через Viva");
       return;
@@ -2078,8 +2116,26 @@ export default function TournamentSignupPage({
     };
   }, [detailParticipants, selectedId, subscriptionUsageShadowEnabled]);
 
+  const matrixPanel = MATRIX_TOURNAMENT && canRegister && registration?.status === "NONE" && registration.canRegister === true
+    && !registrationFailed && !continuationQuote && !canPayPending && !canCancel && !residentDay
+    && !oneTimeOnly && !subscriptionUsageShadowEnabled && !isRestoringSession && isAuthenticated
+    && !discountPending && !discountError && !currentDiscountQuotes.length && !authRequired
+    && selectedExerciseId && selectedTournament && checkout?.profile?.id && checkout.exercise.id === selectedExerciseId
+    && checkoutPreparedFor === checkoutContextKey && !checkout.customPricing
+    && checkout.purchasedProducts.every(product => checkout.clientSubscriptions.includes(product))
+    && !checkout.tariffErrors?.length
+    ? nativeEventPanel({
+      ownerKey: checkout.profile.id, service: "tournament", eventKey: selectedExerciseId, eventName: "Турнир",
+      durationMinutes: (Date.parse(selectedTournament.endsAt || "") - Date.parse(selectedTournament.startsAt || "")) / 60000,
+      eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
+        location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
+      products: eventTariffs(checkout, selectedExerciseId, purchasableSubscriptionProducts), owned: checkout.clientSubscriptions, disabled: actionLoading,
+      onSchedule: () => setSelectedId(null), register: product => completeVivaRegistration(checkout, product),
+    }) : null;
+
   return (
-    <div className="tournament-signup-page">
+    <div className="tournament-signup-page" data-matrix-route={MATRIX_TOURNAMENT ? "TOURNAMENT" : undefined}>
+      {MATRIX_TOURNAMENT && <BookingSkin />}
       {levelOnboardingDialog}
       <header className="tournament-signup-header">
         <button className="page-back" onClick={selectedId ? () => setSelectedId(null) : onBack} type="button">
@@ -2461,7 +2517,11 @@ export default function TournamentSignupPage({
                         </button>
                       </div>
                     )}
-                    {!subscriptionUsageShadowEnabled && canRegister && (
+                    {!subscriptionUsageShadowEnabled && canRegister && (MATRIX_TOURNAMENT && registrationFailed && isAuthenticated ? (
+                      <div role="alert">Не удалось проверить запись.
+                        <button type="button" disabled={loadingDetail} onClick={() => void loadDetail(selectedId)}>Повторить проверку</button>
+                      </div>
+                    ) : matrixPanel ?? (
                       <div className="tournament-signup-auth">
                         <div className="tournament-signup-auth-head">
                           <strong>
@@ -2631,7 +2691,7 @@ export default function TournamentSignupPage({
                           </div>
                         )}
                       </div>
-                    )}
+                    ))}
 
                     {!subscriptionUsageShadowEnabled && (canPayPending || canCancel || continuationQuote || registration?.status === "PAYMENT_PENDING") && (
                       <div className="tournament-signup-actions">

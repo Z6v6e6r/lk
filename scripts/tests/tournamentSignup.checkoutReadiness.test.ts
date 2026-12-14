@@ -78,6 +78,7 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
     let requests = 0;
     const pending: Promise<void>[] = [];
     const common = {
+      MATRIX_TOURNAMENT: false,
       subscriptionUsageShadowEnabled: false, canRegister: true, isAuthenticated: true, isRestoringSession: false,
       setCheckoutPreparedFor: (key: string | null) => { state.checkoutPreparedFor = key; },
       setCheckout: (value: null) => { state.checkout = value; },

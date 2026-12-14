@@ -194,6 +194,11 @@ export interface TournamentVivaProduct {
 }
 
 export interface TournamentVivaCheckout {
+  /** Only a successful exercise read can bind a category-specific offer. */
+  verifiedExerciseId?: string;
+  /** True for complete ordinary tariffs, false for partial catalog reads.
+   * Absent for other products and public fallback. */
+  privateCatalogVerified?: boolean;
   profile: UserProfileType | null;
   exercise: Record<string, unknown>;
   studioId: string | null;
@@ -2858,10 +2863,24 @@ export async function apiFetchTournamentVivaCheckout(
     ? await quoteResidentDaySubscriptions(exerciseId, namedClientSubscriptions, ownership?.error ? null : ownership?.data)
     : namedClientSubscriptions;
 
+  // The native normalizer also accepts paged containers. Even a page
+  // with no offers cannot prove that the service list is unambiguous.
+  const completeCatalog = !oneTimesResult.error && oneTimesResult.status === 200
+    && subscriptionsResult?.status === 200 && !subscriptionsResult.error
+    && Array.isArray(oneTimesResult.data) && oneTimes.length === oneTimesResult.data.length
+    && Array.isArray(subscriptionsResult.data) && subscriptions.length === subscriptionsResult.data.length;
+  const ordinaryRights = Array.isArray(exercise.availableClientSubscriptions)
+    && resolvedClientSubscriptions.length === exercise.availableClientSubscriptions.length
+    && Array.isArray(exercise.availableClientOneTimes) && !exercise.availableClientOneTimes.length;
+
   return {
     data: {
       profile: profileResult.data,
       exercise,
+      ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
+        && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
+      ...(!oneTimeOnly && !residentDay && !kidsAcademyTraining && ordinaryRights
+        ? { privateCatalogVerified: completeCatalog } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [...resolvedClientSubscriptions, ...clientOneTimes],
@@ -3050,6 +3069,8 @@ export async function apiFetchTournamentVivaPublicCheckout(
     data: {
       profile: null,
       exercise,
+      ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
+        && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [],
