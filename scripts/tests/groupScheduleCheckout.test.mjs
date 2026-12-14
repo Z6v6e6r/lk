@@ -1,6 +1,6 @@
 import { isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, needsKidsTrainingIdentity, PADEL_KIDS_PRODUCT_ID, PITER_KIDS_PRODUCT_ID, withKidsTrainingIdentity } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { GROUP_SCHEDULE_PITER_STUDIO_ID } from "../../src/utils/groupScheduleModel.ts";
-import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
 import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
@@ -87,7 +87,7 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     isRecord: value => Boolean(value && typeof value === "object"),
     pickNestedRecord: () => null,
     pickString: () => null,
-    resolveTournamentCustomPricing, isChildTournamentExercise, isResidentDayTournament,
+    resolveTournamentCustomPricing, oneTimeTournamentDirection, isResidentDayTournament,
     isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, isExactResidentDayTournament,
     RESIDENCY_PRODUCT_ID, confirmsNoOwnedResidency, isResidentDayMembershipOffer,
     readAuthToken: () => "fixture-session",
@@ -199,7 +199,7 @@ test("Resident Day purchase rechecks ownership, catalog, session and the provide
     let catalogReads = 0;
     const create = evaluate(node.getText(api).replace(/^export /, ""), {
       TRIAL_GROUP_CHECKOUT_ENABLED: false, isSpanishTrainingExercise: () => false, isTopokratyExercise: () => false,
-      isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isResidentDayMembershipOffer,
+      isKidsAcademyTraining, oneTimeTournamentDirection, isResidentDayTournament, isResidentDayMembershipOffer,
       readAuthToken: () => session,
       canOfferNewResidentDayMembership: async () => scenario !== "owned",
       readVivaTournamentSubscriptionProducts: async () => {
@@ -455,7 +455,7 @@ test("actual trial transaction preserves the promo and owned visit source throug
   for (const source of ["one-time", "client-one-time"]) {
     const calls = [];
     const create = evaluate(node.getText(api).replace(/^export /, ""), {
-      isSpanishTrainingExercise: () => false, isKidsAcademyTraining, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: true,
+      isSpanishTrainingExercise: () => false, oneTimeTournamentDirection, isKidsAcademyTraining, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: true,
       resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
       createVivaPaymentWatcher: async () => ({ close() {} }),
       buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
@@ -495,7 +495,7 @@ test("tournament checkout uses only the durable CUP route, carries promo, and ne
     const calls = [];
     const create = evaluate(node.getText(api).replace(/^export /, ""), {
       isSpanishTrainingExercise: () => false, isTrialGroupTraining: () => false, TRIAL_GROUP_CHECKOUT_ENABLED: true,
-      isChildTournamentExercise, isKidsAcademyTraining, isResidentDayTournament, tournamentCheckoutRetryKeys: new Map(),
+      oneTimeTournamentDirection, isKidsAcademyTraining, isResidentDayTournament, tournamentCheckoutRetryKeys: new Map(),
       resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => checkoutContext ? null : "tournament",
       createVivaPaymentWatcher: () => { throw Error("unbound payment watcher forbidden"); },
       buildTournamentPaymentReturnUrls: () => ({ successUrl: "https://padlhub.ru/ok", failUrl: "https://padlhub.ru/fail" }),
@@ -533,7 +533,7 @@ test("the tournament page uses CUP even for unclassified or training-shaped sour
   let salesPaused = true;
   const ownerAttempts = [];
   const create = evaluate(`(${entry.getText(api).replace(/^export /, "")})`, {
-    isSpanishTrainingExercise: () => false, isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament,
+    isSpanishTrainingExercise: () => false, isKidsAcademyTraining, oneTimeTournamentDirection, isResidentDayTournament,
     isTrialGroupTraining: isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: true,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     createVivaPaymentWatcher: () => assert.fail("unexpected direct Viva payment watcher"),
@@ -584,7 +584,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
     selectedId: tournamentId, selectedExerciseId: exerciseId, actionLoading: false, subscriptionUsageShadowEnabled: false,
     checkout: currentCheckout, isRestoringSession: false, checkoutRequestIdRef: requestId,
     detailRequestIdRef: { current: 0 },
-    readAuthToken: token, tournamentPaymentSessionIdentity: value => value,
+    MATRIX_TOURNAMENT: false, readAuthToken: token, tournamentPaymentSessionIdentity: value => value,
     checkLevel: async () => true, detail: null, selectedTournament: null, normalizePhone: value => value,
     setError: noOp, setActionLoading: noOp, setConfirmingSubscriptionProductKey: noOp, setCheckout: noOp,
     setSubscriptionConfirmationNotice: value => { notice = value; },
@@ -645,6 +645,14 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   visit(source);
   assert.ok(submit.length > 0);
   assert.ok(submit.every(call => {
+    // A native panel passes only a deferred registration callback.
+    const handler = call.parent;
+    if (ts.isArrowFunction(handler) && ts.isPropertyAssignment(handler.parent)
+      && handler.parent.name.getText(source) === "register"
+      && ts.isCallExpression(handler.parent.parent.parent)
+      && handler.parent.parent.parent.expression.getText(source) === "nativeEventPanel") {
+      return handler.getText(source) === "product => completeVivaRegistration(checkout, product)";
+    }
     // The void expression and arrow are children of the JSX click attribute.
     const attribute = call.parent.parent.parent.parent;
     return ts.isJsxAttribute(attribute) && attribute.name.getText(source) === "onClick";
@@ -668,7 +676,7 @@ test("only a durable CUP refusal rotates the key for a new explicit action", asy
   const saved = new Map();
   const load = () => evaluate(`(() => { const ${declarations.join("; const ")}; ${remember.getText(api)}; ${entry.getText(api).replace(/^export /, "")}; return apiCreateTournamentVivaTransaction; })()`, {
     isSpanishTrainingExercise: () => false, isTrialGroupTraining: () => false, TRIAL_GROUP_CHECKOUT_ENABLED: true,
-    isChildTournamentExercise, isKidsAcademyTraining, resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "tournament",
+    oneTimeTournamentDirection, isKidsAcademyTraining, resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "tournament",
     createVivaPaymentWatcher: () => { throw Error("unbound payment watcher forbidden"); },
     buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
     buildTournamentVivaTransactionPayload: () => ({}), PHAB_API_BASE: "https://cup.example/api",
@@ -716,7 +724,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
       const data = url.endsWith("/profile") ? profile : url.includes("/exercises/") ? exercise : [];
       return { data, error: null, status: 200 };
     },
-    resolveTournamentCustomPricing: () => null, isChildTournamentExercise, isResidentDayTournament,
+    resolveTournamentCustomPricing: () => null, oneTimeTournamentDirection, isResidentDayTournament,
     isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, isExactResidentDayTournament,
     needsKidsTrainingIdentity, withKidsTrainingIdentity,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
@@ -937,7 +945,7 @@ test("kids training transaction rejects stale adult discounts and keeps the orig
   const node = find(api, item => ts.isFunctionDeclaration(item) && item.name?.text === "apiCreateTournamentVivaTransaction");
   const writes = [];
   const create = evaluate(node.getText(api).replace(/^export /, ""), {
-    isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, isChildTournamentExercise,
+    isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, oneTimeTournamentDirection,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     isSpanishTrainingExercise: () => false, TRIAL_GROUP_CHECKOUT_ENABLED: false,
     API_BASE: "https://fixture.invalid", TENANT_KEY: "fixture",
