@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { isTournamentCapacityError } from '../../src/utils/tournamentCapacityError.ts';
 import { isSubscriptionBookingReleased } from '../../src/utils/subscriptionRejoin.ts';
 import { createTournamentParticipantReader } from '../../src/utils/tournamentParticipantRead.ts';
+import { registrationReadFailed } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { setImmediate } from 'node:timers/promises';
 
 const source = ts.createSourceFile('signup.tsx', fs.readFileSync(
@@ -177,13 +178,15 @@ test('forced refresh waits for every old reader when the latest subscriber is ab
 
 test('matrix recovery does not cache a roster for an unresolved event or skip pending registration reads', async () => {
   for (const [matrix, resolved, expected] of [[true, false, []], [true, true, ['exercise']], [false, false, ['link']]]) {
-    const rosters = [], registrations = [];
+    const rosters = [], registrations = [], blocked = [];
     const idle = () => {};
     const load = hook('loadDetail', {
       MATRIX_TOURNAMENT: matrix, detailRequestIdRef: { current: 0 }, publicRosterDetailAbortRef: { current: null },
       items: [], readAuthToken: () => null, tournamentPaymentSessionIdentity: value => value,
       setLoadingDetail: idle, setError: idle, setRegistrationResolvedFor: idle, setDetail: idle,
       setDetailReadState: idle, scheduleReadState: () => null, setRegistrationSessionIdentity: idle,
+      registrationReadFailed, setFailedRegistrationKey: value => blocked.push(value),
+      setCheckout: idle, setPendingPaymentProduct: idle,
       setRegistration: idle, isAuthenticated: true, subscriptionUsageShadowEnabled: false,
       apiFetchTournamentSignupDetail: async () => ({ data: resolved ? { id: 'link', exerciseId: 'exercise' } : null }),
       loadPublicRoster: async id => { rosters.push(id); },
@@ -193,6 +196,7 @@ test('matrix recovery does not cache a roster for an unresolved event or skip pe
     });
     await load('link');
     assert.deepEqual(rosters, expected);
+    assert.deepEqual(blocked, matrix ? [resolved ? 'link:exercise' : null] : []);
     assert.deepEqual(registrations, ['link', resolved ? 'exercise' : 'link']);
   }
 });

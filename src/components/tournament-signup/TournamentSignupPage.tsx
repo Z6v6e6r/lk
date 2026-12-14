@@ -1,7 +1,7 @@
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
+import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
 import { friendsTournamentDirection, type FriendsDirection } from "../booking-matrix/subscriptionOffers";
 import { FullBooking, GuestBooking, RegisteredBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
@@ -1079,6 +1079,7 @@ export default function TournamentSignupPage({
   const [inviteFeedback, setInviteFeedback] = useState<"shared" | "copied" | null>(null);
   const [confirmingSubscriptionProductKey, setConfirmingSubscriptionProductKey] = useState<string | null>(null);
   const [subscriptionConfirmationNotice, setSubscriptionConfirmationNotice] = useState<string | null>(null);
+  const [failedRegistrationKey, setFailedRegistrationKey] = useState<string | null>(null);
   const [registrationResolvedFor, setRegistrationResolvedFor] = useState<string | null>(null);
   const [checkoutPreparedFor, setCheckoutPreparedFor] = useState<string | null>(null);
   const [pendingPaymentProduct, setPendingPaymentProduct] = useState<TournamentVivaProduct | null>(null);
@@ -1379,6 +1380,18 @@ export default function TournamentSignupPage({
     if (MATRIX_TOURNAMENT && vivaRegistrationResult?.status === 200 && !vivaRegistrationResult.error
       && vivaRegistrationResult.data?.status === "REGISTERED") {
       setConfirmedRegistration(vivaRegistrationResult.data);
+    }
+    if (MATRIX_TOURNAMENT) {
+      // Preserve an existing booking or pending payment. A failed private
+      // read plus an empty public listing must never release the checkout.
+      const blocked = isAuthenticated && !subscriptionUsageShadowEnabled && !!tournament
+        && (!resolvedRegistration || resolvedRegistration.status === "NONE")
+        && registrationReadFailed(vivaRegistrationResult);
+      setFailedRegistrationKey(blocked ? `${tournamentId}:${exerciseId}` : null);
+      if (blocked) {
+        setCheckout(null);
+        setPendingPaymentProduct(null);
+      }
     }
     setRegistration(resolvedRegistration);
     setRegistrationResolvedFor(`${tournamentId}:${exerciseId}`);
@@ -1876,7 +1889,10 @@ export default function TournamentSignupPage({
   const canPayPending = isAuthenticated && !isRestoringSession && Boolean(registrationSessionIdentity)
     && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken()) && canPayTournamentPending(registration);
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
-  const canRegister = !subscriptionConfirmationNotice
+  const registrationBlocked = MATRIX_TOURNAMENT && isAuthenticated && !subscriptionUsageShadowEnabled
+    && failedRegistrationKey === `${selectedId}:${selectedExerciseId}`
+    && (!registration || registration.status === "NONE");
+  const canRegister = !registrationBlocked && !subscriptionConfirmationNotice
     && canOfferTournamentRegistration(detail?.status, registration);
   const detailDateParts = getDateParts(selectedTournament?.date ?? null);
   const detailStartTime = formatClock(selectedTournament?.startsAt ?? null);
@@ -2054,6 +2070,11 @@ export default function TournamentSignupPage({
         returnToSchedule();
       }} onRetry={() => void loadDetail(selectedId)} />;
     }
+  }
+  if (registrationBlocked && selectedId && selectedTournament && !canPayPending && !canCancel
+    && !confirmingSubscriptionProductKey && !subscriptionConfirmationNotice && !cancelDialogBookingId) {
+    return <MatrixScheduleState state={loadingDetail ? "loading" : "error"}
+      onSchedule={returnToSchedule} onRetry={() => void loadDetail(selectedId)} />;
   }
   const matrixFull = MATRIX_TOURNAMENT && selectedId && selectedExerciseId && detail && detail.id === selectedId
     && detail.exerciseId === selectedExerciseId && registrationResolvedFor === `${selectedId}:${selectedExerciseId}`

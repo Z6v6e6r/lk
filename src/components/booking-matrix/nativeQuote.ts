@@ -102,6 +102,17 @@ export function ordinaryQuote(service: ServiceKind, amountMinor: number, duratio
   };
 }
 
+// A public listing cannot establish that the current player has no booking.
+export function registrationReadFailed(result: {
+  status: number | null; error: unknown; data: TournamentRegistrationState | null;
+} | null | undefined) {
+  if (!result || result.status !== 200 || result.error || !result.data) return true;
+  const row = result.data;
+  if (row.status !== 'NONE') return !['REGISTERED', 'WAITLIST', 'PAYMENT_PENDING'].includes(row.status);
+  return row.canCancel !== false || !!row.bookingId || !!row.paymentUrl || !!row.paymentExpiresAt
+    || row.placeNumber != null || row.waitlistNumber != null;
+}
+
 // Only a private booking result can drive the confirmation panel. Any
 // replacement by a listing, pending payment or optimistic update invalidates it.
 export function registeredEvent(registration: TournamentRegistrationState | null,

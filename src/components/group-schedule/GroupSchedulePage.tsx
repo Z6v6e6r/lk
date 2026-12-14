@@ -2,7 +2,7 @@ import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matr
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
 import { FullBooking, GuestBooking, RegisteredBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
@@ -654,7 +654,10 @@ function GroupScheduleDetails({
     setRegistration(pending ? null : registrationResult.data ?? null);
     if (MATRIX_GROUP) setConfirmedRegistration(!pending && registrationResult.status === 200 && !registrationResult.error
       && registrationResult.data?.status === "REGISTERED" ? registrationResult.data : null);
-    if (checkoutResult.error || !checkoutResult.data || (MATRIX_GROUP && rejectEventCheckout(checkoutResult.data))) {
+    if (MATRIX_GROUP && !pending && registrationReadFailed(registrationResult)) {
+      setCheckout(null);
+      setCheckoutLoadError("Не удалось проверить запись.");
+    } else if (checkoutResult.error || !checkoutResult.data || (MATRIX_GROUP && rejectEventCheckout(checkoutResult.data))) {
       setCheckout(null);
       setCheckoutLoadError(getErrorMessage(checkoutResult.error, "Не удалось получить способы записи."));
     } else {
@@ -1576,7 +1579,7 @@ function GroupScheduleDetails({
 
                 {!isRestoringSession && isAuthenticated && (
                   <>
-                    {!matrixPanel && <div className="tournament-signup-auth-head">
+                    {!matrixPanel && !(MATRIX_GROUP && registration?.status === "PAYMENT_PENDING") && <div className="tournament-signup-auth-head">
                       <strong>
                         <span className="tournament-signup-auth-title">
                           Записаться
@@ -1644,10 +1647,10 @@ function GroupScheduleDetails({
                     )}
                     {!subscriptionUsageShadowEnabled
                       && registration?.status === "PAYMENT_PENDING"
-                      && registration.paymentUrl && (
+                      && (registration.paymentUrl || MATRIX_GROUP) && (
                       <div className="tournament-signup-payment-hold">
                         <span>Ожидает оплаты</span>
-                        <button
+                        {registration.paymentUrl && <button
                           type="button"
                           className="section-cta"
                           onClick={() => {
@@ -1656,7 +1659,7 @@ function GroupScheduleDetails({
                           disabled={actionLoading}
                         >
                           Продолжить оплату
-                        </button>
+                        </button>}
                       </div>
                     )}
                     {!subscriptionUsageShadowEnabled

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { friendsTournamentDirection, twoHourOfferPrice } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
@@ -310,5 +310,23 @@ test('registered event requires the same confirmed private booking and cannot re
     { paymentExpiresAt: 'pending' }, { waitlistNumber: 1 }, { canCancel: false } ] as const) {
     const row = { ...valid, ...change };
     assert.equal(registeredEvent(row, row), false);
+  }
+});
+
+test('a failed private read or contradictory NONE cannot open another registration', () => {
+  const none: TournamentRegistrationState = { status: 'NONE', bookingId: null, canCancel: false,
+    canRegister: true, message: null, waitlistNumber: null, placeNumber: null };
+  const clean = { status: 200, error: null, data: none };
+  assert.equal(registrationReadFailed(clean), false);
+  assert.equal(registrationReadFailed(null), true);
+  assert.equal(registrationReadFailed({ ...clean, status: 206 }), true);
+  assert.equal(registrationReadFailed({ ...clean, error: {} }), true);
+  assert.equal(registrationReadFailed({ ...clean, data: null }), true);
+  for (const change of [{ bookingId: 'original' }, { paymentExpiresAt: 'pending' }, { paymentUrl: 'pending' },
+    { canCancel: true }, { placeNumber: 1 }, { waitlistNumber: 1 }]) {
+    assert.equal(registrationReadFailed({ ...clean, data: { ...none, ...change } }), true);
+  }
+  for (const status of ['REGISTERED', 'WAITLIST', 'PAYMENT_PENDING'] as const) {
+    assert.equal(registrationReadFailed({ ...clean, data: { ...none, status, bookingId: 'original' } }), false);
   }
 });
