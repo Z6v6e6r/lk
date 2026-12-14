@@ -2,8 +2,8 @@ import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matr
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
-import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { FullBooking, GuestBooking, RegisteredBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -450,6 +450,7 @@ function GroupScheduleDetails({
   const registrationRequestIdRef = useRef(0);
   const registrationControllerRef = useRef<AbortController | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
+  const [confirmedRegistration, setConfirmedRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationLoading, setRegistrationLoading] = useState(false);
   const [pendingVisit, setPendingVisit] = useState<GroupVisit | null>(null);
   const [checkingVisit, setCheckingVisit] = useState(false);
@@ -651,6 +652,8 @@ function GroupScheduleDetails({
     const pending = clientId ? pendingGroupVisit(clientId, training.id) : null;
     setPendingVisit(pending);
     setRegistration(pending ? null : registrationResult.data ?? null);
+    if (MATRIX_GROUP) setConfirmedRegistration(!pending && registrationResult.status === 200 && !registrationResult.error
+      && registrationResult.data?.status === "REGISTERED" ? registrationResult.data : null);
     if (checkoutResult.error || !checkoutResult.data || (MATRIX_GROUP && rejectEventCheckout(checkoutResult.data))) {
       setCheckout(null);
       setCheckoutLoadError(getErrorMessage(checkoutResult.error, "Не удалось получить способы записи."));
@@ -1266,7 +1269,18 @@ function GroupScheduleDetails({
     && isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
     && !trialBookingBlocked && !awaitingVisit && !returningWithResidency && !actionLoading && !promoLoading
     && checkout?.exercise.id === selectedTraining.id && !!checkout.profile?.id;
-  const matrixPanel = matrixFull ? (
+  const matrixRegistered = MATRIX_GROUP && selectedTraining && selectedTraining.id === selectedId
+    && !scope && !subscriptionUsageShadowEnabled && isAuthenticated && !isRestoringSession
+    && !registrationLoading && !detailLoading && !awaitingVisit && !pendingVisit && !returningWithResidency
+    && !raBoostPurchaseKey && !selectedTraining.inWaitlist && !selectedTraining.inReserve
+    && checkout?.exercise.id === selectedId && !!checkout.profile?.id && !checkout.tariffErrors?.length
+    && registeredEvent(registration, confirmedRegistration) && canCancel
+    && Date.parse(selectedTraining.timeTo) > Date.parse(selectedTraining.timeFrom);
+  const matrixPanel = matrixRegistered ? (
+    <RegisteredBooking service="training" eventKey={selectedTraining.id} eventName={selectedTraining.title}
+      durationMinutes={(Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000}
+      disabled={actionLoading || cancelDialogOpen} onCancel={() => void openCancelDialog()} onSchedule={handleBackClick} />
+  ) : matrixFull ? (
     <FullBooking service="training" eventKey={selectedTraining.id}
       durationMinutes={(Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000}
       amountMinor={fullEventPrice(checkout, selectedTraining.id)} onSchedule={() => {
@@ -1647,7 +1661,7 @@ function GroupScheduleDetails({
                     )}
                     {!subscriptionUsageShadowEnabled
                       && isRegistered
-                      && registration?.status !== "PAYMENT_PENDING" && (
+                      && registration?.status !== "PAYMENT_PENDING" && (matrixRegistered ? matrixPanel :
                       <div className="group-schedule-registered">
                         <strong>{registration?.status === "WAITLIST" ? "Вы в листе ожидания" : "Вы записаны"}</strong>
                         {canCancel && (

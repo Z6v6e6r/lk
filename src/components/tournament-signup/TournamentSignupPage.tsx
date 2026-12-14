@@ -1,9 +1,9 @@
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
+import { registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
 import { friendsTournamentDirection, type FriendsDirection } from "../booking-matrix/subscriptionOffers";
-import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { FullBooking, GuestBooking, RegisteredBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isTournamentCapacityError } from "../../utils/tournamentCapacityError";
@@ -1048,6 +1048,7 @@ export default function TournamentSignupPage({
   const shouldLoadTournamentList = !IS_READ_ONLY_PILOT || !selectedId;
   const [detail, setDetail] = useState<TournamentSignupDetail | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
+  const [confirmedRegistration, setConfirmedRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationSessionIdentity, setRegistrationSessionIdentity] = useState<string | null>(null);
   const MATRIX_TOURNAMENT = import.meta.env.VITE_LK1_MATRIX_TOURNAMENT === "1";
   const [loadingList, setLoadingList] = useState(MATRIX_TOURNAMENT);
@@ -1375,6 +1376,10 @@ export default function TournamentSignupPage({
     if (!isCurrentDetail()) return;
     setRegistrationSessionIdentity(tournamentPaymentSessionIdentity(requestToken));
     if (resolvedRegistration?.paymentStatusVerified) clearStoredPendingPayment(exerciseId);
+    if (MATRIX_TOURNAMENT && vivaRegistrationResult?.status === 200 && !vivaRegistrationResult.error
+      && vivaRegistrationResult.data?.status === "REGISTERED") {
+      setConfirmedRegistration(vivaRegistrationResult.data);
+    }
     setRegistration(resolvedRegistration);
     setRegistrationResolvedFor(`${tournamentId}:${exerciseId}`);
     setLoadingDetail(false);
@@ -2066,7 +2071,18 @@ export default function TournamentSignupPage({
       && !registration.bookingId && !registration.paymentUrl && !registration.paymentExpiresAt))
     && checkoutPreparedFor === checkoutContextKey
     ? guestEventPrice(checkout, selectedExerciseId) : null;
-  const matrixPanel = guestPrice && detail ? (
+  const matrixRegistered = MATRIX_TOURNAMENT && selectedId && selectedExerciseId && detail && detail.id === selectedId
+    && detail.exerciseId === selectedExerciseId && registrationResolvedFor === `${selectedId}:${selectedExerciseId}`
+    && !subscriptionUsageShadowEnabled && isAuthenticated && !isRestoringSession && !loadingDetail
+    && !!registrationSessionIdentity && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken())
+    && !authRequired && !pendingPaymentProduct && !confirmingSubscriptionProductKey && !subscriptionConfirmationNotice
+    && !canPayPending && !canRegister && canCancel && registeredEvent(registration, confirmedRegistration)
+    && Date.parse(detail.endsAt || "") > Date.parse(detail.startsAt || "");
+  const matrixPanel = matrixRegistered ? (
+    <RegisteredBooking service="tournament" eventKey={selectedExerciseId} eventName="Турнир"
+      durationMinutes={(Date.parse(detail.endsAt || "") - Date.parse(detail.startsAt || "")) / 60000}
+      disabled={actionLoading || !!cancelDialogBookingId} onCancel={() => void handleCancel()} onSchedule={returnToSchedule} />
+  ) : guestPrice && detail ? (
     <GuestBooking service="tournament" eventKey={detail.exerciseId} eventName="Турнир"
       friendsDirection={friendsTournamentDirection(checkout, detail.exerciseId)}
       durationMinutes={(Date.parse(detail.endsAt || "") - Date.parse(detail.startsAt || "")) / 60000}

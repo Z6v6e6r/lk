@@ -221,8 +221,9 @@ function PaymentPanel({ service, eventName, eventDetails, gamePaymentScope, quot
     </header>
     {error && <p role="alert">Не удалось подтвердить результат записи.</p>}
     {registered ? <div className="matrix-success" role="status">
-
       <strong>Вы записаны</strong>
+      <p>Место за вами.</p>
+      <p>Условия и срок возврата в рабочем ЛК зависят от события.</p>
       {onCancel && <button type="button" disabled={locked} onClick={onCancel}>Отменить запись</button>}
     </div> : checkout ? <div className="matrix-checkout" aria-label="Оплата выбранного варианта">
       <dl className="matrix-order-lines"><div><dt>{(eventName || price.name)}</dt><dd>{formatRubles(checkout.bookingAmount)}</dd></div>

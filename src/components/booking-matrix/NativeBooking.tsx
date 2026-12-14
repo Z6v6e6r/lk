@@ -43,6 +43,22 @@ export function GuestBooking({ amountMinor, ...props }: Pick<BookingProps, 'frie
   return <MatrixPaymentOptions {...props} actions={{}} ownerKey="guest" quote={quote} />;
 }
 
+// Only the existing cancellation dialog can be opened from this state.
+// A booking alone does not establish a payment amount or a pass debit.
+export function RegisteredBooking({ onCancel, ...props }: Pick<BookingProps,
+  'eventKey' | 'eventName' | 'durationMinutes' | 'disabled' | 'onSchedule'> & {
+  service: 'training' | 'tournament';
+  onCancel: () => void;
+}) {
+  const quote: MatrixQuote = {
+    profile: { subscription: false, residency: false, pass: false },
+    applicability: { subscription: false, pass: false },
+    context: { durationMinutes: props.durationMinutes, excludedGroups: false },
+    discount: 0, passRemaining: 0, residencyPrice: null, boostPrice: null, options: [], purchaseChoices: [],
+  };
+  return <MatrixPaymentOptions {...props} registered actions={{}} onCancel={onCancel} ownerKey="registered" quote={quote} />;
+}
+
 // A full event shares the preview panel but cannot receive a registration,
 // payment, cancellation or pass handler. A missing tariff never becomes zero.
 export function FullBooking({ amountMinor, ...props }: Pick<BookingProps, 'friendsDirection' | 'eventKey' | 'service' | 'durationMinutes' | 'onSchedule'> & {

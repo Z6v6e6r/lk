@@ -16755,12 +16755,14 @@ export default function GamesPage({
                 <div className="details-date details-date-capitalize">{detailsDateLabel}</div>
                 <div className="details-time">
                   {detailsTimeFrom && detailsTimeTo
-                    ? `${detailsTimeFrom} • ${detailsTimeTo}`
+                    ? matrixDirectJoin ? `${detailsTimeFrom}–${detailsTimeTo}` : `${detailsTimeFrom} • ${detailsTimeTo}`
                     : "Время не указано"}
                 </div>
                 <div className="details-time details-time-strong">{detailsRoomName}</div>
                 <div className="details-time">{detailsStudioName}</div>
-                <EventAllowedLevel event={activeGameRecord} />
+                {(!matrixDirectJoin || detailsActiveTab === "game" || !isDetailsMatchStarted) && (
+                  <EventAllowedLevel event={activeGameRecord} />
+                )}
                 {detailsGameTitle && (
                   <div className="details-match-custom-title">{detailsGameTitle}</div>
                 )}
@@ -16775,7 +16777,7 @@ export default function GamesPage({
             </div>
             <div className="details-right-stack">
               <CalendarDateBadge
-                monthLabel={detailsBadgeMonth}
+                monthLabel={matrixDirectJoin ? detailsBadgeMonth.slice(0, 3) : detailsBadgeMonth}
                 dayLabel={detailsBadgeDay}
                 badgeClassName="game-created-date-badge"
                 disabled={!activeGameRecord?.booking?.date || (!activeGameRecord?.booking?.timeFrom && !activeGameRecord?.booking?.timeTo)}

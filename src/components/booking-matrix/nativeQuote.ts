@@ -102,6 +102,15 @@ export function ordinaryQuote(service: ServiceKind, amountMinor: number, duratio
   };
 }
 
+// Only a private booking result can drive the confirmation panel. Any
+// replacement by a listing, pending payment or optimistic update invalidates it.
+export function registeredEvent(registration: TournamentRegistrationState | null,
+  confirmed: TournamentRegistrationState | null) {
+  return registration !== null && registration === confirmed && registration.status === 'REGISTERED'
+    && typeof registration.bookingId === 'string' && !!registration.bookingId.trim() && registration.canCancel === true
+    && registration.waitlistNumber == null && !registration.paymentUrl && !registration.paymentExpiresAt;
+}
+
 // Only a confirmed capacity limit can replace the booking actions. A failed
 // registration lookup, existing place or payment takes precedence.
 export function fullEvent(status: string | undefined, occupied: number, capacity: number | null,

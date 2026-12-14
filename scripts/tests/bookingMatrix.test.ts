@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { friendsTournamentDirection, twoHourOfferPrice } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
@@ -294,4 +294,19 @@ test('private event catalog is separate from the exact tariff and purchased visi
     assert.deepEqual(eventTariffs(incomplete, 'event', [service]), []);
   }
   assert.deepEqual(eventTariffs({ ...checkout, subscriptions: [] }, 'event', [service]), [service]);
+});
+
+test('registered event requires the same confirmed private booking and cannot replace a payment or waitlist', () => {
+  const valid: TournamentRegistrationState = { status: 'REGISTERED', bookingId: 'booking', canCancel: true,
+    canRegister: false, message: null, waitlistNumber: null, placeNumber: 3 };
+  assert.equal(registeredEvent(valid, valid), true);
+  assert.equal(registeredEvent(valid, null), false);
+  assert.equal(registeredEvent(valid, { ...valid }), false);
+  assert.equal(registeredEvent(null, null), false);
+  for (const change of [{ status: 'WAITLIST' }, { status: 'PAYMENT_PENDING' }, { status: 'NONE' },
+    { bookingId: '' }, { bookingId: ' ' }, { bookingId: null }, { paymentUrl: 'pending' },
+    { paymentExpiresAt: 'pending' }, { waitlistNumber: 1 }, { canCancel: false } ] as const) {
+    const row = { ...valid, ...change };
+    assert.equal(registeredEvent(row, row), false);
+  }
 });
