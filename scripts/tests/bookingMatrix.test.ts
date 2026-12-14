@@ -162,6 +162,8 @@ test('preview fonts and backgrounds apply to the route itself after Vite minific
     const scoped = scopeBookingSkin(css);
     assert.ok(scoped.includes('[data-matrix-route]:is(.game-container, .group-schedule-page, .matrix-comparison)'));
     assert.ok(scoped.includes('[data-matrix-route="TOURNAMENT"] { font-family: var(--ui-font); }'));
+    assert.ok(scoped.includes(':is(#root [data-matrix-route], #lk-overlay [data-matrix-route], [data-matrix-route]) :is(h1,'));
+    assert.ok(scoped.includes('[data-matrix-route="CREATE"] .game-payment-stack:has(> .matrix-payment) { display: contents; }'));
     assert.doesNotMatch(scoped, /html\[data-preview-skin|\) :is\(\.game-container/);
   }
 });
