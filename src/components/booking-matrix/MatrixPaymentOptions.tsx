@@ -99,8 +99,10 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     setCheckout(order);
     setCheckoutOption(option);
   };
-  const usesAllowance = (option: PaymentOption) => option.mode === 'book' && (option.kind === 'pass' || ((option.kind === 'subscription' || option.kind === 'boost') && ['free-hour', 'partial-hour', 'free-event', 'free-training'].includes(option.benefit || '')));
-  const allowanceText = (option: PaymentOption) => option.kind === 'pass' ? `Спишем 1 из ${passRemaining} тренировок Энергии 5. После записи останется ${trainingCount(passRemaining - 1)}.` : `Запись использует ${option.freeMinutes ? `${option.freeMinutes} мин` : '1 занятие'} дневного лимита ${option.kind === 'boost' ? 'РАбуста' : 'подписки'}.`;
+  const usesAllowance = (option: PaymentOption) => option.mode === 'book' && (option.kind === 'pass' || ((option.kind === 'subscription' || option.kind === 'boost') && ['free-hour', 'partial-hour', 'free-event', 'free-training', 'visit'].includes(option.benefit || '')));
+  const allowanceText = (option: PaymentOption) => option.benefit === 'visit'
+    ? `Используем 1 посещение по абонементу «${option.subscriptionName}».`
+    : option.kind === 'pass' ? `Спишем 1 из ${passRemaining} тренировок Энергии 5. После записи останется ${trainingCount(passRemaining - 1)}.` : `Запись использует ${option.freeMinutes ? `${option.freeMinutes} мин` : '1 занятие'} дневного лимита ${option.kind === 'boost' ? 'РАбуста' : 'подписки'}.`;
   const title = (option: PaymentOption) => {
     if (option.promo) return 'По промокоду';
     if (option.withResidency) return `С Резидентством и РАбуста${option.amount === 0 ? ' — бесплатно' : ''}`;
@@ -110,8 +112,10 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     if (isPersonalGame && option.kind === 'full') return 'Разовое участие';
     if (isPersonalGame && profile.subscription && option.kind === 'subscription' && option.mode === 'book') return 'Моя доля · по подписке';
     if (option.kind !== 'subscription') return optionNames[option.kind];
-    if (option.benefit === 'free-event') return `По подписке ${option.subscriptionPlan === 'friendship-2' ? 'Дружба 2.0' : 'РА'} — бесплатно`;
-    if (option.benefit === 'discount') return `По подписке · скидка ${price.discount}%`;
+    if (option.benefit === 'visit') return 'По абонементу';
+    if (option.chargeableHours) return `Доплата за ${option.chargeableHours} ч`;
+    if (option.benefit === 'free-event') return `По подписке ${option.subscriptionName || (option.subscriptionPlan === 'friendship-2' ? 'Дружба 2.0' : 'РА')} — бесплатно`;
+    if (option.benefit === 'discount') return `По подписке · скидка ${option.discountPercent ?? price.discount}%`;
     if (option.benefit === 'partial-hour') return `По подписке · ${option.freeMinutes} минут бесплатно`;
     if (!profile.subscription && !excludedGroup) return 'Бесплатно при наличии подписки';
     if (option.benefit === 'free-training') return 'По подписке · 1 тренировка в день';
@@ -119,6 +123,7 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     return 'Подписка';
   };
   const detail = (option: PaymentOption) => {
+    if (option.subscriptionName && option.benefit === 'free-event') return 'Занятие входит в подписку · без доплаты за участие';
     if (option.subscriptionName) return option.subscriptionName;
     if (option.reason === 'excluded-group') return option.kind === 'residency' ? 'Резидентство не действует на эту категорию групповых' : 'Подписка не действует на эту категорию групповых';
     if (option.reason === 'training-only') return 'Бесплатная тренировка ещё доступна. Скидки на другие услуги — после использования дневного лимита';
@@ -142,12 +147,13 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     return '';
   };
   const amount = (option: PaymentOption) => {
+    if (option.benefit === 'visit') return '1 посещение';
     return option.reason === 'unknown-price' ? 'Нужен расчёт' : option.mode === 'unavailable' ? 'Не действует'
       : option.reason === 'training-only' ? 'Выбрать тариф'
       : option.benefit === 'partial-hour' && option.amount == null ? 'Нужен расчёт'
         : option.kind === 'pass' ? `Остаток: ${trainingCount(passRemaining)}` : option.amount === 0 ? 'Бесплатно' : formatRubles(option.amount!);
   };
-  const confirmText = bookingButtonText(choice);
+  const confirmText = choice?.benefit === 'visit' ? 'Списать 1 посещение и записаться' : bookingButtonText(choice);
 
   const submit = async (option: PaymentOption) => {
     if (locked || inFlight.current || !isAuthenticated || registered) return;
@@ -172,6 +178,7 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     if (!isAuthenticated) { setLoginOpen(true); return; }
     if (usesAllowance(method) && !allowanceConfirmed) { setPendingAllowance({ ...method }); return; }
     setPendingAllowance(null);
+    if (method.benefit === 'visit') return submit(method);
     const order = orderSummary(method);
     if (!order) return;
     if (order.total > 0) { startCheckout(order, method); return; }

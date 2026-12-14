@@ -7,13 +7,16 @@ export type SubscriptionPlan = 'daily-training' | 'daily-hour' | 'friendship' | 
 export type DailyQuota = 'available' | 'used';
 export type PaymentContext = { subscriptionPlan?: SubscriptionPlan; dailyQuota?: DailyQuota; excludedGroups: boolean; durationMinutes: number;
   raFits?: boolean; boost?: boolean; activeLimitExceeded?: boolean; proDirection?: boolean; friendsTournament?: boolean; dailyUsage?: DailyUsage; proQuotaUsed?: boolean };
-export type SubscriptionBenefit = 'free-training' | 'free-hour' | 'partial-hour' | 'discount' | 'free-event';
+export type SubscriptionBenefit = 'free-training' | 'free-hour' | 'partial-hour' | 'discount' | 'free-event' | 'visit';
 export type PaymentOption = {
   kind: PaymentKind;
   mode: 'book' | 'offer' | 'unavailable' | 'reference' | 'quote';
   amount: number | null;
   benefit?: SubscriptionBenefit;
   subscriptionName?: string;
+  subscriptionIndex?: number;
+  discountPercent?: number;
+  chargeableHours?: number;
   promo?: boolean;
   subscriptionPlan?: SubscriptionPlan;
   withResidency?: boolean;

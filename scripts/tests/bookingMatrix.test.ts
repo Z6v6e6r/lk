@@ -345,11 +345,67 @@ test('GROUP accepts a standalone server quote but never ignores conflicting righ
   const [discount] = input.discounts;
   for (const change of [{ actorClientId: 'other' }, { exerciseId: 'other' }, { productId: 'other' }, { amountMinor: 1 },
     { basePriceMinor: 500000 }, { durationMinutes: 90 }, { startsAt: '2026-12-14T10:30:00+03:00' },
-    { freeMinutes: 30, paidMinutes: 30, amountMinor: 137500 }, { discountPercent: 100, amountMinor: 0 }]) {
+    { freeMinutes: 30, paidMinutes: 30, amountMinor: 1 }, { discountPercent: 100, amountMinor: 1 },
+    { discountPercent: 50, amountMinor: 0 }, { status: 'LIMIT_USED' }, { status: 'UNAVAILABLE' }]) {
     assert.equal(groupPayment({ ...input, discounts: [{ ...discount, ...change }] }), null);
   }
   input.discounts.push({ ...discount, subscriptionId: 'better', amountMinor: 220000, discountPercent: 60 });
   assert.equal(defaultPaymentOption(groupPayment(input)!.quote.options)?.amount, 2200);
   input.checkout.privateCatalogVerified = false;
   assert.equal(groupPayment(input), null);
+});
+
+test('GROUP retains every confirmed instance, chooses the lowest amount and submits only the selected quote', async () => {
+  const { input, calls } = trainingPayment();
+  const [friend] = input.discounts;
+  const ra = { ...friend, subscriptionId: 'ra', subscriptionName: 'РА', discountPercent: 100, amountMinor: 0,
+    freeMinutes: 0, paidMinutes: 60 };
+  const academy = { ...ra, subscriptionId: 'academy', subscriptionName: 'Академия' };
+  const other = { ...friend, subscriptionId: 'other', subscriptionName: 'Спорт', discountPercent: 30, amountMinor: 385000 };
+  const partial = { ...friend, subscriptionId: 'partial', freeMinutes: 30, paidMinutes: 30, amountMinor: 137500 };
+  const court = { ...partial, kind: 'GROUP_TRAINING_COURT_COPAY_V1' as const, subscriptionId: 'court',
+    discountPercent: 0, amountMinor: 100000, chargeableHours: 1, hourlyCourtPriceMinor: 400000, perHourMinor: 100000 };
+  input.discounts.push(ra, other, academy, partial, court);
+  input.promo = { code: 'TEST', clientId: 'actor', exerciseId: 'training',
+    previewsByProductId: { tariff: { sumMinor: 550000, discountMinor: 330000, toPayMinor: 220000, raw: {} } } };
+  const panel = groupPayment(input)!;
+  const selected = defaultPaymentOption(panel.quote.options)!;
+  assert.equal(bookingButtonText(selected), 'Записаться бесплатно');
+  assert.equal(selected.subscriptionName, 'Академия');
+  assert.equal(selected.benefit, 'free-event');
+  assert.equal(orderSummary(selected)?.total, 0);
+  assert.equal(groupPayment({ ...input, discounts: [...input.discounts].reverse() })?.key, panel.key);
+  const rows = panel.quote.options.filter(option => option.kind === 'subscription');
+  assert.deepEqual(rows.map(row => row.amount), [0, 0, 1000, 1375, 2750, 3850]);
+  assert.deepEqual(rows.map(row => row.discountPercent), [100, 100, 0, 50, 50, 30]);
+  assert.equal(rows[2].chargeableHours, 1);
+  assert.equal(rows[3].paidMinutes, 30);
+  assert.equal(new Set(rows.map(paymentOptionKey)).size, rows.length);
+  for (const row of rows) await panel.actions[paymentOptionKey(row)]();
+  assert.deepEqual(calls.map(([item]) => item.groupDiscountQuote), [academy, ra, court, partial, friend, other]);
+  assert.ok(calls.every(([item, code]) => item.lk1MoneyDiscountCandidate && item.cost === item.groupDiscountQuote?.amountMinor
+    && item.id === item.groupDiscountQuote?.subscriptionId && code === undefined));
+  assert.notEqual(groupPayment({ ...input, discounts: [friend, ra] })?.key, panel.key);
+});
+
+test('GROUP separates zero discounts, unavailable instances and eligible owned visits from free quotes', async () => {
+  const { input, calls } = trainingPayment();
+  const zero = { ...input.discounts[0], discountPercent: 0, amountMinor: 550000 };
+  const weekly = { ...pass, id: 'legacy', name: 'РА пробная неделя', raw: { clientSubscriptionId: 'legacy', visitsLeft: 2 } };
+  const denied = { ...weekly, id: 'denied', raw: { clientSubscriptionId: 'denied' } };
+  input.checkout.clientSubscriptions.push(weekly, pass, denied);
+  input.checkout.purchasedProducts.push(weekly, pass, denied);
+  input.discounts.push({ ...zero, subscriptionId: weekly.id }, { ...zero, subscriptionId: pass.id },
+    { ...zero, subscriptionId: 'unowned' });
+  input.unavailableIds = new Set([denied.id]);
+  input.owned.push(weekly, pass);
+  const panel = groupPayment(input)!;
+  assert.equal(defaultPaymentOption(panel.quote.options)?.amount, 2750);
+  assert.deepEqual(panel.quote.options.map(row => row.benefit), [undefined, undefined, 'discount', 'visit']);
+  const visit = panel.quote.options.at(-1)!;
+  assert.equal(visit.amount, null);
+  await panel.actions[paymentOptionKey(visit)]();
+  assert.equal(calls[0][0], weekly);
+  assert.equal(groupPayment({ ...input, owned: [...input.owned, denied] }), null);
+  assert.equal(groupPayment({ ...input, unavailableIds: new Set(['friend']) }), null);
 });

@@ -997,3 +997,47 @@ test("matrix promo cannot replace the tariff with a contradictory preview", asyn
     assert.ok(harness.state.error);
   }
 });
+
+test("GROUP sends free quotes with their exact expected price and only reconciles pending visits at zero", async () => {
+  const fn = find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === "apiCreateTournamentVivaBookingFromSubscription");
+  const calls = [];
+  const book = evaluate(fn.getText(api), {
+    resolveSubscriptionCategoryDailyLimitDateFromEvent: () => "2026-12-14",
+    resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
+    pickSubscriptionLookupId: raw => raw.clientSubscriptionId,
+    getTournamentSubscriptionRejoinTracker: () => ({ resolve: id => id }),
+    getServ2Origin: () => "https://fixture.invalid", isRecord: value => !!value,
+    pickString: (row, keys) => keys.map(k => row?.[k]).find(Boolean),
+    request: async (url, options) => {
+      assert.equal(options.retries, 0);
+      assert.equal(options.method, "POST");
+      calls.push(JSON.parse(options.body));
+      return { status: 202, data: { ok: true, state: "PENDING_CONFIRMATION",
+        operationId: new URL(url, "https://fixture.invalid").searchParams.get("operationId"), exerciseId: training.id } };
+    },
+  });
+  const expected = { basePriceMinor: 550000, amountMinor: 0, productId: "service", discountPercent: 100,
+    startsAt: "2026-12-14T11:00:00+03:00", durationMinutes: 60 };
+  const complete = callback("completeRegistration", {
+    MATRIX_GROUP: true, checkoutSession: { current: "same" }, readAuthToken: () => "same",
+    subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+    admissionRef: { current: { detail: training } }, checkLevel: async () => true, registrationRequestIdRef: { current: 1 },
+    isGroupScheduleTournament: () => false, unresolvedBooking: () => false, markBooking() {}, uncertainBooking: () => false,
+    beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
+    setDetailError() {}, setActionLoading() {}, setActionMessage() {}, setPendingVisit() {},
+    buildPaymentReturnUrls: () => ({}), apiCreateTournamentVivaTransaction: async params => {
+      assert.equal(params.groupVisitReadback, params.product.cost === 0);
+      if (params.product.cost) return { status: 409, error: {} };
+      return book(params);
+    }, getErrorMessage: () => "refused",
+  });
+  const free = { ...weekly, lk1MoneyDiscountCandidate: true, cost: 0,
+    groupDiscountQuote: { ...expected, kind: "GROUP_TRAINING_SUBSCRIPTION_DISCOUNT_V1", subscriptionId: weekly.id } };
+  await complete(training, checkout(), { ...free, cost: 275000,
+    groupDiscountQuote: { ...free.groupDiscountQuote, amountMinor: 275000, discountPercent: 50 } });
+  await complete(training, checkout(), free);
+  await complete(training, checkout(), product("one-time"));
+  assert.deepEqual(calls, [{ exerciseId: training.id, clientSubscriptionId: weekly.id, expectedGroupDiscount: expected }]);
+  assert.deepEqual(pendingGroupVisit(profile.id, training.id), visit);
+  forgetGroupVisit(visit);
+});
