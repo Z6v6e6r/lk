@@ -181,6 +181,11 @@ export interface TournamentVivaProduct {
 }
 
 export interface TournamentVivaCheckout {
+  /** Only a successful exercise read can bind a category-specific offer. */
+  verifiedExerciseId?: string;
+  /** True for complete ordinary tariffs, false for partial catalog reads.
+   * Absent for other products and public fallback. */
+  privateCatalogVerified?: boolean;
   discountPreview?:
     | { kind: "GROUP_TRAINING"; read: ReturnType<typeof prefetchEventDiscount<GroupSubscriptionQuote>> }
     | { kind: "TOURNAMENT"; read: ReturnType<typeof prefetchEventDiscount<TournamentSubscriptionDiscountQuote>> };
@@ -2788,10 +2793,24 @@ export async function apiFetchTournamentVivaCheckout(
     allowPiterKids,
   );
 
+  // The native normalizer also accepts paged containers. Even a page
+  // with no offers cannot prove that the service list is unambiguous.
+  const completeCatalog = !oneTimesResult.error && oneTimesResult.status === 200
+    && subscriptionsResult?.status === 200 && !subscriptionsResult.error
+    && Array.isArray(oneTimesResult.data) && oneTimes.length === oneTimesResult.data.length
+    && Array.isArray(subscriptionsResult.data) && subscriptions.length === subscriptionsResult.data.length;
+  const ordinaryRights = Array.isArray(exercise.availableClientSubscriptions)
+    && resolvedClientSubscriptions.length === exercise.availableClientSubscriptions.length
+    && Array.isArray(exercise.availableClientOneTimes) && !exercise.availableClientOneTimes.length;
+
   return {
     data: {
       profile: profileResult.data,
       exercise,
+      ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
+        && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
+      ...(!childTournament && !kidsAcademyTraining && ordinaryRights
+        ? { privateCatalogVerified: completeCatalog } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [...resolvedClientSubscriptions, ...clientOneTimes],
