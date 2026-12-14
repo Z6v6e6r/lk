@@ -1,3 +1,4 @@
+import { GamePayerChoice, MatrixPaymentOptions } from "./GamePaymentMatrix";
 import joinSkin from "./booking-join.css?inline";
 import createSkin from "./booking-create.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -7269,6 +7270,13 @@ export default function GamesPage({
         return null;
     }
   };
+  const matrixCheckout = matrixCreate && !subscriptionUsageShadowEnabled;
+  const matrixSelectedId = splitPaymentSelected && splitCheckoutMode === "subscription"
+    ? selectedSplitSubscriptionId ?? undefined : null;
+  const matrixQuoteMissing = matrixCheckout && splitPaymentSelected && !gameCreationPending
+    && splitCheckoutMode === "subscription" && (splitSubscriptionsLoading || !matrixSelectedId
+      || !splitSubscriptionPaymentOptions.some(option => option.subscriptionId === matrixSelectedId)
+      || publicSplitPricePreview.bySubscriptionId[matrixSelectedId]?.state !== "available");
   const publicCreateNeedsSplitSubscriptionSelection = Boolean(
     usePublicCreateWizard
     && splitPaymentSelected
@@ -15571,7 +15579,19 @@ export default function GamesPage({
           </div>
         </div>
 
-        {usePublicCreateWizard && canProceedToPayment && (
+        {matrixCheckout && canProceedToPayment ? (
+          <div className="game-section">
+            <GamePayerChoice split={splitPaymentSelected} court={paymentAmount}
+              count={splitShareCount} share={splitShareAmount}
+              options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
+              onChange={mode => {
+                setPaymentMode(mode);
+                if (mode === "self") setIsPrivate(false);
+              }} />
+            {splitSubscriptionsLoading && <div role="status">Проверяем доступные абонементы...</div>}
+            {splitSubscriptionsError && <div role="alert" className="game-pay-error">{splitSubscriptionsError}</div>}
+          </div>
+        ) : usePublicCreateWizard && canProceedToPayment && (
           <>
             <div className="game-section">
               <div className="team-card game-create-payment-card">
@@ -18182,7 +18202,7 @@ export default function GamesPage({
           </div>
         )}
 
-        {usePublicCreateWizard && splitPaymentSelected && (
+        {!matrixCheckout && usePublicCreateWizard && splitPaymentSelected && (
           <div className="team-card game-create-payment-method-card">
             <div className="game-card-title">Способ оплаты записи</div>
             {splitSubscriptionPaymentOptions.map((option) => (
@@ -18231,7 +18251,27 @@ export default function GamesPage({
         )}
 
         {showInlinePaymentSection && (
-          <div className="game-payment-stack">
+          <div className={matrixCheckout ? "matrix-payment" : "game-payment-stack"}>
+            {matrixCheckout && (
+              <>
+                <MatrixPaymentOptions wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
+                  count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
+                  options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
+                  disabled={loadingPay || splitSubscriptionsLoading && splitPaymentSelected}
+                  selected={matrixSelectedId}
+                  onChange={id => {
+                    setSplitCheckoutMode(id ? "subscription" : "one_time");
+                    if (id) setSelectedSplitSubscriptionId(id);
+                  }} />
+                {shouldShowPublicSplitPaymentAvailabilityLabel && <div role="status">{splitPaymentAvailabilityLabel}</div>}
+                {splitPaymentSelected && !splitSubscriptionsLoading && (
+                  <button type="button" className="game-summary-edit-button" disabled={loadingPay}
+                    onClick={() => { void loadSplitSubscriptions().then(publicSplitPricePreview.refresh); }}>
+                    Обновить стоимость по подпискам
+                  </button>
+                )}
+              </>
+            )}
             <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
             {splitPaymentAvailable && splitPaymentSelected && !usePublicCreateWizard && (
               <div className="game-split-payment-panel">
@@ -18296,7 +18336,7 @@ export default function GamesPage({
               </div>
             )}
             <button
-              className={`game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
+              className={matrixCheckout ? "matrix-confirm" : `game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
               onClick={() => {
                 if (subscriptionUsageShadowEnabled) {
                   handleCreateSubmit();
@@ -18317,17 +18357,25 @@ export default function GamesPage({
               disabled={!canProceedToPayment
                 || loadingPay
                 || subscriptionUsageShadow.busy
+                || matrixQuoteMissing
                 || (!subscriptionUsageShadowEnabled && publicCreateNeedsSplitSubscriptionSelection)}
             >
-              <span className="game-submit-main" aria-live="polite">
-                {subscriptionUsageShadowEnabled
-                  ? subscriptionUsageShadow.busy
-                    ? "Проверяем ограничения..."
-                    : "Проверить создание без бронирования"
-                  : usePublicCreateWizard ? publicCreateFinalSubmitTitle : paymentSubmitTitle}
-              </span>
-              <span className="game-submit-meta">{paymentStationCourt}</span>
-              <span className="game-submit-meta">{paymentTimeRange}</span>
+              {matrixCheckout ? (
+                <span aria-live="polite">{matrixQuoteMissing && !loadingPay
+                  ? "Выберите доступный способ оплаты" : publicCreateFinalSubmitTitle}</span>
+              ) : (
+                <>
+                  <span className="game-submit-main" aria-live="polite">
+                    {subscriptionUsageShadowEnabled
+                      ? subscriptionUsageShadow.busy
+                        ? "Проверяем ограничения..."
+                        : "Проверить создание без бронирования"
+                      : usePublicCreateWizard ? publicCreateFinalSubmitTitle : paymentSubmitTitle}
+                  </span>
+                  <span className="game-submit-meta">{paymentStationCourt}</span>
+                  <span className="game-submit-meta">{paymentTimeRange}</span>
+                </>
+              )}
             </button>
             {IS_DEV_RELEASE_CHANNEL && !subscriptionUsageShadowEnabled && (
               <A3PayGameCreateDemo
