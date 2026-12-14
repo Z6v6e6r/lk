@@ -79,6 +79,17 @@ export function ordinaryTariff(products: TournamentVivaProduct[], owned: Tournam
   return { tariff, amountMinor: tariff.cost, pass, remaining };
 }
 
+// Display-only comparison. These prices are never bound to a booking action.
+export function tournamentOffers(amountMinor: number, durationMinutes: number): MatrixQuote['options'] {
+  if (!positiveMinor(amountMinor) || !Number.isSafeInteger(durationMinutes) || durationMinutes <= 0) return [];
+  const offers: MatrixQuote['options'] = [];
+  if ([60, 90, 120].includes(durationMinutes)) {
+    offers.push({ kind: 'residency', mode: 'offer', amount: Math.round(amountMinor / 2) / 100 });
+  }
+  offers.push({ kind: 'subscription', mode: 'offer', amount: 0 });
+  return offers;
+}
+
 export function ordinaryQuote(service: ServiceKind, amountMinor: number, durationMinutes: number,
   pass?: { remaining: number }): MatrixQuote {
   if (!positiveMinor(amountMinor) || !Number.isFinite(durationMinutes) || durationMinutes <= 0

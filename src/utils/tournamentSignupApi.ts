@@ -3740,7 +3740,7 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   signal?: AbortSignal,
   subscriptionId?: string,
   actorClientId?: string,
-): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }>> {
+): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }> & { emptyTournamentPreview: boolean }> {
   const result = await request<{ quotes: TournamentSubscriptionDiscountQuote[] }>("/lk/subscriptions/game-price-preview", {
     method: "POST", baseUrl: getServ2Origin(), auth: true, retries: 0, signal,
     body: JSON.stringify({ target: { targetKind: "TOURNAMENT", exerciseId },
@@ -3757,9 +3757,13 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   const errorBody = isRecord(errorRaw) && isRecord(errorRaw.error) ? errorRaw.error : null;
   const legacy = errorBody?.code === "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"
     ? { data: { quotes: [] }, error: null, status: result.status } : result;
+  // Preserve the original event decision even if the secondary FPR lookup returns an empty 200.
+  const emptyTournamentPreview = !result.error && result.status === 200
+    && Array.isArray(result.data?.quotes) && result.data.quotes.length === 0;
   if (!LK1_FPR_V5_ENABLED || !actorClientId || signal?.aborted || legacy.error
-    || legacy.data?.quotes?.some(quote => quote.status === "AVAILABLE")) return legacy;
-  return fetchTournamentFprV5Quotes(exerciseId, actorClientId, signal, subscriptionId);
+    || legacy.data?.quotes?.some(quote => quote.status === "AVAILABLE")) return { ...legacy, emptyTournamentPreview };
+  const fpr = await fetchTournamentFprV5Quotes(exerciseId, actorClientId, signal, subscriptionId);
+  return { ...fpr, emptyTournamentPreview };
 }
 
 const tournamentCheckoutRetryKeys = new Map<string, string>();

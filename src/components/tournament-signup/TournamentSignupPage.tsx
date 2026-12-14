@@ -27,6 +27,7 @@ import {
   normalizeTournamentSignupSlug,
 } from "../../utils/tournamentSignupEntry";
 import {
+  apiFetchSubscriptions,
   apiFetchPadelLiveRatings,
   apiFetchTournamentParticipants,
   type PadelLiveRatingItem,
@@ -1000,6 +1001,7 @@ export default function TournamentSignupPage({
   const [deepLinkMessage, setDeepLinkMessage] = useState<string | null>(null);
   const [checkoutSnapshot, setCheckout] = useState<TournamentVivaCheckout | null>(null);
   const [checkoutResolvedFor, setCheckoutResolvedFor] = useState<string | null>(null);
+  const [offerCheckout, setOfferCheckout] = useState<TournamentVivaCheckout | null>(null);
   const [discountQuotes, setDiscountQuotes] = useState<TournamentSubscriptionDiscountQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
@@ -1090,6 +1092,7 @@ export default function TournamentSignupPage({
     selectedExerciseId, subscriptionUsageShadowEnabled]);
 
   useEffect(() => {
+    setOfferCheckout(null);
     setDiscountQuotes([]);
     setDiscountResolvedFor(null);
     setDiscountError(null);
@@ -1099,6 +1102,7 @@ export default function TournamentSignupPage({
     const controller = new AbortController();
     const actorId = checkout.profile.id;
     const resolvedFor = discountContextKey;
+    const session = readAuthToken();
     setDiscountLoading(true);
     void apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal, undefined, actorId).then(result => {
       if (controller.signal.aborted) return;
@@ -1113,6 +1117,21 @@ export default function TournamentSignupPage({
           setDiscountError("Не удалось подтвердить стоимость по подписке. Обновите варианты записи.");
         } else {
           setDiscountQuotes(available);
+          // A filtered event catalog alone cannot establish that the player has no plan.
+          if (MATRIX_TOURNAMENT && result.emptyTournamentPreview && result.status === 200 && !quotes.length
+            && session && session === readAuthToken()
+            && checkout.privateCatalogVerified && !checkout.clientSubscriptions.length && !checkout.purchasedProducts.length) {
+            void apiFetchSubscriptions({ size: 1000, fresh: true }).then(list => {
+              const page = list.data;
+              if (controller.signal.aborted || session !== readAuthToken() || list.status !== 200 || list.error
+                || !page || page.last !== true || page.first === false || (page.number ?? 0) !== 0
+                || !Array.isArray(page.content) || (page.totalElements ?? page.content.length) !== page.content.length) return;
+              if (page.content.every(item => item?.subscriptionId?.trim()
+                && ["EXPIRED", "FINISHED", "INACTIVE", "RETURNED", "CANCELLED", "CANCELED"].includes(item.status))) {
+                setOfferCheckout(checkout);
+              }
+            }).catch(() => { /* Keep optional comparisons hidden if ownership is uncertain. */ });
+          }
         }
       }
       setDiscountResolvedFor(resolvedFor);
@@ -2130,6 +2149,16 @@ export default function TournamentSignupPage({
       eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
         location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
       products: eventTariffs(checkout, selectedExerciseId, purchasableSubscriptionProducts), owned: checkout.clientSubscriptions, disabled: actionLoading,
+      onTournamentOffer: offerCheckout === checkout && registrationSessionIdentity
+        && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken()) ? kind => {
+          if (registrationSessionIdentity !== tournamentPaymentSessionIdentity(readAuthToken())) {
+            setError("Обновите страницу для проверки подписок.");
+            return;
+          }
+          if (!navigateToExternalUrl(kind === "residency" ? "https://padlhub.ru/lk_new?buyResidency=1" : "https://padlhub.ru/sub_hab")) {
+            setError("Не удалось открыть страницу оформления. Попробуйте снова.");
+          }
+        } : undefined,
       onSchedule: () => setSelectedId(null), register: product => completeVivaRegistration(checkout, product),
     }) : null;
 
