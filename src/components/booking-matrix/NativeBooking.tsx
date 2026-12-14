@@ -1,4 +1,5 @@
 import { MatrixPaymentOptions, type MatrixQuote } from './MatrixPaymentOptions';
+import type { FriendsDirection } from './subscriptionOffers';
 import type { BookingEventDetails } from './bookingEventDetails';
 import type { GamePaymentScope, ServiceKind } from './paymentMatrix';
 import type { TournamentVivaProduct } from '../../utils/tournamentSignupApi';
@@ -10,6 +11,7 @@ type BookingProps = {
   ownerKey: string;
   eventKey: string;
   eventName: string;
+  friendsDirection?: FriendsDirection;
   eventDetails: BookingEventDetails;
   service: ServiceKind;
   durationMinutes: number;
@@ -31,19 +33,19 @@ function addOfferPrices(quote: MatrixQuote, prices: ReturnType<typeof useOfferPr
 
 // Only the login dialog is reachable from this panel. There is deliberately
 // no payment callback or deferred product to replay on authentication.
-export function GuestBooking({ amountMinor, ...props }: Pick<BookingProps, 'eventKey' | 'eventName' | 'durationMinutes' | 'onSchedule'> & {
+export function GuestBooking({ amountMinor, ...props }: Pick<BookingProps, 'friendsDirection' | 'eventKey' | 'eventName' | 'durationMinutes' | 'onSchedule'> & {
   service: 'training' | 'tournament';
   amountMinor: number;
 }) {
   const quote = ordinaryQuote(props.service, amountMinor, props.durationMinutes);
-  const prices = useOfferPrices(JSON.stringify(['guest', props.eventKey, props.service, amountMinor]), props.service);
+  const prices = useOfferPrices(JSON.stringify(['guest', props.eventKey, props.service, amountMinor]), props.service, props.friendsDirection);
   addOfferPrices(quote, prices, false);
   return <MatrixPaymentOptions {...props} actions={{}} ownerKey="guest" quote={quote} />;
 }
 
 // A full event shares the preview panel but cannot receive a registration,
 // payment, cancellation or pass handler. A missing tariff never becomes zero.
-export function FullBooking({ amountMinor, ...props }: Pick<BookingProps, 'eventKey' | 'service' | 'durationMinutes' | 'onSchedule'> & {
+export function FullBooking({ amountMinor, ...props }: Pick<BookingProps, 'friendsDirection' | 'eventKey' | 'service' | 'durationMinutes' | 'onSchedule'> & {
   amountMinor: number | null;
 }) {
   const quote: MatrixQuote = {
@@ -54,7 +56,7 @@ export function FullBooking({ amountMinor, ...props }: Pick<BookingProps, 'event
     options: !positiveMinor(amountMinor) ? [] : [{ kind: 'full', mode: 'book', amount: amountMinor / 100 }],
     purchaseChoices: [],
   };
-  const prices = useOfferPrices(JSON.stringify(['full', props.eventKey, props.service]), props.service);
+  const prices = useOfferPrices(JSON.stringify(['full', props.eventKey, props.service]), props.service, props.friendsDirection);
   addOfferPrices(quote, prices, false);
   return <MatrixPaymentOptions {...props} full disabled actions={{}} ownerKey="full"
     gamePaymentScope={props.service === 'game' ? 'quarter' : undefined}
@@ -85,7 +87,7 @@ export function NativeBooking({ amountMinor, pass, onPay, gamePaymentScope, bene
     }
   }
   const prices = useOfferPrices(gamePaymentScope === 'court' || quote.profile.subscription ? null :
-    JSON.stringify([props.ownerKey, props.eventKey, props.service, props.durationMinutes, amountMinor]), props.service);
+    JSON.stringify([props.ownerKey, props.eventKey, props.service, props.durationMinutes, amountMinor]), props.service, props.friendsDirection);
   addOfferPrices(quote, prices, !!active);
   return <MatrixPaymentOptions key={active?.id} {...props} gamePaymentScope={gamePaymentScope} quote={quote}
     actions={{ 'full:book': onPay, 'pass:book': pass?.onUse,
@@ -100,6 +102,6 @@ export function nativeEventPanel({ products, owned, register, ...props }: Bookin
   const match = ordinaryTariff(products, owned);
   if (!match || !props.ownerKey || !props.eventKey || !Number.isFinite(props.durationMinutes) || props.durationMinutes <= 0) return null;
   const { tariff, amountMinor, pass, remaining } = match;
-  return <NativeBooking key={JSON.stringify([tariff.id, pass?.id])} {...props} amountMinor={amountMinor}
+  return <NativeBooking key={JSON.stringify([tariff.id, pass?.id, props.friendsDirection])} {...props} amountMinor={amountMinor}
     onPay={() => register(tariff)} pass={pass ? { remaining, onUse: () => register(pass) } : undefined} />;
 }

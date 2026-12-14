@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { friendsTournamentDirection, twoHourOfferPrice } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
 import { publicTrainingCost, trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
@@ -56,6 +57,34 @@ test('a catalogue price never creates an event quote, free booking or order', ()
   assert.equal(defaultPaymentOption([option]), undefined);
   assert.equal(orderSummary({ ...option, amount: 0 }, null, null), null);
   assert.equal(orderSummary({ ...option, amount: 150.25 }, null, 123.45)?.total, 273.7);
+});
+
+test('Friends tournament selection uses exact exercise identity and consistent provider category IDs', () => {
+  const match = (fields: Record<string, unknown>) => friendsTournamentDirection({ id: 'event', ...fields }, 'event');
+  assert.equal(match({ directionId: 5278, typeId: 839 }), 5278);
+  assert.equal(match({ direction: { id: '5280' }, exerciseType: { id: '1013' } }), 5280);
+  for (const fields of [{ name: 'Время на друзей', friendsTournament: true }, { directionId: 5278 },
+    { directionId: 5278, typeId: 1013 }, { directionId: 5280, typeId: 839 },
+    { directionId: 5278, typeId: 839, direction: { id: 5280 } },
+    { directionId: 5278, typeId: 839, exerciseTypeId: 1013 },
+    { directionId: 5278, typeId: 839, type: { exerciseTypeId: 1013 } },
+    { directionId: '5278.0', typeId: 839 }, { directionId: 5278, typeId: 839, id: 'foreign' }]) {
+    assert.equal(match(fields), undefined);
+  }
+  assert.equal(friendsTournamentDirection(undefined, 'event'), undefined);
+});
+
+test('the special Friends format also needs explicit product coverage and a matching price', () => {
+  const product = { id: '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', validityDays: 30, visits: 30, cost: 1980000,
+    hasTypeLimitation: true, availableTypes: [1613, 839], hasDirectionLimitation: true, availableDirections: [4588, 5278] };
+  assert.equal(twoHourOfferPrice(product, 5278), product.cost);
+  assert.equal(twoHourOfferPrice(product, 5280), null);
+  const extended = { ...product, availableDirections: [4588, 5278, 5280], availableTypes: [1613, 839, { id: 1013 }] };
+  assert.equal(twoHourOfferPrice(extended, 5280), product.cost);
+  for (const patch of [{ id: 'another' }, { discountPrice: 100 }, { validityDays: 7 }, { visits: 7 }, { currency: 'USD' },
+    { availableTypes: [1613, 839] }, { availableDirections: [4588, 5278] }, { hasTypeLimitation: undefined }]) {
+    assert.equal(twoHourOfferPrice({ ...extended, ...patch }, 5280), null);
+  }
 });
 
 test('runtime contains no simulator, user-controlled eligibility, implicit checkout or mock success', () => {
