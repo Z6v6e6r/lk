@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { eventTariffs, fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { friendsTournamentDirection, twoHourOfferPrice } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
@@ -249,4 +249,33 @@ test('guest price is from the event service, never from catalogue or client subs
     { ...product, lk1MoneyDiscountCandidate: true }]) {
     assert.equal(guestEventPrice({ ...checkout, subscriptions: [candidate] }, 'event'), null);
   }
+});
+
+test('private event catalog is separate from the exact tariff and purchased visit', () => {
+  const service = { ...tariff, raw: { id: tariff.id, productType: 'SERVICE', cost: tariff.cost } };
+  const offer: TournamentVivaProduct = { ...tariff, id: 'catalog', type: 'SUBSCRIPTION', source: 'subscription',
+    raw: { id: 'catalog', type: 'GROUP', cost: tariff.cost } };
+  const checkout = { exercise: { id: 'event' }, profile: { id: 'actor' }, verifiedExerciseId: 'event',
+    privateCatalogVerified: true, oneTimes: [service], subscriptions: [offer],
+    purchasedProducts: [pass], clientSubscriptions: [pass] } as TournamentVivaCheckout;
+  const products = [service, offer];
+  const match = ordinaryTariff(eventTariffs(checkout, 'event', products), checkout.clientSubscriptions);
+  assert.equal(match?.tariff, service);
+  assert.equal(match?.pass, pass);
+  assert.equal(match?.amountMinor, service.cost);
+  assert.deepEqual(eventTariffs(checkout, 'other', products), []);
+  assert.deepEqual(eventTariffs(checkout, 'event', [offer]), []);
+  for (const change of [{ privateCatalogVerified: undefined }, { verifiedExerciseId: 'other' },
+    { profile: null }, { tariffErrors: ['failed'] }, { purchasedProducts: [offer] },
+    { clientSubscriptions: [] }, { subscriptions: [offer, offer] }, { oneTimes: [service, service] }]) {
+    assert.deepEqual(eventTariffs({ ...checkout, ...change }, 'event', products), []);
+  }
+  for (const raw of [{ clientSubscriptionId: 'instance' }, { clientId: 'actor' }, { productId: 'other' },
+    { exerciseId: 'other' }, { currency: 'USD' }, { cost: 0 }, { discountPrice: 1 }, { id: 'foreign' }]) {
+    for (const index of [0, 1]) {
+      const rows = products.map((p, i) => i === index ? { ...p, raw: { ...p.raw as object, ...raw } } : p);
+      assert.deepEqual(eventTariffs({ ...checkout, oneTimes: [rows[0]], subscriptions: [rows[1]] }, 'event', rows), []);
+    }
+  }
+  assert.deepEqual(eventTariffs({ ...checkout, subscriptions: [] }, 'event', [service]), [service]);
 });

@@ -25,6 +25,38 @@ function exactPass(pass: TournamentVivaProduct) {
     && ids.length > 0 && ids.every(id => id === energyFive);
 }
 
+// The event catalog lists products for sale, not visits the player owns.
+// Keep the original SERVICE object for registration. Never turn a listing,
+// a partial response or a filtered promo tariff into a selectable service.
+export function eventTariffs(checkout: TournamentVivaCheckout, eventKey: string, visible: TournamentVivaProduct[]) {
+  const { subscriptions, oneTimes, purchasedProducts, clientSubscriptions } = checkout;
+  if (!subscriptions.length) return visible;
+  if (!eventKey || checkout.exercise.id !== eventKey || checkout.verifiedExerciseId !== eventKey
+    || !checkout.privateCatalogVerified || !checkout.profile?.id || checkout.customPricing || checkout.tariffErrors?.length
+    || oneTimes.length !== 1 || !visible.includes(oneTimes[0])
+    || purchasedProducts.length !== clientSubscriptions.length
+    || !purchasedProducts.every(product => clientSubscriptions.includes(product))) return [];
+
+  const ids = new Set(clientSubscriptions.map(product => product.id));
+  for (const product of [...oneTimes, ...subscriptions]) {
+    const raw = record(product.raw);
+    if (!product.id.trim() || ids.has(product.id) || raw.id !== product.id
+      || (raw.productId != null && raw.productId !== product.id)
+      || (raw.exerciseId != null && raw.exerciseId !== eventKey)
+      || [raw.currency, raw.currencyCode].some(value => value != null && value !== 'RUB')
+      || raw.clientSubscriptionId != null || raw.clientOneTimeId != null || raw.clientId != null
+      || product.lk1MoneyDiscountCandidate || product.isCustomTournamentEnergy || product.tournamentDiscountQuote || product.groupDiscountQuote
+      || !positiveMinor(product.cost) || raw.cost !== product.cost || raw.discountPrice != null
+      || (raw.discountPercent != null && raw.discountPercent !== 0)) return [];
+    ids.add(product.id);
+    if (product === oneTimes[0]) {
+      if (product.source !== 'one-time' || product.type !== 'SERVICE' || raw.productType !== 'SERVICE') return [];
+    } else if (product.source !== 'subscription' || product.type !== 'SUBSCRIPTION'
+      || raw.type !== 'GROUP' || (raw.productType != null && raw.productType !== 'SUBSCRIPTION')) return [];
+  }
+  return oneTimes;
+}
+
 // Only adapt unambiguous ordinary tariffs and a single eligible Energy 5.
 // Unknown, custom and conflicting products stay with the native checkout.
 export function ordinaryTariff(products: TournamentVivaProduct[], owned: TournamentVivaProduct[]) {

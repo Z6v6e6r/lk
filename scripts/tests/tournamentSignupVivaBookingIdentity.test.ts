@@ -167,3 +167,42 @@ test("public tariff fallback cannot promote the listing to a verified Viva exerc
     assert.equal(data.verifiedExerciseId, verified ? "event" : undefined);
   }
 });
+
+test("only complete private catalog reads can separate offers from booking tariffs", async () => {
+  const source = tournamentSignupApiSource.slice(
+    tournamentSignupApiSource.indexOf("export async function apiFetchTournamentVivaCheckout("),
+    tournamentSignupApiSource.indexOf("export async function apiFetchTournamentVivaPublicCheckout("),
+  );
+  const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS } }).outputText;
+  const ok = (data: unknown) => ({ data, status: 200, error: null });
+  const service = { id: "service" };
+  const offer = { id: "offer" };
+  for (const probe of ["complete", "owned", "unread", "partial", "malformed", "public"]) {
+    const exercise = { id: "event", availableClientSubscriptions: probe === "unread" ? undefined : [],
+      availableClientOneTimes: probe === "owned" ? [service] : [] };
+    const reads = { exerciseId: "event", profile: ok(profile), exercise: ok(probe === "public" ? null : exercise) };
+    const context = {
+      exports: {}, reads, TENANT_KEY: "test", LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED: false,
+      isRecord: (v: unknown) => !!v && typeof v === "object", pickNestedRecord: () => null, pickString: () => null,
+      isResidentDayTournament: () => false, oneTimeTournamentDirection: () => null, isKidsAcademyTraining: () => false,
+      resolveTournamentCustomPricing: () => null, resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => null,
+      pickFirstArray: (v: Record<string, unknown>, keys: string[]) => v[keys[0]] || [],
+      normalizeVivaProducts: (rows: unknown[]) => rows.filter(Boolean), extractItems: (rows: unknown[]) => rows,
+      filterClientSubscriptionsForExercise: (rows: unknown[]) => rows, resolveClientSubscriptionProductNames: () => [],
+      apiFetchTournamentVivaPublicCheckout: () => ok({ verifiedExerciseId: "event", oneTimes: [service], subscriptions: [offer] }),
+      request: async (url: string, options: { method: string; auth: boolean }) => {
+        assert.equal(options.method, "GET");
+        assert.equal(options.auth, true);
+        return url.includes("/one-times") ? ok([service]) :
+          { ...ok(probe === "malformed" ? [offer, null] : [offer]), status: probe === "partial" ? 206 : 200 };
+      },
+    };
+    const { data } = await vm.runInNewContext(code +
+      '\nexports.apiFetchTournamentVivaCheckout("event", {reads})', context);
+    assert.equal(data.oneTimes[0], service);
+    assert.equal(data.subscriptions[0], offer);
+    assert.equal(data.verifiedExerciseId, "event");
+    assert.equal(data.privateCatalogVerified, probe === "complete" ? true : undefined, probe);
+  }
+});

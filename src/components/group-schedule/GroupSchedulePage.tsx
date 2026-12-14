@@ -2,7 +2,7 @@ import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matr
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { eventTariffs, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
 import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
@@ -1288,7 +1288,7 @@ function GroupScheduleDetails({
       durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
       eventDetails: { date: selectedTraining.date, time: selectedTraining.timeLabel, station: selectedTraining.studioName,
         court: selectedTraining.roomName, location: [selectedTraining.studioName, selectedTraining.studioAddress, selectedTraining.roomName].filter(Boolean).join(" · ") },
-      products: purchasableProducts, owned: ownedSubscriptions, disabled: actionLoading || promoLoading,
+      products: eventTariffs(checkout, selectedTraining.id, purchasableProducts), owned: ownedSubscriptions, disabled: actionLoading || promoLoading,
       onSchedule: handleBackClick, register: product => completeRegistration(selectedTraining, checkout, product),
     }) : null;
 

@@ -187,6 +187,8 @@ export interface TournamentVivaProduct {
 export interface TournamentVivaCheckout {
   /** Only a successful exercise read can bind a category-specific offer. */
   verifiedExerciseId?: string;
+  /** Both private catalog reads succeeded without dropping products. */
+  privateCatalogVerified?: boolean;
   profile: UserProfileType | null;
   exercise: Record<string, unknown>;
   studioId: string | null;
@@ -2810,6 +2812,14 @@ export async function apiFetchTournamentVivaCheckout(
       exercise,
       ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
         && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
+      ...(!oneTimeOnly && !residentDay && !kidsAcademyTraining && !oneTimesResult.error
+        && oneTimesResult.status === 200 && subscriptionsResult?.status === 200 && !subscriptionsResult.error
+        && oneTimes.length === extractItems(oneTimesResult.data).length
+        && subscriptions.length === extractItems(subscriptionsResult.data).length
+        && Array.isArray(exercise.availableClientSubscriptions)
+        && resolvedClientSubscriptions.length === exercise.availableClientSubscriptions.length
+        && Array.isArray(exercise.availableClientOneTimes) && !exercise.availableClientOneTimes.length
+        ? { privateCatalogVerified: true } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [...resolvedClientSubscriptions, ...clientOneTimes],

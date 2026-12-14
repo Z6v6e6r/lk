@@ -1,7 +1,7 @@
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
+import { eventTariffs, fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
 import { friendsTournamentDirection, type FriendsDirection } from "../booking-matrix/subscriptionOffers";
 import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
@@ -2092,14 +2092,14 @@ export default function TournamentSignupPage({
     && selectedExerciseId && selectedTournament && checkout?.profile?.id && checkout.exercise.id === selectedExerciseId
     && checkoutPreparedFor === checkoutContextKey && !checkout.customPricing
     && checkout.purchasedProducts.every(product => checkout.clientSubscriptions.includes(product))
-    && !checkout.tariffErrors?.length && !checkout.subscriptions.length
+    && !checkout.tariffErrors?.length
     ? nativeEventPanel({
       ownerKey: checkout.profile.id, service: "tournament", eventKey: selectedExerciseId, eventName: "Турнир",
       friendsDirection: friendsTournamentDirection(checkout, selectedExerciseId),
       durationMinutes: (Date.parse(selectedTournament.endsAt || "") - Date.parse(selectedTournament.startsAt || "")) / 60000,
       eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
         location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
-      products: purchasableSubscriptionProducts, owned: checkout.clientSubscriptions, disabled: actionLoading,
+      products: eventTariffs(checkout, selectedExerciseId, purchasableSubscriptionProducts), owned: checkout.clientSubscriptions, disabled: actionLoading,
       onSchedule: returnToSchedule, register: product => completeVivaRegistration(checkout, product),
     }) : null;
 
