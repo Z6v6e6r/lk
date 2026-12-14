@@ -265,7 +265,7 @@ function PaymentPanel({ service, eventName, eventDetails, gamePaymentScope, quot
       </ul></details>}
       {options.some(option => option.benefit === 'partial-hour' && option.mode === 'quote') && <p className="matrix-copay-note" role="status">Стоимость доплаты пока не определена. Запись с использованием бесплатного часа станет доступна после расчёта.</p>}
       <div className="matrix-booking-footer">
-        <button className="matrix-confirm" type="button" disabled={locked || !!pendingAllowance || !choice || (choice.mode === 'book' && !actions[paymentOptionKey(choice)])} onClick={() => void confirm()}>{busy ? 'Подтверждаем запись…' : full ? 'Мест нет' : !isAuthenticated ? 'Войти для записи' : confirmText}</button>
+        <button className="matrix-confirm" type="button" disabled={locked || !!pendingAllowance || !choice || (isAuthenticated && choice.mode === 'book' && !actions[paymentOptionKey(choice)])} onClick={() => void confirm()}>{busy ? 'Подтверждаем запись…' : full ? 'Мест нет' : !isAuthenticated ? 'Войти для записи' : confirmText}</button>
         <p className="matrix-payment-footnote matrix-current-only">{paymentFootnote}</p>
         <details className="matrix-lk2-only matrix-booking-terms"><summary>Условия записи<span aria-hidden="true">⌄</span></summary><p>{paymentFootnote}</p></details>
       </div>

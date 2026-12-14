@@ -29,6 +29,18 @@ function addOfferPrices(quote: MatrixQuote, prices: ReturnType<typeof useOfferPr
   }
 }
 
+// Only the login dialog is reachable from this panel. There is deliberately
+// no payment callback or deferred product to replay on authentication.
+export function GuestBooking({ amountMinor, ...props }: Pick<BookingProps, 'eventKey' | 'eventName' | 'durationMinutes' | 'onSchedule'> & {
+  service: 'training' | 'tournament';
+  amountMinor: number;
+}) {
+  const quote = ordinaryQuote(props.service, amountMinor, props.durationMinutes);
+  const prices = useOfferPrices(JSON.stringify(['guest', props.eventKey, props.service, amountMinor]), props.service);
+  addOfferPrices(quote, prices, false);
+  return <MatrixPaymentOptions {...props} actions={{}} ownerKey="guest" quote={quote} />;
+}
+
 // A full event shares the preview panel but cannot receive a registration,
 // payment, cancellation or pass handler. A missing tariff never becomes zero.
 export function FullBooking({ amountMinor, ...props }: Pick<BookingProps, 'eventKey' | 'service' | 'durationMinutes' | 'onSchedule'> & {

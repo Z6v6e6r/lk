@@ -1,9 +1,9 @@
-import { useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedulePrices";
+import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedulePrices";
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
-import { FullBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -302,6 +302,22 @@ function hasPublicTrainingPrice(training: GroupTrainingSummary) {
     && !isTrialGroupTraining(training) && !isKidsAcademyTraining(training) && !isProTraining(training)
     && !isTopokratyExercise(training) && !isSpanishTrainingExercise(training) && !isGroupScheduleTournament(training)
     && !findTournamentSkinPriceLabel(training.raw);
+}
+
+function TrainingLogin() {
+  return <div className="tournament-signup-auth">
+    <div className="tournament-signup-auth-head"><strong>Вход для записи</strong></div>
+    <AuthForm onLogin={() => {}} />
+  </div>;
+}
+
+function GuestTraining({ training, onSchedule }: { training: GroupTrainingSummary; onSchedule: () => void }) {
+  const amount = useGuestTrainingCost(training.id);
+  if (amount === undefined) return <MatrixScheduleState state="loading" onSchedule={onSchedule} onRetry={onSchedule} />;
+  if (amount === null) return <TrainingLogin />;
+  return <GuestBooking service="training" eventKey={training.id} eventName={training.title}
+    durationMinutes={(Date.parse(training.timeTo) - Date.parse(training.timeFrom)) / 60000}
+    amountMinor={amount} onSchedule={onSchedule} />;
 }
 
 function toTrainingCard(training: GroupTrainingSummary, schedulePrice?: string): CommunityTournamentCardData {
@@ -1235,6 +1251,13 @@ function GroupScheduleDetails({
       }} onRetry={() => setDetailRetry(value => value + 1)} />;
     }
   }
+  const guestTraining = MATRIX_GROUP && !scope && !isAuthenticated && !isRestoringSession
+    && !subscriptionUsageShadowEnabled && !returningWithResidency && !raBoostPurchaseKey && !pendingVisit
+    && !registration && !registrationLoading && !actionLoading && !cancelDialogOpen && !detailLoading
+    && selectedTraining && selectedTraining.id === selectedId && selectedTraining.status === "AVAILABLE"
+    && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve
+    && hasPublicTrainingPrice(selectedTraining) && Date.parse(selectedTraining.timeTo) > Date.parse(selectedTraining.timeFrom)
+    ? selectedTraining : null;
   const matrixFull = MATRIX_GROUP && selectedTraining && selectedTraining.id === selectedId
     && fullEvent(selectedTraining.status, selectedTraining.clientsCount, selectedTraining.maxClientsCount, registration)
     && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected && !patriotsTournamentSelected
@@ -1524,7 +1547,7 @@ function GroupScheduleDetails({
 
               </div>
 
-              <div className={matrixPanel ? undefined : "tournament-signup-registration group-schedule-registration group-schedule-registration--trainer"}>
+              <div className={matrixPanel || guestTraining ? undefined : "tournament-signup-registration group-schedule-registration group-schedule-registration--trainer"}>
                 {TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(selectedTraining) && (
                   <p className="tournament-signup-muted">
                     Условие пробной тренировки: не более двух подтверждённых посещений занятий в сети за 6 месяцев до записи.
@@ -1532,12 +1555,9 @@ function GroupScheduleDetails({
                 )}
                 {isRestoringSession && <div className="tournament-signup-muted">Проверяем сессию...</div>}
                 {!isRestoringSession && !isAuthenticated && (
-                  <div className="tournament-signup-auth">
-                    <div className="tournament-signup-auth-head">
-                      <strong>Вход для записи</strong>
-                    </div>
-                    <AuthForm onLogin={() => {}} />
-                  </div>
+                  guestTraining
+                    ? <GuestTraining key={guestTraining.id} training={guestTraining} onSchedule={handleBackClick} />
+                    : <TrainingLogin />
                 )}
 
                 {!isRestoringSession && isAuthenticated && (

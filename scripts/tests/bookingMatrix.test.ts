@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fullEvent, fullEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
-import { trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
+import { publicTrainingCost, trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
 import { scheduleReadState } from '../../src/components/booking-matrix/scheduleState.ts';
 import { scopeBookingSkin } from '../../src/components/booking-matrix/scopeBookingSkin.ts';
 import type { TournamentRegistrationState, TournamentVivaCheckout, TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
@@ -124,13 +124,18 @@ test('schedule reads separate a missing event from failed transport without infe
 test('calendar requires one public SERVICE cost in minor units and never assumes a trial or booking price', () => {
   const service = { id: 'public', type: 'SERVICE', cost: 615025, trialCost: 50000 };
   const label = (payload: unknown) => trainingSchedulePrice(payload, 'group');
+  assert.equal(publicTrainingCost([service], 'group'), 615025);
+  assert.equal(publicTrainingCost([service], ''), null);
+  assert.equal(publicTrainingCost([{ ...service, exerciseId: 'other' }], 'group'), null);
   assert.equal(label([service]), '6 150,25 ₽ · льготы при записи');
   assert.equal(label({ content: [{ ...service, exerciseId: 'group', cost: 725000 }] }), '7 250 ₽ · льготы при записи');
   for (const patch of [{ id: '' }, { type: 'SUBSCRIPTION' }, { exerciseId: 'other' }, { currency: 'USD' },
     { cost: 0 }, { cost: -1 }, { cost: 1.1 }, { cost: Infinity }, { cost: '5800' }, { cost: null }]) {
+    assert.equal(publicTrainingCost([{ ...service, ...patch }], 'group'), null);
     assert.equal(label([{ ...service, ...patch }]), null);
   }
   for (const payload of [null, [], [service, service], { items: [service], total: 3 }, { items: [service], hasMore: true }]) {
+    assert.equal(publicTrainingCost(payload, 'group'), null);
     assert.equal(label(payload), null);
   }
 });

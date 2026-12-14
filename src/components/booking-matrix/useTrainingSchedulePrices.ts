@@ -1,7 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TENANT_KEY } from '../../consts/api_config';
 import { request } from '../../utils/apiClient';
-import { trainingSchedulePrice } from './trainingSchedulePrice';
+import { publicTrainingCost, trainingSchedulePrice } from './trainingSchedulePrice';
+
+function readTrainingTariff(id: string, signal: AbortSignal) {
+  return request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/one-times?exerciseId=${encodeURIComponent(id)}`, {
+    method: 'GET', auth: false, credentials: 'omit', retries: 0, cache: 'no-store', signal,
+  });
+}
+
+// Never pass a public amount to a transaction. The authenticated page will
+// load its own checkout after sign-in, even when the exercise is unchanged.
+export function useGuestTrainingCost(id: string) {
+  const [amount, setAmount] = useState<number | null | undefined>(undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      controller.abort();
+      setAmount(null);
+    }, 8000);
+    void readTrainingTariff(id, controller.signal).then(result => {
+      if (!controller.signal.aborted) {
+        setAmount(!result.error && result.status === 200 ? publicTrainingCost(result.data, id) : null);
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setAmount(null);
+    }).finally(() => clearTimeout(timeout));
+    return () => { clearTimeout(timeout); controller.abort(); };
+  }, [id]);
+  return amount;
+}
 
 export function useTrainingSchedulePrices(ids: readonly string[], enabled: boolean) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -27,9 +55,7 @@ export function useTrainingSchedulePrices(ids: readonly string[], enabled: boole
         const controller = new AbortController();
         active.add(controller);
         const timeout = setTimeout(() => controller.abort(), 8000);
-        void request<unknown>(`/end-user/api/v2/${TENANT_KEY}/products/one-times?exerciseId=${encodeURIComponent(id)}`, {
-          method: 'GET', auth: false, credentials: 'omit', retries: 0, cache: 'no-store', signal: controller.signal,
-        }).then(result => {
+        void readTrainingTariff(id, controller.signal).then(result => {
           if (closed || controller.signal.aborted) return;
           if (result.status === 429) throttled = true;
           if (result.error || result.status !== 200) return;

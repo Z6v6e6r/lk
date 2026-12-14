@@ -18160,7 +18160,7 @@ export default function GamesPage({
     );
   }
 
-  const matrixPayment = matrixPayer && !residencyGameReference && profileId && selectedSlotId && !CLUB_ON_SITE_BOOKING
+  const matrixPayment = matrixPayer && !promoModalOpen && !applyingPromo && !residencyGameReference && profileId && selectedSlotId && !CLUB_ON_SITE_BOOKING
     && createResidencyTarget && createResidencyTarget.slotId === selectedSlotId && !splitPaymentAvailabilityLabelIsError
     && import.meta.env.VITE_LK1_BOOKING_CREATE !== "true";
 
@@ -18864,7 +18864,7 @@ export default function GamesPage({
                 timeRange={paymentTimeRange}
               />
             )}
-            {!CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled && !splitPaymentSelected && (
+            {!matrixPayment && !CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled && !splitPaymentSelected && (
               <>
                 <button
                   className={`game-promo-trigger ${promoCodeApplied ? "applied" : ""}`}

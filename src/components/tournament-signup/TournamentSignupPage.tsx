@@ -2,7 +2,7 @@ import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
-import { FullBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { isTournamentCapacityError } from "../../utils/tournamentCapacityError";
@@ -1434,6 +1434,7 @@ export default function TournamentSignupPage({
     // Pilot ID links already open their detail directly. Back should stay on the list.
     if (!targetDeepLinkKey || selectedId || (IS_READ_ONLY_PILOT && targetTournamentId)) return;
 
+    if (deepLinkAutoOpenKeyRef.current === targetDeepLinkKey) return;
     const targetTournament = findTournamentByDeepLink(items, {
       tournamentId: targetTournamentId,
       tournamentSlug: targetTournamentSlug,
@@ -2018,6 +2019,16 @@ export default function TournamentSignupPage({
     };
   }, [detailParticipants, selectedId, subscriptionUsageShadowEnabled]);
 
+  const returnToSchedule = () => {
+    if (MATRIX_TOURNAMENT && targetDeepLinkKey) {
+      // The URL may carry the exercise ID or slug instead of the card ID.
+      // Consume the link itself so a late list response cannot reopen it.
+      deepLinkAutoOpenKeyRef.current = targetDeepLinkKey;
+      deepLinkLookupKeyRef.current = targetDeepLinkKey;
+    }
+    setSelectedId(null);
+  };
+
   if (MATRIX_TOURNAMENT && !subscriptionUsageShadowEnabled && !authRequired && !actionLoading && !pendingPaymentProduct
     && !cancelDialogBookingId && !confirmingSubscriptionProductKey && !subscriptionConfirmationNotice
     && !deepLinkLookupPending && !deepLinkMessage && !canPayPending && !canCancel) {
@@ -2029,9 +2040,8 @@ export default function TournamentSignupPage({
       const resolved = registrationResolvedFor === `${selectedId}:${selectedExerciseId}`;
       const state = loadingDetail ? "loading" : resolved && detailReadState;
       if (state) return <MatrixScheduleState state={state} onSchedule={() => {
-        if (targetDeepLinkKey) deepLinkAutoOpenKeyRef.current = `${targetDeepLinkKey}:${selectedId}`;
         if (shouldLoadTournamentList) void loadList({ openCalendar: true });
-        setSelectedId(null);
+        returnToSchedule();
       }} onRetry={() => void loadDetail(selectedId)} />;
     }
   }
@@ -2041,7 +2051,22 @@ export default function TournamentSignupPage({
     && !subscriptionUsageShadowEnabled && !isRestoringSession && !loadingDetail
     && !authRequired && !pendingPaymentProduct && !cancelDialogBookingId && !confirmingSubscriptionProductKey
     && !subscriptionConfirmationNotice && !canPayPending && !canCancel && !residentDay && !oneTimeOnly;
-  const matrixPanel = matrixFull ? (
+  const guestPrice = MATRIX_TOURNAMENT && !isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled
+    && !actionLoading && !loadingDetail && !pendingPaymentProduct && !authRequired && !cancelDialogBookingId
+    && !confirmingSubscriptionProductKey && !subscriptionConfirmationNotice && !residentDay && !oneTimeOnly
+    && selectedId && selectedExerciseId && detail && detail.id === selectedId && detail.exerciseId === selectedExerciseId
+    && detail.status === "AVAILABLE" && Date.parse(detail.endsAt || "") > Date.parse(detail.startsAt || "")
+    && registrationResolvedFor === `${selectedId}:${selectedExerciseId}` && canRegister
+    && (!registration || (registration.status === "NONE" && registration.canRegister && !registration.canCancel
+      && !registration.bookingId && !registration.paymentUrl && !registration.paymentExpiresAt))
+    && checkoutPreparedFor === checkoutContextKey && checkout && !checkout.profile && !checkout.clientSubscriptions.length
+    && !checkout.purchasedProducts.length && !checkout.subscriptions.length
+    ? fullEventPrice(checkout, selectedExerciseId) : null;
+  const matrixPanel = guestPrice && detail ? (
+    <GuestBooking service="tournament" eventKey={detail.exerciseId} eventName="Турнир"
+      durationMinutes={(Date.parse(detail.endsAt || "") - Date.parse(detail.startsAt || "")) / 60000}
+      amountMinor={guestPrice} onSchedule={returnToSchedule} />
+  ) : matrixFull ? (
     <FullTournament key={selectedExerciseId} exerciseId={selectedExerciseId} tournament={checkoutTournament}
       useExisting={canRegister} checkout={checkout}
       durationMinutes={(Date.parse(detail.endsAt || "") - Date.parse(detail.startsAt || "")) / 60000}
@@ -2053,9 +2078,8 @@ export default function TournamentSignupPage({
           delete next[selectedExerciseId];
           return next;
         });
-        if (targetDeepLinkKey) deepLinkAutoOpenKeyRef.current = `${targetDeepLinkKey}:${selectedId}`;
         if (shouldLoadTournamentList) void loadList({ openCalendar: true });
-        setSelectedId(null);
+        returnToSchedule();
       }} />
   ) : MATRIX_TOURNAMENT && canRegister && registration?.status === "NONE" && registration.canRegister === true
     && !canPayPending && !canCancel && !residentDay
@@ -2071,14 +2095,14 @@ export default function TournamentSignupPage({
       eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
         location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
       products: purchasableSubscriptionProducts, owned: checkout.clientSubscriptions, disabled: actionLoading,
-      onSchedule: () => setSelectedId(null), register: product => completeVivaRegistration(checkout, product),
+      onSchedule: returnToSchedule, register: product => completeVivaRegistration(checkout, product),
     }) : null;
 
   return (
     <div data-matrix-route={MATRIX_TOURNAMENT ? "TOURNAMENT" : undefined} className="tournament-signup-page">
       {MATRIX_TOURNAMENT && <BookingSkin />}
       <header className="tournament-signup-header">
-        <button className="page-back" onClick={selectedId ? () => setSelectedId(null) : onBack} type="button">
+        <button className="page-back" onClick={selectedId ? returnToSchedule : onBack} type="button">
           ← Назад
         </button>
         <div className="tournament-signup-header-title">
