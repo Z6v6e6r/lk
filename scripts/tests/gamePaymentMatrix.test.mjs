@@ -17,7 +17,7 @@ const result = await build({
 });
 const moduleText = result.outputFiles[0].text.replace(/from "(react(?:\/jsx-runtime)?)"/g,
   (_, name) => 'from "' + import.meta.resolve(name) + '"');
-const { GamePayerChoice, MatrixPaymentOptions, JoinPaymentMatrix } =
+const { GamePayerChoice, MatrixPaymentOptions, JoinPaymentMatrix, gameOffers, GameOfferAction } =
   await import("data:text/javascript;base64," + Buffer.from(moduleText).toString("base64"));
 const prices = {
   count: 2, share: 1600,
@@ -75,4 +75,27 @@ test("JOIN never offers the fallback tariff while the ordinary share is unknown"
     assert.match(html, /<button[^>]+matrix-confirm[^>]+disabled[^>]*>Цена уточняется/);
     assert.match(html, /matrix-option--residency [^>]*><input(?![^>]*disabled)/);
   }
+});
+
+test("personal offers compare the actual share, including server rounding, without selecting a debit", () => {
+  const check = { isCurrent: () => true };
+  for (const [share, expected] of [[1250, 875], [1200, 840], [1200.02, 840.02]]) {
+    for (const duration of [60, 90, 120]) {
+      const offers = gameOffers(check, share, duration, false);
+      assert.deepEqual(offers.map(row => row.amount), [expected, 0]);
+      const html = render(JoinPaymentMatrix, { offerCheck: check, duration, share, options: [] });
+      assert.equal(html.match(/type="radio"/g)?.length, 3);
+      assert.equal(html.match(/checked=""/g)?.length, 1);
+      assert.match(html, /matrix-option--full is-selected/);
+      assert.match(html, /С Резидентством/);
+      assert.doesNotMatch(html, /не найден/);
+    }
+  }
+  for (const state of [{ loading: true }, { full: true }, { error: "Ошибка" }, { share: 0 },
+    { duration: 180 }, { offerCheck: null }, { offerCheck: { isCurrent: () => false } }]) {
+    const html = render(JoinPaymentMatrix, { duration: 60, offerCheck: check, options: [], ...state });
+    assert.equal(html.match(/type="radio"/g)?.length, 1);
+  }
+  assert.equal(gameOffers(check, 1250, 60, true).length, 0);
+  assert.match(render(GameOfferAction, { selected: "subscription", offers: [], check }), /disabled/);
 });

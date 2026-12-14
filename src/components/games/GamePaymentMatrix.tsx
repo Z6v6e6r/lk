@@ -1,6 +1,6 @@
 // GamePayerChoice and MatrixPaymentOptions from preview 02000ad7.
 // The game owns eligibility, prices, selection and the original submit action.
-import { useId } from "react";
+import { useId, useState } from "react";
 import type { SubscriptionPricePreview } from "./subscriptionPricePreview";
 import skin from "./game-payment-matrix.css?inline";
 
@@ -10,6 +10,52 @@ type Right = {
   balanceLabel: string;
   residencyGameCandidate?: boolean;
 };
+
+export type GameOffer = "residency" | "subscription";
+export type OfferCheck = { isCurrent: () => boolean };
+
+export function gameOffers(check: OfferCheck | null, share: number | null, duration: number, hasRights: boolean) {
+  const minor = Math.round((share ?? 0) * 100);
+  if (!check?.isCurrent() || hasRights || minor <= 0 || !Number.isSafeInteger(minor * 30)
+    || ![60, 90, 120].includes(duration)) return [];
+  return [
+    { kind: "residency", title: "С Резидентством", amount: (minor - Math.floor(minor * 30 / 100)) / 100,
+      detail: "Скидка 30%, если игра входит в Резидентство" },
+    { kind: "subscription", title: "По подписке", amount: 0,
+      detail: "Если игра входит в тариф и хватает дневного лимита" },
+  ] as const;
+}
+
+export function GameOfferAction({ selected, offers, check, disabled }: {
+  selected: GameOffer; offers: ReturnType<typeof gameOffers>; check: OfferCheck | null; disabled: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  const available = offers.some(row => row.kind === selected);
+  const residency = selected === "residency";
+  return <>
+    <p className="matrix-notice" role="status">{available
+      ? "Это цена участия. Оформление оплачивается отдельно и не бронирует место. После активации вернитесь к игре."
+      : "Варианты изменились. Выберите способ записи заново."}</p>
+    {failed && <p role="alert">Не удалось открыть оформление. Обновите варианты записи.</p>}
+    <button className="matrix-confirm" type="button" disabled={disabled || !available} onClick={() => {
+      if (disabled || !available || !check?.isCurrent()) return setFailed(true);
+      const target = residency ? "https://padlhub.ru/lk_new?buyResidency=1" : "https://padlhub.ru/sub_hab";
+      try {
+        if (window.top && window.top !== window) {
+          window.top.location.href = target;
+          return;
+        }
+      } catch {
+        // Embedded browsers may only allow navigation in this frame.
+      }
+      try {
+        window.location.assign(target);
+      } catch {
+        setFailed(true);
+      }
+    }}>{residency ? "Оформить Резидентство" : "Выбрать подписку"}</button>
+  </>;
+}
 
 type Prices = {
   options: Right[];
@@ -77,6 +123,9 @@ export function GamePayerChoice(props: Prices & {
 }
 
 export function MatrixPaymentOptions(props: Prices & {
+  offers?: ReturnType<typeof gameOffers>;
+  offer?: GameOffer | null;
+  onOffer?: (kind: GameOffer) => void;
   wholeCourt?: boolean;
   promo?: boolean;
   ordinaryDisabled?: boolean;
@@ -98,7 +147,7 @@ export function MatrixPaymentOptions(props: Prices & {
     <fieldset className="matrix-options" disabled={disabled}>
       <legend>Выберите способ записи</legend>
       {[ordinary, ...(wholeCourt ? [] : rights(props))].map(row => {
-        const checked = row.id === selected && row.available;
+        const checked = !props.offer && row.id === selected && row.available;
         return <label key={row.id == null ? "full" : "right-" + row.id}
           className={`matrix-option matrix-option--${row.kind} ${checked ? "is-selected" : ""}`}>
           <input type="radio" name={name} checked={checked} disabled={!row.available} onChange={() => onChange(row.id)} />
@@ -109,6 +158,13 @@ export function MatrixPaymentOptions(props: Prices & {
           </span>
         </label>;
       })}
+      {!wholeCourt && props.onOffer && props.offers?.map(row => (
+        <label key={row.kind} className={`matrix-option matrix-option--${row.kind} ${props.offer === row.kind ? "is-selected" : ""}`}>
+          <input type="radio" name={name} checked={props.offer === row.kind} onChange={() => props.onOffer?.(row.kind)} />
+          <span className="matrix-option-copy"><strong>{row.title}</strong><span>{row.detail}</span></span>
+          <span className="matrix-option-value"><strong>{price(row.amount)}</strong></span>
+        </label>
+      ))}
     </fieldset>
   </>;
 }

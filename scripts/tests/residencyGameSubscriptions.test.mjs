@@ -126,3 +126,21 @@ test("a full page of visits keeps the first 20 priceable without exceeding the p
   const result = await api.discoverResidencyGameSubscriptions({ content: visits }, visits, () => true, { activeOnly: true }, null);
   assert.deepEqual(Array.from(result), visits.slice(0, 20));
 });
+
+test("only a fresh complete list without current plans can expose comparisons", async () => {
+  for (const [data, expected] of [
+    [cached, true], [{ ...cached, last: false }, false], [{ ...cached, totalElements: 2 }, false],
+    [{ ...cached, number: 1 }, false], [{ ...cached, content: [paid], totalElements: 1 }, false],
+    [{ ...cached, content: [{ ...paid, status: "NEW" }], totalElements: 1 }, false],
+    [{ ...cached, content: [{ ...paid, status: "EXPIRED" }], totalElements: 1 }, true],
+    [null, false],
+  ]) {
+    const api = client(async options => options?.fresh ? { data, status: data ? 200 : 503 }
+      : { data: cached, status: 200 });
+    let count = 0;
+    const onNoPlans = () => { count++; };
+    await api.discoverResidencyGameSubscriptions(cached, [], () => true, { onNoPlans });
+    await api.fetchJoinSubscriptions(onNoPlans);
+    assert.equal(count, expected ? 2 : 0);
+  }
+});

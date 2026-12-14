@@ -41,7 +41,7 @@ test("all split join entrypoints require an explicit client subscription selecti
 
 test("create uses the verified Residency quote for a new attempt and permits exact pending recovery", () => {
   assert.match(gamesSource, /const ordinary = excludeDeclaredResidencyFromVisitOptions\(filterSplitEligibleSubscriptions\(/);
-  assert.match(gamesSource, /discoverResidencyGameSubscriptions\(result.data, ordinary, isCurrent\)/);
+  assert.match(gamesSource, /discoverResidencyGameSubscriptions\(result.data, ordinary, isCurrent, \{\s+onNoPlans:/);
   const checkout = gamesSource.slice(gamesSource.indexOf("const handleSplitGamePay = "), gamesSource.indexOf("const submitSplitGamePayment = "));
   assert.match(checkout, /\.residencyGameCandidate\)[\s\S]*?\.state !== "available"[\s\S]*?!hasPendingPadelSplitCreate\(/);
   assert.ok(checkout.indexOf("Цена по резидентству не подтверждена") < checkout.indexOf("await apiCreatePadelSplitGamePayment"));
