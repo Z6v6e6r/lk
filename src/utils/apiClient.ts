@@ -7421,7 +7421,9 @@ export async function apiFetchPadelGameRecord(
           && own.legacyGameId === parsed.id && typeof own.userId === "string" && own.userId
           && typeof own.clientId === "string" && own.clientId) {
           const dispatched = parseDispatched(own.dispatched);
-          parsed[rosterViewer] = { userId: own.userId, clientId: own.clientId, ...(dispatched ? { dispatched } : {}) };
+          parsed[rosterViewer] = { userId: own.userId, clientId: own.clientId,
+            ...(typeof own.waiting === "boolean" ? { waiting: own.waiting } : {}),
+            ...(typeof own.full === "boolean" ? { full: own.full } : {}), ...(dispatched ? { dispatched } : {}) };
         }
       }
       return {
@@ -8316,6 +8318,16 @@ export async function apiCommandPadelGameRoster(
     },
   );
   return parsePadelGameRosterCommandResult(response, gameId);
+}
+
+export async function declineSplitOffer(gameId: string, reservationId: string) {
+  if (!LEGACY_ROSTER_BRIDGE_ENABLED) return false;
+  const response = await request<unknown>(`/lk/games/${encodeURIComponent(gameId)}/roster-command`, {
+    method: "POST", auth: true, cache: "no-store", retries: 0, baseUrl: getServ2Origin() || "",
+    headers: { "Idempotency-Key": generateRosterCommandIdempotencyKey() },
+    body: JSON.stringify({ command: "DECLINE_OFFER", reservationId }),
+  });
+  return !response.error && isRecord(response.data) && response.data.declined === true;
 }
 
 export async function apiConfirmPadelGameRosterPayment(

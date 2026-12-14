@@ -2,8 +2,8 @@ import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
-import { SplitSeatRecovery } from "./SplitSeatRecovery";
-import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat } from "../../utils/legacyRosterViewer";
+import { SplitSeatRecovery, SplitOffer } from "./SplitSeatRecovery";
+import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat, seatOffer, viewerQueue } from "../../utils/legacyRosterViewer";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
 import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
@@ -3822,7 +3822,7 @@ function resolveCanonicalReservationIdForPlayer(
   _phoneNorm: string | null,
 ): string | null {
   const own = canonicalViewerId(game, playerId);
-  return own ? liveReservations(game).get(own) ?? null : null;
+  return seatOffer(game, playerId)?.reservationId ?? (own ? liveReservations(game).get(own) ?? null : null);
 }
 
 function normalizeComparableName(value: unknown): string | null {
@@ -7948,8 +7948,12 @@ export default function GamesPage({
       Array.isArray(activeGameRecord?.waitlist)
         ? activeGameRecord.waitlist
         : waitlistPlayers;
-    return excludePlayersAlreadyInRoster(sourceWaitlist, detailsParticipants);
-  }, [activeGameRecord?.waitlist, waitlistPlayers, detailsParticipants]);
+    const viewer = viewerQueue(activeGameRecord, profileId);
+    const current = viewer?.waiting === false
+      ? sourceWaitlist.filter(player => player.id !== viewer.userId && player.id !== viewer.clientId)
+      : sourceWaitlist;
+    return excludePlayersAlreadyInRoster(current, detailsParticipants);
+  }, [activeGameRecord, profileId, waitlistPlayers, detailsParticipants]);
   const detailsPlayerPool = useMemo<PadelGamePlayer[]>(() => {
     const sessionRosterSnapshot = isRecordObject(detailsMatchResultSession?.rosterSnapshot)
       ? detailsMatchResultSession.rosterSnapshot as Record<string, unknown>
@@ -8339,10 +8343,11 @@ export default function GamesPage({
       (!player.status || player.status === "CONFIRMED") && isCurrentUserPlayer(player)
     ));
 
-  const isCurrentUserInWaitlist = useMemo(
+  const storedInWaitlist = useMemo(
     () => detailsWaitlist.some((player) => isCurrentUserPlayer(player)),
     [detailsWaitlist, isCurrentUserPlayer],
   );
+  const isCurrentUserInWaitlist = viewerQueue(activeGameRecord, profileId)?.waiting ?? storedInWaitlist;
   const hasCurrentUserIdentityInDetails = Boolean((profileId || "").trim() || profilePhoneNorm);
   const detailsSplitPaymentMetadata = useMemo<Record<string, unknown> | null>(() => (
     isRecordObject(detailsMetadata.splitPayment) ? detailsMetadata.splitPayment : null
@@ -8430,6 +8435,8 @@ export default function GamesPage({
     if (!isDetailsSplitPaymentGame) {
       return Math.min(detailsParticipants.length, detailsMaxPlayers);
     }
+    const status = viewerQueue(activeGameRecord, profileId);
+    if (status?.full === true) return detailsMaxPlayers;
     return Math.min(detailsMaxPlayers, detailsSplitOccupancy.occupiedSlotsCount
       + heldByOthers(activeGameRecord, profileId, splitPendingNowTs));
   }, [
@@ -8439,7 +8446,8 @@ export default function GamesPage({
     detailsMaxPlayers,
     detailsSplitOccupancy,
   ]);
-  const detailsHasFreeSlots = detailsOccupiedSlotsCount < detailsMaxPlayers;
+  const detailsHasFreeSlots = detailsOccupiedSlotsCount < detailsMaxPlayers
+    || Boolean(seatOffer(activeGameRecord, profileId));
   const detailsExpiredSplitPendingCleanupKeys = useMemo<string[]>(() => {
     if (!isDetailsSplitPaymentGame || !detailsSplitPaymentMetadata) return [];
     const payments = Array.isArray(detailsSplitPaymentMetadata.payments)
@@ -17498,6 +17506,7 @@ export default function GamesPage({
 
           {!isCurrentUserConfirmedParticipant && !isCurrentUserOrganizerByDetails && (
             <div className="details-action-row details-join-action-row">
+              {activeGameRecord && profileId && <SplitOffer game={activeGameRecord} clientId={profileId} refresh={setActiveGameRecordStore} />}
               {activeGameRecord && profileId && dispatchedSeat(activeGameRecord, profileId) ? (
                 <SplitSeatRecovery game={activeGameRecord} clientId={profileId} refresh={setActiveGameRecordStore} />
               ) : LEGACY_ROSTER_BRIDGE_ENABLED && Boolean(activeGameMetadata?.canonicalRosterProjection) && profileId
@@ -17586,7 +17595,7 @@ export default function GamesPage({
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length === 0 && (
                       <div className="game-empty">
-                        Подходящий абонемент не найден
+                        Подходящий абонемент не найден<br />
                         <button type="button" className="game-summary-edit-button" disabled={joiningSplitPayment}
                           onClick={() => { void loadDetailsSplitSubscriptions(); }}>
                           Проверить снова

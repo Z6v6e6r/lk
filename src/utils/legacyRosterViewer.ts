@@ -4,7 +4,11 @@ export const rosterViewer = Symbol("rosterViewer");
 export type RosterViewer = {
   userId: string;
   clientId: string;
+  waiting?: boolean;
+  full?: boolean;
   dispatched?: {
+    review?: boolean;
+    offer?: boolean;
     reservationId: string;
     expiresAt: string;
     checkout?: {
@@ -58,16 +62,26 @@ export function heldByOthers(game: Game | null, clientId: unknown, now = Date.no
   return active.size;
 }
 
+export function viewerQueue(game: Game | null, clientId: unknown) {
+  return canonicalViewerId(game, clientId) ? game?.[rosterViewer] : undefined;
+}
+
+export function seatOffer(game: Game | null, clientId: unknown) {
+  const seat = viewerQueue(game, clientId)?.dispatched;
+  return seat?.offer && !seat.review && Date.parse(seat.expiresAt) > Date.now() ? seat : null;
+}
+
 export function dispatchedSeat(game: Game | null, clientId: unknown) {
   const dispatched = game?.[rosterViewer]?.dispatched;
-  if (!dispatched || !canonicalViewerId(game, clientId) || !(Date.parse(dispatched.expiresAt) > Date.now())) return null;
-  return dispatched;
+  if (!dispatched || dispatched.offer || !canonicalViewerId(game, clientId)) return null;
+  return Date.parse(dispatched.expiresAt) > Date.now() ? dispatched : { ...dispatched, review: true };
 }
 
 export function parseDispatched(value: unknown): RosterViewer["dispatched"] {
   if (!record(value) || typeof value.reservationId !== "string" || !value.reservationId
     || typeof value.expiresAt !== "string" || !Number.isFinite(Date.parse(value.expiresAt))) return undefined;
-  const seat = { reservationId: value.reservationId, expiresAt: value.expiresAt };
+  const seat = { reservationId: value.reservationId, expiresAt: value.expiresAt,
+    ...(value.review === true ? { review: true } : value.offer === true ? { offer: true } : {}) };
   const c = value.checkout;
   if (!record(c) || typeof c.operationId !== "string" || !c.operationId
     || typeof c.bookingId !== "string" || !c.bookingId

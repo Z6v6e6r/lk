@@ -75,7 +75,7 @@ test("profile upstream 503 remains 502 and does not masquerade as terminal 503",
 });
 
 const roster = [
-  ["fn_legacy_roster_bridge_response.js", "roster_bridge_response", "a982b0427959ab40e0d79627c6c4f6c16639eddb6d5aa00cdb3bf54fc4a88573"],
+  ["fn_legacy_roster_bridge_response.js", "roster_bridge_response", "2c345547685ad8ab780fce0dfe6609f2bb8ef2819b3e9a49084c1c7059482cca"],
   ["fn_legacy_roster_projection_build.js", "roster_projection_build", "233f406ad9e2660064a23d37f1b5b84d4f37a06968533febab21c81d3a1437b6"],
   ["fn_legacy_roster_projection_ack.js", "roster_projection_ack", "3ab7a8741336a9879803b727722fa65d8522c6e1aa941b18c9476df7041a19dd"],
 ];

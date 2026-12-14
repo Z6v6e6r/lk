@@ -3,7 +3,7 @@ const lkDiagnosticFailure = (statusCode, code) => {
   try {
     if (statusCode !== 503 || msg.req?.method !== "POST" || msg.req.path !== "/lk/subscription-bookings") return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "a982b0427959ab40e0d79627c6c4f6c16639eddb6d5aa00cdb3bf54fc4a88573", upstreamStatus: msg.statusCode });
+    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "2c345547685ad8ab780fce0dfe6609f2bb8ef2819b3e9a49084c1c7059482cca", upstreamStatus: msg.statusCode });
   } catch { /* Observability cannot alter business execution. */ }
 };
 const isObj = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -52,8 +52,12 @@ if (msg._legacyRosterBridge?.command === "MY_ROSTER") {
   const seat = payload.dispatched;
   const checkout = seat?.checkout;
   msg.payload = { legacyGameId, userId: toStr(userId), clientId: toStr(clientId) };
-  if (seat?.reservationId && Date.parse(seat.expiresAt) > Date.now()) {
+  if (typeof payload.waiting === "boolean") msg.payload.waiting = payload.waiting;
+  if (typeof payload.full === "boolean") msg.payload.full = payload.full;
+  if (seat?.reservationId && (seat.review === true || Date.parse(seat.expiresAt) > Date.now())) {
     msg.payload.dispatched = { reservationId: seat.reservationId, expiresAt: seat.expiresAt };
+    if (seat.review === true) msg.payload.dispatched.review = true;
+    else if (seat.offer === true) msg.payload.dispatched.offer = true;
     if (checkout?.operationId && checkout.bookingId && ["TRANSACTION", "SUBSCRIPTION_BOOKING"].includes(checkout.operationType)) {
       msg.payload.dispatched.checkout = { operationId: checkout.operationId, bookingId: checkout.bookingId, operationType: checkout.operationType };
     }
@@ -61,6 +65,13 @@ if (msg._legacyRosterBridge?.command === "MY_ROSTER") {
   return [null, msg];
 }
 
+if (msg._legacyRosterBridge?.command === "DECLINE_OFFER") {
+  if (payload?.declined !== true) return respond(409, "GAME_RESERVATION_UNAVAILABLE", "Предложение недоступно");
+  msg.statusCode = 200;
+  msg.headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
+  msg.payload = { declined: true };
+  return [null, msg];
+}
 const projection = isObj(payload?.projection) ? payload.projection : null;
 const player = isObj(projection?.player) ? projection.player : null;
 const commandId = toStr(payload?.commandId);

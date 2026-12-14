@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { buildExactGraphContract, validateReviewedFlowContract } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
+import { visitLifecycleRuntimeSource } from './subscriptionVisitRuntimeSource.mjs';
 import { withSplitSeat } from './legacySplitReserveSource.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
@@ -43,19 +44,10 @@ function router(source) {
   text = swap(text, start, part(reviewed, start, '  const bookingPaymentType = resolveBookingPaymentType(ctx);'));
   const token = 'if (ctx.step === "token") {';
   text = insert(text, token, part(reviewed, 'if (ctx.step === "quarter_profile" ||', token));
-  const confirm = part(text, 'if (ctx.step === "confirm_transaction_lookup") {', '  msg._verifiedPaymentEvidence = {');
-  const amount = confirm.indexOf('  const amountMinor =');
-  if (amount < 0) throw Error('Missing transaction amount');
-  const replacement = swap(confirm.slice(0, amount), '["bookingId", "bookingIds", "bookings"]',
-    '["bookingId", "bookingIds", "paymentBookingIds", "bookings"]');
-  text = swap(text, confirm, replacement + `  const amounts = [transaction.toPay, transaction.toPayMinor, transaction.amountMinor,
-    transaction.totalAmountMinor, transaction.paidAmountMinor].filter(v => v != null).map(Number);
-  const amountMinor = amounts[0];
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amounts.some(v => v !== amountMinor)
-    || toStr(transaction.currency)?.toUpperCase() !== "RUB") {
-    return fail(409, "Не удалось подтвердить сумму платежа", { code: "LEGACY_PAYMENT_AMOUNT_INVALID" });
-  }
-`);
+  const proofStart = 'if (ctx.step === "confirm_transaction_lookup") {';
+  const proof = part(text, proofStart, 'if (ctx.step === "legacy_pricing_booking") {');
+  const verified = part(read('split_router'), proofStart, 'if (ctx.step === "legacy_pricing_booking") {');
+  text = swap(text, proof, verified);
   return withSplitSeat(text, 'router');
 }
 function gateway(source) {
@@ -68,7 +60,9 @@ function gateway(source) {
   if (position < 0) throw Error('Missing HUB continuation');
   const extra = part(reviewed, '  // The composed HUB has already', '  if (ctx.caller === "split_create_preflight") {');
   const resume = 'if (ctx.step === "managed_join_owner_recovery_find") {';
-  return insert(source.slice(0, position) + extra + source.slice(position), resume,
+  const visit = readFileSync(new URL('./legacyMixedVisit.js',import.meta.url), 'utf8');
+  return 'if (msg._legacyPaymentConfirmTrusted && msg._splitCtx?.cardProof) {\n' +
+    visitLifecycleRuntimeSource() + visit + '\n}\n' + insert(source.slice(0, position) + extra + source.slice(position), resume,
     part(reviewed, 'if (ctx.step === "quarter_rating") {', resume));
 }
 function patch(source) {
@@ -81,7 +75,14 @@ function projection(source) {
   return swap(source, part(source, start, end), part(read('legacy_roster_projection_build'), 'const actorRevisions =', end));
 }
 
+function canonical(source) {
+  const marker = '    verifiedAt: evidence.verifiedAt,';
+  return swap(source, marker, marker + `
+    ...(evidence.paidAt ? { paidAt: evidence.paidAt } : {}),
+    ...(evidence.visit ? { visit: evidence.visit } : {}),`);
+}
 const transforms = {
+  legacy_payment_confirm_canonical_prepare_20260816: canonical,
   e0d7883bc1a9fa8c: patch,
   e92e68bf3f08a70c: prepare,
   '8f7bd5b482fe9763': router,
@@ -97,13 +98,14 @@ const transforms = {
 };
 const expected = {
   "e0d7883bc1a9fa8c": "b1f29244c40739646c2bc3278dc708675808bd8b6207b00fbb6b3c37ff2314ce",
-  "e92e68bf3f08a70c": "d603e5119ef46e3935f9030f5cd5837de82dff61f78c7d40713f1ea2c744c24c",
-  "8f7bd5b482fe9763": "bdf688ce93f8c4b34086cf1a8205ee1d5e2fb4bf8bd3ceec2c4f08b24735c254",
-  "legacy_roster_bridge_prepare_20260816": "eebe194796a05d69ae3538abc9cf3ae37ae5975279e698daa2c7c4807ef945f9",
-  "legacy_roster_bridge_response_20260816": "a982b0427959ab40e0d79627c6c4f6c16639eddb6d5aa00cdb3bf54fc4a88573",
+  "e92e68bf3f08a70c": "b8834ac8b5c82ff68b8ce175bb21d036bf124dbbee84d3e5a9d13835ca36dcea",
+  "8f7bd5b482fe9763": "3ae6dbae664907047a8519613700f0ba4128b634e906dde546777d8a232a7271",
+  "legacy_roster_bridge_prepare_20260816": "25bd5903fd1170aa021958480d97631c755c5123e451838f1f86ac4c81f8d2a8",
+  "legacy_roster_bridge_response_20260816": "2c345547685ad8ab780fce0dfe6609f2bb8ef2819b3e9a49084c1c7059482cca",
   "legacy_roster_bridge_build_20260816": "241ff83675b955e59c2adb77e30e39957d3d47a797e1466e01f176497a400c34",
-  "lk_subscription_booking_router_20260804": "e4bc9fd07e2dcb4c20477780e0c1c800075fa86a42283f3d3e6e7f2595429aa7",
-  "lk_subscription_booking_finalize_20260804": "5e7a67a801b8127ad93834896b6bd7f45dcecc15222477e42fb6681852342321"
+  "lk_subscription_booking_router_20260804": "e1358e77c5930bdd1c04b9c3f0175110f3a00d8b66c0675b7840a57616927e67",
+  "lk_subscription_booking_finalize_20260804": "20aea14773a14f7a79a60a09b6966491407c4b285e6efb77e76fff5cd2428df5",
+  "legacy_payment_confirm_canonical_prepare_20260816": "bc86b6a7a2fe2749dd845fada0072c0c35981fb33e9045545290a5f25c701df1"
 };
 export function composeGameQuarterRelease(liveBytes) {
   if (hash(liveBytes) !== '445bcbee7ff883190789dabad826336c1309eb626abdd93dff5ccb7a470c079c') throw Error('LK1 graph drift');

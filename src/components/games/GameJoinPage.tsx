@@ -1,5 +1,5 @@
-import { SplitSeatRecovery } from "./SplitSeatRecovery";
-import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat } from "../../utils/legacyRosterViewer";
+import { SplitSeatRecovery, SplitOffer } from "./SplitSeatRecovery";
+import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat, seatOffer, viewerQueue } from "../../utils/legacyRosterViewer";
 import { resolveSplitPaymentOccupancy } from "./splitPaymentOccupancy";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -344,7 +344,7 @@ function resolveMyDecision(game: PadelGameRecord | null, profile: UserProfileTyp
   );
   if (inParticipants) return "JOINED";
 
-  const inWaitlist = (game.waitlist ?? []).some(
+  const inWaitlist = viewerQueue(game, profile.id)?.waiting ?? (game.waitlist ?? []).some(
     (player) => Boolean(own && player.id === own) || playerMatchesProfileIdentity(player, myId, myPhone),
   );
   if (inWaitlist) return "WAITLIST";
@@ -381,7 +381,7 @@ function resolveCanonicalReservationId(
   profile: UserProfileType,
 ): string | null {
   const own = canonicalViewerId(game, profile.id);
-  return own ? liveReservations(game).get(own) ?? null : null;
+  return seatOffer(game, profile.id)?.reservationId ?? (own ? liveReservations(game).get(own) ?? null : null);
 }
 
 function resolveMaxPlayers(game: PadelGameRecord): number {
@@ -1369,7 +1369,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       // A waitlist click is never consent to a new payment or a checkout redirect.
       if (target === "waitlist" && (!LEGACY_ROSTER_BRIDGE_ENABLED
         || !freshRecordResult.data || freshRecordResult.error || actualGame.id !== game.id
-        || !isFullForJoin(actualGame, profile?.id) || !resolveWaitlistEnabled(actualGame)
+        || !(viewerQueue(actualGame, profile?.id)?.full ?? isFullForJoin(actualGame, profile?.id)) || !resolveWaitlistEnabled(actualGame)
         || resolveCanonicalReservationId(actualGame, profile) || findMySplitPayment(actualGame, profile))) {
         if (freshRecordResult.data && actualGame.id === game.id) setGame(actualGame);
         setSubmitting(null);
@@ -1409,7 +1409,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
 
       if (!await checkLevel(actualGame, profile.id)) { setSubmitting(null); return; }
 
-      if (target === "join" && LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId && isFullForJoin(actualGame, profile?.id)) {
+      if (target === "join" && LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId && (viewerQueue(actualGame, profile?.id)?.full ?? isFullForJoin(actualGame, profile?.id))) {
         setGame(actualGame);
         setSubmitting(null);
         setDecisionError("Количество свободных мест изменилось. Проверьте условия и повторите запись.");
@@ -2058,7 +2058,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const alreadyJoined = myDecision === "JOINED";
   const splitPaymentGame = isSplitPaymentGame(game);
   const showWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && profile
-    && (myDecision === "WAITLIST" || isFullForJoin(game, profile.id))
+    && (myDecision === "WAITLIST" || (viewerQueue(game, profile.id)?.full ?? isFullForJoin(game, profile.id)))
     && !resolveCanonicalReservationId(game, profile) && !findMySplitPayment(game, profile);
   const splitShareAmount = resolveSplitDisplayShareAmount({
     promoShareAmount: resolvedSplitPromoShareAmount,
@@ -2147,6 +2147,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
 
       <div className="game-section game-join-actions">
+        {profile?.id && <SplitOffer game={game} clientId={profile.id} refresh={setGame} />}
         {profile?.id && dispatchedSeat(game, profile.id) ? (
           <SplitSeatRecovery game={game} clientId={profile.id} refresh={setGame} />
         ) : LEGACY_ROSTER_BRIDGE_ENABLED && Boolean(game.metadata?.canonicalRosterProjection) && profile?.id
@@ -2194,7 +2195,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               && !splitSubscriptionsError
               && splitSubscriptionOptions.length === 0 && (
               <div className="game-empty">
-                Подходящий абонемент не найден
+                Подходящий абонемент не найден<br />
                 <button type="button" className="game-summary-edit-button" disabled={!canPrimaryAction}
                   onClick={() => { void loadSplitSubscriptionOptions(); }}>
                   Проверить снова

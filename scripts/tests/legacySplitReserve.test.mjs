@@ -93,7 +93,7 @@ test('rehearses the exact reviewed graph and changes functions only',
   { skip: !process.env.LK1_QUARTER_SNAPSHOT }, () => {
     const source = readFileSync(process.env.LK1_QUARTER_SNAPSHOT);
     const { candidateBytes, contract } = composeGameQuarterRelease(source);
-    assert.equal(contract.allowedChanges.length, 8);
+    assert.equal(contract.allowedChanges.length, 9);
     const original = JSON.parse(source);
     const reverted = JSON.parse(candidateBytes);
     for (const { id, fields } of contract.allowedChanges) {
@@ -143,10 +143,75 @@ test('a different HUB operation cannot take precedence over the reserved seat', 
 });
 
 test('subscription requests without a HUB key stop before dispatch', () => {
-  const run = handler(`msg._splitCtx = { action:'join', paymentMode:'subscription', gameId:'game',
+  const run = handler(`msg._splitCtx = { action:'join', paymentMode:'subscription', gameId:'game', clientSubscriptionId:'pass',subscriptionVisitCount:1,
     clientId:'client', clientPhone:'7'.padEnd(11,'1'), paymentRef:'ref', exerciseId:'exercise' };
     return [msg];`, 'prepare');
   assert.equal(run({ req, _splitJoinBody: { reservationId } })[1].statusCode, 409);
   assert.equal(run({ req: { ...req, query: { operationId: reservationId } },
     _splitJoinBody: { reservationId } })[0].payload.command, 'SPLIT_CHECKOUT');
+});
+
+test('offer, expired checkout and decline are private and scoped to one seat', async () => {
+  const { seatOffer, dispatchedSeat, parseDispatched } = await import('../../src/utils/legacyRosterViewer.ts');
+  const viewer = { userId: 'player', clientId: 'client', dispatched: parseDispatched({ reservationId, expiresAt, offer: true }) };
+  const game = { [rosterViewer]: viewer };
+  assert.equal(seatOffer(game, 'client').reservationId, reservationId);
+  assert.equal(seatOffer(game, 'other'), null);
+  assert.equal(dispatchedSeat(game, 'client'), null);
+  viewer.dispatched = parseDispatched({ reservationId, expiresAt: '2000-01-01', review: true });
+  assert.equal(dispatchedSeat(game, 'client').review, true);
+  assert.equal(dispatchedSeat(game, 'other'), null);
+  assert.equal(JSON.stringify(game), '{}');
+  const fn = new Function('msg', 'env', readFileSync('scripts/nodered_games_nodes/fn_legacy_roster_bridge_prepare.js', 'utf8'));
+  const invoke = payload => fn({ req: { params: { gameId: 'game' }, headers: {
+    ...req.headers, 'idempotency-key': randomUUID(),
+  } }, payload }, { get: key => flags[key] });
+  const body = { command: 'DECLINE_OFFER', reservationId };
+  assert.deepEqual(invoke(body)[0].payload, body);
+  assert.equal(invoke({ ...body, userId: randomUUID() })[1].statusCode, 400);
+  assert.equal(invoke({ command: 'MY_ROSTER', proofReservationId: reservationId })[1].statusCode, 400);
+});
+
+test('the server status timer can only confirm the already bound payment on loopback', () => {
+  const [m] = router(claim());
+  m.statusCode = 201;
+  m.payload = { bookingId: 'book', transactionId: 'tx', toPayMinor: 1200, paymentUrl: 'https://example.invalid/pay' };
+  const [bind] = router(m);
+  const timers = [];
+  const sent = [];
+  const run = new Function('msg', 'env', 'node', 'setTimeout', withSplitSeat('return [null,msg];', 'router'));
+  const [,reply] = run({ ...bind, statusCode: 200, payload: { reservationId, stage: 'BOUND', expiresAt } },
+    { get: key => key === 'LK1_SPLIT_CONFIRM_LOOPBACK_PORT' ? '1880' : flags[key] },
+    { send: values => sent.push(...values) }, (callback,delay) => timers.push({callback,delay}));
+  assert.equal(reply.statusCode, 201);
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].delay < 151000 && timers[0].delay > 0);
+  timers[0].callback();
+  assert.equal(sent[0].url, 'http://127.0.0.1:1880/lk/games/game/roster-payment-confirm');
+  assert.equal(sent[0].followRedirects, false);
+  assert.equal(sent[0].payload.reservationId, reservationId);
+  assert.equal(sent[0].payload.operationId, 'tx');
+  assert.ok(!sent[0].req && !sent[0].res && !sent[0].headers['X-Phub-Legacy-Roster-Token']);
+});
+
+test('late card result binds the original transaction without a payment URL or a second external POST', () => {
+  for (const step of ['transaction', 'transaction_lookup']) {
+    const [m] = router(claim());
+    m._splitCtx.step = step;
+    m._splitCtx.seat.until = '2000-01-01T00:00:00Z';
+    m.payload = { bookingId: 'b', transactionId: 'tx', toPayMinor: 123, paymentUrl: 'https://example.invalid' };
+    m.statusCode = 201;
+    const [bound] = router(m);
+    assert.equal(bound.payload.result.operationId, 'tx');
+    assert.equal(bound.payload.reservationId, reservationId);
+    const [,reply] = router({ ...bound, statusCode: 200, payload: { reservationId, stage: 'BOUND', expiresAt: m._splitCtx.seat.until } });
+    assert.equal(reply.statusCode, 409);
+    assert.equal(reply.payload.paymentUrl, undefined);
+  }
+  const [m] = router(claim());
+  m._splitCtx.step = 'transaction';
+  m._splitCtx.seat.until = '2000-01-01T00:00:00Z';
+  m.statusCode = 200;
+  const unsafe = handler("msg.method='POST'; return [msg];", 'router');
+  assert.equal(unsafe(m)[1].statusCode, 409);
 });
