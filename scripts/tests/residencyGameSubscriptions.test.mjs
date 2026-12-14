@@ -31,14 +31,8 @@ function client(fetchSubscriptions, fetchProduct = async () => ({ data: { produc
   return module.exports;
 }
 
-function fixture(fetchSubscriptions, fetchProduct) {
-  const { fetchJoinSubscriptions, discoverResidencyGameSubscriptions } = client(
-    options => options?.snapshotOnly ? { data: null } : fetchSubscriptions(options), fetchProduct,
-  );
-  return async (snapshot, visits, current) => {
-    const result = await fetchJoinSubscriptions().catch(() => null);
-    return discoverResidencyGameSubscriptions(result?.data ?? snapshot, visits, current, result?.latest);
-  };
+function fixture(...args) {
+  return client(...args).discoverResidencyGameSubscriptions;
 }
 
 test("an active right is discovered after an older complete list cached no right", async () => {
@@ -71,7 +65,7 @@ test("NEW Residency is a quote candidate only after server product resolution", 
   const load = async () => ({ data: { last: true, content: [row] } });
   for (const resolved of [productId, "another-product", undefined]) {
     const discover = fixture(load, async () => ({ data: { productId: resolved } }));
-    const choices = await discover(cached, [...ordinary, row], () => true);
+    const choices = await discover(cached, [...ordinary, row], () => true, { forJoin: true });
     assert.deepEqual(Array.from(choices, choice => choice.subscriptionId),
       resolved === productId ? ["ordinary", id] : ["ordinary"]);
     if (resolved === productId) assert.equal(choices[1].residencyGameCandidate, true);
@@ -83,7 +77,7 @@ test("inconsistent, held and inactive subscriptions stay out of JOIN discovery",
     { holdUntil: "2099-01-01" }, { status: "EXPIRED" }, { status: "CANCELLED" }]) {
     const row = { ...paid, status: "NEW", ...change };
     const discover = fixture(async () => ({ data: { content: [row] } }));
-    assert.equal((await discover(cached, ordinary, () => true)).length, 1);
+    assert.equal((await discover(cached, ordinary, () => true, { forJoin: true })).length, 1);
   }
 });
 
@@ -96,6 +90,13 @@ test("optional discovery errors and malformed rows preserve ordinary options", a
   }
 });
 
+test("the serving CREATE path still discovers its paid NEW Residency", async () => {
+  const row = { ...paid, status: "NEW" };
+  const discover = fixture(async () => ({ data: { last: true, content: [row] } }));
+  const choices = await discover(cached, ordinary, () => true);
+  assert.deepEqual(Array.from(choices, choice => choice.subscriptionId), ["ordinary", id]);
+});
+
 test("warm JOIN can render ordinary visits while a single fresh read discovers a new Residency", async () => {
   const fresh = Promise.withResolvers();
   let requests = 0;
@@ -106,7 +107,7 @@ test("warm JOIN can render ordinary visits while a single fresh read discovers a
   });
   const result = await api.fetchJoinSubscriptions();
   assert.equal(result.data.content, ordinary);
-  const discovery = api.discoverResidencyGameSubscriptions(result.data, ordinary, () => true, result.latest);
+  const discovery = api.discoverResidencyGameSubscriptions(result.data, ordinary, () => true, { forJoin: true }, result.latest);
   fresh.resolve({ data: { content: [paid] } });
   assert.equal((await discovery)[1].subscriptionId, id);
   assert.equal(requests, 1);
@@ -123,7 +124,11 @@ test("cold JOIN reuses the full list and never falls back through an authorizati
     });
     const result = await api.fetchJoinSubscriptions();
     if (status === 401 || status === 403) assert.equal(result.error.status, status);
-    else assert.equal(result.data.content.length, 2);
+    else {
+      assert.equal(result.data.content.length, 2);
+      const choices = await api.discoverResidencyGameSubscriptions(result.data, ordinary, () => true, { forJoin: true }, result.latest);
+      assert.equal(choices[1].subscriptionId, id);
+    }
     assert.deepEqual(calls, status === 503 ? [1000, "default"] : [1000]);
   }
 });
@@ -131,6 +136,24 @@ test("cold JOIN reuses the full list and never falls back through an authorizati
 test("a full page of visits keeps the first 20 priceable without exceeding the preview contract", async () => {
   const visits = Array.from({ length: 21 }, (_, index) => ({ subscriptionId: 'visit-' + index }));
   const api = client(() => assert.fail("unexpected fetch"));
-  const result = await api.discoverResidencyGameSubscriptions({ content: visits }, visits, () => true);
+  const result = await api.discoverResidencyGameSubscriptions({ content: visits }, visits, () => true, { forJoin: true }, null);
   assert.deepEqual(Array.from(result), visits.slice(0, 20));
+});
+
+test("only a fresh complete list without current plans can expose comparisons", async () => {
+  for (const [data, expected] of [
+    [cached, true], [{ ...cached, last: false }, false], [{ ...cached, totalElements: 2 }, false],
+    [{ ...cached, number: 1 }, false], [{ ...cached, content: [paid], totalElements: 1 }, false],
+    [{ ...cached, content: [{ ...paid, status: "NEW" }], totalElements: 1 }, false],
+    [{ ...cached, content: [{ ...paid, status: "EXPIRED" }], totalElements: 1 }, true],
+    [null, false],
+  ]) {
+    const api = client(async options => options?.fresh ? { data, status: data ? 200 : 503 }
+      : { data: cached, status: 200 });
+    let count = 0;
+    const onNoPlans = () => { count++; };
+    await api.discoverResidencyGameSubscriptions(cached, [], () => true, { onNoPlans });
+    await api.fetchJoinSubscriptions(onNoPlans);
+    assert.equal(count, expected ? 2 : 0);
+  }
 });

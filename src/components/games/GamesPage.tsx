@@ -1,6 +1,10 @@
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
 import { ClubPicker, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
+import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
+import { GamePayerChoice, MatrixPaymentOptions, gameOffers, GameOfferAction, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
+import joinSkin from "./booking-join.css?inline";
+import createSkin from "./booking-create.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -63,6 +67,7 @@ import {
   apiFetchPadelChatsByPhone,
   apiFetchPadelGameChatMessages,
   apiFetchPadelGameRecord,
+  hasSchedulePaymentSupport,
   apiFetchPadelGamesByPhone,
   apiMarkPadelGameChatRead,
   apiPayMasterService,
@@ -4939,7 +4944,7 @@ export default function GamesPage({
   const [promoError, setPromoError] = useState<string | null>(null);
   const [splitSubscriptionsLoading, setSplitSubscriptionsLoading] = useState(false);
   const [splitSubscriptionsError, setSplitSubscriptionsError] = useState<string | null>(null);
-  const [splitSubscriptions, setSplitSubscriptions] = useState<Subscription[]>([]);
+  const [splitSubscriptions, setSplitSubscriptions] = useState<SplitGameSubscription[]>([]);
   const [splitSubscriptionNamesById, setSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [detailsSplitSubscriptionsLoading, setDetailsSplitSubscriptionsLoading] = useState(false);
   const [detailsSplitSubscriptionsError, setDetailsSplitSubscriptionsError] = useState<string | null>(null);
@@ -6644,6 +6649,8 @@ export default function GamesPage({
     bookingPreset.roomName,
   ].filter(Boolean).join(" · ");
   const usePublicCreateWizard = publicCreateEntry && !isBookingPresetMode;
+  const matrixCreate = usePublicCreateWizard && !CLUB_ON_SITE_BOOKING
+    && (import.meta.env.VITE_LK1_MATRIX_CREATE === "1" || import.meta.env.VITE_LK1_CREATE_SCHEDULE === "1");
   const communityAutopublishStationName = useMemo(() => {
     const rawName = isBookingPresetMode ? bookingPreset.studioName : studioName;
     return rawName?.trim() || null;
@@ -7073,14 +7080,16 @@ export default function GamesPage({
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
         const name = resolveSplitSubscriptionDisplayName(subscription, splitSubscriptionNamesById);
-        const balanceLabel = formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
+        const balanceLabel = subscription.residencyGameCandidate ? "Скидка без списания посещения"
+          : formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
         return {
           subscriptionId,
           name,
           balanceLabel,
+          residencyGameCandidate: Boolean(subscription.residencyGameCandidate),
         };
       })
-        .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item));
+        .filter(item => item !== null);
     },
     [splitSubscriptions, splitSubscriptionNamesById],
   );
@@ -7301,6 +7310,18 @@ export default function GamesPage({
         return null;
     }
   };
+  const [createOfferCheck, setCreateOfferCheck] = useState<OfferCheck | null>(null);
+  const [createOffer, setCreateOffer] = useState<GameOffer | null>(null);
+  const matrixCheckout = matrixCreate && !subscriptionUsageShadowEnabled;
+  const selectedOffer = matrixCheckout && splitPaymentSelected && !gameCreationPending ? createOffer : null;
+  const offers = gameOffers(createOfferCheck, splitShareAmount, duration,
+    Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length));
+  const matrixSelectedId = splitPaymentSelected && splitCheckoutMode === "subscription"
+    ? selectedSplitSubscriptionId ?? undefined : null;
+  const matrixQuoteMissing = matrixCheckout && splitPaymentSelected && !gameCreationPending
+    && splitCheckoutMode === "subscription" && (splitSubscriptionsLoading || !matrixSelectedId
+      || !splitSubscriptionPaymentOptions.some(option => option.subscriptionId === matrixSelectedId)
+      || publicSplitPricePreview.bySubscriptionId[matrixSelectedId]?.state !== "available");
   const publicCreateNeedsSplitSubscriptionSelection = Boolean(
     usePublicCreateWizard
     && splitPaymentSelected
@@ -7344,15 +7365,25 @@ export default function GamesPage({
         : "Создать игру"
     );
   const loadSplitSubscriptions = useCallback(async () => {
+    setCreateOfferCheck(null);
     const requestId = splitSubscriptionRequestRef.current + 1;
     splitSubscriptionRequestRef.current = requestId;
+    const auth = readAuthToken();
+    const isCurrent = () => splitSubscriptionRequestRef.current === requestId && readAuthToken() === auth;
+    if (!profileId) {
+      setSplitSubscriptions([]);
+      setSplitSubscriptionNamesById({});
+      setSplitSubscriptionsError(null);
+      setSplitSubscriptionsLoading(false);
+      return;
+    }
 
     setSplitSubscriptionsLoading(true);
     setSplitSubscriptionsError(null);
 
     try {
       const result = await apiFetchSubscriptions();
-      if (splitSubscriptionRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       if (result.error) {
         setSplitSubscriptions([]);
         setSplitSubscriptionNamesById({});
@@ -7361,7 +7392,7 @@ export default function GamesPage({
       }
 
       const subscriptions = Array.isArray(result.data?.content) ? result.data.content : [];
-      const eligible = filterSplitEligibleSubscriptions(
+      const ordinary = excludeDeclaredResidencyFromVisitOptions(filterSplitEligibleSubscriptions(
         subscriptions,
         splitRequiredTypeIds,
         splitRequiredDirectionIds,
@@ -7371,14 +7402,17 @@ export default function GamesPage({
         1,
         duration,
         selectedDate ? formatDateLocalIso(selectedDate) : null,
-      );
+      ));
+      const discovered = discoverResidencyGameSubscriptions(result.data, ordinary, isCurrent, {
+        onNoPlans: () => setCreateOfferCheck({ isCurrent }),
+      });
       const eligibleNameKeys = new Set(
-        eligible
+        ordinary
           .map((item) => normalizeComparableId(item.subscriptionId))
           .filter((value): value is string => Boolean(value)),
       );
 
-      setSplitSubscriptions(eligible);
+      setSplitSubscriptions(ordinary);
       setSplitSubscriptionNamesById((current) => {
         if (eligibleNameKeys.size === 0) return {};
         const next: Record<string, string> = {};
@@ -7391,15 +7425,15 @@ export default function GamesPage({
       });
       setSplitSubscriptionsError(null);
 
-      if (eligible.length > 0) {
+      if (ordinary.length > 0) {
         try {
           const profileResult = await apiFetchProfile();
-          if (splitSubscriptionRequestRef.current !== requestId) return;
+          if (!isCurrent()) return;
 
           const phone = String(profileResult.data?.phone || "").trim();
           if (phone) {
             const names = await Promise.all(
-              eligible.map(async (item) => {
+              ordinary.map(async (item) => {
                 const subscriptionId = String(item.subscriptionId || "").trim();
                 const key = normalizeComparableId(subscriptionId);
                 if (!subscriptionId || !key) return null;
@@ -7410,7 +7444,7 @@ export default function GamesPage({
                 return { key, name };
               }),
             );
-            if (splitSubscriptionRequestRef.current !== requestId) return;
+            if (!isCurrent()) return;
             setSplitSubscriptionNamesById((current) => {
               const next = { ...current };
               names.forEach((entry) => {
@@ -7423,19 +7457,23 @@ export default function GamesPage({
         } catch {
           // intentionally ignore name lookup errors; fallback labels are still usable
         }
+        if (isCurrent()) setSplitSubscriptionsLoading(false);
       }
+      const eligible = await discovered;
+      if (isCurrent()) setSplitSubscriptions(eligible);
     } catch {
-      if (splitSubscriptionRequestRef.current !== requestId) return;
+      if (!isCurrent()) return;
       setSplitSubscriptions([]);
       setSplitSubscriptionNamesById({});
       setSplitSubscriptionsError("Не удалось получить абонементы");
     } finally {
-      if (splitSubscriptionRequestRef.current === requestId) {
+      if (isCurrent()) {
         setSplitSubscriptionsLoading(false);
       }
     }
   }, [
     duration,
+    profileId,
     selectedDate,
     splitRequiredDirectionIds,
     splitRequiredTypeIds,
@@ -8656,9 +8694,9 @@ export default function GamesPage({
         );
         const balanceLabel = subscription.residencyGameCandidate ? "Скидка без списания посещения"
           : formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
-        return { subscriptionId, name, balanceLabel };
+        return { subscriptionId, name, balanceLabel, residencyGameCandidate: Boolean(subscription.residencyGameCandidate) };
       })
-      .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item))
+      .filter(item => item !== null)
   ), [detailsSplitSubscriptions, detailsSplitSubscriptionNamesById]);
   // Roster/status refreshes replace the record object without changing subscription
   // eligibility. Keep the load context stable until actual game conditions change.
@@ -8686,7 +8724,9 @@ export default function GamesPage({
     detailsSplitPaymentMetadata?.directionId,
     detailsSplitPaymentMetadata?.vivaDirectionId,
   ]);
+  const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
   const loadDetailsSplitSubscriptions = useCallback(async () => {
+    setJoinOfferCheck(null);
     if (subscriptionUsageShadowEnabled || !profileId) {
       detailsSplitSubscriptionRequestRef.current += 1;
       setDetailsSplitSubscriptionsLoading(false);
@@ -8711,7 +8751,9 @@ export default function GamesPage({
         return;
       }
 
-      const subscriptionsResult = await fetchJoinSubscriptions();
+      const subscriptionsResult = await fetchJoinSubscriptions(() => {
+        if (isCurrent()) setJoinOfferCheck({ isCurrent });
+      });
       if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setDetailsSplitSubscriptions([]);
@@ -8735,9 +8777,7 @@ export default function GamesPage({
         ]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(
-        subscriptionsResult.data, ordinary, isCurrent, subscriptionsResult.latest,
-      );
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { forJoin: true }, subscriptionsResult.latest);
       setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
@@ -10049,6 +10089,12 @@ export default function GamesPage({
         // A previous CREATE may already own this slot. This branch is permitted
         // only when its next request is a GET of that exact pending operation.
         if (hasPendingCreate?.(profile)) return profile;
+        if (scheduleView && !await hasSchedulePaymentSupport(signal)) {
+          signal.throwIfAborted();
+          setPayError("Сервис оплаты обновляется. Повторите попытку позже. Бронь не создана.");
+          return null;
+        }
+        signal.throwIfAborted();
         setGamePreparationStage("slot");
         const available = await revalidateSelectedSlotForPayment(signal);
         signal.throwIfAborted();
@@ -10067,7 +10113,7 @@ export default function GamesPage({
         setGamePreparationStage(null);
       }
     }
-  }, [resolveCurrentClientProfile, revalidateSelectedSlotForPayment]);
+  }, [resolveCurrentClientProfile, revalidateSelectedSlotForPayment, scheduleView]);
 
   const fetchCommunityAutopublishTargets = useCallback(async (): Promise<CommunityAutopublishTargetsBundle> => {
     if (!ENABLE_GAME_COMMUNITY_AUTOPUBLISH) {
@@ -11030,6 +11076,15 @@ export default function GamesPage({
       setLoadingPay(false);
       return;
     }
+    if (resolvedClientSubscriptionId
+      && splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate)
+      && publicSplitPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.state !== "available"
+      && !hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
+        clientId, clientPhone, clientSubscriptionId: resolvedClientSubscriptionId, spot: 1 })) {
+      setPayError("Цена по резидентству не подтверждена. Обновите условия или выберите оплату картой.");
+      setLoadingPay(false);
+      return;
+    }
     // Split subscription eligibility is calculated for the canonical open-game type.
     // Use the same Viva direction/type for actual booking creation to avoid mismatches.
     const resolvedSplitDirectionId = SPLIT_OPEN_GAME_DIRECTION_ID;
@@ -11420,6 +11475,8 @@ export default function GamesPage({
     activeSplitPaymentPromoConfig,
     splitShareCount,
     splitHasEligibleSubscriptions,
+    splitSubscriptions,
+    publicSplitPricePreview.bySubscriptionId,
     resolvedGameFormat,
     publicCreatePreciseRatingMetadata,
     scheduleView,
@@ -11936,6 +11993,10 @@ export default function GamesPage({
       void submitSplitGamePayment("subscription", selectedSplitSubscriptionId);
       return;
     }
+    if (matrixQuoteMissing) {
+      setPayError("Обновите стоимость выбранного абонемента перед оплатой.");
+      return;
+    }
     if (splitPaymentSelected) {
       if (splitCheckoutMode === "subscription" && splitHasSubscriptionPaymentOptions) {
         if (splitHasSubscriptionPaymentOptions && !selectedSplitSubscriptionId) {
@@ -11951,6 +12012,7 @@ export default function GamesPage({
     void handleMasterServicePay();
   }, [
     gameCreationPending,
+    matrixQuoteMissing,
     splitPaymentSelected,
     splitCheckoutMode,
     splitHasSubscriptionPaymentOptions,
@@ -15433,7 +15495,8 @@ export default function GamesPage({
       );
     }
     return (
-      <div className="app-container game-container game-container-place-step">
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-place-step">
+        {matrixCreate && <style>{createSkin}</style>}
         <div className="page-header">
           <button className="page-back" onClick={() => setStep("create")} type="button">
             ← Назад
@@ -15643,7 +15706,8 @@ export default function GamesPage({
       );
     }
     return (
-      <div className="app-container game-container game-container-time-step">
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-time-step">
+        {matrixCreate && <style>{createSkin}</style>}
         <div className="page-header">
           <button
             className="page-back"
@@ -15891,13 +15955,27 @@ export default function GamesPage({
           </div>
         </div>
 
-        {!CLUB_ON_SITE_BOOKING && usePublicCreateWizard && canProceedToPayment && (
+        {matrixCheckout && splitPaymentAvailable && canProceedToPayment ? (
+          <div className="game-section">
+            <GamePayerChoice split={splitPaymentSelected} court={paymentAmount}
+              count={splitShareCount} share={splitShareAmount}
+              options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
+              onChange={mode => {
+                setCreateOffer(null);
+                setPaymentMode(mode);
+                if (mode === "self") setIsPrivate(false);
+              }} />
+            {splitSubscriptionsLoading && <div role="status">Проверяем доступные абонементы...</div>}
+            {splitSubscriptionsError && <div role="alert" className="game-pay-error">{splitSubscriptionsError}</div>}
+          </div>
+        ) : !CLUB_ON_SITE_BOOKING && usePublicCreateWizard && canProceedToPayment && (
           <>
             <div className="game-section">
               <div className="team-card game-create-payment-card">
-                <div className="game-card-title">Кто оплачивает корт?</div>
+                <div className="game-card-title">{matrixCreate ? "Кто оплачивает игру?" : "Кто оплачивает корт?"}</div>
                 <button
                   type="button"
+                  aria-pressed={matrixCreate ? splitPaymentSelected : undefined}
                   className={`game-payment-choice-card game-payment-choice-card--payer game-payment-choice-card--with-price-preview ${splitPaymentSelected ? "selected" : ""}`}
                   onClick={(event) => {
                     const target = event.target;
@@ -15910,7 +15988,7 @@ export default function GamesPage({
                 >
                   <span className="game-payment-choice-radio" aria-hidden="true" />
                   <span className="game-payment-choice-copy">
-                    <strong>Каждый платит за себя</strong>
+                    <strong>{matrixCreate ? "Плачу за себя" : "Каждый платит за себя"}</strong>
                     <span className="game-payment-choice-description">{publicCreateSplitPaymentDescription}</span>
                     <span className="game-payment-choice-tag game-payment-choice-tag--accent">
                       <svg
@@ -15950,6 +16028,7 @@ export default function GamesPage({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={matrixCreate ? !splitPaymentSelected : undefined}
                   className={`game-payment-choice-card game-payment-choice-card--payer ${!splitPaymentSelected ? "selected" : ""}`}
                   onClick={() => {
                     setPaymentMode("self");
@@ -15958,7 +16037,7 @@ export default function GamesPage({
                 >
                   <span className="game-payment-choice-radio" aria-hidden="true" />
                   <span className="game-payment-choice-copy">
-                    <strong>Я оплачиваю весь корт</strong>
+                    <strong>{matrixCreate ? "Плачу за всех" : "Я оплачиваю весь корт"}</strong>
                     <span className="game-payment-choice-description">{publicCreateFullCourtDescription}</span>
                     <span className="game-payment-choice-tag game-payment-choice-tag--muted">
                       <svg
@@ -17176,8 +17255,11 @@ export default function GamesPage({
         { key: "result", label: "Результат", disabled: !canCurrentUserAccessResultTab },
       ];
 
+    const matrixJoin = !CLUB_ON_SITE_BOOKING && (import.meta.env.VITE_LK1_MATRIX_JOIN === "1"
+      || import.meta.env.VITE_LK1_CREATE_SCHEDULE === "1");
     return (
-      <div className="app-container game-container">
+      <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container">
+        {matrixJoin && <style>{joinSkin}</style>}
         {levelOnboardingDialog}
         <div className="page-header">
           <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
@@ -17758,6 +17840,18 @@ export default function GamesPage({
                   >
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
+                ) : matrixJoin ? (
+                  <div ref={pricePanel}>
+                    <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
+                      key={JSON.stringify([gameRecordId, profileId])}
+                      options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
+                      count={detailsSplitShareCount} share={detailsSplitShareAmount}
+                      loading={detailsSplitSubscriptionsLoading} error={detailsSplitSubscriptionsError}
+                      disabled={!canCurrentUserJoinSplitGameInDetails} busy={joiningSplitPayment}
+                      full={!detailsHasFreeSlots}
+                      onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
+                      onJoin={(mode, id) => { void handleSplitJoinCurrentUserFromDetails(mode, id); }} />
+                  </div>
                 ) : (
                   <div ref={pricePanel} className="game-join-split-pay-actions">
                     {detailsSplitSubscriptionsLoading && (
@@ -17970,7 +18064,8 @@ export default function GamesPage({
   }
 
   return (
-    <div className={scheduleView ? "game-schedule-wizard" : "app-container game-container"}>
+    <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className={scheduleView ? "game-schedule-wizard" : "app-container game-container"}>
+      {matrixCreate && <style>{createSkin}</style>}
       {scheduleView ? (
         <ScheduleHeader title="Создание игры" busy={loadingPay} summary={scheduleSummary} back={() => setStep("time")} />
       ) : (
@@ -18505,7 +18600,7 @@ export default function GamesPage({
           </div>
         )}
 
-        {usePublicCreateWizard && splitPaymentSelected && (
+        {!matrixCheckout && usePublicCreateWizard && splitPaymentSelected && (
           <div className="team-card game-create-payment-method-card">
             <div className="game-card-title">{scheduleView ? "Стоимость участия" : "Способ оплаты записи"}</div>
             {splitSubscriptionPaymentOptions.map((option) => (
@@ -18561,14 +18656,27 @@ export default function GamesPage({
         )}
 
         {showInlinePaymentSection && (
-          <div className="game-payment-stack">
-            {scheduleView && !splitPaymentSelected && (
+          <div className={matrixCheckout ? "matrix-payment" : "game-payment-stack"}>
+            {matrixCheckout && (
               <>
-                <h2 className="game-schedule-settings-heading">Стоимость участия</h2>
-                <div className="game-schedule-option schedule-total">
-                  <span><strong>Оплата всего корта</strong><small>Остальным игрокам платить не нужно</small></span>
-                  <strong className="game-schedule-payer-price">{scheduleCourtPrice}</strong>
-                </div>
+                <MatrixPaymentOptions wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
+                  count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
+                  options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
+                  disabled={loadingPay || splitSubscriptionsLoading && splitPaymentSelected}
+                  offers={offers} offer={selectedOffer} onOffer={setCreateOffer}
+                  selected={matrixSelectedId}
+                  onChange={id => {
+                    setCreateOffer(null);
+                    setSplitCheckoutMode(id ? "subscription" : "one_time");
+                    if (id) setSelectedSplitSubscriptionId(id);
+                  }} />
+                {shouldShowPublicSplitPaymentAvailabilityLabel && <div role="status">{splitPaymentAvailabilityLabel}</div>}
+                {splitPaymentSelected && !splitSubscriptionsLoading && (
+                  <button type="button" className="game-summary-edit-button" disabled={loadingPay}
+                    onClick={() => { void loadSplitSubscriptions().then(publicSplitPricePreview.refresh); }}>
+                    Обновить стоимость по подпискам
+                  </button>
+                )}
               </>
             )}
             <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
@@ -18634,8 +18742,10 @@ export default function GamesPage({
                 <div className={`game-create-progress-track${gameCreationPending && !loadingPay ? " is-paused" : ""}`} aria-hidden="true" />
               </div>
             )}
+            {selectedOffer ? <GameOfferAction selected={selectedOffer} offers={offers} check={createOfferCheck}
+              disabled={!canProceedToPayment || loadingPay || subscriptionUsageShadow.busy} /> :
             <button
-              className={`game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
+              className={matrixCheckout ? "matrix-confirm" : `game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
               onClick={() => {
                 if (subscriptionUsageShadowEnabled) {
                   handleCreateSubmit();
@@ -18656,18 +18766,26 @@ export default function GamesPage({
               disabled={!canProceedToPayment
                 || loadingPay
                 || subscriptionUsageShadow.busy
+                || matrixQuoteMissing
                 || (!subscriptionUsageShadowEnabled && publicCreateNeedsSplitSubscriptionSelection)}
             >
-              <span className="game-submit-main" aria-live="polite">
-                {subscriptionUsageShadowEnabled
-                  ? subscriptionUsageShadow.busy
-                    ? "Проверяем ограничения..."
-                    : "Проверить создание без бронирования"
-                  : CLUB_ON_SITE_BOOKING || usePublicCreateWizard ? publicCreateFinalSubmitTitle : paymentSubmitTitle}
-              </span>
-              <span className="game-submit-meta">{paymentStationCourt}</span>
-              <span className="game-submit-meta">{paymentTimeRange}</span>
-            </button>
+              {matrixCheckout ? (
+                <span aria-live="polite">{matrixQuoteMissing && !loadingPay
+                  ? "Выберите доступный способ оплаты" : publicCreateFinalSubmitTitle}</span>
+              ) : (
+                <>
+                  <span className="game-submit-main" aria-live="polite">
+                    {subscriptionUsageShadowEnabled
+                      ? subscriptionUsageShadow.busy
+                        ? "Проверяем ограничения..."
+                        : "Проверить создание без бронирования"
+                      : CLUB_ON_SITE_BOOKING || usePublicCreateWizard ? publicCreateFinalSubmitTitle : paymentSubmitTitle}
+                  </span>
+                  <span className="game-submit-meta">{paymentStationCourt}</span>
+                  <span className="game-submit-meta">{paymentTimeRange}</span>
+                </>
+              )}
+            </button>}
             {IS_DEV_RELEASE_CHANNEL && !subscriptionUsageShadowEnabled && (
               <A3PayGameCreateDemo
                 amountLabel={a3PayDemoAmountLabel}
