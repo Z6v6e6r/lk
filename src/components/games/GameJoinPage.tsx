@@ -1075,7 +1075,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest);
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { forJoin: true }, subscriptionsResult.latest);
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;

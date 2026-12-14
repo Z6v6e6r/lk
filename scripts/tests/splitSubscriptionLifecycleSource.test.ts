@@ -16,7 +16,7 @@ test("create preserves lifecycle checks and joins delegate balances and lifecycl
   assert.match(gamesSource, /Не удалось определить доступный абонемент\. Обновите список и попробуйте снова\./);
   for (const source of [gamesSource, standaloneJoinSource]) {
     assert.match(source, /const ordinary\s*=\s*excludeDeclaredResidencyFromVisitOptions\(filterSplitCategoryCompatibleSubscriptions\s*\(/);
-    assert.match(source, /discoverResidencyGameSubscriptions\(subscriptionsResult.data, ordinary, isCurrent, \{ activeOnly: true \}, subscriptionsResult\.latest\)/);
+    assert.match(source, /discoverResidencyGameSubscriptions\(subscriptionsResult.data, ordinary, isCurrent, \{ forJoin: true \}, subscriptionsResult\.latest\)/);
     assert.match(source, /createJoinSubscriptionPriceTarget/);
     assert.match(source, /<JoinSubscriptionOptions/);
     assert.match(source, /Сначала проверьте стоимость и лимиты по выбранной подписке/);
