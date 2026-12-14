@@ -27,7 +27,8 @@ function exactPass(pass: TournamentVivaProduct) {
 
 // Reject conflicting rights before either payment form can display them.
 // Absence of optional owner fields does not prove a right to use the pass.
-export function hasVisitOwnerConflict(checkout: TournamentVivaCheckout) {
+export function rejectEventCheckout(checkout: TournamentVivaCheckout) {
+  if (checkout.privateCatalogVerified === false) return true;
   const actor = checkout.profile?.id;
   return checkout.clientSubscriptions.some(pass => {
     const raw = record(pass.raw);
@@ -41,8 +42,7 @@ export function hasVisitOwnerConflict(checkout: TournamentVivaCheckout) {
 // a partial response or a filtered promo tariff into a selectable service.
 export function eventTariffs(checkout: TournamentVivaCheckout, eventKey: string, visible: TournamentVivaProduct[]) {
   const { subscriptions, oneTimes, purchasedProducts, clientSubscriptions } = checkout;
-  if (hasVisitOwnerConflict(checkout)) return [];
-  if (!subscriptions.length) return visible;
+  if (rejectEventCheckout(checkout)) return [];
   if (!eventKey || checkout.exercise.id !== eventKey || checkout.verifiedExerciseId !== eventKey
     || !checkout.privateCatalogVerified || !checkout.profile?.id || checkout.customPricing || checkout.tariffErrors?.length
     || oneTimes.length !== 1 || !visible.includes(oneTimes[0])

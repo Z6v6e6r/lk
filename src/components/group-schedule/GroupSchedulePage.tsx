@@ -2,7 +2,7 @@ import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matr
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { eventTariffs, hasVisitOwnerConflict, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
 import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { BookingChoices } from "../booking-ui/BookingChoices";
 import groupSkin from "../booking-ui/group.css?inline";
@@ -651,7 +651,7 @@ function GroupScheduleDetails({
     const pending = clientId ? pendingGroupVisit(clientId, training.id) : null;
     setPendingVisit(pending);
     setRegistration(pending ? null : registrationResult.data ?? null);
-    if (checkoutResult.error || !checkoutResult.data || (MATRIX_GROUP && hasVisitOwnerConflict(checkoutResult.data))) {
+    if (checkoutResult.error || !checkoutResult.data || (MATRIX_GROUP && rejectEventCheckout(checkoutResult.data))) {
       setCheckout(null);
       setCheckoutLoadError(getErrorMessage(checkoutResult.error, "Не удалось получить способы записи."));
     } else {

@@ -178,7 +178,8 @@ test("only complete private catalog reads can separate offers from booking tarif
   const ok = (data: unknown) => ({ data, status: 200, error: null });
   const service = { id: "service" };
   const offer = { id: "offer" };
-  for (const probe of ["complete", "owned", "unread", "partial", "malformed", "public", "services-page", "offers-page"]) {
+  for (const probe of ["complete", "owned", "unread", "partial", "malformed", "public", "services-page", "offers-page",
+    "services-page-empty-catalog", "offers-empty-page", "empty-catalog"]) {
     const exercise = { id: "event", availableClientSubscriptions: probe === "unread" ? undefined : [],
       availableClientOneTimes: probe === "owned" ? [service] : [] };
     const reads = { exerciseId: "event", profile: ok(profile), exercise: ok(probe === "public" ? null : exercise) };
@@ -195,9 +196,10 @@ test("only complete private catalog reads can separate offers from booking tarif
         assert.equal(options.method, "GET");
         assert.equal(options.auth, true);
         const services = url.includes("/one-times");
-        if (probe === (services ? "services-page" : "offers-page")) {
-          return ok({ content: [services ? service : offer], last: false, totalElements: 2 });
+        if (services ? probe.startsWith("services-page") : probe.startsWith("offers-")) {
+          return ok({ content: probe === "offers-empty-page" ? [] : [services ? service : offer], last: false, totalElements: 2 });
         }
+        if (!services && probe.endsWith("empty-catalog")) return ok([]);
         return services ? ok([service]) :
           { ...ok(probe === "malformed" ? [offer, null] : [offer]), status: probe === "partial" ? 206 : 200 };
       },
@@ -205,8 +207,10 @@ test("only complete private catalog reads can separate offers from booking tarif
     const { data } = await vm.runInNewContext(code +
       '\nexports.apiFetchTournamentVivaCheckout("event", {reads})', context);
     assert.equal(data.oneTimes[0], service);
-    assert.equal(data.subscriptions[0], offer);
+    assert.equal(data.subscriptions[0], probe.includes("empty") ? undefined : offer);
     assert.equal(data.verifiedExerciseId, "event");
-    assert.equal(data.privateCatalogVerified, probe === "complete" ? true : undefined, probe);
+    const verified = ["complete", "empty-catalog"].includes(probe) ? true
+      : probe.includes("page") || ["partial", "malformed"].includes(probe) ? false : undefined;
+    assert.equal(data.privateCatalogVerified, verified, probe);
   }
 });

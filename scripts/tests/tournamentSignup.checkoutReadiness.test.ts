@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { hasVisitOwnerConflict } from "../../src/components/booking-matrix/nativeQuote.ts";
+import { rejectEventCheckout } from "../../src/components/booking-matrix/nativeQuote.ts";
 
 const pageSource = fs.readFileSync(
   "src/components/tournament-signup/TournamentSignupPage.tsx",
@@ -163,7 +163,7 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
     let requests = 0;
     const pending: Promise<void>[] = [];
     const common = {
-      MATRIX_TOURNAMENT: result.data === conflicting, hasVisitOwnerConflict,
+      MATRIX_TOURNAMENT: result.data === conflicting, rejectEventCheckout,
       subscriptionUsageShadowEnabled: false, canRegister: true, isAuthenticated: true, isRestoringSession: false,
       setCheckoutPreparedFor: (key: string | null) => { state.checkoutPreparedFor = key; },
       setCheckout: (value: null) => { state.checkout = value; },
