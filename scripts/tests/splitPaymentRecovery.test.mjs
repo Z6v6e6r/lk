@@ -36,6 +36,8 @@ const GAME_ADMISSION = {
   router: { source: 'c6b64c70e57cefe2557296569f387a11c0767b89ae4357c9935aa3872fa456fa', business: 'e8ff2c1e8454a870564588d4e768aea396936e57ba8f672a770ac2396328f612' },
 };
 
+const SPLIT_RECEIPTS = { router: { source: '9c1fdc046f8898537f291fa9665dd1a693e1015dc4bd29ed8e0591b281f499f8', business: '20a6a6225dc3e8e08cf71607bb979961a41771bf0355c95331365e3742b6c01d' } };
+
 class FixedDate extends Date {
   constructor(...args) { super(...(args.length ? args : ['2026-07-27T12:20:00.000Z'])); }
   static now() { return Date.parse('2026-07-27T12:20:00.000Z'); }
@@ -67,8 +69,8 @@ test('split-payment business preimages and observer candidates remain separately
   for (const [key, [, livePreimage, candidate]] of Object.entries(SOURCES)) {
     assert.notEqual(candidate, livePreimage, key);
     const current = source(key);
-    const currentBusiness = GAME_ADMISSION[key]?.business || MIDNIGHT_BOUNDARY_CANDIDATES[key]?.business || QUARTER_OWNER_CANDIDATES[key]?.business || candidate;
-    assert.equal(crypto.createHash('sha256').update(current).digest('hex'), GAME_ADMISSION[key]?.source || MIDNIGHT_BOUNDARY_CANDIDATES[key]?.source || QUARTER_OWNER_CANDIDATES[key]?.source || DIAGNOSTIC_CANDIDATES[key] || candidate, key);
+    const currentBusiness = SPLIT_RECEIPTS[key]?.business || GAME_ADMISSION[key]?.business || MIDNIGHT_BOUNDARY_CANDIDATES[key]?.business || QUARTER_OWNER_CANDIDATES[key]?.business || candidate;
+    assert.equal(crypto.createHash('sha256').update(current).digest('hex'), SPLIT_RECEIPTS[key]?.source || GAME_ADMISSION[key]?.source || MIDNIGHT_BOUNDARY_CANDIDATES[key]?.source || QUARTER_OWNER_CANDIDATES[key]?.source || DIAGNOSTIC_CANDIDATES[key] || candidate, key);
     if (DIAGNOSTIC_CANDIDATES[key]) {
       assert.ok(current.includes(`sourceHash: "${currentBusiness}"`), key);
       const marker = key === 'join' ? 'const TOKEN_URL_DEFAULT' : 'const ADMIN_API';

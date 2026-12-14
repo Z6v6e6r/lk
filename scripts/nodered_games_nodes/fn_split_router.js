@@ -3,7 +3,7 @@ const lkDiagnostic = (fields = {}) => {
   try {
     if (msg._gameCreateOwner || msg._quarterCreateCapability) return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "split_router", { sourceHash: "e8ff2c1e8454a870564588d4e768aea396936e57ba8f672a770ac2396328f612", ...fields });
+    global.get("lkDiagnostics")?.observe(msg, "split_router", { sourceHash: "20a6a6225dc3e8e08cf71607bb979961a41771bf0355c95331365e3742b6c01d", ...fields });
   } catch { /* Observability cannot alter business execution. */ }
 };
 lkDiagnostic({ code: "STAGE_ENTER" });
