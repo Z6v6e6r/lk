@@ -196,6 +196,7 @@ function paymentOptions(overrides = {}) {
     && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
+    matrixFull: false, matrixPanel: null,
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
@@ -302,6 +303,7 @@ test("booking callback forwards the promo unchanged and cannot bypass trial elig
   for (const blocked of [false, true]) {
     const calls = [];
     const complete = callback("completeRegistration", {
+    MATRIX_GROUP: false, readAuthToken: () => null,
       pendingGroupVisit: () => null, beginGroupVisit, endGroupVisit,
       admissionRef: { current: { detail: training } }, checkLevel: async () => true, registrationRequestIdRef: { current: 1 },
       subscriptionUsageShadowEnabled: false, selectedId: training.id,
@@ -943,6 +945,7 @@ test("double click and reopening a pending group visit cannot submit a second bo
   let finish;
   const submitted = new Promise(resolve => { finish = resolve; });
   const complete = callback("completeRegistration", {
+    MATRIX_GROUP: false, readAuthToken: () => null,
     subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
     admissionRef: { current: { detail: training } }, checkLevel: async () => true, registrationRequestIdRef: { current: 1 }, isGroupScheduleTournament: () => false,
     beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
@@ -965,4 +968,13 @@ test("double click and reopening a pending group visit cannot submit a second bo
   assert.equal(pendingGroupVisit(profile.id, "other"), null);
   forgetGroupVisit(visit);
   assert.equal(pendingGroupVisit(profile.id, training.id), null);
+});
+
+test("native booking retains promo access and does not overlap pending visits", () => {
+  const panel = require("react").createElement("section", { className: "matrix-payment" });
+  const html = renderToStaticMarkup(paymentOptions({ matrixPanel: panel }));
+  assert.match(html, /matrix-payment/);
+  assert.match(html, /Есть промокод/);
+  assert.doesNotMatch(html, /class="tournament-signup-payment-option"/);
+  assert.equal(paymentOptions({ awaitingVisit: true, matrixPanel: panel }), false);
 });
