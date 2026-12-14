@@ -10629,7 +10629,8 @@ export default function GamesPage({
             setGameRecordError(null);
           }
 
-          if (shouldSkipRecentPaidGameBackgroundSync(fetchedRecord)) {
+          if (fetchedRecord.metadata?.schedulePaymentVersion === 1
+            || shouldSkipRecentPaidGameBackgroundSync(fetchedRecord)) {
             return;
           }
 
@@ -11298,6 +11299,7 @@ export default function GamesPage({
         vivaExerciseId: paymentResult.data.exerciseId,
         exerciseId: paymentResult.data.exerciseId,
         source: "games_split_widget",
+        ...(scheduleView && paymentResult.data.paymentUrl ? { schedulePaymentVersion: 1 } : {}),
         gameFormat: resolvedGameFormat,
         ...buildGameOptionalMetadataFields({
           gameTitle: gameTitleDraft,
@@ -11421,6 +11423,7 @@ export default function GamesPage({
     splitHasEligibleSubscriptions,
     resolvedGameFormat,
     publicCreatePreciseRatingMetadata,
+    scheduleView,
     buildCommunityAutopublishMetadata,
     validateGamePublicationFields,
     prepareGamePayment,
@@ -11527,7 +11530,18 @@ export default function GamesPage({
       return;
     }
 
+    if (scheduleView && gameCreationRef.current) {
+      setPayError("Проверьте предыдущую попытку оплаты в личном кабинете.");
+      setLoadingPay(false);
+      return;
+    }
+    const selfController = new AbortController();
+    const selfSession = readAuthToken();
+    if (scheduleView) gameCreationRef.current = selfController;
+    const staleSelfCheckout = () => scheduleView && (gameCreationRef.current !== selfController
+      || selfController.signal.aborted || readAuthToken() !== selfSession);
     const paymentResult = await apiPayMasterService({
+      scheduleCheckout: scheduleView ? { canSubmit: () => !staleSelfCheckout(), signal: selfController.signal } : undefined,
       date: fromDate,
       fromTime,
       toTime,
@@ -11541,6 +11555,7 @@ export default function GamesPage({
       promoCode: promoCodeApplied,
     });
 
+    if (staleSelfCheckout()) { setLoadingPay(false); return; }
     if (paymentResult.data?.toPay && paymentResult.data.toPay > 0) {
       setSlotPrice(paymentResult.data.toPay);
     }
@@ -11763,6 +11778,7 @@ export default function GamesPage({
           vivaExerciseId: resolvedExerciseId,
         },
         payment: {
+          ...(scheduleView ? { transactionId: paymentResult.data.transactionId } : {}),
           amount: resolvedPaymentAmount,
           paymentUrl: paymentResult.data.paymentUrl,
           paymentMethod: "WIDGET",
@@ -11791,6 +11807,7 @@ export default function GamesPage({
           exerciseId: resolvedExerciseId,
           vivaExerciseId: resolvedExerciseId,
           source: "games_widget",
+          ...(scheduleView ? { schedulePaymentVersion: 1 } : {}),
           promoCode: promoCodeApplied,
           promoDiscount: promoDiscountAmount,
           gameFormat: resolvedGameFormat,
@@ -11805,6 +11822,22 @@ export default function GamesPage({
       };
 
       savePendingPaidGameDraft(paymentRef, draftPayload, resolvedBookingIds);
+      if (scheduleView) {
+        if (!draftPayload.payment.transactionId || !resolvedExerciseId || resolvedBookingIds.length !== 1
+          || !clientId || !(resolvedPaymentAmount > 0)) {
+          setPayError("Не удалось проверить данные платежа. Проверьте бронь в личном кабинете перед повторной попыткой.");
+          setLoadingPay(false);
+          return;
+        }
+        const saved = await persistServerGameDraftBeforeRedirect(paymentRef, draftPayload, resolvedBookingIds);
+        if (staleSelfCheckout()) { setLoadingPay(false); return; }
+        if (!saved.record) {
+          setPayError("Не удалось подтвердить сохранение игры. Проверьте бронь в личном кабинете перед повторной попыткой.");
+          setLoadingPay(false);
+          return;
+        }
+        upsertGameRecordInStores(saved.record, { communityMode: "upsert" });
+      }
       enqueuePendingPaymentSync(paymentRef, resolvedBookingIds, "pay_click");
 
       if (!navigateToExternalUrl(paymentResult.data.paymentUrl)) {
@@ -11849,6 +11882,7 @@ export default function GamesPage({
     createMaxPlayers,
     resolvedGameFormat,
     publicCreatePreciseRatingMetadata,
+    scheduleView,
     buildCommunityAutopublishMetadata,
     validateGamePublicationFields,
     prepareGamePayment,
@@ -12355,6 +12389,28 @@ export default function GamesPage({
     setGameRecordError(null);
 
     try {
+      if (activeGameRecord?.metadata?.schedulePaymentVersion === 1) {
+        const ref = String(activeGameRecord.metadata.paymentRef ?? "").trim();
+        if (ref) {
+          const result = await processPendingPaymentSyncQueue({
+            forcePaymentRef: ref,
+            forceBookingIds: activeGameRecord.booking?.bookingIds ?? [],
+            source: "games_callback",
+            maxItems: 1,
+          });
+          const confirmed = result.resolved.find((item) => item.paymentRef === ref)?.record;
+          if (confirmed?.id === activeGameRecord.id && confirmed.status === "PAID" && confirmed.payment?.paid === true) {
+            upsertGameRecordInStores(confirmed, { communityMode: "if_exists" });
+            setGamePaid(true);
+            setGameRecordStatus("PAID");
+            setRetryingPayment(false);
+            return;
+          }
+        }
+        setGameRecordError("Подтверждение оплаты ещё не получено. Проверьте статус позднее.");
+        setRetryingPayment(false);
+        return;
+      }
       const vivaStatus = await resolveGamePaymentByVivaBookings(
         activeGameRecord,
         gamePaymentUrl,
@@ -17776,7 +17832,8 @@ export default function GamesPage({
                 type="button"
                 disabled={retryingPayment}
               >
-                {retryingPayment ? "Проверяем оплату..." : "Оплатить"}
+                {retryingPayment ? "Проверяем оплату..."
+                  : activeGameRecord?.metadata?.schedulePaymentVersion === 1 ? "Проверить оплату" : "Оплатить"}
               </button>
               {isCurrentUserOrganizerOfActiveGame && !confirmCancelUnpaidGame && (
                 <button

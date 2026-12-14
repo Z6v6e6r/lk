@@ -3193,6 +3193,7 @@ export interface PadelGameRecordPayload {
     vivaExerciseId?: string | null;
   };
   payment: {
+    transactionId?: string;
     amount: number | null;
     paymentUrl: string | null;
     paymentMethod: "WIDGET";
@@ -6618,6 +6619,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
 
     return {
       id: directId,
+      tenantKey: pickString(payload, ["tenantKey"]) ?? (dataPayload ? pickString(dataPayload, ["tenantKey"]) : null),
       revision: Number.isSafeInteger(revision) && Number(revision) > 0 ? Number(revision) : null,
       inviteUrl: inviteUrl ?? null,
       status: status ?? null,
@@ -9922,6 +9924,7 @@ interface MasterServicePriceParams {
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
+  scheduleCheckout?: { canSubmit: () => boolean; signal: AbortSignal };
   clientId?: string | null;
   clientPhone?: string | null;
   baseRedirectUrl?: string | null;
@@ -10337,18 +10340,23 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     ...(promoCode ? { promoCode } : {}),
   };
 
+  if (params.scheduleCheckout && !params.scheduleCheckout.canSubmit()) {
+    return { data: null, error: { status: 409, message: "Условия оплаты изменились" }, status: 409 as ApiStatus };
+  }
   const payResult = await request<unknown>(
     basePayUrl,
     {
       method: "POST",
       auth: true,
-      retries: 1,
+      retries: params.scheduleCheckout ? 0 : 1,
+      signal: params.scheduleCheckout?.signal,
       body: JSON.stringify(primaryPayPayload),
     },
   );
 
   if (payResult.error) {
-    if (oneTimeIds.length > 0) {
+    // A lost response is not proof that the booking failed.
+    if (!params.scheduleCheckout && oneTimeIds.length > 0) {
       const primaryOneTimeId = oneTimeIds[0];
       const clientPhone = params.clientPhone?.trim() || null;
       const txPayloads: Record<string, unknown>[] = [
@@ -10474,6 +10482,11 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
 
   return {
     data: {
+      // A master-service id is not a transaction id. Only use explicit transaction fields.
+      transactionId: isRecord(payResult.data)
+        ? pickString(payResult.data, ["transactionId", "transactionUuid"])
+          ?? pickSplitPaymentTransactionId(payResult.data.transaction) ?? undefined
+        : undefined,
       paymentUrl,
       toPay,
       bookingIds,

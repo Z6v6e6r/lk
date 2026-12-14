@@ -168,3 +168,35 @@ test("draft persistence fails closed when readback never matches", async () => {
   assert.equal(result.record, null);
   assert.match(result.error ?? "", /не подтвердил сохранение/i);
 });
+
+test("schedule requires recoverable, exact quarter and payment data before redirect", async () => {
+  const range = { minGrade: "D+", maxGrade: "D+", minLevel: 2, maxLevel: 3 };
+  for (const payMode of ["self", "split"] as const) {
+    const settings = { payMode, minRating: "D+", maxRating: "D+" };
+    const metadata = { ...payload.metadata, ratingRangePrecise: range, schedulePaymentVersion: 1,
+      ...(payMode === "self" ? { scheduleTransactionBound: true } : {
+        splitPayment: { payments: [{ role: "ORGANIZER", transactionId: "tx", bookingId, paymentRef,
+          clientId: payload.organizer.id, status: "PAYMENT_PENDING", amount: payload.payment.amount }] },
+      }),
+    };
+    const payment = { ...payload.payment, ...(payMode === "self" ? { transactionId: "transaction" } : {}) };
+    const booking = { ...payload.booking, exerciseId: "exercise" };
+    const expected = { ...payload, settings, metadata, payment, booking };
+    const saved = { ...record, ...expected, revision: 1, tenantKey: "test", updatedAt: "2026-12-14T00:00:00Z" };
+    for (const change of [
+      {}, { revision: null }, { tenantKey: null }, { settings: { ...settings, minRating: "D" } },
+      { metadata: payload.metadata }, { metadata: { ...metadata, ratingRangePrecise: { ...range, minLevel: 1 } } },
+      ...(payMode === "self" ? [{ metadata: { ...metadata, scheduleTransactionBound: false } },
+        { booking: { ...booking, exerciseId: "other" } }, { payment: { ...payment, amount: 1 } }] : [{ metadata: { ...metadata, splitPayment: null } }]),
+    ]) {
+      let writes = 0;
+      const result = await persistServerGameDraftWithReadback(paymentRef, expected, [bookingId], {
+        createDraft: async () => { writes++; return ok(record); },
+        lookupDraft: async () => ok({ ...saved, ...change }),
+        readbackDelaysMs: [0, 0],
+      });
+      assert.equal(writes, 1);
+      assert.equal(Boolean(result.record), Object.keys(change).length === 0);
+    }
+  }
+});
