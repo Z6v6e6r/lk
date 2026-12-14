@@ -91,7 +91,7 @@ export function guestEventPrice(checkout: TournamentVivaCheckout | null, eventKe
 // again, guess a discount from a title, or turn a missing quote into zero.
 export function gameBenefit(options: { subscriptionId: string; verifiedProductId?: string }[], prices: Record<string, SubscriptionPricePreview>,
   baseMinor: number, duration: number): { id: string; option: PaymentOption } | null {
-  if (options.length !== 1 || !positiveMinor(baseMinor) || !positiveMinor(duration)) return null;
+  if (options.length !== 1 || !positiveMinor(baseMinor) || ![60, 90, 120].includes(duration)) return null;
   const id = options[0].subscriptionId;
   const price = prices[id];
   if (!id || !price || price.state !== 'available' || price.confirmedSubscriptionId !== id
@@ -110,8 +110,15 @@ export function gameBenefit(options: { subscriptionId: string; verifiedProductId
     : sku === plans.ra ? 'ra' : null;
   if (!plan || (price.paidMinutes === 0) !== (amount === 0)) return null;
   const free = duration - price.paidMinutes;
-  if (free === 0 && price.amountMinor !== Math.round(baseMinor * 0.7)) return null;
+  if (free > (plan === 'friendship-2' ? 120 : 60)) return null;
+  // Match the evaluator's two integer floors before using the preview's
+  // discount copy. The amount displayed still comes only from the quote.
+  const weighted = baseMinor * price.paidMinutes;
+  const overage = Math.floor(weighted / duration);
+  if (!Number.isSafeInteger(weighted) || !Number.isSafeInteger(overage * 30)
+    || price.amountMinor !== overage - Math.floor(overage * 30 / 100)) return null;
   return { id, option: { kind: 'subscription', mode: 'book', subscriptionPlan: plan, amount,
     benefit: free === 0 ? 'discount' : price.paidMinutes ? 'partial-hour' : 'free-hour',
+    ...(free && price.paidMinutes ? { overtimeDiscount: 30 } : {}),
     freeMinutes: free, paidMinutes: price.paidMinutes } };
 }

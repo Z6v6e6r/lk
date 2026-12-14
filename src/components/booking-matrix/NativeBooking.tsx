@@ -80,6 +80,7 @@ export function NativeBooking({ amountMinor, pass, onPay, gamePaymentScope, bene
       quote.profile.subscription = true;
       quote.context.subscriptionPlan = active.option.subscriptionPlan;
       quote.applicability.subscription = true;
+      if (active.option.subscriptionPlan === 'ra') quote.context.raFits = true;
       quote.options.unshift(active.option);
     }
   }

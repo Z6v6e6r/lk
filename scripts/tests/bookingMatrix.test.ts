@@ -99,6 +99,29 @@ test('ordinary price responses may omit SKU, but only verified metadata of the e
   assert.equal(gameBenefit(options, { original: { ...discount, appliedSubscriptionProductId: resident } }, 100000, 60), null);
 });
 
+test('game benefits never exceed the verified plan or label a different surcharge as 30% off', () => {
+  const ra = 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759';
+  const friendshipTwo = '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e';
+  const original = { state: 'available' as const, label: '', detail: null, confirmedSubscriptionId: 'original',
+    amountMinor: 35001, basePriceMinor: 150003, paidMinutes: 30, discounted: true };
+  const resolve = (sku: string, paidMinutes: number, amountMinor: number, duration = 90) =>
+    gameBenefit([{ subscriptionId: 'original', verifiedProductId: sku }], {
+      original: { ...original, paidMinutes, amountMinor },
+    }, original.basePriceMinor, duration);
+  const partial = resolve(ra, 30, 35001);
+  assert.equal(partial?.option.overtimeDiscount, 30);
+  assert.equal(partial?.option.amount, 350.01);
+  assert.equal(partial?.option.freeMinutes, 60);
+  assert.equal(resolve(ra, 30, 35000), null);
+  assert.equal(resolve(ra, 30, 50001), null);
+  assert.equal(resolve(ra, 90, 105003)?.option.benefit, 'discount');
+  assert.equal(resolve(ra, 90, 105002), null);
+  assert.equal(resolve(ra, 0, 0), null);
+  assert.equal(resolve(friendshipTwo, 0, 0)?.option.benefit, 'free-hour');
+  assert.equal(resolve(friendshipTwo, 0, 0, 150), null);
+  assert.equal(resolve(ra, 0, 0, 45), null);
+});
+
 test('preview fonts and backgrounds apply to the route itself after Vite minification', () => {
   const skin = readFileSync(new URL('../../src/lk-pilot/lk2-skin.css', import.meta.url), 'utf8');
   for (const css of [skin, skin.replaceAll("'lk2'", 'lk2').replaceAll(', ', ',')]) {
