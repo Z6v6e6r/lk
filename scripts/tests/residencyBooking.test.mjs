@@ -1,3 +1,5 @@
+import { checkGroupBooking } from './residencyBookingPaidGroup.test.mjs';
+import { composeResidencyPaidGroup } from '../patch_nodered_residency_paid_group.mjs';
 import './residencyBookingCreateAdmission.test.mjs';
 import './residencyBookingJoinProof.test.mjs';
 import './residencyGameSubscriptions.test.mjs';
@@ -66,15 +68,18 @@ test('ordinary group discovery includes only the exact, owned, unactivated Resid
   assert.equal(execute('GROUP_TRAINING', [residency, residency]).error, 'PRICE_PREVIEW_OWNERSHIP_UNRESOLVED');
 });
 
-const groupDiscoveryFlow = process.env.LK_RESIDENCY_GROUP_DISCOVERY_FLOW;
-test('ordinary LK group request quotes a NEW residency only after an exact CUP context',
+for (const [groupDiscoveryFlow, booking] of [
+  [process.env.LK_RESIDENCY_GROUP_DISCOVERY_FLOW, false],
+  [process.env.RESIDENCY_PAID_GROUP_FIXTURE, true],
+]) test(booking ? 'NEW residency group keeps the quoted discount through booking recheck'
+  : 'ordinary LK group request quotes a NEW residency only after an exact CUP context',
   { skip: !groupDiscoveryFlow }, () => {
     const before = fs.readFileSync(groupDiscoveryFlow);
-    const packet = composeResidencyGroupDiscoveryArtifacts(before);
+    const packet = booking ? composeResidencyPaidGroup(before) : composeResidencyGroupDiscoveryArtifacts(before);
     const graph = JSON.parse(packet.candidateBytes);
     const original = JSON.parse(before);
     const changed = graph.filter((row, index) => JSON.stringify(row) !== JSON.stringify(original[index]));
-    assert.deepEqual(changed.map(row => row.id), ['lk_subscription_price_preview_20260908_router']);
+    assert.deepEqual(changed.map(row => row.id), [booking ? 'lk_subscription_booking_router_20260804' : 'lk_subscription_price_preview_20260908_router']);
     const fn = name => new Function('msg', 'global', 'env', 'node', graph.find(row =>
       row.id === 'lk_subscription_price_preview_20260908_' + name).func);
     const entry = fn('entry'), router = fn('router'), final = fn('final');
@@ -92,6 +97,12 @@ test('ordinary LK group request quotes a NEW residency only after an exact CUP c
       status: 'NEW', activationDate: null, purchaseDate: evidence.purchasedAt };
     const exercise = { id: exerciseId, studioId, roomId, directionId: 6307, typeId: 2349, timeFrom: startsAt,
       timeTo: new Date(Date.parse(startsAt) + 3600000).toISOString(), availableClientSubscriptions: [] };
+    if (booking) {
+      exercise.directionId = 3685;
+      exercise.typeId = 605;
+      const group = evidence.context.policy.benefitRules.find(rule => rule.category === 'GROUP_TRAINING');
+      group.externalEventTypeIds = ['viva:direction:3685:type:605'];
+    }
     const key = (...parts) => JSON.stringify(parts);
     const reads = {
       profile: { id: actorClientId }, groupExercise: exercise, subscriptions: [owned],
@@ -143,6 +154,7 @@ test('ordinary LK group request quotes a NEW residency only after an exact CUP c
     assert.equal(discount.amountMinor, 275000);
     assert.equal(discount.discountPercent, 50);
     assert.equal(discount.freeMinutes, 0);
+    if (booking) checkGroupBooking(graph, { settings, reads, exercise, owned, evidence, discount, tenantKey });
     const denied = quote(false);
     assert.equal(denied.cupReads, 1);
     assert.equal(denied.response.payload.quotes[0].status, 'UNAVAILABLE');
