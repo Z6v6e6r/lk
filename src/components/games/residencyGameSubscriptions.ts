@@ -45,7 +45,7 @@ export async function discoverResidencyGameSubscriptions(
   snapshot: SubscriptionResponse | null,
   ordinary: Subscription[],
   isCurrent: () => boolean,
-  options: { activeOnly?: boolean } = {},
+  options: { forJoin?: boolean } = {},
   latest?: Promise<SubscriptionResponse | null> | null,
 ): Promise<SplitGameSubscription[]> {
   const token = readAuthToken();
