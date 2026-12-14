@@ -20,6 +20,7 @@ const verifiedPayment = {
 const confirmPayload = (exerciseId?: string) => ({
   id: "game-1",
   revision: 3,
+  expectedRevision: 3,
   updatedAt: "2026-08-26T12:00:00.000Z",
   paymentRef: "payment-ref-1",
   status: "PAID",
@@ -284,4 +285,14 @@ test("positive paid split create cannot bypass the verified confirm route", () =
 
   assert.equal(out[0], null);
   assert.equal((out[1] as any).payload.code, "GAME_PAYMENT_EVIDENCE_REQUIRED");
+});
+
+test("server verification without an expected revision cannot overwrite a draft", () => {
+  const out = runCreate({
+    req: { path: "/lk/games/payment/confirm", query: {} },
+    payload: { ...confirmPayload("exercise-1"), expectedRevision: undefined },
+    _gamePaymentVerified: verifiedPayment,
+  });
+  assert.equal(out[0], null);
+  assert.equal((out[1] as any).payload.code, "GAME_PAYMENT_STALE_GUARD_REQUIRED");
 });

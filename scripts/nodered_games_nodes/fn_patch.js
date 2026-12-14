@@ -213,6 +213,30 @@ if (
 const privateGame = msg._organizerGuardSnapshot?.privateGame;
 if (isObj(privateGame)) {
   try {
+    // Generic edits must never supply or erase bridge-owned reservations.
+    if (Object.hasOwn(body, "metadata")) {
+      body.metadata = { ...(isObj(body.metadata) ? body.metadata : privateGame.metadata) };
+      delete body.metadata.canonicalRosterProjection;
+      if (isObj(privateGame.metadata?.canonicalRosterProjection)) {
+        body.metadata.canonicalRosterProjection = privateGame.metadata.canonicalRosterProjection;
+      }
+    }
+    // A public echo or a partial edit cannot erase the stored admission rule.
+    if (privateGame.metadata?.ratingRangePrecise != null) {
+      if (Object.hasOwn(body, "metadata")) {
+        body.metadata = {
+          ...(isObj(body.metadata) ? body.metadata : privateGame.metadata),
+          ratingRangePrecise: privateGame.metadata.ratingRangePrecise,
+        };
+      }
+      if (Object.hasOwn(body, "settings")) {
+        const saved = privateGame.settings;
+        body.settings = {
+          ...saved, ...(isObj(body.settings) ? body.settings : {}),
+          minRating: saved?.minRating, maxRating: saved?.maxRating, ratingGame: saved?.ratingGame,
+        };
+      }
+    }
     const projection = createGamePrivateProjection();
     const roster = [...asArray(privateGame.participants), ...asArray(privateGame.waitlist)];
     if (Array.isArray(body.participants)) body.participants = projection.restoreRoster(body.participants, roster);

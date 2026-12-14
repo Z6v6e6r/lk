@@ -11,7 +11,7 @@ const lkDiagnostic = (fields = {}) => {
     if (msg.req?.body?.trainingRegistration || msg._subscriptionBooking?.trainingRegistration || msg.payload?.trainingRegistration) return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
     const observer = global.get("lkDiagnostics");
-    observer?.observe(msg, "booking_router", { sourceHash: "f6527f4fc896eff87b7e2c715fa57b852edac3c8ebd1a6ffdd5d6658a618607a", ...fields });
+    observer?.observe(msg, "booking_router", { sourceHash: "9e9c8ad2d390a44fa2a191ac755709489ec9d36468d7d0382f1f0111b476c063", ...fields });
   } catch { /* Observability cannot alter business execution. */ }
 };
 lkDiagnostic({ code: "STAGE_ENTER" });
@@ -2524,6 +2524,21 @@ if (ctx.step === "profile") {
   if (ctx.action === "release") {
     return prepareUserGet(ctx, "active_bookings", `/end-user/api/v2/${ctx.tenantKey}/bookings?size=1000`);
   }
+  // The composed HUB has already returned any existing operation before
+  // lk1_profile_continue. A fresh request must pass before new usage or booking.
+  const split = msg._splitCtx;
+  if (ctx.caller === "split" && split?.action === "join" && split.quarterRange) {
+    if (ctx.actorPhone !== normalizePhone(split.clientPhone)
+      || (split.clientId && split.clientId !== ctx.actorClientId)) {
+      return finishError(ctx, 403, "Профиль не соответствует участнику", { code: "GAME_LEVEL_ACTOR_MISMATCH" });
+    }
+    const origin = typeof env === "undefined" ? null : env.get("LK_GAME_RATINGS_ORIGIN");
+    if (!["https://padlhub.su/seliger", "https://lk-reserve.89-108-64-209.sslip.io/seliger"].includes(origin)) {
+      return finishError(ctx, 503, "Не удалось проверить уровень игрока", { code: "GAME_LEVEL_UNAVAILABLE" });
+    }
+    return prepareManagedHttp(ctx, "quarter_rating", "GET", origin + "/lk/games/ratings/me",
+      undefined, { Authorization: ctx.authHeader, Accept: "application/json", "Cache-Control": "no-store" });
+  }
   if (ctx.caller === "split_create_preflight") {
     return prepareUserGet(
       ctx,
@@ -2536,6 +2551,26 @@ if (ctx.step === "profile") {
     "exercise",
     `/end-user/api/v1/${ctx.tenantKey}/exercises/${encodeURIComponent(ctx.exerciseId)}`,
   );
+}
+
+if (ctx.step === "quarter_rating") {
+  const split = msg._splitCtx;
+  const items = msg.payload?.items;
+  const level = msg.payload?.ok === true && Array.isArray(items) && items.length === 1 ? items[0] : null;
+  const unavailable = () => finishError(ctx, 503, "Не удалось проверить уровень игрока", { code: "GAME_LEVEL_UNAVAILABLE" });
+  if (msg.error || !isHttpOk(msg.statusCode) || !split?.quarterRange || !level
+    || level.clientId !== ctx.actorClientId || level.source !== "CUP_CANONICAL") return unavailable();
+  if (level.status === "UNRATED") {
+    return finishError(ctx, 403, "Сначала определите уровень", { code: "PLAYER_LEVEL_REQUIRED" });
+  }
+  const rating = level.ratingNumeric;
+  if (level.status !== "RATED" || !Number.isFinite(rating) || rating < 1 || rating > 7) return unavailable();
+  const score = Math.round(rating * 100000);
+  if (score < split.quarterRange.from || score >= split.quarterRange.until) {
+    return finishError(ctx, 403, "Ваш уровень вне диапазона игры", { code: "LEVEL_NOT_ALLOWED" });
+  }
+  split.quarterChecked = true;
+  return prepareUserGet(ctx, "exercise", `/end-user/api/v1/${ctx.tenantKey}/exercises/${encodeURIComponent(ctx.exerciseId)}`);
 }
 
 if (ctx.step === "managed_join_owner_recovery_find") {

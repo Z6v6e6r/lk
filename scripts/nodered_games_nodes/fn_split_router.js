@@ -3,7 +3,7 @@ const lkDiagnostic = (fields = {}) => {
   try {
     if (msg._gameCreateOwner || msg._quarterCreateCapability) return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "split_router", { sourceHash: "ff078b8842c0b6f9c318769c9a5e54607517a1fba607f833719f7ad035afd2be", ...fields });
+    global.get("lkDiagnostics")?.observe(msg, "split_router", { sourceHash: "20a6a6225dc3e8e08cf71607bb979961a41771bf0355c95331365e3742b6c01d", ...fields });
   } catch { /* Observability cannot alter business execution. */ }
 };
 lkDiagnostic({ code: "STAGE_ENTER" });
@@ -472,10 +472,10 @@ const adminRequest = (ctx, method, path, payload) => {
   return [msg, null, null];
 };
 
-const endUserRequest = (ctx, path) => {
+const endUserRequest = (ctx, path, base = END_USER_API) => {
   msg._splitCtx = ctx;
   msg.method = "GET";
-  msg.url = `${END_USER_API}${path}`;
+  msg.url = `${base}${path}`;
   msg.headers = {
     Authorization: ctx.userAuthHeader,
     Accept: "application/json",
@@ -1130,6 +1130,16 @@ const pickBestSubscriptionProduct = (products, preferredSubscriptionId) => {
 };
 
 const buildBookingRequest = (ctx) => {
+  // Subscription admission runs after the gateway's original-operation lookup.
+  // Never restart admission on settlement or a previously authorized fallback.
+  if (ctx.action === "join" && ctx.quarterRange && !ctx.quarterChecked
+    && resolveBookingPaymentType(ctx) !== "SUBSCRIPTION") {
+    if (!/^Bearer [^\s]+$/i.test(ctx.userAuthHeader || "")) {
+      return fail(401, "Войдите для проверки уровня", { code: "GAME_LEVEL_AUTH_REQUIRED" });
+    }
+    ctx.step = "quarter_profile";
+    return endUserRequest(ctx, "/profile");
+  }
   const bookingPaymentType = resolveBookingPaymentType(ctx);
   const clientSubscriptionId = toStr(ctx.clientSubscriptionId);
   const requestedSubscriptionId = toStr(ctx.subscriptionId);
@@ -1637,6 +1647,38 @@ if (msg._gameCreateOwner || msg._quarterCreateCapability || ctx.managedCreateBin
   return quarterCreateSplit(ctx);
 }
 
+if (ctx.step === "quarter_profile" || ctx.step === "quarter_rating") {
+  const unavailable = () => fail(503, "Не удалось проверить уровень игрока", { code: "GAME_LEVEL_UNAVAILABLE" });
+  if (msg.error || !isOk(msg.statusCode) || ctx.action !== "join" || !ctx.quarterRange) return unavailable();
+  if (ctx.step === "quarter_profile") {
+    const actor = msg.payload?.data ?? msg.payload;
+    const id = toStr(actor?.id || actor?.clientId || actor?.uuid || actor?.userId);
+    const phone = normalizePhone(actor?.phoneNorm || actor?.phone || actor?.phoneNumber || actor?.mobile);
+    if (!id || !phone || phone !== normalizePhone(ctx.clientPhone) || (ctx.clientId && ctx.clientId !== id)) {
+      return fail(403, "Профиль не соответствует участнику", { code: "GAME_LEVEL_ACTOR_MISMATCH" });
+    }
+    ctx.clientId = id;
+    ctx.step = "quarter_rating";
+    const origin = readEnv("LK_GAME_RATINGS_ORIGIN");
+    if (!["https://padlhub.su/seliger", "https://lk-reserve.89-108-64-209.sslip.io/seliger"].includes(origin)) return unavailable();
+    return endUserRequest(ctx, "/lk/games/ratings/me", origin);
+  }
+  const items = msg.payload?.items;
+  const level = msg.payload?.ok === true && Array.isArray(items) && items.length === 1 ? items[0] : null;
+  if (!level || level.clientId !== ctx.clientId || level.source !== "CUP_CANONICAL") return unavailable();
+  if (level.status === "UNRATED") {
+    return fail(403, "Сначала определите уровень", { code: "PLAYER_LEVEL_REQUIRED" });
+  }
+  const rating = level.ratingNumeric;
+  if (level.status !== "RATED" || !Number.isFinite(rating) || rating < 1 || rating > 7) return unavailable();
+  const score = Math.round(rating * 100000);
+  if (score < ctx.quarterRange.from || score >= ctx.quarterRange.until) {
+    return fail(403, "Ваш уровень вне диапазона игры", { code: "LEVEL_NOT_ALLOWED" });
+  }
+  ctx.quarterChecked = true;
+  return buildBookingRequest(ctx);
+}
+
 if (ctx.step === "token") {
   if (!isOk(msg.statusCode) || !msg.payload?.access_token) {
     clearRefreshLock(ctx.tokenRefreshOwner);
@@ -1911,14 +1953,16 @@ if (ctx.step === "compensate_verify_exercise") {
 
 if (ctx.step === "confirm_transaction_lookup") {
   const objects = providerObjects(msg.payload);
-  const transaction = objects.find((item) => pickTransactionId(item) === ctx.operationId) || null;
-  const bookingIds = providerIds(transaction, ["bookingId", "bookingIds", "bookings"]);
+  const matching = objects.filter((item) => (toStr(item.transactionId) || toStr(item.transactionUuid) || pickId(item)) === ctx.operationId);
+  const transaction = matching.length === 1 ? matching[0] : null;
+  const bookingIds = providerIds(transaction, ["bookingId", "bookingIds", "paymentBookingIds", "bookings"]);
   const exerciseIds = providerIds(transaction, ["exerciseId", "exerciseIds", "exercise"]);
   const clientIds = providerIds(transaction, ["clientId", "client"]);
   const status = providerStatus(transaction);
   const clientPhoneE164 = providerPhone(transaction);
   if (
-    !transaction
+    msg.error || !isOk(msg.statusCode) || !transaction || providerDebitTime(transaction) === null
+    || bookingIds.length !== 1 || exerciseIds.length !== 1 || clientIds.length !== 1
     || !statusIsConfirmed(status)
     || !bookingIds.includes(ctx.bookingId)
     || !exerciseIds.includes(ctx.expectedExerciseId)
@@ -1929,13 +1973,16 @@ if (ctx.step === "confirm_transaction_lookup") {
       code: "LEGACY_PAYMENT_NOT_CONFIRMED",
     });
   }
-  const amountMinor = Math.floor(toNumber(
-    transaction.amountMinor
-    || transaction.totalAmountMinor
-    || transaction.paidAmountMinor,
-  ) ?? -1);
+  const amounts = [transaction.toPay, transaction.toPayMinor, transaction.amountMinor,
+    transaction.totalAmountMinor, transaction.paidAmountMinor].filter(v => v != null).map(Number);
+  const amountMinor = amounts[0];
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amounts.some(v => v !== amountMinor)
+    || toStr(transaction.currency)?.toUpperCase() !== "RUB") {
+    return fail(409, "Не удалось подтвердить сумму платежа", { code: "LEGACY_PAYMENT_AMOUNT_INVALID" });
+  }
   msg._verifiedPaymentEvidence = {
     operationType: "TRANSACTION",
+    ...providerDebitTime(transaction),
     operationId: ctx.operationId,
     bookingId: ctx.bookingId,
     exerciseId: ctx.expectedExerciseId,
@@ -1944,21 +1991,36 @@ if (ctx.step === "confirm_transaction_lookup") {
     ...(amountMinor >= 0 ? { amountMinor } : {}),
     currency: toStr(transaction.currency)?.toUpperCase() || "RUB",
   };
+  if (ctx.requiresVisit) {
+    ctx.cardProof = msg._verifiedPaymentEvidence;
+    delete msg._verifiedPaymentEvidence;
+    ctx.step = "confirm_visit_booking";
+    const lookup = adminRequest(ctx, "GET",
+      `/clients/${encodeURIComponent(ctx.clientId)}/bookings/${encodeURIComponent(ctx.bookingId)}`);
+    return [null, null, null, lookup[0]];
+  }
   return [null, null, null, null, msg];
 }
 
 if (ctx.step === "confirm_subscription_booking_lookup") {
-  const booking = providerObjects(msg.payload).find((item) => (
+  const matching = providerObjects(msg.payload).filter((item) => (
     toStr(item.id || item.uuid || item.bookingId) === ctx.bookingId
-  )) || null;
+  ));
+  const booking = matching.length === 1 ? matching[0] : null;
   const exerciseIds = providerIds(booking, ["exerciseId", "exercise", "exerciseIds"]);
   const clientIds = providerIds(booking, ["clientId", "client"]);
   const clientPhoneE164 = providerPhone(booking);
   const clientSubscriptionId = providerClientSubscriptionId(booking);
-  const subscriptionVisitCount = providerSubscriptionVisitCount(
-    booking,
-    ctx.expectedSubscriptionVisitCount,
-  );
+  const counts = [booking?.count, booking?.visitsCount, booking?.visitCount, booking?.subscription?.count]
+    .filter(value => value != null);
+  const subscriptionVisitCount = counts[0];
+  const strict = msg._legacyPaymentConfirmTrusted === true;
+  if (strict && (!Number.isSafeInteger(subscriptionVisitCount) || subscriptionVisitCount <= 0
+      || counts.some(value => value !== subscriptionVisitCount)
+      || subscriptionVisitCount !== ctx.expectedSubscriptionVisitCount
+      || (ctx.cardProof && ctx.cardProof.clientPhoneE164 !== clientPhoneE164))) {
+    return fail(409, "Не подтверждено количество посещений", { code: "LEGACY_VISIT_INVALID" });
+  }
   const hasSubscription = Boolean(booking && (
     Boolean(clientSubscriptionId || toStr(booking.subscriptionId))
     || /SUBSCRIPTION/i.test(String(booking.paymentType || booking.paymentMethod || ""))
@@ -1970,14 +2032,15 @@ if (ctx.step === "confirm_subscription_booking_lookup") {
     && String(booking.paymentType || booking.detailedPaymentType || "").trim().toUpperCase() === "SUBSCRIPTION"
   );
   if (
-    !booking
+    msg.error || !isOk(msg.statusCode) || !booking || providerDebitTime(booking) === null
+    || exerciseIds.length !== 1 || clientIds.length !== 1
     || !exerciseIds.includes(ctx.expectedExerciseId)
     || !clientIds.includes(ctx.clientId)
     || !clientPhoneE164
     || !hasSubscription
     || !explicitlyActiveSubscriptionBooking
     || !clientSubscriptionId
-    || !subscriptionVisitCount
+    || (!strict && !providerSubscriptionVisitCount(booking, ctx.expectedSubscriptionVisitCount))
   ) {
     return fail(409, "Viva subscription booking is not confirmed for this player and game", {
       code: "LEGACY_SUBSCRIPTION_BOOKING_NOT_CONFIRMED",
@@ -1985,17 +2048,35 @@ if (ctx.step === "confirm_subscription_booking_lookup") {
   }
   msg._verifiedPaymentEvidence = {
     operationType: "SUBSCRIPTION_BOOKING",
+    ...providerDebitTime(booking),
     operationId: ctx.operationId,
     bookingId: ctx.bookingId,
     exerciseId: ctx.expectedExerciseId,
     clientPhoneE164,
     clientSubscriptionId,
-    subscriptionVisitCount,
+    subscriptionVisitCount: strict ? subscriptionVisitCount : providerSubscriptionVisitCount(booking, ctx.expectedSubscriptionVisitCount),
     verifiedAt: new Date().toISOString(),
     amountMinor: 0,
     currency: "RUB",
   };
+  if (strict) {
+    msg._verifiedPaymentEvidence = {
+      ...(ctx.cardProof || msg._verifiedPaymentEvidence),
+      visit: { clientSubscriptionId, count: subscriptionVisitCount, ...providerDebitTime(booking) },
+    };
+  }
   return [null, null, null, null, msg];
+}
+
+// Provider observation time must never substitute for the debit time.
+function providerDebitTime(record) {
+  const dates = [record.paidAt, record.paymentDate].filter(value => value != null);
+  if (!dates.length) return {};
+  if (dates.some(value => typeof value !== "string"
+    || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    || !Number.isFinite(Date.parse(value)) || Date.parse(value) !== Date.parse(dates[0])
+    || new Date(value.slice(0, 10) + 'T00:00:00Z').toISOString().slice(0, 10) !== value.slice(0, 10))) return null;
+  return { paidAt: new Date(dates[0]).toISOString() };
 }
 
 if (ctx.step === "legacy_pricing_booking") {

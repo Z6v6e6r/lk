@@ -67,6 +67,12 @@ function validCancellation(job, value) {
     && ['REQUEST_ACCEPTED', 'NOT_CHARGED', 'NO_REFUND_REQUESTED', 'EXTERNAL_CANCELLATION'].includes(value.moneyRefundState);
 }
 function validReceipt(job, action, value) {
+  // Persist only an explicit provider debit time. A balance snapshot and
+  // the time we received an acknowledgement are not a debit timestamp.
+  if (value?.paidAt !== undefined && (action !== 'DEBIT' || !instant(value.paidAt)
+    || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value.paidAt)
+    || new Date(value.paidAt.slice(0,10)+'T00:00:00Z').toISOString().slice(0,10)!==value.paidAt.slice(0,10)
+    || Date.parse(value.paidAt)>Date.parse(value.verifiedAt))) return false;
   const attempt = job[`${action.toLowerCase()}Attempt`];
   if (value?.source === 'VIVA_LIMIT_DIRECT_ACK') return validLimitReceipt(job, action, value);
   if (attempt?.kind === 'DELTA_LIMIT_DIRECT_ACK') return false;
@@ -77,7 +83,7 @@ function validReceipt(job, action, value) {
     && (action !== 'RETURN' || value.reversesProviderOperationId === job.debitReceipt?.providerOperationId);
 }
 const receiptFields = ['source', ...bindingKeys, 'action', 'idempotencyKey', 'adapterContractId',
-  'providerOperationId', 'count', 'outcome', 'verifiedAt', 'reversesProviderOperationId',
+  'providerOperationId', 'count', 'outcome', 'verifiedAt', 'paidAt', 'reversesProviderOperationId',
   'requestId', 'reversesRequestId', 'subscriptionId', 'productId', 'variant', 'visitsTotal', 'visitsLeft'];
 const clean = (value, fields) => Object.fromEntries(fields.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 

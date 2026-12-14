@@ -1,3 +1,4 @@
+import { rosterViewer, parseDispatched, type RosterViewer } from "./legacyRosterViewer";
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { RA_BOOST_PRODUCT_ID } from "../consts/subscriptionProductIds";
 import { CUSTOM_FIELD_IDS } from "./customFields";
@@ -3221,6 +3222,7 @@ export interface PadelGameRecordPayload {
 }
 
 export interface PadelGameRecord {
+  [rosterViewer]?: RosterViewer;
   id: string;
   tenantKey?: string | null;
   revision?: number | null;
@@ -3948,6 +3950,7 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  reservationId?: string;
   date: string;
   fromTime: string;
   toTime: string;
@@ -7408,6 +7411,23 @@ export async function apiFetchPadelGameRecord(
 
     const parsed = normalizePadelGameRecord(response.data);
     if (parsed) {
+      const viewerToken = LEGACY_ROSTER_BRIDGE_ENABLED && readAuthToken();
+      if (viewerToken && parsed.id === normalizedGameId && isRecord(parsed.metadata?.canonicalRosterProjection)) {
+        const viewer = await request<unknown>(endpoint + "/roster-command", {
+          method: "POST", auth: true, cache: "no-store", retries: 0, baseUrl,
+          headers: { "Idempotency-Key": generateRosterCommandIdempotencyKey() },
+          body: JSON.stringify({ command: "MY_ROSTER" }),
+        });
+        const own = viewer.data;
+        if (!viewer.error && readAuthToken() === viewerToken && isRecord(own)
+          && own.legacyGameId === parsed.id && typeof own.userId === "string" && own.userId
+          && typeof own.clientId === "string" && own.clientId) {
+          const dispatched = parseDispatched(own.dispatched);
+          parsed[rosterViewer] = { userId: own.userId, clientId: own.clientId,
+            ...(typeof own.waiting === "boolean" ? { waiting: own.waiting } : {}),
+            ...(typeof own.full === "boolean" ? { full: own.full } : {}), ...(dispatched ? { dispatched } : {}) };
+        }
+      }
       return {
         data: parsed,
         error: null,
@@ -8302,6 +8322,16 @@ export async function apiCommandPadelGameRoster(
   return parsePadelGameRosterCommandResult(response, gameId);
 }
 
+export async function declineSplitOffer(gameId: string, reservationId: string) {
+  if (!LEGACY_ROSTER_BRIDGE_ENABLED) return false;
+  const response = await request<unknown>(`/lk/games/${encodeURIComponent(gameId)}/roster-command`, {
+    method: "POST", auth: true, cache: "no-store", retries: 0, baseUrl: getServ2Origin() || "",
+    headers: { "Idempotency-Key": generateRosterCommandIdempotencyKey() },
+    body: JSON.stringify({ command: "DECLINE_OFFER", reservationId }),
+  });
+  return !response.error && isRecord(response.data) && response.data.declined === true;
+}
+
 export async function apiConfirmPadelGameRosterPayment(
   gameIdRaw: string,
   input: {
@@ -9088,6 +9118,7 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
   const normalizedSubscriptionId = params.subscriptionId?.trim() || null;
 
   return {
+    ...(params.reservationId ? { reservationId: params.reservationId } : {}),
     date: params.date,
     fromTime: params.fromTime,
     toTime: params.toTime,
@@ -9171,6 +9202,14 @@ function buildPadelSplitRequest(
   params: PadelSplitPaymentParams,
   gameId?: string | null,
 ) {
+  // The trusted checkout dispatcher uses the same operation across reloads.
+  if (scope === "join" && params.reservationId) {
+    const operationId = params.reservationId;
+    return {
+      path: params.paymentMode === "subscription" ? path + "?operationId=" + encodeURIComponent(operationId) : path,
+      options: { auth: true as const }, operationId,
+    };
+  }
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
       ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
@@ -9350,7 +9389,7 @@ async function requestPadelSplitJoinWithPendingPoll(
     });
   });
   let response = await requestPadelSplitPayment(splitRequest, baseUrl, params);
-  if (params.paymentMode !== "subscription") return response;
+  if (params.reservationId || params.paymentMode !== "subscription") return response;
   for (const delayMs of delaysMs) {
     if (response.error || !resolvePadelSplitPendingError(response.data, response.status)) {
       return response;

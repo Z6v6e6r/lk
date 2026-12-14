@@ -70,6 +70,13 @@ export function composePaidJoinRouter(body, dbOutput) {
   return [null, msg, msg];`, 2);
   body = splice(body, 'const fail = (status, error, details) => {', `const fail = (status, error, details) => {
   if (msg._splitCtx?.paidJoin || msg._splitCtx?.paidJoinScope || String(msg._splitCtx?.step ?? "").startsWith("paid_join_")) {
+    if (["quarter_profile", "quarter_rating"].includes(msg._splitCtx.step)
+      && ["GAME_LEVEL_ACTOR_MISMATCH", "GAME_LEVEL_UNAVAILABLE", "PLAYER_LEVEL_REQUIRED", "LEVEL_NOT_ALLOWED"].includes(details?.code)) {
+      msg.statusCode = status;
+      msg.headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
+      msg.payload = { error, details: { code: details.code } };
+      return [null, msg];
+    }
     const code = typeof details?.code === "string" && /^SPLIT_[A-Z0-9_]+$/.test(details.code)
       ? details.code : "SPLIT_JOIN_CHECKOUT_PENDING";
     msg.statusCode = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 409;
