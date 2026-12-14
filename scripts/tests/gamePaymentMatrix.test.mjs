@@ -67,3 +67,12 @@ test("JOIN keeps the ordinary method during lookup errors and disables confirmat
   assert.match(error, /Оплатить 1.600 ₽/);
   assert.doesNotMatch(error, /812,34/);
 });
+
+test("JOIN never offers the fallback tariff while the ordinary share is unknown", () => {
+  for (const share of [null, 0, -1, NaN, Infinity]) {
+    const html = render(JoinPaymentMatrix, { share });
+    assert.match(html, /matrix-option--full [^>]*><input[^>]*disabled/);
+    assert.match(html, /<button[^>]+matrix-confirm[^>]+disabled[^>]*>Цена уточняется/);
+    assert.match(html, /matrix-option--residency [^>]*><input(?![^>]*disabled)/);
+  }
+});

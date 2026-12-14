@@ -14,7 +14,8 @@ export function JoinPaymentMatrix({ loading, error, busy, full, disabled, onRefr
   // A disappearing or stale right must never turn a subscription click into a card payment.
   const [selected, setSelected] = useState<string | null>(null);
   const quote = selected && prices.preview.bySubscriptionId[selected];
-  const confirmed = selected === null || (!loading && !error && quote && quote.state === "available"
+  const hasShare = prices.share != null && Number.isFinite(prices.share) && prices.share > 0;
+  const confirmed = selected === null ? hasShare : (!loading && !error && quote && quote.state === "available"
     && quote.amountMinor !== null && prices.options.some(option => option.subscriptionId === selected));
   const amount = selected ? (quote && quote.amountMinor != null ? quote.amountMinor / 100 : null) : prices.share;
   const locked = disabled || busy || full;
@@ -23,7 +24,7 @@ export function JoinPaymentMatrix({ loading, error, busy, full, disabled, onRefr
       : loading ? <p role="status">Проверяем доступные абонементы...</p>
       : error ? <p role="alert" className="game-pay-error">{error}</p>
       : !prices.options.length && <p role="status">Подходящий абонемент не найден</p>}
-    <MatrixPaymentOptions {...prices} options={loading || error || full ? [] : prices.options}
+    <MatrixPaymentOptions {...prices} ordinaryDisabled={!hasShare} options={loading || error || full ? [] : prices.options}
       selected={selected} onChange={setSelected} disabled={locked} />
     {!full && !loading && <button type="button" className="game-summary-edit-button"
       onClick={onRefresh} disabled={locked}>
@@ -37,7 +38,8 @@ export function JoinPaymentMatrix({ loading, error, busy, full, disabled, onRefr
           if (selected === null) onJoin("one_time");
           else onJoin("subscription", selected);
         }}>
-        {busy ? "Готовим оплату..." : full ? "Мест нет" : !confirmed ? "Выберите доступный способ оплаты"
+        {busy ? "Готовим оплату..." : full ? "Мест нет" : selected === null && !hasShare ? "Цена уточняется"
+          : !confirmed ? "Выберите доступный способ оплаты"
           : selected && amount === 0 ? "Присоединиться по абонементу"
           : amount == null ? "Оплатить стоимость" : `Оплатить ${amount.toLocaleString("ru-RU")} ₽`}
       </button>

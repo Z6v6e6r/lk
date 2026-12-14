@@ -79,6 +79,7 @@ export function GamePayerChoice(props: Prices & {
 export function MatrixPaymentOptions(props: Prices & {
   wholeCourt?: boolean;
   promo?: boolean;
+  ordinaryDisabled?: boolean;
   selected: string | null | undefined;
   disabled: boolean;
   onChange: (id: string | null) => void;
@@ -86,7 +87,8 @@ export function MatrixPaymentOptions(props: Prices & {
   const name = useId();
   const { count, share, wholeCourt, promo, selected, disabled, onChange } = props;
   const ordinary = {
-    id: null, kind: "full", available: true, base: null, amount: price(share),
+    id: null, kind: "full", available: !props.ordinaryDisabled, base: null,
+    amount: props.ordinaryDisabled ? "—" : price(share),
     title: wholeCourt ? `Полная оплата за ${count} игроков` : "Разовое участие",
     detail: wholeCourt ? (promo ? "По промокоду" : "") : `Моя доля 1/${count} стоимости`,
   };
