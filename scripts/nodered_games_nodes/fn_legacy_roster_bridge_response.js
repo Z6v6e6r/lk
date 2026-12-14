@@ -3,7 +3,7 @@ const lkDiagnosticFailure = (statusCode, code) => {
   try {
     if (statusCode !== 503 || msg.req?.method !== "POST" || msg.req.path !== "/lk/subscription-bookings") return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "bc18bbb2240b5f7964b366db1bec51b32f2bae41a9e72925eb2c5e1f6b5f02d2", upstreamStatus: msg.statusCode });
+    global.get("lkDiagnostics")?.observe(msg, "roster_bridge_response", { code, httpStatus: statusCode, sourceHash: "a982b0427959ab40e0d79627c6c4f6c16639eddb6d5aa00cdb3bf54fc4a88573", upstreamStatus: msg.statusCode });
   } catch { /* Observability cannot alter business execution. */ }
 };
 const isObj = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -42,6 +42,25 @@ if (!Number.isInteger(statusCode) || statusCode < 200 || statusCode >= 300) {
   );
 }
 
+if (msg._legacyRosterBridge?.command === "MY_ROSTER") {
+  const { legacyGameId, userId, clientId } = isObj(payload) ? payload : {};
+  if (legacyGameId !== msg._legacyRosterBridge.gameId || !toStr(clientId) || !toStr(userId)) {
+    return respond(503, "LEGACY_ROSTER_VIEWER_INVALID", "Не удалось проверить профиль");
+  }
+  msg.statusCode = 200;
+  msg.headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
+  const seat = payload.dispatched;
+  const checkout = seat?.checkout;
+  msg.payload = { legacyGameId, userId: toStr(userId), clientId: toStr(clientId) };
+  if (seat?.reservationId && Date.parse(seat.expiresAt) > Date.now()) {
+    msg.payload.dispatched = { reservationId: seat.reservationId, expiresAt: seat.expiresAt };
+    if (checkout?.operationId && checkout.bookingId && ["TRANSACTION", "SUBSCRIPTION_BOOKING"].includes(checkout.operationType)) {
+      msg.payload.dispatched.checkout = { operationId: checkout.operationId, bookingId: checkout.bookingId, operationType: checkout.operationType };
+    }
+  }
+  return [null, msg];
+}
+
 const projection = isObj(payload?.projection) ? payload.projection : null;
 const player = isObj(projection?.player) ? projection.player : null;
 const commandId = toStr(payload?.commandId);
@@ -71,7 +90,8 @@ if (
   || !displayName
   || ((relation === "SEAT_RESERVED" || ctx.command === "CONFIRM_PAYMENT")
     && (!reservationId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reservationId)))
-  || (ctx.command === "CONFIRM_PAYMENT" && reservationId !== ctx.reservationId)
+  || (ctx.command === "CONFIRM_PAYMENT" && (relation !== "PARTICIPANT" || reservationId !== ctx.reservationId))
+  || (relation === "SEAT_RESERVED" && (ctx.command !== "JOIN_GAME" || !(Date.parse(projection.expiresAt) > Date.now())))
   || (phoneE164 && !/^\+[1-9][0-9]{7,14}$/.test(phoneE164))
   || (levelValue !== null && (!Number.isFinite(levelValue) || levelValue < 0 || levelValue > 10))
 ) {
@@ -86,6 +106,7 @@ msg._legacyRosterProjection = {
   aggregateRevision,
   relation,
   reservationId,
+  ...(relation === "SEAT_RESERVED" ? { expiresAt: projection.expiresAt } : {}),
   player: { userId, displayName, phoneE164, levelLabel, levelValue },
 };
 msg.payload = { id: legacyGameId, archived: { $ne: true } };

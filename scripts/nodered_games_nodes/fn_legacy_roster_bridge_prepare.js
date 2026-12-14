@@ -65,10 +65,11 @@ if (!body || Object.keys(body).some((key) => !allowedKeys.has(key))) {
   return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда записи");
 }
 const command = toStr(body.command)?.toUpperCase();
-if (!command || !["JOIN_GAME", "JOIN_WAITLIST"].includes(command)) {
+if (!command || !["JOIN_GAME", "JOIN_WAITLIST", "MY_ROSTER"].includes(command)) {
   return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда записи");
 }
 const invitationId = toStr(body.invitationId);
+if (command === "MY_ROSTER" && invitationId) return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда");
 if (invitationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(invitationId)) {
   return respond(400, "LEGACY_INVITATION_ID_INVALID", "Некорректное персональное приглашение");
 }

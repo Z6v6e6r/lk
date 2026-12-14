@@ -2,6 +2,8 @@ import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { recordSplitLeaveConfirmation } from "../../utils/splitLeaveDiagnostics";
+import { SplitSeatRecovery } from "./SplitSeatRecovery";
+import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat } from "../../utils/legacyRosterViewer";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
 import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
@@ -298,7 +300,7 @@ const MATCH_RESULT_RATING_DEFAULT_PARAMS = {
 const ENABLE_GAME_COMMUNITY_AUTOPUBLISH = !CLUB_ON_SITE_BOOKING;
 const ENABLE_SPLIT_GAME_PAYMENT = import.meta.env.VITE_GAME_SPLIT_PAYMENT_ENABLED !== "false";
 const SPLIT_PAYMENT_DEADLINE_MINUTES = 25;
-const SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES = 10;
+const SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES = 20;
 const SPLIT_OPEN_GAME_EXERCISE_TYPE_ID = 1613;
 const SPLIT_OPEN_GAME_DIRECTION_ID = 4588;
 const PUBLIC_CREATE_SUBSCRIPTION_INFO_URL = "https://padlhub.ru/ab_leto";
@@ -3817,29 +3819,10 @@ function normalizeComparableId(value: unknown): string | null {
 function resolveCanonicalReservationIdForPlayer(
   game: PadelGameRecord,
   playerId: string | null,
-  phoneNorm: string | null,
+  _phoneNorm: string | null,
 ): string | null {
-  if (!isRecordObject(game.metadata) || !isRecordObject(game.metadata.canonicalRosterProjection)) {
-    return null;
-  }
-  const reservations = game.metadata.canonicalRosterProjection.reservations;
-  if (!isRecordObject(reservations)) return null;
-  const player = [...(game.participants ?? []), ...(game.waitlist ?? [])].find((item) => {
-    const itemId = normalizeComparableId(item.id);
-    const itemPhone = normalizePhoneForGame(item.phone);
-    return Boolean(
-      (playerId && itemId && playerId === itemId)
-      || (phoneNorm && itemPhone && phoneNorm === itemPhone),
-    );
-  });
-  if (!player || !isRecordObject(player)) return null;
-  const canonicalUserId = typeof player.canonicalUserId === "string"
-    ? player.canonicalUserId.trim()
-    : (typeof player.userId === "string" ? player.userId.trim() : "");
-  const reservationId = canonicalUserId && typeof reservations[canonicalUserId] === "string"
-    ? reservations[canonicalUserId].trim()
-    : "";
-  return reservationId || null;
+  const own = canonicalViewerId(game, playerId);
+  return own ? liveReservations(game).get(own) ?? null : null;
 }
 
 function normalizeComparableName(value: unknown): string | null {
@@ -6366,7 +6349,6 @@ export default function GamesPage({
           return;
         }
 
-        removePendingSplitRosterPaymentConfirmation(paymentRef);
         const refreshed = await apiFetchPadelGameRecord(pendingSplitConfirmation.gameId);
         if (!alive) return;
         if (refreshed.error || !refreshed.data) {
@@ -6378,6 +6360,7 @@ export default function GamesPage({
           return;
         }
 
+        removePendingSplitRosterPaymentConfirmation(paymentRef);
         const record = refreshed.data;
         setGameRecordId(record.id);
         setGameRecordStatus(record.status ?? null);
@@ -8325,6 +8308,8 @@ export default function GamesPage({
     ) {
       return true;
     }
+    const own = canonicalViewerId(activeGameRecord, profileId);
+    if (own && own === player.id) return true;
     const normalizedProfileId = normalizeComparableId(profileId);
     const playerId = normalizeComparableId(player.id);
     if (normalizedProfileId && playerId && normalizedProfileId === playerId) {
@@ -8332,7 +8317,7 @@ export default function GamesPage({
     }
     const playerPhoneNorm = normalizePhoneForGame(player.phone);
     return Boolean(profilePhoneNorm && playerPhoneNorm && profilePhoneNorm === playerPhoneNorm);
-  }, [isSelfLeavePreviewMode, profileId, profilePhoneNorm, selfLeavePreview?.playerId]);
+  }, [activeGameRecord, isSelfLeavePreviewMode, profileId, profilePhoneNorm, selfLeavePreview?.playerId]);
   const detailsLeaveEvents = useMemo(
     () => normalizeGameLeaveEvents(
       detailsMetadata.leaveEvents
@@ -8380,12 +8365,13 @@ export default function GamesPage({
           ? item.phoneNorm
           : (typeof item.phone === "string" ? item.phone : null),
       );
-      if (currentUserId && paymentId && currentUserId === paymentId) return item;
+      if (paymentId && (currentUserId === paymentId || canonicalViewerId(activeGameRecord, profileId) === paymentId)) return item;
       if (currentUserPhone && paymentPhone && currentUserPhone === paymentPhone) return item;
     }
     return null;
   }, [
     hasCurrentUserIdentityInDetails,
+    activeGameRecord,
     detailsSplitPaymentMetadata,
     profileId,
     profilePhoneNorm,
@@ -8444,8 +8430,10 @@ export default function GamesPage({
     if (!isDetailsSplitPaymentGame) {
       return Math.min(detailsParticipants.length, detailsMaxPlayers);
     }
-    return detailsSplitOccupancy.occupiedSlotsCount;
+    return Math.min(detailsMaxPlayers, detailsSplitOccupancy.occupiedSlotsCount
+      + heldByOthers(activeGameRecord, profileId, splitPendingNowTs));
   }, [
+    activeGameRecord, profileId, splitPendingNowTs,
     isDetailsSplitPaymentGame,
     detailsParticipants.length,
     detailsMaxPlayers,
@@ -8592,7 +8580,7 @@ export default function GamesPage({
   ]);
   const isDetailsWaitlistEnabled = activeGameRecord?.invite?.waitlistEnabled ?? waitlistEnabled;
   const splitWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && isDetailsSplitPaymentGame
-    && !detailsHasFreeSlots && isDetailsWaitlistEnabled && !hasCurrentUserActiveSplitPayment
+    && (isCurrentUserInWaitlist || (!detailsHasFreeSlots && isDetailsWaitlistEnabled)) && !hasCurrentUserActiveSplitPayment
     && !detailsCurrentUserLeavePayment;
   const canCurrentUserJoinGameInDetails = Boolean(
     !leavePendingMessage
@@ -14633,6 +14621,7 @@ export default function GamesPage({
       }
 
       const paymentResult = await apiCreatePadelSplitParticipantPayment(gameRecordId, {
+        ...(canonicalReservationId ? { reservationId: canonicalReservationId } : {}),
         date: bookingDate,
         fromTime,
         toTime,
@@ -14663,6 +14652,10 @@ export default function GamesPage({
       });
 
       if (paymentResult.error || !paymentResult.data) {
+        if (canonicalReservationId) {
+          const fresh = await apiFetchPadelGameRecord(gameRecordId, { retries: 0, cache: "no-store" });
+          if (fresh.data) setActiveGameRecordStore(fresh.data);
+        }
         const dailyLimitMessage = preferredPaymentMode === "subscription"
           ? resolveSubscriptionCategoryDailyLimitErrorMessage(paymentResult.error)
           : null;
@@ -14725,7 +14718,8 @@ export default function GamesPage({
 
       if (LEGACY_ROSTER_BRIDGE_ENABLED) {
         const bookingId = paymentResult.data.bookingId?.trim() || "";
-        const operationType = preferredPaymentMode === "subscription"
+        const operationType = paymentResult.data.selectedPaymentMode === "subscription"
+          && !paymentResult.data.paymentUrl && !paymentResult.data.transactionId && paymentResult.data.toPayMinor === 0
           ? "SUBSCRIPTION_BOOKING" as const
           : "TRANSACTION" as const;
         const operationId = operationType === "SUBSCRIPTION_BOOKING"
@@ -14761,9 +14755,13 @@ export default function GamesPage({
             );
             return;
           }
-          removePendingSplitRosterPaymentConfirmation(paymentRef);
           const confirmedRecord = await apiFetchPadelGameRecord(gameRecordId);
+          if (!confirmedRecord.data) {
+            setGameRosterError("Оплата подтверждена. Обновите игру для проверки состава.");
+            return;
+          }
           if (confirmedRecord.data) {
+            removePendingSplitRosterPaymentConfirmation(paymentRef);
             setActiveGameRecordStore(confirmedRecord.data);
             setParticipants(Array.isArray(confirmedRecord.data.participants) ? confirmedRecord.data.participants : []);
             setWaitlistPlayers(Array.isArray(confirmedRecord.data.waitlist) ? confirmedRecord.data.waitlist : []);
@@ -17500,7 +17498,17 @@ export default function GamesPage({
 
           {!isCurrentUserConfirmedParticipant && !isCurrentUserOrganizerByDetails && (
             <div className="details-action-row details-join-action-row">
-              {subscriptionUsageShadowEnabled ? (
+              {activeGameRecord && profileId && dispatchedSeat(activeGameRecord, profileId) ? (
+                <SplitSeatRecovery game={activeGameRecord} clientId={profileId} refresh={setActiveGameRecordStore} />
+              ) : LEGACY_ROSTER_BRIDGE_ENABLED && Boolean(activeGameMetadata?.canonicalRosterProjection) && profileId
+                && !canonicalViewerId(activeGameRecord, profileId) ? (
+                <button type="button" className="section-cta" onClick={async () => {
+                  if (!activeGameRecord) return;
+                  const fresh = await apiFetchPadelGameRecord(activeGameRecord.id, { cache: "no-store" });
+                  if (fresh.data && canonicalViewerId(fresh.data, profileId)) setActiveGameRecordStore(fresh.data);
+                  else setGameRosterError("Не удалось проверить ваш статус в игре");
+                }}>Повторить проверку участия</button>
+              ) : subscriptionUsageShadowEnabled ? (
                 <button
                   className="section-cta"
                   type="button"

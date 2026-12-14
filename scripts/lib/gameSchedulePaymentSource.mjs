@@ -6,7 +6,7 @@ const pins = {
   'fn_game_confirm_write_ack.js': '3f08577e6f0014eae059d8a117e51eca5fbd7c52eba6105f1ba7bd9b07e10735',
   'fn_get_by_id_resp.js': '6456ce747d8533e27996b693621f85c0cd7264153c010bb5e000421f16f904be',
   'fn_list_normalize.js': '355db4a4ea94e4fab1ff5918842eeb891e4bca0f4b9e0e6a3f8a080b6b8692c7',
-  'fn_patch.js': 'cf1a265f3c256b829ccca609ec0e291d717e9678403ef6ac1d1704c0bfb67cc3',
+  'fn_patch.js': 'db5679e6d006da7925cc04ef9c4d4541f845425d74881f7cba4192f4e60a7c7a',
   'fn_create.js': 'b9b38b86805094c287ab473a0f51a697d899a69c8b13ce690538f978f4af15b7',
   'fn_game_payment_confirm_router.js': 'd5606ece01b42d4275e5d53b7a40fb5fb78be015b92d9675d41ae8f984226e16',
 };

@@ -304,7 +304,7 @@ test("seat reservation is projected with a recoverable reservation id", () => {
   const reservationId = "238df6f5-fec4-44dd-ad8c-39e98ade8366";
   const result = run("scripts/nodered_games_nodes/fn_legacy_roster_projection_build.js", {
     _legacyRosterBridge: bridge,
-    _legacyRosterProjection: { ...projection, reservationId },
+    _legacyRosterProjection: { ...projection, reservationId, expiresAt: new Date(Date.now() + 1200000).toISOString() },
     payload: [{
       id: "pay_game",
       participants: [],
@@ -314,7 +314,8 @@ test("seat reservation is projected with a recoverable reservation id", () => {
   }) as any[];
 
   const update = result[0].payload[1].$set;
-  assert.equal(update.waitlist[0].status, "PENDING");
+  assert.deepEqual(update.waitlist, []);
+  assert.ok(Date.parse(update.metadata.canonicalRosterProjection.reservationDeadlines[projection.player.userId]) > Date.now());
   assert.equal(
     update.metadata.canonicalRosterProjection.reservations[projection.player.userId],
     reservationId,
