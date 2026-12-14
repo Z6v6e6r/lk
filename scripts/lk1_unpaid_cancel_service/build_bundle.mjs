@@ -72,12 +72,13 @@ function main(folder, profile) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
-  const subhub = profile === '--subhub-147' || profile === '--paid-join-147';
+  const paidJoin = profile === '--paid-join-147' || profile === '--paid-group-147';
+  const subhub = profile === '--subhub-147' || paidJoin;
   const gameSeat = profile === '--game-seat-147' || subhub;
   if (profile === '--group-training-147' || gameSeat) bindGroupTrainingWorker(payload, files);
   if (gameSeat) bindGameSeatWorker(payload, files);
   if (subhub) bindSubhubWorker(payload, files);
-  if (profile === '--paid-join-147') {
+  if (paidJoin) {
     // Preserve all installed behavior. Bind only the native disk bytes and booking router.
     const guard = 'lib/lk1LiveGatewayGuard.mjs';
     const before = payload.get(guard);
@@ -96,6 +97,21 @@ function main(folder, profile) {
     payload.set(guard, after);
     files[guard] = sha(after);
   }
+  if (profile === '--paid-group-147') {
+    // PR 686 changes only the booking function. Pin the native four-space graph.
+    const guard = 'lib/lk1LiveGatewayGuard.mjs';
+    const after = Buffer.from(payload.get(guard).toString()
+      .replace('360e506b3816e8aaeef10b37a5a297769aef2587fa25a1582470ad33944a95bd',
+        '445bcbee7ff883190789dabad826336c1309eb626abdd93dff5ccb7a470c079c')
+      .replace('13061a30637085a77684e70fdf7b44fe84c8f0655d22dfa75d6662506012ece7',
+        '4edfcbfd082bf3a17936d13770df1e397014fdc234e9842eaf1ce7a226e22bfe'));
+    const digest = crypto.createHash('sha256').update(after).digest('hex');
+    if (digest !== 'e11eb496143cd12dc2fc82a19f0a23524789f8cde66b25468fc838d395f68fb1') {
+      throw Error('PAID_GROUP_WORKER_DRIFT');
+    }
+    payload.set(guard, after);
+    files[guard] = digest;
+  }
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   for (const [file, bytes] of payload) {
@@ -108,8 +124,8 @@ function main(folder, profile) {
 
 try {
   const [folder, profile, ...extra] = process.argv.slice(2);
-  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147'].includes(profile))) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147]');
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147]');
   }
   main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
