@@ -13,6 +13,8 @@ export type PaymentOption = {
   mode: 'book' | 'offer' | 'unavailable' | 'reference' | 'quote';
   amount: number | null;
   benefit?: SubscriptionBenefit;
+  subscriptionName?: string;
+  promo?: boolean;
   subscriptionPlan?: SubscriptionPlan;
   withResidency?: boolean;
   withSubscription?: boolean;
