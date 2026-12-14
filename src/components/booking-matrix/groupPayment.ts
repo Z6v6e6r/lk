@@ -80,8 +80,8 @@ export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, di
   }
   for (const item of owned) {
     if (item === pass) continue;
-    const raw = item.raw as { clientSubscriptionId?: string; subscriptionId?: string } | null;
-    if ((raw?.clientSubscriptionId || raw?.subscriptionId) !== item.id
+    const raw = item.raw as { clientSubscriptionId?: string; subscriptionId?: string; id?: string } | null;
+    if ((raw?.clientSubscriptionId || raw?.subscriptionId || raw?.id) !== item.id
       || item.lk1MoneyDiscountCandidate || item.groupDiscountQuote || item.tournamentDiscountQuote
       || !item.name.trim() || !item.id.trim()) return null;
     addSubscription(item, { benefit: 'visit', amount: null });

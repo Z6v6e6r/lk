@@ -391,7 +391,7 @@ test('GROUP retains every confirmed instance, chooses the lowest amount and subm
 test('GROUP separates zero discounts, unavailable instances and eligible owned visits from free quotes', async () => {
   const { input, calls } = trainingPayment();
   const zero = { ...input.discounts[0], discountPercent: 0, amountMinor: 550000 };
-  const weekly = { ...pass, id: 'legacy', name: 'РА пробная неделя', raw: { clientSubscriptionId: 'legacy', visitsLeft: 2 } };
+  const weekly = { ...pass, id: 'legacy', name: 'РА пробная неделя', raw: { id: 'legacy', visitsLeft: 2 } };
   const denied = { ...weekly, id: 'denied', raw: { clientSubscriptionId: 'denied' } };
   input.checkout.clientSubscriptions.push(weekly, pass, denied);
   input.checkout.purchasedProducts.push(weekly, pass, denied);

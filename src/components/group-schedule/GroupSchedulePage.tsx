@@ -869,6 +869,7 @@ export default function GroupSchedulePage({
       if (controller.signal.aborted || registrationRequestIdRef.current !== requestId) return;
       if (confirmed) {
         forgetGroupVisit(pendingVisit);
+        if (MATRIX_GROUP) markBooking(pendingVisit.clientId, pendingVisit.exerciseId, false);
         setRegistration(confirmed);
         setPendingVisit(null);
         setCheckingVisit(false);
@@ -887,7 +888,7 @@ export default function GroupSchedulePage({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [awaitingVisit, pendingVisit, visitRetry, phone]);
+  }, [awaitingVisit, pendingVisit, visitRetry, phone, MATRIX_GROUP]);
 
   const isRegistered = Boolean(registration && registration.status !== "NONE");
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
@@ -1129,7 +1130,11 @@ export default function GroupSchedulePage({
       });
       if (MATRIX_GROUP) {
         const unknown = uncertainBooking(result);
-        markBooking(clientId, training.id, unknown);
+        // A confirmed free booking can precede Viva's registration list. Keep
+        // all methods locked until the authenticated read sees the visit.
+        const awaitingFreeRead = groupVisitReadback && product.groupDiscountQuote != null
+          && Boolean(result.data?.bookingId || result.pendingVisit);
+        markBooking(clientId, training.id, unknown || awaitingFreeRead);
         if (registrationRequestIdRef.current !== requestId || session !== readAuthToken()) return;
         if (unknown) {
           setCheckout(null);

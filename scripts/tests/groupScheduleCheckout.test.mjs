@@ -1018,11 +1018,13 @@ test("GROUP sends free quotes with their exact expected price and only reconcile
   });
   const expected = { basePriceMinor: 550000, amountMinor: 0, productId: "service", discountPercent: 100,
     startsAt: "2026-12-14T11:00:00+03:00", durationMinutes: 60 };
+  const markers = [];
   const complete = callback("completeRegistration", {
     MATRIX_GROUP: true, checkoutSession: { current: "same" }, readAuthToken: () => "same",
     subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
     admissionRef: { current: { detail: training } }, checkLevel: async () => true, registrationRequestIdRef: { current: 1 },
-    isGroupScheduleTournament: () => false, unresolvedBooking: () => false, markBooking() {}, uncertainBooking: () => false,
+    isGroupScheduleTournament: () => false, unresolvedBooking: () => markers.at(-1), markBooking: (_client, _event, state) => markers.push(state),
+    setCheckout() {}, setCheckoutLoadError() {}, uncertainBooking: () => false,
     beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
     setDetailError() {}, setActionLoading() {}, setActionMessage() {}, setPendingVisit() {},
     buildPaymentReturnUrls: () => ({}), apiCreateTournamentVivaTransaction: async params => {
@@ -1037,6 +1039,7 @@ test("GROUP sends free quotes with their exact expected price and only reconcile
     groupDiscountQuote: { ...free.groupDiscountQuote, amountMinor: 275000, discountPercent: 50 } });
   await complete(training, checkout(), free);
   await complete(training, checkout(), product("one-time"));
+  assert.deepEqual(markers, [true, false, true, true]);
   assert.deepEqual(calls, [{ exerciseId: training.id, clientSubscriptionId: weekly.id, expectedGroupDiscount: expected }]);
   assert.deepEqual(pendingGroupVisit(profile.id, training.id), visit);
   forgetGroupVisit(visit);
