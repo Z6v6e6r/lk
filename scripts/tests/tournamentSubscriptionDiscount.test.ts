@@ -10,7 +10,7 @@ import { isGroupSubscriptionDiscountQuote, matchGroupSubscriptionDiscount } from
 import {
   buildTournamentSubscriptionDiscountProduct,
   isTournamentSubscriptionDiscountQuote,
-  matchTournamentSubscriptionDiscount,
+  matchTournamentSubscriptionDiscount, oneTimeTournamentDirection,
   type TournamentSubscriptionDiscountQuote,
 } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
@@ -42,7 +42,7 @@ const params = {
 };
 
 function loadFunction(name: string, dependencies: Record<string, unknown> = {}) {
-  dependencies = { isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+  dependencies = { oneTimeTournamentDirection, isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false,
     LK1_FPR_V5_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("api.ts", fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
