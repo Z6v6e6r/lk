@@ -72,10 +72,30 @@ function main(folder, profile) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
-  const gameSeat = profile === '--game-seat-147' || profile === '--subhub-147';
+  const subhub = profile === '--subhub-147' || profile === '--paid-join-147';
+  const gameSeat = profile === '--game-seat-147' || subhub;
   if (profile === '--group-training-147' || gameSeat) bindGroupTrainingWorker(payload, files);
   if (gameSeat) bindGameSeatWorker(payload, files);
-  if (profile === '--subhub-147') bindSubhubWorker(payload, files);
+  if (subhub) bindSubhubWorker(payload, files);
+  if (profile === '--paid-join-147') {
+    // Preserve all installed behavior. Bind only the native disk bytes and booking router.
+    const guard = 'lib/lk1LiveGatewayGuard.mjs';
+    const before = payload.get(guard);
+    const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+    if (sha(before) !== '2883bf40894688225a8519246bcf531ae8b8690790f8b5e1c68a4bdff29fb3b9') {
+      throw Error('PAID_JOIN_WORKER_PREIMAGE');
+    }
+    const after = Buffer.from(before.toString()
+      .replace('fbccb47f79e9c0f7ceec8caf2c19e784a15eeb3c7240f3c2145c1660a8308666',
+        '360e506b3816e8aaeef10b37a5a297769aef2587fa25a1582470ad33944a95bd')
+      .replace('96c563dd3d170624d41a5b87f4204cc1680a691d01dad4eb46763280937c4607',
+        '13061a30637085a77684e70fdf7b44fe84c8f0655d22dfa75d6662506012ece7'));
+    if (sha(after) !== '8c4586c9cb72176a37884fdd12ca863a796f1430ce29614e25a6e98ebd7fdcf9') {
+      throw Error('PAID_JOIN_WORKER_DRIFT');
+    }
+    payload.set(guard, after);
+    files[guard] = sha(after);
+  }
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   for (const [file, bytes] of payload) {
@@ -88,8 +108,8 @@ function main(folder, profile) {
 
 try {
   const [folder, profile, ...extra] = process.argv.slice(2);
-  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147'].includes(profile))) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147]');
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147]');
   }
   main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
