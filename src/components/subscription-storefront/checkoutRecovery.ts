@@ -83,7 +83,7 @@ async function read(
     if (r.state === 'review')
       return {
         status: 'pending',
-        message: 'Срок счёта истёк. Проверяем результат в банке. Повторно платить не нужно.',
+        message: 'Срок счёта истёк. Проверяем статус платежа. Повторно платить не нужно.',
       };
     if (r.state !== 'closed' || r.amountMinor <= 0) return retry;
     // The existing owner must acknowledge release of a managed monthly hold.
@@ -190,7 +190,8 @@ export async function recoverInvoice(
       const legacyRaw = store.getItem(legacyKey);
       const legacy: Legacy[] = JSON.parse(legacyRaw ?? '[]');
       if (!Array.isArray(legacy)) return retry;
-      const counter = resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.counterKey;
+      const counter = key === 'ra-boost' ? 'ra_boost' : key === 'residency' ? 'residency'
+        : resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.counterKey;
       const rows = counter ? legacy.filter((r) => r?.counterKey === counter) : [];
       const current = () =>
         session() &&

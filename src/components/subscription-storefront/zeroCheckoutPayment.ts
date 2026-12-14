@@ -314,8 +314,9 @@ function saveAttempt(attempt: Attempt) {
 
 /** Never discard an ambiguous legacy pending entry based on its age. */
 function hasLegacyPending(key: string): boolean {
-  const offer = resolveZeroOffer(key), target = offer?.target || (key==='friendship-two-hours'
-    && isSubHabRecoveryOffer(key) ? {counterKey:'friendship_two_hours'} : null);
+  const offer = resolveZeroOffer(key);
+  const target = offer?.target || (isSubHabRecoveryOffer(key) && offer?.liveProductId
+    ? {counterKey:key === 'friendship-two-hours' ? 'friendship_two_hours' : key === 'ra-boost' ? 'ra_boost' : key} : null);
   if (!target) return false;
   const raw = window.localStorage.getItem('padlhub_tournament_subscription_pending_refs');
   if (!raw) return false;

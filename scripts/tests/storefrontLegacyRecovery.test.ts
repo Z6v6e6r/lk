@@ -18,11 +18,11 @@ const legacy = 'padlhub_tournament_subscription_pending_refs',
 const mine = 'account:' + 'a'.repeat(64),
   another = 'b'.repeat(64);
 const row = { paymentRef: ref, counterKey: 'ra', createdAt: '2026-09-10T00:00:00.000Z' };
-function fixture(state = 'closed') {
+function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
   const store = new Map<string, string>();
   const locks = new Set<string>();
   const calls: Record<string, unknown>[] = [];
-  const target = { counterKey: 'ra', directProductId: 'synthetic' };
+  const target = { counterKey, directProductId: 'synthetic' };
   let session = 'fixture',
     change = () => {},
     proof = true;
@@ -55,9 +55,9 @@ function fixture(state = 'closed') {
     },
     IS_DEV_RELEASE_CHANNEL: false,
     parseZeroAttempt,
-    resolveZeroOffer: () => ({ target }),
+    resolveZeroOffer: () => ({ target, liveProductId: 'synthetic' }),
     isSubHabRecoveryOffer: () => true,
-    resolveStorefrontPromoTarget: () => target,
+    resolveStorefrontPromoTarget: () => (['ra-boost', 'residency'].includes(offer) ? null : target),
     accountAttemptKeys: async () => [mine],
     checkoutSessionToken: () => session,
     checkoutTransportMatches: () => true,
@@ -91,7 +91,7 @@ function fixture(state = 'closed') {
     store,
     calls,
     locks,
-    run: (resume = false) => api.recoverInvoice('ra', 'fixture', () => true, resume),
+    run: (resume = false) => api.recoverInvoice(offer, 'fixture', () => true, resume),
     switch: () => {
       session = 'different';
     },
@@ -154,4 +154,68 @@ test('different owner is parked intact, own pending restored on return', async (
   await f.run();
   assert.equal(f.store.get(key), ownRaw);
   assert.equal(f.calls.length, 1);
+});
+
+test('all six old reference types stay on review until an exact closed response', async () => {
+  for (const offer of ['ra', 'friendship', 'friendship-two-hours', 'ra-boost', 'energy5', 'residency']) {
+    const counterKey = offer === 'friendship-two-hours' ? 'friendship_two_hours' : offer.replace('-', '_');
+    const before = [
+      { counterKey, paymentRef: counterKey + '-summer-1789000000000-demo' },
+      { counterKey: 'network_friendship', paymentRef: 'unrelated' },
+    ];
+    for (const state of ['review', 'closed']) {
+      const f = fixture(state, offer, counterKey);
+      f.store.set(legacy, JSON.stringify(before));
+      assert.equal((await f.run()).status, state === 'review' ? 'pending' : 'restart');
+      assert.deepEqual(JSON.parse(f.store.get(legacy)!), state === 'review' ? before : before.slice(1));
+      assert.equal(f.calls.length, 1);
+      assert.equal(f.calls[0].resume, false);
+      assert.equal(f.calls[0].offer, offer);
+    }
+  }
+});
+test('updating a sibling preserves old, direct and unrecognized records beyond the display limit', () => {
+  const text = fs.readFileSync('src/components/subscription-storefront/payment.ts', 'utf8');
+  const methods = text.slice(
+    text.indexOf('function changePendingEntry'),
+    text.indexOf('\n}', text.indexOf('export function removePendingPaymentEntry')) + 2
+  );
+  const old = Array.from({ length: 15 }, (_, i) => ({
+    counterKey: ['ra_boost', 'residency', 'friendship', 'other'][i % 4],
+    paymentRef: 'old' + i,
+    createdAt: '2026-01-01',
+    extra: i,
+  }));
+  let raw = JSON.stringify(old);
+  const exports = {} as typeof import('../../src/components/subscription-storefront/payment');
+  vm.runInNewContext(
+    ts.transpileModule(methods, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText,
+    {
+      exports,
+      PENDING_PAYMENT_STORAGE_KEY: legacy,
+      window: {
+        localStorage: {
+          getItem: () => raw,
+          setItem: (_: string, s: string) => {
+            raw = s;
+          },
+        },
+      },
+    }
+  );
+  exports.upsertPendingPaymentEntry({
+    counterKey: 'ra',
+    paymentRef: 'new',
+    createdAt: '2026-12-14',
+    planId: 'monthly',
+    campaignKey: null,
+  });
+  assert.equal(JSON.parse(raw).length, 16);
+  exports.removePendingPaymentEntry('new');
+  assert.deepEqual(JSON.parse(raw), old);
+  raw = JSON.stringify([old[0], old[0]]);
+  exports.removePendingPaymentEntry(old[0].paymentRef);
+  assert.equal(JSON.parse(raw).length, 2);
 });
