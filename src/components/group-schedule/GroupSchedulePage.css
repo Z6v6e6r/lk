@@ -705,24 +705,6 @@
   word-break: normal;
 }
 
-.group-schedule-registration .group-schedule-promo-price {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 6px;
-}
-
-.group-schedule-registration .group-schedule-promo-price > span {
-  overflow-wrap: normal;
-  white-space: nowrap;
-}
-
-.group-schedule-promo-price-old {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  text-decoration: line-through;
-}
-
 .group-schedule-registration .tournament-signup-payment-subscription-link {
   display: flex;
   justify-content: center;
@@ -799,28 +781,60 @@
   }
 }
 
-.group-schedule-registration .group-schedule-discount-label {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+
+.group-schedule-page .matrix-options .matrix-option.event-discount-card.is-selected,
+.group-schedule-registration .tournament-signup-payment-option.event-discount-card {
+  min-height: 84px;
+  padding: 13px 15px;
+  gap: 12px;
+  border: 1.5px solid #7356bd;
+  border-radius: 13px;
+  background: #f7f5fb;
+  color: #161616;
+  box-shadow: none;
+}
+
+.tournament-signup-page .event-discount-copy {
+  display: grid;
   min-width: 0;
+  gap: 4px;
   text-align: left;
 }
 
-.group-schedule-registration .group-schedule-discount-description {
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 400;
-  font-style: normal;
+.group-schedule-page .matrix-option.event-discount-card .matrix-option-copy strong,
+.tournament-signup-page .event-discount-copy > span {
+  font: 600 15px/1.35 Arial, sans-serif;
   overflow-wrap: anywhere;
 }
 
-.group-schedule-registration .group-schedule-discount-price {
-  flex-direction: column;
-  flex-shrink: 0;
+.group-schedule-page .matrix-option.event-discount-card .matrix-option-copy > span,
+.tournament-signup-page .event-discount-copy small {
+  color: #67656b;
+  font: 400 12px/1.35 Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.group-schedule-page .matrix-option.event-discount-card .matrix-option-value strong,
+.group-schedule-registration .tournament-signup-payment-option.event-discount-card > strong {
+  font: 600 19px/1.35 Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.group-schedule-registration .group-schedule-discount-price > span {
-  color: inherit;
+@media (max-width: 360px) {
+  .group-schedule-page .matrix-options .matrix-option.event-discount-card.is-selected,
+  .group-schedule-registration .tournament-signup-payment-option.event-discount-card {
+    padding: 10px;
+    gap: 6px;
+  }
+}
+
+.tournament-signup-page .tournament-signup-payment-option.event-discount-card.event-ra-offer {
+  background: #fff;
+  border: 1px solid #d6d3db;
+}
+
+.tournament-signup-page button.event-discount-card:focus-visible {
+  outline: 3px solid #7356bd;
+  outline-offset: 2px;
 }

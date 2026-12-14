@@ -1,3 +1,4 @@
+import { canCompareRa, missingRa } from "../../utils/eventDiscountOffer";
 import { markBooking, uncertainBooking, unresolvedBooking } from "../booking-matrix/bookingAttempt";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedulePrices";
@@ -430,7 +431,7 @@ export default function GroupSchedulePage({
   const [checkoutLoadError, setCheckoutLoadError] = useState<string | null>(null);
   const [trialEligibility, setTrialEligibility] = useState<(TrialGroupEligibilityDecision & { key: string }) | null>(null);
   const [trialEligibilityRetry, setTrialEligibilityRetry] = useState(0);
-  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean; noPlans: boolean } | null>(null);
+  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean; noPlans: boolean; missingRa: boolean; eventId: string } | null>(null);
   const [discountQuotes, setDiscountQuotes] = useState<GroupScheduleSubscriptionQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
@@ -770,12 +771,14 @@ export default function GroupSchedulePage({
     if (!isAuthenticated || isRestoringSession || !selectedId || subscriptionUsageShadowEnabled) return;
     let cancelled = false;
     // Read the owned subscription list, independently of exercise availability or daily usage.
-    void apiFetchSubscriptions({ size: 1000 }).then(result => {
-      if (cancelled || result.error || !Array.isArray(result.data?.content)) return;
+    const session = readAuthToken();
+    void apiFetchSubscriptions({ size: 1000, fresh: true }).then(result => {
+      if (cancelled || !session || session !== readAuthToken() || result.status !== 200 || result.error || !Array.isArray(result.data?.content)) return;
       const subscriptions = result.data;
+      const withoutRa = missingRa(subscriptions);
       setSubscriptionOffer({
-        owner: phone,
-        noPlans: subscriptions.last === true && subscriptions.content.every(item =>
+        owner: phone, eventId: selectedId, missingRa: withoutRa,
+        noPlans: withoutRa && subscriptions.content.every(item =>
           ["EXPIRED", "FINISHED", "INACTIVE", "RETURNED", "CANCELLED", "CANCELED"].includes(item.status)),
         show: subscriptions.last === true && !hasGroupTrainingSubscription(subscriptions.content),
       });
@@ -943,6 +946,23 @@ export default function GroupSchedulePage({
     && subscriptionOffer?.owner === phone
     && subscriptionOffer?.show && !discountPending
     && !hasGroupTrainingSubscriptionEvidence(checkout.clientSubscriptions, currentDiscountQuotes));
+  const showRaOffer = Boolean(subscriptionOffer?.missingRa && subscriptionOffer.owner === phone
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected && !topokratyExcluded
+    && selectedTraining?.directionId !== 6538 && !discountPending
+    && subscriptionOffer.eventId === selectedId && checkout?.exercise.id === selectedId
+    && registration?.status === "NONE" && registration.canRegister === true
+    && selectedTraining?.status === "AVAILABLE" && selectedTraining.id === selectedId
+    && !isTrialGroupTraining(selectedTraining) && !topokratyTrainingSelected && !selectedTraining.inReserve
+    && !discountError && !appliedPromo && canCompareRa(checkout, currentQuotes));
+  const hasDiscount = checkout && selectedTraining && purchasableProducts.some(product => {
+    const promo = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
+      exerciseId: selectedTraining.id, clientId: checkout.profile?.id,
+    });
+    const quote = matchGroupScheduleSubscriptionDiscount(
+      currentDiscountQuotes, product, patriotsTournamentSelected, selectedTraining.directionId,
+    );
+    return promo || (quote && quote.amountMinor !== null && quote.amountMinor < quote.basePriceMinor);
+  });
   const shouldShowGroupSchedulePromoSection = Boolean(checkout && checkout.oneTimes.some(isGroupSchedulePromoProduct));
   const priceLoadFailed = Boolean(checkoutLoadError || (checkout && checkout.exercise.id === selectedId
     && (checkout.tariffErrors?.length ?? 0) > 0));
@@ -1400,7 +1420,8 @@ export default function GroupSchedulePage({
         checkout, eventKey: selectedTraining.id, directionId: selectedTraining.directionId, startsAt: selectedTraining.timeFrom,
         durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
         products: purchasableProducts, owned: ownedSubscriptions, discounts: currentDiscountQuotes, unavailableIds, promo: appliedPromo,
-        openOffer: shouldShowSubscriptionPurchaseLink && subscriptionOffer?.noPlans
+        compareRa: showRaOffer,
+        openOffer: showRaOffer || (shouldShowSubscriptionPurchaseLink && subscriptionOffer?.noPlans)
           ? kind => {
             if (checkoutSession.current !== readAuthToken()) {
               setDetailError("Обновите страницу для проверки подписок.");
@@ -1841,11 +1862,14 @@ export default function GroupSchedulePage({
                                 const discount = !promoPreview ? matchGroupScheduleSubscriptionDiscount(
                                   currentDiscountQuotes, product, patriotsTournamentSelected, selectedTraining.directionId,
                                 ) : null;
+                                const reduced = discount && discount.amountMinor !== null && discount.amountMinor < discount.basePriceMinor;
+                                const showCard = reduced || promoPreview || discount?.kind === "GROUP_TRAINING_COURT_COPAY_V1";
+                                if (hasDiscount && !showCard && product.source === "one-time") return null;
                                 const bookingProduct = discount ? buildGroupScheduleSubscriptionDiscountProduct(discount) : product;
                                 return (
                                   <button
                                     key={`${product.source}-${product.id}`}
-                                    className="tournament-signup-payment-option"
+                                    className={`tournament-signup-payment-option${showCard ? " event-discount-card" : ""}`}
                                     type="button"
                                     onClick={() => void completeRegistration(
                                       selectedTraining,
@@ -1855,38 +1879,24 @@ export default function GroupSchedulePage({
                                     )}
                                     disabled={actionLoading || promoLoading || (!promoPreview && discountPending)}
                                   >
-                                    <span className="group-schedule-discount-label">
-                                      <span>{product.name}</span>
-                                      {discount && (
-                                        <span className="group-schedule-discount-description">
-                                          {discount.kind === "GROUP_TRAINING_COURT_COPAY_V1"
-                                            ? `Доплата ${formatMoneyMinor(discount.amountMinor)} за ${discount.chargeableHours} ч по подписке «${discount.subscriptionName}»`
-                                            : isPartialSubscriptionEventDiscountQuote(discount)
-                                              ? `Доплата за ${discount.paidMinutes} мин по подписке «${discount.subscriptionName}»`
-                                              : `Скидка ${discount.discountPercent}% по подписке «${discount.subscriptionName}»`}
+                                    {showCard ? (
+                                      <>
+                                        <span className="event-discount-copy">
+                                          <span>{promoPreview ? "Скидка по промокоду"
+                                            : discount?.kind === "GROUP_TRAINING_COURT_COPAY_V1" ? `Доплата за ${discount.chargeableHours} ч`
+                                            : discount && isPartialSubscriptionEventDiscountQuote(discount) ? `Доплата за ${discount.paidMinutes} мин`
+                                            : `Ваша скидка ${discount?.discountPercent}%`}</span>
+                                          <small>{discount?.subscriptionName || product.name}</small>
                                         </span>
-                                      )}
-                                    </span>
-                                    <strong className={discount ? "group-schedule-promo-price group-schedule-discount-price" : promoPreview ? "group-schedule-promo-price" : undefined}>
-                                      {discount ? (
-                                        <>
-                                          <s className="group-schedule-promo-price-old">{formatMoneyMinor(discount.basePriceMinor)}</s>
-                                          <span>{formatMoneyMinor(discount.amountMinor)}</span>
-                                        </>
-                                      ) : promoPreview ? (
-                                        <>
-                                          <span className="group-schedule-promo-price-old">
-                                            {formatMoneyMinor(promoPreview.sumMinor)}
-                                          </span>
-                                          <span>{formatMoneyMinor(promoPreview.toPayMinor)}</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          {formatProductPrice(product)}
-                                          {formatProductPurchaseSuffix(product)}
-                                        </>
-                                      )}
-                                    </strong>
+                                        <strong>{promoPreview ? formatMoneyMinor(promoPreview.toPayMinor)
+                                          : discount && formatMoneyMinor(discount.amountMinor)}</strong>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span>{product.name}</span>
+                                        <strong>{formatProductPrice(product)}{formatProductPurchaseSuffix(product)}</strong>
+                                      </>
+                                    )}
                                   </button>
                                 );
                               })}
@@ -1894,19 +1904,30 @@ export default function GroupSchedulePage({
                           </div>
                         )}
 
-                        {shouldShowSubscriptionPurchaseLink && (
+                        {(showRaOffer || (shouldShowSubscriptionPurchaseLink && !currentQuotes.length && !discountError)) && (
                           <div className="tournament-signup-payment-group">
                             <button
                               type="button"
-                              className="tournament-signup-payment-subscription-link"
+                              aria-label={showRaOffer ? "Выбрать подписку РА. После оформления запись за 0 ₽ при доступном дневном лимите" : undefined}
+                              className={showRaOffer ? "tournament-signup-payment-option event-discount-card event-ra-offer" : "tournament-signup-payment-subscription-link"}
                               onClick={() => {
+                                if (showRaOffer && checkoutSession.current !== readAuthToken()) {
+                                  setDetailError("Обновите страницу для проверки подписок.");
+                                  return;
+                                }
                                 if (!navigateToExternalUrl(GROUP_SCHEDULE_SUBSCRIPTION_URL)) {
                                   setDetailError("Не удалось открыть страницу подписки. Попробуйте снова.");
                                 }
                               }}
                               disabled={actionLoading}
                             >
-                              БЕСПЛАТНО по подписке
+                              {showRaOffer ? <>
+                                <span className="event-discount-copy">
+                                  <span>По подписке РА</span>
+                                  <small>После оформления, если доступен дневной лимит</small>
+                                </span>
+                                <strong>0 ₽</strong>
+                              </> : "БЕСПЛАТНО по подписке"}
                             </button>
                           </div>
                         )}
