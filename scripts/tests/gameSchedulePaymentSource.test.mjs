@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
+import { gameScheduleReceiptSource, scheduleReceiptRequest, protectScheduleWrite } from '../lib/gameScheduleReceipt.mjs';
 import { gameSchedulePaymentSource } from '../lib/gameSchedulePaymentSource.mjs';
 
 const read = name => readFileSync(new URL('../nodered_games_nodes/' + name, import.meta.url), 'utf8');
@@ -77,4 +78,110 @@ test('SELF rejects ambiguous evidence and keeps the lookup id out of public card
   assert.equal(run('get_by_id_resp', { payload: [row] })[0].payload.payment.transactionId, undefined);
   const list = run('list_normalize', { payload: [row], _lkPaymentRef: paymentRef, _lkIncludePast: true })[0];
   assert.equal(list.payload.games[0].payment.transactionId, undefined);
+});
+
+function scheduleConfirmation(mode, query = {}) {
+  const row = draft(mode);
+  const first = lookup(row)[0];
+  const claim = run('game_payment_confirm_router', { ...first, statusCode: 200, payload: transaction })[4];
+  const check = run('game_payment_confirm_router', { ...claim, payload: { acknowledged: true } })[5];
+  const proof = run('game_payment_confirm_router', { ...check, payload: [claim.payload[1].$setOnInsert] })[1];
+  return run('create', { ...proof, req: { path: '/lk/games/payment/confirm', query } })[0];
+}
+
+for (const mode of ['self', 'split']) {
+  test(mode + ' binds verified organizer payment to the stored game and original booking', () => {
+    const message = scheduleConfirmation(mode);
+    const plan = scheduleReceiptRequest(message);
+    assert.equal(plan.query.revision, 1);
+    assert.equal(plan._confirmReceiptPlan.recoveryOnly, false);
+    assert.equal(plan._gamePaymentConfirmCtx, undefined);
+    assert.deepEqual(plan._confirmReceiptPlan.response.payload, { id: 'fixture-game', revision: 2 });
+    assert.throws(() => scheduleReceiptRequest(scheduleConfirmation(mode, { bookingIds: ['extra'] })), /CONFLICT/);
+    const changes = [
+      item => { item._gamePaymentVerified.verified = false; },
+      item => { item._gamePaymentConfirmCtx.expectedRevision += 1; },
+      item => { item._gamePaymentConfirmCtx.clientId = 'other'; },
+      item => { item._gamePaymentConfirmCtx.amountMinor += 1; },
+      item => { item.payload.$set.booking.vivaExerciseId = 'other'; },
+      item => { item.payload.$set.organizer.id = 'other'; },
+      item => { item.payload.$set.payment.amount += 1; },
+      item => { item.payload.$set.payment.bookingIds = ['other']; },
+      item => { item.payload.$set.payment.transactionId = 'other'; },
+      item => { item.payload.$set.metadata.paymentRef = 'other'; },
+      item => { item.query.tenantKey = 'other'; },
+    ];
+    if (mode === 'split') changes.push(item => {
+      const payments = item.payload.$set.metadata.splitPayment.payments;
+      payments.push({ ...payments[0] });
+    });
+    for (const change of changes) {
+      const copy = structuredClone(message);
+      change(copy);
+      assert.throws(() => scheduleReceiptRequest(copy), /SCHEDULE_RECEIPT/);
+    }
+  });
+
+  test(mode + ' guards the final receipt write and never writes a recovery request', () => {
+    const message = scheduleConfirmation(mode);
+    const plan = scheduleReceiptRequest(message);
+    const gateFilter = { _id: 'stored-id', id: plan.query.id };
+    const write = { ...plan, payload: [gateFilter, plan.payload, { upsert: false }] };
+    const [, protectedWrite] = protectScheduleWrite([null, write]);
+    assert.deepEqual(protectedWrite.payload[0], { $and: [gateFilter, plan.query] });
+    assert.equal(protectedWrite.payload[0].$and[1].updatedAt, message._gamePaymentConfirmCtx.expectedUpdatedAt);
+    const retry = scheduleReceiptRequest({ ...message, req: { body: { receiptRecovery: 'readback' } } });
+    assert.equal(retry._confirmReceiptPlan.recoveryOnly, true);
+    assert.deepEqual(retry._confirmReceiptPlan.intent, plan._confirmReceiptPlan.intent);
+    assert.throws(() => protectScheduleWrite([null, { ...retry, payload: [gateFilter, retry.payload, { upsert: false }] }]), /UNBOUND/);
+    const old = [null, { payload: [gateFilter, { $set: { status: 'PAID' } }, { upsert: false }] }];
+    assert.equal(protectScheduleWrite(old), old);
+  });
+}
+
+test('the receipt rehearsal rejects another gate version', () => {
+  assert.throws(() => gameScheduleReceiptSource('return [msg]'), /drift/);
+});
+
+test('current participant candidate and organizer receipt gate retain the same write guard', {
+  skip: !process.env.LK1_QUARTER_SNAPSHOT,
+}, async t => {
+  const { composeGameQuarterRelease } = await import('../lib/gameQuarterRelease.mjs');
+  const { default: crypto } = await import('node:crypto');
+  const { default: fs } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { candidateBytes } = composeGameQuarterRelease(readFileSync(process.env.LK1_QUARTER_SNAPSHOT));
+  const graph = JSON.parse(candidateBytes);
+  const gate = graph.find(n => n.id === 'ecp60_confirm_receipt_game_gate');
+  const processReceipt = new Function('msg', 'global', 'env', 'crypto', 'fs', gameScheduleReceiptSource(gate.func));
+  const root = fs.mkdtempSync(join(tmpdir(), 'lk1-receipt-test-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const file = join(root, 'control');
+  const settings = { LK_CONFIRM_RECEIPT_CONTROL_FILE: file, LK_CONFIRM_RECEIPT_CONTROL_UID: String(process.getuid()) };
+  const shared = new Map();
+  const next = msg => processReceipt(msg, shared, { get: key => settings[key] }, crypto, fs);
+  const bind = plan => {
+    const [, , read] = next(plan);
+    return next({ ...read, payload: [{ ...draft('self'), _id: 'stored-id', updatedAt: plan.query.updatedAt }] });
+  };
+  const verified = scheduleConfirmation('self');
+  const prepare = () => scheduleReceiptRequest(structuredClone(verified));
+  for (const control of ['sealed', 'drain']) {
+    fs.writeFileSync(file, control + '\n', { mode: 0o600 });
+    const output = bind(prepare());
+    assert.ok(output[4]);
+    assert.ok(!output[0] && !output[1]);
+  }
+  fs.writeFileSync(file, 'run\n');
+  const [claim] = bind(prepare());
+  const receiptId = claim.payload[0]._id;
+  const [, write] = next({ ...claim, payload: { acknowledged: true, upsertedCount: 1, upsertedId: receiptId } });
+  assert.equal(write.payload[0].$and[0]._id, 'stored-id');
+  assert.equal(write.payload[0].$and[1].revision, 1);
+  assert.equal(write.payload[2].upsert, false);
+  assert.equal(write.payload[2].writeConcern.w, 'majority');
+  const missed = next({ ...write, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0 } });
+  assert.equal(missed[5].statusCode, 503);
+  assert.ok(!missed[3]);
 });
