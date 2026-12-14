@@ -1,3 +1,4 @@
+import { recoverInvoice } from './checkoutRecovery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCheckoutAuthEvent } from './CheckoutAuthProvider';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
@@ -129,6 +130,24 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         && (!(offer.promo || offer.liveProductId || offer.target?.directProductId) || checkoutTransportMatches(session))
         && (!verifyExistingPayment || !!session && !document.hidden)
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
+      if (verifyExistingPayment && subHabRecovery && !cancel) {
+        const result=await withZeroDeadline(recoverInvoice(offerKey,phone,canProceed,reopen && !automatic));
+        if (!canProceed()) return;
+        if (result.status==='redirect') {
+          window.location.assign(result.paymentUrl);
+          navigating=true;
+          return;
+        }
+        if (result.status==='paid' || result.status==='restart' || result.status==='idle') {
+          clearSubHabCheckoutReturn(offerKey);
+          dismissMessage=result.message || 'Проверка завершена. Выберите подписку.';
+        } else {
+          setFastActive(false);
+          setMessage(result.message);
+          if (resuming || automatic) dismissMessage=result.message;
+        }
+        return;
+      }
       let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
         ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : resuming || reopen ? 'resume' : 'status-only'))
         : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote),
@@ -156,7 +175,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       if (fast) cancelFastIntent(fast.id);
       if (alive.current) {
         setFastActive(false);
-        setBlocked(hasZeroAttempt(offerKey));
+        setBlocked(verifyExistingPayment || hasZeroAttempt(offerKey));
         const message = failure instanceof Error ? failure.message : 'Не удалось проверить результат. Попробуйте проверить статус позже.';
         setError(message); if (resuming || automatic) dismissMessage = message;
       }
@@ -198,10 +217,14 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   }, [fast, fastActive, blocked, loading, quote, authenticated, authEvent.pending, checkoutIdentity, foreground, submit, offerKey, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
 
   useEffect(() => {
-    if (!subHabBankReturn || checkedBankReturn.current || !authenticated || !foreground) return;
-    checkedBankReturn.current = true;
-    void submit(true);
-  }, [subHabBankReturn, authenticated, foreground, submit]);
+    if ((!subHabBankReturn && !(statusOnly && subHabRecovery)) || !authenticated || !foreground) return;
+    if (!checkedBankReturn.current) {
+      checkedBankReturn.current = true;
+      void submit(true);
+    }
+    const timer=setInterval(()=>{if (!document.hidden && !busy.current) void submit(true);},30000);
+    return ()=>clearInterval(timer);
+  }, [subHabBankReturn, subHabRecovery, statusOnly, authenticated, foreground, submit]);
 
   // A saved same-page purchase may resume on reload; this path can only read it.
   useEffect(() => {

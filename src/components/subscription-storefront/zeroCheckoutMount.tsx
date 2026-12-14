@@ -32,13 +32,14 @@ export function closeCheckout(): boolean {
   cancelFastIntent(activeFastIntent); activeFastIntent = undefined;
   checkoutRoot?.unmount(); checkoutRoot = null;
   host?.remove(); host = null;
+  window.dispatchEvent(new Event('padlhub:checkout-closed'));
   try { window.sessionStorage.removeItem(SELECTION_KEY); } catch { /* UI resume only. */ }
   return true;
 }
 
 /** Opens a single checkout, never creates a payment, and never selects from arbitrary product IDs. */
 function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manual' | 'resume' | 'status-only' = 'manual'): boolean {
-  if (!canOpenZeroOffer(offerKey)) throw new Error('Неизвестное предложение PadlHub');
+  if (!canOpenZeroOffer(offerKey) && !(mode === 'status-only' && isSubHabRecoveryOffer(offerKey))) throw new Error('Неизвестное предложение PadlHub');
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   if (typeof HTMLDialogElement === 'undefined' || !HTMLDialogElement.prototype.showModal) throw new Error('Для оформления нужен актуальный Safari или Chrome');
   // Preserve only the selected public offer across an optional OAuth round trip.
@@ -57,7 +58,7 @@ export function openCheckout(offerKey: string): boolean { return mountCheckout(o
 
 /** An existing account-bound invoice can be checked without authorizing a new one. */
 export function openCheckoutStatus(offerKey: string): boolean {
-  return (usesStrictDirectCheckout(offerKey) || isSubHabRecoveryOffer(offerKey)) && hasRecordedZeroAttempt(offerKey)
+  return (isSubHabRecoveryOffer(offerKey) || usesStrictDirectCheckout(offerKey) && hasRecordedZeroAttempt(offerKey))
     && mountCheckout(offerKey, undefined, 'status-only');
 }
 

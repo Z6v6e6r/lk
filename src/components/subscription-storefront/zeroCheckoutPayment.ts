@@ -314,7 +314,8 @@ function saveAttempt(attempt: Attempt) {
 
 /** Never discard an ambiguous legacy pending entry based on its age. */
 function hasLegacyPending(key: string): boolean {
-  const offer = resolveZeroOffer(key), target = offer?.target;
+  const offer = resolveZeroOffer(key), target = offer?.target || (key==='friendship-two-hours'
+    && isSubHabRecoveryOffer(key) ? {counterKey:'friendship_two_hours'} : null);
   if (!target) return false;
   const raw = window.localStorage.getItem('padlhub_tournament_subscription_pending_refs');
   if (!raw) return false;
