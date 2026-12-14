@@ -263,6 +263,14 @@ test('private event catalog is separate from the exact tariff and purchased visi
   assert.equal(match?.tariff, service);
   assert.equal(match?.pass, pass);
   assert.equal(match?.amountMinor, service.cost);
+  for (const extra of [{ clientId: 'other' }, { client: { id: 'other' } },
+    { clientId: 'actor', subscription: { clientId: 'other' } }]) {
+    const foreign = { ...pass, raw: { ...pass.raw as object, ...extra } };
+    for (const subscriptions of [[], [offer]]) {
+      const current = { ...checkout, subscriptions, purchasedProducts: [foreign], clientSubscriptions: [foreign] };
+      assert.deepEqual(eventTariffs(current, 'event', [service, ...subscriptions]), []);
+    }
+  }
   assert.deepEqual(eventTariffs(checkout, 'other', products), []);
   assert.deepEqual(eventTariffs(checkout, 'event', [offer]), []);
   for (const change of [{ privateCatalogVerified: undefined }, { verifiedExerciseId: 'other' },

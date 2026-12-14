@@ -30,6 +30,12 @@ function exactPass(pass: TournamentVivaProduct) {
 // a partial response or a filtered promo tariff into a selectable service.
 export function eventTariffs(checkout: TournamentVivaCheckout, eventKey: string, visible: TournamentVivaProduct[]) {
   const { subscriptions, oneTimes, purchasedProducts, clientSubscriptions } = checkout;
+  for (const pass of clientSubscriptions) {
+    const raw = record(pass.raw);
+    const subscription = record(raw.subscription);
+    const owners = [raw.clientId, record(raw.client).id, subscription.clientId, record(subscription.client).id];
+    if (!checkout.profile?.id || owners.some(id => id != null && id !== checkout.profile?.id)) return [];
+  }
   if (!subscriptions.length) return visible;
   if (!eventKey || checkout.exercise.id !== eventKey || checkout.verifiedExerciseId !== eventKey
     || !checkout.privateCatalogVerified || !checkout.profile?.id || checkout.customPricing || checkout.tariffErrors?.length

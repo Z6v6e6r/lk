@@ -178,7 +178,7 @@ test("only complete private catalog reads can separate offers from booking tarif
   const ok = (data: unknown) => ({ data, status: 200, error: null });
   const service = { id: "service" };
   const offer = { id: "offer" };
-  for (const probe of ["complete", "owned", "unread", "partial", "malformed", "public"]) {
+  for (const probe of ["complete", "owned", "unread", "partial", "malformed", "public", "services-page", "offers-page"]) {
     const exercise = { id: "event", availableClientSubscriptions: probe === "unread" ? undefined : [],
       availableClientOneTimes: probe === "owned" ? [service] : [] };
     const reads = { exerciseId: "event", profile: ok(profile), exercise: ok(probe === "public" ? null : exercise) };
@@ -188,13 +188,17 @@ test("only complete private catalog reads can separate offers from booking tarif
       isResidentDayTournament: () => false, oneTimeTournamentDirection: () => null, isKidsAcademyTraining: () => false,
       resolveTournamentCustomPricing: () => null, resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => null,
       pickFirstArray: (v: Record<string, unknown>, keys: string[]) => v[keys[0]] || [],
-      normalizeVivaProducts: (rows: unknown[]) => rows.filter(Boolean), extractItems: (rows: unknown[]) => rows,
+      normalizeVivaProducts: (rows: unknown[]) => rows.filter(Boolean), extractItems: (rows: unknown[] | {content: unknown[]}) => Array.isArray(rows) ? rows : rows.content,
       filterClientSubscriptionsForExercise: (rows: unknown[]) => rows, resolveClientSubscriptionProductNames: () => [],
       apiFetchTournamentVivaPublicCheckout: () => ok({ verifiedExerciseId: "event", oneTimes: [service], subscriptions: [offer] }),
       request: async (url: string, options: { method: string; auth: boolean }) => {
         assert.equal(options.method, "GET");
         assert.equal(options.auth, true);
-        return url.includes("/one-times") ? ok([service]) :
+        const services = url.includes("/one-times");
+        if (probe === (services ? "services-page" : "offers-page")) {
+          return ok({ content: [services ? service : offer], last: false, totalElements: 2 });
+        }
+        return services ? ok([service]) :
           { ...ok(probe === "malformed" ? [offer, null] : [offer]), status: probe === "partial" ? 206 : 200 };
       },
     };

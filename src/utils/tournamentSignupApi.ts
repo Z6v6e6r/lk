@@ -2814,8 +2814,10 @@ export async function apiFetchTournamentVivaCheckout(
         && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
       ...(!oneTimeOnly && !residentDay && !kidsAcademyTraining && !oneTimesResult.error
         && oneTimesResult.status === 200 && subscriptionsResult?.status === 200 && !subscriptionsResult.error
-        && oneTimes.length === extractItems(oneTimesResult.data).length
-        && subscriptions.length === extractItems(subscriptionsResult.data).length
+        // The native normalizer also accepts paged containers. A page cannot
+        // establish that there is exactly one service for the whole event.
+        && Array.isArray(oneTimesResult.data) && oneTimes.length === oneTimesResult.data.length
+        && Array.isArray(subscriptionsResult.data) && subscriptions.length === subscriptionsResult.data.length
         && Array.isArray(exercise.availableClientSubscriptions)
         && resolvedClientSubscriptions.length === exercise.availableClientSubscriptions.length
         && Array.isArray(exercise.availableClientOneTimes) && !exercise.availableClientOneTimes.length
