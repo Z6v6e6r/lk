@@ -51,14 +51,14 @@ function text(value) {
   return typeof value === 'object' ? text(value.props?.children) : String(value);
 }
 function button(tree, label) { const found = nodes(tree).find(n => n.type === 'button' && text(n).trim() === label); assert.ok(found, label); return found.props; }
-function gate(fetchProfile) {
+function gate(fetchProfile, scope) {
   const h = hooks(); let token = 'fixture-session'; let target = 'fixture-event';
   const { useLevelOnboardingGate } = load('components/onboarding/useLevelOnboardingGate.tsx', {
     react: h.react, '../../utils/apiClient': { apiFetchAdmissionProfile: fetchProfile },
     '../../utils/levelAdmission': helpers, '../../utils/authTokenStorage': { readAuthToken: () => token },
     '../UI/Modal': { Modal: 'modal' }, '../cabinet/OnboardingModal': { OnboardingModal: 'onboarding' },
   });
-  const render = () => h.render(() => useLevelOnboardingGate(target));
+  const render = () => h.render(() => useLevelOnboardingGate(target, scope));
   render();
   return { render, setToken(value) { token = value; }, setTarget(value) { target = value; render(); } };
 }
@@ -258,4 +258,66 @@ test('both game pages verify the level before a new join and keep payment recove
   assert.match(join.slice(join.indexOf('const applyDecision =')), /await checkLevel\(actualGame, profile.id\)[\s\S]*buildMyPlayer\(levelProfileRef.current \?\? profile\)/);
   assert.doesNotMatch(join.slice(join.indexOf('const confirmSplitJoinPayment ='), join.indexOf('const applyDecision =')), /levelProfileRef|checkLevel/);
   for (const page of [games, join]) assert.match(page, /\{levelOnboardingDialog\}/);
+});
+
+test('both game pages block out-of-quarter players, without changing training or recovery', async () => {
+  for (const page of ['GamesPage', 'GameJoinPage']) {
+    assert.match(read('components/games/' + page + '.tsx'), /useLevelOnboardingGate\(\w+, "game"\)/);
+  }
+  for (const payMode of ['self', 'split']) {
+    const event = { settings: { payMode, minRating: 'D+', maxRating: 'D+' },
+      metadata: { ratingRangePrecise: { minGrade: 'D+', minLevel: 2, maxGrade: 'D+', maxLevel: 3 } } };
+    for (const ratingNumeric of [2.1, 2.24999, 2.25, 2.5, 2.74999, 2.75, 2.9]) {
+      const expected = ratingNumeric >= 2.25 && ratingNumeric < 2.75;
+      const fetch = async () => ({ data: { ...rated, level: { ...rated.level, rating: 'D+', ratingNumeric } } });
+      const ui = gate(fetch, 'game');
+      assert.equal(await ui.render().checkLevel(event, rated.id), expected);
+      assert.equal(Boolean(ui.render().levelProfileRef.current), expected);
+      if (!expected) {
+        const dialog = ui.render().levelOnboardingDialog;
+        assert.match(text(dialog), /D\+2–D\+3/);
+        assert.match(text(dialog), /лист ожидания/);
+        button(dialog, 'Вернуться к событию').onClick();
+        assert.equal(ui.render().levelOnboardingDialog, null);
+      }
+      assert.equal(await gate(fetch).render().checkLevel(event, rated.id), true);
+    }
+  }
+});
+
+test('each precise boundary matches the player ledger, including plus grades and the ceiling', () => {
+  const ledger = load('services/player-rating/ledger.ts');
+  for (const band of ledger.PLAYER_RATING_BANDS) {
+    for (const step of ledger.ratingSublevelsForBand(band)) {
+      const game = { settings: { minRating: band.grade, maxRating: band.grade },
+        metadata: { ratingRangePrecise: { minGrade: band.grade, minLevel: step.index,
+          maxGrade: band.grade, maxLevel: step.index } } };
+      for (const score of [step.min, step.max - 0.00001, step.max]) {
+        const inside = ledger.ratingGradeFromNumeric(score) === band.grade && ledger.ratingSublevelFromNumeric(score).index === step.index;
+        assert.equal(helpers.gameQuarterAdmission(game, score), inside ? 'allow' : 'outside');
+      }
+    }
+  }
+});
+
+test('waitlist intent never turns into a payment after a refresh, reservation or expiry', async () => {
+  for (const change of ['seat opened', 'reserved', 'pending', 'disabled', 'read error', 'same']) {
+    const commands = [];
+    const game = { id: 'full', participants: [] };
+    const decide = callback('components/games/GameJoinPage.tsx', 'applyDecision', {
+      game, profile: { ...rated, phone: 'fixture' }, subscriptionUsageShadowEnabled: false,
+      LEGACY_ROSTER_BRIDGE_ENABLED: true, normalizePhone: String,
+      setSubmitting() {}, setDecisionError() {}, setGame() {},
+      apiFetchPadelGameRecord: async () => change === 'read error' ? { error: {} } : { data: game },
+      isFullSplitGame: () => change !== 'seat opened', resolveWaitlistEnabled: () => change !== 'disabled',
+      resolveCanonicalReservationId: () => change === 'reserved' ? 'reserved' : null,
+      findMySplitPayment: () => change === 'pending' ? { status: 'PAYMENT_PENDING' } : null,
+      isSplitPaymentGame: () => true, resolveMyDecision: () => 'NONE', checkLevel: async () => true,
+      dedupePlayers: x => x, resolveMaxPlayers: () => 4,
+      apiCommandPadelGameRoster: async (_, action) => { commands.push(action); return { error: {} }; },
+      apiCreatePadelSplitParticipantPayment: () => assert.fail('payment must not start'),
+    });
+    await decide('waitlist');
+    assert.deepEqual(commands, change === 'same' ? ['JOIN_WAITLIST'] : []);
+  }
 });

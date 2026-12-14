@@ -3694,8 +3694,8 @@ test("guarded patcher retains the business preimage and rejects an unregistered 
     ],
   };
 
-  assert.equal(businessSha256, "ff078b8842c0b6f9c318769c9a5e54607517a1fba607f833719f7ad035afd2be");
-  assert.equal(funcSha256, "ed6466d8bd997ad5f1f0db1de581316236f133aa2ce1bb97003c54d618293c7e");
+  assert.equal(businessSha256, "e8ff2c1e8454a870564588d4e768aea396936e57ba8f672a770ac2396328f612");
+  assert.equal(funcSha256, "c6b64c70e57cefe2557296569f387a11c0767b89ae4357c9935aa3872fa456fa");
   assert.equal(resolveManagedSubscriptionRouterContract(router, businessSha256), null);
   assert.equal(resolveManagedSubscriptionRouterContract(router, funcSha256), null);
 });

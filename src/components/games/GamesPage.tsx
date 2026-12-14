@@ -4982,7 +4982,7 @@ export default function GamesPage({
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>({});
   const [chatUnreadByGame, setChatUnreadByGame] = useState<Record<string, number>>({});
   const [gameRecordId, setGameRecordId] = useState<string | null>(null);
-  const { checkLevel, levelOnboardingDialog, levelProfileRef } = useLevelOnboardingGate(gameRecordId);
+  const { checkLevel, levelOnboardingDialog, levelProfileRef } = useLevelOnboardingGate(gameRecordId, "game");
   const [gameRecordStatus, setGameRecordStatus] = useState<string | null>(null);
   const [gamePaymentUrl, setGamePaymentUrl] = useState<string | null>(null);
   const [gamePaid, setGamePaid] = useState<boolean | null>(null);
@@ -8591,6 +8591,9 @@ export default function GamesPage({
     splitPaymentPromoConfig,
   ]);
   const isDetailsWaitlistEnabled = activeGameRecord?.invite?.waitlistEnabled ?? waitlistEnabled;
+  const splitWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && isDetailsSplitPaymentGame
+    && !detailsHasFreeSlots && isDetailsWaitlistEnabled && !hasCurrentUserActiveSplitPayment
+    && !detailsCurrentUserLeavePayment;
   const canCurrentUserJoinGameInDetails = Boolean(
     !leavePendingMessage
     && gameRecordId
@@ -8602,7 +8605,7 @@ export default function GamesPage({
     && hasCurrentUserIdentityInDetails
     && !isCurrentUserConfirmedParticipant
     && !isCurrentUserInWaitlist
-    && !isDetailsSplitPaymentGame
+    && (!isDetailsSplitPaymentGame || splitWaitlist)
     && (detailsHasFreeSlots || isDetailsWaitlistEnabled),
   );
   const canCurrentUserCheckSplitSubscriptionsInDetails = Boolean(
@@ -17510,7 +17513,7 @@ export default function GamesPage({
                     ? "Проверяем ограничения..."
                     : "Проверить присоединение без записи"}
                 </button>
-              ) : isDetailsSplitPaymentGame ? (
+              ) : isDetailsSplitPaymentGame && !splitWaitlist ? (
                 detailsCurrentUserPendingSplitPayment && !detailsCurrentUserPendingSplitPaymentIsExpired ? (
                   <div className="game-join-split-pay-actions">
                     <div className="game-empty">

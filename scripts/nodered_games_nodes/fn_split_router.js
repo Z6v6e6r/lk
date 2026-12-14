@@ -3,7 +3,7 @@ const lkDiagnostic = (fields = {}) => {
   try {
     if (msg._gameCreateOwner || msg._quarterCreateCapability) return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "split_router", { sourceHash: "ff078b8842c0b6f9c318769c9a5e54607517a1fba607f833719f7ad035afd2be", ...fields });
+    global.get("lkDiagnostics")?.observe(msg, "split_router", { sourceHash: "e8ff2c1e8454a870564588d4e768aea396936e57ba8f672a770ac2396328f612", ...fields });
   } catch { /* Observability cannot alter business execution. */ }
 };
 lkDiagnostic({ code: "STAGE_ENTER" });
@@ -472,10 +472,10 @@ const adminRequest = (ctx, method, path, payload) => {
   return [msg, null, null];
 };
 
-const endUserRequest = (ctx, path) => {
+const endUserRequest = (ctx, path, base = END_USER_API) => {
   msg._splitCtx = ctx;
   msg.method = "GET";
-  msg.url = `${END_USER_API}${path}`;
+  msg.url = `${base}${path}`;
   msg.headers = {
     Authorization: ctx.userAuthHeader,
     Accept: "application/json",
@@ -1130,6 +1130,16 @@ const pickBestSubscriptionProduct = (products, preferredSubscriptionId) => {
 };
 
 const buildBookingRequest = (ctx) => {
+  // Subscription admission runs after the gateway's original-operation lookup.
+  // Never restart admission on settlement or a previously authorized fallback.
+  if (ctx.action === "join" && ctx.quarterRange && !ctx.quarterChecked
+    && resolveBookingPaymentType(ctx) !== "SUBSCRIPTION") {
+    if (!/^Bearer [^\s]+$/i.test(ctx.userAuthHeader || "")) {
+      return fail(401, "Войдите для проверки уровня", { code: "GAME_LEVEL_AUTH_REQUIRED" });
+    }
+    ctx.step = "quarter_profile";
+    return endUserRequest(ctx, "/profile");
+  }
   const bookingPaymentType = resolveBookingPaymentType(ctx);
   const clientSubscriptionId = toStr(ctx.clientSubscriptionId);
   const requestedSubscriptionId = toStr(ctx.subscriptionId);
@@ -1635,6 +1645,38 @@ if (!ctx) {
 if (msg._gameCreateOwner || msg._quarterCreateCapability || ctx.managedCreateBinding) {
   if (typeof quarterCreateSplit !== "function") return fail(503, "CREATE owner graph unavailable");
   return quarterCreateSplit(ctx);
+}
+
+if (ctx.step === "quarter_profile" || ctx.step === "quarter_rating") {
+  const unavailable = () => fail(503, "Не удалось проверить уровень игрока", { code: "GAME_LEVEL_UNAVAILABLE" });
+  if (msg.error || !isOk(msg.statusCode) || ctx.action !== "join" || !ctx.quarterRange) return unavailable();
+  if (ctx.step === "quarter_profile") {
+    const actor = msg.payload?.data ?? msg.payload;
+    const id = toStr(actor?.id || actor?.clientId || actor?.uuid || actor?.userId);
+    const phone = normalizePhone(actor?.phoneNorm || actor?.phone || actor?.phoneNumber || actor?.mobile);
+    if (!id || !phone || phone !== normalizePhone(ctx.clientPhone) || (ctx.clientId && ctx.clientId !== id)) {
+      return fail(403, "Профиль не соответствует участнику", { code: "GAME_LEVEL_ACTOR_MISMATCH" });
+    }
+    ctx.clientId = id;
+    ctx.step = "quarter_rating";
+    const origin = readEnv("LK_GAME_RATINGS_ORIGIN");
+    if (!["https://padlhub.su/seliger", "https://lk-reserve.89-108-64-209.sslip.io/seliger"].includes(origin)) return unavailable();
+    return endUserRequest(ctx, "/lk/games/ratings/me", origin);
+  }
+  const items = msg.payload?.items;
+  const level = msg.payload?.ok === true && Array.isArray(items) && items.length === 1 ? items[0] : null;
+  if (!level || level.clientId !== ctx.clientId || level.source !== "CUP_CANONICAL") return unavailable();
+  if (level.status === "UNRATED") {
+    return fail(403, "Сначала определите уровень", { code: "PLAYER_LEVEL_REQUIRED" });
+  }
+  const rating = level.ratingNumeric;
+  if (level.status !== "RATED" || !Number.isFinite(rating) || rating < 1 || rating > 7) return unavailable();
+  const score = Math.round(rating * 100000);
+  if (score < ctx.quarterRange.from || score >= ctx.quarterRange.until) {
+    return fail(403, "Ваш уровень вне диапазона игры", { code: "LEVEL_NOT_ALLOWED" });
+  }
+  ctx.quarterChecked = true;
+  return buildBookingRequest(ctx);
 }
 
 if (ctx.step === "token") {

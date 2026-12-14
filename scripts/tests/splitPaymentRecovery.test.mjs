@@ -30,6 +30,12 @@ const MIDNIGHT_BOUNDARY_CANDIDATES = {
   router: { source: 'ed6466d8bd997ad5f1f0db1de581316236f133aa2ce1bb97003c54d618293c7e', business: 'ff078b8842c0b6f9c318769c9a5e54607517a1fba607f833719f7ad035afd2be' },
 };
 
+// Admission changes neither the historic candidates nor the release allowlist.
+const GAME_ADMISSION = {
+  join: { source: '88d1c9719901d17c1ba642dcc73f544bfacd25a6868d556dc61bcdcafaef5289', business: 'a305fa05fd1c3c9e6c68cb10605611a276146ebabe0bee1e2bab40ad23e73a4a' },
+  router: { source: 'c6b64c70e57cefe2557296569f387a11c0767b89ae4357c9935aa3872fa456fa', business: 'e8ff2c1e8454a870564588d4e768aea396936e57ba8f672a770ac2396328f612' },
+};
+
 class FixedDate extends Date {
   constructor(...args) { super(...(args.length ? args : ['2026-07-27T12:20:00.000Z'])); }
   static now() { return Date.parse('2026-07-27T12:20:00.000Z'); }
@@ -61,8 +67,8 @@ test('split-payment business preimages and observer candidates remain separately
   for (const [key, [, livePreimage, candidate]] of Object.entries(SOURCES)) {
     assert.notEqual(candidate, livePreimage, key);
     const current = source(key);
-    const currentBusiness = MIDNIGHT_BOUNDARY_CANDIDATES[key]?.business || QUARTER_OWNER_CANDIDATES[key]?.business || candidate;
-    assert.equal(crypto.createHash('sha256').update(current).digest('hex'), MIDNIGHT_BOUNDARY_CANDIDATES[key]?.source || QUARTER_OWNER_CANDIDATES[key]?.source || DIAGNOSTIC_CANDIDATES[key] || candidate, key);
+    const currentBusiness = GAME_ADMISSION[key]?.business || MIDNIGHT_BOUNDARY_CANDIDATES[key]?.business || QUARTER_OWNER_CANDIDATES[key]?.business || candidate;
+    assert.equal(crypto.createHash('sha256').update(current).digest('hex'), GAME_ADMISSION[key]?.source || MIDNIGHT_BOUNDARY_CANDIDATES[key]?.source || QUARTER_OWNER_CANDIDATES[key]?.source || DIAGNOSTIC_CANDIDATES[key] || candidate, key);
     if (DIAGNOSTIC_CANDIDATES[key]) {
       assert.ok(current.includes(`sourceHash: "${currentBusiness}"`), key);
       const marker = key === 'join' ? 'const TOKEN_URL_DEFAULT' : 'const ADMIN_API';

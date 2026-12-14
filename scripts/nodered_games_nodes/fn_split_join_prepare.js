@@ -2,7 +2,7 @@
 const lkDiagnostic = (fields = {}) => {
   try {
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "join_prepare", { sourceHash: "515dca2fdb427ff5e56dda7b47372a45056ece3fcdbdba00a70074c7a3b36010", ...fields });
+    global.get("lkDiagnostics")?.observe(msg, "join_prepare", { sourceHash: "a305fa05fd1c3c9e6c68cb10605611a276146ebabe0bee1e2bab40ad23e73a4a", ...fields });
   } catch { /* Observability cannot alter business execution. */ }
 };
 lkDiagnostic({ code: "STAGE_ENTER" });
@@ -373,6 +373,42 @@ if (!game) {
   return fail(404, "Game not found");
 }
 
+// The old LK1 wheel used 0..4 and encoded D+/C+/B+ as 2..4 of the base grade.
+// The schedule keeps "+" in the grade and numbers its quarters from 1 to 4.
+function gameQuarterRange(value, minGrade, maxGrade) {
+  if (value == null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value;
+  const grades = ["D", "D+", "C", "C+", "B", "B+", "A"];
+  const edges = [100000, 200000, 300000, 350000, 400000, 470000, 550000, 700000];
+  const bound = (grade, step, upper) => {
+    if (typeof grade !== "string" || typeof step !== "number" || !Number.isInteger(step)
+      || step < 0 || step > 4) return null;
+    const i = grades.indexOf(grade);
+    if (i < 0) return null;
+    const width = (edges[i + 1] - edges[i]) / 4;
+    return {
+      grade, step, legacy: grade === "A" || step < 2 ? grade : grade + "+",
+      score: edges[i] + width * (upper ? step : step - 1),
+    };
+  };
+  const low = bound(row.minGrade, row.minLevel, false);
+  const high = bound(row.maxGrade, row.maxLevel, true);
+  if (!low || !high) return false;
+  if (low.step === 0 || high.step === 0 || low.grade !== minGrade || high.grade !== maxGrade) {
+    return low.legacy === minGrade && high.legacy === maxGrade ? null : false;
+  }
+  if (low.score >= high.score) return false;
+  // Half-open intervals except for the absolute ceiling, which includes 7.00000.
+  return { from: low.score, until: high.score === 700000 ? 700001 : high.score };
+}
+
+// Only the game returned by the server lookup defines the range.
+const quarterRange = gameQuarterRange(game.metadata?.ratingRangePrecise, game.settings?.minRating, game.settings?.maxRating);
+if (quarterRange === false || (quarterRange && (rows.length !== 1 || game.id !== msg._splitJoinGameId))) {
+  return fail(409, "Не удалось проверить диапазон игры", { code: "GAME_LEVEL_RANGE_INVALID" });
+}
+
 const body = msg._splitJoinBody && typeof msg._splitJoinBody === "object" ? msg._splitJoinBody : {};
 const metadata = game.metadata && typeof game.metadata === "object" ? game.metadata : {};
 const splitPayment = metadata.splitPayment && typeof metadata.splitPayment === "object" ? metadata.splitPayment : {};
@@ -625,6 +661,7 @@ if (paymentMode === "one_time" && (!roomId || !date)) {
 
 msg._splitCtx = {
   action: "join",
+  ...(quarterRange ? { quarterRange } : {}),
   step: "token",
   gameId: toStr(msg._splitJoinGameId),
   paymentRef,

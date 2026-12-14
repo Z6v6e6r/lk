@@ -92,3 +92,43 @@ export function parseDeclaredLevel(value: string): number | null {
   const numeric = Number(value.trim().replace(",", "."));
   return numeric >= 1 && numeric <= 7 ? numeric : null;
 }
+
+// The old LK1 wheel used 0..4 and encoded D+/C+/B+ as 2..4 of the base grade.
+// The schedule keeps "+" in the grade and numbers its quarters from 1 to 4.
+function gameQuarterRange(value: unknown, minGrade: unknown, maxGrade: unknown) {
+  if (value == null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  const grades = ["D", "D+", "C", "C+", "B", "B+", "A"];
+  const edges = [100000, 200000, 300000, 350000, 400000, 470000, 550000, 700000];
+  const bound = (grade: unknown, step: unknown, upper: boolean) => {
+    if (typeof grade !== "string" || typeof step !== "number" || !Number.isInteger(step)
+      || step < 0 || step > 4) return null;
+    const i = grades.indexOf(grade);
+    if (i < 0) return null;
+    const width = (edges[i + 1]! - edges[i]!) / 4;
+    return {
+      grade, step, legacy: grade === "A" || step < 2 ? grade : grade + "+",
+      score: edges[i]! + width * (upper ? step : step - 1),
+    };
+  };
+  const low = bound(row.minGrade, row.minLevel, false);
+  const high = bound(row.maxGrade, row.maxLevel, true);
+  if (!low || !high) return false;
+  if (low.step === 0 || high.step === 0 || low.grade !== minGrade || high.grade !== maxGrade) {
+    return low.legacy === minGrade && high.legacy === maxGrade ? null : false;
+  }
+  if (low.score >= high.score) return false;
+  // Half-open intervals except for the absolute ceiling, which includes 7.00000.
+  return { from: low.score, until: high.score === 700000 ? 700001 : high.score };
+}
+
+export function gameQuarterAdmission(game: unknown, rating: number) {
+  const root = record(game);
+  const settings = record(root?.settings);
+  const range = gameQuarterRange(record(root?.metadata)?.ratingRangePrecise, settings?.minRating, settings?.maxRating);
+  if (range === null) return "allow";
+  if (!range) return "invalid";
+  const score = Math.round(rating * 100000);
+  return score >= range.from && score < range.until ? "allow" : "outside";
+}
