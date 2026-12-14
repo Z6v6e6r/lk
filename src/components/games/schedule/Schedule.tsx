@@ -458,19 +458,25 @@ export function Schedule({ dateRef, ...p }: ScheduleProps) {
             })}
         </div>
       </div>
-      {p.children}
+      {/* Returning from review refreshes the schedule. Do not leave this step
+          with a stale slot and cancel the subscription prefetch in flight. */}
+      {ready && p.children}
       <button
         className="game-schedule-primary game-schedule-continue"
         aria-label="Продолжить"
         type="button"
-        disabled={p.disabled}
+        disabled={!ready || p.disabled}
         onClick={p.next}
       >
         <strong>Продолжить</strong>
         <span>
-          {!p.disabled && selectedCourt
-            ? p.when + " · " + courtLabel(selectedCourt.name).title
-            : "Выберите корт и время начала"}
+          {p.loading
+            ? "Обновляем расписание…"
+            : !ready
+              ? "Расписание недоступно"
+              : !p.disabled && selectedCourt
+                ? p.when + " · " + courtLabel(selectedCourt.name).title
+                : "Выберите корт и время начала"}
         </span>
       </button>
     </section>

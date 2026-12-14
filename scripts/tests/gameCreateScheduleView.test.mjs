@@ -75,7 +75,9 @@ test("CREATE retains the LK1 selected date index, capabilities and continuation 
 
 test("a failed or loading schedule never offers stale time and court buttons", () => {
   for (const change of [{ error: "Нет расписания" }, { loading: true }]) {
-    const html = render(Schedule, { ...schedule, ...change });
+    const html = render(Schedule, { ...schedule, disabled: false, children: "Выбор плательщика", ...change });
+    assert.match(html, /aria-label="Продолжить"[^>]+disabled/);
+    assert.doesNotMatch(html, /Выбор плательщика/);
     assert.doesNotMatch(html, /aria-label="18:00–19:30"|aria-label="Корт №2"/);
     assert.match(html, /role="(?:alert|status)"/);
   }

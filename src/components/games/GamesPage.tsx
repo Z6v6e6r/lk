@@ -15514,7 +15514,7 @@ export default function GamesPage({
             clearTime={resetSelectedTime} courts={availableCourts} courtId={courtId}
             onCourt={setCourtId} clearCourt={resetSelectedCourt} outdoor={isOutdoorCourtName}
             explainOutdoor={() => setOutdoorCourtHintOpen(true)}
-            loading={loadingTimeslots} error={timeslotsError}
+            loading={loadingTimeslots || loadingStudioGameModes} error={timeslotsError}
             empty={noFormatSlots ? "На выбранную дату нет свободных слотов для игры " + selectedGameFormatLabel
               : noDurationSlots ? "Для выбранной продолжительности нет свободных слотов"
               : noTimeSlotsForSelection ? "Нет доступного времени для выбранного корта"
