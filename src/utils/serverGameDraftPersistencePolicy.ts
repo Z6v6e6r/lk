@@ -82,6 +82,45 @@ export function isExactServerGameDraftReadback(
   return expectedBookingIds.every((bookingId) => actualBookingIds.has(bookingId));
 }
 
+const object = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value && typeof value === "object" && !Array.isArray(value));
+
+function organizerPayment(metadata: Record<string, unknown> | null | undefined) {
+  const split = metadata?.splitPayment;
+  if (!object(split) || !Array.isArray(split.payments)) return null;
+  const rows = split.payments.filter((row) => object(row) && row.role === "ORGANIZER");
+  return rows.length === 1 && object(rows[0]) ? rows[0] : null;
+}
+
+function matchesScheduleDraft(record: PadelGameRecord, payload: PadelGameRecordPayload): boolean {
+  if (payload.metadata?.schedulePaymentVersion !== 1) return true;
+  const expected = payload.metadata.ratingRangePrecise;
+  const actual = record.metadata?.ratingRangePrecise;
+  if (expected == null ? actual != null : !object(expected) || !object(actual)
+    || ["minGrade", "minLevel", "maxGrade", "maxLevel"].some((key) => actual[key] !== expected[key])) return false;
+  if (record.metadata?.schedulePaymentVersion !== 1 || record.status !== "PAYMENT_PENDING"
+    || !record.tenantKey || !record.updatedAt || !Number.isSafeInteger(record.revision) || Number(record.revision) < 1
+    || !payload.organizer.id || record.organizer?.id !== payload.organizer.id
+    || record.settings?.payMode !== payload.settings?.payMode
+    || record.settings?.minRating !== payload.settings?.minRating
+    || record.settings?.maxRating !== payload.settings?.maxRating
+    || record.payment?.amount !== payload.payment.amount || record.payment?.paid !== false
+    || !payload.booking.exerciseId || record.booking?.exerciseId !== payload.booking.exerciseId
+    || !payload.booking.bookingIds?.length || recordBookingIds(record).length !== payload.booking.bookingIds.length
+    || record.metadata.paymentRef !== payload.paymentRef) return false;
+  if (payload.settings?.payMode === "self") {
+    return Boolean(payload.payment.transactionId && record.metadata.scheduleTransactionBound === true);
+  }
+  const before = organizerPayment(payload.metadata);
+  const after = organizerPayment(record.metadata);
+  return Boolean(before && after && before.transactionId && typeof before.bookingId === "string" && before.bookingId
+    && before.clientId === payload.organizer.id && before.paymentRef === payload.paymentRef
+    && before.amount === payload.payment.amount && payload.booking.bookingIds.includes(before.bookingId)
+    && before.status === "PAYMENT_PENDING"
+    && ["transactionId", "paymentRef", "bookingId", "clientId", "amount", "amountMinor", "status"]
+      .every((key) => before[key] === after[key]));
+}
+
 export async function persistServerGameDraftWithReadback(
   paymentRefRaw: string,
   payload: PadelGameRecordPayload,
@@ -108,7 +147,8 @@ export async function persistServerGameDraftWithReadback(
   for (const delayMs of readbackDelaysMs) {
     if (delayMs > 0) await wait(delayMs);
     const lookupResult = await dependencies.lookupDraft(paymentRef, bookingIds);
-    if (isExactServerGameDraftReadback(lookupResult.data, paymentRef, bookingIds)) {
+    if (isExactServerGameDraftReadback(lookupResult.data, paymentRef, bookingIds)
+      && matchesScheduleDraft(lookupResult.data, payload)) {
       return { record: lookupResult.data, error: null };
     }
     lastLookupError = lookupResult.error?.message || lastLookupError;
