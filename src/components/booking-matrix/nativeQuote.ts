@@ -78,6 +78,15 @@ export function fullEventPrice(checkout: TournamentVivaCheckout | null | undefin
   return match.amountMinor;
 }
 
+// A public event may also list subscription products for sale. These are
+// neither owned passes nor inputs to the one-time tariff or sign-in action.
+export function guestEventPrice(checkout: TournamentVivaCheckout | null, eventKey: string) {
+  if (!checkout || checkout.profile || checkout.purchasedProducts.length || checkout.clientSubscriptions.length
+    || checkout.subscriptions.some(product => product.source !== 'subscription'
+      || product.lk1MoneyDiscountCandidate || record(product.raw).clientSubscriptionId != null)) return null;
+  return fullEventPrice(checkout, eventKey);
+}
+
 // Game quotes already contain the participant amount. Never divide it by four
 // again, guess a discount from a title, or turn a missing quote into zero.
 export function gameBenefit(options: { subscriptionId: string; verifiedProductId?: string }[], prices: Record<string, SubscriptionPricePreview>,

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { fullEvent, fullEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { fullEvent, fullEventPrice, guestEventPrice, gameBenefit, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
 import { publicTrainingCost, trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
@@ -172,5 +172,24 @@ test('display price on a full event must belong to its own unambiguous checkout'
   for (const oneTimes of [[], [tariff, tariff], [pass], [{ ...tariff, cost: 0 }],
     [{ ...tariff, raw: { exerciseId: 'other' } }], [{ ...tariff, raw: { currency: 'USD' } }]]) {
     assert.equal(fullEventPrice({ ...checkout, oneTimes }, 'target'), null);
+  }
+});
+
+test('guest price is from the event service, never from catalogue or client subscriptions', () => {
+  const product: TournamentVivaProduct = { ...tariff, type: 'SUBSCRIPTION', id: 'public-plan', source: 'subscription', cost: 800000 };
+  const checkout: TournamentVivaCheckout = {
+    profile: null, exercise: { id: 'event' }, studioId: null, customPricing: null,
+    oneTimes: [tariff], subscriptions: [product, { ...product, id: 'another' }, { ...product, id: 'third' }],
+    clientSubscriptions: [], purchasedProducts: [],
+  };
+  assert.equal(guestEventPrice(checkout, 'event'), tariff.cost);
+  assert.equal(guestEventPrice(checkout, 'other'), null);
+  assert.equal(guestEventPrice(null, 'event'), null);
+  assert.equal(guestEventPrice({ ...checkout, oneTimes: [] }, 'event'), null);
+  assert.equal(guestEventPrice({ ...checkout, clientSubscriptions: [pass] }, 'event'), null);
+  assert.equal(guestEventPrice({ ...checkout, purchasedProducts: [pass] }, 'event'), null);
+  for (const candidate of [pass, { ...product, raw: { clientSubscriptionId: 'owned' } },
+    { ...product, lk1MoneyDiscountCandidate: true }]) {
+    assert.equal(guestEventPrice({ ...checkout, subscriptions: [candidate] }, 'event'), null);
   }
 });

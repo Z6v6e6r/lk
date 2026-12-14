@@ -1,7 +1,7 @@
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { fullEvent, fullEventPrice, guestEventPrice } from "../booking-matrix/nativeQuote";
 import { FullBooking, GuestBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
@@ -2059,9 +2059,8 @@ export default function TournamentSignupPage({
     && registrationResolvedFor === `${selectedId}:${selectedExerciseId}` && canRegister
     && (!registration || (registration.status === "NONE" && registration.canRegister && !registration.canCancel
       && !registration.bookingId && !registration.paymentUrl && !registration.paymentExpiresAt))
-    && checkoutPreparedFor === checkoutContextKey && checkout && !checkout.profile && !checkout.clientSubscriptions.length
-    && !checkout.purchasedProducts.length && !checkout.subscriptions.length
-    ? fullEventPrice(checkout, selectedExerciseId) : null;
+    && checkoutPreparedFor === checkoutContextKey
+    ? guestEventPrice(checkout, selectedExerciseId) : null;
   const matrixPanel = guestPrice && detail ? (
     <GuestBooking service="tournament" eventKey={detail.exerciseId} eventName="Турнир"
       durationMinutes={(Date.parse(detail.endsAt || "") - Date.parse(detail.startsAt || "")) / 60000}
