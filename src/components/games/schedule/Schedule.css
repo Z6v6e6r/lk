@@ -1,4 +1,11 @@
 @font-face {
+  font-family: "LK Create Inter";
+  src: url("../../subscription-storefront/assets/fonts/InterDisplay-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "LK Create Dewi";
   src: url("../../subscription-storefront/assets/fonts/RFDewi-Bold.woff") format("woff");
   font-weight: 700;
@@ -149,9 +156,10 @@
   gap: 12px;
 }
 
-.game-schedule-wizard :is(.game-schedule-station-heading, .game-schedule-settings-heading) {
+.game-schedule-wizard .game-schedule-settings-heading {
   font:
-    600 16px/1.25 "Inter Display",
+    700 16px/1.25 "LK Create Inter",
+    "Inter Display",
     Inter,
     sans-serif;
 }
@@ -907,9 +915,20 @@
   transform: scaleY(-1);
 }
 
-.game-schedule-wizard .game-schedule-levels button[aria-pressed="true"] {
+.game-schedule-wizard .game-schedule-levels--quarters button[aria-pressed="true"] {
+  background: transparent;
+  color: var(--schedule-ink);
+}
+
+.game-schedule-level-fill {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: grid;
+  place-items: center;
   background: var(--schedule-accent);
   color: var(--schedule-paper);
+  pointer-events: none;
 }
 
 .game-schedule-wizard .game-schedule-levels button:focus-visible {
@@ -919,6 +938,10 @@
 
 .game-schedule-wizard .game-schedule-levels button[aria-pressed="true"]:focus-visible {
   outline-color: var(--schedule-paper);
+}
+
+.game-schedule-wizard .game-schedule-levels--quarters button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--schedule-ink);
 }
 
 .game-schedule-visibility .game-schedule-option {
@@ -1140,8 +1163,9 @@
   text-align: center;
 }
 
-.game-schedule-wizard .game-schedule-station-card:disabled {
-  opacity: 1;
+.game-schedule-wizard .game-schedule-station-card:disabled,
+.game-schedule-wizard .game-schedule-continue:disabled {
+  opacity: 0.58;
 }
 
 .schedule-invitation summary {
@@ -1247,7 +1271,9 @@
   display: block;
   margin-top: 4px;
   color: var(--schedule-muted);
-  font: 400 13px/18px "Inter Display", sans-serif;
+  font:
+    400 13px/18px "Inter Display",
+    sans-serif;
 }
 
 .game-schedule-review .game-payment-choice-card[aria-pressed="true"] .game-payment-choice-radio {
@@ -1256,4 +1282,11 @@
 
 .game-schedule-review .game-payment-choice-card[aria-pressed="true"] .game-payment-choice-radio::after {
   background: var(--schedule-accent);
+}
+
+.game-schedule-wizard .schedule-unrated {
+  display: block;
+  padding: 8px 0 0;
+  color: var(--schedule-accent);
+  text-decoration: underline;
 }

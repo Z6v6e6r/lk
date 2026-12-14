@@ -1,4 +1,5 @@
-import { ClubPicker, GameLevels, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
+import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
+import { ClubPicker, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
@@ -229,7 +230,7 @@ type GamePaymentMode = "self" | "split";
 type SplitShareCount = 2 | 4;
 type SplitCheckoutMode = "subscription" | "one_time";
 
-const RATING_LABELS = ["D", "D+", "C", "C+", "B", "B+", "A"];
+const RATING_LABELS: string[] = [...LEVELS];
 const PRECISE_RATING_GRADE_OPTIONS = ["D", "C", "B", "A"] as const;
 const PRECISE_RATING_LEVEL_OPTIONS = [0, 1, 2, 3, 4] as const;
 
@@ -6787,14 +6788,24 @@ export default function GamesPage({
   const publicCreatePreciseRatingSummaryValue = publicCreatePreciseRatingTouched
     ? `${formatPreciseRatingBoundLabel(publicCreatePreciseRatingRange.min)} — ${formatPreciseRatingBoundLabel(publicCreatePreciseRatingRange.max)}`
     : `${publicCreateMinRatingLabel} — ${publicCreateMaxRatingLabel}`;
+  // Only the public CREATE route uses the schedule. The cabinet, existing bookings,
+  // on-site flow and subscription diagnostics retain their original screens.
+  const scheduleView = import.meta.env.VITE_LK1_CREATE_SCHEDULE === "1"
+    && usePublicCreateWizard && !CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled;
+  const [selectedQuarters, setSelectedQuarters] = useState<QuarterRange | null>(null);
+  const scheduleRange = selectedQuarters ?? wholeLevels(minRating, maxRating);
   const publicCreatePreciseRatingMetadata = useMemo(
-    () => buildPreciseRatingMetadataFields(
-      Boolean(usePublicCreateWizard && effectiveRatingGame),
-      publicCreatePreciseRatingRange,
-      publicCreatePreciseRatingTouched,
-    ),
+    () => scheduleView && effectiveRatingGame && selectedQuarters
+      ? scheduleRatingMetadata(selectedQuarters)
+      : buildPreciseRatingMetadataFields(
+          Boolean(usePublicCreateWizard && effectiveRatingGame),
+          publicCreatePreciseRatingRange,
+          publicCreatePreciseRatingTouched,
+        ),
     [
       effectiveRatingGame,
+      scheduleView,
+      selectedQuarters,
       publicCreatePreciseRatingRange,
       publicCreatePreciseRatingTouched,
       usePublicCreateWizard,
@@ -6812,6 +6823,18 @@ export default function GamesPage({
       return isSamePreciseRatingRange(current, nextRange) ? current : nextRange;
     });
   }, []);
+
+  const chooseScheduleLevel = (index: number) => {
+    const next = ratingGame ? changeQuarterRange(scheduleRange, index) : wholeLevels(index, index);
+    publicCreateRatingRangeTouchedRef.current = true;
+    publicCreateDefaultRatingRangeAppliedRef.current = true;
+    setRatingGame(true);
+    setSelectedQuarters(next);
+    applyPublicCreateCoarseRatingRange(
+      Math.floor(next.from / QUARTERS_PER_LEVEL),
+      Math.floor(next.to / QUARTERS_PER_LEVEL),
+    );
+  };
 
   const handlePublicCreateRatingSegmentSelect = useCallback((index: number) => {
     publicCreateRatingRangeTouchedRef.current = true;
@@ -15311,10 +15334,6 @@ export default function GamesPage({
     );
   }
 
-  // Only the public CREATE presentation changes. The cabinet, existing bookings,
-  // on-site flow and subscription diagnostics retain their original screens.
-  const scheduleView = import.meta.env.VITE_LK1_CREATE_SCHEDULE === "1"
-    && usePublicCreateWizard && !CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled;
   if (step === "place") {
     const stationMap = mapOpen && (
       <div className="game-map">
@@ -15436,7 +15455,9 @@ export default function GamesPage({
     court: selectedCourt?.name,
     when: scheduleWhen,
     format: hasCompleteTimeSelection ? (splitPaymentSelected ? "Каждый за себя" : "Весь корт") : selectedGameFormatLabel,
-    level: hasCompleteTimeSelection && !isSinglesGame ? (ratingGame ? publicCreateLevelSummaryLabel.replace(" - ", " … ") : "Без уровня") : undefined,
+    level: scheduleView && hasCompleteTimeSelection && !isSinglesGame
+      ? ratingGame ? <LevelRange range={quarterRangeDisplay(scheduleRange)} /> : "Без уровня"
+      : undefined,
     visibility: hasCompleteTimeSelection ? (isPrivate ? "Приватная" : "Открытая") : undefined,
   };
   if (step === "time") {
@@ -18010,8 +18031,8 @@ export default function GamesPage({
 
         {!clubBookingOnly && !isSinglesGame && (
           scheduleView ? (
-            <GameLevels labels={RATING_LABELS} active={ratingGame} min={minRating} max={maxRating}
-              summary={publicCreateLevelSummaryLabel.replace(" - ", " … ")} select={handlePublicCreateLevelButtonSelect} />
+            <GameLevels quarterRange={scheduleRange} active={ratingGame}
+              chooseLevel={chooseScheduleLevel} disable={() => setRatingGame(false)} />
           ) : usePublicCreateWizard && !CLUB_ON_SITE_BOOKING ? (
             <div className="team-card game-create-level-card">
               <div className="game-create-level-heading">

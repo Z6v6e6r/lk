@@ -1,3 +1,13 @@
+import {
+  LEVELS,
+  QUARTERS_PER_LEVEL,
+  quarterRangeDisplay,
+  quarterDisplay,
+  levelDisplayText,
+  type QuarterRange,
+  type LevelDisplay,
+  type LevelRangeDisplay,
+} from "./levelRange";
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
 import type { SubscriptionPricePreview } from "../subscriptionPricePreview";
 import type { GamePlayFormat, Studio } from "../../../utils/apiClient";
@@ -15,11 +25,26 @@ function courtLabel(name: string) {
     : { title: name, type: undefined };
 }
 
-function Level({ label }: { label: string }) {
+function LevelMark({ level, step }: LevelDisplay) {
   return (
     <span className="game-schedule-level-mark">
-      <span>{label[0]}</span>
-      {label.endsWith("+") && <sup>+</sup>}
+      <span>{level[0]}</span>
+      {level.endsWith("+") ? <sup>+</sup> : null}
+      {step === undefined ? null : <sub>{step}</sub>}
+    </span>
+  );
+}
+
+export function LevelRange({ range: [lower, upper] }: { range: LevelRangeDisplay }) {
+  return (
+    <span className="game-schedule-level-range">
+      <LevelMark {...lower} />
+      {upper ? (
+        <>
+          {" … "}
+          <LevelMark {...upper} />
+        </>
+      ) : null}
     </span>
   );
 }
@@ -38,7 +63,7 @@ export function ScheduleHeader({
     court?: string;
     when: string;
     format: string;
-    level?: string;
+    level?: ReactNode;
     visibility?: string;
   };
 }) {
@@ -77,7 +102,10 @@ export function ScheduleHeader({
             <EventCalendarIcon />
             {summary.when}
           </span>
-          <span>
+          <span
+            role={summary.level ? "group" : undefined}
+            aria-label={summary.level ? "Уровень игроков" : undefined}
+          >
             {summary.level && (
               <>
                 <svg viewBox="0 0 16 12" className="game-schedule-level-icon" aria-hidden="true">
@@ -450,41 +478,86 @@ export function Schedule({ dateRef, ...p }: ScheduleProps) {
 }
 
 export function GameLevels({
-  labels,
-  min,
-  max,
+  quarterRange,
   active,
-  select,
-  summary,
+  chooseLevel,
+  disable,
 }: {
-  labels: string[];
-  min: number;
-  max: number;
+  quarterRange: QuarterRange;
   active: boolean;
-  select: (index: number) => void;
-  summary: string;
+  chooseLevel: (index: number) => void;
+  disable: () => void;
 }) {
+  const levelRange = quarterRangeDisplay(quarterRange);
+  const single =
+    Math.floor(quarterRange.from / QUARTERS_PER_LEVEL) === Math.floor(quarterRange.to / QUARTERS_PER_LEVEL);
   return (
     <section className="game-schedule-card game-schedule-stack">
       <div className="game-schedule-settings-row">
         <h2 className="game-schedule-settings-heading">Уровень игроков</h2>
-        <span aria-live="polite">{summary}</span>
+        <span aria-live="polite">{active ? <LevelRange range={levelRange} /> : "Без уровня"}</span>
       </div>
-      <div className="game-schedule-levels" role="group" aria-label="Уровень игры">
-        {labels.map((label, index) => (
-          <button
-            key={label}
-            type="button"
-            aria-label={label}
-            aria-pressed={active && index >= min && index <= max}
-            onClick={() => select(index)}
-          >
-            <Level label={label} />
-          </button>
-        ))}
+      <div
+        className="game-schedule-levels game-schedule-levels--quarters"
+        role="group"
+        aria-label="Уровень игры"
+      >
+        {LEVELS.map((level, index) => {
+          const first = index * QUARTERS_PER_LEVEL;
+          const last = first + QUARTERS_PER_LEVEL - 1;
+          const from = Math.max(quarterRange.from, first);
+          const to = Math.min(quarterRange.to, last);
+          const selected = active && from <= to;
+          const lower = from === quarterRange.from && selected;
+          const upper = to === quarterRange.to && selected;
+          const mark: LevelDisplay =
+            lower && (from > first || to < last)
+              ? quarterDisplay(from)
+              : upper && to < last
+                ? quarterDisplay(to)
+                : { level };
+          const fillLeft = (from - first) * 25;
+          const fillRight = (last - to) * 25;
+          return (
+            <button
+              type="button"
+              key={level}
+              aria-label={level}
+              aria-description={
+                lower && upper
+                  ? levelRange.map(levelDisplayText).join(" … ")
+                  : mark.step !== undefined
+                    ? levelDisplayText(mark)
+                    : undefined
+              }
+              aria-pressed={selected}
+              onClick={() => chooseLevel(index)}
+            >
+              <LevelMark {...mark} />
+              {selected ? (
+                <span
+                  className="game-schedule-level-fill"
+                  style={{ clipPath: `inset(0 ${fillRight}% 0 ${fillLeft}%)` }}
+                  aria-hidden="true"
+                >
+                  <LevelMark {...mark} />
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </div>
       <small className="game-schedule-review-note">
-        Нажимайте на край диапазона, чтобы менять уровень игроков.
+        {!active
+          ? "Результаты игры не влияют на уровень. Выберите уровень, чтобы включить рейтинг."
+          : single
+            ? "Нажимайте на выбранный уровень, чтобы перебрать диапазоны по ступеням."
+            : "Нажимайте на край диапазона, чтобы менять его по ступеням."}
+        {active && (
+          <button className="schedule-unrated" type="button" onClick={disable}>
+            Без уровня
+          </button>
+        )}
       </small>
     </section>
   );
