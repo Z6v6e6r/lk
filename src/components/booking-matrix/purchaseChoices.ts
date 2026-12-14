@@ -22,5 +22,6 @@ export function purchasePickerOption(choices: PurchaseChoice[]): PaymentOption |
 }
 
 export function paymentOptionKey(option: PaymentOption) {
+  if (option.kind === 'full' && option.mode === 'book' && option.promo) return 'promo:book';
   return `${option.kind}:${option.mode === 'offer' ? 'offer' : 'book'}`;
 }

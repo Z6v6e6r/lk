@@ -4,8 +4,8 @@ import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matr
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
-import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
-import { FullBooking, GuestBooking, RegisteredBooking, nativeEventPanel } from "../booking-matrix/NativeBooking";
+import { registrationReadFailed, registeredEvent, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { FullBooking, GuestBooking, RegisteredBooking, groupEventPanel } from "../booking-matrix/NativeBooking";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { GroupTrainingInfo } from "./GroupTrainingInfo";
@@ -964,6 +964,7 @@ export default function GroupSchedulePage({
   const applyPromoCode = useCallback(async (
     training: GroupTrainingSummary,
     activeCheckout: TournamentVivaCheckout,
+    inMatrix = false,
   ) => {
     if (subscriptionUsageShadowEnabled) {
       subscriptionUsageShadowReject("DEV-shadow не вызывает проверку промокода или Viva");
@@ -1015,7 +1016,7 @@ export default function GroupSchedulePage({
     if (promoRequestIdRef.current !== requestId) return;
 
     const previewsByProductId = Object.fromEntries(previewResults.flatMap(({ product, result }) => (
-      result.data && isGroupSchedulePromoPreviewApplicable(result.data)
+      result.data && !result.error && isGroupSchedulePromoPreviewApplicable(result.data, inMatrix ? product.cost : undefined)
         ? [[product.id, result.data] as const]
         : []
     )));
@@ -1273,6 +1274,84 @@ export default function GroupSchedulePage({
     && checkout?.exercise.id === selectedId && !!checkout.profile?.id && !checkout.tariffErrors?.length
     && registeredEvent(registration, confirmedRegistration) && canCancel
     && Date.parse(selectedTraining.timeTo) > Date.parse(selectedTraining.timeFrom);
+  const renderPromoSection = (inMatrix: boolean) => selectedTraining && checkout && shouldShowGroupSchedulePromoSection && (
+    <>
+      <button
+        type="button"
+        className="group-schedule-promo-trigger"
+        onClick={() => setGroupSchedulePromoExpanded((current) => !current)}
+        aria-expanded={isGroupSchedulePromoExpanded}
+        aria-controls={groupSchedulePromoSectionId}
+      >
+        {GROUP_SCHEDULE_PROMO_TRIGGER_TEXT}
+      </button>
+      <div
+        className="group-schedule-promo-section"
+        id={groupSchedulePromoSectionId}
+        hidden={!isGroupSchedulePromoExpanded}
+        aria-hidden={!isGroupSchedulePromoExpanded}
+      >
+        <div className="group-schedule-promo" aria-label="Промокод">
+          <label className="group-schedule-promo-label" htmlFor="group-schedule-promo-code">
+            Промокод
+          </label>
+          <div className="group-schedule-promo-controls">
+            <input
+              id="group-schedule-promo-code"
+              className="group-schedule-promo-input"
+              type="text"
+              inputMode="text"
+              autoComplete="off"
+              value={promoInput}
+              placeholder="Введите промокод"
+              onChange={(event) => {
+                setPromoInput(event.target.value);
+                setPromoError(null);
+                setAppliedPromo(null);
+              }}
+              disabled={promoLoading || actionLoading}
+            />
+            <button
+              className="group-schedule-promo-apply"
+              type="button"
+              onClick={() => void applyPromoCode(selectedTraining, checkout, inMatrix)}
+              disabled={promoLoading || actionLoading || !promoInput.trim()}
+            >
+              {promoLoading ? "Проверяем..." : "Применить"}
+            </button>
+          </div>
+          {promoError && <div className="group-schedule-promo-error" role="alert">{promoError}</div>}
+          {appliedPromo && (
+            <div className="group-schedule-promo-success" role="status">
+              {inMatrix ? "Viva подтвердила цену по промокоду. Выберите способ записи выше." : "Промокод применён. Viva подтвердила специальную цену."}
+              {!inMatrix && checkout.oneTimes.map(product => {
+                const preview = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
+                  exerciseId: selectedTraining.id,
+                  clientId: checkout.profile?.id,
+                });
+                if (!preview) return null;
+                return (
+                  <button
+                    key={product.id}
+                    type="button"
+                    className="tournament-signup-payment-option"
+                    onClick={() => void completeRegistration(selectedTraining, checkout, product, appliedPromo.code)}
+                    disabled={actionLoading || promoLoading}
+                  >
+                    <span>{product.name}</span>
+                    <strong>{preview.toPayMinor === 0
+                      ? "Записаться бесплатно"
+                      : `Записаться за ${formatMoneyMinor(preview.toPayMinor)}`}</strong>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+
   const matrixPanel = matrixRegistered ? (
     <RegisteredBooking service="training" eventKey={selectedTraining.id} eventName={selectedTraining.title}
       durationMinutes={(Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000}
@@ -1288,19 +1367,23 @@ export default function GroupSchedulePage({
     && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
     && registration?.status === "NONE" && registration.canRegister === true && !trialBookingBlocked && !awaitingVisit
     && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve && selectedTraining.directionId !== 6538
-    && !priceLoadFailed && !discountPending && !discountError && !currentDiscountQuotes.length
+    && !priceLoadFailed && !discountPending && !discountError
     && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected
     && !patriotsTournamentSelected && !proTrainingSelected && !isTrialGroupTraining(selectedTraining)
-    && !appliedPromo && !isGroupSchedulePromoExpanded && !promoLoading && !ownedOneTimes.length && !checkout.customPricing
+    && !ownedOneTimes.length && !checkout.customPricing
     && selectedTraining.status === "AVAILABLE" && selectedTraining.id === selectedId
-    && checkout.exercise.id === selectedId && checkout.clientSubscriptions.length === ownedSubscriptions.length
-    ? nativeEventPanel({
-      ownerKey: checkout.profile.id, service: "training", eventKey: selectedTraining.id, eventName: selectedTraining.title,
-      durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
+    && checkout.exercise.id === selectedId
+    ? groupEventPanel({
+      eventName: selectedTraining.title, promoForm: renderPromoSection(true),
+      payment: {
+        checkout, eventKey: selectedTraining.id, directionId: selectedTraining.directionId, startsAt: selectedTraining.timeFrom,
+        durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
+        products: purchasableProducts, owned: ownedSubscriptions, discounts: currentDiscountQuotes, promo: appliedPromo,
+        register: (product, code) => completeRegistration(selectedTraining, checkout, product, code),
+      },
       eventDetails: { date: selectedTraining.date, time: selectedTraining.timeLabel, station: selectedTraining.studioName,
         court: selectedTraining.roomName, location: [selectedTraining.studioName, selectedTraining.studioAddress, selectedTraining.roomName].filter(Boolean).join(" · ") },
-      products: eventTariffs(checkout, selectedTraining.id, purchasableProducts), owned: ownedSubscriptions, disabled: actionLoading || promoLoading,
-      onSchedule: handleBackClick, register: product => completeRegistration(selectedTraining, checkout, product),
+      disabled: actionLoading || promoLoading, onSchedule: handleBackClick,
     }) : null;
 
   return (
@@ -1798,83 +1881,7 @@ export default function GroupSchedulePage({
                         )}
 
                         </>}
-                        {!matrixFull && shouldShowGroupSchedulePromoSection && (
-                          <>
-                            <button
-                              type="button"
-                              className="group-schedule-promo-trigger"
-                              onClick={() => setGroupSchedulePromoExpanded((current) => !current)}
-                              aria-expanded={isGroupSchedulePromoExpanded}
-                              aria-controls={groupSchedulePromoSectionId}
-                            >
-                              {GROUP_SCHEDULE_PROMO_TRIGGER_TEXT}
-                            </button>
-                            <div
-                              className="group-schedule-promo-section"
-                              id={groupSchedulePromoSectionId}
-                              hidden={!isGroupSchedulePromoExpanded}
-                              aria-hidden={!isGroupSchedulePromoExpanded}
-                            >
-                              <div className="group-schedule-promo" aria-label="Промокод">
-                                <label className="group-schedule-promo-label" htmlFor="group-schedule-promo-code">
-                                  Промокод
-                                </label>
-                                <div className="group-schedule-promo-controls">
-                                  <input
-                                    id="group-schedule-promo-code"
-                                    className="group-schedule-promo-input"
-                                    type="text"
-                                    inputMode="text"
-                                    autoComplete="off"
-                                    value={promoInput}
-                                    placeholder="Введите промокод"
-                                    onChange={(event) => {
-                                      setPromoInput(event.target.value);
-                                      setPromoError(null);
-                                      setAppliedPromo(null);
-                                    }}
-                                    disabled={promoLoading || actionLoading}
-                                  />
-                                  <button
-                                    className="group-schedule-promo-apply"
-                                    type="button"
-                                    onClick={() => void applyPromoCode(selectedTraining, checkout)}
-                                    disabled={promoLoading || actionLoading || !promoInput.trim()}
-                                  >
-                                    {promoLoading ? "Проверяем..." : "Применить"}
-                                  </button>
-                                </div>
-                                {promoError && <div className="group-schedule-promo-error">{promoError}</div>}
-                                {appliedPromo && (
-                                  <div className="group-schedule-promo-success" role="status">
-                                    Промокод применён. Viva подтвердила специальную цену.
-                                    {checkout.oneTimes.map(product => {
-                                      const preview = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
-                                        exerciseId: selectedTraining.id,
-                                        clientId: checkout.profile?.id,
-                                      });
-                                      if (!preview) return null;
-                                      return (
-                                        <button
-                                          key={product.id}
-                                          type="button"
-                                          className="tournament-signup-payment-option"
-                                          onClick={() => void completeRegistration(selectedTraining, checkout, product, appliedPromo.code)}
-                                          disabled={actionLoading || promoLoading}
-                                        >
-                                          <span>{product.name}</span>
-                                          <strong>{preview.toPayMinor === 0
-                                            ? "Записаться бесплатно"
-                                            : `Записаться за ${formatMoneyMinor(preview.toPayMinor)}`}</strong>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          </>
-                        )}
+                        {!matrixFull && !matrixPanel && renderPromoSection(false)}
 
                         {ownedSubscriptions.length === 0 && ownedOneTimes.length === 0 && purchasableProducts.length === 0
                           && !checkout.tariffErrors?.length && (

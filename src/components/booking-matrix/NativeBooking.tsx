@@ -2,8 +2,8 @@ import { MatrixPaymentOptions, type MatrixQuote } from './MatrixPaymentOptions';
 import type { FriendsDirection } from './subscriptionOffers';
 import type { BookingEventDetails } from './bookingEventDetails';
 import type { GamePaymentScope, ServiceKind } from './paymentMatrix';
-import type { TournamentVivaProduct } from '../../utils/tournamentSignupApi';
-import { ordinaryQuote, ordinaryTariff, positiveMinor } from './nativeQuote';
+import { groupPayment } from './groupPayment';
+import { ordinaryQuote, positiveMinor } from './nativeQuote';
 type BookingProps = {
   ownerKey: string;
   eventKey: string;
@@ -72,14 +72,12 @@ export function NativeBooking({ amountMinor, pass, onPay, gamePaymentScope, ...p
     actions={{ 'full:book': onPay, 'pass:book': pass?.onUse }} />;
 }
 
-export function nativeEventPanel({ products, owned, register, ...props }: BookingProps & {
-  products: TournamentVivaProduct[];
-  owned: TournamentVivaProduct[];
-  register: (product: TournamentVivaProduct) => Promise<void>;
+export function groupEventPanel({ payment, promoForm, ...props }: Omit<BookingProps, 'ownerKey' | 'service' | 'durationMinutes' | 'eventKey'> & {
+  payment: Parameters<typeof groupPayment>[0];
+  promoForm: React.ReactNode;
 }) {
-  const match = ordinaryTariff(products, owned);
-  if (!match || !props.ownerKey || !props.eventKey || !Number.isFinite(props.durationMinutes) || props.durationMinutes <= 0) return null;
-  const { tariff, amountMinor, pass, remaining } = match;
-  return <NativeBooking key={JSON.stringify([tariff.id, pass?.id, props.friendsDirection])} {...props} amountMinor={amountMinor}
-    onPay={() => register(tariff)} pass={pass ? { remaining, onUse: () => register(pass) } : undefined} />;
+  const panel = groupPayment(payment);
+  if (!panel) return null;
+  return <MatrixPaymentOptions key={panel.key} {...props} service="training" eventKey={payment.eventKey}
+    ownerKey={panel.ownerKey} quote={panel.quote} actions={panel.actions} promoForm={promoForm} />;
 }
