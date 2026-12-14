@@ -10,7 +10,7 @@ import type { PaymentOption } from './paymentMatrix';
 import { eventTariffs, ordinaryQuote, ordinaryTariff } from './nativeQuote.ts';
 import type { MatrixQuote } from './MatrixPaymentOptions';
 
-export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, directionId, products, owned, discounts, unavailableIds = new Set(), promo, register }: {
+export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, directionId, products, owned, discounts, unavailableIds = new Set(), promo, register, openOffer }: {
   checkout: TournamentVivaCheckout;
   eventKey: string;
   startsAt: string;
@@ -21,6 +21,7 @@ export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, di
   discounts: GroupScheduleSubscriptionQuote[];
   unavailableIds?: ReadonlySet<string>;
   promo: AppliedGroupSchedulePromo | null;
+  openOffer?: (kind: 'residency' | 'subscription') => void;
   register: (product: TournamentVivaProduct, code?: string) => Promise<void>;
 }) {
   const actor = checkout.profile?.id;
@@ -85,6 +86,15 @@ export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, di
       || item.lk1MoneyDiscountCandidate || item.groupDiscountQuote || item.tournamentDiscountQuote
       || !item.name.trim() || !item.id.trim()) return null;
     addSubscription(item, { benefit: 'visit', amount: null });
+  }
+
+  // Compare the price of one class only. These links never create a booking
+  // action or a synthetic subscription quote, even for the zero-price example.
+  if (openOffer && !listed.length && !discounts.length && !unavailableIds.size) {
+    if ([60, 90, 120].includes(durationMinutes)) {
+      quote.options.push({ kind: 'residency', mode: 'offer', amount: Math.round(amountMinor / 2) / 100 });
+    }
+    quote.options.push({ kind: 'subscription', mode: 'offer', amount: 0 });
   }
 
   if (promo) {

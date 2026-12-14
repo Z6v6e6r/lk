@@ -78,6 +78,6 @@ export function groupEventPanel({ payment, promoForm, ...props }: Omit<BookingPr
 }) {
   const panel = groupPayment(payment);
   if (!panel) return null;
-  return <MatrixPaymentOptions key={panel.key} {...props} service="training" eventKey={payment.eventKey}
+  return <MatrixPaymentOptions key={panel.key} {...props} service="training" onGroupOffer={payment.openOffer} eventKey={payment.eventKey}
     ownerKey={panel.ownerKey} quote={panel.quote} actions={panel.actions} promoForm={promoForm} />;
 }
