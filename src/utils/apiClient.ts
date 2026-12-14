@@ -7371,6 +7371,17 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
   };
 }
 
+// A stale frontend or an older flow must stop before any CREATE or payment.
+export async function hasSchedulePaymentSupport(signal: AbortSignal): Promise<boolean> {
+  // Match writePadelGameRecord exactly. A standby GET cannot vouch for the write host.
+  const result = await rawRequest<unknown>("/lk/games/checkout/capabilities", {
+    auth: true, redirect: "error",
+    method: "GET", baseUrl: getServ2Origin() || "", cache: "no-store", retries: 0, signal,
+  });
+  return !result.error && result.status === 200 && isRecord(result.data)
+    && result.data.schedulePaymentVersion === 1;
+}
+
 export async function apiFetchPadelGameRecord(
   gameId: string,
   options: Pick<RequestOptions, "retries" | "cache"> = {},

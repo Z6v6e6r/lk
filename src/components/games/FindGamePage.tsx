@@ -1,3 +1,4 @@
+import joinSkin from "./booking-join.css?inline";
 import { AvatarImage } from "../UI/AvatarImage";
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1738,8 +1739,11 @@ export default function FindGamePage({
       : `${filteredItems.length}${totalWithGamePlusTrainer > filteredItems.length ? ` из ${totalWithGamePlusTrainer}` : ""}`)
     : "";
 
+  const matrixJoin = !CLUB_ON_SITE_BOOKING && (import.meta.env.VITE_LK1_MATRIX_JOIN === "1"
+      || import.meta.env.VITE_LK1_CREATE_SCHEDULE === "1");
   return (
-    <div className="app-container game-container find-game-container">
+    <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container find-game-container">
+      {matrixJoin && <style>{joinSkin}</style>}
       <div className="page-header">
         <button className="page-back" onClick={handleBack} type="button">
           В личный кабинет

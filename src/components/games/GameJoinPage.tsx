@@ -1,6 +1,9 @@
 import { SplitSeatRecovery, SplitOffer } from "./SplitSeatRecovery";
 import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat, seatOffer, viewerQueue } from "../../utils/legacyRosterViewer";
 import { resolveSplitPaymentOccupancy } from "./splitPaymentOccupancy";
+import type { OfferCheck } from "./GamePaymentMatrix";
+import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
+import joinSkin from "./booking-join.css?inline";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { createJoinSubscriptionPriceTarget } from "./subscriptionPricePreview";
@@ -24,7 +27,7 @@ import {
   type Subscription,
   type UserProfileType,
 } from "../../utils/apiClient";
-import { CABINET_URL, LEGACY_ROSTER_BRIDGE_ENABLED } from "../../consts/api_config";
+import { CABINET_URL, CLUB_ON_SITE_BOOKING, LEGACY_ROSTER_BRIDGE_ENABLED } from "../../consts/api_config";
 import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
@@ -97,6 +100,7 @@ type SplitJoinSubscriptionOption = {
   subscriptionId: string;
   name: string;
   balanceLabel: string;
+  residencyGameCandidate?: boolean;
 };
 
 function formatSplitJoinSubscriptionBalance(subscription: Subscription): string {
@@ -1030,7 +1034,9 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     }
   }, [game, myDecision, profile]);
 
+  const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
   const loadSplitSubscriptionOptions = useCallback(async () => {
+    setJoinOfferCheck(null);
     const requestId = ++subscriptionOptionsRequestRef.current;
     const auth = readAuthToken();
     const isCurrent = () => subscriptionOptionsRequestRef.current === requestId && readAuthToken() === auth;
@@ -1060,7 +1066,9 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     setSplitSubscriptionsLoading(true);
     setSplitSubscriptionsError(null);
     try {
-      const subscriptionsResult = await fetchJoinSubscriptions();
+      const subscriptionsResult = await fetchJoinSubscriptions(() => {
+        if (isCurrent()) setJoinOfferCheck({ isCurrent });
+      });
       if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setSplitSubscriptionOptions([]);
@@ -1079,9 +1087,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         buildSplitComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(
-        subscriptionsResult.data, ordinary, isCurrent, subscriptionsResult.latest,
-      );
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { forJoin: true }, subscriptionsResult.latest);
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
@@ -1112,6 +1118,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         subscriptionId: item.subscriptionId,
         name: item.name || "Резидентство ПадлхАБ",
         balanceLabel: "Скидка без списания посещения",
+        residencyGameCandidate: true,
       }))]);
     } catch {
       if (!isCurrent()) return;
@@ -2057,9 +2064,13 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const stationLabel = game.booking?.studioName || "Станция";
   const alreadyJoined = myDecision === "JOINED";
   const splitPaymentGame = isSplitPaymentGame(game);
+  // An offered or reserved seat belongs to this viewer. The public participant
+  // count may still include the previous player when the offer arrives.
+  const mySeat = LEGACY_ROSTER_BRIDGE_ENABLED && profile && resolveCanonicalReservationId(game, profile);
+  const fullForViewer = !mySeat && (viewerQueue(game, profile?.id)?.full ?? isFullForJoin(game, profile?.id));
   const showWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && profile
-    && (myDecision === "WAITLIST" || (viewerQueue(game, profile.id)?.full ?? isFullForJoin(game, profile.id)))
-    && !resolveCanonicalReservationId(game, profile) && !findMySplitPayment(game, profile);
+    && (myDecision === "WAITLIST" || fullForViewer)
+    && !mySeat && !findMySplitPayment(game, profile);
   const splitShareAmount = resolveSplitDisplayShareAmount({
     promoShareAmount: resolvedSplitPromoShareAmount,
     ordinaryShareAmount: resolvedSplitOrdinaryShareAmount,
@@ -2089,8 +2100,12 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     : (submitting === "join" ? "Сохраняем..." : "Присоединиться");
   const primaryButtonLabel = alreadyJoined ? "Открыть игру" : joinButtonLabel;
 
+  const matrixJoin = !CLUB_ON_SITE_BOOKING && (import.meta.env.VITE_LK1_MATRIX_JOIN === "1"
+      || import.meta.env.VITE_LK1_CREATE_SCHEDULE === "1");
+  const currentPayment = matrixJoin && splitPaymentGame && profile ? findMySplitPayment(game, profile) : null;
   return (
-    <div className="app-container game-container game-join-container">
+    <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container game-join-container">
+      {matrixJoin && <style>{joinSkin}</style>}
       {levelOnboardingDialog}
       <div className="page-header">
         <button className="page-back" type="button" onClick={() => navigateBackFromGameJoin(cabinetUrl)}>
@@ -2171,6 +2186,23 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             onClick={() => { void submitDecision("waitlist"); }}>
             {myDecision === "WAITLIST" ? "Вы в листе ожидания" : resolveWaitlistEnabled(game) ? "В лист ожидания" : "Нет мест"}
           </button>
+        ) : matrixJoin && splitPaymentGame && !alreadyJoined ? (
+          currentPayment && !isSplitPaymentInactiveStatus(currentPayment.status) ? (
+            <button type="button" className="section-cta" disabled={!canPrimaryAction}
+              onClick={() => { void submitDecision("join"); }}>
+              {currentPayment.status === "PAYMENT_PENDING" && currentPayment.paymentUrl ? "Оплатить" : "Открыть игру"}
+            </button>
+          ) : (
+            <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={game.booking?.durationMinutes ?? 0}
+              key={JSON.stringify([game.id, profile?.id])}
+              options={splitSubscriptionOptions} preview={joinPricePreview}
+              count={splitShareCount} share={splitShareAmount}
+              loading={splitSubscriptionsLoading} error={splitSubscriptionsError}
+              disabled={!canPrimaryAction} busy={submitting === "join"}
+              full={fullForViewer}
+              onRefresh={() => { void loadSplitSubscriptionOptions().then(joinPricePreview.refresh); }}
+              onJoin={(mode, id) => { void submitDecision("join", mode, id); }} />
+          )
         ) : splitPaymentGame && !alreadyJoined ? (
           <div className="game-join-split-pay-actions">
             {splitSubscriptionsLoading && (

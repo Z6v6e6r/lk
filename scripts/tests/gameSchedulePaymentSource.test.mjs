@@ -185,3 +185,96 @@ test('current participant candidate and organizer receipt gate retain the same w
   assert.equal(missed[5].statusCode, 503);
   assert.ok(!missed[3]);
 });
+
+test('assembled schedule graph routes both aliases through a stored draft, provider proof and the receipt CAS', {
+  skip: !process.env.LK1_QUARTER_SNAPSHOT,
+}, async t => {
+  const { composeScheduleRelease } = await import('../lib/gameScheduleRelease.mjs');
+  const snapshot = readFileSync(process.env.LK1_QUARTER_SNAPSHOT);
+  const { candidateBytes, contract } = composeScheduleRelease(snapshot);
+  const graph = JSON.parse(candidateBytes);
+  const get = id => graph.find(node => node.id === id);
+  const config = {
+    PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED: 'true', PADLHUB_LEGACY_ROSTER_PATCH_GUARD_ENABLED: 'true',
+    PADLHUB_PLATFORM_INTERNAL_API_BASE_URL: 'http://127.0.0.1:3038/internal/api/v1',
+    PADLHUB_LEGACY_ROSTER_TOKEN: 'fixture'.repeat(6), LK1_SPLIT_CONFIRM_LOOPBACK_PORT: '1880',
+    LK_GAME_RATINGS_ORIGIN: 'https://padlhub.su/seliger',
+  };
+  const ready = { get: key => config[key] || env.get(key) };
+  const runNode = (id, msg, config = ready) => new Function('msg', 'global', 'env', 'node', get(id).func)(msg, cache, config, {});
+  const entry = 'e656cff36a8cd210';
+  const verify = 'lk1_schedule_v1_verify';
+  const gate = 'ecp60_confirm_receipt_game_gate';
+  assert.equal(contract.allowedChanges.length, 13);
+  assert.equal(contract.allowedAdditions.length, 11);
+  assert.throws(() => composeScheduleRelease(Buffer.concat([snapshot, Buffer.from(' ')])), /drift/);
+  assert.equal(get(verify).wires[5][0], gate);
+  assert.equal(get(entry).wires[5][0], 'lk1_schedule_v1_find');
+  assert.equal(get(entry).wires[6][0], 'lk1_schedule_v1_draft');
+  assert.equal(get('lk1_schedule_v1_find').wires[0][0], verify);
+  assert.equal(runNode('lk1_schedule_v1_version', {}, env).statusCode, 503);
+  for (const missing of Object.keys(config)) {
+    const partial = { get: key => key === missing ? undefined : ready.get(key) };
+    assert.equal(runNode('lk1_schedule_v1_version', {}, partial).statusCode, 503);
+  }
+  const legacy = draft('split');
+  delete legacy.metadata.schedulePaymentVersion;
+  const legacyConfirm = runNode(entry, { req: { path: '/lk/games/payment/confirm' }, payload: legacy })[5];
+  const unchanged = runNode(verify, { ...legacyConfirm, payload: [legacy] });
+  assert.equal(unchanged[1]._scheduleLegacy, true);
+  assert.equal(unchanged[1].payload, legacy);
+  assert.equal(unchanged[0], null);
+  // A covered booking without a redirect keeps the old CREATE handler. It
+  // cannot use the schedule receipt path or fabricate transaction proof.
+  const covered = structuredClone(legacy);
+  Object.assign(covered.payment, { amount: 0, paid: true });
+  covered.status = 'PAID';
+  const zero = runNode(entry, { req: { path: '/lk/games' }, payload: covered });
+  assert.equal(zero[5], undefined);
+  assert.equal(zero[6], undefined);
+  assert.equal(zero[0]?.payload.$set.payment.amount, 0);
+  assert.equal(zero[0]?.payload.$set.metadata.schedulePaymentVersion, undefined);
+  assert.equal(runNode('lk1_schedule_v1_version', {}).payload.schedulePaymentVersion, 1);
+  for (const mode of ['self', 'split']) {
+    await t.test(mode, () => {
+      const row = draft(mode);
+      delete row.revision;
+      delete row.metadata.scheduleTransactionBound;
+      const invalid = structuredClone(row);
+      if (mode === 'self') delete invalid.payment.transactionId;
+      else invalid.metadata.splitPayment.payments.push({ ...invalid.metadata.splitPayment.payments[0] });
+      assert.equal(runNode(entry, { req: { path: '/lk/games/drafts' }, payload: invalid })[1].statusCode, 409);
+      const result = runNode(entry, { req: { path: '/lk/games/drafts' }, payload: row });
+      assert.ok(runNode(entry, { req: { path: '/lk/games/draft' }, payload: row })[6]);
+      assert.equal(result[1]?.statusCode, undefined);
+      const write = result[6];
+      assert.deepEqual(Object.keys(write.payload[1]), ['$setOnInsert']);
+      const saved = write.payload[1].$setOnInsert;
+      assert.equal(saved.revision, 1);
+      assert.equal(saved.metadata.scheduleTransactionBound, mode === 'self' ? true : undefined);
+      assert.equal(saved.payment.paid, false);
+      assert.equal(runNode('lk1_schedule_v1_ack', { ...write, payload: { acknowledged: false } }).statusCode, 409);
+      const ack = runNode('lk1_schedule_v1_ack', { ...write, payload: { acknowledged: true, upsertedCount: 1 } });
+      assert.deepEqual(ack.payload, { id: saved.id, revision: 1 });
+      for (const path of ['/lk/games/payment/confirm', '/lk/games/confirm']) {
+        const lookup = () => runNode(entry, { req: { path }, payload: { paymentRef, paid: true } })[5];
+        assert.equal(runNode(verify, { ...lookup(), payload: [] })[2].statusCode, 409);
+        assert.equal(runNode(verify, { ...lookup(), payload: [saved, saved] })[2].statusCode, 409);
+        assert.equal(runNode(verify, { ...lookup(), payload: [{ ...saved, tenantKey: 'foreign' }] })[2].statusCode, 409);
+        const start = () => runNode(verify, { ...lookup(), payload: [saved] })[0];
+        assert.equal(start().followRedirects, false);
+        const denied = runNode(verify, { ...start(), statusCode: 200, payload: { ...transaction, clientId: 'other' } });
+        assert.equal(denied[2].statusCode, 409);
+        assert.equal(denied[2].headers.Authorization, undefined);
+        const claim = runNode(verify, { ...start(), statusCode: 200, payload: transaction })[3];
+        const check = runNode(verify, { ...claim, payload: { acknowledged: true } })[4];
+        const plan = runNode(verify, { ...check, payload: [claim.payload[1].$setOnInsert] })[5];
+        assert.equal(plan.query.revision, 1);
+        assert.equal(plan.payload.$set.payment.paid, true);
+        assert.equal(plan._gamePaymentConfirmCtx, undefined);
+        assert.equal(plan._scheduleReceipt.recoveryOnly, false);
+        assert.equal(plan.headers, undefined);
+      }
+    });
+  }
+});

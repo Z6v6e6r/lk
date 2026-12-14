@@ -53,6 +53,7 @@ function harness(stage) {
     gamePreparationRef: { current: null }, splitSubscriptionSubmitInFlightRef: { current: false },
     gameCreationRef: { current: null }, gameCreationPending: false,
     setGameCreationPending: value => { context.gameCreationPending = value; },
+    splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {} },
     hasPendingPadelSplitCreate: () => false,
     readAuthToken: () => 'synthetic-session',
     formatDateLocalIso: () => '2030-01-01', addMinutesToTime: () => '21:00', generatePaymentRef: () => 'ref',
@@ -67,7 +68,7 @@ function harness(stage) {
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
-    subscriptionUsageShadow: { busy: false }, publicCreateNeedsSplitSubscriptionSelection: false,
+    subscriptionUsageShadow: { busy: false }, publicCreateNeedsSplitSubscriptionSelection: false, matrixQuoteMissing: false,
     splitPaymentSelected: true, splitCheckoutMode: 'subscription', splitHasSubscriptionPaymentOptions: true,
     publicCreateSurchargeMinor: null, selectedSplitSubscriptionId: 'subscription', formatPrice: String,
     participants: [], waitlistPlayers: [], profileName: 'Synthetic player', profileGrade: null, profileRatingNumeric: null,
@@ -396,4 +397,14 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   owner.abort();
   read.resolve({ data: [] });
   await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('a stale schedule server stops checkout before the slot or any write', async () => {
+  const h = harness('slot');
+  h.context.scheduleView = true;
+  h.context.hasSchedulePaymentSupport = async () => false;
+  await h.submit();
+  assert.equal(h.state.slotReads, 0);
+  assert.equal(h.state.writes, 0);
+  assert.match(h.state.error, /Бронь не создана/);
 });
