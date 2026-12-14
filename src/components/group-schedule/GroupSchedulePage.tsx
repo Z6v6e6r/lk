@@ -722,7 +722,9 @@ export default function GroupSchedulePage({
     void request.then(result => {
       if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
-      if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
+      if (result.error || !Array.isArray(quotes)
+        || quotes.some(q => !q || !["AVAILABLE", "LIMIT_USED", "UNAVAILABLE"].includes(q.status))
+        || new Set(quotes.map(q => q.subscriptionId)).size !== quotes.length) {
         setDiscountError("Не удалось проверить скидку по подписке.");
       } else {
         const available = quotes.filter(q => q?.status === "AVAILABLE");
@@ -734,7 +736,7 @@ export default function GroupSchedulePage({
           )))) {
           setDiscountError("Не удалось подтвердить стоимость по подписке.");
         } else {
-          setDiscountQuotes(available);
+          setDiscountQuotes(quotes);
           if (!available.length && quotes.some(q => q.status === "LIMIT_USED")) setDiscountError("Лимит записей по подписке исчерпан.");
         }
       }
@@ -846,7 +848,10 @@ export default function GroupSchedulePage({
   const discountContextKey = `${selectedId}:${checkout?.profile?.id}:${patriotsTournamentSelected}`;
   const discountPending = Boolean(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyExcluded
     && (discountLoading || discountResolvedFor !== discountContextKey));
-  const currentDiscountQuotes = !spanishTrainingSelected && !kidsAcademyTrainingSelected && discountResolvedFor === discountContextKey ? discountQuotes : [];
+  const currentQuotes = !spanishTrainingSelected && !kidsAcademyTrainingSelected && discountResolvedFor === discountContextKey ? discountQuotes : [];
+  const currentDiscountQuotes = currentQuotes.filter(row => row.status === "AVAILABLE");
+  const unavailableIds = new Set(currentQuotes.filter(row => row.status !== "AVAILABLE")
+    .map(row => row.subscriptionId));
   const awaitingVisit = pendingVisit?.exerciseId === selectedId && pendingVisit?.clientId === checkout?.profile?.id
     && isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading;
   useEffect(() => {
@@ -864,6 +869,7 @@ export default function GroupSchedulePage({
       if (controller.signal.aborted || registrationRequestIdRef.current !== requestId) return;
       if (confirmed) {
         forgetGroupVisit(pendingVisit);
+        if (MATRIX_GROUP) markBooking(pendingVisit.clientId, pendingVisit.exerciseId, false);
         setRegistration(confirmed);
         setPendingVisit(null);
         setCheckingVisit(false);
@@ -882,7 +888,7 @@ export default function GroupSchedulePage({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [awaitingVisit, pendingVisit, visitRetry, phone]);
+  }, [awaitingVisit, pendingVisit, visitRetry, phone, MATRIX_GROUP]);
 
   const isRegistered = Boolean(registration && registration.status !== "NONE");
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
@@ -918,6 +924,10 @@ export default function GroupSchedulePage({
       ? getGroupScheduleOwnedPacks(checkout.clientSubscriptions)
       : topokratyExcluded ? []
       : getGroupScheduleOwnedSubscriptions(checkout.clientSubscriptions, discountPending ? null : currentDiscountQuotes)
+        .filter(item => !MATRIX_GROUP || patriotsTournamentSelected || (
+          !unavailableIds.has(item.id) && !currentDiscountQuotes.some(row =>
+            row.subscriptionId === item.id && isPartialSubscriptionEventDiscountQuote(row))
+        ))
     : [];
   const isGamePlusTrainerDetail = selectedTraining ? isGamePlusTrainerSummary(selectedTraining) : false;
   const detailDescription = selectedTraining
@@ -1090,7 +1100,11 @@ export default function GroupSchedulePage({
       return;
     }
     const groupVisitReadback = product.source === "client-subscription" && !isGroupScheduleTournament(training)
-      && !product.lk1MoneyDiscountCandidate && !product.groupDiscountQuote && !product.tournamentDiscountQuote;
+      && !product.tournamentDiscountQuote && (
+        (!product.lk1MoneyDiscountCandidate && !product.groupDiscountQuote)
+        || (MATRIX_GROUP && product.groupDiscountQuote?.kind === "GROUP_TRAINING_SUBSCRIPTION_DISCOUNT_V1"
+          && product.groupDiscountQuote.discountPercent === 100 && product.groupDiscountQuote.amountMinor === 0)
+      );
     // A remounted card may offer a different payment method while the first request is in flight.
     if (!beginGroupVisit(clientId, training.id)) return;
     setActionLoading(true);
@@ -1116,7 +1130,11 @@ export default function GroupSchedulePage({
       });
       if (MATRIX_GROUP) {
         const unknown = uncertainBooking(result);
-        markBooking(clientId, training.id, unknown);
+        // A confirmed free booking can precede Viva's registration list. Keep
+        // all methods locked until the authenticated read sees the visit.
+        const awaitingFreeRead = groupVisitReadback && product.groupDiscountQuote != null
+          && Boolean(result.data?.bookingId || result.pendingVisit);
+        markBooking(clientId, training.id, unknown || awaitingFreeRead);
         if (registrationRequestIdRef.current !== requestId || session !== readAuthToken()) return;
         if (unknown) {
           setCheckout(null);
@@ -1378,7 +1396,7 @@ export default function GroupSchedulePage({
       payment: {
         checkout, eventKey: selectedTraining.id, directionId: selectedTraining.directionId, startsAt: selectedTraining.timeFrom,
         durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
-        products: purchasableProducts, owned: ownedSubscriptions, discounts: currentDiscountQuotes, promo: appliedPromo,
+        products: purchasableProducts, owned: ownedSubscriptions, discounts: currentDiscountQuotes, unavailableIds, promo: appliedPromo,
         register: (product, code) => completeRegistration(selectedTraining, checkout, product, code),
       },
       eventDetails: { date: selectedTraining.date, time: selectedTraining.timeLabel, station: selectedTraining.studioName,
