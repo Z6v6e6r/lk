@@ -60,7 +60,7 @@ function gateway(source) {
   if (position < 0) throw Error('Missing HUB continuation');
   const extra = part(reviewed, '  // The composed HUB has already', '  if (ctx.caller === "split_create_preflight") {');
   const resume = 'if (ctx.step === "managed_join_owner_recovery_find") {';
-  const visit = readFileSync(new URL('./legacyMixedVisit.js',import.meta.url), 'utf8');
+  const visit = read('legacy_mixed_visit');
   return 'if (msg._legacyPaymentConfirmTrusted && msg._splitCtx?.cardProof) {\n' +
     visitLifecycleRuntimeSource() + visit + '\n}\n' + insert(source.slice(0, position) + extra + source.slice(position), resume,
     part(reviewed, 'if (ctx.step === "quarter_rating") {', resume));
@@ -98,13 +98,13 @@ const transforms = {
 };
 const expected = {
   "e0d7883bc1a9fa8c": "b1f29244c40739646c2bc3278dc708675808bd8b6207b00fbb6b3c37ff2314ce",
-  "e92e68bf3f08a70c": "b8834ac8b5c82ff68b8ce175bb21d036bf124dbbee84d3e5a9d13835ca36dcea",
-  "8f7bd5b482fe9763": "3ae6dbae664907047a8519613700f0ba4128b634e906dde546777d8a232a7271",
+  "e92e68bf3f08a70c": "a4c3bba2335959fd65adb841ef1a3c2a6d7b18fbb63c0b7ab15ba50e6cb3c4fb",
+  "8f7bd5b482fe9763": "6c4c90cfc333faae5d20b62110a4c6804b1ba9fbb65986860560cbc3699e4b3c",
   "legacy_roster_bridge_prepare_20260816": "25bd5903fd1170aa021958480d97631c755c5123e451838f1f86ac4c81f8d2a8",
   "legacy_roster_bridge_response_20260816": "2c345547685ad8ab780fce0dfe6609f2bb8ef2819b3e9a49084c1c7059482cca",
   "legacy_roster_bridge_build_20260816": "241ff83675b955e59c2adb77e30e39957d3d47a797e1466e01f176497a400c34",
   "lk_subscription_booking_router_20260804": "e1358e77c5930bdd1c04b9c3f0175110f3a00d8b66c0675b7840a57616927e67",
-  "lk_subscription_booking_finalize_20260804": "20aea14773a14f7a79a60a09b6966491407c4b285e6efb77e76fff5cd2428df5",
+  "lk_subscription_booking_finalize_20260804": "e21a62d3d49181f5bb56af1a179f7a7d65447259c1f0f2954c048b92deb6fd9d",
   "legacy_payment_confirm_canonical_prepare_20260816": "bc86b6a7a2fe2749dd845fada0072c0c35981fb33e9045545290a5f25c701df1"
 };
 export function composeGameQuarterRelease(liveBytes) {

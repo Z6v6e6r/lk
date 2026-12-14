@@ -82,7 +82,7 @@ roster-payment-confirm требуют совместимых версий ЛК1 
 - При оплате визитом сервер сверяет выбранный абонемент и явное число посещений.
   При доплате учитывается решение HUB. Для визита нужны ON_PLACE, подтверждённая
   транзакция и квитанция DEBIT_CONFIRMED той же операции в lk_subscription_daily_booking_ops.
-  Чтение выполняет scripts/lib/legacyMixedVisit.js через действующий выход find.
+  Чтение выполняет scripts/nodered_games_nodes/fn_legacy_mixed_visit.js через действующий выход find.
   При скидке без визита проверяется транзакция. Визиты и деньги этот читатель не списывает.
 - Примерно за 30 секунд до конца срока Node-RED может один раз запросить собственный
   roster-payment-confirm. LK1_SPLIT_CONFIRM_LOOPBACK_PORT по умолчанию отсутствует.

@@ -1,9 +1,9 @@
 // Serialized into the existing Node-RED function nodes. Only the internal
 // HTTP leg carries the integration credential. No user-owned callback URL.
-function splitSeat(msg, env, phase, run) {
+function splitSeat(msg, env, phase, runtimeNode, run) {
   if (phase === 'router' && msg._seatStatusProbe === true) {
     // No HTTP response to the original browser and absolutely no checkout retry.
-    if (msg.error || msg.statusCode !== 200) node.warn('LK1_SPLIT_STATUS_UNRESOLVED');
+    if (msg.error || msg.statusCode !== 200) runtimeNode?.warn('LK1_SPLIT_STATUS_UNRESOLVED');
     return null;
   }
   const read = key => String(env?.get(key) || '').trim();
@@ -99,7 +99,8 @@ function splitSeat(msg, env, phase, run) {
   }
   const ctx = msg._splitCtx;
   if (enabled && msg._seatHttp?.stage === 'LOOKUP' && ctx?.action === 'confirm_payment') {
-    const { stage, restore, ...saved } = msg._seatHttp;
+    const { restore, ...saved } = msg._seatHttp;
+    delete saved.stage;
     const owner = msg.payload;
     if (msg.error || Number(msg.statusCode) !== 200 || owner?.legacyGameId !== ctx.gameId
         || owner.clientId !== ctx.clientId) return stop();
@@ -142,7 +143,7 @@ function splitSeat(msg, env, phase, run) {
       const port = read('LK1_SPLIT_CONFIRM_LOOPBACK_PORT');
       const remaining = Date.parse(ctx.seat.until) - Date.now();
       if (/^[1-9]\d{3,4}$/.test(port) && Number(port) <= 65535 && remaining <= 1200000
-        && typeof node !== 'undefined' && typeof node.send === 'function') {
+        && typeof runtimeNode?.send === 'function') {
         const { operationType, operationId, bookingId } = ctx.seat.locator;
         const request = {
           _seatStatusProbe: true, method: 'POST',
@@ -153,7 +154,7 @@ function splitSeat(msg, env, phase, run) {
           followRedirects:false,maxRedirects:0, requestTimeout:8000,
         };
         // Do not store credentials in the flow context, payment journal or logs.
-        setTimeout(() => node.send([request]), Math.max(100, remaining - 30000));
+        setTimeout(() => runtimeNode.send([request]), Math.max(100, remaining - 30000));
       }
       msg.headers = replyHeaders();
       return [null, msg];
@@ -210,5 +211,5 @@ export function withSplitSeat(source, phase) {
     throw Error('Unexpected split seat source');
   }
   return 'return (' + splitSeat.toString() + ')(msg, typeof env === "undefined" ? undefined : env, '
-    + JSON.stringify(phase) + ', () => {\n' + source + '\n});\n';
+    + JSON.stringify(phase) + ', typeof node === "undefined" ? undefined : node, () => {\n' + source + '\n});\n';
 }
