@@ -184,6 +184,7 @@ test('checkout replacement during level verification stops both event writers be
       actionLoading: false, isAuthenticated: true, isRestoringSession: false, checkout,
       discountPending: false, discountError: null, TRIAL_GROUP_CHECKOUT_ENABLED: false,
       detail: restricted, selectedTournament: restricted,
+      MATRIX_GROUP: true, checkoutSession: { current: "fixture-session" },
       registrationRequestIdRef: requestRef, checkoutRequestIdRef: requestRef,
       checkLevel: () => d.promise, readAuthToken: () => 'fixture-session',
       apiCreateTournamentVivaTransaction: () => { writes++; throw Error('stale checkout write'); },
@@ -244,6 +245,7 @@ test('fast training offers cannot bypass missing, late or changed level requirem
     const g = gate(async () => { checks++; return { data: unrated }; });
     const complete = callback('components/group-schedule/GroupSchedulePage.tsx', 'completeRegistration', {
       admissionRef, subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+      MATRIX_GROUP: true, checkoutSession: { current: null }, readAuthToken: () => null,
       registrationRequestIdRef: { current: 1 }, checkLevel: g.render().checkLevel,
       pendingGroupVisit: () => assert.fail('admission must stop before booking'),
     });
