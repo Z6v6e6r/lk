@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { isTournamentCapacityError } from '../../src/utils/tournamentCapacityError.ts';
 import { isSubscriptionBookingReleased } from '../../src/utils/subscriptionRejoin.ts';
 import { createTournamentParticipantReader } from '../../src/utils/tournamentParticipantRead.ts';
+import { registrationReadFailed } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { setImmediate } from 'node:timers/promises';
 
 const source = ts.createSourceFile('signup.tsx', fs.readFileSync(
@@ -173,4 +174,46 @@ test('forced refresh waits for every old reader when the latest subscriber is ab
   assert.equal(calls, 2);
   fresh.resolve({ status: 200, data: { participantsCount: 12 }, error: null });
   assert.deepEqual(await forced, { participantsCount: 12 });
+});
+
+test('matrix recovery does not cache a roster for an unresolved event or skip pending registration reads', async () => {
+  for (const [matrix, resolved, expected] of [[true, false, []], [true, true, ['exercise']], [false, false, ['link']]]) {
+    const rosters = [], registrations = [], blocked = [];
+    const idle = () => {};
+    const load = hook('loadDetail', {
+      MATRIX_TOURNAMENT: matrix, detailRequestIdRef: { current: 0 }, publicRosterDetailAbortRef: { current: null },
+      items: [], readAuthToken: () => null, tournamentPaymentSessionIdentity: value => value,
+      setLoadingDetail: idle, setError: idle, setRegistrationResolvedFor: idle, setDetail: idle,
+      setDetailReadState: idle, scheduleReadState: () => null, setRegistrationSessionIdentity: idle,
+      registrationReadFailed, setFailedRegistrationKey: value => blocked.push(value),
+      setCheckout: idle, setPendingPaymentProduct: idle,
+      setRegistration: idle, isAuthenticated: true, subscriptionUsageShadowEnabled: false,
+      apiFetchTournamentSignupDetail: async () => ({ data: resolved ? { id: 'link', exerciseId: 'exercise' } : null }),
+      loadPublicRoster: async id => { rosters.push(id); },
+      apiFetchTournamentMyRegistration: async id => { registrations.push(id); },
+      apiFetchTournamentVivaMyRegistration: async id => { registrations.push(id); },
+      mergeTournamentPendingPayment: async () => null,
+    });
+    await load('link');
+    assert.deepEqual(rosters, expected);
+    assert.deepEqual(blocked, matrix ? [resolved ? 'link:exercise' : null] : []);
+    assert.deepEqual(registrations, ['link', resolved ? 'exercise' : 'link']);
+  }
+});
+
+test('late roster data after leaving a full tournament cannot override the next schedule', async () => {
+  const request = deferred();
+  const controller = new AbortController();
+  const writes = [];
+  const load = hook('loadPublicRoster', {
+    publicRosterByExerciseIdRef: { current: {} },
+    apiFetchTournamentParticipants: () => request.promise,
+    normalizeTournamentSignupPublicRoster: value => value,
+    setPublicRosterByExerciseId: update => writes.push(update({})),
+  });
+  const result = load('event', { signal: controller.signal });
+  controller.abort();
+  request.resolve({ data: { participantsCount: 16 } });
+  await result;
+  assert.deepEqual(writes, []);
 });

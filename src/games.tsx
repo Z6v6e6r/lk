@@ -232,6 +232,9 @@ function GamesContent({ onClose, data }: { onClose?: () => void; data?: GamesMou
       )}
       <GamesPage
         onBack={handleBack}
+        onSchedule={data?.publicCreateEntry || data?.joinGameId
+          ? () => window.location.assign(appendCurrentAuthModeToNavigableUrl(PUBLIC_GAME_FIND_PATH || "/finde_game").href)
+          : handleBack}
         openGameId={openGameId}
         inviteGameId={data?.joinGameId?.trim() || null}
         openChat={data?.openChat === true}

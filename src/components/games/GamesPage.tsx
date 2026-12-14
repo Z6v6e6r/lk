@@ -1,3 +1,10 @@
+import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
+import { scheduleReadState, type ScheduleState } from "../booking-matrix/scheduleState";
+import { BookingSkin } from "../booking-matrix/BookingSkin";
+import { FullBooking, NativeBooking } from "../booking-matrix/NativeBooking";
+import { gameBenefit, positiveMinor } from "../booking-matrix/nativeQuote";
+import { GamePayerChoice } from "../booking-matrix/GamePayerChoice";
+import { useOfferPrices } from "../booking-matrix/useOfferPrices";
 import joinSkin from "../booking-ui/join.css?inline";
 import createSkin from "../booking-ui/create.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -214,6 +221,7 @@ import {
 
 interface GamesPageProps {
   onBack: () => void;
+  onSchedule?: () => void;
   openChat?: boolean;
   openGameId?: string | null;
   inviteGameId?: string | null;
@@ -636,7 +644,7 @@ function formatStationCourtSummary(studio: Studio): string {
   const labels = [
     typeof studio.panoramicCourtsCount === "number"
       ? formatCourtsLabel(studio.panoramicCourtsCount)
-      : "Панорамик: —",
+      : import.meta.env.VITE_LK1_MATRIX_CREATE === "1" ? "" : "Панорамик: —",
   ];
 
   if (typeof studio.singleCourtsCount === "number") {
@@ -4900,6 +4908,7 @@ function getGeoErrorMessage(error: GeolocationPositionError): string {
 
 export default function GamesPage({
   onBack,
+  onSchedule = onBack,
   openGameId = null,
   inviteGameId = null,
   openChat = false,
@@ -4951,7 +4960,9 @@ export default function GamesPage({
   const gamePreparationRef = useRef<AbortController | null>(null);
   const gameCreationRef = useRef<AbortController | null>(null);
   const [gameCreationPending, setGameCreationPending] = useState(false);
-  const [paymentMode, setPaymentMode] = useState<GamePaymentMode>("self");
+  const matrixCreate = import.meta.env.VITE_LK1_MATRIX_CREATE === "1" && publicCreateEntry && !createFromBooking && !residencyGameReference;
+  const matrixJoin = import.meta.env.VITE_LK1_MATRIX_JOIN === "1";
+  const [paymentMode, setPaymentMode] = useState<GamePaymentMode>(matrixCreate && ENABLE_SPLIT_GAME_PAYMENT ? "split" : "self");
   const [splitCheckoutMode, setSplitCheckoutMode] = useState<SplitCheckoutMode>("one_time");
   const [selectedSplitSubscriptionId, setSelectedSplitSubscriptionId] = useState<string | null>(null);
   const [splitShareCount, setSplitShareCount] = useState<SplitShareCount>(4);
@@ -4968,11 +4979,11 @@ export default function GamesPage({
   const [promoError, setPromoError] = useState<string | null>(null);
   const [splitSubscriptionsLoading, setSplitSubscriptionsLoading] = useState(false);
   const [splitSubscriptionsError, setSplitSubscriptionsError] = useState<string | null>(null);
-  const [splitSubscriptions, setSplitSubscriptions] = useState<SplitGameSubscription[]>([]);
+  const [splitSubscriptions, setSplitSubscriptions] = useState<(SplitGameSubscription & { verifiedProductId?: string })[]>([]);
   const [splitSubscriptionNamesById, setSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [detailsSplitSubscriptionsLoading, setDetailsSplitSubscriptionsLoading] = useState(false);
   const [detailsSplitSubscriptionsError, setDetailsSplitSubscriptionsError] = useState<string | null>(null);
-  const [detailsSplitSubscriptions, setDetailsSplitSubscriptions] = useState<SplitGameSubscription[]>([]);
+  const [detailsSplitSubscriptions, setDetailsSplitSubscriptions] = useState<(SplitGameSubscription & { verifiedProductId?: string })[]>([]);
   const [detailsSplitSubscriptionNamesById, setDetailsSplitSubscriptionNamesById] = useState<Record<string, string>>({});
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [ratingGame, setRatingGame] = useState(!CLUB_ON_SITE_BOOKING);
@@ -5030,7 +5041,10 @@ export default function GamesPage({
   const [participants, setParticipants] = useState<PadelGamePlayer[]>([]);
   const [waitlistPlayers, setWaitlistPlayers] = useState<PadelGamePlayer[]>([]);
   const [waitlistEnabled, setWaitlistEnabled] = useState(true);
-  const [loadingStudios, setLoadingStudios] = useState(false);
+  const [loadingStudios, setLoadingStudios] = useState(matrixCreate);
+  const [stationRetry, setStationRetry] = useState(0);
+  const [paymentReturnEntry] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).has(PAYMENT_REF_QUERY_KEY));
+  const [joinRead, setJoinRead] = useState<{ id: string; state: ScheduleState; retry: () => void } | null>(null);
   const [studiosError, setStudiosError] = useState<string | null>(null);
   const [communityGames, setCommunityGames] = useState<PadelGameRecord[]>([]);
   const [activeGameRecordStore, setActiveGameRecordStore] = useState<PadelGameRecord | null>(null);
@@ -5318,7 +5332,7 @@ export default function GamesPage({
     return () => {
       alive = false;
     };
-  }, [step, publicCreateEntry]);
+  }, [step, publicCreateEntry, stationRetry]);
 
   useEffect(() => {
     if (!publicCreateEntry || publicCreatePresetHandledRef.current) return;
@@ -5362,64 +5376,70 @@ export default function GamesPage({
     studios,
   ]);
 
-  useEffect(() => {
-    apiFetchProfile().then((res) => {
-      if (!res.data) return;
-      const fullName = [res.data.firstName, res.data.lastName]
-        .filter(Boolean)
-        .join(" ");
-      setProfileId(res.data.id ?? null);
-      setProfilePhone(res.data.phone ?? null);
-      setProfileName(fullName || "Организатор");
-      setProfilePhoto(res.data.photo ?? null);
+  const applyGameProfile = useCallback((res: Awaited<ReturnType<typeof apiFetchProfile>>, initializeRoster: boolean) => {
+    if (!res.data) return;
+    const fullName = [res.data.firstName, res.data.lastName]
+      .filter(Boolean)
+      .join(" ");
+    setProfileId(res.data.id ?? null);
+    setProfilePhone(res.data.phone ?? null);
+    setProfileName(fullName || "Организатор");
+    setProfilePhoto(res.data.photo ?? null);
 
-      const explicitGrade = getCustomFieldValue(
-        res.data,
-        CUSTOM_FIELD_IDS.lkPadelLevel,
-      );
-      const numericValue = parseNumericLevel(
-        getCustomFieldValue(res.data, CUSTOM_FIELD_IDS.lkPadelLevelNumeric),
-      );
-      const gradeFallback: Record<string, number> = {
-        D: 2.0,
-        "D+": 2.5,
-        C: 3.0,
-        "C+": 3.5,
-        B: 4.2,
-        "B+": 5.0,
-        A: 6.0,
-      };
-      const numeric =
-        numericValue ??
-        (explicitGrade && gradeFallback[explicitGrade]
-          ? gradeFallback[explicitGrade]
-          : null);
-      const fraction =
-        numeric != null
-          ? Math.max(0, Math.min(1, numeric - Math.floor(numeric)))
-          : 0;
-      setProfileRatingNumeric(numeric);
-      setRingFraction(fraction);
-      if (explicitGrade) {
-        setProfileGrade(explicitGrade);
-      } else if (numeric !== null) {
-        setProfileGrade(getLetterGrade(numeric));
-      }
+    const explicitGrade = getCustomFieldValue(
+      res.data,
+      CUSTOM_FIELD_IDS.lkPadelLevel,
+    );
+    const numericValue = parseNumericLevel(
+      getCustomFieldValue(res.data, CUSTOM_FIELD_IDS.lkPadelLevelNumeric),
+    );
+    const gradeFallback: Record<string, number> = {
+      D: 2.0,
+      "D+": 2.5,
+      C: 3.0,
+      "C+": 3.5,
+      B: 4.2,
+      "B+": 5.0,
+      A: 6.0,
+    };
+    const numeric =
+      numericValue ??
+      (explicitGrade && gradeFallback[explicitGrade]
+        ? gradeFallback[explicitGrade]
+        : null);
+    const fraction =
+      numeric != null
+        ? Math.max(0, Math.min(1, numeric - Math.floor(numeric)))
+        : 0;
+    setProfileRatingNumeric(numeric);
+    setRingFraction(fraction);
+    if (explicitGrade) {
+      setProfileGrade(explicitGrade);
+    } else if (numeric !== null) {
+      setProfileGrade(getLetterGrade(numeric));
+    }
 
-      setParticipants([
-        {
-          id: res.data.id ?? null,
-          name: fullName || "Организатор",
-          phone: res.data.phone ?? null,
-          photo: res.data.photo ?? null,
-          rating: explicitGrade ?? (numeric !== null ? getLetterGrade(numeric) : null),
-          ratingNumeric: numeric,
-          source: "ORGANIZER",
-          status: "CONFIRMED",
-        },
-      ]);
-    });
+    if (initializeRoster) setParticipants([
+      {
+        id: res.data.id ?? null,
+        name: fullName || "Организатор",
+        phone: res.data.phone ?? null,
+        photo: res.data.photo ?? null,
+        rating: explicitGrade ?? (numeric !== null ? getLetterGrade(numeric) : null),
+        ratingNumeric: numeric,
+        source: "ORGANIZER",
+        status: "CONFIRMED",
+      },
+    ]);
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void apiFetchProfile().then(result => {
+      if (alive) applyGameProfile(result, true);
+    });
+    return () => { alive = false; };
+  }, [applyGameProfile, stationRetry]);
 
   useEffect(() => {
     const phone = (profilePhone || "").trim();
@@ -7197,6 +7217,7 @@ export default function GamesPage({
     ? step === "time" || step === "create"
     : splitPaymentSelected && splitHasSubscriptionPaymentOptions && !subscriptionUsageShadowEnabled;
   const publicSplitPricePreview = useSubscriptionPricePreview({
+    matrix: matrixCreate && splitShareCount === 4 ? { options: splitSubscriptions, baseMinor: splitShareAmount * 100 } : undefined,
     target: createSubscriptionPriceTarget({ slotId: selectedSlotId, stationId: studioId, roomId: courtId,
       masterServiceId: studioMasterServiceId, subServiceIds: resolvedSelectedSubServiceIds,
       date: selectedDate ? formatDateLocalIso(selectedDate) : null, fromTime: time,
@@ -7206,6 +7227,14 @@ export default function GamesPage({
     enabled: shouldPreviewSplitSubscriptionPrices && canProceedToPayment && !splitPaymentAvailabilityLabelIsError,
     availabilityLoading: splitSubscriptionsLoading,
   });
+  const createBenefit = matrixCreate ? gameBenefit(splitSubscriptions,
+    publicSplitPricePreview.bySubscriptionId, splitShareAmount * 100, duration) : null;
+  const matrixPayer = matrixCreate && splitPaymentAvailable && splitShareCount === 4 && !gameCreationPending
+    && !subscriptionUsageShadowEnabled && !activeSplitPaymentPromoConfig.enabled && !promoCodeApplied
+    && !splitSubscriptionsLoading && !splitSubscriptionsError && (!splitHasEligibleSubscriptions || !!createBenefit)
+    && positiveMinor(paymentAmount) && positiveMinor(splitShareAmount) && splitShareAmount * 4 === paymentAmount;
+  const payerPrices = useOfferPrices(matrixPayer && step === "time" && selectedSlotId && profileId
+    ? JSON.stringify([profileId, selectedSlotId, duration, paymentAmount]) : null, "game");
   const shouldShowPublicSplitSubscriptionInfoBadge = !splitHasSubscriptionPaymentOptions
     && !splitSubscriptionsLoading
     && !splitPaymentAvailabilityLabelIsError;
@@ -7313,7 +7342,7 @@ export default function GamesPage({
     && splitPaymentSelected
     && splitCheckoutMode === "subscription"
     && splitHasSubscriptionPaymentOptions
-    && !selectedSplitSubscriptionId,
+    && (!selectedSplitSubscriptionId || (!gameCreationPending && publicSplitPricePreview.matrixBlocked.has(selectedSplitSubscriptionId))),
   );
   const publicCreateSurchargeMinor = subscriptionSurchargeMinor(
     selectedSplitSubscriptionId
@@ -7395,6 +7424,7 @@ export default function GamesPage({
           .filter((value): value is string => Boolean(value)),
       );
 
+      const verifiedProducts = new Map<string, string>();
       setSplitSubscriptions(ordinary);
       setSplitSubscriptionNamesById((current) => {
         if (eligibleNameKeys.size === 0) return {};
@@ -7421,7 +7451,10 @@ export default function GamesPage({
                 const key = normalizeComparableId(subscriptionId);
                 if (!subscriptionId || !key) return null;
 
-                const response = await apiFetchSubscriptioName(subscriptionId, phone);
+                const response = await apiFetchSubscriptioName(subscriptionId, phone, matrixCreate ? { requireProductId: true } : undefined);
+                if (matrixCreate && !response.error && response.data?.productId) {
+                  verifiedProducts.set(subscriptionId, response.data.productId);
+                }
                 const name = String(response.data?.sertName || "").trim();
                 if (!name) return null;
                 return { key, name };
@@ -7443,7 +7476,9 @@ export default function GamesPage({
         if (isCurrent()) setSplitSubscriptionsLoading(false);
       }
       const eligible = await discovered;
-      if (isCurrent()) setSplitSubscriptions(eligible);
+      if (isCurrent()) setSplitSubscriptions(verifiedProducts.size ? eligible.map(item => ({
+        ...item, verifiedProductId: verifiedProducts.get(item.subscriptionId),
+      })) : eligible);
     } catch {
       if (!isCurrent()) return;
       setSplitSubscriptions([]);
@@ -7456,6 +7491,7 @@ export default function GamesPage({
     }
   }, [
     duration,
+    matrixCreate,
     profileId,
     selectedDate,
     splitRequiredDirectionIds,
@@ -8744,6 +8780,7 @@ export default function GamesPage({
       const discovered = discoverResidencyGameSubscriptions(
         subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest,
       );
+      const verifiedProducts = new Map<string, string>();
       setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
@@ -8756,6 +8793,9 @@ export default function GamesPage({
           if (!subscriptionId || !key) return null;
           try {
             const response = await apiFetchSubscriptioName(subscriptionId, phone, { requireProductId: true });
+            if (matrixJoin && !response.error && response.data?.productId) {
+              verifiedProducts.set(subscriptionId, response.data.productId);
+            }
             const name = String(response.data?.sertName || "").trim();
             return name ? { key, name } : null;
           } catch {
@@ -8771,7 +8811,9 @@ export default function GamesPage({
       }
       if (ordinary.length > 0 && isCurrent()) setDetailsSplitSubscriptionsLoading(false);
       const eligible = await discovered;
-      if (isCurrent()) setDetailsSplitSubscriptions(eligible);
+      if (isCurrent()) setDetailsSplitSubscriptions(verifiedProducts.size ? eligible.map(item => ({
+        ...item, verifiedProductId: verifiedProducts.get(item.subscriptionId),
+      })) : eligible);
     } catch {
       if (!isCurrent()) return;
       setDetailsSplitSubscriptions([]);
@@ -8784,6 +8826,7 @@ export default function GamesPage({
     }
   }, [
     detailsSplitSubscriptionLoadContext,
+    matrixJoin,
     profilePhone,
     profileId,
     subscriptionUsageShadowEnabled,
@@ -8804,6 +8847,8 @@ export default function GamesPage({
     ? "Готовим оплату..."
     : `Оплатить стоимость${detailsSplitShareAmount != null ? ` · ${formatPrice(detailsSplitShareAmount)} ₽` : ""}`;
   const detailsJoinPricePreview = useSubscriptionPricePreview({
+    matrix: matrixJoin && detailsSplitShareCount === 4
+      ? { options: detailsSplitSubscriptions, baseMinor: (detailsSplitShareAmount ?? 0) * 100 } : undefined,
     target: createJoinSubscriptionPriceTarget({ gameId: gameRecordId,
       date: activeGameRecord?.booking?.date || null, fromTime: activeGameRecord?.booking?.timeFrom || null,
       durationMinutes: detailsDurationMinutes }),
@@ -8963,9 +9008,12 @@ export default function GamesPage({
     };
   }, [step]);
 
+  // Reading a JOIN again must not start background repairs for the restored game.
+  const recoveredJoin = useRef<string | null>(null);
   useEffect(() => {
     if (subscriptionUsageShadowEnabled) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (!isDetailsSplitPaymentGame) return;
     if (detailsExpiredSplitPendingCleanupKeys.length === 0) return;
     if (splitTimeoutCleanupInFlightRef.current) return;
@@ -9025,6 +9073,7 @@ export default function GamesPage({
   useEffect(() => {
     if (subscriptionUsageShadowEnabled) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (isReadOnlySyntheticGame) return;
     if (!detailsNeedsVivaRosterSync) return;
     if (updatingGameRoster) return;
@@ -9121,6 +9170,7 @@ export default function GamesPage({
           };
         }
 
+        if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
         void apiUpdatePadelGameRecord(activeGameRecord.id, patchPayload).then(async (patchResult) => {
           if (!alive) return;
           const durationMs = Date.now() - syncStartedAt;
@@ -9224,6 +9274,7 @@ export default function GamesPage({
   useEffect(() => {
     if (subscriptionUsageShadowEnabled) return;
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (!isDetailsSplitPaymentGame || !detailsSplitPaymentMetadata) return;
 
     const splitPhones = extractSplitPaymentPhones(detailsSplitPaymentMetadata);
@@ -10575,6 +10626,8 @@ export default function GamesPage({
       communityAutopublishRepairAttemptRef.current = null;
       return;
     }
+    // A successful JOIN retry hydrates the record but is not a new game open.
+    if (step === "details" && recoveredJoin.current === activeGameRecord.id) return;
     if (!ENABLE_GAME_COMMUNITY_AUTOPUBLISH) return;
     if (String(activeGameRecord.status || "").trim().toUpperCase().includes("CANCEL")) return;
     if (!isGamePaidForCommunityAutopublish(activeGameRecord)) return;
@@ -10684,14 +10737,27 @@ export default function GamesPage({
     usePublicCreateWizard,
   ]);
 
+  const matrixDirectJoin = matrixJoin && !openChat && !initialGameRecord && !createFromBooking
+    && !residencyGameReference && !paymentReturnEntry && !subscriptionUsageShadowEnabled
+    && !!openGameId && openGameId.trim() === gameRecordId;
+
   useEffect(() => {
+    if (!matrixDirectJoin || step !== "details" || recoveredJoin.current !== gameRecordId) recoveredJoin.current = null;
     if ((step !== "details" && step !== "chat") || !gameRecordId) return;
-    if (isReadOnlySyntheticGame) return;
+    if (isReadOnlySyntheticGame || recoveredJoin.current === gameRecordId) return;
 
     let alive = true;
-    const run = async () => {
+    let reading = false;
+    const run = async (retryRead = false) => {
+      if (!alive || reading) return;
+      reading = true;
+      const showRead = (state: ScheduleState) => {
+        if (matrixDirectJoin) setJoinRead({ id: gameRecordId, state, retry: () => void run(true) });
+      };
+      showRead("loading");
       setCheckingGameStatus(true);
       try {
+        const retryIdentity = retryRead ? readAuthToken() : null;
         const result = await apiFetchPadelGameRecord(gameRecordId);
         if (!alive) return;
         if (result.status === 404) {
@@ -10700,6 +10766,27 @@ export default function GamesPage({
         }
 
         const fetchedRecord = result.data ?? null;
+        if (matrixDirectJoin) {
+          const state = scheduleReadState(result);
+          if (state || fetchedRecord?.id !== gameRecordId) {
+            setGameRecordError(result.error?.message || "Не удалось получить запись игры");
+            showRead(state ?? "error");
+            return;
+          }
+          if (retryRead) {
+            // The profile can have failed alongside the initial game GET.
+            // Restore it without seeding a new organizer or replaying settlement.
+            const profile = await apiFetchProfile();
+            if (!alive) return;
+            if (profile.error || !profile.data?.id || retryIdentity !== readAuthToken()) {
+              showRead("error");
+              return;
+            }
+            recoveredJoin.current = gameRecordId;
+            applyGameProfile(profile, false);
+          }
+          setJoinRead(null);
+        }
         if (fetchedRecord) {
           if (fetchedRecord.status) {
             setGameRecordStatus(fetchedRecord.status);
@@ -10721,7 +10808,9 @@ export default function GamesPage({
             setGameRecordError(null);
           }
 
-          if (shouldSkipRecentPaidGameBackgroundSync(fetchedRecord)) {
+          // A manual retry of a failed initial read must not dispatch the
+          // background payment reconciliation or community publication.
+          if (retryRead || shouldSkipRecentPaidGameBackgroundSync(fetchedRecord)) {
             return;
           }
 
@@ -10801,8 +10890,10 @@ export default function GamesPage({
         }
       } catch {
         if (!alive) return;
+        showRead("error");
         setGameRecordError("Не удалось получить статус оплаты игры");
       } finally {
+        reading = false;
         if (alive) setCheckingGameStatus(false);
       }
     };
@@ -10816,6 +10907,8 @@ export default function GamesPage({
     step,
     gameRecordId,
     isReadOnlySyntheticGame,
+    matrixDirectJoin,
+    applyGameProfile,
     hideCancelledGameRecord,
     resolveGamePaymentByVivaBookings,
     runPaidGameCommunityMembershipAndPublication,
@@ -11129,11 +11222,14 @@ export default function GamesPage({
       return;
     }
     if (!sequentialSession && resolvedClientSubscriptionId
-      && splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate)
+      && (publicSplitPricePreview.matrixBlocked.has(resolvedClientSubscriptionId)
+        || splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate))
       && publicSplitPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.state !== "available"
       && !hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
         clientId, clientPhone, clientSubscriptionId: resolvedClientSubscriptionId, spot: 1 })) {
-      setPayError("Цена по резидентству не подтверждена. Обновите условия или выберите оплату картой.");
+      setPayError(publicSplitPricePreview.matrixBlocked.has(resolvedClientSubscriptionId)
+        ? "Сначала проверьте стоимость и лимиты по выбранной подписке"
+        : "Цена по резидентству не подтверждена. Обновите условия или выберите оплату картой.");
       setLoadingPay(false);
       return;
     }
@@ -11542,6 +11638,7 @@ export default function GamesPage({
     splitHasEligibleSubscriptions,
     splitSubscriptions,
     publicSplitPricePreview.bySubscriptionId,
+    publicSplitPricePreview.matrixBlocked,
     resolvedGameFormat,
     publicCreatePreciseRatingMetadata,
     buildCommunityAutopublishMetadata,
@@ -15513,6 +15610,19 @@ export default function GamesPage({
     onBack();
   }, [onBack]);
 
+  const canShowScheduleState = !paymentReturnEntry && !gameCreationPending && !creatingFromBooking
+    && !joiningSplitPayment && !detailsSplitJoinPending && !settlementOrder && !gamePaymentUrl
+    && !detailsCurrentUserPendingSplitPayment && !confirmCancelUnpaidGame && !subscriptionUsageShadowEnabled;
+  if (matrixDirectJoin && canShowScheduleState && !activeGameRecord && !gameSnapshot && !gameRecordStatus
+    && (step === "details" || step === "unavailable")) {
+    const read = joinRead?.id === gameRecordId ? joinRead : null;
+    return <MatrixScheduleState state={step === "unavailable" ? "empty" : read?.state ?? "loading"}
+      onSchedule={onSchedule} onRetry={() => read?.retry()} />;
+  }
+  if (step === "place" && matrixCreate && canShowScheduleState && !studios.length) {
+    return <MatrixScheduleState state={loadingStudios ? "loading" : studiosError ? "error" : "empty"}
+      onSchedule={onSchedule} onRetry={() => setStationRetry(attempt => attempt + 1)} />;
+  }
   if (step === "unavailable") {
     return (
       <div className="app-container game-container">
@@ -15534,8 +15644,8 @@ export default function GamesPage({
 
   if (step === "place") {
     return (
-      <div className="app-container game-container game-container-place-step">
-        {import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-place-step">
+        {matrixCreate ? <BookingSkin /> : import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
         <div className="page-header">
           <button className="page-back" onClick={() => setStep("create")} type="button">
             ← Назад
@@ -15637,8 +15747,8 @@ export default function GamesPage({
 
   if (step === "time") {
     return (
-      <div className="app-container game-container game-container-time-step">
-        {import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-time-step">
+        {matrixCreate ? <BookingSkin /> : import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
         <div className="page-header">
           <button
             className="page-back"
@@ -15892,6 +16002,14 @@ export default function GamesPage({
         {!CLUB_ON_SITE_BOOKING && usePublicCreateWizard && canProceedToPayment && (
           <>
             <div className="game-section">
+              {matrixPayer && !residencyGameReference ? (
+                <GamePayerChoice value={paymentMode} courtAmount={paymentAmount} personalBase={splitShareAmount}
+                  residencyProductPrice={payerPrices.residencyPrice}
+                  subscription={createBenefit?.option.kind === "subscription" ? createBenefit.option : undefined}
+                  residency={createBenefit?.option.kind === "residency" ? createBenefit.option : {kind: "residency", mode: "offer", amount: null}}
+                  recommendation={payerPrices.purchaseChoices[0]}
+                  onChange={next => { setPaymentMode(next); if (next === "self") setIsPrivate(false); }} />
+              ) : (
               <div className="team-card game-create-payment-card">
                 <div className="game-card-title">Кто оплачивает корт?</div>
                 <button
@@ -16008,6 +16126,7 @@ export default function GamesPage({
                   </div>
                 )}
               </div>
+              )}
             </div>
           </>
         )}
@@ -16636,12 +16755,14 @@ export default function GamesPage({
                 <div className="details-date details-date-capitalize">{detailsDateLabel}</div>
                 <div className="details-time">
                   {detailsTimeFrom && detailsTimeTo
-                    ? `${detailsTimeFrom} • ${detailsTimeTo}`
+                    ? matrixDirectJoin ? `${detailsTimeFrom}–${detailsTimeTo}` : `${detailsTimeFrom} • ${detailsTimeTo}`
                     : "Время не указано"}
                 </div>
                 <div className="details-time details-time-strong">{detailsRoomName}</div>
                 <div className="details-time">{detailsStudioName}</div>
-                <EventAllowedLevel event={activeGameRecord} />
+                {(!matrixDirectJoin || detailsActiveTab === "game" || !isDetailsMatchStarted) && (
+                  <EventAllowedLevel event={activeGameRecord} />
+                )}
                 {detailsGameTitle && (
                   <div className="details-match-custom-title">{detailsGameTitle}</div>
                 )}
@@ -16656,7 +16777,7 @@ export default function GamesPage({
             </div>
             <div className="details-right-stack">
               <CalendarDateBadge
-                monthLabel={detailsBadgeMonth}
+                monthLabel={matrixDirectJoin ? detailsBadgeMonth.slice(0, 3) : detailsBadgeMonth}
                 dayLabel={detailsBadgeDay}
                 badgeClassName="game-created-date-badge"
                 disabled={!activeGameRecord?.booking?.date || (!activeGameRecord?.booking?.timeFrom && !activeGameRecord?.booking?.timeTo)}
@@ -17222,9 +17343,27 @@ export default function GamesPage({
         { key: "result", label: "Результат", disabled: !canCurrentUserAccessResultTab },
       ];
 
+    const joinBenefit = matrixJoin && detailsSplitShareAmount != null ? gameBenefit(detailsSplitSubscriptions,
+      detailsJoinPricePreview.bySubscriptionId, detailsSplitShareAmount * 100, detailsDurationMinutes) : null;
+    const matrixJoinFull = matrixDirectJoin && gameRecordId && activeGameRecord?.id === gameRecordId
+      && isDetailsSplitPaymentGame && detailsMaxPlayers === 4 && detailsSplitShareCount === 4 && !detailsHasFreeSlots
+      && !isReadOnlySyntheticGame && !isGameCancelledStatus(gameRecordStatus) && !activeGameRecord.archived
+      && !isCurrentUserInWaitlist && !hasCurrentUserActiveSplitPayment && !detailsCurrentUserLeavePayment
+      && !leavePendingMessage && !updatingGameMeta && !updatingGameRoster && canShowScheduleState
+      && import.meta.env.VITE_LK1_BOOKING_JOIN !== "true";
+    const matrixJoinReady = matrixJoin && !subscriptionUsageShadowEnabled && !residencyGameReference
+      && import.meta.env.VITE_LK1_BOOKING_JOIN !== "true" && profileId && gameRecordId && isDetailsSplitPaymentGame
+      && canCurrentUserJoinSplitGameInDetails && !settlementOrder && !detailsCurrentUserPendingSplitPayment
+      && !detailsCurrentUserLeavePayment && detailsSplitShareCount === 4 && !detailsSplitOrganizerUsedSubscription
+      && !detailsSplitSubscriptionsLoading && !detailsSplitSubscriptionsError && (!detailsSplitSubscriptions.length || !!joinBenefit)
+      && ((detailsSplitOrdinaryPricing.status === "resolved" && detailsSplitOrdinaryPricing.price?.shareAmount === detailsSplitShareAmount)
+        || (hasCanonicalSplitSharePrice(detailsSplitPaymentMetadata)
+          && toFiniteNumber(detailsSplitPaymentMetadata?.shareAmount) === detailsSplitShareAmount))
+      && positiveMinor(detailsSplitShareAmount) && detailsDurationMinutes > 0;
+
     return (
-      <div className="app-container game-container">
-        {import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" && <style>{joinSkin}</style>}
+      <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container">
+        {matrixJoin ? <BookingSkin /> : import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" && <style>{joinSkin}</style>}
         {levelOnboardingDialog}
         <div className="page-header">
           <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
@@ -17739,6 +17878,21 @@ export default function GamesPage({
           )}
 
           {!isCurrentUserConfirmedParticipant && !isCurrentUserOrganizerByDetails && (
+            matrixJoinFull ? (
+              <FullBooking service="game" eventKey={gameRecordId} durationMinutes={detailsDurationMinutes}
+                amountMinor={hasCanonicalSplitSharePrice(detailsSplitPaymentMetadata)
+                  && positiveMinor(detailsSplitShareAmount) && positiveMinor(detailsSplitShareAmount * 100)
+                  && toFiniteNumber(detailsSplitPaymentMetadata?.shareAmount) === detailsSplitShareAmount
+                  ? detailsSplitShareAmount * 100 : null} onSchedule={onSchedule} />
+            ) : matrixJoinReady ? (
+              <NativeBooking service="game" ownerKey={profileId} eventKey={gameRecordId} eventName="Игра 2×2" gamePaymentScope="quarter"
+                amountMinor={detailsSplitShareAmount * 100} durationMinutes={detailsDurationMinutes}
+                eventDetails={{ date: detailsDateLabel, time: [detailsTimeFrom, detailsTimeTo].filter(Boolean).join("–"),
+                  station: detailsStudioName, court: detailsRoomName, location: [detailsStudioName, detailsRoomName].filter(Boolean).join(" · ") }}
+                disabled={!canCurrentUserJoinSplitGameInDetails} onSchedule={onBack}
+                benefit={joinBenefit} onBenefit={async id => { await handleSplitJoinCurrentUserFromDetails("subscription", id); }}
+                onPay={async () => { await handleSplitJoinCurrentUserFromDetails("one_time"); }} />
+            ) : (
             <div className="details-action-row details-join-action-row">
               {subscriptionUsageShadowEnabled ? (
                 <button
@@ -17886,6 +18040,7 @@ export default function GamesPage({
                 Вернуться в личный кабинет
               </button>
             </div>
+            )
           )}
 
           {!isClubOnSiteGame && isGamePaid !== true && (
@@ -18014,9 +18169,13 @@ export default function GamesPage({
     );
   }
 
+  const matrixPayment = matrixPayer && !promoModalOpen && !applyingPromo && !residencyGameReference && profileId && selectedSlotId && !CLUB_ON_SITE_BOOKING
+    && createResidencyTarget && createResidencyTarget.slotId === selectedSlotId && !splitPaymentAvailabilityLabelIsError
+    && import.meta.env.VITE_LK1_BOOKING_CREATE !== "true";
+
   return (
-    <div className="app-container game-container">
-      {import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
+    <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container">
+      {matrixCreate ? <BookingSkin /> : import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1" && <style>{createSkin}</style>}
       <div className="page-header">
         <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
           Закрыть
@@ -18523,7 +18682,7 @@ export default function GamesPage({
           </div>
         )}
 
-        {usePublicCreateWizard && splitPaymentSelected && (
+        {!matrixPayment && usePublicCreateWizard && splitPaymentSelected && (
           <div className="team-card game-create-payment-method-card">
             <div className="game-card-title">Способ оплаты записи</div>
             {splitSubscriptionPaymentOptions.map((option) => (
@@ -18535,7 +18694,7 @@ export default function GamesPage({
                   setSplitCheckoutMode("subscription");
                   setSelectedSplitSubscriptionId(option.subscriptionId);
                 }}
-                disabled={splitSubscriptionsLoading}
+                disabled={splitSubscriptionsLoading || publicSplitPricePreview.matrixBlocked.has(option.subscriptionId)}
               >
                 <span className="game-payment-choice-radio" aria-hidden="true" />
                 <span className="game-payment-choice-copy">
@@ -18573,6 +18732,19 @@ export default function GamesPage({
 
         {showInlinePaymentSection && (
           <div className="game-payment-stack">
+            {matrixPayment ? (
+              <NativeBooking service="game" ownerKey={profileId} eventKey={JSON.stringify(createResidencyTarget)}
+                eventName="Игра 2×2" gamePaymentScope={splitPaymentSelected ? "quarter" : "court"}
+                eventDetails={{ date: dateLabel, time: publicCreateSummaryTimeLabel, station: studio?.name, court: selectedCourt?.name,
+                  location: [studio?.name, studio?.address, selectedCourt?.name].filter(Boolean).join(" · ") }}
+                amountMinor={(splitPaymentSelected ? splitShareAmount : paymentAmount) * 100} durationMinutes={duration}
+                disabled={!canProceedToPayment || loadingPay || subscriptionUsageShadow.busy || publicCreateNeedsSplitSubscriptionSelection}
+                benefit={createBenefit} onBenefit={async id => { await submitSplitGamePayment("subscription", id); }}
+                onSchedule={() => setStep("time")} onPay={async () => {
+                  if (splitPaymentSelected) await submitSplitGamePayment("one_time");
+                  else await handleMasterServicePay();
+                }} />
+            ) : <>
             <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
             {splitPaymentAvailable && splitPaymentSelected && !usePublicCreateWizard && (
               <div className="game-split-payment-panel">
@@ -18597,6 +18769,7 @@ export default function GamesPage({
                         disabled={!canProceedToPayment
                           || loadingPay
                           || splitSubscriptionsLoading
+                          || publicSplitPricePreview.matrixBlocked.has(option.subscriptionId)
                           || subscriptionUsageShadow.busy}
                       >
                         <span className="game-split-subscription-option-copy">
@@ -18688,6 +18861,7 @@ export default function GamesPage({
               <span className="game-submit-meta">{paymentTimeRange}</span>
             </button>
             )}
+            </>}
             {IS_DEV_RELEASE_CHANNEL && !subscriptionUsageShadowEnabled && (
               <A3PayGameCreateDemo
                 amountLabel={a3PayDemoAmountLabel}
@@ -18700,7 +18874,7 @@ export default function GamesPage({
                 timeRange={paymentTimeRange}
               />
             )}
-            {!CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled && !splitPaymentSelected && (
+            {!matrixPayment && !CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled && !splitPaymentSelected && (
               <>
                 <button
                   className={`game-promo-trigger ${promoCodeApplied ? "applied" : ""}`}

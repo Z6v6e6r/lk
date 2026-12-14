@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
+import { scheduleReadState } from '../../src/components/booking-matrix/scheduleState.ts';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -78,7 +79,7 @@ const flush = async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 function lifecycle({step='details',id='fixture-game',status=404,deferred=false}={}) {
   const timers=new Map(),listeners=new Set(),calls=[],transitions=[],errors=[];let timerId=0,resolve;
   const result={status,data:status===200 ? {} : null,error:status===200 ? null : {message:'fixture error'}};
-  const scope={step,gameRecordId:id,profilePhoneNorm:'synthetic-phone',profilePhone:'synthetic-phone',canCurrentUserFetchResultState:true,
+  const scope={step,gameRecordId:id,matrixDirectJoin:false,recoveredJoin:{current:null},profilePhoneNorm:'synthetic-phone',profilePhone:'synthetic-phone',canCurrentUserFetchResultState:true,
     detailsMatchResultRatingWork:{status:'QUEUED'},resultStateFetchKeyRef:{current:null},isReadOnlySyntheticGame:false,
     MATCH_RESULT_RATING_POLL_MS:12000,MATCH_RESULT_RATING_RETRYABLE_POLL_MS:30000,
     apiFetchPadelGameResultState:()=>{calls.push('state');return deferred ? new Promise(r=>{resolve=r;}) : Promise.resolve(result);},
@@ -165,4 +166,105 @@ test('club game lists perform one authorized read without sending legacy identit
   assert.equal(calls[0].endpoint,'/lk/games');
   assert.equal(calls[0].options.auth,true);
   assert.deepEqual(calls[0].options.nonRetryableStatuses,[401,403]);
+});
+
+test('matrix JOIN retry reads only its game once, ignores stale callbacks and does not dispatch settlement', async () => {
+  const h = lifecycle({ status: 503 });
+  const displays = [], synced = [], effects = [];
+  let identityRevision = 1;
+  let changeViewer = true;
+  Object.assign(h.scope, {
+    matrixDirectJoin: true, scheduleReadState, readAuthToken: () => String(identityRevision),
+    apiFetchProfile: async () => {
+      if (changeViewer) identityRevision++;
+      return { data: { id: 'viewer' } };
+    },
+    applyGameProfile: (_result, initialize) => { if (initialize) effects.push('seed'); },
+    setJoinRead: value => displays.push(value),
+    resolveGameInviteUrl: () => null, setInviteLink: () => {}, buildMatchSnapshotFromRecord: () => ({}),
+    setGameSnapshot: () => {}, upsertGameRecordInStores: record => synced.push(record.id),
+    resolveGamePaymentByVivaBookings: () => effects.push('sync'),
+    apiUpdatePadelGameRecord: () => effects.push('update'),
+    runPaidGameCommunityMembershipAndPublication: () => effects.push('publish'),
+  });
+  const cleanup = execute(game, h.scope)();
+  await flush();
+  assert.equal(displays.at(-1).state, 'error');
+  Object.assign(h.result, { status: 200, error: null, data: { id: 'other' } });
+  displays.at(-1).retry();
+  await flush();
+  assert.equal(displays.at(-1).state, 'error');
+  assert.deepEqual(synced, []);
+  h.result.data.id = 'fixture-game';
+  displays.at(-1).retry();
+  await flush();
+  assert.equal(displays.at(-1).state, 'error');
+  assert.deepEqual(synced, []);
+  changeViewer = false;
+  const retry = displays.at(-1).retry;
+  retry();
+  retry();
+  await flush();
+  assert.deepEqual(synced, ['fixture-game']);
+  assert.equal(displays.at(-1), null);
+  cleanup();
+  retry();
+  await flush();
+  assert.deepEqual(h.calls, ['game', 'game', 'game', 'game']);
+  assert.deepEqual(effects, []);
+});
+
+test('matrix JOIN retry does not trigger indirect publication for a paid game with pending communities', () => {
+  const repair = effect('runPaidGameCommunityMembershipAndPublication(activeGameRecord, "existing_open")');
+  const writes = [];
+  const scope = {
+    isBookingPresetMode: false, step: 'details', ENABLE_GAME_COMMUNITY_AUTOPUBLISH: true,
+    recoveredJoin: { current: 'fixture-game' },
+    activeGameRecord: { id: 'fixture-game', status: 'PAID' },
+    isGamePaidForCommunityAutopublish: () => true,
+    detailsPendingCommunityAutopublishIds: ['community'],
+    communityAutopublishRepairAttemptRef: { current: null },
+    setGameDetailsMetaError: () => {},
+    runPaidGameCommunityMembershipAndPublication: async (record, source) => writes.push([record.id, source]),
+  };
+  execute(repair, scope)();
+  assert.equal(scope.communityAutopublishRepairAttemptRef.current, null);
+  assert.deepEqual(writes, []);
+  scope.activeGameRecord = { id: 'different-game', status: 'PAID' };
+  execute(repair, scope)();
+  scope.activeGameRecord = { id: 'fixture-game', status: 'PAID' };
+  scope.recoveredJoin.current = null;
+  execute(repair, scope)();
+  assert.deepEqual(writes, [['different-game', 'existing_open'], ['fixture-game', 'existing_open']]);
+});
+
+test('recovered JOIN skips timeout cleanup, roster reconciliation and related identity repair only for that game', () => {
+  const handlers = [
+    effect('apiCleanupPadelGameByOrganizer(activeGameRecord.id'),
+    effect('if (!detailsNeedsVivaRosterSync)'),
+    effect('const repairKey = `${activeGameRecord.id}:${nextKey}`'),
+  ];
+  function readEffects(recoveredId) {
+    const calls = [];
+    const scope = {
+      activeGameRecord: { id: 'fixture-game' }, recoveredJoin: { current: recoveredId },
+      step: 'details', subscriptionUsageShadowEnabled: false, isReadOnlySyntheticGame: false,
+      isDetailsSplitPaymentGame: true, detailsExpiredSplitPendingCleanupKeys: ['expired'],
+      splitTimeoutCleanupInFlightRef: { current: false }, splitTimeoutCleanupAttemptAtRef: { current: {} },
+      detailsNeedsVivaRosterSync: true, updatingGameRoster: false, resolveGameVivaExerciseId: () => 'exercise',
+      shouldSkipRecentSplitGameRosterSync: () => false, detailsSourceParticipants: [], detailsLeaveEvents: [],
+      trackRosterSyncEvent: () => {}, detailsSplitPaymentMetadata: {}, detailsMetadata: {},
+      detailsOrganizerPayload: {}, detailsParticipants: [], detailsWaitlist: [],
+      normalizePhoneForGame: () => null, extractSplitPaymentPhones: () => ['fixture'],
+      splitRelatedPhonesRepairAttemptRef: { current: null },
+      apiCleanupPadelGameByOrganizer: async () => { calls.push('cleanup'); return { error: true }; },
+      apiFetchTournamentParticipants: async () => { calls.push('roster'); return {}; },
+      apiUpdatePadelGameRecord: async () => { calls.push('repair'); return {}; },
+    };
+    for (const handler of handlers) execute(handler, scope)()?.();
+    return calls;
+  }
+  assert.deepEqual(readEffects('fixture-game'), []);
+  assert.deepEqual(readEffects('another-game'), ['cleanup', 'roster', 'repair']);
+  assert.deepEqual(readEffects(null), ['cleanup', 'roster', 'repair']);
 });

@@ -156,7 +156,7 @@ function productScopeIds(value: unknown): number[] | null {
  * An unlimited scope covers every value; a limited one must name every required
  * id. A missing flag is never read as "unlimited".
  */
-function productScopeCovers(limited: unknown, listed: unknown, required: readonly number[]): boolean {
+export function productScopeCovers(limited: unknown, listed: unknown, required: readonly number[]): boolean {
   if (limited === false) return true;
   if (limited !== true) return false;
   const ids = productScopeIds(listed);

@@ -59,7 +59,7 @@ function harness(stage) {
     buildBaseRedirectUrl: () => 'synthetic-url', PAYMENT_REF_QUERY_KEY: 'ref', activeSplitPaymentPromoConfig: { enabled: false },
     paymentAmount: 8000, splitShareCount: 4, DEFAULT_PADEL_SPLIT_PAYMENT_PROMO_CONFIG: { baseShareAmount: 2000 },
     resolveSplitBaseShareAmount: () => 2000, splitHasEligibleSubscriptions: true,
-    splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {} },
+    splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {}, matrixBlocked: new Set() },
     SPLIT_OPEN_GAME_DIRECTION_ID: 4588, SPLIT_OPEN_GAME_EXERCISE_TYPE_ID: 1613,
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
@@ -171,6 +171,18 @@ test('full-court payment also stops before a write on preparation timeout', asyn
   h.read.resolve({ data: { id: 'late-client', phone: 'synthetic-phone' } });
   await flush();
   assert.equal(h.state.writes, 0);
+  assert.equal(h.visual().busy, false);
+});
+
+test('a rejected matrix price cannot create a fresh booking through the fallback callback', async () => {
+  const h = harness('slot');
+  h.context.publicSplitPricePreview.matrixBlocked.add('subscription');
+  const pending = h.submit();
+  await flush();
+  h.read.resolve({ data: [] });
+  await pending;
+  assert.equal(h.state.writes, 0);
+  assert.match(h.state.error, /Сначала проверьте стоимость и лимиты/);
   assert.equal(h.visual().busy, false);
 });
 
@@ -321,6 +333,7 @@ test('unmount or changed selection discards a late confirmation before LK public
 test('checking an existing pending attempt skips fresh-slot admission and remains in recovery', async () => {
   const h = harness('slot');
   h.context.hasPendingPadelSplitCreate = () => true;
+  h.context.publicSplitPricePreview.matrixBlocked.add('subscription');
   h.context.apiCreatePadelSplitGamePayment = async () => ({ data: null, status: 202,
     error: { status: 202, raw: { state: 'PENDING_CONFIRMATION' } } });
   await h.submit();

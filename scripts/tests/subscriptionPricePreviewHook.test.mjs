@@ -219,3 +219,37 @@ test('JOIN starts immediately while CREATE keeps the slot selection debounce', a
   assert.equal(h.requests[0].selection.targetKind, 'EXISTING_GAME');
   h.unmount();
 });
+
+test('matrix rejects impossible and mispriced game benefits in the ordinary fallback as well', async () => {
+  const verifiedProductId = 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759';
+  const id = 'subscription-a';
+  for (const selection of [{ ...target, durationMinutes: 90 },
+    { targetKind: 'EXISTING_GAME', gameId: 'fixture-game', startsAt: target.startsAt, durationMinutes: 90 }]) {
+    const h = harness();
+    const matrix = { options: [{ subscriptionId: id, verifiedProductId }], baseMinor: 75000 };
+    h.props = { ...h.props, target: selection, subscriptionIds: [id], matrix };
+    h.render();
+    await h.advance(300);
+    await h.resolve(0, { freeMinutes: 90 });
+    assert.equal(h.result.state, 'unavailable');
+    assert.equal(h.result.bySubscriptionId[id].amountMinor, null);
+    assert.ok(h.result.matrixBlocked.has(id));
+    h.props = { ...h.props, matrix: undefined };
+    assert.equal(h.render().state, 'available');
+    h.props = { ...h.props, matrix };
+    assert.equal(h.render().state, 'unavailable');
+    for (const amountMinor of [17501, 17500]) {
+      h.result.refresh();
+      h.render();
+      await h.advance(300);
+      await h.resolve(h.requests.length - 1, { freeMinutes: 60, paidMinutes: 30, amountMinor });
+      assert.equal(h.result.matrixBlocked.has(id), amountMinor !== 17500);
+      assert.equal(h.result.amountMinor, amountMinor === 17500 ? amountMinor : null);
+      assert.equal(h.result.bySubscriptionId[id].amountMinor, h.result.amountMinor);
+    }
+    h.props = { ...h.props, matrix: { ...matrix, baseMinor: 75100 } };
+    assert.equal(h.render().state, 'unavailable');
+    assert.equal(h.requests.length, 3);
+    h.unmount();
+  }
+});

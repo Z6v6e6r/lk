@@ -1,3 +1,6 @@
+import { BookingSkin } from "../booking-matrix/BookingSkin";
+import { NativeBooking } from "../booking-matrix/NativeBooking";
+import { gameBenefit, positiveMinor } from "../booking-matrix/nativeQuote";
 import joinSkin from "../booking-ui/join.css?inline";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -92,6 +95,7 @@ const SELF_REMOVE_PENDING_NOTICE =
   "Бронирование отменено, обновляем состав игры. Это может занять несколько минут.";
 
 type SplitJoinSubscriptionOption = {
+  verifiedProductId?: string;
   subscriptionId: string;
   name: string;
   balanceLabel: string;
@@ -1075,10 +1079,12 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       const options = await Promise.all(ordinary.map(async (subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
+        let verifiedProductId: string | undefined;
         let resolvedName = String(subscription.name || "").trim();
         if (profile.phone) {
           try {
             const response = await apiFetchSubscriptioName(subscriptionId, profile.phone, { requireProductId: true });
+            if (import.meta.env.VITE_LK1_MATRIX_JOIN === "1" && !response.error && response.data?.productId) verifiedProductId = response.data.productId;
             resolvedName = String(response.data?.sertName || "").trim() || resolvedName;
           } catch {
             // The id and balance remain explicit even if the optional name lookup fails.
@@ -1086,6 +1092,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         }
         return {
           subscriptionId,
+          ...(verifiedProductId ? { verifiedProductId } : {}),
           name: resolvedName || "Абонемент",
           balanceLabel: formatSplitJoinSubscriptionBalance(subscription),
         };
@@ -1117,7 +1124,16 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     return () => { subscriptionOptionsRequestRef.current += 1; };
   }, [loadSplitSubscriptionOptions]);
 
+  const splitShareAmount = resolveSplitDisplayShareAmount({
+    promoShareAmount: resolvedSplitPromoShareAmount,
+    ordinaryShareAmount: resolvedSplitOrdinaryShareAmount,
+    ordinaryStatus: splitOrdinaryPricing.status,
+    storedShareAmount: splitStoredShareAmount,
+    storedIsCanonical: splitStoredPriceIsCanonical,
+  });
   const joinPricePreview = useSubscriptionPricePreview({
+    matrix: import.meta.env.VITE_LK1_MATRIX_JOIN === "1" && splitPricingShareCount === 4
+      ? { options: splitSubscriptionOptions, baseMinor: (splitShareAmount ?? 0) * 100 } : undefined,
     target: createJoinSubscriptionPriceTarget({ gameId: game?.id || null, date: game?.booking?.date || null,
       fromTime: game?.booking?.timeFrom || null, durationMinutes: game?.booking?.durationMinutes || 0 }),
     subscriptionIds: splitSubscriptionOptions.map(option => option.subscriptionId), actorId: profile?.id || null,
@@ -2013,13 +2029,6 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const stationLabel = game.booking?.studioName || "Станция";
   const alreadyJoined = myDecision === "JOINED";
   const splitPaymentGame = isSplitPaymentGame(game);
-  const splitShareAmount = resolveSplitDisplayShareAmount({
-    promoShareAmount: resolvedSplitPromoShareAmount,
-    ordinaryShareAmount: resolvedSplitOrdinaryShareAmount,
-    ordinaryStatus: splitOrdinaryPricing.status,
-    storedShareAmount: splitStoredShareAmount,
-    storedIsCanonical: splitStoredPriceIsCanonical,
-  });
   const splitShareCount = getSplitShareCount(game) ?? (resolveMaxPlayers(game) <= DEFAULT_SINGLES_MAX_PLAYERS ? 2 : 4);
   const canPrimaryAction = submitting === null
     && !confirmingSplitPaymentRef
@@ -2042,9 +2051,12 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     : (submitting === "join" ? "Сохраняем..." : "Присоединиться");
   const primaryButtonLabel = alreadyJoined ? "Открыть игру" : joinButtonLabel;
 
+  const matrixJoin = import.meta.env.VITE_LK1_MATRIX_JOIN === "1";
+  const joinBenefit = matrixJoin && splitShareAmount && game.booking?.durationMinutes
+    ? gameBenefit(splitSubscriptionOptions, joinPricePreview.bySubscriptionId, splitShareAmount * 100, game.booking.durationMinutes) : null;
   return (
-    <div className="app-container game-container game-join-container">
-      {import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" && <style>{joinSkin}</style>}
+    <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container game-join-container">
+      {matrixJoin ? <BookingSkin /> : import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1" && <style>{joinSkin}</style>}
       {levelOnboardingDialog}
       <div className="page-header">
         <button className="page-back" type="button" onClick={() => navigateBackFromGameJoin(cabinetUrl)}>
@@ -2114,6 +2126,19 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               ? "Проверяем ограничения..."
               : "Проверить присоединение без записи"}
           </button>
+        ) : matrixJoin && splitPaymentGame && !alreadyJoined && profile?.id && !confirmingSplitPaymentRef
+          && myDecision !== "WAITLIST" && !findMySplitPayment(game, profile) && !splitOrganizerUsedSubscription
+          && import.meta.env.VITE_LK1_BOOKING_JOIN !== "true"
+          && !splitSubscriptionsLoading && !splitSubscriptionsError && (!splitSubscriptionOptions.length || !!joinBenefit)
+          && (splitStoredPriceIsCanonical || splitOrdinaryPricing.status === "resolved")
+          && splitShareCount === 4 && positiveMinor(splitShareAmount) && positiveMinor(game.booking?.durationMinutes) ? (
+          <NativeBooking service="game" ownerKey={profile.id} eventKey={game.id} eventName="Игра 2×2" gamePaymentScope="quarter"
+            eventDetails={{ date: game.booking.date, time: timeLabel, station: stationLabel, court: courtLabel,
+              location: [stationLabel, courtLabel].filter(Boolean).join(" · ") }}
+            amountMinor={splitShareAmount * 100} durationMinutes={game.booking.durationMinutes} disabled={!canPrimaryAction}
+            onSchedule={() => navigateBackFromGameJoin(cabinetUrl)}
+            benefit={joinBenefit} onBenefit={async id => { await submitDecision("join", "subscription", id); }}
+            onPay={async () => { await submitDecision("join", "one_time"); }} />
         ) : splitPaymentGame && !alreadyJoined ? (
           <div className="game-join-split-pay-actions">
             {splitSubscriptionsLoading && (

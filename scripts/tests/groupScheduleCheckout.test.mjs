@@ -349,7 +349,7 @@ function paymentOptions(overrides = {}) {
     && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
-    BookingChoices, GROUP_BOOKING_UI: false,
+    BookingChoices, GROUP_BOOKING_UI: false, matrixPanel: null,
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, returningWithResidency: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
@@ -962,4 +962,14 @@ test("GROUP opt-in requires a choice and retains the original promo entry and pr
   assert.match(html, /1500 ₽/);
   assert.match(html, /lk-booking-confirm[^>]+disabled/);
   assert.match(html, /Есть промокод/);
+});
+
+test("preview matrix replaces the native picker and promo controls without affecting existing visit or return", () => {
+  const panel = require("react").createElement("section", { className: "matrix-payment" });
+  const html = renderToStaticMarkup(paymentOptions({ GROUP_BOOKING_UI: true, matrixPanel: panel }));
+  assert.match(html, /matrix-payment/);
+  assert.doesNotMatch(html, /Есть промокод|group-schedule-promo-trigger|group-schedule-promo-section/);
+  assert.doesNotMatch(html, /lk-booking-confirm/);
+  assert.equal(paymentOptions({ awaitingVisit: true, matrixPanel: panel }), false);
+  assert.equal(paymentOptions({ returningWithResidency: true, matrixPanel: panel }), false);
 });

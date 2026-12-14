@@ -849,6 +849,7 @@ function AppContent() {
             joinRouteData.cabinetUrl || DEFAULT_CABINET_URL,
           ).toString();
         }}
+        onSchedule={() => window.location.assign(appendCurrentAuthModeToNavigableUrl(DEFAULT_GAME_FIND_PATH).href)}
         openGameId={joinRouteData.gameId}
         inviteGameId={joinRouteData.gameId}
         openChat={joinRouteData.openChat}

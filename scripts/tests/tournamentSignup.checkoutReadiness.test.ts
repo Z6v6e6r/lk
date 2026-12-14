@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { rejectEventCheckout } from "../../src/components/booking-matrix/nativeQuote.ts";
 
 const pageSource = fs.readFileSync(
   "src/components/tournament-signup/TournamentSignupPage.tsx",
@@ -33,7 +34,11 @@ test("pilot card loads without the list and returning to the list does not reope
   let shouldLoadList: ts.Expression | undefined;
   let loadListEffect: ts.Expression | undefined;
   let autoOpenEffect: ts.Expression | undefined;
+  let returnToSchedule: ts.Expression | undefined;
   function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === "returnToSchedule") {
+      returnToSchedule = node.initializer;
+    }
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === "shouldLoadTournamentList") {
       shouldLoadList = node.initializer;
     }
@@ -66,11 +71,29 @@ test("pilot card loads without the list and returning to the list does not reope
   assert.equal(requests, 2, "ordinary LK still loads the list while showing a card");
 
   const runAutoOpen = new Function("IS_READ_ONLY_PILOT", "targetDeepLinkKey", "selectedId",
-    "targetTournamentId", "targetTournamentSlug", "items", "findTournamentByDeepLink",
+    "targetTournamentId", "targetTournamentSlug", "items", "findTournamentByDeepLink", "deepLinkAutoOpenKeyRef",
     `return (${autoOpenEffect.getText(source)})();`);
   runAutoOpen(true, "tournament-id", null, "tournament-id", null, [], () => {
     assert.fail("a direct pilot link must not reopen after the user goes back");
   });
+
+  assert.ok(returnToSchedule);
+  const close = new Function("MATRIX_TOURNAMENT", "targetDeepLinkKey", "deepLinkAutoOpenKeyRef",
+    "deepLinkLookupKeyRef", "setSelectedId", `return (${returnToSchedule.getText(source)})();`);
+  for (const key of ["exercise-id", "card-id", "public-slug"]) {
+    const auto = { current: "" }, lookup = { current: "" };
+    const selected: unknown[] = [];
+    close(false, key, auto, lookup, (id: unknown) => selected.push(id));
+    assert.equal(auto.current, "");
+    assert.equal(lookup.current, "");
+    close(true, key, auto, lookup, (id: unknown) => selected.push(id));
+    assert.deepEqual(selected, [null, null]);
+    assert.equal(lookup.current, key);
+    runAutoOpen(false, key, null, null, key, [], () => assert.fail("late response reopened the link"), auto);
+    let checked = false;
+    runAutoOpen(false, "new-target", null, "new-target", null, [], () => { checked = true; }, auto);
+    assert.ok(checked);
+  }
 });
 
 test("automatic tournament checkout waits for the current registration lookup", () => {
@@ -131,13 +154,16 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
   };
 
   const emptyCheckout = { oneTimes: [], subscriptions: [], clientSubscriptions: [], purchasedProducts: [], customPricing: null };
-  for (const result of [{ data: null, error: { message: "Fixture service unavailable" } }, { data: emptyCheckout, error: null }]) {
+  const conflicting = { ...emptyCheckout, profile: { id: "actor" }, clientSubscriptions: [{ raw: { clientId: "other" } }] };
+  for (const result of [{ data: null, error: { message: "Fixture service unavailable" } },
+    { data: emptyCheckout, error: null }, { data: conflicting, error: null }]) {
     const state = { checkoutPreparedFor: null as string | null, checkout: null, actionLoading: false,
       checkoutContextKey: "event:exercise:auth:actor-a", selectedId: "event", selectedExerciseId: "exercise",
       registrationResolvedFor: "event:exercise", error: null as string | null };
     let requests = 0;
     const pending: Promise<void>[] = [];
     const common = {
+      MATRIX_TOURNAMENT: result.data === conflicting, rejectEventCheckout,
       subscriptionUsageShadowEnabled: false, canRegister: true, isAuthenticated: true, isRestoringSession: false,
       setCheckoutPreparedFor: (key: string | null) => { state.checkoutPreparedFor = key; },
       setCheckout: (value: null) => { state.checkout = value; },

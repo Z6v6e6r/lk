@@ -1,15 +1,17 @@
+import { gameBenefit, isMatrixGamePlan } from "../booking-matrix/nativeQuote";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { trackClientError } from "../../utils/analytics";
 import { apiFetchSubscriptionPricePreview } from "../../utils/apiClient";
 import { subscriptionPricePreview, subscriptionPricePreviewsById, subscriptionPriceSelectionKey,
   type SubscriptionPriceQuote, type SubscriptionPriceTarget } from "./subscriptionPricePreview.ts";
 
-export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, enabled, availabilityLoading }: {
+export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, enabled, availabilityLoading, matrix }: {
   target: SubscriptionPriceTarget | null;
   subscriptionIds: string[];
   actorId: string | null;
   enabled: boolean;
   availabilityLoading: boolean;
+  matrix?: { options: { subscriptionId: string; verifiedProductId?: string }[]; baseMinor: number };
 }) {
   const [refreshVersion, setRefreshVersion] = useState(0);
   const selectionKey = target ? subscriptionPriceSelectionKey(target) : "";
@@ -66,6 +68,22 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
   const input = { selectionKey, durationMinutes: target?.durationMinutes ?? 0,
     subscriptionIds: ids, quotes: state.scope === scope ? state.quotes : null,
     loading: canCheck && (availabilityLoading || state.scope !== scope || state.loading), now: state.receivedAt };
-  return { ...subscriptionPricePreview(input), target, bySubscriptionId: subscriptionPricePreviewsById(input),
+  // Both the matrix and the ordinary fallback consume this snapshot. A
+  // rejected quote must not reappear as a price or a selectable visit there.
+  const matrixBlocked = new Set<string>();
+  const previews = subscriptionPricePreviewsById(input);
+  if (matrix) {
+    for (const option of matrix.options) {
+      const price = previews[option.subscriptionId];
+      if (!isMatrixGamePlan(option.verifiedProductId) && !isMatrixGamePlan(price?.appliedSubscriptionProductId)) continue;
+      if (!gameBenefit([option], previews, matrix.baseMinor, input.durationMinutes)) matrixBlocked.add(option.subscriptionId);
+    }
+  }
+  // Preserve batch validation failures, including malformed AVAILABLE rows.
+  const rejected = [...matrixBlocked].some(id => previews[id]?.state === "available");
+  const checked = rejected && input.quotes ? { ...input, quotes: input.quotes.map(q => matrixBlocked.has(q.subscriptionId)
+    ? { ...q, status: "UNAVAILABLE" as const, amountMinor: null } : q) } : input;
+  return { ...subscriptionPricePreview(checked), target, matrixBlocked,
+    bySubscriptionId: rejected ? subscriptionPricePreviewsById(checked) : previews,
     refresh: () => setRefreshVersion(version => version + 1) };
 }
