@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import ts from "typescript";
+import vm from "node:vm";
 import {
   createAvailableTournamentVivaRegistrationState,
   isTournamentVivaBookingInactive,
@@ -128,4 +130,40 @@ test("authenticated checkout falls back to public products with the verified pro
   assert.ok(checkoutSource, "authenticated checkout source must exist");
   assert.match(checkoutSource, /apiFetchTournamentVivaPublicCheckout\(exerciseId, options\)/);
   assert.match(checkoutSource, /profile: profileResult\.data/);
+});
+
+test("public tariff fallback cannot promote the listing to a verified Viva exercise", async () => {
+  const source = tournamentSignupApiSource.slice(
+    tournamentSignupApiSource.indexOf("export async function apiFetchTournamentVivaPublicCheckout("),
+    tournamentSignupApiSource.indexOf("type TournamentTransactionResponse ="),
+  );
+  const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS } }).outputText;
+  const listing = { id: "event", directionId: 5278, typeId: 839 };
+  const error = { status: 503, message: "unavailable" };
+  const tariff = { id: "tariff", cost: 550000 };
+  for (const [result, verified] of [
+    [{ data: null, error, status: 503 }, false],
+    [{ data: listing, error, status: 503 }, false],
+    [{ data: null, error: null, status: 200 }, false],
+    [{ data: { ...listing, id: "foreign" }, error: null, status: 200 }, false],
+    [{ data: { ...listing }, error: null, status: 200 }, true],
+  ] as const) {
+    const context = {
+      exports: {}, TENANT_KEY: "test", isRecord: (v: unknown) => !!v && typeof v === "object",
+      request: async (url: string, options: { method: string }) => {
+        assert.equal(options.method, "GET");
+        return url.endsWith("/exercises/event") ? result :
+          { data: url.includes("/one-times") ? [tariff] : [], error: null, status: 200 };
+      },
+      pickNestedRecord: () => null, pickString: () => null, isResidentDayTournament: () => false,
+      oneTimeTournamentDirection: () => null, isKidsAcademyTraining: () => false,
+      resolveTournamentCustomPricing: () => null, normalizeVivaProducts: (rows: unknown[]) => rows,
+      extractItems: (rows: unknown[]) => rows,
+    };
+    const { data } = await vm.runInNewContext(code +
+      '\nexports.apiFetchTournamentVivaPublicCheckout("event", {tournament: listing})', { ...context, listing });
+    assert.equal(data.oneTimes[0], tariff);
+    assert.equal(data.verifiedExerciseId, verified ? "event" : undefined);
+  }
 });

@@ -19,8 +19,10 @@ function nestedIds(value: unknown, ...keys: string[]) {
 
 // Only the checkout's Viva exercise can select a Friends format. A public
 // title or the tournament listing alone cannot extend the plan's scope.
-export function friendsTournamentDirection(exercise: Record<string, unknown> | undefined, eventKey: string): FriendsDirection | undefined {
-  if (!eventKey || exercise?.id !== eventKey) return undefined;
+export function friendsTournamentDirection(checkout: { exercise: Record<string, unknown>; verifiedExerciseId?: string } | null | undefined,
+  eventKey: string): FriendsDirection | undefined {
+  if (!eventKey || checkout?.verifiedExerciseId !== eventKey || checkout.exercise.id !== eventKey) return undefined;
+  const { exercise } = checkout;
   const directions = [exercise.directionId, exercise.vivaDirectionId, ...nestedIds(exercise.direction, 'directionId')];
   const types = [exercise.typeId, exercise.exerciseTypeId, exercise.vivaExerciseTypeId,
     ...nestedIds(exercise.type, 'typeId', 'exerciseTypeId'), ...nestedIds(exercise.exerciseType, 'typeId', 'exerciseTypeId'),

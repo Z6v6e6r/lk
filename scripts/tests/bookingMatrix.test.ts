@@ -60,7 +60,12 @@ test('a catalogue price never creates an event quote, free booking or order', ()
 });
 
 test('Friends tournament selection uses exact exercise identity and consistent provider category IDs', () => {
-  const match = (fields: Record<string, unknown>) => friendsTournamentDirection({ id: 'event', ...fields }, 'event');
+  const match = (fields: Record<string, unknown>) => friendsTournamentDirection({
+    verifiedExerciseId: 'event', exercise: { id: 'event', ...fields },
+  }, 'event');
+  const exercise = { id: 'event', directionId: 5278, typeId: 839 };
+  assert.equal(friendsTournamentDirection({ exercise }, 'event'), undefined);
+  assert.equal(friendsTournamentDirection({ exercise, verifiedExerciseId: 'other' }, 'event'), undefined);
   assert.equal(match({ directionId: 5278, typeId: 839 }), 5278);
   assert.equal(match({ direction: { id: '5280' }, exerciseType: { id: '1013' } }), 5280);
   for (const fields of [{ name: 'Время на друзей', friendsTournament: true }, { directionId: 5278 },

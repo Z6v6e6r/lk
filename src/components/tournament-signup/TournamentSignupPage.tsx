@@ -1006,12 +1006,12 @@ function FullTournament({ exerciseId, tournament, durationMinutes, onSchedule, u
     }).then(result => {
       if (!alive || result.error) return;
       const amount = fullEventPrice(result.data, exerciseId);
-      if (amount) setOffer({ amount, direction: friendsTournamentDirection(result.data?.exercise, exerciseId) });
+      if (amount) setOffer({ amount, direction: friendsTournamentDirection(result.data, exerciseId) });
     }).catch(() => { if (alive) setOffer(null); });
     return () => { alive = false; };
   }, [exerciseId, tournament, useExisting]);
   return <FullBooking service="tournament" eventKey={exerciseId} durationMinutes={durationMinutes}
-    friendsDirection={useExisting ? friendsTournamentDirection(checkout?.exercise, exerciseId) : offer?.direction}
+    friendsDirection={useExisting ? friendsTournamentDirection(checkout, exerciseId) : offer?.direction}
     amountMinor={useExisting ? fullEventPrice(checkout, exerciseId) : offer?.amount ?? null} onSchedule={onSchedule} />;
 }
 
@@ -2067,7 +2067,7 @@ export default function TournamentSignupPage({
     ? guestEventPrice(checkout, selectedExerciseId) : null;
   const matrixPanel = guestPrice && detail ? (
     <GuestBooking service="tournament" eventKey={detail.exerciseId} eventName="Турнир"
-      friendsDirection={friendsTournamentDirection(checkout?.exercise, detail.exerciseId)}
+      friendsDirection={friendsTournamentDirection(checkout, detail.exerciseId)}
       durationMinutes={(Date.parse(detail.endsAt || "") - Date.parse(detail.startsAt || "")) / 60000}
       amountMinor={guestPrice} onSchedule={returnToSchedule} />
   ) : matrixFull ? (
@@ -2095,7 +2095,7 @@ export default function TournamentSignupPage({
     && !checkout.tariffErrors?.length && !checkout.subscriptions.length
     ? nativeEventPanel({
       ownerKey: checkout.profile.id, service: "tournament", eventKey: selectedExerciseId, eventName: "Турнир",
-      friendsDirection: friendsTournamentDirection(checkout.exercise, selectedExerciseId),
+      friendsDirection: friendsTournamentDirection(checkout, selectedExerciseId),
       durationMinutes: (Date.parse(selectedTournament.endsAt || "") - Date.parse(selectedTournament.startsAt || "")) / 60000,
       eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
         location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
