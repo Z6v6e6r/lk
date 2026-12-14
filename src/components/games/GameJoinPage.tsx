@@ -1124,7 +1124,16 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     return () => { subscriptionOptionsRequestRef.current += 1; };
   }, [loadSplitSubscriptionOptions]);
 
+  const splitShareAmount = resolveSplitDisplayShareAmount({
+    promoShareAmount: resolvedSplitPromoShareAmount,
+    ordinaryShareAmount: resolvedSplitOrdinaryShareAmount,
+    ordinaryStatus: splitOrdinaryPricing.status,
+    storedShareAmount: splitStoredShareAmount,
+    storedIsCanonical: splitStoredPriceIsCanonical,
+  });
   const joinPricePreview = useSubscriptionPricePreview({
+    matrix: import.meta.env.VITE_LK1_MATRIX_JOIN === "1" && splitPricingShareCount === 4
+      ? { options: splitSubscriptionOptions, baseMinor: (splitShareAmount ?? 0) * 100 } : undefined,
     target: createJoinSubscriptionPriceTarget({ gameId: game?.id || null, date: game?.booking?.date || null,
       fromTime: game?.booking?.timeFrom || null, durationMinutes: game?.booking?.durationMinutes || 0 }),
     subscriptionIds: splitSubscriptionOptions.map(option => option.subscriptionId), actorId: profile?.id || null,
@@ -2020,13 +2029,6 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const stationLabel = game.booking?.studioName || "Станция";
   const alreadyJoined = myDecision === "JOINED";
   const splitPaymentGame = isSplitPaymentGame(game);
-  const splitShareAmount = resolveSplitDisplayShareAmount({
-    promoShareAmount: resolvedSplitPromoShareAmount,
-    ordinaryShareAmount: resolvedSplitOrdinaryShareAmount,
-    ordinaryStatus: splitOrdinaryPricing.status,
-    storedShareAmount: splitStoredShareAmount,
-    storedIsCanonical: splitStoredPriceIsCanonical,
-  });
   const splitShareCount = getSplitShareCount(game) ?? (resolveMaxPlayers(game) <= DEFAULT_SINGLES_MAX_PLAYERS ? 2 : 4);
   const canPrimaryAction = submitting === null
     && !confirmingSplitPaymentRef

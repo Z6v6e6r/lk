@@ -87,6 +87,10 @@ export function guestEventPrice(checkout: TournamentVivaCheckout | null, eventKe
   return fullEventPrice(checkout, eventKey);
 }
 
+export function isMatrixGamePlan(sku?: string) {
+  return sku === plans.friendship || sku === plans.friendship_two_hours || sku === plans.ra;
+}
+
 // Game quotes already contain the participant amount. Never divide it by four
 // again, guess a discount from a title, or turn a missing quote into zero.
 export function gameBenefit(options: { subscriptionId: string; verifiedProductId?: string }[], prices: Record<string, SubscriptionPricePreview>,

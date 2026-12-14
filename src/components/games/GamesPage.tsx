@@ -7217,6 +7217,7 @@ export default function GamesPage({
     ? step === "time" || step === "create"
     : splitPaymentSelected && splitHasSubscriptionPaymentOptions && !subscriptionUsageShadowEnabled;
   const publicSplitPricePreview = useSubscriptionPricePreview({
+    matrix: matrixCreate && splitShareCount === 4 ? { options: splitSubscriptions, baseMinor: splitShareAmount * 100 } : undefined,
     target: createSubscriptionPriceTarget({ slotId: selectedSlotId, stationId: studioId, roomId: courtId,
       masterServiceId: studioMasterServiceId, subServiceIds: resolvedSelectedSubServiceIds,
       date: selectedDate ? formatDateLocalIso(selectedDate) : null, fromTime: time,
@@ -7341,7 +7342,7 @@ export default function GamesPage({
     && splitPaymentSelected
     && splitCheckoutMode === "subscription"
     && splitHasSubscriptionPaymentOptions
-    && !selectedSplitSubscriptionId,
+    && (!selectedSplitSubscriptionId || (!gameCreationPending && publicSplitPricePreview.matrixBlocked.has(selectedSplitSubscriptionId))),
   );
   const publicCreateSurchargeMinor = subscriptionSurchargeMinor(
     selectedSplitSubscriptionId
@@ -8846,6 +8847,8 @@ export default function GamesPage({
     ? "Готовим оплату..."
     : `Оплатить стоимость${detailsSplitShareAmount != null ? ` · ${formatPrice(detailsSplitShareAmount)} ₽` : ""}`;
   const detailsJoinPricePreview = useSubscriptionPricePreview({
+    matrix: matrixJoin && detailsSplitShareCount === 4
+      ? { options: detailsSplitSubscriptions, baseMinor: (detailsSplitShareAmount ?? 0) * 100 } : undefined,
     target: createJoinSubscriptionPriceTarget({ gameId: gameRecordId,
       date: activeGameRecord?.booking?.date || null, fromTime: activeGameRecord?.booking?.timeFrom || null,
       durationMinutes: detailsDurationMinutes }),
@@ -11219,11 +11222,14 @@ export default function GamesPage({
       return;
     }
     if (!sequentialSession && resolvedClientSubscriptionId
-      && splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate)
+      && (publicSplitPricePreview.matrixBlocked.has(resolvedClientSubscriptionId)
+        || splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate))
       && publicSplitPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.state !== "available"
       && !hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
         clientId, clientPhone, clientSubscriptionId: resolvedClientSubscriptionId, spot: 1 })) {
-      setPayError("Цена по резидентству не подтверждена. Обновите условия или выберите оплату картой.");
+      setPayError(publicSplitPricePreview.matrixBlocked.has(resolvedClientSubscriptionId)
+        ? "Сначала проверьте стоимость и лимиты по выбранной подписке"
+        : "Цена по резидентству не подтверждена. Обновите условия или выберите оплату картой.");
       setLoadingPay(false);
       return;
     }
@@ -11632,6 +11638,7 @@ export default function GamesPage({
     splitHasEligibleSubscriptions,
     splitSubscriptions,
     publicSplitPricePreview.bySubscriptionId,
+    publicSplitPricePreview.matrixBlocked,
     resolvedGameFormat,
     publicCreatePreciseRatingMetadata,
     buildCommunityAutopublishMetadata,
@@ -18685,7 +18692,7 @@ export default function GamesPage({
                   setSplitCheckoutMode("subscription");
                   setSelectedSplitSubscriptionId(option.subscriptionId);
                 }}
-                disabled={splitSubscriptionsLoading}
+                disabled={splitSubscriptionsLoading || publicSplitPricePreview.matrixBlocked.has(option.subscriptionId)}
               >
                 <span className="game-payment-choice-radio" aria-hidden="true" />
                 <span className="game-payment-choice-copy">
@@ -18760,6 +18767,7 @@ export default function GamesPage({
                         disabled={!canProceedToPayment
                           || loadingPay
                           || splitSubscriptionsLoading
+                          || publicSplitPricePreview.matrixBlocked.has(option.subscriptionId)
                           || subscriptionUsageShadow.busy}
                       >
                         <span className="game-split-subscription-option-copy">

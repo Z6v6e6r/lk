@@ -26,7 +26,7 @@ const normalizeComparableId = value => String(value || '').trim();
 const resolveSplitSubscriptionDisplayName = (s,names) => names[s.subscriptionId] || s.name;
 const formatSplitSubscriptionValidityLabel = () => 'synthetic expiry';
 const SPLIT_OPEN_GAME_EXERCISE_TYPE_ID = 1613, SPLIT_OPEN_GAME_DIRECTION_ID = 4588;
-const detailsSplitShareAmount = null;
+const detailsSplitShareAmount = null, detailsSplitShareCount = 4;
 export function useFixture(props) {
  const matrixJoin = props.matrixJoin === true;
  const {activeGameRecord,profileId,profilePhone,updatingGameMeta,updatingGameRoster,joiningSplitPayment,leavePendingMessage=null} = props;
