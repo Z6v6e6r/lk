@@ -25,7 +25,12 @@ function splitSeat(msg, env, phase, run) {
   const enabled = on('PADLHUB_LEGACY_ROSTER_BRIDGE_ENABLED');
   if (phase === 'prepare' && enabled && !msg._legacyPaymentConfirmTrusted) {
     // Do not acquire a token refresh lock on a request with no seat.
-    if (!/^[\da-f-]{36}$/i.test(msg._splitJoinBody?.reservationId || '')
+    const seat = msg._splitJoinBody?.reservationId;
+    // The subscription gateway prioritizes the header over the query string.
+    // Reject conflicting identifiers before claiming or attempting payment.
+    const keys = [msg.req?.headers?.['idempotency-key'], msg.req?.headers?.['Idempotency-Key'], msg.req?.query?.operationId];
+    if (typeof seat !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(seat)
+      || keys.some(key => key != null && key !== seat)
       || !/^Bearer \S+$/i.test(msg.req?.headers?.authorization || '')
       || on('LK_PAID_SPLIT_JOIN_RECOVERY_ENABLED')) return stop();
   }
@@ -60,6 +65,8 @@ function splitSeat(msg, env, phase, run) {
     const ctx = msg._splitCtx;
     if (!enabled || ctx?.action !== 'join' || !(output?.[0] || output?.[3])) return output;
     ctx.seat = { id: msg._splitJoinBody.reservationId };
+    if (ctx.paymentMode === 'subscription' && ![msg.req.headers['idempotency-key'],
+      msg.req.headers['Idempotency-Key'], msg.req.query?.operationId].includes(ctx.seat.id)) return stop();
     ctx.operationId = ctx.seat.id;
     return dispatch(ctx, 'CLAIMED', output[0] ? 'http' : 'cache');
   }

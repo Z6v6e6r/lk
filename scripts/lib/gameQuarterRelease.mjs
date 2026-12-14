@@ -97,13 +97,13 @@ const transforms = {
 };
 const expected = {
   "e0d7883bc1a9fa8c": "b1f29244c40739646c2bc3278dc708675808bd8b6207b00fbb6b3c37ff2314ce",
-  "e92e68bf3f08a70c": "17a29dc2f4d3a685f10e87316614c0c535a5573e8b13dbb169054d5978b9be6e",
-  "8f7bd5b482fe9763": "4a0641f5305ea8d1f731209685e963c059557273c7583809539ed0a088fc90b5",
+  "e92e68bf3f08a70c": "d603e5119ef46e3935f9030f5cd5837de82dff61f78c7d40713f1ea2c744c24c",
+  "8f7bd5b482fe9763": "bdf688ce93f8c4b34086cf1a8205ee1d5e2fb4bf8bd3ceec2c4f08b24735c254",
   "legacy_roster_bridge_prepare_20260816": "eebe194796a05d69ae3538abc9cf3ae37ae5975279e698daa2c7c4807ef945f9",
   "legacy_roster_bridge_response_20260816": "a982b0427959ab40e0d79627c6c4f6c16639eddb6d5aa00cdb3bf54fc4a88573",
   "legacy_roster_bridge_build_20260816": "241ff83675b955e59c2adb77e30e39957d3d47a797e1466e01f176497a400c34",
   "lk_subscription_booking_router_20260804": "e4bc9fd07e2dcb4c20477780e0c1c800075fa86a42283f3d3e6e7f2595429aa7",
-  "lk_subscription_booking_finalize_20260804": "ed664a5cb0d6af8d34aee6d5369064d130e856911e5249651b4b9d1fad176014"
+  "lk_subscription_booking_finalize_20260804": "5e7a67a801b8127ad93834896b6bd7f45dcecc15222477e42fb6681852342321"
 };
 export function composeGameQuarterRelease(liveBytes) {
   if (hash(liveBytes) !== '445bcbee7ff883190789dabad826336c1309eb626abdd93dff5ccb7a470c079c') throw Error('LK1 graph drift');

@@ -134,3 +134,19 @@ test('verified viewer readback can recover a bound checkout without sharing it i
   assert.equal(dispatchedSeat(game, 'other'), null);
   assert.equal(JSON.stringify(game), '{}');
 });
+
+test('a different HUB operation cannot take precedence over the reserved seat', () => {
+  const request = key => ({ req: { headers: { ...req.headers, 'idempotency-key': key },
+    query: { operationId: reservationId } }, _splitJoinBody: { reservationId } });
+  assert.equal(prepare(request(randomUUID()))[1].statusCode, 409);
+  assert.equal(prepare(request(reservationId))[0].payload.reservationId, reservationId);
+});
+
+test('subscription requests without a HUB key stop before dispatch', () => {
+  const run = handler(`msg._splitCtx = { action:'join', paymentMode:'subscription', gameId:'game',
+    clientId:'client', clientPhone:'7'.padEnd(11,'1'), paymentRef:'ref', exerciseId:'exercise' };
+    return [msg];`, 'prepare');
+  assert.equal(run({ req, _splitJoinBody: { reservationId } })[1].statusCode, 409);
+  assert.equal(run({ req: { ...req, query: { operationId: reservationId } },
+    _splitJoinBody: { reservationId } })[0].payload.command, 'SPLIT_CHECKOUT');
+});
