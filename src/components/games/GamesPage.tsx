@@ -1,3 +1,9 @@
+import { BookingPanel } from "../booking-ui/BookingPanel";
+import type { BookingMethod } from "../booking-ui/BookingChoices";
+import { GamePayerChoice } from "../booking-ui/GamePayerChoice";
+import { gameMethods, storefrontMethods } from "../booking-ui/bookingMethods";
+import bookingSkin from "../booking-ui/lk2.css?inline";
+import { GameJoinMethods } from "../booking-ui/GameJoinMethods";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -626,7 +632,7 @@ function formatStationCourtSummary(studio: Studio): string {
   const labels = [
     typeof studio.panoramicCourtsCount === "number"
       ? formatCourtsLabel(studio.panoramicCourtsCount)
-      : "Панорамик: —",
+      : CREATE_UI ? "" : "Панорамик: —",
   ];
 
   if (typeof studio.singleCourtsCount === "number") {
@@ -4888,6 +4894,9 @@ function getGeoErrorMessage(error: GeolocationPositionError): string {
   }
 }
 
+const JOIN_UI = import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1";
+const CREATE_UI = import.meta.env.VITE_LK1_BOOKING_V2_CREATE === "1";
+
 export default function GamesPage({
   onBack,
   openGameId = null,
@@ -4936,7 +4945,7 @@ export default function GamesPage({
   const gamePreparationRef = useRef<AbortController | null>(null);
   const gameCreationRef = useRef<AbortController | null>(null);
   const [gameCreationPending, setGameCreationPending] = useState(false);
-  const [paymentMode, setPaymentMode] = useState<GamePaymentMode>("self");
+  const [paymentMode, setPaymentMode] = useState<GamePaymentMode>(CREATE_UI && publicCreateEntry && ENABLE_SPLIT_GAME_PAYMENT && !CLUB_ON_SITE_BOOKING ? "split" : "self");
   const [splitCheckoutMode, setSplitCheckoutMode] = useState<SplitCheckoutMode>("one_time");
   const [selectedSplitSubscriptionId, setSelectedSplitSubscriptionId] = useState<string | null>(null);
   const [splitShareCount, setSplitShareCount] = useState<SplitShareCount>(4);
@@ -7471,7 +7480,10 @@ export default function GamesPage({
     }
     setSplitCheckoutMode(splitHasSubscriptionPaymentOptions ? "subscription" : "one_time");
   }, [splitPaymentSelected, splitHasSubscriptionPaymentOptions]);
+  const holdSubscriptionSelection = CREATE_UI && (loadingPay || gameCreationPending);
   useEffect(() => {
+    // Keep recovery attached to the original subscription even if eligibility refreshes.
+    if (holdSubscriptionSelection) return;
     if (!splitHasSubscriptionPaymentOptions) {
       setSelectedSplitSubscriptionId(null);
       return;
@@ -7480,7 +7492,7 @@ export default function GamesPage({
       splitSubscriptionPaymentOptions,
       current,
     ));
-  }, [splitHasSubscriptionPaymentOptions, splitSubscriptionPaymentOptions]);
+  }, [splitHasSubscriptionPaymentOptions, splitSubscriptionPaymentOptions, holdSubscriptionSelection]);
   useEffect(() => {
     if (paymentMode === "split" && !splitPaymentAvailable) {
       setPaymentMode("self");
@@ -15309,9 +15321,27 @@ export default function GamesPage({
     );
   }
 
+  const useBookingMethods = CREATE_UI && !CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled
+    && showInlinePaymentSection;
+  function createPersonalMethods(): BookingMethod[] {
+    const busy = !canProceedToPayment || loadingPay || subscriptionUsageShadow.busy;
+    const methods: BookingMethod[] = [{
+      id: "card", title: "Полная цена", detail: `Моя доля ${splitSharePartLabel} стоимости`,
+      value: `${formatPrice(splitShareAmount)} ₽`, confirm: `Создать игру и оплатить ${formatPrice(splitShareAmount)} ₽`,
+      disabled: busy, run: () => void submitSplitGamePayment(usePublicCreateWizard || splitHasEligibleSubscriptions ? "one_time" : undefined),
+    }];
+    methods.push(...gameMethods(splitSubscriptionPaymentOptions, publicSplitPricePreview.bySubscriptionId,
+      busy || splitSubscriptionsLoading, id => void submitSplitGamePayment("subscription", id)));
+    if (!isPrivate && shouldShowPublicSplitSubscriptionInfoBadge && !splitSubscriptionsError) {
+      methods.push(...storefrontMethods("game", busy, navigateToExternalUrl, PUBLIC_CREATE_SUBSCRIPTION_INFO_URL, true));
+    }
+    return methods;
+  }
+
   if (step === "place") {
     return (
-      <div className="app-container game-container game-container-place-step">
+      <div className="app-container game-container game-container-place-step" data-lk-booking={CREATE_UI ? "lk2" : undefined}>
+      {CREATE_UI && <style>{bookingSkin}</style>}
         <div className="page-header">
           <button className="page-back" onClick={() => setStep("create")} type="button">
             ← Назад
@@ -15413,7 +15443,8 @@ export default function GamesPage({
 
   if (step === "time") {
     return (
-      <div className="app-container game-container game-container-time-step">
+      <div className="app-container game-container game-container-time-step" data-lk-booking={CREATE_UI ? "lk2" : undefined}>
+      {CREATE_UI && <style>{bookingSkin}</style>}
         <div className="page-header">
           <button
             className="page-back"
@@ -15664,6 +15695,17 @@ export default function GamesPage({
         {!CLUB_ON_SITE_BOOKING && usePublicCreateWizard && canProceedToPayment && (
           <>
             <div className="game-section">
+              {CREATE_UI && splitPaymentAvailable && !subscriptionUsageShadowEnabled ? (
+                <>
+                  <GamePayerChoice split={splitPaymentSelected} count={splitShareCount}
+                    share={`${formatPrice(splitShareAmount)} ₽`}
+                    total={paymentAmount != null && paymentAmount > 0 ? `${formatPrice(paymentAmount)} ₽` : "Цена уточняется"}
+                    methods={createPersonalMethods().slice(1)}
+                    choose={next => { setPaymentMode(next); if (next === "self") setIsPrivate(false); }}
+                    more={shouldShowPublicSplitSubscriptionInfoBadge ? () => setSplitSubscriptionInfoModalOpen(true) : undefined} />
+                  {shouldShowPublicSplitPaymentAvailabilityLabel && <div role="status">{splitPaymentAvailabilityLabel}</div>}
+                </>
+              ) : (
               <div className="team-card game-create-payment-card">
                 <div className="game-card-title">Кто оплачивает корт?</div>
                 <button
@@ -15780,6 +15822,7 @@ export default function GamesPage({
                   </div>
                 )}
               </div>
+              )}
             </div>
           </>
         )}
@@ -16408,7 +16451,7 @@ export default function GamesPage({
                 <div className="details-date details-date-capitalize">{detailsDateLabel}</div>
                 <div className="details-time">
                   {detailsTimeFrom && detailsTimeTo
-                    ? `${detailsTimeFrom} • ${detailsTimeTo}`
+                    ? JOIN_UI ? `${detailsTimeFrom}–${detailsTimeTo}` : `${detailsTimeFrom} • ${detailsTimeTo}`
                     : "Время не указано"}
                 </div>
                 <div className="details-time details-time-strong">{detailsRoomName}</div>
@@ -16981,7 +17024,8 @@ export default function GamesPage({
       ];
 
     return (
-      <div className="app-container game-container">
+      <div className="app-container game-container" data-lk-booking={JOIN_UI ? "lk2" : undefined}>
+      {JOIN_UI && <style>{bookingSkin}</style>}
         {levelOnboardingDialog}
         <div className="page-header">
           <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
@@ -17571,7 +17615,7 @@ export default function GamesPage({
                         </button>
                       </div>
                     )}
-                    {!detailsSplitSubscriptionsLoading
+                    {!JOIN_UI && !detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length === 0 && (
                       <div className="game-empty">
@@ -17582,6 +17626,16 @@ export default function GamesPage({
                         </button>
                       </div>
                     )}
+                    {JOIN_UI ? (
+                      <GameJoinMethods
+                        key={JSON.stringify([profileId, gameRecordId, activeGameRecord?.booking, detailsSplitShareCount])}
+                        options={detailsSplitSubscriptionsLoading || detailsSplitSubscriptionsError ? [] : detailsSplitSubscriptionOptions}
+                        preview={detailsJoinPricePreview} disabled={!canCurrentUserJoinSplitGameInDetails} count={detailsSplitShareCount}
+                        share={detailsSplitShareAmount} label={detailsSplitJoinOneTimeLabel}
+                        showOffers={!detailsSplitSubscriptionsLoading && !detailsSplitSubscriptionsError && activeGameRecord?.settings?.isPrivate === false}
+                        onRefresh={() => void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh)}
+                        onJoin={(mode, id) => void handleSplitJoinCurrentUserFromDetails(mode, id)} />
+                    ) : (<>
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length > 0 && (
@@ -17601,6 +17655,7 @@ export default function GamesPage({
                     >
                       {detailsSplitJoinOneTimeLabel}
                     </button>
+                    </>)}
                   </div>
                 )
               ) : (
@@ -17762,7 +17817,8 @@ export default function GamesPage({
   }
 
   return (
-    <div className="app-container game-container">
+    <div className="app-container game-container" data-lk-booking={CREATE_UI ? "lk2" : undefined}>
+      {CREATE_UI && <style>{bookingSkin}</style>}
       <div className="page-header">
         <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
           Закрыть
@@ -18269,7 +18325,7 @@ export default function GamesPage({
           </div>
         )}
 
-        {usePublicCreateWizard && splitPaymentSelected && (
+        {!useBookingMethods && usePublicCreateWizard && splitPaymentSelected && (
           <div className="team-card game-create-payment-method-card">
             <div className="game-card-title">Способ оплаты записи</div>
             {splitSubscriptionPaymentOptions.map((option) => (
@@ -18327,7 +18383,7 @@ export default function GamesPage({
                 </div>
               </div>
             )}
-            {!usePublicCreateWizard && splitPaymentSelected && splitHasEligibleSubscriptions && (
+            {!useBookingMethods && !usePublicCreateWizard && splitPaymentSelected && splitHasEligibleSubscriptions && (
               splitHasSubscriptionPaymentOptions
                 ? (
                   <div className="game-split-subscription-options">
@@ -18382,6 +18438,34 @@ export default function GamesPage({
                 <div className={`game-create-progress-track${gameCreationPending && !loadingPay ? " is-paused" : ""}`} aria-hidden="true" />
               </div>
             )}
+            {useBookingMethods && gameCreationPending ? (
+              <button type="button" className="game-submit game-submit-booking game-submit-inline active"
+                onClick={handleCreateSubmit} disabled={loadingPay || !canProceedToPayment || subscriptionUsageShadow.busy}>
+                {publicCreateFinalSubmitTitle}
+              </button>
+            ) : useBookingMethods ? (
+              <BookingPanel service="game" wholeCourt={!splitPaymentSelected}
+                key={JSON.stringify([profileId, promoSelectionKey, paymentMode])}
+                methods={splitPaymentSelected ? createPersonalMethods() : [{
+                  id: "court", title: "Полная цена", detail: "Оплата всего корта без применения льгот",
+                  value: paymentAmount != null ? `${formatPrice(paymentAmount)} ₽` : "Цена уточняется",
+                  confirm: usePublicCreateWizard ? publicCreateFinalSubmitTitle : paymentSubmitTitle,
+                  disabled: !canProceedToPayment || loadingPay || subscriptionUsageShadow.busy,
+                  run: () => void handleMasterServicePay(),
+                }]}
+                notice={splitPaymentSelected && shouldShowPublicSplitPaymentAvailabilityLabel
+                  ? <p role="status">{splitPaymentAvailabilityLabel}</p> : null}
+                extra={splitPaymentSelected && splitHasSubscriptionPaymentOptions && publicSplitPricePreview.state === "unavailable"
+                  ? <button type="button" className="game-summary-edit-button" onClick={publicSplitPricePreview.refresh}>
+                    Обновить стоимость по подпискам
+                  </button> : null}
+                onPick={id => {
+                  if (id === "card") setSplitCheckoutMode("one_time");
+                  if (!id.startsWith("subscription-")) return;
+                  setSplitCheckoutMode("subscription");
+                  setSelectedSplitSubscriptionId(id.slice("subscription-".length));
+                }} />
+            ) : (
             <button
               className={`game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
               onClick={() => {
@@ -18416,6 +18500,7 @@ export default function GamesPage({
               <span className="game-submit-meta">{paymentStationCourt}</span>
               <span className="game-submit-meta">{paymentTimeRange}</span>
             </button>
+            )}
             {IS_DEV_RELEASE_CHANNEL && !subscriptionUsageShadowEnabled && (
               <A3PayGameCreateDemo
                 amountLabel={a3PayDemoAmountLabel}

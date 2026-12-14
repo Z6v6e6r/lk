@@ -1,3 +1,5 @@
+import bookingSkin from "../booking-ui/lk2.css?inline";
+import { GameJoinMethods } from "../booking-ui/GameJoinMethods";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { createJoinSubscriptionPriceTarget } from "./subscriptionPricePreview";
@@ -780,6 +782,8 @@ function navigateBackFromGameJoin(cabinetUrl: string | null | undefined): void {
   }
   window.location.href = buildCabinetHomeUrl(cabinetUrl);
 }
+
+const JOIN_UI = import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1";
 
 export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL }: GameJoinPageProps) {
   const subscriptionUsageShadow = useSubscriptionUsageShadow();
@@ -2042,7 +2046,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const primaryButtonLabel = alreadyJoined ? "Открыть игру" : joinButtonLabel;
 
   return (
-    <div className="app-container game-container game-join-container">
+    <div className="app-container game-container game-join-container" data-lk-booking={JOIN_UI ? "lk2" : undefined}>
+      {JOIN_UI && <style>{bookingSkin}</style>}
       {levelOnboardingDialog}
       <div className="page-header">
         <button className="page-back" type="button" onClick={() => navigateBackFromGameJoin(cabinetUrl)}>
@@ -2132,7 +2137,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
                 </button>
               </div>
             )}
-            {!splitSubscriptionsLoading
+            {!JOIN_UI && !splitSubscriptionsLoading
               && !splitSubscriptionsError
               && splitSubscriptionOptions.length === 0 && (
               <div className="game-empty">
@@ -2143,6 +2148,16 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
                 </button>
               </div>
             )}
+            {JOIN_UI ? (
+              <GameJoinMethods
+                key={JSON.stringify([profile?.id, game.id, game.booking, splitShareCount])}
+                options={splitSubscriptionsLoading || splitSubscriptionsError ? [] : splitSubscriptionOptions}
+                preview={joinPricePreview} disabled={!canPrimaryAction} count={splitShareCount}
+                share={splitShareAmount} label={splitJoinOneTimeLabel}
+                showOffers={!splitSubscriptionsLoading && !splitSubscriptionsError && game.settings?.isPrivate === false}
+                onRefresh={() => void loadSplitSubscriptionOptions().then(joinPricePreview.refresh)}
+                onJoin={(mode, id) => void submitDecision("join", mode, id)} />
+            ) : (<>
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
               && splitSubscriptionOptions.length > 0 && (
@@ -2161,6 +2176,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             >
               {splitJoinOneTimeLabel}
             </button>
+            </>)}
           </div>
         ) : (
           <button

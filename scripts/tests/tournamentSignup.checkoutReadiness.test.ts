@@ -65,12 +65,21 @@ test("pilot card loads without the list and returning to the list does not reope
   runListEffect(false, "tournament-id", refresh, mounted, requestId);
   assert.equal(requests, 2, "ordinary LK still loads the list while showing a card");
 
-  const runAutoOpen = new Function("IS_READ_ONLY_PILOT", "targetDeepLinkKey", "selectedId",
+  const runAutoOpen = new Function("IS_READ_ONLY_PILOT", "TOURNAMENT_BOOKING_UI", "targetDeepLinkKey", "selectedId",
     "targetTournamentId", "targetTournamentSlug", "items", "findTournamentByDeepLink",
     `return (${autoOpenEffect.getText(source)})();`);
-  runAutoOpen(true, "tournament-id", null, "tournament-id", null, [], () => {
+  runAutoOpen(true, false, "tournament-id", null, "tournament-id", null, [], () => {
     assert.fail("a direct pilot link must not reopen after the user goes back");
   });
+  runAutoOpen(false, true, "tournament-id", null, "tournament-id", null, [], () => {
+    assert.fail("choosing another event in LK2 must leave the user on the schedule");
+  });
+  let legacyLookup = false;
+  runAutoOpen(false, false, "tournament-id", null, "tournament-id", null, [], () => {
+    legacyLookup = true;
+    return null;
+  });
+  assert.equal(legacyLookup, true);
 });
 
 test("automatic tournament checkout waits for the current registration lookup", () => {
@@ -190,4 +199,24 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
     assert.equal(requests, 4, "a new event gets one fresh checkout");
   }
   assert.match(pageSource, /onClick=\{\(\) => void loadCheckout\(isAuthenticated \? "auth" : "public"\)\}/);
+});
+
+test("LK2 drops the guest selection before a full tournament can resume checkout", () => {
+  const source = ts.createSourceFile("page.tsx", pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let resume = "";
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect"
+      && node.arguments[0]?.getText(source).includes("findMatchingTournamentPaymentProduct(")) {
+      resume = node.arguments[0].getText(source);
+      assert.match(node.arguments[1].getText(source), /tournamentFull/);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.ok(resume);
+  const calls: unknown[] = [];
+  const run = new Function("subscriptionUsageShadowEnabled", "tournamentFull", "pendingPaymentProduct",
+    "setPendingPaymentProduct", `return (${resume})();`);
+  run(false, true, { id: "ticket" }, (next: unknown) => calls.push(next));
+  assert.deepEqual(calls, [null]);
 });

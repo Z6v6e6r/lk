@@ -339,12 +339,21 @@ function elements(node, type) {
   if (!node || typeof node !== "object") return [];
   return [...(node.type === type ? [node] : []), ...elements(node.props?.children, type)];
 }
+const picker = parse("src/components/booking-ui/BookingChoices.tsx");
+const BookingPanel = evaluate(`(() => {
+  ${picker.getText().replace(/^import .*$/gm, "").replaceAll("export ", "")}
+  return BookingChoices;
+})()`, {
+  useId: require("react").useId, useState: require("react").useState, Fragment: require("react").Fragment,
+});
+
 function paymentOptions(overrides = {}) {
   const current = overrides.checkout || checkout();
   const expression = find(page, node => ts.isJsxExpression(node) && node.expression
     && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
-  return evaluate(expression.expression.getText(page), {
+  const dependencies = {
+    BookingPanel, isTrialGroupTraining, GROUP_BOOKING_UI: false, bookingUnavailable: false,
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
@@ -359,6 +368,10 @@ function paymentOptions(overrides = {}) {
     formatMoneyMinor: amount => `${amount / 100} ₽`,
     completeRegistration: () => {}, setGroupSchedulePromoExpanded: () => {},
     ...overrides,
+  };
+  const methods = find(page, node => ts.isFunctionDeclaration(node) && node.name?.text === "trainingMethods");
+  return evaluate(expression.expression.getText(page), {
+    ...dependencies, trainingMethods: evaluate(methods.getText(page), dependencies),
   });
 }
 
@@ -948,4 +961,64 @@ test("equivalent list and detail objects keep one registration context, material
     && node.arguments[0].getText(page).includes("openRegistration()"));
   const triggers = effect.arguments[1].elements.map(item => item.getText(page));
   assert.ok(triggers.includes("registrationKey") && triggers.includes("phone") && !triggers.includes("selectedDetail"));
+});
+
+
+test("GROUP opt-in selects full price and retains the original promo entry", () => {
+  const html = renderToStaticMarkup(paymentOptions({ GROUP_BOOKING_UI: true }));
+  assert.match(html, /type="radio"/);
+  assert.match(html, /1500 ₽/);
+  assert.match(html, /matrix-confirm[^>]*>Записаться за 1500 ₽/);
+  assert.match(html, /Есть промокод/);
+});
+
+test("GROUP LK2 preserves the exact promo and only one registration path", () => {
+  for (const amount of [0, 50000]) {
+    const calls = [];
+    const appliedPromo = { code: "FIXTURE-PROMO", exerciseId: training.id, clientId: profile.id,
+      previewsByProductId: { "fixture-product": preview(amount).data } };
+    const tree = paymentOptions({ GROUP_BOOKING_UI: true, discountPending: true, appliedPromo,
+      completeRegistration: (...args) => calls.push(args) });
+    const [option] = elements(tree, BookingPanel)[0].props.methods;
+    assert.equal(option.disabled, false);
+    assert.equal(option.confirm, amount === 0 ? "Записаться бесплатно" : "Записаться за 500 ₽");
+    assert.equal(elements(tree, "button").some(b => b.props.className === "tournament-signup-payment-option"), false);
+    assert.deepEqual(calls, []);
+    option.run();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][2].source, "one-time");
+    assert.equal(calls[0][3], "FIXTURE-PROMO");
+  }
+});
+
+test("GROUP LK2 sends the matched subscription instance and preserves a real zero or copay", () => {
+  for (const amountMinor of [0, 75000]) {
+    const calls = [];
+    const quote = { subscriptionName: "РА", subscriptionId: "owned", amountMinor, basePriceMinor: 150000,
+      discountPercent: amountMinor ? 50 : 100 };
+    const target = { ...product("client-subscription", quote.subscriptionId), groupDiscountQuote: quote, cost: amountMinor };
+    const tree = paymentOptions({ GROUP_BOOKING_UI: true, currentDiscountQuotes: [quote],
+      matchGroupScheduleSubscriptionDiscount: ([matched]) => matched,
+      buildGroupScheduleSubscriptionDiscountProduct: matched => { assert.equal(matched, quote); return target; },
+      isPartialSubscriptionEventDiscountQuote: () => false, completeRegistration: (...args) => calls.push(args) });
+    const [choice] = elements(tree, BookingPanel)[0].props.methods;
+    assert.equal(choice.confirm, amountMinor ? "Записаться за 750 ₽" : "Записаться бесплатно");
+    choice.run();
+    assert.equal(calls[0][2], target);
+    assert.equal(calls[0][3], null);
+  }
+});
+
+test("GROUP LK2 cannot offer a tariff or promo on a full, cancelled or refused event", () => {
+  const predicate = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "bookingUnavailable");
+  for (const [status, canRegister] of [["FULL", true], ["CANCELLED", true], ["AVAILABLE", false]]) {
+    const bookingUnavailable = evaluate(predicate.initializer.getText(page), {
+      GROUP_BOOKING_UI: true, selectedTraining: { status }, registration: { canRegister },
+    });
+    assert.equal(bookingUnavailable, true);
+    assert.equal(paymentOptions({ GROUP_BOOKING_UI: true, bookingUnavailable }), false);
+  }
+  assert.equal(evaluate(predicate.initializer.getText(page), {
+    GROUP_BOOKING_UI: false, selectedTraining: { status: "FULL" }, registration: { canRegister: false },
+  }), false);
 });

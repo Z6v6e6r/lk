@@ -1,3 +1,4 @@
+import bookingSkin from "../booking-ui/lk2.css?inline";
 import { AvatarImage } from "../UI/AvatarImage";
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -84,7 +85,8 @@ const DEFAULT_GAME_CREATE_PATH =
   (PUBLIC_GAME_CREATE_PATH || "/game_create").replace(/\/+$/, "") || "/game_create";
 const DEFAULT_GAME_JOIN_PATH =
   (PUBLIC_INVITE_PATH || "/game_join").replace(/\/+$/, "") || "/game_join";
-const FRIENDLY_TAG_LABEL = "Лето.Падел";
+const JOIN_UI = import.meta.env.VITE_LK1_BOOKING_V2_JOIN === "1";
+const FRIENDLY_TAG_LABEL = JOIN_UI ? "РА" : "Лето.Падел";
 const FRIENDLY_TAG_SUBSCRIPTION_URL = "https://padlhub.ru/ab_leto";
 const GAME_PLUS_TRAINER_GROUP_PATH = "/group";
 const GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL = "5500";
@@ -300,6 +302,9 @@ function getGamePlusTrainerPriceLabel(training: GroupTrainingSummary): string {
   // A PRO training is paid at its full one-time price: the plans in the usual
   // footer label are not a way to pay for it, so they are not promised here.
   if (isProTraining(training) || isSpanishTrainingExercise(training)) return priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;
+  if (JOIN_UI && priceValueLabel && Number.isFinite(Number(priceValueLabel))) {
+    return `${Number(priceValueLabel).toLocaleString("ru-RU")} ₽ · льготы при записи`;
+  }
   return [priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL, ...GAME_PLUS_TRAINER_INCLUDED_PRICE_LABELS].join("/");
 }
 
@@ -912,7 +917,7 @@ function OccupiedPlayerSlot() {
   return (
     <div className="find-game-player find-game-player-occupied">
       <span className="find-game-player-ring" aria-hidden="true">
-        <span className="find-game-player-avatar find-game-player-fallback">PH</span>
+        <span className="find-game-player-avatar find-game-player-fallback">{JOIN_UI ? "•" : "PH"}</span>
       </span>
     </div>
   );
@@ -1739,7 +1744,8 @@ export default function FindGamePage({
     : "";
 
   return (
-    <div className="app-container game-container find-game-container">
+    <div className="app-container game-container find-game-container" data-lk-booking={JOIN_UI ? "lk2" : undefined}>
+      {JOIN_UI && <style>{bookingSkin}</style>}
       <div className="page-header">
         <button className="page-back" onClick={handleBack} type="button">
           В личный кабинет
