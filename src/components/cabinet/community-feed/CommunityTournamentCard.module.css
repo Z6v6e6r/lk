@@ -265,6 +265,34 @@
   letter-spacing: 0.02em;
 }
 
+/* Reserve real space for the tariff after its asynchronous price arrives. */
+.card[data-training-id] .tournamentGroupSchedule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(48%);
+}
+
+.card[data-training-id] .tournamentGroupSchedule > * {
+  grid-column: 1 / -1;
+}
+
+.card[data-training-id] .tournamentGroupSchedule > .meta {
+  grid-column: 1;
+  padding-right: 0;
+}
+
+.card[data-training-id] .tournamentGroupSchedule > .priceWrap {
+  grid-column: 2;
+  margin-top: 0;
+  align-self: center;
+}
+
+.card[data-training-id] .price {
+  height: auto;
+  min-height: 33px;
+  white-space: normal;
+  text-wrap: balance;
+}
+
 .tournamentGroupSchedule .capacity {
   margin-top: 3px;
 }

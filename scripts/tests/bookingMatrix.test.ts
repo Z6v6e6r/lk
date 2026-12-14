@@ -276,3 +276,80 @@ test('uncertain attempts cannot be replayed and stay scoped to the original even
   markBooking('a','1',false);
   assert.ok(!unresolvedBooking('a','1'));
 });
+
+import { groupPayment } from '../../src/components/booking-matrix/groupPayment.ts';
+import { paymentOptionKey } from '../../src/components/booking-matrix/purchaseChoices.ts';
+
+function trainingPayment() {
+  const startsAt = '2026-12-14T10:00:00+03:00';
+  const evaluatedAt = Date.parse(startsAt) - 3600000;
+  const service = { ...tariff, cost: 550000, raw: { id: tariff.id, productType: 'SERVICE', cost: 550000 } };
+  const friend = { ...pass, id: 'friend', name: 'Дружба 2.0', raw: { clientSubscriptionId: 'friend' } };
+  const checkout = { exercise: { id: 'training', timeFrom: startsAt }, profile: { id: 'actor' }, verifiedExerciseId: 'training',
+    privateCatalogVerified: true, oneTimes: [service], subscriptions: [],
+    purchasedProducts: [friend], clientSubscriptions: [friend] } as TournamentVivaCheckout;
+  const calls: [TournamentVivaProduct, string | undefined][] = [];
+  const input: Parameters<typeof groupPayment>[0] = {
+    checkout, eventKey: 'training', startsAt, durationMinutes: 60, directionId: 100, products: [service], owned: [],
+    discounts: [{ kind: 'GROUP_TRAINING_SUBSCRIPTION_DISCOUNT_V1', subscriptionName: friend.name, subscriptionId: friend.id,
+      exerciseId: 'training', productId: service.id, actorClientId: 'actor', startsAt, durationMinutes: 60, evaluatedAt,
+      expiresAt: evaluatedAt + 45000, status: 'AVAILABLE', discountPercent: 50, basePriceMinor: 550000, amountMinor: 275000 }],
+    promo: null, register: async (product, code) => { calls.push([product, code]); },
+  };
+  return { input, calls, service };
+}
+
+test('GROUP binds the displayed Friendship discount, full price, promo and pass to distinct native actions', async () => {
+  const { input, calls, service } = trainingPayment();
+  input.checkout.clientSubscriptions.push(pass);
+  input.checkout.purchasedProducts.push(pass);
+  input.owned.push(pass);
+  const panel = groupPayment(input)!;
+  const selected = defaultPaymentOption(panel.quote.options)!;
+  assert.equal(bookingButtonText(selected).replace(/\s/g, ''), 'Записатьсяза2750₽');
+  assert.equal(selected.subscriptionName, 'Дружба 2.0');
+  assert.equal(orderSummary(selected)?.total, 2750);
+  assert.deepEqual(panel.quote.purchaseChoices, []);
+  await panel.actions[paymentOptionKey(selected)]();
+  assert.equal(calls[0][0].groupDiscountQuote, input.discounts[0]);
+  assert.equal(calls[0][0].cost, 275000);
+  assert.equal(calls[0][0].id, 'friend');
+  assert.equal(calls[0][1], undefined);
+
+  input.promo = { code: 'TEST', clientId: 'actor', exerciseId: 'training',
+    previewsByProductId: { tariff: { sumMinor: 550000, discountMinor: 330000, toPayMinor: 220000, raw: {} } } };
+  const next = groupPayment(input)!;
+  assert.notEqual(panel.key, next.key);
+  for (const option of next.quote.options) {
+    const key = paymentOptionKey(option);
+    assert.equal(option.amount, new Map([['promo:book', 2200], ['full:book', 5500],
+      ['subscription:book', 2750], ['pass:book', 0]]).get(key));
+    await next.actions[key]();
+    const [product, code] = calls.at(-1)!;
+    assert.equal(code, option.promo ? 'TEST' : undefined);
+    if (option.kind === 'subscription') assert.equal(product.groupDiscountQuote, input.discounts[0]);
+    else assert.equal(product, option.kind === 'pass' ? pass : service);
+  }
+  assert.equal(calls.length, 5);
+  input.promo.clientId = 'other';
+  assert.equal(groupPayment(input), null);
+});
+
+test('GROUP accepts a standalone server quote but never ignores conflicting rights or special conditions', () => {
+  const { input } = trainingPayment();
+  assert.equal(groupPayment({ ...input, discounts: [] }), null);
+  assert.equal(groupPayment({ ...input, directionId: 6538 }), null);
+  assert.equal(groupPayment({ ...input, discounts: [...input.discounts, ...input.discounts] }), null);
+  input.checkout.clientSubscriptions = input.checkout.purchasedProducts = [];
+  assert.equal(groupPayment(input)?.quote.options.length, 2);
+  const [discount] = input.discounts;
+  for (const change of [{ actorClientId: 'other' }, { exerciseId: 'other' }, { productId: 'other' }, { amountMinor: 1 },
+    { basePriceMinor: 500000 }, { durationMinutes: 90 }, { startsAt: '2026-12-14T10:30:00+03:00' },
+    { freeMinutes: 30, paidMinutes: 30, amountMinor: 137500 }, { discountPercent: 100, amountMinor: 0 }]) {
+    assert.equal(groupPayment({ ...input, discounts: [{ ...discount, ...change }] }), null);
+  }
+  input.discounts.push({ ...discount, subscriptionId: 'better', amountMinor: 220000, discountPercent: 60 });
+  assert.equal(defaultPaymentOption(groupPayment(input)!.quote.options)?.amount, 2200);
+  input.checkout.privateCatalogVerified = false;
+  assert.equal(groupPayment(input), null);
+});

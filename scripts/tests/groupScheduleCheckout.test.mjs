@@ -195,7 +195,8 @@ function paymentOptions(overrides = {}) {
   const expression = find(page, node => ts.isJsxExpression(node) && node.expression
     && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
-  return evaluate(expression.expression.getText(page), {
+  const form = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "renderPromoSection");
+  const dependencies = {
     matrixFull: false, matrixPanel: null,
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
@@ -211,7 +212,15 @@ function paymentOptions(overrides = {}) {
     formatMoneyMinor: amount => `${amount / 100} ₽`,
     completeRegistration: () => {}, setGroupSchedulePromoExpanded: () => {},
     ...overrides,
-  });
+  };
+  const renderPromoSection = evaluate(form.initializer.getText(page), dependencies);
+  if (overrides.matrixPanel === true) {
+    const node = find(page, node => ts.isCallExpression(node) && node.expression.getText(page) === "groupEventPanel");
+    const slot = node.arguments[0].properties.find(property => property.name.getText(page) === "promoForm");
+    const promo = evaluate(slot.initializer.getText(page), { renderPromoSection });
+    dependencies.matrixPanel = require("react").createElement("section", { className: "matrix-payment" }, promo);
+  }
+  return evaluate(expression.expression.getText(page), { ...dependencies, renderPromoSection });
 }
 
 test("a ready quote cannot expose payment options before the full training detail", () => {
@@ -971,10 +980,20 @@ test("double click and reopening a pending group visit cannot submit a second bo
 });
 
 test("native booking retains promo access and does not overlap pending visits", () => {
-  const panel = require("react").createElement("section", { className: "matrix-payment" });
-  const html = renderToStaticMarkup(paymentOptions({ matrixPanel: panel }));
+  const appliedPromo = { code: "FIXTURE", exerciseId: training.id, clientId: profile.id,
+    previewsByProductId: { "fixture-product": preview(50000).data } };
+  const html = renderToStaticMarkup(paymentOptions({ matrixPanel: true, appliedPromo }));
   assert.match(html, /matrix-payment/);
   assert.match(html, /Есть промокод/);
   assert.doesNotMatch(html, /class="tournament-signup-payment-option"/);
-  assert.equal(paymentOptions({ awaitingVisit: true, matrixPanel: panel }), false);
+  assert.equal(paymentOptions({ awaitingVisit: true, matrixPanel: true }), false);
+});
+
+test("matrix promo cannot replace the tariff with a contradictory preview", async () => {
+  for (const data of [{ sumMinor: 120000 }, { discountMinor: 1 }, { toPayMinor: -1 }, { toPayMinor: 100.5 }]) {
+    const harness = promoHarness(() => ({ ...preview(50000), data: { ...preview(50000).data, ...data } }));
+    await harness.apply(training, checkout(), true);
+    assert.equal(harness.state.applied, null);
+    assert.ok(harness.state.error);
+  }
 });
