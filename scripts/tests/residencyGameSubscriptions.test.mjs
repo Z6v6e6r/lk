@@ -66,12 +66,25 @@ test("an active right is discovered after an older complete list cached no right
   assert.equal(requests, 1);
 });
 
-test("a NEW Residency does not become a JOIN checkout option", async () => {
-  const row = { ...paid, status: "NEW" };
-  const discover = fixture(async () => ({ data: { last: true, content: [row] } }),
-    async () => assert.fail("NEW right reached product lookup"));
-  const choices = await discover(cached, [...ordinary, row], () => true);
-  assert.deepEqual(Array.from(choices, choice => choice.subscriptionId), ["ordinary"]);
+test("NEW Residency is a quote candidate only after server product resolution", async () => {
+  const row = { ...paid, status: "NEW", activationDate: null, expirationDate: null, visitsLeft: 0 };
+  const load = async () => ({ data: { last: true, content: [row] } });
+  for (const resolved of [productId, "another-product", undefined]) {
+    const discover = fixture(load, async () => ({ data: { productId: resolved } }));
+    const choices = await discover(cached, [...ordinary, row], () => true);
+    assert.deepEqual(Array.from(choices, choice => choice.subscriptionId),
+      resolved === productId ? ["ordinary", id] : ["ordinary"]);
+    if (resolved === productId) assert.equal(choices[1].residencyGameCandidate, true);
+  }
+});
+
+test("inconsistent, held and inactive subscriptions stay out of JOIN discovery", async () => {
+  for (const change of [{ activationDate: "2026-01-01" }, { expirationDate: "2027-01-01" },
+    { holdUntil: "2099-01-01" }, { status: "EXPIRED" }, { status: "CANCELLED" }]) {
+    const row = { ...paid, status: "NEW", ...change };
+    const discover = fixture(async () => ({ data: { content: [row] } }));
+    assert.equal((await discover(cached, ordinary, () => true)).length, 1);
+  }
 });
 
 test("optional discovery errors and malformed rows preserve ordinary options", async () => {

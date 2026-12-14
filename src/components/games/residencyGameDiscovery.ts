@@ -34,8 +34,10 @@ export async function includeResidencyGameSubscriptions(
   const candidates = subscriptions.filter(subscription => {
     if (!extraCapacity && !ordinaryIds.has(subscription.subscriptionId)) return false;
     if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(subscription.subscriptionId)) return false;
-    // In JOIN, the native entitlement must already be active before checkout.
-    if (String(subscription.status || "").trim().toUpperCase() !== "ACTIVE") return false;
+    // NEW only requests a quote. CUP verifies the paid term again at checkout.
+    const status = String(subscription.status || "").trim().toUpperCase();
+    if (status !== "ACTIVE" && (status !== "NEW" || subscription.activationDate != null
+      || subscription.expirationDate != null || subscription.holdUntil)) return false;
     const ids = declaredSplitProductIds(subscription);
     return ids.size === 0 || (ids.size === 1 && ids.has(RESIDENCY_PRODUCT_ID));
   });
