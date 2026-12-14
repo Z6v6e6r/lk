@@ -1,3 +1,4 @@
+import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
 import joinSkin from "./booking-join.css?inline";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -94,6 +95,7 @@ type SplitJoinSubscriptionOption = {
   subscriptionId: string;
   name: string;
   balanceLabel: string;
+  residencyGameCandidate?: boolean;
 };
 
 function formatSplitJoinSubscriptionBalance(subscription: Subscription): string {
@@ -1099,6 +1101,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         subscriptionId: item.subscriptionId,
         name: item.name || "Резидентство ПадлхАБ",
         balanceLabel: "Скидка без списания посещения",
+        residencyGameCandidate: true,
       }))]);
     } catch {
       if (!isCurrent()) return;
@@ -2029,6 +2032,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const primaryButtonLabel = alreadyJoined ? "Открыть игру" : joinButtonLabel;
 
   const matrixJoin = import.meta.env.VITE_LK1_MATRIX_JOIN === "1";
+  const currentPayment = matrixJoin && splitPaymentGame && profile ? findMySplitPayment(game, profile) : null;
   return (
     <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container game-join-container">
       {matrixJoin && <style>{joinSkin}</style>}
@@ -2101,6 +2105,22 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               ? "Проверяем ограничения..."
               : "Проверить присоединение без записи"}
           </button>
+        ) : matrixJoin && splitPaymentGame && !alreadyJoined ? (
+          currentPayment && !isSplitPaymentInactiveStatus(currentPayment.status) ? (
+            <button type="button" className="section-cta" disabled={!canPrimaryAction}
+              onClick={() => { void submitDecision("join"); }}>
+              {currentPayment.status === "PAYMENT_PENDING" && currentPayment.paymentUrl ? "Оплатить" : "Открыть игру"}
+            </button>
+          ) : (
+            <JoinPaymentMatrix key={JSON.stringify([game.id, profile?.id])}
+              options={splitSubscriptionOptions} preview={joinPricePreview}
+              count={splitShareCount} share={splitShareAmount}
+              loading={splitSubscriptionsLoading} error={splitSubscriptionsError}
+              disabled={!canPrimaryAction} busy={submitting === "join"}
+              full={(game.participants?.length ?? 0) >= resolveMaxPlayers(game)}
+              onRefresh={() => { void loadSplitSubscriptionOptions().then(joinPricePreview.refresh); }}
+              onJoin={(mode, id) => { void submitDecision("join", mode, id); }} />
+          )
         ) : splitPaymentGame && !alreadyJoined ? (
           <div className="game-join-split-pay-actions">
             {splitSubscriptionsLoading && (

@@ -39,8 +39,8 @@ export function useBookingPriceTiming(surface: Surface, card: string | null, act
     const frame = requestAnimationFrame(() => {
       if (sample.current !== current || document.hidden || panel.current !== element || !element.isConnected) return;
       const selector = surface === "training" ? ".tournament-signup-payment-option:enabled"
-        : outcome === "ready" ? ".game-split-subscription-option--preview:enabled"
-        : ".game-join-split-pay-option-primary:enabled";
+        : outcome === "ready" ? ".game-split-subscription-option--preview:enabled, .matrix-option:not(.matrix-option--full) input:enabled"
+        : ".game-join-split-pay-option-primary:enabled, .matrix-option--full input:enabled";
       if (outcome !== "error" && !element.querySelector(selector)) return;
       current.done = true;
       trackBookingPriceTiming(surface, outcome, performance.now() - current.start);

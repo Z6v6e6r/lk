@@ -26,7 +26,7 @@ function fixture() {
   new Function('exports','require','document','performance','requestAnimationFrame','cancelAnimationFrame',compiled)(
     exports, name => name === 'react' ? react : {trackBookingPriceTiming: (...args) => events.push(args)},
     document, {now:() => time}, fn => { frames.add(fn); return fn; }, fn => frames.delete(fn));
-  const panel = {isConnected:true, querySelector: selector => selector === panel.enabled};
+  const panel = {isConnected:true, querySelector: selector => selector.split(', ').includes(panel.enabled)};
   return {events, panel, render(surface, card, actor, outcome) {
     index = 0; effects = [];
     exports.useBookingPriceTiming(surface, card, actor, outcome).current = panel;
@@ -100,4 +100,18 @@ test('minimal transport omits browser, Firebase and session context, uses no ret
   const {timestamp,...envelope} = JSON.parse(options.body);
   assert.ok(Date.parse(timestamp));
   assert.deepEqual(envelope, {event:'booking_price_timing',payload:{surface:'training',outcome:'ready',duration_ms:1880}});
+});
+
+test('GAME matrix times the enabled price of the corresponding method only', () => {
+  for (const [outcome, selector] of [
+    ['ready', '.matrix-option:not(.matrix-option--full) input:enabled'],
+    ['no_subscription', '.matrix-option--full input:enabled'],
+  ]) {
+    const f = fixture();
+    f.render('game_details','card','actor','loading');
+    f.panel.enabled = selector;
+    f.render('game_details','card','actor',outcome);
+    f.frame(810);
+    assert.deepEqual(f.events, [['game_details',outcome,810]]);
+  }
 });

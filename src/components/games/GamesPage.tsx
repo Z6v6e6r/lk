@@ -1,3 +1,4 @@
+import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
 import { GamePayerChoice, MatrixPaymentOptions } from "./GamePaymentMatrix";
 import joinSkin from "./booking-join.css?inline";
 import createSkin from "./booking-create.css?inline";
@@ -8625,9 +8626,9 @@ export default function GamesPage({
         );
         const balanceLabel = subscription.residencyGameCandidate ? "Скидка без списания посещения"
           : formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
-        return { subscriptionId, name, balanceLabel };
+        return { subscriptionId, name, balanceLabel, residencyGameCandidate: Boolean(subscription.residencyGameCandidate) };
       })
-      .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item))
+      .filter(item => item !== null)
   ), [detailsSplitSubscriptions, detailsSplitSubscriptionNamesById]);
   // Roster/status refreshes replace the record object without changing subscription
   // eligibility. Keep the load context stable until actual game conditions change.
@@ -17485,6 +17486,17 @@ export default function GamesPage({
                   >
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
+                ) : matrixJoin ? (
+                  <div ref={pricePanel}>
+                    <JoinPaymentMatrix key={JSON.stringify([gameRecordId, profileId])}
+                      options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
+                      count={detailsSplitShareCount} share={detailsSplitShareAmount}
+                      loading={detailsSplitSubscriptionsLoading} error={detailsSplitSubscriptionsError}
+                      disabled={!canCurrentUserJoinSplitGameInDetails} busy={joiningSplitPayment}
+                      full={!detailsHasFreeSlots}
+                      onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
+                      onJoin={(mode, id) => { void handleSplitJoinCurrentUserFromDetails(mode, id); }} />
+                  </div>
                 ) : (
                   <div ref={pricePanel} className="game-join-split-pay-actions">
                     {detailsSplitSubscriptionsLoading && (
