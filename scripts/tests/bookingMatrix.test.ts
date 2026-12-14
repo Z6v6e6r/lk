@@ -452,7 +452,7 @@ test('GROUP does not replace quoted benefits, visits or promo with offer prices'
 
 test('GROUP keeps the owned price selected when RA is advertised and never books the offer', () => {
   const { input, calls } = trainingPayment();
-  const panel = groupPayment({ ...input, compareRa: true, openOffer: () => assert.fail() })!;
+  const panel = groupPayment({ ...input, unavailableIds: new Set(['other']), compareRa: true, openOffer: () => assert.fail() })!;
   const offer = panel.quote.options.find(option => option.mode === 'offer')!;
   assert.equal(offer.amount, 0);
   assert.equal(offer.subscriptionPlan, 'ra');

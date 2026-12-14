@@ -1,4 +1,5 @@
-import { canCompareRa, missingRa } from "../../utils/eventDiscountOffer";
+import { resolveNonRaNames } from "../../utils/raOfferNames";
+import { canCompareRa, remainingPlanIds, unresolvedPlanIds } from "../../utils/eventDiscountOffer";
 import { markBooking, uncertainBooking, unresolvedBooking } from "../booking-matrix/bookingAttempt";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedulePrices";
@@ -431,7 +432,7 @@ export default function GroupSchedulePage({
   const [checkoutLoadError, setCheckoutLoadError] = useState<string | null>(null);
   const [trialEligibility, setTrialEligibility] = useState<(TrialGroupEligibilityDecision & { key: string }) | null>(null);
   const [trialEligibilityRetry, setTrialEligibilityRetry] = useState(0);
-  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean; noPlans: boolean; missingRa: boolean; eventId: string } | null>(null);
+  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean; noPlans: boolean; unresolved: string[] | null; eventId: string } | null>(null);
   const [discountQuotes, setDiscountQuotes] = useState<GroupScheduleSubscriptionQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
@@ -775,13 +776,14 @@ export default function GroupSchedulePage({
     void apiFetchSubscriptions({ size: 1000, fresh: true }).then(result => {
       if (cancelled || !session || session !== readAuthToken() || result.status !== 200 || result.error || !Array.isArray(result.data?.content)) return;
       const subscriptions = result.data;
-      const withoutRa = missingRa(subscriptions);
-      setSubscriptionOffer({
-        owner: phone, eventId: selectedId, missingRa: withoutRa,
-        noPlans: withoutRa && subscriptions.content.every(item =>
+      const unresolved = unresolvedPlanIds(subscriptions);
+      const offer = {
+        owner: phone, eventId: selectedId, unresolved,
+        noPlans: unresolved?.length === 0 && subscriptions.content.every(item =>
           ["EXPIRED", "FINISHED", "INACTIVE", "RETURNED", "CANCELLED", "CANCELED"].includes(item.status)),
         show: subscriptions.last === true && !hasGroupTrainingSubscription(subscriptions.content),
-      });
+      };
+      setSubscriptionOffer(offer);
     }).catch(() => { /* Keep this optional offer hidden when ownership cannot be checked. */ });
     return () => { cancelled = true; };
   }, [isAuthenticated, isRestoringSession, phone, selectedId, subscriptionUsageShadowEnabled]);
@@ -856,6 +858,21 @@ export default function GroupSchedulePage({
     && (discountLoading || discountResolvedFor !== discountContextKey));
   const currentQuotes = !spanishTrainingSelected && !kidsAcademyTrainingSelected && discountResolvedFor === discountContextKey ? discountQuotes : [];
   const currentDiscountQuotes = currentQuotes.filter(row => row.status === "AVAILABLE");
+  useEffect(() => {
+    if (!subscriptionOffer?.unresolved?.length || subscriptionOffer.eventId !== selectedId
+      || subscriptionOffer.owner !== phone || discountPending || discountError || !checkout
+      || checkout.exercise.id !== selectedId || discountResolvedFor !== discountContextKey
+      || !canCompareRa(checkout, discountQuotes)) return;
+    const ids = remainingPlanIds(subscriptionOffer.unresolved, discountQuotes.filter(q => q.status === "AVAILABLE"));
+    if (!ids?.length) return;
+    let cancelled = false;
+    const current = () => !cancelled && checkoutSession.current === readAuthToken();
+    void resolveNonRaNames(ids, current).then(resolved => {
+      if (resolved && current()) setSubscriptionOffer(previous => previous === subscriptionOffer
+        ? { ...previous, unresolved: previous.unresolved?.filter(id => !ids.includes(id)) ?? null } : previous);
+    }).catch(() => { /* Never assume an unknown plan is unrelated. */ });
+    return () => { cancelled = true; };
+  }, [subscriptionOffer, selectedId, phone, discountPending, discountError, checkout, discountResolvedFor, discountContextKey, discountQuotes]);
   const unavailableIds = new Set(currentQuotes.filter(row => row.status !== "AVAILABLE")
     .map(row => row.subscriptionId));
   const awaitingVisit = pendingVisit?.exerciseId === selectedId && pendingVisit?.clientId === checkout?.profile?.id
@@ -946,7 +963,8 @@ export default function GroupSchedulePage({
     && subscriptionOffer?.owner === phone
     && subscriptionOffer?.show && !discountPending
     && !hasGroupTrainingSubscriptionEvidence(checkout.clientSubscriptions, currentDiscountQuotes));
-  const showRaOffer = Boolean(subscriptionOffer?.missingRa && subscriptionOffer.owner === phone
+  const showRaOffer = Boolean(subscriptionOffer && subscriptionOffer.owner === phone
+    && remainingPlanIds(subscriptionOffer.unresolved, currentDiscountQuotes)?.length === 0
     && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected && !topokratyExcluded
     && selectedTraining?.directionId !== 6538 && !discountPending
     && subscriptionOffer.eventId === selectedId && checkout?.exercise.id === selectedId
@@ -1888,8 +1906,12 @@ export default function GroupSchedulePage({
                                             : `Ваша скидка ${discount?.discountPercent}%`}</span>
                                           <small>{discount?.subscriptionName || product.name}</small>
                                         </span>
-                                        <strong>{promoPreview ? formatMoneyMinor(promoPreview.toPayMinor)
-                                          : discount && formatMoneyMinor(discount.amountMinor)}</strong>
+                                        <span className="event-discount-prices">
+                                          {promoPreview ? <del>{formatMoneyMinor(promoPreview.sumMinor)}</del>
+                                            : reduced && <del>{formatMoneyMinor(discount.basePriceMinor)}</del>}
+                                          <strong>{promoPreview ? formatMoneyMinor(promoPreview.toPayMinor)
+                                            : discount && formatMoneyMinor(discount.amountMinor)}</strong>
+                                        </span>
                                       </>
                                     ) : (
                                       <>
