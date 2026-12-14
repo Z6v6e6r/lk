@@ -10,7 +10,7 @@ import type { PaymentOption } from './paymentMatrix';
 import { eventTariffs, ordinaryQuote, ordinaryTariff } from './nativeQuote.ts';
 import type { MatrixQuote } from './MatrixPaymentOptions';
 
-export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, directionId, products, owned, discounts, unavailableIds = new Set(), promo, register, openOffer }: {
+export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, directionId, products, owned, discounts, unavailableIds = new Set(), promo, register, openOffer, compareRa }: {
   checkout: TournamentVivaCheckout;
   eventKey: string;
   startsAt: string;
@@ -21,6 +21,7 @@ export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, di
   discounts: GroupScheduleSubscriptionQuote[];
   unavailableIds?: ReadonlySet<string>;
   promo: AppliedGroupSchedulePromo | null;
+  compareRa?: boolean;
   openOffer?: (kind: 'residency' | 'subscription') => void;
   register: (product: TournamentVivaProduct, code?: string) => Promise<void>;
 }) {
@@ -95,6 +96,11 @@ export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, di
       quote.options.push({ kind: 'residency', mode: 'offer', amount: Math.round(amountMinor / 2) / 100 });
     }
     quote.options.push({ kind: 'subscription', mode: 'offer', amount: 0 });
+  }
+
+  if (openOffer && compareRa && !unavailableIds.size && priced.some(row => row.discountPercent === 30 || row.discountPercent === 50)
+    && !priced.some(row => row.amountMinor === 0)) {
+    quote.options.push({ kind: 'subscription', mode: 'offer', amount: 0, subscriptionPlan: 'ra' });
   }
 
   if (promo) {

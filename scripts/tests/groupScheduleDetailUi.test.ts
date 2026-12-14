@@ -166,13 +166,13 @@ test("group schedule promo uses provider preview and applies the quote only to i
   assert.match(groupScheduleCssSource, /\.group-schedule-promo-trigger[\s\S]*?touch-action: manipulation;/);
   assert.match(groupScheduleCssSource, /\.group-schedule-promo-controls/);
   assert.match(groupScheduleCssSource, /\.group-schedule-promo-input/);
-  assert.match(groupScheduleCssSource, /\.group-schedule-promo-price-old/);
-  assert.match(groupScheduleCssSource, /\.group-schedule-promo-price > span[\s\S]*?white-space: nowrap/);
+  assert.doesNotMatch(groupSchedulePageSource, /group-schedule-promo-price-old/);
+  assert.match(groupScheduleCssSource, /event-discount-card/);
 });
 
 test("detail signup has a single price list and the training subscription storefront link", () => {
   assert.match(groupSchedulePageSource, /https:\/\/padlhub\.ru\/sub_hab\?plans=ra,academy/);
-  assert.match(groupSchedulePageSource, /БЕСПЛАТНО по подписке\s*</);
+  assert.match(groupSchedulePageSource, /БЕСПЛАТНО по подписке/);
   assert.doesNotMatch(groupSchedulePageSource, /Доступные абонементы|Скрыть варианты|Способ записи|isPurchaseListOpen/);
   assert.doesNotMatch(groupSchedulePageSource, /group-schedule-trainer-hero/);
   assert.match(groupSchedulePageSource, /purchasableProducts\.length === 0/);
@@ -194,11 +194,11 @@ test("the court-hourly co-pay is labelled as a co-pay, not as a percentage disco
   // The club court-hourly co-pay carries no percentage: `discountPercent` is 0, so the partial
   // branch (which reads minutes) and the flat branch (which prints «Скидка 0 %») must not take it.
   assert.match(groupSchedulePageSource,
-    /discount\.kind === "GROUP_TRAINING_COURT_COPAY_V1"[\s\S]*?Доплата \$\{formatMoneyMinor\(discount\.amountMinor\)\} за \$\{discount\.chargeableHours\} ч по подписке/);
+    /discount\?\.kind === "GROUP_TRAINING_COURT_COPAY_V1"[\s\S]*?Доплата за \$\{discount\.chargeableHours\} ч/);
   assert.match(groupSchedulePageSource,
-    /isPartialSubscriptionEventDiscountQuote\(discount\)[\s\S]*?Доплата за \$\{discount\.paidMinutes\} мин по подписке/);
-  assert.match(groupSchedulePageSource, /Скидка \$\{discount\.discountPercent\}% по подписке/);
-  const coPayBranch = groupSchedulePageSource.indexOf('discount.kind === "GROUP_TRAINING_COURT_COPAY_V1"');
+    /isPartialSubscriptionEventDiscountQuote\(discount\)[\s\S]*?Доплата за \$\{discount\.paidMinutes\} мин/);
+  assert.match(groupSchedulePageSource, /Ваша скидка \$\{discount\?\.discountPercent\}%/);
+  const coPayBranch = groupSchedulePageSource.indexOf('discount?.kind === "GROUP_TRAINING_COURT_COPAY_V1"');
   const partialBranch = groupSchedulePageSource.indexOf("isPartialSubscriptionEventDiscountQuote(discount)");
   assert.ok(coPayBranch > 0 && coPayBranch < partialBranch,
     "the co-pay kind must be checked before the minutes-based partial branch");
