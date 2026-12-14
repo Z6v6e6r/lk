@@ -274,6 +274,23 @@ test("a tournament-contour refusal keeps the ordinary tariff bookable instead of
   assert.equal(result.error, null, "an out-of-contour refusal must not reach the payment gate");
   assert.deepEqual(result.data, { quotes: [] });
   assert.equal(result.status, 503);
+  assert.equal(result.emptyTournamentPreview, false);
+});
+
+test("secondary empty FPR response does not erase a refusal or a known subscription", async () => {
+  for (const [first, expected] of [
+    [{ data: null, error: { raw: { error: { code: "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED" } } }, status: 503 }, false],
+    [{ data: { quotes: [{ status: "UNAVAILABLE" }] }, error: null, status: 200 }, false],
+    [{ data: { quotes: [] }, error: null, status: 200 }, true],
+  ] as const) {
+    const fetchQuotes = loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+      ...previewDependencies(async () => first), LK1_FPR_V5_ENABLED: true,
+      fetchTournamentFprV5Quotes: async () => ({ data: { quotes: [] }, error: null, status: 200 }),
+    });
+    const result = await fetchQuotes(quote.exerciseId, undefined, undefined, quote.actorClientId);
+    assert.deepEqual(result.data, { quotes: [] });
+    assert.equal(result.emptyTournamentPreview, expected);
+  }
 });
 
 test("LK1 requests an FPR v5 quote only on the enabled route with a bound actor", async () => {

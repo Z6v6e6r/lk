@@ -3,8 +3,9 @@ import type { FriendsDirection } from './subscriptionOffers';
 import type { BookingEventDetails } from './bookingEventDetails';
 import type { GamePaymentScope, ServiceKind } from './paymentMatrix';
 import type { TournamentVivaProduct } from '../../utils/tournamentSignupApi';
-import { ordinaryQuote, ordinaryTariff, positiveMinor } from './nativeQuote';
+import { ordinaryQuote, ordinaryTariff, positiveMinor, tournamentOffers } from './nativeQuote';
 type BookingProps = {
+  onTournamentOffer?: (kind: 'residency' | 'subscription') => void;
   ownerKey: string;
   eventKey: string;
   eventName: string;
@@ -68,6 +69,9 @@ export function NativeBooking({ amountMinor, pass, onPay, gamePaymentScope, ...p
   onPay: () => Promise<void>;
 }) {
   const quote = ordinaryQuote(props.service, amountMinor, props.durationMinutes, pass);
+  if (props.service === 'tournament' && props.onTournamentOffer && !pass) {
+    quote.options.push(...tournamentOffers(amountMinor, props.durationMinutes));
+  }
   return <MatrixPaymentOptions {...props} gamePaymentScope={gamePaymentScope} quote={quote}
     actions={{ 'full:book': onPay, 'pass:book': pass?.onUse }} />;
 }

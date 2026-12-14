@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, ordinaryTariff, ordinaryQuote, tournamentOffers } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { friendsTournamentDirection } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
@@ -275,4 +275,22 @@ test('uncertain attempts cannot be replayed and stay scoped to the original even
   assert.ok(!unresolvedBooking('b','1') && !unresolvedBooking('a','2'));
   markBooking('a','1',false);
   assert.ok(!unresolvedBooking('a','1'));
+});
+
+test('tournament comparisons never book a visit and only show Residency for supported durations', () => {
+  for (const minutes of [60, 90, 120]) {
+    const offers = tournamentOffers(550000, minutes);
+    assert.deepEqual(offers.map(row => row.amount), [2750, 0]);
+    assert.equal(defaultPaymentOption(offers), undefined);
+    for (const offer of offers) {
+      assert.equal(offer.mode, 'offer');
+      assert.equal(orderSummary(offer), null);
+    }
+  }
+  assert.equal(tournamentOffers(550001, 60)[0].amount, 2750.01);
+  assert.deepEqual(tournamentOffers(550000, 180).map(row => row.kind), ['subscription']);
+  for (const invalid of [-1, 0, NaN, 0.1]) {
+    assert.deepEqual(tournamentOffers(invalid, 60), []);
+    assert.deepEqual(tournamentOffers(550000, invalid), []);
+  }
 });
