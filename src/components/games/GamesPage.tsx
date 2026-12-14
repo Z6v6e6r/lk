@@ -1,3 +1,5 @@
+import joinSkin from "./booking-join.css?inline";
+import createSkin from "./booking-create.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -6633,6 +6635,7 @@ export default function GamesPage({
     bookingPreset.roomName,
   ].filter(Boolean).join(" · ");
   const usePublicCreateWizard = publicCreateEntry && !isBookingPresetMode;
+  const matrixCreate = usePublicCreateWizard && import.meta.env.VITE_LK1_MATRIX_CREATE === "1";
   const communityAutopublishStationName = useMemo(() => {
     const rawName = isBookingPresetMode ? bookingPreset.studioName : studioName;
     return rawName?.trim() || null;
@@ -15216,7 +15219,8 @@ export default function GamesPage({
 
   if (step === "place") {
     return (
-      <div className="app-container game-container game-container-place-step">
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-place-step">
+        {matrixCreate && <style>{createSkin}</style>}
         <div className="page-header">
           <button className="page-back" onClick={() => setStep("create")} type="button">
             ← Назад
@@ -15318,7 +15322,8 @@ export default function GamesPage({
 
   if (step === "time") {
     return (
-      <div className="app-container game-container game-container-time-step">
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-time-step">
+        {matrixCreate && <style>{createSkin}</style>}
         <div className="page-header">
           <button
             className="page-back"
@@ -15570,9 +15575,10 @@ export default function GamesPage({
           <>
             <div className="game-section">
               <div className="team-card game-create-payment-card">
-                <div className="game-card-title">Кто оплачивает корт?</div>
+                <div className="game-card-title">{matrixCreate ? "Кто оплачивает игру?" : "Кто оплачивает корт?"}</div>
                 <button
                   type="button"
+                  aria-pressed={matrixCreate ? splitPaymentSelected : undefined}
                   className={`game-payment-choice-card game-payment-choice-card--payer game-payment-choice-card--with-price-preview ${splitPaymentSelected ? "selected" : ""}`}
                   onClick={(event) => {
                     const target = event.target;
@@ -15585,7 +15591,7 @@ export default function GamesPage({
                 >
                   <span className="game-payment-choice-radio" aria-hidden="true" />
                   <span className="game-payment-choice-copy">
-                    <strong>Каждый платит за себя</strong>
+                    <strong>{matrixCreate ? "Плачу за себя" : "Каждый платит за себя"}</strong>
                     <span className="game-payment-choice-description">{publicCreateSplitPaymentDescription}</span>
                     <span className="game-payment-choice-tag game-payment-choice-tag--accent">
                       <svg
@@ -15625,6 +15631,7 @@ export default function GamesPage({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={matrixCreate ? !splitPaymentSelected : undefined}
                   className={`game-payment-choice-card game-payment-choice-card--payer ${!splitPaymentSelected ? "selected" : ""}`}
                   onClick={() => {
                     setPaymentMode("self");
@@ -15633,7 +15640,7 @@ export default function GamesPage({
                 >
                   <span className="game-payment-choice-radio" aria-hidden="true" />
                   <span className="game-payment-choice-copy">
-                    <strong>Я оплачиваю весь корт</strong>
+                    <strong>{matrixCreate ? "Плачу за всех" : "Я оплачиваю весь корт"}</strong>
                     <span className="game-payment-choice-description">{publicCreateFullCourtDescription}</span>
                     <span className="game-payment-choice-tag game-payment-choice-tag--muted">
                       <svg
@@ -16885,8 +16892,10 @@ export default function GamesPage({
         { key: "result", label: "Результат", disabled: !canCurrentUserAccessResultTab },
       ];
 
+    const matrixJoin = import.meta.env.VITE_LK1_MATRIX_JOIN === "1";
     return (
-      <div className="app-container game-container">
+      <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container">
+        {matrixJoin && <style>{joinSkin}</style>}
         {levelOnboardingDialog}
         <div className="page-header">
           <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
@@ -17667,7 +17676,8 @@ export default function GamesPage({
   }
 
   return (
-    <div className="app-container game-container">
+    <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container">
+      {matrixCreate && <style>{createSkin}</style>}
       <div className="page-header">
         <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
           Закрыть

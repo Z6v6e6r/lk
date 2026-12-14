@@ -1,3 +1,4 @@
+import joinSkin from "./booking-join.css?inline";
 import { EventAllowedLevel } from "../UI/EventAllowedLevel";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
 import { getProfileLevelNumericText, getProfileLevelGrade } from "../../utils/playerLevel";
@@ -2027,8 +2028,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     : (submitting === "join" ? "Сохраняем..." : "Присоединиться");
   const primaryButtonLabel = alreadyJoined ? "Открыть игру" : joinButtonLabel;
 
+  const matrixJoin = import.meta.env.VITE_LK1_MATRIX_JOIN === "1";
   return (
-    <div className="app-container game-container game-join-container">
+    <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container game-join-container">
+      {matrixJoin && <style>{joinSkin}</style>}
       {levelOnboardingDialog}
       <div className="page-header">
         <button className="page-back" type="button" onClick={() => navigateBackFromGameJoin(cabinetUrl)}>
