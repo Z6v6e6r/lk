@@ -409,3 +409,43 @@ test('GROUP separates zero discounts, unavailable instances and eligible owned v
   assert.equal(groupPayment({ ...input, owned: [...input.owned, denied] }), null);
   assert.equal(groupPayment({ ...input, unavailableIds: new Set(['friend']) }), null);
 });
+
+test('GROUP without plans compares three prices but only the original full tariff can book', async () => {
+  const { input, calls, service } = trainingPayment();
+  input.checkout.clientSubscriptions = input.checkout.purchasedProducts = [];
+  input.discounts = [];
+  assert.deepEqual(groupPayment(input)!.quote.options.map(paymentOptionKey), ['full:book']);
+  input.openOffer = () => assert.fail('merely comparing offers must not navigate');
+  const panel = groupPayment(input)!;
+  assert.deepEqual(panel.quote.options.map(option => [paymentOptionKey(option), option.amount]), [
+    ['full:book', 5500], ['residency:offer', 2750], ['subscription:offer', 0],
+  ]);
+  assert.equal(defaultPaymentOption(panel.quote.options), panel.quote.options[0]);
+  assert.deepEqual(Object.keys(panel.actions), ['full:book']);
+  for (const offer of panel.quote.options.slice(1)) assert.equal(orderSummary(offer), null);
+  assert.deepEqual(calls, []);
+  await panel.actions['full:book']();
+  assert.deepEqual(calls, [[service, undefined]]);
+  assert.equal(groupPayment({ ...input, directionId: 6538 }), null);
+  assert.equal(groupPayment({ ...input, unavailableIds: new Set(['denied']) })!.quote.options.length, 1);
+  assert.deepEqual(groupPayment({ ...input, durationMinutes: 45 })!.quote.options.map(paymentOptionKey),
+    ['full:book', 'subscription:offer']);
+});
+
+test('GROUP does not replace quoted benefits, visits or promo with offer prices', () => {
+  const { input } = trainingPayment();
+  input.openOffer = () => {};
+  const keys = () => groupPayment(input)!.quote.options.map(paymentOptionKey);
+  assert.deepEqual(keys(), ['full:book', 'subscription:book']);
+  input.checkout.clientSubscriptions = input.checkout.purchasedProducts = [];
+  assert.deepEqual(keys(), ['full:book', 'subscription:book']);
+  input.discounts = [];
+  input.owned = input.checkout.clientSubscriptions = input.checkout.purchasedProducts = [pass];
+  assert.deepEqual(keys(), ['full:book', 'pass:book']);
+  input.owned = input.checkout.clientSubscriptions = input.checkout.purchasedProducts = [];
+  input.promo = { code: 'TEST', clientId: 'actor', exerciseId: 'training',
+    previewsByProductId: { tariff: { sumMinor: 550000, discountMinor: 330000, toPayMinor: 220000, raw: {} } } };
+  const panel = groupPayment(input)!;
+  assert.equal(defaultPaymentOption(panel.quote.options)?.amount, 2200);
+  assert.deepEqual(Object.keys(panel.actions), ['full:book', 'promo:book']);
+});

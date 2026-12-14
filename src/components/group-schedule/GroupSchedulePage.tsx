@@ -105,6 +105,7 @@ interface GroupSchedulePageProps {
 const ALL_FILTER_VALUE = "__all__";
 const TYPE_FILTER_ALL_LABEL = "Все типы";
 const LINK_DIRECTION_FILTER_FALLBACK_LABEL = "Направление из ссылки";
+const GROUP_RESIDENCY_URL = "https://padlhub.ru/lk_new?buyResidency=1";
 const GROUP_SCHEDULE_SUBSCRIPTION_URL = "https://padlhub.ru/sub_hab?plans=ra,academy";
 const GROUP_SCHEDULE_PROMO_TRIGGER_TEXT = "у меня есть промокод";
 const GAME_PLUS_TRAINER_DEFAULT_DESCRIPTION = {
@@ -429,7 +430,7 @@ export default function GroupSchedulePage({
   const [checkoutLoadError, setCheckoutLoadError] = useState<string | null>(null);
   const [trialEligibility, setTrialEligibility] = useState<(TrialGroupEligibilityDecision & { key: string }) | null>(null);
   const [trialEligibilityRetry, setTrialEligibilityRetry] = useState(0);
-  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean } | null>(null);
+  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean; noPlans: boolean } | null>(null);
   const [discountQuotes, setDiscountQuotes] = useState<GroupScheduleSubscriptionQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
@@ -774,6 +775,8 @@ export default function GroupSchedulePage({
       const subscriptions = result.data;
       setSubscriptionOffer({
         owner: phone,
+        noPlans: subscriptions.last === true && subscriptions.content.every(item =>
+          ["EXPIRED", "FINISHED", "INACTIVE", "RETURNED", "CANCELLED", "CANCELED"].includes(item.status)),
         show: subscriptions.last === true && !hasGroupTrainingSubscription(subscriptions.content),
       });
     }).catch(() => { /* Keep this optional offer hidden when ownership cannot be checked. */ });
@@ -1397,6 +1400,16 @@ export default function GroupSchedulePage({
         checkout, eventKey: selectedTraining.id, directionId: selectedTraining.directionId, startsAt: selectedTraining.timeFrom,
         durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
         products: purchasableProducts, owned: ownedSubscriptions, discounts: currentDiscountQuotes, unavailableIds, promo: appliedPromo,
+        openOffer: shouldShowSubscriptionPurchaseLink && subscriptionOffer?.noPlans
+          ? kind => {
+            if (checkoutSession.current !== readAuthToken()) {
+              setDetailError("Обновите страницу для проверки подписок.");
+              return;
+            }
+            if (!navigateToExternalUrl(kind === "residency" ? GROUP_RESIDENCY_URL : GROUP_SCHEDULE_SUBSCRIPTION_URL)) {
+              setDetailError("Не удалось открыть страницу оформления. Попробуйте снова.");
+            }
+          } : undefined,
         register: (product, code) => completeRegistration(selectedTraining, checkout, product, code),
       },
       eventDetails: { date: selectedTraining.date, time: selectedTraining.timeLabel, station: selectedTraining.studioName,
