@@ -29,6 +29,12 @@ if (c.mode === "ORGANIZER_TARGET") {
 }`),
 
   [leave('operation_start_build')]: s => inject(s, 'const operationKey =', embed(organizerBinding, sameOrganizerOwner) + `
+if (ctx.mode === "ORGANIZER_TARGET" && ctx.game?.membershipMutation
+    && ctx.game.membershipMutation.operationKey !== ctx.gameId + ":" + ctx.operationId) {
+  msg.statusCode = 409;
+  msg.payload = { ok: false, state: "CONFLICT", message: "Другая операция изменяет состав игры. Дождитесь сверки." };
+  return [null, msg];
+}
 if (ctx.step === "organizer_reserve") {
   const admission = ctx.organizerAdmission;
   if (!ctx.claimToken || !ctx.organizerProposed || ctx.backgroundRetry || ctx.mode !== "ORGANIZER_TARGET"
@@ -230,7 +236,7 @@ export function composeOrganizerReturn(liveBytes) {
 // Offline pairing only. The subscription router does not change in this release.
 export function pairOrganizerWorker(guard, candidate) {
   const prior = '6f3ddf5eb7d0b4b4659d9a4e7a3b990f56beb49a6e42a280d5fb9b74eaad91ba';
-  const next = '135885cd8e9b556da1d8d2835d2a856ebc708556d74ea61632fbcc3e464f1e43';
+  const next = 'a005c01b889b2e236ff8d382807b23d1d9ea95d3b71c3a3c105f31acc436dce4';
   if (sha256(guard) !== 'bb08e993700d59b690c73f14454251b226b2a0c71313b78465072224eb954892'
       || sha256(candidate) !== next || guard.toString().split(prior).length !== 2) throw Error('Organizer worker drift');
   return { forward: Buffer.from(guard.toString().replace(prior, next)), rollback: guard };

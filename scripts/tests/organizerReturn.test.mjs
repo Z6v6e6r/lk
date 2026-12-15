@@ -285,3 +285,11 @@ test('worker pin is reversible and refuses cross-version inputs', { skip: !input
   assert.throws(() => pairOrganizerWorker(forward, candidateBytes), /drift/);
   assert.throws(() => pairOrganizerWorker(guard, bytes), /drift/);
 });
+
+test('a different membership lock stops organizer removal before journal upsert', { skip: !input }, () => {
+  const m = { _splitLeaveCtx: { ...ctx, game: { ...game, membershipMutation: { operationKey: 'earlier' } },
+    operationId: 'second', membershipVersion: 'v', claimToken: 'claim' } };
+  assert.equal(call('operation_start_build', m)[0], null);
+  assert.equal(m.statusCode, 409);
+  assert.equal(m.payload.state, 'CONFLICT');
+});
