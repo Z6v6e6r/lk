@@ -94,9 +94,8 @@ function stand(options = {}) {
           assert.equal(address.searchParams.get('includeFinished'),'true');
           msg.payload = options.badPage ?? page(options.rights ?? [],index,options.emptyPageCount);
         } else if (phase === 'history') {
-          assert.equal(address.pathname,'/api/v1/transactions');
-          assert.equal(address.searchParams.get('clientIds'),actor);
-          assert.equal(address.searchParams.get('productIds'),sku);
+          assert.equal(address.pathname,`/api/v1/clients/${actor}/transactions`);
+          assert.equal(address.searchParams.get('sort'),'createDate,desc');
           msg.payload = page(options.history ?? [],index,options.emptyPageCount);
         } else if (phase === 'product') msg.payload = options.catalog ?? catalog;
         else if (phase === 'promo') msg.payload = { sum:basePrice, discount:basePrice - amount, toPay:amount, ...options.preview };
@@ -179,6 +178,22 @@ test('valid empty pagination opens first purchase, but incomplete rights or fore
   const lateActive = stand({rights:[...otherRights,right('NO_VISITS',0,future())]});
   assert.equal((await lateActive.request()).code,'RA_BOOST_ALREADY_ACTIVE');
   assert.equal(lateActive.create().length,0);
+});
+
+test('client history may contain a pending unrelated transaction, but ambiguous RA Boost evidence denies',async () => {
+  const otherOrder = { ...paidHistory, id:orderId, status:'UNPAID', products:[{ ...productLine, id:actor }] };
+  const fixture = stand({rights:[right('EXPIRED',0)],history:[otherOrder,paidHistory]});
+  assert.equal((await fixture.request()).status,200);
+  assert.equal(fixture.create().length,1);
+  for (const row of [{ ...otherOrder, productId:sku.toUpperCase() }, { ...otherOrder, products:[] },
+    { ...otherOrder, subscriptionProductId:sku }, { ...otherOrder, clientId:priorOrder },
+    { ...otherOrder, products:[{ ...productLine,id:sku + ' ' }] },
+    { ...otherOrder, products:[productLine], product:{id:actor} },
+    { ...otherOrder, products:[{ ...productLine,id:sku.toUpperCase() }] }]) {
+    const contradiction = stand({history:[row]});
+    assert.equal((await contradiction.request()).providerAttempted,false);
+    assert.equal(contradiction.create().length,0);
+  }
 });
 
 test('known terminal unpaid invoice opens checkout, ambiguous and refunded history holds it',async () => {

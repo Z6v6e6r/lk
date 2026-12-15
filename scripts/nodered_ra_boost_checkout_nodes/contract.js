@@ -10,6 +10,7 @@ const rbMaxPages = 25;
 const rbCheckMs = 30000;
 const rbUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const rbBearer = /^Bearer [A-Za-z0-9._~+\/=-]{20,8192}$/;
+const rbIsProduct = value => typeof value === 'string' && value.toLowerCase() === rbProduct;
 const rbObject = x => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
 const rbEnabled = () => env.get('LK1_RA_BOOST_CHECKOUT_ENABLED') === 'true';
 const rbHash = x => nodeCrypto.createHash('sha256').update(x).digest('hex');
@@ -80,7 +81,7 @@ function rbRights(rows, actor, now) {
   const ids = new Set();
   for (const row of rows) {
     if (!rbObject(row) || !rbProductId(row)) return { code: 'RA_BOOST_RIGHTS_UNVERIFIED' };
-    if (rbProductId(row) !== rbProduct) continue;
+    if (!rbIsProduct(rbProductId(row))) continue;
     const owner = row.clientId ?? row.client?.id;
     const id = rbSame([row.subscriptionId, row.id, row.uuid]);
     const transaction = rbSame([row.transactionId, row.transaction?.id]);
@@ -179,16 +180,22 @@ function rbHistory(rows, actor, expired, previousOrder, now) {
   const seen = new Set();
   const matched = new Set();
   for (const row of rows) {
-    if (!rbObject(row) || !Array.isArray(row.products)) return false;
+    if (!rbObject(row) || !Array.isArray(row.products) || row.products.length === 0) return false;
     const id = rbSame([row.id, row.uuid, row.transactionId]);
     if (!rbUuid.test(id || '') || seen.has(id)) return false;
     seen.add(id);
-    const sku = line => rbSame([line?.id, line?.productId, line?.product?.id, line?.uuid]);
-    if (row.products.some(line => !sku(line))) return false;
-    const relevant = row.products.some(line => sku(line) === rbProduct);
-    if (!relevant || !rbOwner(row, actor) || row.products.length !== 1 || row.products[0].type !== 'SUBSCRIPTION'
+    const lineIds = row.products.map(line => rbSame([line?.id, line?.productId, line?.product?.id, line?.uuid]));
+    const topIds = [row.productId, row.subscriptionProductId, row.product?.id, row.product?.uuid].filter(value => value != null);
+    const topId = rbSame(topIds);
+    if (lineIds.some(value => !rbUuid.test(value || '')) || (topIds.length && !rbUuid.test(topId || ''))
+      || ((row.clientId != null || row.client != null) && !rbOwner(row, actor))) return false;
+    if (!lineIds.some(rbIsProduct)) {
+      if (id === previousOrder || expired.includes(id) || rbIsProduct(topId)) return false;
+      continue;
+    }
+    if (!rbOwner(row, actor) || row.products.length !== 1 || row.products[0].type !== 'SUBSCRIPTION'
       || row.products[0].count !== 1 || rbReleased(row)
-      || rbReleased(row.products[0]) || (row.productId != null && row.productId !== rbProduct)) return false;
+      || rbReleased(row.products[0]) || (topId && !rbIsProduct(topId))) return false;
     const state = rbSame([row.status, row.state, row.paymentStatus, row.transactionStatus]);
     if (state === 'PAID' && expired.includes(id) && rbSettled(row)) {
       matched.add(id);
