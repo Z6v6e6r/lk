@@ -54,7 +54,7 @@ test('purchase landing shows the reference offer without creating a payment on m
   const h = harness();
   const tree = h.render();
   const html = renderToStaticMarkup(tree);
-  for (const text of ['Резидент', '790 ₽', '/ 30 дней', '30%', '50%', 'Скидка на создание / участие в игре', 'игра + тренер', 'групповые тренировки', 'Время на друзей', 'турниры ПадлхАБ', 'Ракетка', 'Полотенце', 'Стать резидентом']) assert.ok(html.includes(text), text);
+  for (const text of ['Резидент', '790 ₽', '/ 30 дней', '30%', '50%', 'Скидка на создание / участие в игре', 'игра + тренер', 'групповые тренировки', 'Лига «Время на друзей»', 'турниры ПадлхАБ', 'Ракетка', 'Полотенце', 'Стать резидентом']) assert.ok(html.includes(text), text);
   assert.equal((html.match(/Включено/g) || []).length, 2);
   assert.doesNotMatch(html, /role="switch"|type="checkbox"/);
   const card = find(tree, el => el.type === 'article');

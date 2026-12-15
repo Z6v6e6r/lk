@@ -112,7 +112,7 @@ test("категории задаются пресетами, id и объект
     normalizeAtlantyCategories(["atlanty", "friends"]),
     [
       { directionId: 6152, typeId: 2349, label: "Время Атланты", badge: "Бесплатно по подписке" },
-      { directionId: 5278, typeId: 839, label: "Время на друзей", badge: "50% скидка по подписке" },
+      { directionId: 5278, typeId: 839, label: "Лига «Время на друзей»", badge: "50% скидка по подписке" },
     ],
   );
   assert.deepEqual(
@@ -169,7 +169,7 @@ test("несколько категорий попадают в один зап�
   );
   assert.equal(
     buildAtlantyCategoriesSignature(normalizeAtlantyCategories(["atlanty", "friends"])),
-    "6152:2349:Время Атланты,5278:839:Время на друзей",
+    "6152:2349:Время Атланты,5278:839:Лига «Время на друзей»",
   );
 });
 
@@ -202,14 +202,14 @@ test("карточка получает пилюлю своей категори
   assert.ok(corporate);
   assert.ok(friends);
   assert.equal(corporate.pillLabel, "Время Атланты");
-  assert.equal(friends.pillLabel, "Время на друзей");
-  assert.equal(friends.title, "Время на друзей");
+  assert.equal(friends.pillLabel, "Лига «Время на друзей»");
+  assert.equal(friends.title, "Лига «Время на друзей»");
 
   // Категория без label подписывается названием направления.
   const unlabeled = normalizeAtlantyEvent(friendsExercise, {
     categories: normalizeAtlantyCategories([{ directionId: 5278 }]),
   });
-  assert.equal(unlabeled?.pillLabel, "Время на друзей");
+  assert.equal(unlabeled?.pillLabel, "Лига «Время на друзей»");
 
   // Направление, которого нет в конфиге, в витрину не попадает.
   assert.equal(normalizeAtlantyEvent(friendsExercise, { categories: normalizeAtlantyCategories(["atlanty"]) }), null);
@@ -240,9 +240,9 @@ test("смешанный список категорий сортируется 
   assert.deepEqual(
     events.map((event) => `${event.id}:${event.pillLabel}`),
     [
-      "friends-sooner:Время на друзей",
+      "friends-sooner:Лига «Время на друзей»",
       `06d61018-5193-4ca3-bc1e-fa2a9f35d908:Время Атланты`,
-      "friends-later:Время на друзей",
+      "friends-later:Лига «Время на друзей»",
     ],
   );
 });
@@ -379,7 +379,7 @@ test("квота по категориям не даёт плотной кате
   // С квотой 3 на категорию редкая категория гарантированно представлена.
   const withQuota = limitAtlantyEventsPerCategory(sorted, 3, 24);
   assert.equal(withQuota.length, 4);
-  assert.equal(withQuota.filter((event) => event.pillLabel === "Время на друзей").length, 3);
+  assert.equal(withQuota.filter((event) => event.pillLabel === "Лига «Время на друзей»").length, 3);
   assert.equal(withQuota.filter((event) => event.pillLabel === "Время Атланты").length, 1);
 
   // Общий лимит maxEvents всё ещё действует.

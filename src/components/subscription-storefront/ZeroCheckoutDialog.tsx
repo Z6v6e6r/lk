@@ -219,7 +219,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Автоматическая активация отключена.'
       : `Срок действия — ${offer.period}. На активацию — ${quote.activationDays} дн.`}</p>}
     {offer.promo && <p>Акционная цена. Применимость предложения проверяется при оформлении.</p>}
-    {patriotsPendingBenefits && <p>Подписка содержит 30 посещений на 30 дней. Бесплатный час и скидки при записи пока не действуют; дата запуска не определена. «Время на друзей» не списывает посещения из подписки.</p>}
+    {patriotsPendingBenefits && <p>Подписка содержит 30 посещений на 30 дней. Бесплатный час и скидки при записи пока не действуют; дата запуска не определена. Лига «Время на друзей» не списывает посещения из подписки.</p>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     {(message || blocked && !fastActive) && <p role="status">{message || ZERO_PENDING_MESSAGE}</p>}
     {auth.isRestoringSession ? <p role="status">Проверяем вход…</p> : !authenticated ? (!fastActive || resuming || quote ? <AuthForm onLogin={() => {}} /> : <p role="status">Проверяем предложение…</p>) : <>

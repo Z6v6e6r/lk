@@ -74,7 +74,7 @@ function getTournamentDirectionId(tournamentType: string) {
 }
 
 function getTournamentTypeName(tournamentType: string) {
-  if (tournamentType === "fpr_6x25") return "ФПР 6×25 · Время на друзей";
+  if (tournamentType === "fpr_6x25") return "ФПР 6×25 · Лига «Время на друзей»";
   return String(tournamentType).toLowerCase().includes("mex")
     ? "Мексикано"
     : "Американо";

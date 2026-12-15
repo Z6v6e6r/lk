@@ -66,7 +66,7 @@ test('Patriots copy has the actual monthly subscription and no demo checkout or 
   assert.match(hero, /6 800 ₽/);
   assert.match(hero, /30 посещений за 30 дней/);
   assert.match(hero, /Бесплатный час и скидки пока не действуют; дата запуска не определена/);
-  assert.match(hero, /«Время на друзей» не списывает 30 посещений/);
+  assert.match(hero, /Лига «Время на друзей» не списывает 30 посещений/);
   assert.match(footer, /Запись из карточек событий и скидки пока не действуют/);
   assert.doesNotMatch(hero, /скидка 30 %|скидка 50 %|доплата 2 750 ₽|первый час в день за 0 ₽/);
   assert.doesNotMatch(hero + footer, /checkout-preview|data-period="year"/);

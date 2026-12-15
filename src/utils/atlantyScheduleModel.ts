@@ -30,6 +30,8 @@ export const ATLANTY_DEFAULT_CATEGORIES: readonly AtlantyCategory[] = [
   { directionId: 6152, typeId: 2349, label: ATLANTY_DEFAULT_PILL_LABEL },
 ];
 
+const FRIENDS_LEAGUE_LABEL = "Лига «Время на друзей»";
+
 /**
  * Именованные категории для конфига Tilda: `categories: ["atlanty", "friends"]`.
  * `directionId` — направление Viva, `typeId` — тип занятия (нужен попапу записи).
@@ -44,13 +46,13 @@ export const ATLANTY_CATEGORY_PRESETS: Record<string, AtlantyCategory> = {
   friends: {
     directionId: 5278,
     typeId: 839,
-    label: "Время на друзей",
+    label: FRIENDS_LEAGUE_LABEL,
     badge: "50% скидка по подписке",
   },
   "friends-special": {
     directionId: 5280,
     typeId: 1013,
-    label: "Время на друзей",
+    label: FRIENDS_LEAGUE_LABEL,
     badge: "50% скидка по подписке",
   },
 };
@@ -602,15 +604,15 @@ export function normalizeAtlantyEvent(
     ) || null
     : null;
 
+  const leagueLabel = /^(?:лига\s+)?[«“„"]?\s*время\s+на\s+друзей\s*[»”"]?$/iu;
+  const displayName = (name: string) => leagueLabel.test(name) ? FRIENDS_LEAGUE_LABEL : name;
+
   return {
     id,
-    title: directionName || typeName || category.label || ATLANTY_DEFAULT_PILL_LABEL,
+    title: displayName(directionName || typeName || category.label || ATLANTY_DEFAULT_PILL_LABEL),
     directionName: directionName || null,
     typeName: typeName || null,
-    pillLabel: category.label
-      || directionName
-      || typeName
-      || ATLANTY_DEFAULT_PILL_LABEL,
+    pillLabel: displayName(category.label || directionName || typeName || ATLANTY_DEFAULT_PILL_LABEL),
     categoryKey: buildAtlantyCategoryKey(category),
     badgeLabel: category.badge ? String(category.badge).trim() || null : null,
     description: pickString(direction, ["description", "body", "text"]),

@@ -18,7 +18,7 @@ export function ResidencyPurchasePage() {
       <hr className="ph-residency-divider" />
       <ul className="ph-residency-benefits">
         <li><strong>30%</strong><span>Скидка на создание / участие в игре</span></li>
-        <li><strong>50%</strong><span>Скидка на форматы: игра + тренер, групповые тренировки, лига «Время на друзей», турниры ПадлхАБ</span></li>
+        <li><strong>50%</strong><span>Скидка на форматы: игра + тренер, групповые тренировки, Лига «Время на друзей», турниры ПадлхАБ</span></li>
       </ul>
       <section className="ph-residency-equipment" aria-labelledby="ph-residency-equipment-title">
         <h2 id="ph-residency-equipment-title">На время игры:</h2>
