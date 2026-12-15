@@ -32,7 +32,7 @@ export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, 
       : loading ? <p role="status">Проверяем доступные абонементы...</p>
       : error ? <p role="alert" className="game-pay-error">{error}</p>
       : !offers.length && !prices.options.length && <p role="status">Подходящий абонемент не найден</p>}
-    <MatrixPaymentOptions {...prices} options={options} preview={{ bySubscriptionId }}
+    <MatrixPaymentOptions {...prices} duration={duration} options={options} preview={{ bySubscriptionId }}
       ordinaryDisabled={!hasShare} hideFullPrice={hideFullPrice}
       offers={offers} offer={offer} onOffer={setOffer}
       selected={selected} onChange={id => { setOffer(null); setSelected(id); }} disabled={locked} />

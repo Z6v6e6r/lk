@@ -5640,11 +5640,50 @@ h6,
   line-height: 1.1;
 }
 
+.game-payment-choice-aside--price-preview.has-discount,
+.matrix-option > .game-discount-price {
+  grid-column: 2 / -1;
+  max-width: none;
+}
+
+.game-discount-preview {
+  width: 100%;
+}
+
+.game-discount-price,
+.matrix-quarter-row > .game-discount-price:first-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  gap: 7px 10px;
+  align-items: baseline;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font: 400 13px/1.3 "Inter Display", sans-serif;
+  color: #707073;
+}
+
+.game-discount-price > strong:first-child {
+  font: 600 15px/1.25 "Inter Display", sans-serif;
+  color: #1f1e20;
+}
+
+.game-discount-price > .game-discount-amount {
+  grid-area: 1 / 2;
+  font: 700 19px/1.2 "Inter Display", sans-serif;
+  color: #1f1e20;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.game-discount-price > del,
 .game-payment-choice-card--payer .game-payment-choice-price--discounted {
-  color: #9ca3af;
+  grid-area: 2 / 2;
+  font: 400 12px/1.3 "Inter Display", sans-serif;
+  color: #707073;
+  text-align: right;
+  white-space: nowrap;
   text-decoration: line-through;
-  text-decoration-thickness: 2px;
-  text-decoration-color: rgba(115, 83, 217, 0.72);
 }
 
 .game-payment-choice-badge {

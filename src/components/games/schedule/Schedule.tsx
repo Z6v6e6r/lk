@@ -9,6 +9,7 @@ import {
   type LevelRangeDisplay,
 } from "./levelRange";
 import { Children, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { GameDiscountPrice } from "../GameDiscountPrice";
 import { hasScheduleDiscount } from "./priceLabels";
 import type { SubscriptionPricePreview } from "../subscriptionPricePreview";
 import type { GamePlayFormat, Studio } from "../../../utils/apiClient";
@@ -637,7 +638,8 @@ export function ScheduleQuote({ name, preview }: { name: string; preview?: Subsc
   );
 }
 
-export function ScheduleShare({ share, loading, options, previews, joiners }: {
+export function ScheduleShare({ share, duration, loading, options, previews, joiners }: {
+  duration: number;
   share: number | null;
   loading: boolean;
   options: { subscriptionId: string; name: string }[];
@@ -650,18 +652,20 @@ export function ScheduleShare({ share, loading, options, previews, joiners }: {
     <span className="game-schedule-payer-copy">
       <span className="game-schedule-payer-line">
         <strong>Каждый за себя</strong>
-        <strong className="game-schedule-payer-price">
-          {discounted ? <del aria-label={`Обычная цена ${price}`}>{price}</del> : price}
-        </strong>
+        {!discounted && <strong className="game-schedule-payer-price">{price}</strong>}
       </span>
       <small>Вы оплачиваете только своё участие</small>
       {loading ? (
         <small role="status">Проверяем подписки…</small>
       ) : options.length > 0 && (
         <small className="game-schedule-payer-benefits" aria-live="polite">
-          {options.map(({ subscriptionId, name }) => (
-            <ScheduleQuote key={subscriptionId} name={name} preview={previews[subscriptionId]} />
-          ))}
+          {options.map(option => {
+            const { subscriptionId, name } = option;
+            const preview = previews[subscriptionId];
+            return hasScheduleDiscount(share, [option], previews)
+              ? <GameDiscountPrice key={subscriptionId} name={name} quote={preview} duration={duration} ordinary={price} />
+              : <ScheduleQuote key={subscriptionId} name={name} preview={preview} />;
+          })}
         </small>
       )}
       <span className="game-schedule-payer-note"><TrainingPeopleIcon />{joiners}</span>

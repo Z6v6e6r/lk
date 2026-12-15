@@ -42,7 +42,7 @@ test("payer comparison and checkout use the actual share count and individual qu
     assert.match(html, /Лимит исчерпан/);
     assert.match(html, />0 ₽</);
     assert.match(html, /812,34 ₽/);
-    assert.match(html, /<del>1.600 ₽<\/del>/);
+    assert.match(html, /Ваша цена.*Резидентство.*812,34 ₽.*<del[^>]*>1.600 ₽<\/del>/);
   }
   const checkout = render(MatrixPaymentOptions, { selected: "res" });
   assert.match(checkout, /matrix-option--residency is-selected/);
