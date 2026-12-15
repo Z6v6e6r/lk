@@ -73,12 +73,22 @@
   border-bottom: 0.5px solid #ededed;
 }
 
+/* overflow-x: hidden on body creates a separate scroll container for sticky elements. */
+body:has(#root > .game-schedule-wizard .game-schedule-summary) {
+  overflow-x: clip;
+}
+
+.game-schedule-wizard:has(.game-schedule-summary) {
+  padding-top: 0;
+}
+
 .game-schedule-top:has(.game-schedule-summary) {
   position: sticky;
   top: 0;
   z-index: 2;
+  margin-inline: calc(-1 * var(--schedule-inline-padding));
   margin-bottom: 4px;
-  padding-bottom: 8px;
+  padding: env(safe-area-inset-top, 0px) var(--schedule-inline-padding) 8px;
   background: var(--schedule-ground);
 }
 
@@ -440,8 +450,13 @@
   gap: 8px;
   min-width: 0;
   overflow-x: auto;
+  scrollbar-width: none;
   margin: -4px;
   padding: 4px;
+}
+
+.game-schedule-days::-webkit-scrollbar {
+  display: none;
 }
 
 .game-schedule-month-group {
@@ -970,15 +985,11 @@
   line-height: 1.2;
 }
 
-.game-schedule-review .game-schedule-option small,
-.game-schedule-review-note {
+.game-schedule-review .game-schedule-option small {
   color: var(--schedule-muted);
   font-size: 13px;
   font-weight: 400;
   line-height: 18px;
-}
-
-.game-schedule-review .game-schedule-option small {
   margin-block-start: 4px;
 }
 
@@ -1289,9 +1300,32 @@
   background: var(--schedule-accent);
 }
 
+.game-schedule-settings-row .schedule-level-selection {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
 .game-schedule-wizard .schedule-unrated {
-  display: block;
-  padding: 8px 0 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -8px -8px -8px 0;
+  color: var(--schedule-muted);
+}
+
+.game-schedule-review .schedule-community-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
   color: var(--schedule-accent);
-  text-decoration: underline;
+  font-weight: 600;
+}
+
+.schedule-community-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }

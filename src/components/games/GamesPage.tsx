@@ -1,5 +1,5 @@
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
-import { ClubPicker, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
+import { ClubPicker, CommunityPublicationList, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
 import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
 import { GamePayerChoice, MatrixPaymentOptions, gameOffers, GameOfferAction, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
@@ -18273,7 +18273,7 @@ export default function GamesPage({
         {ENABLE_GAME_COMMUNITY_AUTOPUBLISH && (
           <div className="team-card game-autopublish-panel">
             <div className="game-card-title">Публикация в сообщества</div>
-            <div className="game-autopublish-row" role="group" aria-label="Выбор сообществ для публикации">
+            <CommunityPublicationList collapsible={scheduleView}>
               {usePublicCreateWizard && (
                 <div
                   className={`team-member game-autopublish-card game-autopublish-card--general-list game-autopublish-card--readonly${!isPrivate ? " is-selected" : ""}`}
@@ -18313,7 +18313,7 @@ export default function GamesPage({
                   <div className="game-autopublish-card-name">{community.name}</div>
                 </label>
               ))}
-            </div>
+            </CommunityPublicationList>
             {!communityAutopublishLoading
             && !communityAutopublishError
             && communityAutopublishCards

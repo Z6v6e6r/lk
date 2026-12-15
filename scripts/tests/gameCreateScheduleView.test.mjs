@@ -29,7 +29,7 @@ new Function("require", "module", "exports", outputFiles[0].text)(
   mod,
   mod.exports,
 );
-const { Schedule, ClubPicker, ScheduleQuote, GameLevels } = mod.exports;
+const { Schedule, ClubPicker, ScheduleQuote, GameLevels, CommunityPublicationList } = mod.exports;
 const render = (view, props) => renderToStaticMarkup(createElement(view, props));
 
 test("CREATE shows a closed club but cannot select it and preserves distinct cities", () => {
@@ -171,11 +171,28 @@ test("all reachable adjustments stay ordered and inside 28 divisions", () => {
   }
 });
 
-test("CREATE explains the current admission rule only for a partial range", () => {
+test("CREATE keeps the scale and reset without text below the levels", () => {
   const full = wholeLevels(1, 2);
-  const partial = changeQuarterRange(full, 1);
-  const message = /Четверти — ориентир/;
-  assert.match(render(GameLevels, { active: true, quarterRange: partial }), message);
-  assert.doesNotMatch(render(GameLevels, { active: false, quarterRange: partial }), message);
-  assert.doesNotMatch(render(GameLevels, { active: true, quarterRange: full }), message);
+  for (const quarterRange of [full, changeQuarterRange(full, 1)]) {
+    for (const active of [true, false]) {
+      const html = render(GameLevels, { active, quarterRange });
+      assert.equal(html.match(/aria-pressed=/g).length, 7);
+      assert.equal(html.includes('aria-label="Без уровня"'), active);
+      assert.doesNotMatch(html, /<small|Нажимайте|Четверти — ориентир|Результаты игры/);
+    }
+  }
+});
+
+test("CREATE counts the general list among three rows and only folds a longer schedule list", () => {
+  const list = (count, collapsible = true) => render(CommunityPublicationList, {
+    collapsible,
+    children: ["Общий список", Array.from({ length: count }, (_, i) => createElement("label", { key: i }, `Клуб ${i + 1}`))],
+  });
+  assert.doesNotMatch(list(2), /aria-expanded/);
+  const folded = list(5);
+  assert.match(folded, /Общий список.*Клуб 1.*Клуб 2/);
+  assert.doesNotMatch(folded, /Клуб 3/);
+  assert.match(folded, /aria-expanded="false".*Ещё 3/);
+  assert.match(list(5, false), /Клуб 5/);
+  assert.doesNotMatch(list(5, false), /aria-expanded/);
 });
