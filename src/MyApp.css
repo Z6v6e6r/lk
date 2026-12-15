@@ -21220,8 +21220,11 @@ body.lk-idle-data-stale {
   box-shadow: none;
 }
 
+.tournament-signup-page .matrix-option.event-discount-card .matrix-option-copy,
 .tournament-signup-page .event-discount-copy {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  white-space: normal;
   min-width: 0;
   gap: 4px;
   text-align: left;
@@ -21241,7 +21244,7 @@ body.lk-idle-data-stale {
 }
 
 .tournament-signup-page .matrix-option.event-discount-card .matrix-option-value strong,
-.tournament-signup-page .event-discount-card strong {
+.tournament-signup-page .tournament-signup-payment-option.event-discount-card strong {
   font: 600 19px/1.35 Arial, sans-serif;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -21265,6 +21268,7 @@ body.lk-idle-data-stale {
   outline-offset: 2px;
 }
 
+.tournament-signup-page .matrix-option.event-discount-card .matrix-option-value,
 .tournament-signup-page .event-discount-prices {
   display: grid;
   gap: 3px;
