@@ -1,3 +1,4 @@
+import { gameLevelEnabled, useGameEligibility } from "./useGameEligibility";
 import { SplitSeatRecovery, SplitOffer } from "./SplitSeatRecovery";
 import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat, seatOffer, viewerQueue } from "../../utils/legacyRosterViewer";
 import { resolveSplitPaymentOccupancy } from "./splitPaymentOccupancy";
@@ -1313,6 +1314,15 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     }
   }, [confirmSplitJoinPayment, confirmingSplitPaymentRef, game, profile]);
 
+  const existingPayment = game && profile ? findMySplitPayment(game, profile) : null;
+  const levelSeat = game && profile && LEGACY_ROSTER_BRIDGE_ENABLED && isSplitPaymentGame(game)
+    ? resolveCanonicalReservationId(game, profile) : null;
+  const queued = game && profile && !levelSeat
+    && (viewerQueue(game, profile.id)?.full ?? isFullForJoin(game, profile.id));
+  const admission = useGameEligibility(game, profile?.id, queued ? "waitlist" : "join",
+    !levelSeat && !subscriptionUsageShadowEnabled && myDecision !== "JOINED" && myDecision !== "WAITLIST"
+      && !(existingPayment && !isSplitPaymentInactiveStatus(existingPayment.status))
+      && !(game && profile && dispatchedSeat(game, profile.id)));
   const applyDecision = useCallback(
     async (
       target: "join" | "decline" | "waitlist",
@@ -1404,6 +1414,13 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       let canonicalReservationId = LEGACY_ROSTER_BRIDGE_ENABLED && isSplitPaymentGame(actualGame)
         ? resolveCanonicalReservationId(actualGame, profile)
         : null;
+      if (gameLevelEnabled && (levelSeat || existingPayment && !isSplitPaymentInactiveStatus(existingPayment.status))
+        && (!levelSeat || canonicalReservationId !== levelSeat || !freshRecordResult.data || freshRecordResult.error)) {
+        setGame(actualGame);
+        setDecisionError("Резерв изменился. Проверьте место в игре.");
+        setSubmitting(null);
+        return;
+      }
       const existingJoinDecision = resolveMyDecision(actualGame, profile);
       if (
         existingJoinDecision === "JOINED"
@@ -1414,7 +1431,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return;
       }
 
-      if (!await checkLevel(actualGame, profile.id)) { setSubmitting(null); return; }
+      if (!gameLevelEnabled && !await checkLevel(actualGame, profile.id)) { setSubmitting(null); return; }
 
       if (target === "join" && LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId && (viewerQueue(actualGame, profile?.id)?.full ?? isFullForJoin(actualGame, profile?.id))) {
         setGame(actualGame);
@@ -1435,6 +1452,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         const commandResult = await apiCommandPadelGameRoster(
           actualGame.id,
           full ? "JOIN_WAITLIST" : "JOIN_GAME",
+          { invitationId: full ? null : admission.invitationId },
         );
         if (commandResult.error) {
           setSubmitting(null);
@@ -1476,7 +1494,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         }
 
         if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
-          const reservation = await apiCommandPadelGameRoster(actualGame.id, "JOIN_GAME");
+          const reservation = await apiCommandPadelGameRoster(actualGame.id, "JOIN_GAME", { invitationId: admission.invitationId });
           canonicalReservationId = reservation.data?.reservationId ?? null;
           if (
             reservation.error
@@ -1973,6 +1991,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       window.location.href = buildCabinetGameUrl(cabinetUrl, actualGame.id);
     },
     [
+      admission.invitationId, levelSeat, existingPayment,
       joinPricePreview.bySubscriptionId,
       cabinetUrl,
       comment,
@@ -1996,6 +2015,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     explicitSplitPaymentMode?: "subscription" | "one_time",
     explicitClientSubscriptionId?: string | null,
   ) => {
+    if (target !== "decline" && !admission.allowed) return;
     if (decisionSubmissionInFlightRef.current) return;
     decisionSubmissionInFlightRef.current = true;
     try {
@@ -2018,7 +2038,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       decisionSubmissionInFlightRef.current = false;
       setSubmitting(null);
     }
-  }, [applyDecision, game?.booking?.durationMinutes, preferredSplitPaymentMode]);
+  }, [admission.allowed, applyDecision, game?.booking?.durationMinutes, preferredSplitPaymentMode]);
 
   if (loading) {
     return (
@@ -2181,6 +2201,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               ? "Проверяем ограничения..."
               : "Проверить присоединение без записи"}
           </button>
+        ) : !admission.allowed ? (
+          <p className="game-empty" role="status">{admission.message}</p>
         ) : showWaitlist && !alreadyJoined ? (
           <button type="button" className="section-cta" disabled={!canPrimaryAction || !resolveWaitlistEnabled(game) || myDecision === "WAITLIST"}
             onClick={() => { void submitDecision("waitlist"); }}>

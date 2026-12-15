@@ -1,3 +1,5 @@
+import { parseGameLevelRestriction } from "../../utils/gameLevelRestriction";
+import { gameLevelEnabled, useGameEligibility } from "./useGameEligibility";
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
 import { ClubPicker, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
@@ -8653,7 +8655,14 @@ export default function GamesPage({
   const splitWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && isDetailsSplitPaymentGame
     && (isCurrentUserInWaitlist || (!detailsHasFreeSlots && isDetailsWaitlistEnabled)) && !hasCurrentUserActiveSplitPayment
     && !detailsCurrentUserLeavePayment;
+  const levelSeat = LEGACY_ROSTER_BRIDGE_ENABLED && activeGameRecord && isDetailsSplitPaymentGame
+    ? resolveCanonicalReservationIdForPlayer(activeGameRecord, normalizeComparableId(profileId), profilePhoneNorm) : null;
+  const admission = useGameEligibility(activeGameRecord, profileId, detailsHasFreeSlots ? "join" : "waitlist",
+    step === "details" && !subscriptionUsageShadowEnabled && !isCurrentUserConfirmedParticipant
+      && !isCurrentUserOrganizerByDetails && !isCurrentUserInWaitlist && !hasCurrentUserActiveSplitPayment
+      && !levelSeat && !detailsCurrentUserLeavePayment && !(profileId && activeGameRecord && dispatchedSeat(activeGameRecord, profileId)));
   const canCurrentUserJoinGameInDetails = Boolean(
+    admission.allowed &&
     !leavePendingMessage
     && gameRecordId
     && !isReadOnlySyntheticGame
@@ -8682,7 +8691,8 @@ export default function GamesPage({
     && !leavePendingMessage
     && !updatingGameRoster
     && !updatingGameMeta
-    && !joiningSplitPayment;
+    && !joiningSplitPayment
+    && admission.allowed;
   const detailsSplitSubscriptionOptions = useMemo(() => (
     detailsSplitSubscriptions
       .map((subscription) => {
@@ -10828,7 +10838,20 @@ export default function GamesPage({
     communityAutopublishStationTarget,
     getCurrentCommunityAutopublishSelectionState,
   ]);
+  const [levelMinimum, setLevelMinimum] = useState("");
+  const [levelMaximum, setLevelMaximum] = useState("");
+  const levelRestriction = useMemo(() => gameLevelEnabled
+    ? parseGameLevelRestriction(levelMinimum, levelMaximum) : undefined, [levelMinimum, levelMaximum]);
   const validateGamePublicationFields = useCallback(() => {
+    if (gameLevelEnabled && (waitlistPlayers.length > 0 || participants.length > 1
+      || participants.some(player => player.source !== "ORGANIZER" || !profileId || player.id !== profileId))) {
+      setPayError("Сначала создайте игру без других участников. Затем пригласите их из карточки игры.");
+      return false;
+    }
+    if (gameLevelEnabled && levelRestriction === undefined) {
+      setPayError("Укажите обе границы от 1 до 7 по возрастанию или оставьте обе пустыми.");
+      return false;
+    }
     if (!showPublicationFields) return true;
     if (!normalizedGameTitle) {
       const errorMessage = "Укажите название игры.";
@@ -10851,6 +10874,7 @@ export default function GamesPage({
 
     return true;
   }, [
+    participants, waitlistPlayers, profileId, levelRestriction,
     showPublicationFields,
     normalizedGameTitle,
     splitPaymentSelected,
@@ -11106,7 +11130,9 @@ export default function GamesPage({
     const saveOnServer = subscriptionCreate && !waitlistPlayers.length
       && (participants.length === 0 || (participants.length === 1 && participants[0].source === "ORGANIZER"
         && participants[0].id === clientId));
+    if (gameLevelEnabled && levelRestriction === undefined) return;
     const paymentResult = await apiCreatePadelSplitGamePayment({
+      ...(levelRestriction !== undefined ? { settings: { levelRestriction } } : {}),
       ...(saveOnServer ? { createCard: {
         version: 1 as const, slotId: selectedSlotId, isPrivate, ratingGame: effectiveRatingGame,
         minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
@@ -11350,6 +11376,7 @@ export default function GamesPage({
         bookingIds: resolvedBookingIds,
       },
       settings: {
+        ...(levelRestriction !== undefined ? { levelRestriction } : {}),
         ratingGame: effectiveRatingGame,
         minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
         maxRating: effectiveRatingGame ? (RATING_LABELS[maxRating] ?? null) : null,
@@ -11505,6 +11532,7 @@ export default function GamesPage({
     gameTitleDraft,
     gameParticipantCommentDraft,
     gameJoinPriceDraft,
+    levelRestriction,
     effectiveRatingGame,
     minRating,
     maxRating,
@@ -11762,6 +11790,7 @@ export default function GamesPage({
           bookingIds: resolvedBookingIds,
         },
         settings: {
+          ...(levelRestriction !== undefined ? { levelRestriction } : {}),
           ratingGame: effectiveRatingGame,
           minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
           maxRating: effectiveRatingGame ? (RATING_LABELS[maxRating] ?? null) : null,
@@ -11886,6 +11915,7 @@ export default function GamesPage({
           bookingIds: resolvedBookingIds,
         },
         settings: {
+          ...(levelRestriction !== undefined ? { levelRestriction } : {}),
           ratingGame: effectiveRatingGame,
           minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
           maxRating: effectiveRatingGame ? (RATING_LABELS[maxRating] ?? null) : null,
@@ -11966,6 +11996,7 @@ export default function GamesPage({
     gameTitleDraft,
     gameParticipantCommentDraft,
     gameJoinPriceDraft,
+    levelRestriction,
     effectiveRatingGame,
     minRating,
     maxRating,
@@ -12253,6 +12284,7 @@ export default function GamesPage({
           bookingIds: bookingIdsForPayload,
         },
         settings: {
+          ...(levelRestriction !== undefined ? { levelRestriction } : {}),
           ratingGame: effectiveRatingGame,
           minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
           maxRating: effectiveRatingGame ? (RATING_LABELS[maxRating] ?? null) : null,
@@ -12334,6 +12366,7 @@ export default function GamesPage({
     gameTitleDraft,
     gameParticipantCommentDraft,
     gameJoinPriceDraft,
+    levelRestriction,
     effectiveRatingGame,
     minRating,
     maxRating,
@@ -14720,7 +14753,7 @@ export default function GamesPage({
     }
 
     if (!activeGameRecord || activeGameRecord.id !== gameRecordId) return;
-    if (!await checkLevel(activeGameRecord, profileId)) return;
+    if (!gameLevelEnabled && !await checkLevel(activeGameRecord, profileId)) return;
     const admittedLevel = levelProfileRef.current?.level;
 
     const booking = activeGameRecord.booking;
@@ -14781,8 +14814,12 @@ export default function GamesPage({
             normalizePhoneForGame(clientPhone),
           )
         : null;
+      if (gameLevelEnabled && levelSeat && canonicalReservationId !== levelSeat) {
+        setGameRosterError("Резерв изменился. Обновите игру для проверки места.");
+        return;
+      }
       if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
-        const reservation = await apiCommandPadelGameRoster(gameRecordId, "JOIN_GAME");
+        const reservation = await apiCommandPadelGameRoster(gameRecordId, "JOIN_GAME", { invitationId: admission.invitationId });
         canonicalReservationId = reservation.data?.reservationId ?? null;
         if (
           reservation.error
@@ -15296,6 +15333,7 @@ export default function GamesPage({
     }
   }, [
     detailsJoinPricePreview.bySubscriptionId,
+    admission.invitationId, levelSeat,
     canCurrentUserJoinSplitGameInDetails,
     gameRecordId,
     activeGameRecord,
@@ -15366,7 +15404,7 @@ export default function GamesPage({
     }
 
     if (!activeGameRecord || activeGameRecord.id !== gameRecordId) return;
-    if (!await checkLevel(activeGameRecord, profileId)) return;
+    if (!gameLevelEnabled && !await checkLevel(activeGameRecord, profileId)) return;
     const admittedLevel = levelProfileRef.current?.level;
 
     if (LEGACY_ROSTER_BRIDGE_ENABLED) {
@@ -15376,6 +15414,7 @@ export default function GamesPage({
         const commandResult = await apiCommandPadelGameRoster(
           gameRecordId,
           detailsHasFreeSlots ? "JOIN_GAME" : "JOIN_WAITLIST",
+          { invitationId: admission.invitationId },
         );
         if (commandResult.error) {
           setGameRosterError(
@@ -15453,6 +15492,7 @@ export default function GamesPage({
         : "Не удалось добавиться в лист ожидания",
     });
   }, [
+    admission.invitationId,
     canCurrentUserJoinGameInDetails,
     activeGameRecord,
     gameRecordId,
@@ -17841,6 +17881,8 @@ export default function GamesPage({
                     ? "Проверяем ограничения..."
                     : "Проверить присоединение без записи"}
                 </button>
+              ) : !admission.allowed ? (
+                <p className="game-empty" role="status">{admission.message}</p>
               ) : isDetailsSplitPaymentGame && !splitWaitlist ? (
                 detailsCurrentUserPendingSplitPayment && !detailsCurrentUserPendingSplitPaymentIsExpired ? (
                   <div className="game-join-split-pay-actions">
@@ -18576,6 +18618,22 @@ export default function GamesPage({
           </div>
         )}
 
+        {!clubBookingOnly && gameLevelEnabled && (
+          <fieldset disabled={loadingPay || gameCreationPending}>
+            <legend>Диапазон уровня для записи</legend>
+            <label className="game-publish-field">
+              <span className="game-publish-field-label">Минимальный</span>
+              <input className="game-input" inputMode="decimal" value={levelMinimum}
+                onChange={event => setLevelMinimum(event.target.value)} />
+            </label>
+            <label className="game-publish-field">
+              <span className="game-publish-field-label">Максимальный</span>
+              <input className="game-input" inputMode="decimal" value={levelMaximum}
+                onChange={event => setLevelMaximum(event.target.value)} />
+            </label>
+            <small>Оставьте оба поля пустыми для игры без ограничения.</small>
+          </fieldset>
+        )}
         {scheduleView && createInviteSlotsCount > 0 && (
           <details className="game-schedule-card schedule-invitation">
             <summary>Пригласить друзей</summary>
