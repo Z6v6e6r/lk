@@ -206,9 +206,18 @@ function splitSeat(msg, env, phase, runtimeNode, run) {
   return dispatch(ctx, 'BOUND', 'response', ctx.seat.locator);
 }
 
-export function withSplitSeat(source, phase) {
+export function withSplitSeat(source, phase, handoffOnly = false) {
   if (!['prepare', 'router', 'finalize'].includes(phase) || source.includes('function splitSeat(')) {
     throw Error('Unexpected split seat source');
+  }
+  // The LEVEL graph can also carry unassigned legacy operations. Do not
+  // require a canonical seat on these or change the historical release output.
+  if (handoffOnly) {
+    return 'const runLevelSplit = () => {\n' + source + '\n};\n'
+      + 'if (!(msg._levelSeatRead === true || msg._splitCtx?.seat || msg._seatHttp || msg._seatStatusProbe'
+      + ' || msg._legacyPaymentConfirmTrusted || msg._seatFinalize)) return runLevelSplit();\n'
+      + 'return (' + splitSeat.toString() + ')(msg, env, ' + JSON.stringify(phase)
+      + ', typeof node === "undefined" ? undefined : node, runLevelSplit);\n';
   }
   return 'return (' + splitSeat.toString() + ')(msg, typeof env === "undefined" ? undefined : env, '
     + JSON.stringify(phase) + ', typeof node === "undefined" ? undefined : node, () => {\n' + source + '\n});\n';

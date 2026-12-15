@@ -1,3 +1,4 @@
+import { attachLevelCheckout } from './gameLevelCheckout.mjs';
 import { readFileSync } from 'node:fs';
 
 // Inputs are private, preimage-checked GAME-only projections. Never run a
@@ -105,7 +106,8 @@ record.tenantKey = tenantKey;`);
     replaceOnce(authority, 'if (!receipt || !marker', `
 const decision = msg._gameAdmissionV2;
 const revision = Number.isSafeInteger(game?.revision) ? String(game.revision) : game?.updatedAt;
-if (!decision?.allow || decision.gameId !== game?.id || decision.gameRevision !== revision
+if (!decision?.allow || !Number.isSafeInteger(decision.issuedAt) || !/^[a-f0-9]{64}$/.test(decision.ticket || '')
+  || decision.gameId !== game?.id || decision.gameRevision !== revision
   || game.tenantKey !== levelScope?.tenantKey || game.status !== 'PAID'
   || String(decision.revision) !== env.get('LK_GAME_LEVEL_POLICY_REVISION')
   || !receipt || !marker`);
@@ -113,6 +115,8 @@ if (!decision?.allow || decision.gameId !== game?.id || decision.gameRevision !=
       "X-Phub-Game-Revision": decision.gameRevision,
       "X-Phub-Game-Policy-Revision": String(decision.revision),
       "X-Phub-Game-Request": decision.requestId,
+      "X-Phub-Game-Time": String(decision.issuedAt),
+      "X-Phub-Game-Ticket": decision.ticket,
       "X-Phub-Game-Actor": decision.clientId };`);
   }
   bridge.func = String.raw`
@@ -136,6 +140,7 @@ if (['JOIN_GAME', 'JOIN_WAITLIST'].includes(gameCommand)) {
     const authorization = msg.req?.headers?.authorization;
     const decision = await global.get('gameAdmissionV2')({
       gameId: msg.req?.params?.gameId, authorization,
+      idempotencyKey: msg.req?.headers?.['idempotency-key'],
       action: gameCommand, invitationId: gameCommand === 'JOIN_GAME' ? gameRequest.invitationId : null
     });
     if (decision?.allow !== true) return deny(403, decision?.code || 'GAME_LEVEL_DENIED');
@@ -157,5 +162,6 @@ if (['JOIN_GAME', 'JOIN_WAITLIST'].includes(gameCommand)) {
       replaceOnce(node, anchor, `if (${result}?.mode !== 'ENFORCE' || String(${result}.policyRevision) !== env.get('LK_GAME_LEVEL_POLICY_REVISION')) ${failure}\n  ${anchor}`);
     }
   }
+  if (phase === "forward") attachLevelCheckout(get, replaceOnce);
   return nodes;
 }
