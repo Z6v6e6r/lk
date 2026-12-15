@@ -15520,6 +15520,7 @@ export default function GamesPage({
                       <input type="radio" name="game-schedule-payer" checked={splitPaymentSelected}
                         onChange={() => { setCreateOffer(null); setPaymentMode("split"); }} />
                       <ScheduleShare
+                        duration={duration}
                         share={loadingSlotPrice ? null : splitShareAmount}
                         loading={splitSubscriptionsLoading}
                         options={splitSubscriptionPaymentOptions}
@@ -15806,7 +15807,7 @@ export default function GamesPage({
 
         {matrixCheckout && canProceedToPayment ? (
           <div className="game-section">
-            <GamePayerChoice split={splitPaymentSelected} court={paymentAmount}
+            <GamePayerChoice duration={duration} split={splitPaymentSelected} court={paymentAmount}
               count={splitShareCount} share={splitShareAmount}
               options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
               onChange={mode => {
@@ -15868,6 +15869,8 @@ export default function GamesPage({
                     </span>
                   </span>
                   <SubscriptionPricePreviewAside
+                    duration={duration}
+                    name={splitSubscriptionPaymentOptions.length === 1 ? splitSubscriptionPaymentOptions[0].name : "По подписке"}
                     ordinaryPrice={`${formatPrice(splitShareAmount)} ₽`}
                     ordinaryPriceMinor={Math.round(splitShareAmount * 100)}
                     preview={publicSplitPricePreview}
@@ -18495,7 +18498,7 @@ export default function GamesPage({
           <div className={matrixCheckout ? "matrix-payment" : "game-payment-stack"}>
             {matrixCheckout && (
               <>
-                <MatrixPaymentOptions wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
+                <MatrixPaymentOptions duration={duration} wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
                   count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
                   options={splitSubscriptionPaymentOptions} preview={createPriceDisplay}
                   hideFullPrice={hideFullSharePrice}

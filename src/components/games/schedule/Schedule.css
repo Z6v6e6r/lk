@@ -746,11 +746,6 @@ body:has(#root > .game-schedule-wizard .game-schedule-summary) {
   overflow-wrap: anywhere;
 }
 
-.game-schedule-payer-price del {
-  color: var(--schedule-muted);
-  text-decoration: line-through;
-}
-
 .game-schedule-payer-benefits .schedule-amount {
   font-weight: 700;
 }
