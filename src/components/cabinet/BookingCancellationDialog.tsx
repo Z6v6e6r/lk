@@ -25,6 +25,7 @@ interface BookingCancellationDialogProps {
   onClose: () => void;
   onSuccessClose?: () => void;
   title?: string;
+  progressMessage?: string;
   executeAction?: (
     action: BookingCancellationAction,
     options: BookingCancellationOptionsResponse,
@@ -78,6 +79,7 @@ export function BookingCancellationDialog({
   onClose,
   onSuccessClose,
   title = "Отмена записи",
+  progressMessage,
   executeAction,
 }: BookingCancellationDialogProps) {
   const [options, setOptions] = useState<BookingCancellationOptionsResponse | null>(null);
@@ -219,7 +221,18 @@ export function BookingCancellationDialog({
           </div>
         )}
 
-        {!loading && !loadError && !successMessage && plan && (
+        {submittingActionId && progressMessage && (
+          <div className="booking-cancel-dialog__body">
+            <div className="booking-cancel-dialog__text" role="status">{progressMessage}</div>
+            <div className="booking-cancel-dialog__footer">
+              <button type="button" className="btn-cancel primary" onClick={handleClose}>
+                Продолжить
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!loading && !loadError && !successMessage && !(submittingActionId && progressMessage) && plan && (
           <div className="booking-cancel-dialog__body">
             <div className="booking-cancel-dialog__subtitle">{plan.promptTitle}</div>
             {plan.mode === "unsupported" ? (
