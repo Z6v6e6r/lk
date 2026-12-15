@@ -171,7 +171,7 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
         : option.kind === 'pass' ? `Остаток: ${trainingCount(passRemaining)}` : option.amount === 0 ? 'Бесплатно' : formatRubles(option.amount!);
   };
   const confirmText = choice?.mode === 'offer'
-    ? choice.kind === 'residency' ? 'Оформить Резидентство' : 'Выбрать подписку'
+    ? choice.kind === 'residency' ? 'Оформить Резидентство' : choice.subscriptionPlan === 'ra' ? 'Выбрать подписку РА' : 'Выбрать подписку'
     : choice?.benefit === 'visit' ? 'Списать 1 посещение и записаться' : bookingButtonText(choice);
 
   const submit = async (option: PaymentOption) => {
@@ -232,12 +232,12 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
         <legend className="matrix-sr-only"><span className="matrix-current-only">Способы записи</span><span className="matrix-lk2-only">Выберите способ записи</span></legend>
         {options.filter(option => option.mode === 'book' || option.mode === 'offer').map((option) => {
           const displayKind = option.withResidency ? 'residency' : option.withSubscription ? 'subscription' : option.kind;
-          const showBasePrice = service !== 'training' && option.mode !== 'offer' && (option.promo || option.kind === 'residency' || option.kind === 'subscription' || option.kind === 'boost')
+          const showBasePrice = option.mode !== 'offer' && (option.promo || option.kind === 'residency' || option.kind === 'subscription' || option.kind === 'boost')
             && referenceAmount != null && option.amount != null && option.amount >= 0 && option.amount < referenceAmount;
           const optionDetail = detail(option);
           const copy = <><span className={`matrix-icon matrix-icon--${displayKind}`}><PaymentIcon kind={displayKind} /></span>
             <span className="matrix-option-copy"><strong>{title(option)}</strong>{optionDetail && <span>{optionDetail}</span>}{isPersonalGame && option.kind === 'full' && <span className="matrix-option-share">Моя доля 1/4 стоимости</span>}</span>
-            <span className="matrix-option-value">{showBasePrice && <span className="matrix-base-price matrix-option-base-price"><span>Полная цена</span><del>{formatRubles(referenceAmount!)}</del></span>}{option.kind === 'pass' ? <strong className="matrix-pass-balance"><span>Остаток:</span><span>{trainingCount(passRemaining)}</span></strong> : <strong>{amount(option)}</strong>}</span></>;
+            <span className="matrix-option-value">{showBasePrice && <span className="matrix-base-price matrix-option-base-price">{service !== 'training' && <span>Полная цена</span>}<del>{formatRubles(referenceAmount!)}</del></span>}{option.kind === 'pass' ? <strong className="matrix-pass-balance"><span>Остаток:</span><span>{trainingCount(passRemaining)}</span></strong> : <strong>{amount(option)}</strong>}</span></>;
           const optionKey = paymentOptionKey(option);
           const classes = `matrix-option ${reduced(option) ? 'event-discount-card ' : ''}matrix-option--${displayKind} ${choice && paymentOptionKey(choice) === optionKey ? 'is-selected' : ''} ${option.mode === 'quote' ? 'is-quote' : ''}`;
           if (isSelectableMethod(option)) return <label key={optionKey} className={classes}>

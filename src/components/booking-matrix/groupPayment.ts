@@ -98,7 +98,7 @@ export function groupPayment({ checkout, eventKey, startsAt, durationMinutes, di
     quote.options.push({ kind: 'subscription', mode: 'offer', amount: 0 });
   }
 
-  if (openOffer && compareRa && !unavailableIds.size && priced.some(row => row.discountPercent === 30 || row.discountPercent === 50)
+  if (openOffer && compareRa && priced.some(row => row.discountPercent === 30 || row.discountPercent === 50)
     && !priced.some(row => row.amountMinor === 0)) {
     quote.options.push({ kind: 'subscription', mode: 'offer', amount: 0, subscriptionPlan: 'ra' });
   }

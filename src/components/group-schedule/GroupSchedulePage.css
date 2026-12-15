@@ -815,7 +815,7 @@
 }
 
 .group-schedule-page .matrix-option.event-discount-card .matrix-option-value strong,
-.group-schedule-registration .tournament-signup-payment-option.event-discount-card > strong {
+.group-schedule-registration .tournament-signup-payment-option.event-discount-card strong {
   font: 600 19px/1.35 Arial, sans-serif;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -837,4 +837,19 @@
 .tournament-signup-page button.event-discount-card:focus-visible {
   outline: 3px solid #7356bd;
   outline-offset: 2px;
+}
+
+.tournament-signup-page .event-discount-prices {
+  display: grid;
+  gap: 3px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-schedule-page .matrix-options .event-discount-card .matrix-option-value .matrix-option-base-price del,
+.tournament-signup-page .event-discount-prices del {
+  font: 400 12px/1.35 Arial, sans-serif;
+  color: #716e78;
+  text-decoration: line-through;
 }

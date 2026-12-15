@@ -112,7 +112,7 @@ test("schedule one-time button keeps Ariadna full price and renders and dispatch
       assert.equal(calls[0][2], product, "full-price signup must not become a subscription booking");
     } else {
       assert.match(html, /Вашаскидка50%/);
-      assert.doesNotMatch(html, /5500|<s[ >]/);
+      assert.match(html, /<del>5500₽<\/del>/);
       assert.match(html, /2750/);
       button.props.onClick();
       const booked = calls[0][2] as TournamentVivaProduct;
