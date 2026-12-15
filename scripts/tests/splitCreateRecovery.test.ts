@@ -295,3 +295,23 @@ test('attempt references remain bounded and are cleared only after LK persistenc
   for (let i = 0; i < 63; i++) store.begin(`extra-${i}`, 'ref');
   assert.throws(() => store.begin('overflow', 'ref'), /LIMIT/);
 });
+
+test('CREATE extends only its own wait, leaving both JOIN deadlines intact', async () => {
+  for (const [path, product, expected] of [
+    ['/lk/games/split/create?operationId=fixture', undefined, 16000],
+    ['/lk/games/fixture/split/join?operationId=fixture', undefined, 10000],
+    ['/lk/games/fixture/split/join?operationId=fixture', 'residency', 35000],
+  ] as const) {
+    const h = transportHarness({ status: 200, error: null, data: success() });
+    let observed = 0;
+    Object.assign(h.context, { RESIDENCY_PRODUCT_ID: 'residency', PADEL_RESIDENCY_JOIN_TIMEOUT_MS: 35000 });
+    h.context.runWithAbortTimeout = async (ms, run) => {
+      observed = ms;
+      return run(new AbortController().signal);
+    };
+    const params = { ...h.params, joinQuoteProductId: product };
+    await h.context.requestPadelSplitPayment({ path, options: {}, operationId: binding.operationId }, '', params);
+    assert.equal(observed, expected);
+    assert.equal(h.calls.length, 1);
+  }
+});
