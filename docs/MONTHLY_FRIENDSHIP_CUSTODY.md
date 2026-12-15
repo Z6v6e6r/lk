@@ -120,3 +120,52 @@ existing isolated loopback Mongo service with unique disposable database names; 
 refuse local/shared URIs and fail if the CI fixture is absent. No local database is
 provisioned. Green CI does not prove installed topology, provider contracts, devices or
 production acceptance.
+
+## LK1 one-hour opening on 11 December 2026
+
+The LK1 release owner can prepare a private candidate with
+`composeMonthlyFriendshipQuota(liveBytes, deploymentId, openingDigest)` in
+`scripts/compose_monthly_friendship_quota.mjs`. It accepts only the reviewed
+installed graph. Re-review drift before replacing the pin. The exact contract
+permits three function bodies on the summer subscription routes. The GET
+`/lk/tournaments/summer-subscription/status` (c165e43eba668c25), POST
+`/lk/tournaments/summer-subscription/purchase` (f8679e53edadc39b) and the
+last-slot reservation (piter_atomic_router_20260903) share one seven-place
+allocation. The old daily date still fences stale in-flight requests. It grants
+no new places. Background daily statistics cannot authorize checkout.
+
+Before opening, fence every legacy and direct seller of this product, including
+external channels. Reconcile all provider transactions and entitlements since
+midnight Moscow on 11 December against the complete journal by transaction ID.
+Require one active external purchase, one full refund with revoked entitlement
+still marked PAID locally, three local FAILED invoices with terminal unpaid
+expiry, and no other unresolved or issued purchases. Preserve earlier rights.
+Stop on drift. Reconcile any further sales outside the owner before resuming.
+
+Use the installed server-side `LK1_MONTHLY_FRIENDSHIP_BINDING` version 1 with
+the approved tenant, owner, ledger ID, writer, product, inventory and base cost.
+Keep it disabled during preparation. Its private `epoch` contains `startedAt`
+(2026-12-10T21:00:00.000Z), `limit` (7), the verified transaction IDs in
+`active`, `refunded` and `expired` (array of three), and the owner's explicit
+boolean `refundRestoresCapacity`. Never log or commit these inputs. Compute
+`monthlyOpeningDigest(binding)` from the reviewed assignment, record it in the
+private release manifest and bind it into all three functions. Only `enabled`
+can change without recomposition. Missing or inconsistent evidence closes
+admission. Any unexpected legacy transaction requires a fresh review.
+
+Activation requires a verified backup, a separately authorized first ledger
+bootstrap under the writer fence, majority readback of exactly one valid owner,
+paired cancellation-worker digest validation, and independent approval of the
+graph and storefront release. Never reset an existing ledger. Recheck the
+digest, external seller fence and provider reconciliation before enabling.
+Verify the remaining count and recovery before building the deployed storefront
+source with `VITE_SUB_HAB_HOLD_MONTHLY_FRIENDSHIP=false`. Keep other options
+and checkout recovery unchanged. Monitor provider transactions against unique
+ledger operations and stop admissions on mismatch.
+
+For recovery close admissions and restore the storefront hold. Reverting the
+graph and worker requires proof of zero accepted operations, an empty ledger
+and a closed writer fence. After the first claim retain all three quota
+functions, the binding and recovery readers, including on partial failure.
+Never release pending slots by time alone. Do not replay a payment or issue
+an entitlement during rollback.
