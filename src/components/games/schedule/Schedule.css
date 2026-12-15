@@ -79,16 +79,20 @@ body:has(#root > .game-schedule-wizard .game-schedule-summary) {
 }
 
 .game-schedule-wizard:has(.game-schedule-summary) {
-  padding-top: 0;
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
-.game-schedule-top:has(.game-schedule-summary) {
+.game-schedule-header:has(+ .game-schedule-top) {
+  margin-bottom: 0;
+}
+
+.game-schedule-top {
   position: sticky;
   top: 0;
   z-index: 2;
   margin-inline: calc(-1 * var(--schedule-inline-padding));
   margin-bottom: 4px;
-  padding: env(safe-area-inset-top, 0px) var(--schedule-inline-padding) 8px;
+  padding: max(12px, env(safe-area-inset-top, 0px)) var(--schedule-inline-padding) 8px;
   background: var(--schedule-ground);
 }
 
@@ -742,8 +746,13 @@ body:has(#root > .game-schedule-wizard .game-schedule-summary) {
   overflow-wrap: anywhere;
 }
 
-.game-schedule-payer-benefits .game-schedule-payer-line > span {
-  color: var(--schedule-ink);
+.game-schedule-payer-price del {
+  color: var(--schedule-muted);
+  text-decoration: line-through;
+}
+
+.game-schedule-payer-benefits .schedule-amount {
+  font-weight: 700;
 }
 
 .game-schedule-primary {

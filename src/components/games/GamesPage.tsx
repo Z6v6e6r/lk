@@ -1,5 +1,5 @@
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
-import { ClubPicker, CommunityPublicationList, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
+import { ClubPicker, CommunityPublicationList, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote, ScheduleShare } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
 import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
 import { GamePayerChoice, MatrixPaymentOptions, gameOffers, GameOfferAction, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
@@ -15464,24 +15464,13 @@ export default function GamesPage({
                     <label className="game-schedule-option">
                       <input type="radio" name="game-schedule-payer" checked={splitPaymentSelected}
                         onChange={() => { setCreateOffer(null); setPaymentMode("split"); }} />
-                      <span className="game-schedule-payer-copy">
-                        <span className="game-schedule-payer-line">
-                          <strong>Каждый за себя</strong>
-                          <strong className="game-schedule-payer-price">{loadingSlotPrice ? "…" : formatPrice(splitShareAmount) + " ₽"}</strong>
-                        </span>
-                        <small>Вы оплачиваете только своё участие</small>
-                        {splitPaymentSelected && (splitSubscriptionsLoading ? (
-                          <small role="status">Проверяем подписки…</small>
-                        ) : splitHasSubscriptionPaymentOptions && (
-                          <small className="game-schedule-payer-benefits" aria-live="polite">
-                            {splitSubscriptionPaymentOptions.map(option => (
-                              <ScheduleQuote key={option.subscriptionId} name={option.name}
-                                preview={publicSplitPricePreview.bySubscriptionId[option.subscriptionId]} />
-                            ))}
-                          </small>
-                        ))}
-                        <span className="game-schedule-payer-note"><TrainingPeopleIcon />{publicCreateJoinersPillLabel}</span>
-                      </span>
+                      <ScheduleShare
+                        share={loadingSlotPrice ? null : splitShareAmount}
+                        loading={splitSubscriptionsLoading}
+                        options={splitSubscriptionPaymentOptions}
+                        previews={publicSplitPricePreview.bySubscriptionId}
+                        joiners={publicCreateJoinersPillLabel}
+                      />
                     </label>
                   )}
                   <label className="game-schedule-option">
@@ -15502,9 +15491,6 @@ export default function GamesPage({
                 {splitSubscriptionsError && <div role="alert" className="game-pay-error">{splitSubscriptionsError}</div>}
                 {splitPaymentAvailable && shouldShowPublicSplitSubscriptionInfoBadge && (
                   <button type="button" className="schedule-info" onClick={() => setSplitSubscriptionInfoModalOpen(true)}>Подписка</button>
-                )}
-                {shouldShowPublicSplitPaymentAvailabilityLabel && (
-                  <div role={splitPaymentAvailabilityLabelIsError ? "alert" : "status"}>{splitPaymentAvailabilityLabel}</div>
                 )}
               </div>
             )}
