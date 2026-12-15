@@ -13,7 +13,7 @@ import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentat
 import {
   billingFromStatus, canContinue, energy5BillingOptions, storefrontPlanKeysForSearch,
   friendshipBillingOptions, isSubHabCatalogue, readSubHabProductPrice,
-  scopedStorefrontStatuses, subHabAdditionalPlans,
+  scopedStorefrontStatuses, subHabCataloguePlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
   parseFriendshipTwoHoursProduct, type StorefrontStatus, type SubHabPrices,
 } from './catalog';
@@ -217,19 +217,8 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
         ctaDisabled: (key === 'friendship' ? error : !status || !canContinue(status, error)),
       }];
     });
-  const [residencyPlan, boostPlan] = subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups);
   const basePlans = showSubHabOffers
-    ? [residencyPlan, ...counterPlans.map(plan => {
-      if (plan.id === 'energy5') return { ...plan, tagTone: '#747178', ctaLabel: 'Оформить абонемент' };
-      if (plan.id !== 'ra') return plan;
-      const monthly = plan.billingOptions.map(option => ({ ...option, ctaDisabled: plan.ctaDisabled || option.ctaDisabled }));
-      return {
-        ...plan, ctaDisabled: false, initialBillingOptionId: 'monthly',
-        billingOptions: [...boostPlan.billingOptions.map(option => ({
-          ...option, benefitGroups: boostPlan.benefitGroups,
-        })), ...monthly],
-      };
-    })]
+    ? subHabCataloguePlans(subHabPrices, summerPlanPresentation.ra.benefitGroups, counterPlans)
     : counterPlans;
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {

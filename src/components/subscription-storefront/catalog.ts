@@ -102,6 +102,21 @@ export function subHabAdditionalPlans(
   ];
 }
 
+export function subHabCataloguePlans(
+  prices: SubHabPrices,
+  raBenefits: SubscriptionPlanView['benefitGroups'],
+  counterPlans: readonly SubscriptionPlanView[],
+): SubscriptionPlanView[] {
+  return [
+    ...subHabAdditionalPlans(prices, raBenefits),
+    ...counterPlans.filter(plan => plan.id === 'ra'),
+    ...counterPlans.filter(plan => plan.id === 'energy5').map(plan => ({
+      ...plan, shortLabel: 'Энергия 5', tagTone: '#747178', ctaLabel: 'Оформить абонемент',
+    })),
+    ...counterPlans.filter(plan => plan.id === 'friendship'),
+  ];
+}
+
 export interface StorefrontStatus {
   counterKey: string | null;
   priceMinor: number | null;

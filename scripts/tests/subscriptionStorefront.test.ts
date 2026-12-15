@@ -10,7 +10,7 @@ import {
   PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID,
   FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS, FRIENDSHIP_TWO_HOURS_TYPE_IDS,
   isSubHabCatalogue, parseFriendshipTwoHoursProduct, readSubHabProductPrice,
-  storefrontPlanKeysForSearch, subHabAdditionalPlans,
+  storefrontPlanKeysForSearch, subHabAdditionalPlans, subHabCataloguePlans,
 } from '../../src/components/subscription-storefront/catalog.ts';
 import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import { fastOfferKey, isFastOffer } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
@@ -22,6 +22,21 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
   assert.equal(isSubHabCatalogue('/sub_hab/', '?channel=dev'), true);
   assert.equal(isSubHabCatalogue('/sub_hab', '?plans=ra,academy'), false);
   assert.equal(isSubHabCatalogue('/subsription', ''), false);
+});
+
+test('sub_hab separates weekly and monthly RA and keeps both Friendship options on the last card', () => {
+  const prices = { residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null };
+  const counters = storefrontPlanKeysForSearch('').map(id => ({
+    id, label: id, benefitGroups: [],
+    billingOptions: id === 'friendship'
+      ? friendshipBillingOptions([]).filter(option => option.id !== 'annual')
+      : billingFromStatus(available),
+  }));
+  const plans = subHabCataloguePlans(prices, [], counters);
+  assert.deepEqual(plans.map(plan => plan.id), ['residency', 'ra-boost', 'ra', 'energy5', 'friendship']);
+  assert.deepEqual(plans.map(plan => plan.billingOptions.map(option => fastOfferKey(plan.id, option.id))), [
+    ['residency'], ['ra-boost'], ['ra'], ['energy5'], ['friendship', 'friendship-two-hours'],
+  ]);
 });
 
 test('additional offers show prices and benefits with only a matching Residency quote eligible for checkout', () => {
