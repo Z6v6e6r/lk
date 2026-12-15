@@ -171,7 +171,7 @@ test("group schedule promo uses provider preview and applies the quote only to i
 });
 
 test("detail signup has a single price list and the training subscription storefront link", () => {
-  assert.match(groupSchedulePageSource, /https:\/\/padlhub\.ru\/sub_hab\?plans=ra,academy/);
+  assert.match(groupSchedulePageSource, /eventSubscriptionUrl\(checkout, selectedTraining\.id\)/);
   assert.match(groupSchedulePageSource, /БЕСПЛАТНО по подписке/);
   assert.doesNotMatch(groupSchedulePageSource, /Доступные абонементы|Скрыть варианты|Способ записи|isPurchaseListOpen/);
   assert.doesNotMatch(groupSchedulePageSource, /group-schedule-trainer-hero/);

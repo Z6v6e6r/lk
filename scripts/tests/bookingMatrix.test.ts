@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, ordinaryTariff, ordinaryQuote } from '../../src/components/booking-matrix/nativeQuote.ts';
-import { friendsTournamentDirection } from '../../src/components/booking-matrix/subscriptionOffers.ts';
+import { eventSubscriptionUrl, friendsTournamentDirection } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
 import { publicTrainingCost, trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
@@ -77,6 +77,21 @@ test('Friends tournament selection uses exact exercise identity and consistent p
     assert.equal(match(fields), undefined);
   }
   assert.equal(friendsTournamentDirection(undefined, 'event'), undefined);
+});
+
+test('event storefront adds only two-hour Friendship for a verified Friends exercise', () => {
+  const standard = 'https://padlhub.ru/sub_hab?plans=ra-boost,ra';
+  const league = standard + ',friendship-two-hours';
+  const link = (directionId: number, typeId: number, eventKey = 'event') => eventSubscriptionUrl({
+    verifiedExerciseId: 'event', exercise: { id: 'event', name: 'Лига', directionId, typeId },
+  }, eventKey);
+  assert.equal(link(5278, 839), league);
+  assert.equal(link(5280, 1013), league);
+  assert.equal(link(2617, 839), standard);
+  assert.equal(link(3685, 605), standard);
+  assert.equal(link(5278, 1013), standard);
+  assert.equal(link(5278, 839, 'other'), standard);
+  assert.equal(eventSubscriptionUrl(null, null), standard);
 });
 
 test('runtime contains no simulator, user-controlled eligibility, implicit checkout or mock success', () => {
