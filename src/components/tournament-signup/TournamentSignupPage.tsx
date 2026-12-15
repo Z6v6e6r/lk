@@ -1,5 +1,6 @@
 import { resolveNonRaNames } from "../../utils/raOfferNames";
 import { canCompareRa, remainingPlanIds, unresolvedPlanIds } from "../../utils/eventDiscountOffer";
+import { eventSubscriptionUrl } from "../booking-matrix/subscriptionOffers";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { registrationReadFailed, eventTariffs, rejectEventCheckout } from "../booking-matrix/nativeQuote";
 import { nativeEventPanel } from "../booking-matrix/NativeBooking";
@@ -2184,7 +2185,7 @@ export default function TournamentSignupPage({
             setError("Обновите страницу для проверки подписок.");
             return;
           }
-          if (!navigateToExternalUrl(kind === "residency" ? "https://padlhub.ru/lk_new?buyResidency=1" : "https://padlhub.ru/sub_hab")) {
+          if (!navigateToExternalUrl(kind === "residency" ? "https://padlhub.ru/lk_new?buyResidency=1" : eventSubscriptionUrl(checkout, selectedExerciseId))) {
             setError("Не удалось открыть страницу оформления. Попробуйте снова.");
           }
         } : undefined,
@@ -2723,7 +2724,7 @@ export default function TournamentSignupPage({
                                         setError("Обновите страницу для проверки подписок.");
                                         return;
                                       }
-                                      if (!navigateToExternalUrl(showRaOffer ? "https://padlhub.ru/sub_hab" : TOURNAMENT_SUMMER_SUBSCRIPTION_URL)) {
+                                      if (!navigateToExternalUrl(showRaOffer ? eventSubscriptionUrl(checkout, selectedExerciseId) : TOURNAMENT_SUMMER_SUBSCRIPTION_URL)) {
                                         setError("Не удалось открыть страницу подписки. Попробуйте снова.");
                                       }
                                     }}
