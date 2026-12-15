@@ -20,6 +20,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const offer = useMemo(() => resolveZeroOffer(offerKey)!, [offerKey]);
   const authEvent = useCheckoutAuthEvent();
   const resuming = Boolean(fast?.resume || resumeExisting);
+  const residencyReturn = offerKey === 'residency' && isCheckoutReturn();
   const [fastActive, setFastActive] = useState(Boolean(fast) || resumeExisting);
   const fastStarted = useRef(false);
   const [foreground, setForeground] = useState(!document.hidden);
@@ -70,7 +71,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   }, [showDialog]);
 
   useEffect(() => {
-    if (resuming) { setLoading(false); return; }
+    if (resuming || residencyReturn) { setLoading(false); return; }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
     let active = true;
@@ -80,7 +81,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       if (active) { if (fast) cancelFastIntent(fast.id); setFastActive(false); setError('Не удалось подтвердить цену и доступность. Обновите данные.'); setLoading(false); }
     }).finally(() => clearTimeout(timeout));
     return () => { active = false; controller.abort(); clearTimeout(timeout); };
-  }, [offerKey, revision, fast, resuming]);
+  }, [offerKey, revision, fast, resuming, residencyReturn]);
 
   const submit = useCallback(async (checkOnly = false, automatic = false) => {
     if (!authenticated || busy.current || (!checkOnly && !resuming && (blocked || loading || price === null || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)))) return;
@@ -173,7 +174,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     <button type="button" className="subscription-auth-close" aria-label="Закрыть оформление" disabled={processing} onClick={onClose}>×</button>
     <h2 id="ph-zero-title">{fastActive ? authenticated && !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия' : authenticated || auth.isRestoringSession ? 'Готовим оплату' : 'Вход для оплаты' : 'Оформление подписки'}</h2>
     <p className="ph-zero-summary">{offer.label} · {offer.period}</p>
-    <p className="ph-zero-price">{resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
+    <p className="ph-zero-price">{residencyReturn ? 'Проверьте статус оплаты' : resuming ? 'Продолжаем оплату…' : price === null ? (loading ? 'Проверяем предложение…' : 'Цена недоступна') : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
     {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Срок действия — 30 дней со дня покупки.'
       : `Срок действия — 30 дней. На активацию — ${quote.activationDays} дн.`}</p>}
     {offer.promo && <p>Акционная цена. Применимость предложения проверяется при оформлении.</p>}
@@ -191,7 +192,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       </label>}
       {fastActive && <p role="status">{processing ? 'Готовим ссылку банка…' : !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия — затем откроется банк.' : 'Проверяем предложение и вход…'}</p>}
       {!blocked && !fastActive && <button className="auth-btn" type="button" disabled={loading || price === null || processing || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)} onClick={() => { void submit(); }}>
-        {processing ? 'Создаём оплату…' : fast ? `Оплатить ${new Intl.NumberFormat('ru-RU').format((price || 0) / 100)} ₽` : 'Перейти к оплате'}
+        {processing ? 'Создаём оплату…' : fast && price !== null ? `Оплатить ${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽` : 'Перейти к оплате'}
       </button>}
       {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={() => { void submit(true); }}>
         {processing ? 'Проверяем статус…' : 'Проверить статус оплаты'}
