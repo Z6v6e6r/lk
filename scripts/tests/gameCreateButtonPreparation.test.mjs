@@ -47,6 +47,7 @@ function harness(stage) {
     setProfilePhone: value => { state.profileUpdates++; context.profilePhone = value; },
     apiFetchProfile: signal => { state.profileReads++; state.signal = signal; return read.promise; },
     apiFetchMasterServiceTimeslots: (_date, { signal }) => { state.slotReads++; state.signal = signal; return read.promise; },
+    gameLevelEnabled: false, levelRestriction: undefined,
     validateGamePublicationFields: () => true, splitPaymentAvailable: true,
     setLoadingPay: value => { context.loadingPay = value; }, setPayError: value => { state.error = value; },
     setGameRecordError: () => {}, setGamePreparationStage: value => { context.gamePreparationStage = value; },

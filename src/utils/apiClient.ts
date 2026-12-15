@@ -1,3 +1,5 @@
+import { resolveManagedGameLevelBaseUrl } from "./gameLevelDelivery.ts";
+import { readGameLevelRestriction, type GameLevelRestriction } from "./gameLevelRestriction.ts";
 import { rosterViewer, parseDispatched, type RosterViewer } from "./legacyRosterViewer";
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { RA_BOOST_PRODUCT_ID } from "../consts/subscriptionProductIds";
@@ -3205,6 +3207,7 @@ export interface PadelGameRecordPayload {
     bookingIds?: string[];
   };
   settings?: {
+    levelRestriction?: GameLevelRestriction | null;
     ratingGame?: boolean;
     minRating?: string | null;
     maxRating?: string | null;
@@ -3248,6 +3251,7 @@ export interface PadelGameRecord {
     ratingNumeric?: number | null;
   } | null;
   settings?: {
+    levelRestriction?: GameLevelRestriction | null;
     ratingGame: boolean | null;
     minRating: string | null;
     maxRating: string | null;
@@ -3950,6 +3954,7 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  settings?: { levelRestriction: GameLevelRestriction | null };
   createCard?: {
     version: 1;
     isPrivate: boolean;
@@ -6667,6 +6672,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
               toBoolean(settingsPayload.ratingGame) ??
               toBoolean(settingsPayload.rating) ??
               null,
+            levelRestriction: readGameLevelRestriction(settingsPayload.levelRestriction),
             minRating: pickString(settingsPayload, ["minRating", "ratingFrom", "ratingMin"]),
             maxRating: pickString(settingsPayload, ["maxRating", "ratingTo", "ratingMax"]),
             isPrivate:
@@ -7404,6 +7410,42 @@ export async function hasSchedulePaymentSupport(signal: AbortSignal): Promise<bo
   });
   return !result.error && result.status === 200 && isRecord(result.data)
     && result.data.schedulePaymentVersion === 1;
+}
+
+export async function apiFetchPadelGameLevelEligibility(
+  gameId: string,
+  invitationId: string | null,
+  intent: "join" | "waitlist",
+  signal: AbortSignal,
+): Promise<"allowed" | "unknown" | "conflict" | "denied" | "unavailable"> {
+  const query = new URLSearchParams({ intent });
+  if (invitationId && intent === "join") query.set("invitationId", invitationId);
+  const route = `/lk/games/${encodeURIComponent(gameId)}/level-eligibility?${query}`;
+  // An absolute URL also keeps managed admission outside the generic LK read fallback.
+  const writer = resolveManagedGameLevelBaseUrl(SERV2, getServ2Origin(), LEGACY_ROSTER_BRIDGE_ENABLED);
+  if (!writer) return "unavailable";
+  const result = await request<unknown>(writer + route, {
+    method: "GET",
+    auth: true,
+    redirect: "error",
+    cache: "no-store",
+    retries: 0,
+    signal,
+  });
+  if (result.status !== 200 || result.error || !isRecord(result.data) || result.data.gameId !== gameId) {
+    return "unavailable";
+  }
+  const value = result.data.eligibility;
+  if (!isRecord(value) || value.previewOnly !== true) return "unavailable";
+  if (value.mode !== "ENFORCE") return "unavailable";
+  if (value.decision === "DENY" && value.blocksByLevel === true) {
+    if (value.code === "LEVEL_UNKNOWN") return "unknown";
+    if (value.code === "LEVEL_IDENTITY_CONFLICT") return "conflict";
+    if (value.code === "OUT_OF_RANGE") return "denied";
+  }
+  return value.decision === "ALLOW" && value.blocksByLevel === false
+    && ["ELIGIBLE", "UNRESTRICTED", "PERSONAL_INVITE_BYPASS"].includes(String(value.code))
+    ? "allowed" : "unavailable";
 }
 
 export async function apiFetchPadelGameRecord(
@@ -9154,6 +9196,7 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
   const normalizedSubscriptionId = params.subscriptionId?.trim() || null;
 
   return {
+    ...(params.settings ? { settings: params.settings } : {}),
     ...(params.reservationId ? { reservationId: params.reservationId } : {}),
     date: params.date,
     fromTime: params.fromTime,
@@ -9629,6 +9672,11 @@ export async function apiCreatePadelSplitParticipantPayment(
     };
   }
 
+  if (import.meta.env?.VITE_LK_GAME_LEVEL_SPLIT_ENABLED === "true" && !params.reservationId?.trim()) {
+    return { data: null, status: 409 as ApiStatus, error: {
+      status: 409, message: "Не удалось подтвердить резерв. Обновите игру.",
+    } };
+  }
   const splitRequest = buildPadelSplitRequest(
     `/lk/games/${encodeURIComponent(normalizedGameId)}/split/join`,
     "join",
