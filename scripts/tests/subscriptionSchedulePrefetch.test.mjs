@@ -37,7 +37,7 @@ function harness() {
     activeModeSubServiceIds: [], activeModePreferredRoomIds: [], resolvedGameFormat: 'doubles',
     duration: 60, profileId: 'synthetic-actor', selectedDate: '2030-01-01', splitRequiredDirectionIds: new Set(),
     splitRequiredTypeIds: new Set(), splitRequiredSubscriptionVisits: 1,
-    usePublicCreateWizard: true, splitPaymentSelected: false,
+    usePublicCreateWizard: true, splitPaymentSelected: false, opening: false,
     subscriptionPrefetchReady: false, loadingTimeslots: false, timeslotsError: null,
     splitSubscriptionsError: null, splitSubscriptionRequestRef: { current: 0 },
     subscriptionPrefetchReadyRef: { current: false },
