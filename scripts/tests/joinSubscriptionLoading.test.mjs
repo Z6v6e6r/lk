@@ -29,6 +29,7 @@ const SPLIT_OPEN_GAME_EXERCISE_TYPE_ID = 1613, SPLIT_OPEN_GAME_DIRECTION_ID = 45
 const detailsSplitShareAmount = null;
 export function useFixture(props) {
  const {activeGameRecord,profileId,profilePhone,updatingGameMeta,updatingGameRoster,joiningSplitPayment,leavePendingMessage=null} = props;
+ const admission=props.admission;
  const gameRecordId=activeGameRecord.id, detailsDateKey=activeGameRecord.booking.date;
  const detailsDurationMinutes=activeGameRecord.booking.durationMinutes, detailsSplitPaymentMetadata=activeGameRecord.metadata.splitPayment;
  const isReadOnlySyntheticGame=false,isDetailsSplitPaymentGame=true,isCurrentUserOrganizerByDetails=false;
@@ -73,7 +74,7 @@ function harness() {
  })),serverTimeMs:now}});},
  });
  vm.runInContext(bundle.outputFiles[0].text,context);
- const h={subscriptions,names,previews,result:null,props:{profileId:'actor-a',profilePhone:'synthetic-phone',updatingGameMeta:false,
+ const h={subscriptions,names,previews,result:null,props:{admission:{allowed:true},profileId:'actor-a',profilePhone:'synthetic-phone',updatingGameMeta:false,
  updatingGameRoster:false,joiningSplitPayment:false,activeGameRecord:{id:'game-a',booking:{date:'2030-01-01',timeFrom:'07:00',
  studioId:'studio-a',roomId:'room-a',durationMinutes:90},metadata:{splitPayment:{exerciseTypeId:1613,directionId:4588}}}},
  render(){let n=0;do{assert.ok(++n<30,'render loop');cursor=0;dirty=false;effects=[];h.result=context.module.exports.useFixture(h.props);effects.forEach(f=>f());}while(dirty);return h.result;},
@@ -95,6 +96,15 @@ test('new game/metadata object instances do not reload options or reset received
  }
  assert.equal(h.subscriptions.length,1);assert.equal(h.names.length,2);assert.equal(h.previews.length,1);
  h.unmount();
+});
+
+test('SPLIT admission gates joining independently of the cached price',async()=>{
+ const h=harness();await h.resolve();await h.advance(300);
+ for(const allowed of [false,true,false]){
+  h.props.admission={allowed};h.render();await h.flush();
+  assert.equal(h.result.canJoin,allowed);assert.equal(h.result.preview.state,'available');
+ }
+ assert.equal(h.subscriptions.length,1);assert.equal(h.previews.length,1);h.unmount();
 });
 
 test('temporary save/payment states disable joining without hiding or refetching subscriptions',async()=>{
