@@ -23,6 +23,10 @@
   white-space: normal;
 }
 
+[data-matrix-route="JOIN"] .matrix-option-copy > span {
+  text-wrap: balance;
+}
+
 [data-matrix-route="JOIN"].game-container .details-join-action-row [data-lk-leave-action="GAME_JOIN"]:not(:disabled),
 [data-matrix-route="JOIN"].game-join-container .game-join-actions :is(.game-join-split-pay-option-primary, .section-cta:not(.section-cta-secondary)):not(:disabled) {
   background: #7253d8;

@@ -1,0 +1,1335 @@
+@font-face {
+  font-family: "LK Create Inter";
+  src: url("../../subscription-storefront/assets/fonts/InterDisplay-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "LK Create Dewi";
+  src: url("../../subscription-storefront/assets/fonts/RFDewi-Bold.woff") format("woff");
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* LK2 GameCreateScheduleWizard, scoped to the LK1 widget. */
+.game-schedule-wizard
+  :where(button, input, textarea, h1, h2, h3, span, small, strong, label, div, section, fieldset, legend, p) {
+  font: inherit;
+  letter-spacing: inherit;
+}
+.game-schedule-wizard strong {
+  font-weight: 700;
+}
+.game-schedule-wizard button {
+  scroll-margin-block: 190px 88px;
+}
+.game-schedule-wizard button:disabled {
+  cursor: not-allowed;
+}
+.game-schedule-wizard .game-schedule-formats button:disabled {
+  opacity: 0.38;
+}
+.game-schedule-wizard {
+  --schedule-ink: #1f1e20;
+  --schedule-muted: #777579;
+  --schedule-line: #e2e0e5;
+  --schedule-paper: #fff;
+  --schedule-ground: #f7f7f8;
+  --schedule-accent: #7253d8;
+  --schedule-pale: #f8f6fe;
+  --schedule-display: "LK Create Dewi", "Inter Display", sans-serif;
+  --schedule-inline-padding: 16px;
+  width: min(100%, 480px);
+  max-width: 480px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 16px var(--schedule-inline-padding) 40px;
+  background: var(--schedule-ground);
+  color: var(--schedule-ink);
+  font-synthesis: style;
+  font:
+    400 14px/1.4 "Inter Display",
+    Arial,
+    sans-serif;
+}
+
+.game-schedule-wizard h1,
+.game-schedule-wizard h2,
+.game-schedule-wizard h3,
+.game-schedule-wizard fieldset,
+.game-schedule-wizard p {
+  margin: 0;
+}
+
+.game-schedule-header {
+  box-sizing: border-box;
+  display: flex;
+  height: 64px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 calc(-1 * var(--schedule-inline-padding)) 12px;
+  padding: 16px 20px;
+  border-bottom: 0.5px solid #ededed;
+}
+
+/* overflow-x: hidden on body creates a separate scroll container for sticky elements. */
+body:has(#root > .game-schedule-wizard .game-schedule-summary) {
+  overflow-x: clip;
+}
+
+.game-schedule-wizard:has(.game-schedule-summary) {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.game-schedule-header:has(+ .game-schedule-top) {
+  margin-bottom: 0;
+}
+
+.game-schedule-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin-inline: calc(-1 * var(--schedule-inline-padding));
+  margin-bottom: 4px;
+  padding: max(12px, env(safe-area-inset-top, 0px)) var(--schedule-inline-padding) 8px;
+  background: var(--schedule-ground);
+}
+
+.game-schedule-wizard--settings .game-schedule-top {
+  margin-bottom: 12px;
+}
+
+.game-schedule-header::after {
+  flex: 0 0 32px;
+  content: "";
+}
+
+.game-schedule-header .game-schedule-back {
+  display: grid;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  text-decoration: none;
+}
+
+.game-schedule-header .game-schedule-back:disabled {
+  cursor: not-allowed;
+}
+
+/* Keep step changes announced without a focus ring on the non-interactive title. */
+.game-schedule-header h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.game-schedule-header h1 {
+  flex: 1;
+  min-width: 0;
+  color: #353436;
+  font:
+    600 14px/1.2 "Inter Display",
+    Inter,
+    sans-serif;
+  letter-spacing: 0.01em;
+  text-align: center;
+}
+
+.game-schedule-wizard h2,
+.game-schedule-payers legend {
+  font: 800 15px/1.25 var(--schedule-display);
+}
+
+.game-schedule-wizard h3 {
+  color: var(--schedule-muted);
+  font:
+    600 12px/1.3 "Inter Display",
+    sans-serif;
+}
+
+.game-schedule-wizard button:where(:not(.game-schedule-primary)),
+.game-schedule-summary button {
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.game-schedule-wizard button:focus-visible,
+.game-schedule-wizard input:focus-visible,
+.game-schedule-wizard textarea:focus-visible,
+.game-schedule-wizard summary:focus-visible,
+.game-schedule-wizard a:focus-visible {
+  outline: 2px solid var(--schedule-accent);
+  outline-offset: 2px;
+}
+
+.game-schedule-stack,
+.game-schedule-station-list,
+.game-schedule-station-panel:not([hidden]) {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.game-schedule-wizard .game-schedule-settings-heading {
+  font:
+    700 16px/1.25 "LK Create Inter",
+    "Inter Display",
+    Inter,
+    sans-serif;
+}
+
+.game-schedule-wizard .game-schedule-city-heading {
+  color: var(--schedule-muted);
+  font:
+    700 12px/1 "LK Create Dewi",
+    sans-serif;
+  letter-spacing: 0.12em;
+  text-align: start;
+  text-transform: uppercase;
+}
+
+.game-schedule-wizard .game-schedule-disclosure {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px 0 0;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  text-transform: inherit;
+}
+
+.game-schedule-disclosure > img {
+  flex: none;
+}
+
+.game-schedule-disclosure[aria-expanded="true"] > img {
+  transform: rotate(90deg);
+}
+
+.game-schedule-wizard .game-schedule-card,
+.game-schedule-wizard .game-schedule-input {
+  width: 100%;
+  border: 1px solid var(--schedule-line);
+  border-radius: 16px;
+  background: var(--schedule-paper);
+  padding: 14px 16px;
+  color: inherit;
+}
+
+.game-schedule-wizard .game-schedule-input {
+  min-height: 48px;
+  font: inherit;
+}
+
+.game-schedule-club-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.game-schedule-wizard .game-schedule-map-toggle {
+  display: inline-flex;
+  box-sizing: border-box;
+  flex: none;
+  height: 42px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--schedule-line);
+  border-radius: 14px;
+  background: var(--schedule-paper);
+  color: #757579;
+  font:
+    400 14px/1 "Inter Display",
+    Inter,
+    sans-serif;
+  white-space: nowrap;
+}
+
+.game-schedule-map-toggle::before {
+  flex: 0 0 13px;
+  height: 13px;
+  background: currentColor;
+  mask: url("./location.svg") center / contain no-repeat;
+  content: "";
+}
+
+.game-schedule-wizard .game-schedule-input[type="search"] {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  min-height: 0;
+  padding: 0 16px 0 38px;
+  border: 0.5px solid #ededed;
+  border-radius: 14px;
+  background: #fafafa url("./game-schedule-search.svg") left 16px center / 12px 12px no-repeat;
+  font:
+    500 14px/1 "Inter Display",
+    Inter,
+    sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.game-schedule-wizard .game-schedule-input[type="search"]::placeholder {
+  color: #b4b4b4;
+  opacity: 1;
+}
+
+.game-schedule-wizard textarea.game-schedule-input {
+  min-height: 64px;
+  resize: vertical;
+}
+
+.game-schedule-wizard .game-schedule-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: start;
+  min-height: 60px;
+}
+
+.game-schedule-link strong {
+  display: block;
+  font: italic 800 16px/1.2 var(--schedule-display);
+}
+
+.game-schedule-station-card > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+
+.game-schedule-station-card > img {
+  flex: none;
+}
+
+.game-schedule-wizard .game-schedule-station-card:disabled {
+  border-color: #dfe2e8;
+  background: #eef0f4;
+  color: #606574;
+  cursor: not-allowed;
+}
+
+.game-schedule-station-details {
+  display: grid;
+  min-width: 0;
+}
+
+.game-schedule-station-card strong {
+  font:
+    700 15px/1 "LK Create Dewi",
+    sans-serif;
+  letter-spacing: 0.01em;
+}
+
+.game-schedule-link small,
+.game-schedule-option small {
+  display: block;
+  color: var(--schedule-muted);
+}
+
+.game-schedule-station-card small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font:
+    500 12px/1.48 "Inter Display",
+    Inter,
+    sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.game-schedule-station-card .game-schedule-station-meta {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.game-schedule-formats,
+.game-schedule-durations,
+.game-schedule-times,
+.game-schedule-courts,
+.game-schedule-levels,
+.game-schedule-visibility {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.game-schedule-formats {
+  --schedule-chip-height: 34px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.game-schedule-settings {
+  gap: 16px;
+}
+
+.game-schedule-settings-section {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.game-schedule-settings-section:has(> .game-schedule-courts) {
+  gap: 12px;
+}
+
+.game-schedule-settings-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.game-schedule-settings-row > span {
+  color: var(--schedule-muted);
+  font: inherit;
+  font-size: 13px;
+}
+
+.game-schedule-durations {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.game-schedule-wizard
+  :is(.game-schedule-formats, .game-schedule-durations, .game-schedule-times, .game-schedule-courts)
+  button {
+  border: 1px solid var(--schedule-line);
+  border-radius: 12px;
+  padding: 6px;
+  background: var(--schedule-paper);
+  font:
+    500 14px/1.2 "Inter Display",
+    Inter,
+    sans-serif;
+}
+
+.game-schedule-wizard :is(.game-schedule-formats, .game-schedule-durations, .game-schedule-times) button {
+  position: relative;
+  min-height: var(--schedule-chip-height, 32px);
+  border-radius: 12px;
+  padding: 4px 14px;
+  white-space: nowrap;
+}
+
+.game-schedule-wizard
+  :is(.game-schedule-formats, .game-schedule-durations, .game-schedule-times)
+  button::after {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 50%;
+  block-size: var(--schedule-chip-hit-height, 44px);
+  transform: translateY(-50%);
+  content: "";
+}
+
+.game-schedule-wizard :is(.game-schedule-formats, .game-schedule-durations) button[aria-pressed="true"] {
+  border-color: var(--schedule-ink);
+  background: var(--schedule-ink);
+  color: #fff;
+}
+
+.game-schedule-wizard :is(.game-schedule-times, .game-schedule-courts) button[aria-pressed="true"] {
+  border-color: var(--schedule-accent);
+  color: var(--schedule-accent);
+  background: var(--schedule-pale);
+}
+
+.game-schedule-days {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: -4px;
+  padding: 4px;
+}
+
+.game-schedule-days::-webkit-scrollbar {
+  display: none;
+}
+
+.game-schedule-month-group {
+  display: grid;
+  flex: none;
+  gap: 6px;
+}
+
+.game-schedule-month {
+  position: sticky;
+  inset-inline-start: 0;
+  justify-self: start;
+  color: var(--schedule-muted);
+  font-size: 13px;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.game-schedule-month-dates {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 44px;
+  gap: 8px;
+}
+
+.game-schedule-wizard .game-schedule-days button {
+  display: grid;
+  width: 100%;
+  min-height: 48px;
+  align-content: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid color-mix(in srgb, var(--schedule-line) 76%, var(--schedule-paper));
+  border-radius: 9px;
+  background: var(--schedule-paper);
+  color: var(--schedule-ink);
+  font:
+    600 18px/1.2 "Inter Display",
+    Inter,
+    sans-serif;
+}
+
+.game-schedule-days button strong {
+  font-weight: inherit;
+}
+
+.game-schedule-days button small {
+  color: var(--schedule-muted);
+  font:
+    400 13px/18px "Inter Display",
+    Inter,
+    sans-serif;
+  text-transform: capitalize;
+}
+
+.game-schedule-wizard .game-schedule-days button[aria-pressed="true"] {
+  border-color: var(--schedule-accent);
+  background: var(--schedule-accent);
+  color: var(--schedule-paper);
+}
+
+.game-schedule-days button[aria-pressed="true"] small {
+  color: inherit;
+}
+
+.game-schedule-times {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.game-schedule-times:has(> :nth-child(5)) {
+  --schedule-chip-hit-height: 40px;
+}
+
+.game-schedule-wizard .game-schedule-courts .game-schedule-pick > :first-child {
+  border-radius: 16px;
+  min-height: 56px;
+  padding: 8px 16px;
+  font:
+    600 15px/1.2 "Inter Display",
+    Inter,
+    sans-serif;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.game-schedule-courts .game-schedule-pick strong {
+  font-weight: inherit;
+}
+
+.game-schedule-courts .game-schedule-pick small {
+  display: block;
+  margin-top: 2px;
+  color: var(--schedule-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.game-schedule-wizard .game-schedule-courts .game-schedule-pick:has(> button + button) > :first-child {
+  padding-inline-end: 36px;
+}
+
+.game-schedule-wizard .game-schedule-times .game-schedule-pick > button[aria-pressed="true"] {
+  background: var(--schedule-accent);
+  border-color: var(--schedule-accent);
+  color: #fff;
+}
+
+.game-schedule-wizard .game-schedule-courts button[aria-pressed="true"] {
+  background: var(--schedule-paper);
+  box-shadow: inset 0 0 0 0.5px var(--schedule-accent);
+  color: var(--schedule-ink);
+}
+
+.game-schedule-pick {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.game-schedule-pick > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.game-schedule-wizard .game-schedule-pick > button + button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 36px;
+  min-height: auto;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--schedule-accent);
+  font-style: normal;
+  z-index: 1;
+}
+
+.game-schedule-wizard .game-schedule-times .game-schedule-pick:has(> button + button) > :first-child {
+  padding-inline: 4px 24px;
+}
+
+.game-schedule-wizard .game-schedule-times .game-schedule-pick > button + button {
+  width: 24px;
+  color: #fff;
+}
+
+.game-schedule-wizard .game-schedule-payer-card {
+  padding: 12px 16px 14px;
+}
+
+.game-schedule-payers {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+}
+
+.game-schedule-payers legend {
+  padding: 0;
+  margin-bottom: 12px;
+}
+
+.game-schedule-option {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 5px 10px;
+  align-items: start;
+  min-width: 0;
+  padding: 14px 12px;
+  border: 1px solid var(--schedule-line);
+  border-radius: 14px;
+  background: var(--schedule-paper);
+}
+
+.game-schedule-option:has(input:checked),
+.game-schedule-payment-row--primary {
+  border-color: var(--schedule-accent);
+  background: var(--schedule-pale);
+  box-shadow: inset 0 0 0 0.5px var(--schedule-accent);
+}
+
+.game-schedule-option input {
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  accent-color: var(--schedule-accent);
+}
+
+.game-schedule-option small {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.game-schedule-option > strong {
+  align-self: center;
+  max-width: 90px;
+  text-align: right;
+}
+
+.game-schedule-payers .game-schedule-option {
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px;
+  border-radius: 22px;
+  cursor: pointer;
+}
+
+.game-schedule-payers .game-schedule-option:has(input:checked) {
+  background: var(--schedule-paper);
+}
+
+.game-schedule-option:has(input:focus-visible) {
+  outline: 2px solid var(--schedule-accent);
+  outline-offset: 2px;
+}
+
+.game-schedule-payers input {
+  width: 22px;
+  height: 22px;
+}
+
+.game-schedule-payer-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.game-schedule-payer-line > strong:first-child {
+  font:
+    700 15px/1.2 "LK Create Dewi",
+    sans-serif;
+}
+
+.game-schedule-payers .game-schedule-payer-copy > small {
+  margin-block-start: 4px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.game-schedule-payers .game-schedule-payer-copy > .game-schedule-payer-benefits {
+  display: grid;
+  gap: 4px;
+  margin-block-start: 12px;
+}
+
+.game-schedule-payer-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--schedule-line);
+  color: #6145b6;
+  font-size: 12px;
+}
+
+.game-schedule-payers .game-schedule-option:last-child .game-schedule-payer-note {
+  color: #545b69;
+}
+
+.game-schedule-payer-note svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.game-schedule-payer-price,
+.game-schedule-payer-benefits .game-schedule-payer-line > span {
+  text-align: end;
+}
+
+.game-schedule-payer-price {
+  color: var(--schedule-accent);
+  font:
+    600 16px/1.2 "Inter Display",
+    Inter,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.game-schedule-payer-benefits .schedule-amount {
+  font-weight: 700;
+}
+
+.game-schedule-primary {
+  min-height: 46px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--schedule-accent);
+  color: #fff;
+  font: italic 800 13px/1.4 var(--schedule-display);
+  cursor: pointer;
+}
+
+.game-schedule-primary:disabled {
+  background: #d0d3d7;
+  cursor: not-allowed;
+}
+
+.game-schedule-continue {
+  display: grid;
+  width: 100%;
+  min-height: 64px;
+  gap: 4px;
+  place-content: center;
+  border-radius: 16px;
+  text-align: center;
+  font:
+    600 16px/1.25 "Inter Display",
+    Inter,
+    sans-serif;
+}
+
+.game-schedule-continue:not(:disabled) {
+  position: sticky;
+  bottom: max(8px, env(safe-area-inset-bottom));
+  z-index: 1;
+}
+
+.game-schedule-continue span {
+  font:
+    400 13px/18px "Inter Display",
+    sans-serif;
+}
+
+.game-schedule-continue:disabled span,
+.game-schedule-empty {
+  color: var(--schedule-muted);
+}
+
+.game-schedule-wizard .game-schedule-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  min-height: 100px;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  font-size: 12px;
+  letter-spacing: 0.01em;
+}
+
+.game-schedule-summary > span {
+  color: var(--schedule-muted);
+  font-size: 12px;
+}
+
+.game-schedule-summary > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+
+.game-schedule-summary svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.game-schedule-summary .game-schedule-level-icon {
+  width: 14px;
+}
+
+.game-schedule-level-range {
+  white-space: nowrap;
+}
+
+.game-schedule-level-mark {
+  display: inline-grid;
+  grid-template:
+    "letter plus" 0.5em
+    "letter step" 0.5em / auto auto;
+  align-items: center;
+  justify-items: center;
+  vertical-align: -0.08em;
+  line-height: 1;
+}
+
+.game-schedule-level-mark > span {
+  grid-area: letter;
+}
+
+.game-schedule-level-mark :is(sup, sub) {
+  font-size: 0.67em;
+  line-height: 1;
+}
+
+.game-schedule-level-mark sup {
+  grid-area: plus;
+  align-self: end;
+  transform: translateY(-0.16em);
+}
+
+.game-schedule-level-mark sub {
+  grid-area: step;
+  align-self: start;
+  transform: translateY(0.16em);
+}
+
+.game-schedule-summary > :nth-child(even) {
+  justify-self: end;
+  text-align: end;
+}
+
+.game-schedule-summary strong {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.game-schedule-wizard .game-schedule-summary button {
+  padding: 0;
+  color: var(--schedule-accent);
+  font: inherit;
+  font-weight: 600;
+}
+
+.game-schedule-wizard .game-schedule-summary button:disabled {
+  cursor: not-allowed;
+}
+
+.game-schedule-review {
+  gap: 20px;
+}
+
+.game-schedule-levels {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--schedule-line);
+  border-radius: 14px;
+  background: var(--schedule-paper);
+  box-shadow: 0 0 0 5px var(--schedule-pale);
+}
+
+.game-schedule-wizard .game-schedule-levels button {
+  position: relative;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0;
+  font:
+    italic 700 14px/1.2 "LK Create Dewi",
+    sans-serif;
+}
+
+.game-schedule-wizard .game-schedule-levels button + button {
+  border-inline-start: 1px solid var(--schedule-line);
+}
+
+.game-schedule-levels :is(button, .game-schedule-level-fill)::before,
+.game-schedule-levels :is(button, .game-schedule-level-fill)::after {
+  position: absolute;
+  inset-inline: 0;
+  height: 8px;
+  background:
+    linear-gradient(currentColor, currentColor) 25% 0 / 1px 4px no-repeat,
+    linear-gradient(currentColor, currentColor) 50% 0 / 1px 8px no-repeat,
+    linear-gradient(currentColor, currentColor) 75% 0 / 1px 4px no-repeat;
+  opacity: 0.23;
+  pointer-events: none;
+  content: "";
+}
+
+.game-schedule-levels :is(button, .game-schedule-level-fill)::before {
+  inset-block-start: 0;
+}
+
+.game-schedule-levels :is(button, .game-schedule-level-fill)::after {
+  inset-block-end: 0;
+  transform: scaleY(-1);
+}
+
+.game-schedule-wizard .game-schedule-levels--quarters button[aria-pressed="true"] {
+  background: transparent;
+  color: var(--schedule-ink);
+}
+
+.game-schedule-level-fill {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--schedule-accent);
+  color: var(--schedule-paper);
+  pointer-events: none;
+}
+
+.game-schedule-wizard .game-schedule-levels button:focus-visible {
+  z-index: 1;
+  outline-offset: -3px;
+}
+
+.game-schedule-wizard .game-schedule-levels button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--schedule-paper);
+}
+
+.game-schedule-wizard .game-schedule-levels--quarters button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--schedule-ink);
+}
+
+.game-schedule-visibility .game-schedule-option {
+  grid-template-columns: 22px minmax(0, 1fr);
+  min-height: 64px;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 16px;
+  cursor: pointer;
+}
+
+.game-schedule-visibility .game-schedule-option input {
+  width: 22px;
+  height: 22px;
+}
+
+.game-schedule-review :is(.game-schedule-option > span, .game-schedule-review-field) > strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.game-schedule-review .game-schedule-option small {
+  color: var(--schedule-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  margin-block-start: 4px;
+}
+
+@media (max-width: 350px) {
+  .game-schedule-wizard:not(.game-schedule-wizard--settings) {
+    --schedule-inline-padding: 12px;
+  }
+  .game-schedule-wizard .game-schedule-payer-card,
+  .game-schedule-payers .game-schedule-option {
+    padding-inline: 10px;
+  }
+
+  .game-schedule-payers .game-schedule-option {
+    gap: 8px;
+  }
+}
+
+.game-schedule-wizard .game-schedule-pick > button.schedule-outdoor {
+  right: 38px;
+  color: var(--schedule-accent);
+  background: white;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+}
+
+.game-schedule-wizard .schedule-info {
+  display: block;
+  margin: 12px auto 0;
+  color: var(--schedule-accent);
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+.game-schedule-review .team-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--schedule-line);
+  border-radius: 16px;
+  background: var(--schedule-paper);
+  box-shadow: none;
+}
+
+.game-schedule-review :is(.game-card-title, .game-publish-field-label) {
+  font:
+    600 16px/1.25 "Inter Display",
+    sans-serif;
+  color: var(--schedule-ink);
+}
+
+.game-schedule-review .game-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--schedule-line);
+  border-radius: 14px;
+  background: var(--schedule-paper);
+  font: inherit;
+  color: inherit;
+}
+
+.game-schedule-review .game-autopublish-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+}
+
+.game-schedule-review .game-autopublish-card {
+  position: relative;
+  min-width: 0;
+  max-width: none;
+  box-shadow: none;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--schedule-line);
+  border-radius: 16px;
+}
+
+.game-schedule-review .game-autopublish-card-avatar {
+  width: 32px;
+  height: 32px;
+  margin: 0;
+}
+
+.game-schedule-review .game-autopublish-card-name {
+  display: block;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  font:
+    600 13px/1.35 "Inter Display",
+    sans-serif;
+  color: var(--schedule-ink);
+  text-align: left;
+}
+
+.game-schedule-review .game-autopublish-card-check {
+  position: relative;
+  inset: auto;
+  order: 3;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+}
+
+.game-schedule-review .game-autopublish-card.is-selected,
+.game-schedule-review .game-payment-choice-card.selected {
+  border-color: var(--schedule-accent);
+  background: var(--schedule-pale);
+  color: var(--schedule-ink);
+}
+
+.game-schedule-review .game-payment-choice-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--schedule-line);
+  border-radius: 16px;
+  padding: 12px;
+  background: var(--schedule-paper);
+  color: var(--schedule-ink);
+  text-align: left;
+  font: inherit;
+}
+
+.game-schedule-review .game-payment-choice-copy strong {
+  font:
+    600 15px/1.2 "Inter Display",
+    sans-serif;
+}
+
+.game-schedule-review .game-payment-choice-copy > span {
+  color: var(--schedule-muted);
+  font:
+    400 13px/18px "Inter Display",
+    sans-serif;
+}
+
+.game-schedule-review .game-payment-stack .game-submit-inline {
+  position: static;
+  margin: 0;
+  padding: 14px;
+  width: 100%;
+  min-height: 46px;
+  border-radius: 16px;
+  background: var(--schedule-accent);
+  color: white;
+  font:
+    600 15px/1.25 "Inter Display",
+    sans-serif;
+  transform: none;
+}
+
+.game-schedule-review .game-submit-inline:disabled {
+  background: #d0d3d7;
+}
+
+.game-schedule-review .game-submit-inline .game-submit-meta {
+  display: none;
+}
+.game-schedule-review .game-promo-trigger {
+  color: var(--schedule-accent);
+  text-decoration: underline;
+}
+
+.game-schedule-review .game-autopublish-card:has(input:focus-visible) {
+  outline: 2px solid var(--schedule-accent);
+}
+
+.game-schedule-review .game-autopublish-card-avatar--square img {
+  padding: 0;
+}
+
+.game-schedule-review .game-submit-inline .game-submit-main {
+  text-wrap: balance;
+  font: inherit;
+  width: 100%;
+  text-align: center;
+}
+
+.game-schedule-wizard .game-schedule-station-card:disabled,
+.game-schedule-wizard .game-schedule-continue:disabled {
+  opacity: 0.58;
+}
+
+.schedule-invitation summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 16px;
+  list-style: none;
+}
+
+.schedule-invitation summary::after {
+  content: "⌄";
+  float: right;
+}
+
+.schedule-invitation[open] summary::after {
+  transform: rotate(180deg);
+}
+
+.schedule-invitation p {
+  padding-top: 12px;
+  color: var(--schedule-muted);
+}
+
+.game-schedule-review .game-payment-stack {
+  display: grid;
+  padding: 14px 16px;
+  min-width: 0;
+  gap: 12px;
+  background: white;
+  border: 1px solid var(--schedule-line);
+  border-radius: 16px;
+}
+.game-schedule-review .game-create-payment-method-card:has(+ .game-payment-stack) {
+  border-radius: 16px 16px 0 0;
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.game-schedule-review .game-create-payment-method-card + .game-payment-stack {
+  border-radius: 0 0 16px 16px;
+  border-top: 0;
+  margin-top: -20px;
+}
+.game-schedule-review .schedule-total {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 12px;
+  border-radius: 16px;
+  border-color: var(--schedule-accent);
+  background: var(--schedule-pale);
+}
+.game-schedule-wizard .schedule-quote {
+  display: flex;
+  flex: 1;
+  justify-content: space-between;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.game-schedule-review .schedule-quote {
+  font:
+    600 15px/1.2 "Inter Display",
+    sans-serif;
+}
+.game-schedule-wizard .schedule-amount {
+  flex: none;
+  color: var(--schedule-ink);
+  text-align: right;
+}
+.game-schedule-review .selected .schedule-amount {
+  color: var(--schedule-accent);
+}
+.game-schedule-review .game-payment-choice-card {
+  min-height: 48px;
+}
+.game-schedule-review .game-payment-choice-card .game-payment-choice-copy {
+  flex: 1;
+}
+.game-schedule-review .game-payment-choice-card .game-payment-choice-radio {
+  flex-shrink: 0;
+}
+.game-schedule-review .game-publish-field-label {
+  font-size: 15px;
+}
+.game-schedule-review .game-autopublish-panel-meta,
+.game-schedule-review .schedule-terms {
+  font:
+    400 13px/18px "Inter Display",
+    sans-serif;
+  color: var(--schedule-muted);
+}
+.schedule-terms summary {
+  padding-block: 8px;
+  cursor: pointer;
+}
+.game-schedule-review .game-autopublish-card-avatar,
+.game-schedule-review .game-autopublish-card-avatar-image,
+.game-schedule-review .game-autopublish-card-avatar-fallback {
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.game-schedule-review .schedule-quote small {
+  display: block;
+  margin-top: 4px;
+  color: var(--schedule-muted);
+  font:
+    400 13px/18px "Inter Display",
+    sans-serif;
+}
+
+.game-schedule-review .game-payment-choice-card[aria-pressed="true"] .game-payment-choice-radio {
+  border-color: var(--schedule-accent);
+}
+
+.game-schedule-review .game-payment-choice-card[aria-pressed="true"] .game-payment-choice-radio::after {
+  background: var(--schedule-accent);
+}
+
+.game-schedule-settings-row .schedule-level-selection {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.game-schedule-wizard .schedule-unrated {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -8px -8px -8px 0;
+  color: var(--schedule-muted);
+}
+
+.game-schedule-review .schedule-community-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  color: var(--schedule-accent);
+  font-weight: 600;
+}
+
+.schedule-community-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}

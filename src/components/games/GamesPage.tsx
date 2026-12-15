@@ -1,3 +1,9 @@
+import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
+import { hasScheduleDiscount, schedulePriceLabels } from "./schedule/priceLabels";
+import { ClubPicker, CommunityPublicationList, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote, ScheduleShare } from "./schedule/Schedule";
+import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
+import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
+import { GamePayerChoice, MatrixPaymentOptions, gameOffers, GameOfferAction, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
 import joinSkin from "./booking-join.css?inline";
 import createSkin from "./booking-create.css?inline";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
@@ -223,7 +229,7 @@ type GamePaymentMode = "self" | "split";
 type SplitShareCount = 2 | 4;
 type SplitCheckoutMode = "subscription" | "one_time";
 
-const RATING_LABELS = ["D", "D+", "C", "C+", "B", "B+", "A"];
+const RATING_LABELS: string[] = [...LEVELS];
 const PRECISE_RATING_GRADE_OPTIONS = ["D", "C", "B", "A"] as const;
 const PRECISE_RATING_LEVEL_OPTIONS = [0, 1, 2, 3, 4] as const;
 
@@ -6763,14 +6769,23 @@ export default function GamesPage({
   const publicCreatePreciseRatingSummaryValue = publicCreatePreciseRatingTouched
     ? `${formatPreciseRatingBoundLabel(publicCreatePreciseRatingRange.min)} — ${formatPreciseRatingBoundLabel(publicCreatePreciseRatingRange.max)}`
     : `${publicCreateMinRatingLabel} — ${publicCreateMaxRatingLabel}`;
+  // Only the public CREATE route uses the schedule. Other entries keep the original screens.
+  const scheduleView = import.meta.env.VITE_LK1_CREATE_SCHEDULE === "1"
+    && usePublicCreateWizard && !subscriptionUsageShadowEnabled;
+  const [selectedQuarters, setSelectedQuarters] = useState<QuarterRange | null>(null);
+  const scheduleRange = selectedQuarters ?? wholeLevels(minRating, maxRating);
   const publicCreatePreciseRatingMetadata = useMemo(
-    () => buildPreciseRatingMetadataFields(
-      Boolean(usePublicCreateWizard && effectiveRatingGame),
-      publicCreatePreciseRatingRange,
-      publicCreatePreciseRatingTouched,
-    ),
+    () => scheduleView && effectiveRatingGame && selectedQuarters
+      ? scheduleRatingMetadata(selectedQuarters)
+      : buildPreciseRatingMetadataFields(
+          Boolean(usePublicCreateWizard && effectiveRatingGame),
+          publicCreatePreciseRatingRange,
+          publicCreatePreciseRatingTouched,
+        ),
     [
       effectiveRatingGame,
+      scheduleView,
+      selectedQuarters,
       publicCreatePreciseRatingRange,
       publicCreatePreciseRatingTouched,
       usePublicCreateWizard,
@@ -6788,6 +6803,24 @@ export default function GamesPage({
       return isSamePreciseRatingRange(current, nextRange) ? current : nextRange;
     });
   }, []);
+
+  const disableScheduleRating = () => {
+    publicCreateRatingRangeTouchedRef.current = true;
+    publicCreateDefaultRatingRangeAppliedRef.current = true;
+    setRatingGame(false);
+  };
+
+  const chooseScheduleLevel = (index: number) => {
+    const next = ratingGame ? changeQuarterRange(scheduleRange, index) : wholeLevels(index, index);
+    publicCreateRatingRangeTouchedRef.current = true;
+    publicCreateDefaultRatingRangeAppliedRef.current = true;
+    setRatingGame(true);
+    setSelectedQuarters(next);
+    applyPublicCreateCoarseRatingRange(
+      Math.floor(next.from / QUARTERS_PER_LEVEL),
+      Math.floor(next.to / QUARTERS_PER_LEVEL),
+    );
+  };
 
   const handlePublicCreateRatingSegmentSelect = useCallback((index: number) => {
     publicCreateRatingRangeTouchedRef.current = true;
@@ -7269,7 +7302,24 @@ export default function GamesPage({
         return null;
     }
   };
-  const publicCreateNeedsSplitSubscriptionSelection = Boolean(
+  const [createOfferCheck, setCreateOfferCheck] = useState<OfferCheck | null>(null);
+  const [createOffer, setCreateOffer] = useState<GameOffer | null>(null);
+  const matrixCheckout = matrixCreate && !subscriptionUsageShadowEnabled;
+  const selectedOffer = matrixCheckout && splitPaymentSelected && !gameCreationPending ? createOffer : null;
+  const offers = gameOffers(createOfferCheck, splitShareAmount, duration,
+    Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length));
+  const matrixSelectedId = splitPaymentSelected && splitCheckoutMode === "subscription"
+    ? selectedSplitSubscriptionId ?? undefined : null;
+  const hideFullSharePrice = scheduleView && splitPaymentSelected && !gameCreationPending
+    && !splitSubscriptionsLoading && !splitSubscriptionsError
+    && hasScheduleDiscount(splitShareAmount, splitSubscriptionPaymentOptions, publicSplitPricePreview.bySubscriptionId);
+  // A full-price selection made before the preview arrived must not be submitted once hidden.
+  const hiddenOneTimeSelection = hideFullSharePrice && splitCheckoutMode === "one_time";
+  const matrixQuoteMissing = matrixCheckout && splitPaymentSelected && !gameCreationPending
+    && splitCheckoutMode === "subscription" && (splitSubscriptionsLoading || !matrixSelectedId
+      || !splitSubscriptionPaymentOptions.some(option => option.subscriptionId === matrixSelectedId)
+      || publicSplitPricePreview.bySubscriptionId[matrixSelectedId]?.state !== "available");
+  const publicCreateNeedsSplitSubscriptionSelection = hiddenOneTimeSelection || Boolean(
     usePublicCreateWizard
     && splitPaymentSelected
     && splitCheckoutMode === "subscription"
@@ -7282,7 +7332,9 @@ export default function GamesPage({
       : undefined,
   );
   const publicCreateSubscriptionSubmitTitle = publicCreateSurchargeMinor != null
-    ? `Создать игру по подписке с доплатой ${formatPrice(publicCreateSurchargeMinor / 100)} ₽`
+    ? scheduleView
+      ? `Создать игру по подписке за ${formatPrice(publicCreateSurchargeMinor / 100)} ₽`
+      : `Создать игру по подписке с доплатой ${formatPrice(publicCreateSurchargeMinor / 100)} ₽`
     : "Создать игру по подписке";
   const publicCreateFinalSubmitTitle = loadingPay
     ? gamePreparationStage === "profile"
@@ -7308,6 +7360,7 @@ export default function GamesPage({
         : "Создать игру"
     );
   const loadSplitSubscriptions = useCallback(async () => {
+    setCreateOfferCheck(null);
     const requestId = splitSubscriptionRequestRef.current + 1;
     splitSubscriptionRequestRef.current = requestId;
     const auth = readAuthToken();
@@ -7345,7 +7398,9 @@ export default function GamesPage({
         duration,
         selectedDate ? formatDateLocalIso(selectedDate) : null,
       ));
-      const discovered = discoverResidencyGameSubscriptions(result.data, ordinary, isCurrent);
+      const discovered = discoverResidencyGameSubscriptions(result.data, ordinary, isCurrent, {
+        onNoPlans: () => setCreateOfferCheck({ isCurrent }),
+      });
       const eligibleNameKeys = new Set(
         ordinary
           .map((item) => normalizeComparableId(item.subscriptionId))
@@ -8617,9 +8672,9 @@ export default function GamesPage({
         );
         const balanceLabel = subscription.residencyGameCandidate ? "Скидка без списания посещения"
           : formatSplitSubscriptionValidityLabel(subscription, name) || "срок уточняется";
-        return { subscriptionId, name, balanceLabel };
+        return { subscriptionId, name, balanceLabel, residencyGameCandidate: Boolean(subscription.residencyGameCandidate) };
       })
-      .filter((item): item is { subscriptionId: string; name: string; balanceLabel: string } => Boolean(item))
+      .filter(item => item !== null)
   ), [detailsSplitSubscriptions, detailsSplitSubscriptionNamesById]);
   // Roster/status refreshes replace the record object without changing subscription
   // eligibility. Keep the load context stable until actual game conditions change.
@@ -8647,7 +8702,9 @@ export default function GamesPage({
     detailsSplitPaymentMetadata?.directionId,
     detailsSplitPaymentMetadata?.vivaDirectionId,
   ]);
+  const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
   const loadDetailsSplitSubscriptions = useCallback(async () => {
+    setJoinOfferCheck(null);
     if (subscriptionUsageShadowEnabled || !profileId) {
       detailsSplitSubscriptionRequestRef.current += 1;
       setDetailsSplitSubscriptionsLoading(false);
@@ -8672,7 +8729,9 @@ export default function GamesPage({
         return;
       }
 
-      const subscriptionsResult = await fetchJoinSubscriptions();
+      const subscriptionsResult = await fetchJoinSubscriptions(() => {
+        if (isCurrent()) setJoinOfferCheck({ isCurrent });
+      });
       if (!isCurrent()) return;
       if (subscriptionsResult.error) {
         setDetailsSplitSubscriptions([]);
@@ -8696,7 +8755,7 @@ export default function GamesPage({
         ]),
         studioId,
       ));
-      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { activeOnly: true }, subscriptionsResult.latest);
+      const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { forJoin: true }, subscriptionsResult.latest);
       setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
@@ -11816,6 +11875,7 @@ export default function GamesPage({
   ), []);
 
   const handleCreateSubmit = useCallback(() => {
+    if (hiddenOneTimeSelection) return;
     if (subscriptionUsageShadowEnabled) {
       void previewSubscriptionUsageShadow(subscriptionUsageShadowCreatePreview);
       return;
@@ -11842,6 +11902,7 @@ export default function GamesPage({
     }
     void handleMasterServicePay();
   }, [
+    hiddenOneTimeSelection,
     gameCreationPending,
     splitPaymentSelected,
     splitCheckoutMode,
@@ -15218,6 +15279,38 @@ export default function GamesPage({
   }
 
   if (step === "place") {
+    const stationMap = mapOpen && (
+      <div className="game-map">
+        <div ref={mapHostRef} className="game-map-canvas"></div>
+        <button
+          className="game-map-locate"
+          onClick={requestUserLocation}
+          type="button"
+          disabled={locatingUser}
+        >
+          {locatingUser ? "Ищем вас..." : "Мое местоположение"}
+        </button>
+        {mapLoading && <div className="game-map-overlay">Загружаем карту...</div>}
+        {!mapLoading && mapError && <div className="game-map-overlay">{mapError}</div>}
+        {!mapLoading && !mapError && mapStudios.length === 0 && !userLocation && (
+          <div className="game-map-overlay">Координаты станций не найдены</div>
+        )}
+        {geocodeLoading && !mapError && (
+          <div className="game-map-hint">Уточняем координаты...</div>
+        )}
+        {userLocationError && !mapError && (
+          <div className="game-map-hint game-map-hint-error">{userLocationError}</div>
+        )}
+      </div>
+    );
+    if (scheduleView) {
+      return (
+        <ClubPicker cities={studiosByCity} search={studiosQuery} onSearch={setStudiosQuery}
+          loading={loadingStudios} error={studiosError} back={onBack}
+          choose={station => { setStudio(station); setStep("time"); }}
+          map={stationMap} mapOpen={mapOpen} toggleMap={() => setMapOpen(prev => !prev)} />
+      );
+    }
     return (
       <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-place-step">
         {matrixCreate && <style>{createSkin}</style>}
@@ -15251,30 +15344,7 @@ export default function GamesPage({
               <span className="game-card-arrow">›</span>
             </div>
           </button>
-          {mapOpen && (
-            <div className="game-map">
-              <div ref={mapHostRef} className="game-map-canvas"></div>
-              <button
-                className="game-map-locate"
-                onClick={requestUserLocation}
-                type="button"
-                disabled={locatingUser}
-              >
-                {locatingUser ? "Ищем вас..." : "Мое местоположение"}
-              </button>
-              {mapLoading && <div className="game-map-overlay">Загружаем карту...</div>}
-              {!mapLoading && mapError && <div className="game-map-overlay">{mapError}</div>}
-              {!mapLoading && !mapError && mapStudios.length === 0 && !userLocation && (
-                <div className="game-map-overlay">Координаты станций не найдены</div>
-              )}
-              {geocodeLoading && !mapError && (
-                <div className="game-map-hint">Уточняем координаты...</div>
-              )}
-              {userLocationError && !mapError && (
-                <div className="game-map-hint game-map-hint-error">{userLocationError}</div>
-              )}
-            </div>
-          )}
+          {stationMap}
         </div>
 
         <div className="game-section">
@@ -15320,7 +15390,129 @@ export default function GamesPage({
     );
   }
 
+  const createPriceDisplay = scheduleView
+    ? { bySubscriptionId: schedulePriceLabels(publicSplitPricePreview.bySubscriptionId, duration) }
+    : publicSplitPricePreview;
+  const scheduleCourtPrice = loadingSlotPrice ? "…"
+    : promoPricePreview === 0 ? "0 ₽"
+    : paymentAmount != null && paymentAmount > 0 ? formatPrice(paymentAmount) + " ₽" : "— ₽";
+  const scheduleDate = selectedDateChipLabel ?? "";
+  const scheduleWhen = scheduleDate + " · " + (time ? time + "–" + addMinutesToTime(time, duration) : duration + " мин");
+  const scheduleSummary = {
+    station: studio?.name ?? "",
+    court: selectedCourt?.name,
+    when: scheduleWhen,
+    format: hasCompleteTimeSelection ? (splitPaymentSelected ? "Каждый за себя" : "Весь корт") : selectedGameFormatLabel,
+    level: scheduleView && hasCompleteTimeSelection && !isSinglesGame
+      ? ratingGame ? <LevelRange range={quarterRangeDisplay(scheduleRange)} /> : "Без уровня"
+      : undefined,
+    visibility: hasCompleteTimeSelection ? (isPrivate ? "Приватная" : "Открытая") : undefined,
+  };
   if (step === "time") {
+    const scheduleDialogs = (
+      <>
+        <Modal
+          isOpen={outdoorCourtHintOpen}
+          onClose={() => {
+            setOutdoorCourtHintOpen(false);
+          }}
+          title="Уличные корты"
+        >
+          <div className="game-outdoor-court-hint">
+            Открытые корты находятся на улице. Просьба приезжать на 10 минут раньше, по сравнению
+            с обычными кортами, чтобы начать играть вовремя.
+          </div>
+        </Modal>
+
+        <Modal
+          isOpen={splitSubscriptionInfoModalOpen}
+          onClose={() => {
+            setSplitSubscriptionInfoModalOpen(false);
+          }}
+          title="Подписка"
+          variant="dialog"
+        >
+          <div className="find-game-friendly-modal">
+            <p className="find-game-friendly-modal-text">Оплатить участие можно по летней подписке.</p>
+            <button
+              type="button"
+              className="section-cta"
+              onClick={() => {
+                navigateToExternalUrl(PUBLIC_CREATE_SUBSCRIPTION_INFO_URL);
+              }}
+            >
+              Узнать подробнее
+            </button>
+            <SummerSubscriptionGallery />
+          </div>
+        </Modal>
+      </>
+    );
+    if (scheduleView) {
+      return (
+        <div className="game-schedule-wizard game-schedule-wizard--settings">
+          <ScheduleHeader title="Дата и время" back={() => setStep("place")} summary={scheduleSummary} />
+          <Schedule format={resolvedGameFormat} onFormat={setGameFormat}
+            doubles={!loadingStudioGameModes && supportsDoublesMode}
+            singles={!loadingStudioGameModes && supportsSinglesMode}
+            duration={duration} onDuration={setDuration}
+            dates={dates} dateIndex={dateIndex} dateRef={timeDateRowRef}
+            onDate={index => { setDateIndex(index); setTime(null); }}
+            time={time} times={availableTimeSlots} onTime={setTime} endTime={addMinutesToTime}
+            clearTime={resetSelectedTime} courts={availableCourts} courtId={courtId}
+            onCourt={setCourtId} clearCourt={resetSelectedCourt} outdoor={isOutdoorCourtName}
+            explainOutdoor={() => setOutdoorCourtHintOpen(true)}
+            loading={loadingTimeslots || loadingStudioGameModes} error={timeslotsError}
+            empty={noFormatSlots ? "На выбранную дату нет свободных слотов для игры " + selectedGameFormatLabel
+              : noDurationSlots ? "Для выбранной продолжительности нет свободных слотов"
+              : noTimeSlotsForSelection ? "Нет доступного времени для выбранного корта"
+              : noCourtsForSelection ? "Нет доступных кортов для выбранного времени" : null}
+            when={scheduleWhen} disabled={isContinueDisabled()}
+            next={() => { if (!isContinueDisabled()) setStep("create"); }}>
+            {canProceedToPayment && (
+              <div className="game-schedule-card game-schedule-payer-card">
+                <fieldset className="game-schedule-payers">
+                  <legend className="game-schedule-settings-heading">Кто оплачивает корт?</legend>
+                  {splitPaymentAvailable && (
+                    <label className="game-schedule-option">
+                      <input type="radio" name="game-schedule-payer" checked={splitPaymentSelected}
+                        onChange={() => { setCreateOffer(null); setPaymentMode("split"); }} />
+                      <ScheduleShare
+                        duration={duration}
+                        share={loadingSlotPrice ? null : splitShareAmount}
+                        loading={splitSubscriptionsLoading}
+                        options={splitSubscriptionPaymentOptions}
+                        previews={createPriceDisplay.bySubscriptionId}
+                        joiners={publicCreateJoinersPillLabel}
+                      />
+                    </label>
+                  )}
+                  <label className="game-schedule-option">
+                    <input type="radio" name="game-schedule-payer" checked={!splitPaymentSelected}
+                      onChange={() => { setCreateOffer(null); setPaymentMode("self"); setIsPrivate(false); }} />
+                    <span className="game-schedule-payer-copy">
+                      <span className="game-schedule-payer-line">
+                        <strong>Весь корт</strong>
+                        <strong className="game-schedule-payer-price">
+                          {scheduleCourtPrice}
+                        </strong>
+                      </span>
+                      <small>Остальным игрокам платить не нужно</small>
+                      <span className="game-schedule-payer-note"><TrainingPeopleIcon />Соберу игроков сам</span>
+                    </span>
+                  </label>
+                </fieldset>
+                {splitSubscriptionsError && <div role="alert" className="game-pay-error">{splitSubscriptionsError}</div>}
+                {splitPaymentAvailable && shouldShowPublicSplitSubscriptionInfoBadge && (
+                  <button type="button" className="schedule-info" onClick={() => setSplitSubscriptionInfoModalOpen(true)}>Подписка</button>
+                )}
+              </div>
+            )}
+          </Schedule>
+          {scheduleDialogs}
+        </div>
+      );
+    }
     return (
       <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-time-step">
         {matrixCreate && <style>{createSkin}</style>}
@@ -15571,7 +15763,20 @@ export default function GamesPage({
           </div>
         </div>
 
-        {usePublicCreateWizard && canProceedToPayment && (
+        {matrixCheckout && canProceedToPayment ? (
+          <div className="game-section">
+            <GamePayerChoice duration={duration} split={splitPaymentSelected} court={paymentAmount}
+              count={splitShareCount} share={splitShareAmount}
+              options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
+              onChange={mode => {
+                setCreateOffer(null);
+                setPaymentMode(mode);
+                if (mode === "self") setIsPrivate(false);
+              }} />
+            {splitSubscriptionsLoading && <div role="status">Проверяем доступные абонементы...</div>}
+            {splitSubscriptionsError && <div role="alert" className="game-pay-error">{splitSubscriptionsError}</div>}
+          </div>
+        ) : usePublicCreateWizard && canProceedToPayment && (
           <>
             <div className="game-section">
               <div className="team-card game-create-payment-card">
@@ -15622,6 +15827,8 @@ export default function GamesPage({
                     </span>
                   </span>
                   <SubscriptionPricePreviewAside
+                    duration={duration}
+                    name={splitSubscriptionPaymentOptions.length === 1 ? splitSubscriptionPaymentOptions[0].name : "По подписке"}
                     ordinaryPrice={`${formatPrice(splitShareAmount)} ₽`}
                     ordinaryPriceMinor={Math.round(splitShareAmount * 100)}
                     preview={publicSplitPricePreview}
@@ -15711,41 +15918,7 @@ export default function GamesPage({
           <span className="game-submit-meta">{paymentTimeRange}</span>
         </button>
 
-        <Modal
-          isOpen={outdoorCourtHintOpen}
-          onClose={() => {
-            setOutdoorCourtHintOpen(false);
-          }}
-          title="Уличные корты"
-        >
-          <div className="game-outdoor-court-hint">
-            Открытые корты находятся на улице. Просьба приезжать на 10 минут раньше, по сравнению
-            с обычными кортами, чтобы начать играть вовремя.
-          </div>
-        </Modal>
-
-        <Modal
-          isOpen={splitSubscriptionInfoModalOpen}
-          onClose={() => {
-            setSplitSubscriptionInfoModalOpen(false);
-          }}
-          title="Подписка"
-          variant="dialog"
-        >
-          <div className="find-game-friendly-modal">
-            <p className="find-game-friendly-modal-text">Оплатить участие можно по летней подписке.</p>
-            <button
-              type="button"
-              className="section-cta"
-              onClick={() => {
-                navigateToExternalUrl(PUBLIC_CREATE_SUBSCRIPTION_INFO_URL);
-              }}
-            >
-              Узнать подробнее
-            </button>
-            <SummerSubscriptionGallery />
-          </div>
-        </Modal>
+        {scheduleDialogs}
       </div>
     );
   }
@@ -17465,6 +17638,18 @@ export default function GamesPage({
                   >
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
+                ) : matrixJoin ? (
+                  <div ref={pricePanel}>
+                    <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
+                      key={JSON.stringify([gameRecordId, profileId])}
+                      options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
+                      count={detailsSplitShareCount} share={detailsSplitShareAmount}
+                      loading={detailsSplitSubscriptionsLoading} error={detailsSplitSubscriptionsError}
+                      disabled={!canCurrentUserJoinSplitGameInDetails} busy={joiningSplitPayment}
+                      full={!detailsHasFreeSlots}
+                      onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
+                      onJoin={(mode, id) => { void handleSplitJoinCurrentUserFromDetails(mode, id); }} />
+                  </div>
                 ) : (
                   <div ref={pricePanel} className="game-join-split-pay-actions">
                     {detailsSplitSubscriptionsLoading && (
@@ -17676,17 +17861,21 @@ export default function GamesPage({
   }
 
   return (
-    <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container">
+    <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className={scheduleView ? "game-schedule-wizard" : "app-container game-container"}>
       {matrixCreate && <style>{createSkin}</style>}
-      <div className="page-header">
-        <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
-          Закрыть
-        </button>
-        <div className="page-title">Создание игры</div>
-      </div>
+      {scheduleView ? (
+        <ScheduleHeader title="Создание игры" busy={loadingPay} summary={scheduleSummary} back={() => setStep("time")} />
+      ) : (
+        <div className="page-header">
+          <button data-lk-leave-action="GAME_BACK" className="page-back" onClick={onBack} type="button">
+            Закрыть
+          </button>
+          <div className="page-title">Создание игры</div>
+        </div>
+      )}
 
-      <div className="game-stack">
-        {usePublicCreateWizard ? (
+      <div className={scheduleView ? "game-schedule-stack game-schedule-review" : "game-stack"}>
+        {scheduleView ? null : usePublicCreateWizard ? (
           <div className="team-card game-create-summary-card game-create-summary-card--review">
             <div className="game-card-row game-create-summary-row">
               <div className="game-create-summary-copy">
@@ -17810,7 +17999,10 @@ export default function GamesPage({
         )}
 
         {!isSinglesGame && (
-          usePublicCreateWizard ? (
+          scheduleView ? (
+            <GameLevels quarterRange={scheduleRange} active={ratingGame}
+              chooseLevel={chooseScheduleLevel} disable={disableScheduleRating} />
+          ) : usePublicCreateWizard ? (
             <div className="team-card game-create-level-card">
               <div className="game-create-level-heading">
                 <div className="game-card-title">Уровень игроков</div>
@@ -17977,7 +18169,21 @@ export default function GamesPage({
           </div>
         )}
 
-        {usePublicCreateWizard ? (
+        {scheduleView ? (
+          <section className="game-schedule-card game-schedule-stack">
+            <h2 className="game-schedule-settings-heading">Доступность игры</h2>
+            <div className="game-schedule-visibility" role="group" aria-label="Доступность игры">
+              <label className="game-schedule-option">
+                <input type="radio" name="game-schedule-visibility" checked={!isPrivate} onChange={() => setIsPrivate(false)} />
+                <span><strong>Открытая игра</strong><small>Любой игрок подходящего уровня может присоединиться.</small></span>
+              </label>
+              <label className="game-schedule-option">
+                <input type="radio" name="game-schedule-visibility" checked={isPrivate} onChange={() => setIsPrivate(true)} />
+                <span><strong>Приватная игра</strong><small>{publicCreateVisibilityPrivateDescription}</small></span>
+              </label>
+            </div>
+          </section>
+        ) : usePublicCreateWizard ? (
           <div className="team-card game-create-visibility-card">
             <div className="game-card-title">Доступность игры</div>
             <div className="game-create-visibility-options">
@@ -18069,7 +18275,7 @@ export default function GamesPage({
         {ENABLE_GAME_COMMUNITY_AUTOPUBLISH && (
           <div className="team-card game-autopublish-panel">
             <div className="game-card-title">Публикация в сообщества</div>
-            <div className="game-autopublish-row" role="group" aria-label="Выбор сообществ для публикации">
+            <CommunityPublicationList collapsible={scheduleView}>
               {usePublicCreateWizard && (
                 <div
                   className={`team-member game-autopublish-card game-autopublish-card--general-list game-autopublish-card--readonly${!isPrivate ? " is-selected" : ""}`}
@@ -18109,7 +18315,7 @@ export default function GamesPage({
                   <div className="game-autopublish-card-name">{community.name}</div>
                 </label>
               ))}
-            </div>
+            </CommunityPublicationList>
             {!communityAutopublishLoading
             && !communityAutopublishError
             && communityAutopublishCards
@@ -18123,6 +18329,13 @@ export default function GamesPage({
               <div className="game-autopublish-panel-error">{communityAutopublishError}</div>
             )}
           </div>
+        )}
+
+        {scheduleView && createInviteSlotsCount > 0 && (
+          <details className="game-schedule-card schedule-invitation">
+            <summary>Пригласить друзей</summary>
+            <p>После создания игры откройте её карточку и отправьте друзьям ссылку на игру.</p>
+          </details>
         )}
 
         {showPublicationFields && (
@@ -18182,9 +18395,9 @@ export default function GamesPage({
           </div>
         )}
 
-        {usePublicCreateWizard && splitPaymentSelected && (
+        {!matrixCheckout && usePublicCreateWizard && splitPaymentSelected && (
           <div className="team-card game-create-payment-method-card">
-            <div className="game-card-title">Способ оплаты записи</div>
+            <div className="game-card-title">{scheduleView ? "Стоимость участия" : "Способ оплаты записи"}</div>
             {splitSubscriptionPaymentOptions.map((option) => (
               <button
                 key={option.subscriptionId}
@@ -18194,16 +18407,21 @@ export default function GamesPage({
                   setSplitCheckoutMode("subscription");
                   setSelectedSplitSubscriptionId(option.subscriptionId);
                 }}
+                aria-pressed={splitCheckoutMode === "subscription" && selectedSplitSubscriptionId === option.subscriptionId}
                 disabled={splitSubscriptionsLoading}
               >
                 <span className="game-payment-choice-radio" aria-hidden="true" />
-                <span className="game-payment-choice-copy">
-                  <strong>{option.name}</strong>
-                  <SubscriptionOptionPrice
-                    preview={publicSplitPricePreview.bySubscriptionId[option.subscriptionId]}
-                    shareLabel={splitSharePartLabel}
-                  />
-                </span>
+                {scheduleView ? (
+                  <ScheduleQuote name={option.name} preview={createPriceDisplay.bySubscriptionId[option.subscriptionId]} />
+                ) : (
+                  <span className="game-payment-choice-copy">
+                    <strong>{option.name}</strong>
+                    <SubscriptionOptionPrice
+                      preview={publicSplitPricePreview.bySubscriptionId[option.subscriptionId]}
+                      shareLabel={splitSharePartLabel}
+                    />
+                  </span>
+                )}
               </button>
             ))}
             {splitHasSubscriptionPaymentOptions && publicSplitPricePreview.state === "unavailable" && (
@@ -18211,17 +18429,21 @@ export default function GamesPage({
                 Обновить стоимость по подпискам
               </button>
             )}
-            <button
-              type="button"
-              className={`game-payment-choice-card ${splitCheckoutMode === "one_time" ? "selected" : ""}`}
-              onClick={() => setSplitCheckoutMode("one_time")}
-            >
-              <span className="game-payment-choice-radio" aria-hidden="true" />
-              <span className="game-payment-choice-copy">
-                <strong>Оплатить картой</strong>
-                <span>{publicCreateSplitShareLabel}</span>
-              </span>
-            </button>
+            {!hideFullSharePrice && (
+              <button
+                type="button"
+                className={`game-payment-choice-card ${splitCheckoutMode === "one_time" ? "selected" : ""}`}
+                onClick={() => setSplitCheckoutMode("one_time")}
+                aria-pressed={splitCheckoutMode === "one_time"}
+              >
+                <span className="game-payment-choice-radio" aria-hidden="true" />
+                <span className="game-payment-choice-copy">
+                  <strong>{scheduleView ? "Разовое участие" : "Оплатить картой"}</strong>
+                  <span>{scheduleView ? "Моя доля " + splitSharePartLabel + " стоимости" : publicCreateSplitShareLabel}</span>
+                </span>
+                {scheduleView && <strong className="schedule-amount">{formatPrice(splitShareAmount)} ₽</strong>}
+              </button>
+            )}
             {shouldShowPublicSplitPaymentAvailabilityLabel && (
               <div className={`game-empty${splitPaymentAvailabilityLabelIsError ? " game-pay-error" : ""}`}>
                 {splitPaymentAvailabilityLabel}
@@ -18231,7 +18453,30 @@ export default function GamesPage({
         )}
 
         {showInlinePaymentSection && (
-          <div className="game-payment-stack">
+          <div className={matrixCheckout ? "matrix-payment" : "game-payment-stack"}>
+            {matrixCheckout && (
+              <>
+                <MatrixPaymentOptions duration={duration} wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
+                  count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
+                  options={splitSubscriptionPaymentOptions} preview={createPriceDisplay}
+                  hideFullPrice={hideFullSharePrice}
+                  disabled={loadingPay || splitSubscriptionsLoading && splitPaymentSelected}
+                  offers={offers} offer={selectedOffer} onOffer={setCreateOffer}
+                  selected={matrixSelectedId}
+                  onChange={id => {
+                    setCreateOffer(null);
+                    setSplitCheckoutMode(id ? "subscription" : "one_time");
+                    if (id) setSelectedSplitSubscriptionId(id);
+                  }} />
+                {shouldShowPublicSplitPaymentAvailabilityLabel && <div role="status">{splitPaymentAvailabilityLabel}</div>}
+                {splitPaymentSelected && !splitSubscriptionsLoading && (
+                  <button type="button" className="game-summary-edit-button" disabled={loadingPay}
+                    onClick={() => { void loadSplitSubscriptions().then(publicSplitPricePreview.refresh); }}>
+                    Обновить стоимость по подпискам
+                  </button>
+                )}
+              </>
+            )}
             <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
             {splitPaymentAvailable && splitPaymentSelected && !usePublicCreateWizard && (
               <div className="game-split-payment-panel">
@@ -18295,8 +18540,10 @@ export default function GamesPage({
                 <div className={`game-create-progress-track${gameCreationPending && !loadingPay ? " is-paused" : ""}`} aria-hidden="true" />
               </div>
             )}
+            {selectedOffer ? <GameOfferAction selected={selectedOffer} offers={offers} check={createOfferCheck}
+              disabled={!canProceedToPayment || loadingPay || subscriptionUsageShadow.busy} /> :
             <button
-              className={`game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
+              className={matrixCheckout ? "matrix-confirm" : `game-submit game-submit-booking game-submit-inline ${canProceedToPayment && !subscriptionUsageShadow.busy ? "active" : ""}`}
               onClick={() => {
                 if (subscriptionUsageShadowEnabled) {
                   handleCreateSubmit();
@@ -18317,18 +18564,26 @@ export default function GamesPage({
               disabled={!canProceedToPayment
                 || loadingPay
                 || subscriptionUsageShadow.busy
+                || matrixQuoteMissing
                 || (!subscriptionUsageShadowEnabled && publicCreateNeedsSplitSubscriptionSelection)}
             >
-              <span className="game-submit-main" aria-live="polite">
-                {subscriptionUsageShadowEnabled
-                  ? subscriptionUsageShadow.busy
-                    ? "Проверяем ограничения..."
-                    : "Проверить создание без бронирования"
-                  : usePublicCreateWizard ? publicCreateFinalSubmitTitle : paymentSubmitTitle}
-              </span>
-              <span className="game-submit-meta">{paymentStationCourt}</span>
-              <span className="game-submit-meta">{paymentTimeRange}</span>
-            </button>
+              {matrixCheckout ? (
+                <span aria-live="polite">{matrixQuoteMissing && !loadingPay
+                  ? "Выберите доступный способ оплаты" : publicCreateFinalSubmitTitle}</span>
+              ) : (
+                <>
+                  <span className="game-submit-main" aria-live="polite">
+                    {subscriptionUsageShadowEnabled
+                      ? subscriptionUsageShadow.busy
+                        ? "Проверяем ограничения..."
+                        : "Проверить создание без бронирования"
+                      : usePublicCreateWizard ? publicCreateFinalSubmitTitle : paymentSubmitTitle}
+                  </span>
+                  <span className="game-submit-meta">{paymentStationCourt}</span>
+                  <span className="game-submit-meta">{paymentTimeRange}</span>
+                </>
+              )}
+            </button>}
             {IS_DEV_RELEASE_CHANNEL && !subscriptionUsageShadowEnabled && (
               <A3PayGameCreateDemo
                 amountLabel={a3PayDemoAmountLabel}
@@ -18369,6 +18624,12 @@ export default function GamesPage({
               </>
             )}
             {payError && <div className="game-empty game-pay-error" role="alert">{payError}</div>}
+            {scheduleView && (
+              <details className="schedule-terms">
+                <summary>Условия записи</summary>
+                <p>{splitPaymentSelected ? publicCreateSplitPaymentDescription : publicCreateFullCourtDescription}</p>
+              </details>
+            )}
           </div>
         )}
 
