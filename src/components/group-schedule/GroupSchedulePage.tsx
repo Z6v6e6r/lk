@@ -5,6 +5,7 @@ import { GroupTrainingInfo } from "./GroupTrainingInfo";
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { AuthForm } from "../auth/AuthForm";
 import { BookingCancellationDialog } from "../cabinet/BookingCancellationDialog";
+import { readAuthToken } from "../../utils/authTokenStorage";
 import { CommunityTournamentCard } from "../cabinet/community-feed/CommunityTournamentCard";
 import type { CommunityTournamentCard as CommunityTournamentCardData } from "../cabinet/community-feed/feedTypes";
 import { useAuth } from "../../context/AuthContext";
@@ -401,6 +402,7 @@ export default function GroupSchedulePage({
   const [discountError, setDiscountError] = useState<string | null>(null);
   const registrationRequestIdRef = useRef(0);
   const registrationControllerRef = useRef<AbortController | null>(null);
+  const checkoutSessionRef = useRef<string | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
   const [registrationLoading, setRegistrationLoading] = useState(false);
   const [pendingVisit, setPendingVisit] = useState<GroupVisit | null>(null);
@@ -408,6 +410,7 @@ export default function GroupSchedulePage({
   const [visitRetry, setVisitRetry] = useState(0);
   const [actionLoading, setActionLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [pendingLevelCheckouts, setPendingLevelCheckouts] = useState<ReadonlySet<string>>(() => new Set());
   const [promoInput, setPromoInput] = useState("");
   const [promoLoading, setPromoLoading] = useState(false);
   const [promoError, setPromoError] = useState<string | null>(null);
@@ -567,6 +570,8 @@ export default function GroupSchedulePage({
       && !training.inBooking && !training.inWaitlist && !isSpanishTrainingExercise(training)
       && !isKidsAcademyTraining(training) && !isTopokratyExercise(training)
       && !training.inReserve;
+    const checkoutSession = readAuthToken();
+    checkoutSessionRef.current = null;
     setCheckout(null);
     setCheckoutLoadError(null);
     setRegistrationLoading(true);
@@ -594,12 +599,21 @@ export default function GroupSchedulePage({
     if (registrationRequestIdRef.current !== requestId) return;
     const clientId = checkoutResult.data?.profile?.id;
     const pending = clientId ? pendingGroupVisit(clientId, training.id) : null;
+    if (clientId) {
+      const key = JSON.stringify([clientId, training.id]);
+      try {
+        if (sessionStorage.getItem("lk-training-pending:" + key)) {
+          setPendingLevelCheckouts(previous => new Set(previous).add(key));
+        }
+      } catch { /* The in-memory marker still blocks duplicate checkout. */ }
+    }
     setPendingVisit(pending);
     setRegistration(pending ? null : registrationResult.data ?? null);
     if (checkoutResult.error || !checkoutResult.data) {
       setCheckout(null);
       setCheckoutLoadError(getErrorMessage(checkoutResult.error, "Не удалось получить способы записи."));
     } else {
+      checkoutSessionRef.current = readAuthToken() === checkoutSession ? checkoutSession : null;
       setCheckout(checkoutResult.data);
     }
     setRegistrationLoading(false);
@@ -817,6 +831,9 @@ export default function GroupSchedulePage({
   }, [awaitingVisit, pendingVisit, visitRetry, phone]);
 
   const isRegistered = Boolean(registration && registration.status !== "NONE");
+  const pendingLevelCheckoutKey = selectedId && checkout?.profile?.id
+    ? JSON.stringify([checkout.profile.id, selectedId]) : null;
+  const pendingLevelCheckout = Boolean(pendingLevelCheckoutKey && pendingLevelCheckouts.has(pendingLevelCheckoutKey));
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
   const ownedOneTimes = checkout?.purchasedProducts.filter(product => product.source === "client-one-time") ?? [];
   const requiresTrialEligibility = TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(selectedTraining);
@@ -988,6 +1005,8 @@ export default function GroupSchedulePage({
       setDetailError("Тренировка изменилась. Дождитесь обновления вариантов записи.");
       return;
     }
+    const checkoutKey = JSON.stringify([activeCheckout.profile.id, training.id]);
+    if (pendingLevelCheckouts.has(checkoutKey)) return;
     if (TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(training)
       && (trialBookingBlocked || trialEligibilityKey !== `${activeCheckout.profile.id}:${training.id}`)) {
       setDetailError(currentTrialEligibility?.message || "Дождитесь проверки возможности пробной тренировки.");
@@ -1021,6 +1040,8 @@ export default function GroupSchedulePage({
       const returnUrls = buildPaymentReturnUrls(training);
       result = await apiCreateTournamentVivaTransaction({
         groupVisitReadback,
+        ordinaryGroupCheckout: !isGroupScheduleTournament(training),
+        groupCheckoutSession: checkoutSessionRef.current,
         exerciseId: training.id,
         studioId: activeCheckout.studioId,
         clientPhone: activeCheckout.profile.phone,
@@ -1042,7 +1063,22 @@ export default function GroupSchedulePage({
       endGroupVisit(clientId, training.id);
       setActionLoading(false);
     }
-    if (groupVisitReadback && registrationRequestIdRef.current !== requestId) return;
+    const readback = result.error?.raw;
+    const awaitingOriginal = result.status === 202 && readback && typeof readback === "object"
+      && "code" in readback && readback.code === "LEVEL_GROUP_CHECKOUT_PENDING";
+    if (awaitingOriginal) {
+      setPendingLevelCheckouts(previous => new Set(previous).add(checkoutKey));
+      try {
+        if ("operationId" in readback && typeof readback.operationId === "string") {
+          sessionStorage.setItem("lk-training-pending:" + checkoutKey, readback.operationId);
+        }
+      } catch { /* Embedded storage may be disabled. */ }
+    }
+    if (registrationRequestIdRef.current !== requestId) return;
+    if (awaitingOriginal) {
+      await loadRegistrationState(training);
+      return;
+    }
     if (result.error || !result.data) {
       setDetailError(getErrorMessage(result.error, "Не удалось создать запись."));
       return;
@@ -1070,6 +1106,7 @@ export default function GroupSchedulePage({
     checkLevel,
     loadList,
     loadRegistrationState,
+    pendingLevelCheckouts,
     previewSubscriptionDiscount,
     selectedId,
     subscriptionUsageShadowEnabled,
@@ -1130,6 +1167,14 @@ export default function GroupSchedulePage({
     if (result.error) {
       return { ok: false, message: getErrorMessage(result.error, "Не удалось отменить запись.") };
     }
+    if (pendingLevelCheckoutKey) {
+      try { sessionStorage.removeItem("lk-training-pending:" + pendingLevelCheckoutKey); } catch { /* Memory only. */ }
+      setPendingLevelCheckouts(previous => {
+        const remaining = new Set(previous);
+        remaining.delete(pendingLevelCheckoutKey);
+        return remaining;
+      });
+    }
     const message = result.data?.message || action.successMessage || "Запись отменена.";
     setActionMessage(message);
     setRegistration(result.data ?? null);
@@ -1140,6 +1185,7 @@ export default function GroupSchedulePage({
     cancelBookingId,
     loadList,
     loadRegistrationState,
+    pendingLevelCheckoutKey,
     registration?.bookingId,
     registration?.placeNumber,
     selectedTraining,
@@ -1511,11 +1557,23 @@ export default function GroupSchedulePage({
                     )}
 
                     {!subscriptionUsageShadowEnabled
+                      && pendingLevelCheckout && !registrationLoading
+                      && (!isRegistered || (registration?.status === "PAYMENT_PENDING" && !registration.paymentUrl)) && (
+                      <div className="tournament-signup-payment-hold" role="status">
+                        <span>Запись ожидает подтверждения. Повторно оплачивать не нужно.</span>
+                        <button type="button" className="section-cta" disabled={actionLoading}
+                          onClick={() => void loadRegistrationState(selectedTraining)}>
+                          Проверить исходную запись
+                        </button>
+                      </div>
+                    )}
+                    {!subscriptionUsageShadowEnabled
                       && !registrationLoading
                       && !isRegistered
                       && !trialBookingBlocked
                       && !awaitingVisit
                       && !detailLoading
+                      && !pendingLevelCheckout
                       && checkout && (
                       <div ref={priceLoadFailed ? undefined : pricePanel} className="tournament-signup-payment-options">
                         {ownedOneTimes.length > 0 && (
