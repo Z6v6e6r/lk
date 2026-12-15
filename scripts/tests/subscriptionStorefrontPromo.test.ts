@@ -597,8 +597,9 @@ test('cabinet Residency refuses changed coverage before create and leaves other 
 
 test('cabinet Residency only resumes the existing account invoice on the payment host', async () => {
   let link = 'https://other.invalid/payment';
+  let flags: Record<string, unknown> = {};
   const f = zeroFixture({ request: async (path: string) => path.includes('/transactions/')
-    ? { data: { transactionStatus: 'UNPAID' } } : { data: { paymentUrl: link } } });
+    ? { data: { transactionStatus: 'UNPAID' } } : { data: { result: { paymentUrl: link, ...flags } } } });
   f.globals.window.location.href = 'https://padlhub.ru/lk_new?buyResidency=1';
   f.stored.set('padlhub_zero_checkout_attempt_v1:residency', JSON.stringify({
     key: 'residency', paymentRef: 'zero-' + 'a'.repeat(36), transactionId: 'fixture-invoice',
@@ -607,6 +608,13 @@ test('cabinet Residency only resumes the existing account invoice on the payment
   const resume = (phone: string) => f.adapter.resumeZeroPayment('residency', phone, () => true);
   assert.equal((await resume(fixturePhone)).status, 'pending');
   link = 'https://pay.vivacrm.ru/fixture';
+  for (const flag of ['paid', 'failed']) {
+    for (const value of ['true', 1, {}, null]) {
+      flags = { [flag]: value };
+      assert.equal((await resume(fixturePhone)).status, 'pending');
+    }
+  }
+  flags = { paid: false, failed: false };
   assert.equal((await resume('other-account')).status, 'pending');
   assert.equal((await resume(fixturePhone)).status, 'redirect');
   assert.equal(f.writes.length, 0);
@@ -615,6 +623,7 @@ test('cabinet Residency only resumes the existing account invoice on the payment
 test('cabinet Residency quarantines ambiguous invoices without redirect, resume or another create', async () => {
   const invoice = { transactionId: 'fixture-invoice', toPay: 79000, paymentUrl: 'https://pay.vivacrm.ru/fixture' };
   for (const change of [{ transactionId: undefined }, { paid: true }, { toPay: 1 }, { id: 'different' },
+    { paid: 'true' }, { paid: 1 }, { paid: {} }, { failed: 'false' }, { status: 'EXPIRED' },
     { paymentUrl: 'https://pay.vivacrm.ru.example.org/fixture' }, { paymentUrl: 'http://pay.vivacrm.ru/fixture' }]) {
     const f = cabinetResidencyFixture();
     const quote = await f.adapter.loadZeroOfferQuote('residency');

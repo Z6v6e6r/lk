@@ -1,5 +1,5 @@
 /** Provider readback only: terminal/expired payloads take priority over leftover links. */
-export function parseZeroOperationLink(payload: unknown, now = Date.now()): string | null {
+export function parseZeroOperationLink(payload: unknown, now = Date.now(), strictFlags = false): string | null {
   const links = new Set<string>();
   let unsafe = false;
   function visit(value: unknown, depth = 0) {
@@ -10,6 +10,7 @@ export function parseZeroOperationLink(payload: unknown, now = Date.now()): stri
       if (typeof row[field] === 'string' && /^(FAILED|FAIL|CANCELLED|CANCELED|EXPIRED|PAID|REFUND|REFUNDED)$/i.test(row[field])) unsafe = true;
     }
     if (row.failed === true || row.paid === true) unsafe = true;
+    if (strictFlags && (('failed' in row && row.failed !== false) || ('paid' in row && row.paid !== false))) unsafe = true;
     for (const field of ['paymentDueDate', 'paymentExpiresAt', 'expiresAt']) {
       if (row[field] != null && (typeof row[field] !== 'string' || !Number.isFinite(Date.parse(row[field])) || Date.parse(row[field]) <= now)) unsafe = true;
     }

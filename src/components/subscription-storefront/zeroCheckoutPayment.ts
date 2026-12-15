@@ -338,8 +338,9 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const ids = [result.data.transactionId, result.data.id].filter((id): id is string => typeof id === 'string' && Boolean(id.trim()));
         if (new Set(ids).size > 1) throw new Error('Conflicting transaction ids');
         const transactionId = ids[0];
-        if (quote.cabinetResidency && (!transactionId || paid === true || toPay !== price
-          || !isResidencyPaymentUrl(paymentUrl))) {
+        if (quote.cabinetResidency && (!transactionId || (paid != null && paid !== false) || toPay !== price
+          || !isResidencyPaymentUrl(paymentUrl)
+          || !parseZeroOperationLink({ ...result.data, paid: paid ?? false }, Date.now(), true))) {
           // A later status read must not reopen an invoice that failed the original checks.
           saveAttempt({ ...attempt, transactionId, state: 'failed' });
           if (transactionId) await recordOrdinarySubscriptionAttempt(directProductId, phone, { transactionId });
@@ -509,8 +510,9 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       method: 'GET', auth: true, retries: 0, cache: 'no-store',
     });
     if (!current() || operation.error) return pending;
-    const paymentUrl = parseZeroOperationLink(operation.data);
-    if (isCabinetResidency(key) && !isResidencyPaymentUrl(paymentUrl)) return pending;
+    const cabinet = isCabinetResidency(key);
+    const paymentUrl = parseZeroOperationLink(operation.data, Date.now(), cabinet);
+    if (cabinet && !isResidencyPaymentUrl(paymentUrl)) return pending;
     return paymentUrl ? { status: 'redirect' as const, paymentUrl } : pending;
   });
 }
