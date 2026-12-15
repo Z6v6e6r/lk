@@ -12,7 +12,7 @@ import { RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase';
 import { SubscriptionStorefront } from './SubscriptionStorefront';
 import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentation } from './presentation';
 import {
-  billingFromStatus, canContinue, energy5BillingOptions, storefrontPlanKeysForSearch,
+  billingFromStatus, canContinue, energy5BillingOptions, eventStorefrontPlans, storefrontPlanKeysForSearch,
   friendshipBillingOptions, holdMonthlyFriendship, isSubHabCatalogue, readSubHabProductPrice,
   scopedStorefrontStatuses, subHabAdditionalPlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
@@ -235,7 +235,8 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       }];
     });
   const [residencyPlan, boostPlan] = subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups);
-  const basePlans = showSubHabOffers ? [residencyPlan, ...counterPlans.map(plan => {
+  const eventPlans = showSubHabOffers ? eventStorefrontPlans(search, boostPlan, counterPlans) : null;
+  const basePlans = eventPlans ?? (showSubHabOffers ? [residencyPlan, ...counterPlans.map(plan => {
     if (plan.id === 'energy5') return { ...plan, tagTone: '#747178', ctaLabel: 'Оформить абонемент' };
     if (plan.id !== 'ra') return plan;
     return {
@@ -243,11 +244,15 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       ctaDisabled: false,
       initialBillingOptionId: 'monthly',
       billingOptions: [
-        ...boostPlan.billingOptions.map(option => ({ ...option, benefitGroups: boostPlan.benefitGroups })),
+        ...boostPlan.billingOptions.map(option => ({
+          ...option, benefitGroups: boostPlan.benefitGroups,
+          badge: { label: boostPlan.label, artUrl: boostPlan.artUrl },
+          statusMessage: 'Условия подписки «РАбуста» на 7 дней',
+        })),
         ...plan.billingOptions.map(option => ({ ...option, ctaDisabled: plan.ctaDisabled || option.ctaDisabled })),
       ],
     };
-  })] : counterPlans;
+  })] : counterPlans);
   const invoices = useInvoiceStatus(showSubHabOffers && !promoSelection);
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {
@@ -285,8 +290,9 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       sections: [{ id: 'subscription-atlanty', plans }],
     }
     : {
-      id: 'lk1-subscriptions', title: 'Играй в падел выгодно',
-      description: 'Выберите подписку под свой ритм игры', markUrl, markAlt: 'Подписка',
+      id: 'lk1-subscriptions', title: eventPlans ? 'Выбор подписки' : 'Играй в падел выгодно',
+      description: eventPlans ? 'Сравните сроки и условия' : 'Выберите подписку под свой ритм игры',
+      markUrl: eventPlans ? undefined : markUrl, markAlt: 'Подписка',
       layout: showSubHabOffers ? 'sub-hab' : undefined,
       sections: [{ id: 'subscriptions-monthly', title: showSubHabOffers ? 'Подписки на всю сеть' : undefined, plans }],
     });

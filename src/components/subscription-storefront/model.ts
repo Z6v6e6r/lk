@@ -21,6 +21,7 @@ export interface SubscriptionBillingOption {
   readonly priceCompareMinor?: number | null;
   /** Continue a saved checkout even when the current catalogue quote is unavailable. */
   readonly canResume?: boolean;
+  readonly badge?: { readonly label: string; readonly artUrl?: string };
   readonly ctaDisabled?: boolean;
   readonly ctaLabel?: string;
   readonly statusMessage?: string;
