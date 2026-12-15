@@ -1,6 +1,6 @@
 import type { SubscriptionPricePreview } from "../subscriptionPricePreview";
 
-function discountLabel(quote: SubscriptionPricePreview, duration: number) {
+export function discountPercent(quote: SubscriptionPricePreview, duration: number) {
   const { basePriceMinor, amountMinor, paidMinutes } = quote;
   if (quote.state !== "available" || !quote.discounted || !basePriceMinor || !amountMinor
     || paidMinutes <= 0 || paidMinutes > duration) return null;
@@ -10,14 +10,16 @@ function discountLabel(quote: SubscriptionPricePreview, duration: number) {
   if (paidBase <= amountMinor) return null;
   const percent = Math.round((paidBase - amountMinor) * 100 / paidBase);
   return percent > 0 && percent < 100 && Math.floor(paidBase * percent / 100) === paidBase - amountMinor
-    ? `Скидка по подписке ${percent}%`
+    ? percent
     : null;
 }
 
 export function schedulePriceLabels(quotes: Record<string, SubscriptionPricePreview>, duration: number) {
-  return Object.fromEntries(Object.entries(quotes).map(([id, quote]) => [
-    id, { ...quote, detail: discountLabel(quote, duration) },
-  ]));
+  return Object.fromEntries(Object.entries(quotes).map(([id, quote]) => {
+    const percent = discountPercent(quote, duration);
+    const detail = percent ? `Скидка по подписке ${percent}%` : null;
+    return [id, { ...quote, detail }];
+  }));
 }
 
 export function hasScheduleDiscount(

@@ -2,6 +2,7 @@
 // The game owns eligibility, prices, selection and the original submit action.
 import { useId, useState } from "react";
 import type { SubscriptionPricePreview } from "./subscriptionPricePreview";
+import { GameDiscountPrice } from "./GameDiscountPrice";
 import skin from "./game-payment-matrix.css?inline";
 
 type Right = {
@@ -58,6 +59,7 @@ export function GameOfferAction({ selected, offers, check, disabled }: {
 }
 
 type Prices = {
+  duration: number;
   options: Right[];
   preview: { bySubscriptionId: Record<string, SubscriptionPricePreview> };
   share: number | null;
@@ -68,18 +70,21 @@ function price(amount: number | null) {
   return amount == null ? "Цена уточняется" : amount.toLocaleString("ru-RU") + " ₽";
 }
 
-function rights({ options, preview }: Prices) {
+function rights({ options, preview, share }: Prices) {
+  const ordinaryMinor = share != null && Number.isFinite(share) ? Math.round(share * 100) : null;
   return options.map(option => {
     const quote = preview.bySubscriptionId[option.subscriptionId];
     const available = quote?.state === "available" && quote.amountMinor != null;
     return {
+      quote,
       id: option.subscriptionId,
       kind: option.residencyGameCandidate ? "residency" : "subscription",
       title: option.name,
       detail: available ? [option.balanceLabel, quote.detail].filter(Boolean).join(" · ")
         : quote?.label || "Стоимость не подтверждена",
       amount: available ? price(quote.amountMinor! / 100) : "—",
-      base: available && quote.discounted && quote.basePriceMinor != null ? price(quote.basePriceMinor / 100) : null,
+      base: available && quote.discounted && quote.basePriceMinor != null
+        && ordinaryMinor != null && quote.amountMinor! < ordinaryMinor ? ordinaryMinor : null,
       available,
     };
   });
@@ -106,8 +111,12 @@ export function GamePayerChoice(props: Prices & {
           </span>
           {rights(props).map(row => (
             <span key={row.id} className={`matrix-quarter-row matrix-quarter-row--${row.kind} ${row.available ? "" : "is-unavailable"}`}>
-              <span><b>{row.title}</b><small>{row.detail}</small></span>
-              <span className="matrix-quarter-price">{row.base && <del>{row.base}</del>}<strong>{row.amount}</strong></span>
+              {row.base != null ? (
+                <GameDiscountPrice name={row.title} quote={row.quote} duration={props.duration} ordinaryMinor={row.base} />
+              ) : <>
+                <span><b>{row.title}</b><small>{row.detail}</small></span>
+                <span className="matrix-quarter-price"><strong>{row.amount}</strong></span>
+              </>}
             </span>
           ))}
         </span>
@@ -153,11 +162,12 @@ export function MatrixPaymentOptions(props: Prices & {
         return <label key={row.id == null ? "full" : "right-" + row.id}
           className={`matrix-option matrix-option--${row.kind} ${checked ? "is-selected" : ""}`}>
           <input type="radio" name={name} checked={checked} disabled={!row.available} onChange={() => onChange(row.id)} />
-          <span className="matrix-option-copy"><strong>{row.title}</strong>{row.detail && <span>{row.detail}</span>}</span>
-          <span className="matrix-option-value">
-            {!hideFullPrice && row.base && <span className="matrix-base-price matrix-option-base-price"><span>Полная цена</span><del>{row.base}</del></span>}
-            <strong>{row.amount}</strong>
-          </span>
+          {!hideFullPrice && row.base != null ? (
+            <GameDiscountPrice name={row.title} quote={row.quote} duration={props.duration} ordinaryMinor={row.base} />
+          ) : <>
+            <span className="matrix-option-copy"><strong>{row.title}</strong>{row.detail && <span>{row.detail}</span>}</span>
+            <span className="matrix-option-value"><strong>{row.amount}</strong></span>
+          </>}
         </label>;
       })}
       {!wholeCourt && props.onOffer && props.offers?.map(row => (

@@ -106,7 +106,7 @@ test("the back button scrolls separately from the pinned game parameters on both
 });
 
 const shareProps = {
-  share: 2000, loading: false, joiners: "3 игрока смогут присоединиться",
+  share: 2000, duration: 60, loading: false, joiners: "3 игрока смогут присоединиться",
   options: [{ subscriptionId: "pass", name: "Падел.Дружба 2.0" }, { subscriptionId: "resident", name: "Резидентство" }],
   previews: {},
 };
@@ -116,7 +116,8 @@ test("CREATE shows the subscription discount on paid minutes without counting in
     discounted: true, detail: "Доплата за 60 мин" };
   const previews = schedulePriceLabels({ pass: quote }, 60);
   const html = render(ScheduleShare, { ...shareProps, share: 1250, previews });
-  assert.match(html, /Падел.Дружба 2.0<small>Скидка по подписке 30%<\/small>.*875 ₽/);
+  assert.match(html, /Ваша скидка 30%.*Падел.Дружба 2.0.*875 ₽.*<del[^>]*>1.250 ₽<\/del>/);
+  assert.equal(html.match(/<del/g)?.length, 1);
   assert.doesNotMatch(html, /Доплата/);
   assert.equal(quote.detail, "Доплата за 60 мин");
   assert.equal(previews.pass.amountMinor, quote.amountMinor);
@@ -133,7 +134,8 @@ test("the personal share shows confirmed benefits before choosing a payer, inclu
     const quote = { state: "available", discounted: true, amountMinor };
     const html = render(ScheduleShare, { ...shareProps, previews: { [id]: quote } });
     assert.match(html, /<del[^>]*>2\u00a0000 ₽<\/del>/);
-    assert.ok(html.includes('class="schedule-amount">' + label + "</span>"));
+    assert.ok(html.includes('class="game-discount-amount">' + label + "</strong>"));
+    if (!amountMinor) assert.match(html, /Ваша скидка 100%/);
     assert.match(html, /Падел.Дружба 2.0.*Резидентство/);
   }
 });
