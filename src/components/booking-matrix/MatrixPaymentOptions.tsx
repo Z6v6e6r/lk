@@ -111,7 +111,7 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
   const allowanceText = (option: PaymentOption) => option.kind === 'pass' ? `Спишем 1 из ${passRemaining} тренировок Энергии 5. После записи останется ${trainingCount(passRemaining - 1)}.` : `Запись использует ${option.freeMinutes ? `${option.freeMinutes} мин` : '1 занятие'} дневного лимита ${option.kind === 'boost' ? 'РАбуста' : 'подписки'}.`;
   const title = (option: PaymentOption) => {
     if (option.mode === 'offer' && option.subscriptionPlan === 'ra') return 'По подписке РА';
-    if (reduced(option) && option.benefit === 'discount' && option.discountPercent) return `Ваша скидка ${option.discountPercent}%`;
+    if (reduced(option) && option.discountPercent) return `Ваша скидка ${option.discountPercent}%`;
     if (option.mode === 'offer') return optionNames[option.kind];
     if (option.withResidency) return `С Резидентством и РАбуста${option.amount === 0 ? ' — бесплатно' : ''}`;
     if (option.withSubscription) return `С подпиской и РАбуста${option.amount === 0 ? ' — бесплатно' : ''}`;
@@ -225,12 +225,19 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
           const displayKind = option.withResidency ? 'residency' : option.withSubscription ? 'subscription' : option.kind;
           const showBasePrice = option.mode !== 'offer' && (option.kind === 'residency' || option.kind === 'subscription' || option.kind === 'boost')
             && referenceAmount != null && option.amount != null && option.amount >= 0 && option.amount < referenceAmount;
-          const optionDetail = detail(option);
+          const optionDetail = showBasePrice && option.subscriptionName ? option.subscriptionName : detail(option);
           const copy = <><span className={`matrix-icon matrix-icon--${displayKind}`}><PaymentIcon kind={displayKind} /></span>
-            <span className="matrix-option-copy"><strong>{title(option)}</strong>{optionDetail && <span>{optionDetail}</span>}{isPersonalGame && option.kind === 'full' && <span className="matrix-option-share">Моя доля 1/4 стоимости</span>}</span>
-            <span className="matrix-option-value">{showBasePrice && <span className="matrix-base-price matrix-option-base-price">{!reduced(option) && <span>Полная цена</span>}<del>{formatRubles(referenceAmount!)}</del></span>}{option.kind === 'pass' ? <strong className="matrix-pass-balance"><span>Остаток:</span><span>{trainingCount(passRemaining)}</span></strong> : <strong>{amount(option)}</strong>}</span></>;
+            <span className="matrix-option-copy">
+              <strong>{title(option)}</strong>
+              {optionDetail && <span>{optionDetail}</span>}
+              {isPersonalGame && option.kind === 'full' && <span className="matrix-option-share">Моя доля 1/4 стоимости</span>}
+            </span>
+            <span className="matrix-option-value">
+              {option.kind === 'pass' ? <strong className="matrix-pass-balance"><span>Остаток:</span><span>{trainingCount(passRemaining)}</span></strong> : <strong>{amount(option)}</strong>}
+              {showBasePrice && <span className="matrix-base-price matrix-option-base-price"><del>{formatRubles(referenceAmount!)}</del></span>}
+            </span></>;
           const optionKey = paymentOptionKey(option);
-          const classes = `matrix-option ${reduced(option) ? 'event-discount-card ' : ''}matrix-option--${displayKind} ${choice && paymentOptionKey(choice) === optionKey ? 'is-selected' : ''} ${option.mode === 'quote' ? 'is-quote' : ''}`;
+          const classes = `matrix-option ${showBasePrice ? 'event-discount-card ' : ''}matrix-option--${displayKind} ${choice && paymentOptionKey(choice) === optionKey ? 'is-selected' : ''} ${option.mode === 'quote' ? 'is-quote' : ''}`;
           if (isSelectableMethod(option)) return <label key={optionKey} className={classes}>
             <input type="radio" name={`${groupId}-method`} value={optionKey} checked={!!choice && paymentOptionKey(choice) === optionKey} disabled={locked} onChange={() => setSelected(optionKey)} />{copy}
           </label>;

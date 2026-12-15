@@ -540,7 +540,8 @@ test("tournament UI binds asynchronous checkout and quotes to actor/event and di
   assert.match(page, /currentDiscountQuotes\.includes\(product\.tournamentDiscountQuote\)/);
   assert.match(page, /role="status">Проверяем скидку по подписке/);
   assert.match(page, /Обновить варианты записи/);
-  assert.match(page, /formatMoneyMinor\(discount\.amountMinor\)/);
+  assert.match(page, /<strong>\{formatMoneyMinor\(discount\.amountMinor\)\}<\/strong>\s*<del>\{formatMoneyMinor\(discount\.basePriceMinor\)\}<\/del>/);
+  assert.match(page, /<strong>\{formatMoneyMinor\(residentDayQuote\.amountMinor\)\}<\/strong>[^<]*<del>\{formatMoneyMinor\(checkout\.oneTimes\[0\]\.cost\)\}/);
   assert.match(page, /discount\.discountPercent/);
   assert.match(page, /product\.source === "one-time" && \(discountPending \|\| Boolean\(discountError\)\)/);
   assert.match(page, /onClick=\{\(\) => void completeVivaRegistration\(checkout, bookingProduct\)\}/);
