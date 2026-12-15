@@ -215,3 +215,46 @@ test('exact private graph reproduces original failure and both fixed entry point
       fromAck ? ['DECLINED', 'DONE'] : ['DONE']);
   }
 });
+
+test('cleanup only attests the exact seat, never a visit credit', async () => {
+  const { withGameSeatReceipt, composeGameSeatReceipt, prepareGameSeatReceiptGuard } = await import('../patch_nodered_game_seat_receipt.mjs');
+  const patched = withGameSeatReceipt(patchGameSeatRouter(base));
+  assert.throws(() => withGameSeatReceipt(patched), /anchor drift/);
+  assert.throws(() => composeGameSeatReceipt(Buffer.from('[]')), /preimage drift/);
+  const routes = [compile(patched)];
+  if (process.env.GAME_SEAT_RECEIPT_SOURCE) {
+    const { candidateBytes } = composeGameSeatReceipt(fs.readFileSync(process.env.GAME_SEAT_RECEIPT_SOURCE));
+    routes.push(compile(JSON.parse(candidateBytes).find(n => n.id === routerId).func));
+    if (process.env.GAME_SEAT_RECEIPT_GUARD) {
+      const guard = fs.readFileSync(process.env.GAME_SEAT_RECEIPT_GUARD);
+      const { forward, rollback } = prepareGameSeatReceiptGuard(guard, candidateBytes);
+      assert.deepEqual(rollback, guard);
+      assert.throws(() => prepareGameSeatReceiptGuard(forward, candidateBytes), /preimage drift/);
+      assert.throws(() => prepareGameSeatReceiptGuard(guard, Buffer.concat([candidateBytes, Buffer.from(' ')])), /drift/);
+    }
+  }
+  for (const router of routes) {
+    for (const variant of ['ok', 'active', 'conflict', 'multiple', 'other', 'missing-credit']) {
+      const f = scenario();
+      f.result.refundMethod = variant === 'other' ? 'NONE' : 'SERVICE';
+      if (variant === 'active') f.b.isCancelled = f.b.cancelled = false;
+      if (variant === 'missing-credit') f.sub.visitsLeft--;
+      if (variant === 'conflict') f.db.afterWrite = (_, change) => {
+        if (change.$set?.phase === 'SEAT_INTENT') f.db.rows.get(f.op._id).bookingId = 'replacement';
+      };
+      if (variant === 'multiple') {
+        f.result.bookingIds.push('another');
+        f.result.bookingSuccessCount++;
+      }
+      const result = await drive(f, ack(f.msg)[1], router);
+      assert.equal(result.port, 9);
+      assert.equal(f.provider.calls.some(c => c.method !== 'GET'), false);
+      if (variant === 'ok' || variant === 'missing-credit') {
+        assert.deepEqual(result.payload.gameSeatReceipt, {
+          state: 'RELEASED', bookingId: f.op.bookingId, visitReturnVerified: false,
+        });
+        assert.equal(f.db.rows.get(f.op._id).lk1.seatRelease.creditRecoveryRequired, variant === 'missing-credit');
+      } else assert.equal(result.payload.gameSeatReceipt, undefined, variant);
+    }
+  }
+});
