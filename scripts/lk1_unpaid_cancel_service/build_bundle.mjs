@@ -72,7 +72,8 @@ function main(folder, profile) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
-  const paidJoin = profile === '--paid-join-147' || profile === '--paid-group-147';
+  const paidGroup = profile === '--paid-group-147' || profile === '--friendship-quota-147';
+  const paidJoin = profile === '--paid-join-147' || paidGroup;
   const subhub = profile === '--subhub-147' || paidJoin;
   const gameSeat = profile === '--game-seat-147' || subhub;
   if (profile === '--group-training-147' || gameSeat) bindGroupTrainingWorker(payload, files);
@@ -97,7 +98,7 @@ function main(folder, profile) {
     payload.set(guard, after);
     files[guard] = sha(after);
   }
-  if (profile === '--paid-group-147') {
+  if (paidGroup) {
     // PR 686 changes only the booking function. Pin the native four-space graph.
     const guard = 'lib/lk1LiveGatewayGuard.mjs';
     const after = Buffer.from(payload.get(guard).toString()
@@ -108,6 +109,19 @@ function main(folder, profile) {
     const digest = crypto.createHash('sha256').update(after).digest('hex');
     if (digest !== 'e11eb496143cd12dc2fc82a19f0a23524789f8cde66b25468fc838d395f68fb1') {
       throw Error('PAID_GROUP_WORKER_DRIFT');
+    }
+    payload.set(guard, after);
+    files[guard] = digest;
+  }
+  if (profile === '--friendship-quota-147') {
+    // LK #702 changes three monthly quota functions. Preserve the booking router pin.
+    const guard = 'lib/lk1LiveGatewayGuard.mjs';
+    const after = Buffer.from(payload.get(guard).toString().replace(
+      '445bcbee7ff883190789dabad826336c1309eb626abdd93dff5ccb7a470c079c',
+      '6461249185ce72cce9c60999a465e50c040871c375373cdf97c29d29eb62ea4d'));
+    const digest = crypto.createHash('sha256').update(after).digest('hex');
+    if (digest !== '21629c63f547dfe42ad8eb33e55ea8bbf962cd88794fd411b4f134c5ec447fd8') {
+      throw Error('FRIENDSHIP_QUOTA_WORKER_DRIFT');
     }
     payload.set(guard, after);
     files[guard] = digest;
@@ -124,8 +138,8 @@ function main(folder, profile) {
 
 try {
   const [folder, profile, ...extra] = process.argv.slice(2);
-  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147'].includes(profile))) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147]');
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147', '--friendship-quota-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147|--friendship-quota-147]');
   }
   main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
