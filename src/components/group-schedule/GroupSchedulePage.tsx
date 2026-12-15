@@ -5,6 +5,7 @@ import { readAuthToken } from "../../utils/authTokenStorage";
 import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedulePrices";
 import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
 import { scheduleReadState } from "../booking-matrix/scheduleState";
+import { eventSubscriptionUrl } from "../booking-matrix/subscriptionOffers";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { registrationReadFailed, registeredEvent, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
 import { FullBooking, GuestBooking, RegisteredBooking, groupEventPanel } from "../booking-matrix/NativeBooking";
@@ -108,7 +109,6 @@ const ALL_FILTER_VALUE = "__all__";
 const TYPE_FILTER_ALL_LABEL = "Все типы";
 const LINK_DIRECTION_FILTER_FALLBACK_LABEL = "Направление из ссылки";
 const GROUP_RESIDENCY_URL = "https://padlhub.ru/lk_new?buyResidency=1";
-const GROUP_SCHEDULE_SUBSCRIPTION_URL = "https://padlhub.ru/sub_hab?plans=ra,academy";
 const GROUP_SCHEDULE_PROMO_TRIGGER_TEXT = "у меня есть промокод";
 const GAME_PLUS_TRAINER_DEFAULT_DESCRIPTION = {
   heading: "Игровая тренировка с тренером",
@@ -1445,7 +1445,7 @@ export default function GroupSchedulePage({
               setDetailError("Обновите страницу для проверки подписок.");
               return;
             }
-            if (!navigateToExternalUrl(kind === "residency" ? GROUP_RESIDENCY_URL : GROUP_SCHEDULE_SUBSCRIPTION_URL)) {
+            if (!navigateToExternalUrl(kind === "residency" ? GROUP_RESIDENCY_URL : eventSubscriptionUrl(checkout, selectedTraining.id))) {
               setDetailError("Не удалось открыть страницу оформления. Попробуйте снова.");
             }
           } : undefined,
@@ -1937,7 +1937,7 @@ export default function GroupSchedulePage({
                                   setDetailError("Обновите страницу для проверки подписок.");
                                   return;
                                 }
-                                if (!navigateToExternalUrl(GROUP_SCHEDULE_SUBSCRIPTION_URL)) {
+                                if (!navigateToExternalUrl(eventSubscriptionUrl(checkout, selectedTraining.id))) {
                                   setDetailError("Не удалось открыть страницу подписки. Попробуйте снова.");
                                 }
                               }}

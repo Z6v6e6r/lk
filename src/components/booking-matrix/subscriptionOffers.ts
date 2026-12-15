@@ -29,3 +29,10 @@ export function friendsTournamentDirection(checkout: { exercise: Record<string, 
   if (matchesIds(directions, 5280) && matchesIds(types, 1013)) return 5280;
   return undefined;
 }
+
+export function eventSubscriptionUrl(checkout: Parameters<typeof friendsTournamentDirection>[0], eventKey: string | null | undefined) {
+  const league = eventKey && friendsTournamentDirection(checkout, eventKey);
+  return league
+    ? 'https://padlhub.ru/sub_hab?plans=ra-boost,ra,friendship-two-hours'
+    : 'https://padlhub.ru/sub_hab?plans=ra-boost,ra';
+}
