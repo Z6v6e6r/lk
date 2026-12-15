@@ -9519,6 +9519,31 @@ h6,
   color: var(--green);
 }
 
+.sub-status-badge.active.sub-status-badge--residency,
+.cabinet-residency .status {
+  color: #166534;
+  font-weight: 600;
+}
+
+.cabinet-residency .infoRow {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cabinet-residency .dateCard {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+
+.cabinet-residency .dateLabel {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
 .sub-status-badge.inactive {
   background: #FEE2E2;
   color: var(--red);

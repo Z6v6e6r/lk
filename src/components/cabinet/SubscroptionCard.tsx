@@ -1,3 +1,4 @@
+import { cabinetSubscriptionDisplay } from "./subscriptionDisplay";
 import type { Subscription } from "../../utils/apiClient";
 import {
   resolveSubscriptionStatusTone,
@@ -12,12 +13,12 @@ interface SubscroptionCardProps {
 
 export function SubscroptionCard({ subscription, resolvedName, openSubInfo }: SubscroptionCardProps) {
   const name = subscription.name?.trim() || resolvedName || "Абонемент";
-  const isActive = subscription.status === "ACTIVE";
-  const statusLabel = isActive ? "Активен" : subscription.activationDate == null ? "Не активирован" : "Истёк";
+  const display = cabinetSubscriptionDisplay(subscription, name);
   const statusTone = resolveSubscriptionStatusTone(name);
   const statusClassName = [
     "sub-status-badge",
-    isActive ? "active" : "inactive",
+    display.active ? "active" : "inactive",
+    display.fromPurchase ? "sub-status-badge--residency" : "",
     statusTone ? `sub-status-badge--${statusTone}` : "",
   ].filter(Boolean).join(" ");
 
@@ -38,7 +39,7 @@ export function SubscroptionCard({ subscription, resolvedName, openSubInfo }: Su
       </div>
 
       <span className={statusClassName}>
-        {statusLabel}
+        {display.status}
       </span>
     </div>
   );

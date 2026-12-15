@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { SplitCreateAttempts, confirmedSplitCreateResult, recoverSplitCreateResult,
-  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
+  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal, pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
 import { SplitPaymentAmbiguityGuard } from '../../src/utils/splitPaymentAmbiguityGuard.ts';
 import type { ApiResult } from '../../src/utils/apiClient.ts';
 import { moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
@@ -81,7 +81,7 @@ function harness(splitCreateAttempts = new SplitCreateAttempts()) {
     URLSearchParams, AbortController, readAuthToken: () => session, splitCreateAttempts,
     isRecord: (value: unknown) => !!value && typeof value === 'object',
     getSplitCreateAttempts: () => context.splitCreateAttempts,
-    isAmbiguousSplitCreate, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
+    isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
     runWithAbortTimeout: async (_ms: number, run: (signal: AbortSignal) => unknown) => run(new AbortController().signal),
     requestPadelSplitPayment: async (_request: unknown, _base: string, params: { paymentRef: string }) => {
       calls.push({ method: 'POST', ref: params.paymentRef });
@@ -112,7 +112,7 @@ function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, str
     getBrowserPadelSplitAmbiguityGuard: () => guard,
     buildPadelSplitPaymentPayload: (params: Record<string, unknown>) => params,
     isRequestTimeoutError: () => false,
-    hasPadelSplitAmbiguousState,
+    hasPadelSplitAmbiguousState, isSplitCreatePreDispatchRefusal,
     request: async (path: string, options: { method: string; body?: string; retries: number }) => {
       assert.equal(options.retries, 0);
       h.calls.push({ method: options.method, path, ref: options.body ? JSON.parse(options.body).paymentRef : undefined });
