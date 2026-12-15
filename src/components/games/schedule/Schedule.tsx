@@ -9,6 +9,7 @@ import {
   type LevelRangeDisplay,
 } from "./levelRange";
 import { Children, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { hasScheduleDiscount } from "./priceLabels";
 import type { SubscriptionPricePreview } from "../subscriptionPricePreview";
 import type { GamePlayFormat, Studio } from "../../../utils/apiClient";
 import { EventCalendarIcon, TrainingPeopleIcon } from "./ScheduleIcons";
@@ -644,11 +645,7 @@ export function ScheduleShare({ share, loading, options, previews, joiners }: {
   joiners: string;
 }) {
   const price = share == null ? "…" : share.toLocaleString("ru-RU") + " ₽";
-  const discounted = !loading && share != null && options.some(({ subscriptionId }) => {
-    const quote = previews[subscriptionId];
-    return quote?.state === "available" && quote.discounted
-      && quote.amountMinor != null && quote.amountMinor < Math.round(share * 100);
-  });
+  const discounted = !loading && hasScheduleDiscount(share, options, previews);
   return (
     <span className="game-schedule-payer-copy">
       <span className="game-schedule-payer-line">

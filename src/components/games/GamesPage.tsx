@@ -1,5 +1,5 @@
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
-import { schedulePriceLabels } from "./schedule/priceLabels";
+import { hasScheduleDiscount, schedulePriceLabels } from "./schedule/priceLabels";
 import { ClubPicker, CommunityPublicationList, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote, ScheduleShare } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
 import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
@@ -7310,11 +7310,16 @@ export default function GamesPage({
     Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length));
   const matrixSelectedId = splitPaymentSelected && splitCheckoutMode === "subscription"
     ? selectedSplitSubscriptionId ?? undefined : null;
+  const hideFullSharePrice = scheduleView && splitPaymentSelected && !gameCreationPending
+    && !splitSubscriptionsLoading && !splitSubscriptionsError
+    && hasScheduleDiscount(splitShareAmount, splitSubscriptionPaymentOptions, publicSplitPricePreview.bySubscriptionId);
+  // A full-price selection made before the preview arrived must not be submitted once hidden.
+  const hiddenOneTimeSelection = hideFullSharePrice && splitCheckoutMode === "one_time";
   const matrixQuoteMissing = matrixCheckout && splitPaymentSelected && !gameCreationPending
     && splitCheckoutMode === "subscription" && (splitSubscriptionsLoading || !matrixSelectedId
       || !splitSubscriptionPaymentOptions.some(option => option.subscriptionId === matrixSelectedId)
       || publicSplitPricePreview.bySubscriptionId[matrixSelectedId]?.state !== "available");
-  const publicCreateNeedsSplitSubscriptionSelection = Boolean(
+  const publicCreateNeedsSplitSubscriptionSelection = hiddenOneTimeSelection || Boolean(
     usePublicCreateWizard
     && splitPaymentSelected
     && splitCheckoutMode === "subscription"
@@ -7327,7 +7332,9 @@ export default function GamesPage({
       : undefined,
   );
   const publicCreateSubscriptionSubmitTitle = publicCreateSurchargeMinor != null
-    ? `Создать игру по подписке с доплатой ${formatPrice(publicCreateSurchargeMinor / 100)} ₽`
+    ? scheduleView
+      ? `Создать игру по подписке за ${formatPrice(publicCreateSurchargeMinor / 100)} ₽`
+      : `Создать игру по подписке с доплатой ${formatPrice(publicCreateSurchargeMinor / 100)} ₽`
     : "Создать игру по подписке";
   const publicCreateFinalSubmitTitle = loadingPay
     ? gamePreparationStage === "profile"
@@ -11868,6 +11875,7 @@ export default function GamesPage({
   ), []);
 
   const handleCreateSubmit = useCallback(() => {
+    if (hiddenOneTimeSelection) return;
     if (subscriptionUsageShadowEnabled) {
       void previewSubscriptionUsageShadow(subscriptionUsageShadowCreatePreview);
       return;
@@ -11894,6 +11902,7 @@ export default function GamesPage({
     }
     void handleMasterServicePay();
   }, [
+    hiddenOneTimeSelection,
     gameCreationPending,
     splitPaymentSelected,
     splitCheckoutMode,
@@ -18417,19 +18426,21 @@ export default function GamesPage({
                 Обновить стоимость по подпискам
               </button>
             )}
-            <button
-              type="button"
-              className={`game-payment-choice-card ${splitCheckoutMode === "one_time" ? "selected" : ""}`}
-              onClick={() => setSplitCheckoutMode("one_time")}
-              aria-pressed={splitCheckoutMode === "one_time"}
-            >
-              <span className="game-payment-choice-radio" aria-hidden="true" />
-              <span className="game-payment-choice-copy">
-                <strong>{scheduleView ? "Разовое участие" : "Оплатить картой"}</strong>
-                <span>{scheduleView ? "Моя доля " + splitSharePartLabel + " стоимости" : publicCreateSplitShareLabel}</span>
-              </span>
-              {scheduleView && <strong className="schedule-amount">{formatPrice(splitShareAmount)} ₽</strong>}
-            </button>
+            {!hideFullSharePrice && (
+              <button
+                type="button"
+                className={`game-payment-choice-card ${splitCheckoutMode === "one_time" ? "selected" : ""}`}
+                onClick={() => setSplitCheckoutMode("one_time")}
+                aria-pressed={splitCheckoutMode === "one_time"}
+              >
+                <span className="game-payment-choice-radio" aria-hidden="true" />
+                <span className="game-payment-choice-copy">
+                  <strong>{scheduleView ? "Разовое участие" : "Оплатить картой"}</strong>
+                  <span>{scheduleView ? "Моя доля " + splitSharePartLabel + " стоимости" : publicCreateSplitShareLabel}</span>
+                </span>
+                {scheduleView && <strong className="schedule-amount">{formatPrice(splitShareAmount)} ₽</strong>}
+              </button>
+            )}
             {shouldShowPublicSplitPaymentAvailabilityLabel && (
               <div className={`game-empty${splitPaymentAvailabilityLabelIsError ? " game-pay-error" : ""}`}>
                 {splitPaymentAvailabilityLabel}
@@ -18445,6 +18456,7 @@ export default function GamesPage({
                 <MatrixPaymentOptions wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
                   count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
                   options={splitSubscriptionPaymentOptions} preview={createPriceDisplay}
+                  hideFullPrice={hideFullSharePrice}
                   disabled={loadingPay || splitSubscriptionsLoading && splitPaymentSelected}
                   offers={offers} offer={selectedOffer} onOffer={setCreateOffer}
                   selected={matrixSelectedId}

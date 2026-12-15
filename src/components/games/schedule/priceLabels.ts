@@ -19,3 +19,15 @@ export function schedulePriceLabels(quotes: Record<string, SubscriptionPricePrev
     id, { ...quote, detail: discountLabel(quote, duration) },
   ]));
 }
+
+export function hasScheduleDiscount(
+  share: number | null,
+  options: { subscriptionId: string }[],
+  previews: Record<string, SubscriptionPricePreview>,
+) {
+  return share != null && options.some(({ subscriptionId }) => {
+    const quote = previews[subscriptionId];
+    return quote?.state === "available" && quote.discounted
+      && quote.amountMinor != null && quote.amountMinor < Math.round(share * 100);
+  });
+}
