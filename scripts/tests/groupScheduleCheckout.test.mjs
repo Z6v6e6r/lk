@@ -987,7 +987,7 @@ test("T05 payment redirect follows the same unpaid operation and session only", 
   const paid = evaluate(fn("readVivaPaymentPaidState"), {
     isRecord, VIVA_PAID_TRANSACTION_STATUSES: ["PAID", "SUCCEEDED"], VIVA_UNPAID_TRANSACTION_STATUSES: ["UNPAID", "NOT_PAID"],
   });
-  for (const status of ["UNPAID", "NOT_PAID", "PAID", "SUCCEEDED", "EXPIRED", "changed", "foreign", "past"]) {
+  for (const status of ["UNPAID", "NOT_PAID", "PAID", "SUCCEEDED", "EXPIRED", "UNKNOWN", "statePaid", "conflict", "changed", "foreign", "past"]) {
     let calls = 0, session = "session";
     const buy = evaluate(fn("apiCreateLevelGroupCheckout"), {
       readAuthToken: () => session, SERV2: "https://fixture.invalid", isRecord, resolveConfiguredAuthMode: () => "test",
@@ -998,14 +998,17 @@ test("T05 payment redirect follows the same unpaid operation and session only", 
         assert.equal(opts.redirect, "error");
         return { status: 200, data: { id: "original" } };
       },
-      isClosedLevelGroupPayment: value => value.status === "EXPIRED", isVivaFailedOperation: () => false,
+      isClosedLevelGroupPayment: evaluate(fn("isClosedLevelGroupPayment"), { isRecord, VIVA_PAID_TRANSACTION_STATUSES: ["PAID", "SUCCEEDED"] }),
+      isVivaFailedOperation: () => false,
       readVivaPaymentPaidState: paid, normalizeServerTournamentTransactionResult: raw => ({ raw }),
       withTournamentPaymentBudget: promises => promises[0], extractTransactionId: row => row.id,
       readTrustedPaymentUrl: value => value,
       pollTournamentVivaOperationResolution: async () => {
         if (status === "changed") session = "other";
         return { paymentUrl: "https://payment.invalid/", paymentExpiresAt: status === "past" ? new Date(0).toISOString() : null,
-          raw: { id: status === "foreign" ? "other" : "original", status } };
+          raw: { id: status === "foreign" ? "other" : "original",
+            ...(status === "statePaid" ? { state: "PAID" } : status === "conflict" ? { status: "UNPAID", state: "PAID" }
+              : { status: ["changed", "foreign", "past"].includes(status) ? "UNPAID" : status }) } };
       },
     });
     const result = await buy({ groupCheckoutSession: "session", clientId: "actor", exerciseId: "event", product: product() });

@@ -3498,15 +3498,17 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   return result;
 }
 
-function isClosedLevelGroupPayment(value: unknown): boolean {
+function isClosedLevelGroupPayment(value: unknown, includePaid = false): boolean {
   if (typeof value === "string") {
-    return /^(CANCELLED|CANCELED|VOIDED|VOID|REFUND|REFUNDED|EXPIRED|DECLINED|FAILED|REJECTED)$/i.test(value.trim());
+    return /^(CANCELLED|CANCELED|VOIDED|VOID|REFUND|REFUNDED|EXPIRED|DECLINED|FAILED|REJECTED|UNKNOWN)$/i.test(value.trim())
+      || (includePaid && VIVA_PAID_TRANSACTION_STATUSES.includes(value.trim().toUpperCase()));
   }
-  if (Array.isArray(value)) return value.some(isClosedLevelGroupPayment);
+  if (Array.isArray(value)) return value.some(item => isClosedLevelGroupPayment(item, includePaid));
   if (!isRecord(value)) return false;
+  if (includePaid && (value.paid === true || value.settled === true)) return true;
   return ["status", "state", "transactionStatus", "paymentStatus", "originalStatus", "cardPaymentStatus",
     "transaction", "cardPaymentInfo", "payment", "paymentInfo", "data", "payload", "result"]
-    .some(key => isClosedLevelGroupPayment(value[key]));
+    .some(key => isClosedLevelGroupPayment(value[key], includePaid));
 }
 
 async function apiCreateLevelGroupCheckout(
@@ -3572,8 +3574,8 @@ async function apiCreateLevelGroupCheckout(
           pollTournamentVivaOperationResolution(transactionId, startedAt, session),
         ]);
         const expiresAt = existing?.paymentExpiresAt ?? payment.paymentExpiresAt;
-        if (existing?.paymentUrl && readAuthToken() === session && !isClosedLevelGroupPayment(existing.raw)
-          && readVivaPaymentPaidState(existing.raw) !== true && !isVivaFailedOperation(existing.raw)
+        if (existing?.paymentUrl && readAuthToken() === session && !isClosedLevelGroupPayment(existing.raw, true)
+          && !isClosedLevelGroupPayment(result.data, true) && readVivaPaymentPaidState(existing.raw) === false && !isVivaFailedOperation(existing.raw)
           && extractTransactionId(existing.raw) === transactionId
           && (!payment.bookingId || !existing.bookingId || existing.bookingId === payment.bookingId)
           && [expiresAt, payment.paymentExpiresAt].every(value => value == null || Date.parse(value) > Date.now())
