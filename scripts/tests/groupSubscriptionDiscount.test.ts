@@ -113,7 +113,7 @@ test("schedule one-time button keeps Ariadna full price and renders and dispatch
     } else {
       assert.match(html, /Вашаскидка50%/);
       assert.match(html, /<del>5500₽<\/del>/);
-      assert.match(html, /2750/);
+      assert.match(html, /<strong>2750₽<\/strong><del>5500₽<\/del>/);
       button.props.onClick();
       const booked = calls[0][2] as TournamentVivaProduct;
       assert.equal((directionId === 6306 ? booked.tournamentDiscountQuote : booked.groupDiscountQuote)?.amountMinor, 275000);
