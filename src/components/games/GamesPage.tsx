@@ -1,4 +1,5 @@
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
+import { schedulePriceLabels } from "./schedule/priceLabels";
 import { ClubPicker, CommunityPublicationList, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote, ScheduleShare } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
 import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
@@ -15380,6 +15381,9 @@ export default function GamesPage({
     );
   }
 
+  const createPriceDisplay = scheduleView
+    ? { bySubscriptionId: schedulePriceLabels(publicSplitPricePreview.bySubscriptionId, duration) }
+    : publicSplitPricePreview;
   const scheduleCourtPrice = loadingSlotPrice ? "…"
     : promoPricePreview === 0 ? "0 ₽"
     : paymentAmount != null && paymentAmount > 0 ? formatPrice(paymentAmount) + " ₽" : "— ₽";
@@ -15468,7 +15472,7 @@ export default function GamesPage({
                         share={loadingSlotPrice ? null : splitShareAmount}
                         loading={splitSubscriptionsLoading}
                         options={splitSubscriptionPaymentOptions}
-                        previews={publicSplitPricePreview.bySubscriptionId}
+                        previews={createPriceDisplay.bySubscriptionId}
                         joiners={publicCreateJoinersPillLabel}
                       />
                     </label>
@@ -18396,7 +18400,7 @@ export default function GamesPage({
               >
                 <span className="game-payment-choice-radio" aria-hidden="true" />
                 {scheduleView ? (
-                  <ScheduleQuote name={option.name} preview={publicSplitPricePreview.bySubscriptionId[option.subscriptionId]} />
+                  <ScheduleQuote name={option.name} preview={createPriceDisplay.bySubscriptionId[option.subscriptionId]} />
                 ) : (
                   <span className="game-payment-choice-copy">
                     <strong>{option.name}</strong>
@@ -18440,7 +18444,7 @@ export default function GamesPage({
               <>
                 <MatrixPaymentOptions wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
                   count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
-                  options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
+                  options={splitSubscriptionPaymentOptions} preview={createPriceDisplay}
                   disabled={loadingPay || splitSubscriptionsLoading && splitPaymentSelected}
                   offers={offers} offer={selectedOffer} onOffer={setCreateOffer}
                   selected={matrixSelectedId}

@@ -5,6 +5,7 @@ import {
   quarterRangeDisplay,
   levelDisplayText,
 } from "../../src/components/games/schedule/levelRange.ts";
+import { schedulePriceLabels } from "../../src/components/games/schedule/priceLabels.ts";
 import { getEventAllowedLevelLabel } from "../../src/utils/levelAdmission.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -94,7 +95,6 @@ test("unconfirmed benefits cannot appear free and confirmed fractional prices ar
   }
   assert.match(show("available", 0), />0 ₽/);
   assert.match(show("available", 70750), /707,5 ₽/);
-  assert.match(show("available", 70750), /Доплата за 30 мин/);
 });
 
 test("the back button scrolls separately from the pinned game parameters on both steps", () => {
@@ -110,6 +110,23 @@ const shareProps = {
   options: [{ subscriptionId: "pass", name: "Падел.Дружба 2.0" }, { subscriptionId: "resident", name: "Резидентство" }],
   previews: {},
 };
+
+test("CREATE shows the subscription discount on paid minutes without counting included time twice", () => {
+  const quote = { state: "available", basePriceMinor: 125000, amountMinor: 87500, paidMinutes: 60,
+    discounted: true, detail: "Доплата за 60 мин" };
+  const previews = schedulePriceLabels({ pass: quote }, 60);
+  const html = render(ScheduleShare, { ...shareProps, share: 1250, previews });
+  assert.match(html, /Падел.Дружба 2.0<small>Скидка по подписке 30%<\/small>.*875 ₽/);
+  assert.doesNotMatch(html, /Доплата/);
+  assert.equal(quote.detail, "Доплата за 60 мин");
+  assert.equal(previews.pass.amountMinor, quote.amountMinor);
+  const partial = { ...quote, basePriceMinor: 300000, amountMinor: 70000, paidMinutes: 30 };
+  assert.equal(schedulePriceLabels({ pass: partial }, 90).pass.detail, "Скидка по подписке 30%");
+  for (const change of [{ state: "checking" }, { state: "unavailable" }, { amountMinor: 0 },
+    { amountMinor: null }, { amountMinor: 125000 }, { paidMinutes: 0 }, { discounted: false }]) {
+    assert.equal(schedulePriceLabels({ pass: { ...quote, ...change } }, 60).pass.detail, null);
+  }
+});
 
 test("the personal share shows confirmed benefits before choosing a payer, including a zero price", () => {
   for (const [id, amountMinor, label] of [["pass", 0, "0 ₽"], ["resident", 140000, "1\u00a0400 ₽"]]) {

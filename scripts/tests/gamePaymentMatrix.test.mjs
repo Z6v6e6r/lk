@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
+import { schedulePriceLabels } from "../../src/components/games/schedule/priceLabels.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -48,6 +49,16 @@ test("payer comparison and checkout use the actual share count and individual qu
   assert.equal(checkout.match(/checked=""/g)?.length, 1);
   assert.equal(checkout.match(/disabled=""/g)?.length, 1);
   assert.doesNotMatch(render(MatrixPaymentOptions, { selected: undefined }), /checked=""/);
+});
+
+test("schedule checkout shows the same discount as the payer card without changing JOIN", () => {
+  const pass = { state: "available", basePriceMinor: 125000, amountMinor: 87500, paidMinutes: 60,
+    discounted: true, detail: "Доплата за 60 мин" };
+  const display = { bySubscriptionId: schedulePriceLabels({ pass }, 60) };
+  const html = render(MatrixPaymentOptions, { preview: display, share: 1250, count: 4, selected: "pass" });
+  assert.match(html, /Скидка по подписке 30%.*875 ₽/);
+  assert.doesNotMatch(html, /Доплата/);
+  assert.match(render(JoinPaymentMatrix, { preview: { bySubscriptionId: { pass } } }), /Доплата за 60 мин/);
 });
 
 test("whole court keeps only the host price and the applied promo", () => {
