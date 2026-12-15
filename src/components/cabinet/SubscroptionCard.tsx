@@ -18,6 +18,7 @@ export function SubscroptionCard({ subscription, resolvedName, openSubInfo }: Su
   const statusClassName = [
     "sub-status-badge",
     display.active ? "active" : "inactive",
+    display.fromPurchase ? "sub-status-badge--residency" : "",
     statusTone ? `sub-status-badge--${statusTone}` : "",
   ].filter(Boolean).join(" ");
 
@@ -37,7 +38,7 @@ export function SubscroptionCard({ subscription, resolvedName, openSubInfo }: Su
         )}
       </div>
 
-      <span className={statusClassName} style={display.fromPurchase ? { color: "#166534" } : undefined}>
+      <span className={statusClassName}>
         {display.status}
       </span>
     </div>

@@ -55,13 +55,13 @@ export const SubscriptionInformation: React.FC<
   const display = cabinetSubscriptionDisplay(sub, subName);
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={subName}>
-      <div className="modalContent">
+      <div className={display.fromPurchase ? "modalContent cabinet-residency" : "modalContent"}>
         <div className="infoCard">
           <div className="infoRow">
             <span className="label">Статус:</span>
             <span
               style={{
-                color: display.fromPurchase ? "#166534" : display.active ? "#28a745" : "#dc3545",
+                color: display.fromPurchase ? undefined : display.active ? "#28a745" : "#dc3545",
               }}
               className="status"
             >
