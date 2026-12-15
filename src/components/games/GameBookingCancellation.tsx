@@ -6,6 +6,7 @@ import {
   apiLeavePadelGameAsCurrentUser,
   apiTransferPadelGameOrganizer,
   apiReleaseSubscriptionBookingClaim,
+  apiVerifyBookingCancellation,
   apiReconcilePadelGameCancellation,
   type Booking,
   type PadelGameRecord,
@@ -14,6 +15,9 @@ import { BookingCancellationDialog } from "../cabinet/BookingCancellationDialog"
 import { Modal } from "../UI/Modal";
 import { collectGameCancellationBookingIds, hasActiveGameLeaveMembership,
   hasOtherActiveGameMembers, organizerTransferCandidates, type GameLeaveIdentity } from "./gameLeaveMembership";
+
+import { readAuthToken } from "../../utils/authTokenStorage";
+import { observeCancellation, sessionChanged } from "./gameCancellationProgress";
 
 const TRANSFER_REQUIRED = "В игре есть другие игроки. Сначала передайте роль организатора одному из участников.";
 const sameId = (a: unknown, b: unknown) => Boolean(a && b)
@@ -32,9 +36,12 @@ export function GameBookingCancellation({ gameId, organizer, onGameChanged }: {
   const [error, setError] = useState<string | null>(null);
   const [syncedCancellation, setSyncedCancellation] = useState(false);
   const busy = useRef(false);
+  const [progress, setProgress] = useState("");
+  const [outcome, setOutcome] = useState("");
+  const submitting = useRef(false);
 
   const openCancellation = async () => {
-    if (busy.current) return;
+    if (busy.current || submitting.current || outcome) return;
     busy.current = true;
     setLoading(true);
     setError(null);
@@ -114,11 +121,12 @@ export function GameBookingCancellation({ gameId, organizer, onGameChanged }: {
   return (
     <div>
       <div className="booking-cancel-row">
-        <button data-lk-leave-action="BOOKING_CANCEL_OPEN" className="btn-cancel danger" type="button" disabled={loading || syncedCancellation}
-          onClick={() => { void openCancellation(); }}>
-          {syncedCancellation ? "Запись уже отменена" : loading ? "Проверяем запись..." : "Отменить запись"}
+        <button data-lk-leave-action="BOOKING_CANCEL_OPEN" className="btn-cancel danger" type="button" disabled={loading || syncedCancellation || Boolean(progress)}
+          onClick={() => { if (outcome) window.location.reload(); else void openCancellation(); }}>
+          {outcome ? "Обновить записи" : progress ? "Проверяем отмену..." : syncedCancellation ? "Запись уже отменена" : loading ? "Проверяем запись..." : "Отменить запись"}
         </button>
       </div>
+      {!booking && (outcome || progress) && <p role="status">{outcome || progress}</p>}
       {syncedCancellation && <p role="status">Отмена подтверждена. Информация об игре обновлена.</p>}
       {error && !handoff && <div className="booking-status-text" role="alert">{error}</div>}
       <Modal isOpen={Boolean(handoff)} title="Кому передать роль организатора?" variant="dialog"
@@ -142,46 +150,61 @@ export function GameBookingCancellation({ gameId, organizer, onGameChanged }: {
       {booking && <BookingCancellationDialog
         bookingId={booking.id}
         isOpen
+        progressMessage={progress}
         title={transferredGame ? "Отмена своего участия" : "Отмена записи"}
         onClose={() => {
+          if (submitting.current && !progress) return;
           setBooking(null);
           if (transferredGame) onGameChanged?.(transferredGame);
         }}
         onSuccessClose={() => window.location.reload()}
         executeAction={async (action) => {
-          const fresh = await apiFetchPadelGameRecord(gameId);
-          if (fresh.error || fresh.data?.id !== gameId) {
-            return { ok: false, message: "Не удалось проверить актуальный состав игры" };
-          }
-          if (!sameId(fresh.data.organizer?.id, organizer.id)) {
-            const leave = await apiLeavePadelGameAsCurrentUser(gameId, { refundMethod: action.refundMethod });
-            if (leave.error || !leave.data || !["DONE", "RETURN_PENDING"].includes(leave.data.state)) {
-              return { ok: false, message: leave.error?.message || leave.data?.message
-                || "Роль передана. Выход ещё не подтверждён — повторите отмену своего участия." };
+          if (submitting.current) return { ok: false, message: "Отмена уже выполняется" };
+          submitting.current = true;
+          const session = readAuthToken();
+          const current = () => Boolean(session) && session === readAuthToken();
+          try {
+            const fresh = await apiFetchPadelGameRecord(gameId);
+            if (!current()) return { ok: false, message: sessionChanged };
+            if (fresh.error || fresh.data?.id !== gameId) {
+              return { ok: false, message: "Не удалось проверить актуальный состав игры" };
             }
-            const verification = await apiFetchPadelGameRecord(gameId);
-            if (verification.error || verification.data?.id !== gameId
-              || hasActiveGameLeaveMembership(verification.data, organizer)) {
-              return { ok: false, message: "Роль передана. Ожидаем подтверждения выхода — повторите проверку." };
+            if (!sameId(fresh.data.organizer?.id, organizer.id)) {
+              const leave = await apiLeavePadelGameAsCurrentUser(gameId, { refundMethod: action.refundMethod });
+              if (leave.error || !leave.data || !["DONE", "RETURN_PENDING"].includes(leave.data.state)) {
+                return { ok: false, message: leave.error?.message || leave.data?.message
+                  || "Роль передана. Выход ещё не подтверждён — повторите отмену своего участия." };
+              }
+              const verification = await apiFetchPadelGameRecord(gameId);
+              if (verification.error || verification.data?.id !== gameId
+                || hasActiveGameLeaveMembership(verification.data, organizer)) {
+                return { ok: false, message: "Роль передана. Ожидаем подтверждения выхода — повторите проверку." };
+              }
+              return { ok: true, message: leave.data.message || "Вы вышли из игры" };
             }
-            return { ok: true, message: leave.data.message || "Вы вышли из игры" };
-          }
-          if (hasOtherActiveGameMembers(fresh.data, organizer)) return { ok: false, message: TRANSFER_REQUIRED };
-          const cleanupResult = await apiCleanupPadelGameByOrganizer(gameId, {
-            force: true, dryRun: false, limit: 1, intent: "cancel_game",
-            refundMethod: action.refundMethod ?? undefined,
-            cancellationActionId: action.id, actorBookingId: booking.id,
-          });
-          const cleanupItem = cleanupResult.data?.items?.find((item) => item.gameId === gameId);
-          const ok = !cleanupResult.error && cleanupItem?.cancelledInLk === true && cleanupItem.withVivaErrors !== true;
-          if (!ok) return { ok: false, message: cleanupResult.error?.message || "Не удалось подтвердить серверную отмену игры" };
-          if (action.id === "subscription") {
-            const release = await apiReleaseSubscriptionBookingClaim(booking.id);
-            if (release.error || release.data?.state !== "RELEASED") {
-              return { ok: false, message: "Запись отменена в Viva, но дневной лимит ещё не синхронизирован. Повторите позже." };
+            if (hasOtherActiveGameMembers(fresh.data, organizer)) return { ok: false, message: TRANSFER_REQUIRED };
+            const finish = action.id === "subscription"
+              ? observeCancellation(gameId, booking.id, current, apiVerifyBookingCancellation,
+                apiReleaseSubscriptionBookingClaim, setProgress)
+              : null;
+            const cleanupResult = await apiCleanupPadelGameByOrganizer(gameId, {
+              force: true, dryRun: false, limit: 1, intent: "cancel_game",
+              refundMethod: action.refundMethod ?? undefined,
+              cancellationActionId: action.id, actorBookingId: booking.id,
+            }).catch(() => null);
+            if (finish) {
+              const message = await finish(cleanupResult);
+              setOutcome(message);
+              return { ok: true, state: "RETRY_REQUIRED", message };
             }
+            const cleanupItem = cleanupResult?.data?.items?.find((item) => item.gameId === gameId);
+            const ok = !cleanupResult?.error && cleanupItem?.cancelledInLk === true && cleanupItem.withVivaErrors !== true;
+            if (!ok) return { ok: false, message: cleanupResult?.error?.message || "Не удалось подтвердить серверную отмену игры" };
+            return { ok: true, message: cleanupItem?.refundMessage || action.successMessage };
+          } finally {
+            submitting.current = false;
+            setProgress("");
           }
-          return { ok: true, message: cleanupItem?.refundMessage || action.successMessage };
         }}
       />}
     </div>

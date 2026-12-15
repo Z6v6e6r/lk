@@ -4089,6 +4089,14 @@ export interface PadelSelfRemovalCancellationSummary {
 }
 
 export interface PadelGameOrganizerCleanupItem {
+  mode?: string;
+  blockLocalMutation?: boolean;
+  refundMethod?: string | null;
+  gameSeatReceipt?: {
+    state: "RELEASED";
+    bookingId: string;
+    visitReturnVerified: false;
+  };
   gameId: string | null;
   reason?: string | null;
   dryRun?: boolean;
@@ -4139,6 +4147,7 @@ export interface ApiResult<T> {
 }
 
 export interface RequestOptions extends RequestInit {
+  sessionCurrent?: () => boolean;
   diagnosticContext?: { logicalOperation: string; attempt: number };
   auth?: boolean;
   retries?: number;
@@ -4225,6 +4234,7 @@ async function rawRequest<T>(
 ): Promise<ApiResult<T>> {
   const {
     auth = false,
+    sessionCurrent,
     diagnosticContext,
     baseUrl = API_BASE,
     retries: _retries,
@@ -4240,7 +4250,7 @@ async function rawRequest<T>(
 
   if (auth) {
     const token = readAuthToken();
-    if (!token) {
+    if (!token || (sessionCurrent && !sessionCurrent())) {
       return {
         data: null,
         error: { status: 401, message: "Не авторизован" },
@@ -4926,6 +4936,7 @@ export async function apiFetchBookings(
   options: {
     size?: number;
     fresh?: boolean;
+    sessionCurrent?: () => boolean;
     page?: number;
   } = {},
 ) {
@@ -4941,6 +4952,7 @@ export async function apiFetchBookings(
     method: "GET",
     auth: true,
     retries: 1,
+    sessionCurrent: options.sessionCurrent,
     ...(options.fresh ? { cache: "no-store" as RequestCache } : {}),
   });
 }
@@ -5006,6 +5018,7 @@ export async function apiVerifyBookingCancellation(
   options: {
     attempts?: number;
     delayMs?: number;
+    sessionCurrent?: () => boolean;
   } = {},
 ): Promise<ApiResult<BookingCancellationVerification>> {
   const bookingId = bookingIdRaw.trim();
@@ -5033,7 +5046,7 @@ export async function apiVerifyBookingCancellation(
   let lastError: ApiError | null = null;
 
   const readComplete = async (history: boolean): Promise<ApiResult<BookingsResponse>> => {
-    const first = await apiFetchBookings(history, { size: 1000, fresh: true });
+    const first = await apiFetchBookings(history, { size: 1000, sessionCurrent: options.sessionCurrent, fresh: true });
     if (first.error || !first.data) return first;
     const validRows = (v: Booking[]) => Array.isArray(v)
       && v.every(row => row && typeof row.id === "string" && row.id.trim());
@@ -5044,7 +5057,7 @@ export async function apiVerifyBookingCancellation(
     };
     const content = [...first.data.content];
     for (let page = 1; page < pages; page++) {
-      const next = await apiFetchBookings(history, { size: 1000, fresh: true, page });
+      const next = await apiFetchBookings(history, { size: 1000, sessionCurrent: options.sessionCurrent, fresh: true, page });
       if (next.error || !next.data) return next;
       if (next.data.totalPages !== pages || !validRows(next.data.content)
         || next.data.pageable?.pageNumber !== page) return { data: null, status: 409,
@@ -5173,6 +5186,7 @@ function buildSubscriptionBookingReleaseOperationId(bookingId: string) {
 
 export async function apiReleaseSubscriptionBookingClaim(
   bookingIdRaw: string,
+  sessionCurrent?: () => boolean,
 ): Promise<ApiResult<SubscriptionBookingReleaseResponse>> {
   const bookingId = bookingIdRaw.trim();
   const verifiedCancellation = nativeSubscriptionCancellationVerified(bookingId, readAuthToken());
@@ -5192,6 +5206,7 @@ export async function apiReleaseSubscriptionBookingClaim(
     {
       method: "POST",
       auth: true,
+      sessionCurrent,
       retries: 1,
       baseUrl,
       fallbackBaseUrls: baseUrlCandidates.slice(1),
