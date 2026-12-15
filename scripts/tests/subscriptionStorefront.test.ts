@@ -10,7 +10,7 @@ import {
   PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID,
   FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS, FRIENDSHIP_TWO_HOURS_TYPE_IDS,
   isSubHabCatalogue, parseFriendshipTwoHoursProduct, readSubHabProductPrice,
-  storefrontPlanKeysForSearch, subHabAdditionalPlans,
+  eventStorefrontPlans, storefrontPlanKeysForSearch, subHabAdditionalPlans,
 } from '../../src/components/subscription-storefront/catalog.ts';
 import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import { fastOfferKey, isFastOffer } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
@@ -22,6 +22,29 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
   assert.equal(isSubHabCatalogue('/sub_hab/', '?channel=dev'), true);
   assert.equal(isSubHabCatalogue('/sub_hab', '?plans=ra,academy'), false);
   assert.equal(isSubHabCatalogue('/subsription', ''), false);
+});
+
+test('event catalogues separate weekly and monthly RA and limit League to two-hour Friendship', () => {
+  const [resident, boost] = subHabAdditionalPlans({
+    residency: null, residencyCheckout: null, raBoost: 880000, raBoostCheckout: null,
+  }, []);
+  const ra = { id: 'ra', label: 'РА', benefitGroups: [], billingOptions: billingFromStatus(available) };
+  const friendship = { ...ra, id: 'friendship', billingOptions: friendshipBillingOptions([]) };
+  const counters = [resident, friendship, { ...ra, id: 'academy' }, ra, { ...ra, id: 'energy5' }];
+  const select = (query: string) => eventStorefrontPlans(query, boost, counters);
+  const standard = '?plans=ra-boost,ra';
+  assert.deepEqual(select(standard), [boost, ra]);
+  const league = select('?plans=ra-boost%2Cra%2Cfriendship-two-hours&channel=dev')!;
+  assert.deepEqual(league.map(plan => plan.label), ['РАбуста', 'РА', 'Дружба 2.0']);
+  assert.deepEqual(league.flatMap(plan => plan.billingOptions.map(option => fastOfferKey(plan.id, option.id))),
+    ['ra-boost', 'ra', 'friendship-two-hours']);
+  assert.equal(league[0].billingOptions[0].ctaDisabled, true);
+  assert.equal(league[2].billingOptions[0].ctaDisabled, true);
+  assert.equal(league[2].initialBillingOptionId, 'monthly-two-hours');
+  assert.equal(friendship.billingOptions.length, 3);
+  assert.equal(select(''), null);
+  assert.equal(select(standard + ',friendship'), null);
+  assert.equal(select(standard + ',academy'), null);
 });
 
 test('additional offers show prices and benefits with only a matching Residency quote eligible for checkout', () => {
@@ -46,7 +69,7 @@ test('additional offers show prices and benefits with only a matching Residency 
   assert.equal(boost.billingOptions[0].priceMinor, null);
   assert.equal(boost.billingOptions[0].informationalPriceMinor, 880_000);
   assert.equal(boost.billingOptions[0].ctaDisabled, true);
-  assert.equal(boost.billingOptions[0].statusMessage, 'Условия подписки «РА» на 7 дней');
+  assert.equal(boost.billingOptions[0].label, '7 дней');
   assert.strictEqual(boost.benefitGroups, raBenefits);
   assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), 'ra-boost');
   assert.equal(fastOfferKey('ra', boost.billingOptions[0].id), 'ra-boost');
@@ -584,7 +607,7 @@ test('provider rejections keep their own reason and status code', async () => {
   );
 });
 
-test('review group 3: ordinary storefront omits Academy while the training link remains unchanged', () => {
+test('review group 3: ordinary storefront omits Academy while legacy links remain unchanged', () => {
   assert.deepEqual(storefrontPlanKeysForSearch('?plans=ra,academy'), ['ra', 'academy']);
   assert.deepEqual(storefrontPlanKeysForSearch(''), ['friendship', 'ra', 'energy5']);
   assert.deepEqual(storefrontPlanKeysForSearch('?plans=unknown'), ['friendship', 'ra', 'energy5']);
