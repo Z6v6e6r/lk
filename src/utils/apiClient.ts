@@ -9353,9 +9353,10 @@ async function requestPadelSplitPayment(
 
   try {
     const response = await runWithAbortTimeout(
-      splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
-        ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS
-        : splitRequest.path.startsWith("/lk/games/split/create?") ? 16_000 : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
+      splitRequest.path.startsWith("/lk/games/split/create?")
+        ? 16_000
+        : splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
+          ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
     );
