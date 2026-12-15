@@ -6,7 +6,13 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 import { verifyWorkspace } from './verify_nodered_source_origin.mjs';
 
 const routerId = 'lk_subscription_booking_router_20260804';
-const routerPreimage = 'e544955ea5927a5f495c59431deaf7a1106719299fa370bdcc6e3a63693741bc';
+const routerPreimages = new Map([
+  ['e544955ea5927a5f495c59431deaf7a1106719299fa370bdcc6e3a63693741bc', 8],
+  // The installed #633 adds a ninth output for reading a completed game leave.
+  ['227b0272189247adbf409c80d75dd16bcd16fa428693e3fabb8194c522352a94', 9],
+  // The installed #638 keeps that output and updates Residency CREATE verification.
+  ['bd257e89fd38c4a6b28a5be2bf61b055f807b7d3247d0caf5b6ed1e061aafcff', 9],
+]);
 const finalizerId = 'lk_subscription_booking_finalize_20260804';
 const finalizerPreimage = 'ca89b1eb8fbbf79d40c4e74e82d3c6c1759183d645a3838cb2aea9e22a1e0885';
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -94,14 +100,15 @@ export function composeDailyVisitPreDispatchRelease(liveBytes) {
   const flow = JSON.parse(liveBytes);
   if (!Array.isArray(flow)) throw Error('Expected a Node-RED flow array');
   const changes = [
-    { id: routerId, outputs: 8, preimage: routerPreimage, patch: patchDailyVisitPreDispatchRelease },
-    { id: finalizerId, outputs: 2, preimage: finalizerPreimage, patch: patchDailyVisitPreDispatchFinalizer },
+    { id: routerId, preimages: routerPreimages, patch: patchDailyVisitPreDispatchRelease },
+    { id: finalizerId, preimages: new Map([[finalizerPreimage, 2]]), patch: patchDailyVisitPreDispatchFinalizer },
   ];
-  for (const { id, outputs, preimage, patch } of changes) {
+  for (const { id, preimages, patch } of changes) {
     const nodes = flow.filter(node => node.id === id);
     const node = nodes[0];
-    if (nodes.length !== 1 || node.type !== 'function' || node.outputs !== outputs || node.d || node.disabled
-      || typeof node.func !== 'string' || sha(node.func) !== preimage) {
+    const outputs = typeof node?.func === 'string' ? preimages.get(sha(node.func)) : undefined;
+    if (nodes.length !== 1 || node.type !== 'function' || node.d || node.disabled
+      || outputs === undefined || node.outputs !== outputs || node.wires?.length !== outputs) {
       throw Error('Daily visit pre-dispatch release function preimage drift: ' + id);
     }
     node.func = patch(node.func);
