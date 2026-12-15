@@ -127,8 +127,21 @@
   [data-layout='sub-hab'] .subscription-card__billing-options { width: 100%; }
 }
 
-@media (max-width: 360px) {
-  [data-layout='sub-hab'] .subscription-plan-switcher button { font-size: 12px; padding-inline: 3px; }
+[data-layout='sub-hab'] .subscription-plan-switcher {
+  width: min(100%, 520px);
+}
+
+[data-layout='sub-hab'] .subscription-plan-switcher button {
+  flex: 1 0 auto;
+  padding-inline: 4px;
+  font-size: clamp(12px, 3.5cqw, 16px);
+}
+
+@container subscription-storefront (max-width: 360px) {
+  [data-layout='sub-hab'] .subscription-plan-switcher {
+    width: auto;
+    margin-inline: -10px;
+  }
 }
 
 /* The supplied weekly logo includes transparent margins around its 628 × 99 mark. */
@@ -138,21 +151,21 @@
 }
 
 /* Event links split the weekly and monthly offers into single-period cards. */
-[data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']) .subscription-card__price-row {
+[data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) .subscription-card__price-row {
   min-block-size: 0;
 }
 
 @container subscription-storefront (min-width: 1080px) {
-  [data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']) {
+  [data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) {
     justify-content: center;
   }
 
-  [data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']) .subscription-plan-rail__item {
+  [data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) .subscription-plan-rail__item {
     flex: 1 1 0;
     max-width: 480px;
   }
 
-  [data-layout='sub-hab'] .subscription-offer-section:has([data-plan-id='ra-boost']) .subscription-plan-switcher {
+  [data-layout='sub-hab'] .subscription-offer-section:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) .subscription-plan-switcher {
     display: none;
   }
 }

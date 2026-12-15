@@ -14,7 +14,7 @@ import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentat
 import {
   billingFromStatus, canContinue, energy5BillingOptions, eventStorefrontPlans, storefrontPlanKeysForSearch,
   friendshipBillingOptions, holdMonthlyFriendship, isSubHabCatalogue, readSubHabProductPrice,
-  scopedStorefrontStatuses, subHabAdditionalPlans,
+  scopedStorefrontStatuses, subHabAdditionalPlans, subHabCataloguePlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
   parseFriendshipTwoHoursProduct, type StorefrontStatus, type SubHabPrices,
 } from './catalog';
@@ -236,23 +236,9 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     });
   const [residencyPlan, boostPlan] = subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups);
   const eventPlans = showSubHabOffers ? eventStorefrontPlans(search, boostPlan, counterPlans) : null;
-  const basePlans = eventPlans ?? (showSubHabOffers ? [residencyPlan, ...counterPlans.map(plan => {
-    if (plan.id === 'energy5') return { ...plan, tagTone: '#747178', ctaLabel: 'Оформить абонемент' };
-    if (plan.id !== 'ra') return plan;
-    return {
-      ...plan,
-      ctaDisabled: false,
-      initialBillingOptionId: 'monthly',
-      billingOptions: [
-        ...boostPlan.billingOptions.map(option => ({
-          ...option, benefitGroups: boostPlan.benefitGroups,
-          badge: { label: boostPlan.label, artUrl: boostPlan.artUrl },
-          statusMessage: 'Условия подписки «РАбуста» на 7 дней',
-        })),
-        ...plan.billingOptions.map(option => ({ ...option, ctaDisabled: plan.ctaDisabled || option.ctaDisabled })),
-      ],
-    };
-  })] : counterPlans);
+  const basePlans = eventPlans ?? (showSubHabOffers
+    ? subHabCataloguePlans(residencyPlan, boostPlan, counterPlans)
+    : counterPlans);
   const invoices = useInvoiceStatus(showSubHabOffers && !promoSelection);
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {

@@ -111,7 +111,12 @@ export function subHabAdditionalPlans(
       id: 'ra-boost',
       label: 'РАбуста',
       artUrl: new URL('./assets/plan-art/ra-boost.svg', import.meta.url).href,
-      benefitGroups: raBenefits,
+      benefitGroups: raBenefits.map(group => group.id === 'booking-limit' ? {
+        ...group,
+        items: group.items.map(item => item.id === 'active-bookings'
+          ? { ...item, label: 'До 4 активных записей' }
+          : item),
+      } : group),
       billingOptions: [{
         id: 'weekly',
         label: '7 дней',
@@ -122,6 +127,21 @@ export function subHabAdditionalPlans(
         ctaLabel: canBuyRaBoost ? 'Оформить подписку' : 'Пока недоступно',
       }],
     },
+  ];
+}
+
+export function subHabCataloguePlans(
+  resident: SubscriptionPlanView,
+  boost: SubscriptionPlanView,
+  counterPlans: readonly SubscriptionPlanView[],
+): SubscriptionPlanView[] {
+  return [
+    resident, boost,
+    ...counterPlans.filter(plan => plan.id === 'ra'),
+    ...counterPlans.filter(plan => plan.id === 'energy5').map(plan => ({
+      ...plan, shortLabel: 'Энергия 5', tagTone: '#747178', ctaLabel: 'Оформить абонемент',
+    })),
+    ...counterPlans.filter(plan => plan.id === 'friendship'),
   ];
 }
 
