@@ -8852,7 +8852,7 @@ export default function GamesPage({
     subscriptionUsageShadowEnabled,
   ]);
   useEffect(() => {
-    if (openingJoin || !canCurrentUserCheckSplitSubscriptionsInDetails) {
+    if (joinPeriod !== "ordinary" || !canCurrentUserCheckSplitSubscriptionsInDetails) {
       detailsSplitSubscriptionRequestRef.current += 1;
       setDetailsSplitSubscriptionsLoading(false);
       setDetailsSplitSubscriptionsError(null);
@@ -8862,7 +8862,7 @@ export default function GamesPage({
     }
     void loadDetailsSplitSubscriptions();
     return () => { detailsSplitSubscriptionRequestRef.current += 1; };
-  }, [openingJoin, canCurrentUserCheckSplitSubscriptionsInDetails, loadDetailsSplitSubscriptions]);
+  }, [joinPeriod, canCurrentUserCheckSplitSubscriptionsInDetails, loadDetailsSplitSubscriptions]);
   const detailsSplitJoinOneTimeLabel = joiningSplitPayment
     ? "Готовим оплату..."
     : `Оплатить стоимость${detailsSplitShareAmount != null ? ` · ${formatPrice(detailsSplitShareAmount)} ₽` : ""}`;
