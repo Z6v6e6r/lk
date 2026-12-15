@@ -1900,17 +1900,17 @@ export default function GroupSchedulePage({
                                     {showCard ? (
                                       <>
                                         <span className="event-discount-copy">
-                                          <span>{promoPreview ? "Скидка по промокоду"
+                                          <span>{promoPreview ? `Ваша скидка ${(100 * promoPreview.discountMinor / promoPreview.sumMinor).toLocaleString("ru-RU", { maximumFractionDigits: 2 })}%`
                                             : discount?.kind === "GROUP_TRAINING_COURT_COPAY_V1" ? `Доплата за ${discount.chargeableHours} ч`
                                             : discount && isPartialSubscriptionEventDiscountQuote(discount) ? `Доплата за ${discount.paidMinutes} мин`
                                             : `Ваша скидка ${discount?.discountPercent}%`}</span>
-                                          <small>{discount?.subscriptionName || product.name}</small>
+                                          <small>{promoPreview ? "Промокод" : discount?.subscriptionName || product.name}</small>
                                         </span>
                                         <span className="event-discount-prices">
-                                          {promoPreview ? <del>{formatMoneyMinor(promoPreview.sumMinor)}</del>
-                                            : reduced && <del>{formatMoneyMinor(discount.basePriceMinor)}</del>}
                                           <strong>{promoPreview ? formatMoneyMinor(promoPreview.toPayMinor)
                                             : discount && formatMoneyMinor(discount.amountMinor)}</strong>
+                                          {promoPreview ? <del>{formatMoneyMinor(promoPreview.sumMinor)}</del>
+                                            : reduced && <del>{formatMoneyMinor(discount.basePriceMinor)}</del>}
                                         </span>
                                       </>
                                     ) : (
