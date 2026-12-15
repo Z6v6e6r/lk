@@ -1,4 +1,5 @@
-import { canCompareRa, missingRa } from "../../utils/eventDiscountOffer";
+import { resolveNonRaNames } from "../../utils/raOfferNames";
+import { canCompareRa, remainingPlanIds, unresolvedPlanIds } from "../../utils/eventDiscountOffer";
 import { BookingSkin } from "../booking-matrix/BookingSkin";
 import { registrationReadFailed, eventTariffs, rejectEventCheckout } from "../booking-matrix/nativeQuote";
 import { nativeEventPanel } from "../booking-matrix/NativeBooking";
@@ -1132,7 +1133,16 @@ export default function TournamentSignupPage({
               if (controller.signal.aborted || session !== readAuthToken() || list.status !== 200 || list.error
                 || !page || page.last !== true || page.first === false || (page.number ?? 0) !== 0
                 || !Array.isArray(page.content) || (page.totalElements ?? page.content.length) !== page.content.length) return;
-              if (compareRa && missingRa(page)) setRaOfferCheckout(checkout);
+              if (compareRa) {
+                const unresolved = remainingPlanIds(unresolvedPlanIds(page), available);
+                if (unresolved?.length === 0) setRaOfferCheckout(checkout);
+                else if (unresolved?.length) {
+                  const current = () => !controller.signal.aborted && session === readAuthToken();
+                  return resolveNonRaNames(unresolved, current).then(resolved => {
+                    if (resolved && current()) setRaOfferCheckout(checkout);
+                  });
+                }
+              }
               if (compareEmpty && page.content.every(item => item?.subscriptionId?.trim()
                 && ["EXPIRED", "FINISHED", "INACTIVE", "RETURNED", "CANCELLED", "CANCELED"].includes(item.status))) {
                 setOfferCheckout(checkout);
@@ -2599,7 +2609,13 @@ export default function TournamentSignupPage({
                                           <span>{residentDayQuote.included ? "1 включённое посещение" : "Ваша скидка 50%"}</span>
                                           <small>{isConfirming ? "Подтверждаем запись…" : product.name}</small>
                                         </span>
-                                        <strong>{formatMoneyMinor(residentDayQuote.amountMinor)}</strong>
+                                        <span className="event-discount-prices">
+                                          {checkout.oneTimes.length === 1 && checkout.oneTimes[0].cost != null
+                                            && checkout.oneTimes[0].cost > residentDayQuote.amountMinor
+                                            && (residentDayQuote.included || Math.ceil(checkout.oneTimes[0].cost / 2) === residentDayQuote.amountMinor)
+                                            && <del>{formatMoneyMinor(checkout.oneTimes[0].cost)}</del>}
+                                          <strong>{formatMoneyMinor(residentDayQuote.amountMinor)}</strong>
+                                        </span>
                                       </button>
                                     );
                                   }
@@ -2680,7 +2696,10 @@ export default function TournamentSignupPage({
                                             <span>Ваша скидка {discount.discountPercent}%</span>
                                             <small>{discount.subscriptionName}</small>
                                           </span>
-                                          <strong>{formatMoneyMinor(discount.amountMinor)}</strong>
+                                          <span className="event-discount-prices">
+                                            <del>{formatMoneyMinor(discount.basePriceMinor)}</del>
+                                            <strong>{formatMoneyMinor(discount.amountMinor)}</strong>
+                                          </span>
                                         </> : <>
                                           <span>{product.name}</span>
                                           <strong>{formatTournamentPaymentProductPrice(product)}{formatTournamentPaymentProductVisits(product)}</strong>
