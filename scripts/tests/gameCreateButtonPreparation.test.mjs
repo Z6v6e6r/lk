@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
+import { hasScheduleDiscount } from "../../src/components/games/schedule/priceLabels.ts";
 import { isRequestTimeoutError, runWithAbortTimeout } from '../../src/utils/requestTimeout.ts';
 import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
 
@@ -99,6 +100,42 @@ function harness(stage) {
   }
   return { read, state, context, visual, submit: () => context.submitSplitGamePayment('subscription', 'subscription') };
 }
+
+test('a late discount never submits a hidden full price or silently chooses a subscription', () => {
+  const h = harness('slot');
+  const sent = [];
+  const c = h.context;
+  Object.assign(c, {
+    hasScheduleDiscount, scheduleView: true, usePublicCreateWizard: true, matrixCheckout: true,
+    splitSubscriptionsLoading: false, splitSubscriptionsError: null, splitShareAmount: 1250,
+    splitCheckoutMode: 'one_time', splitSubscriptionPaymentOptions: [{ subscriptionId: 'subscription' }],
+    submitSplitGamePayment: (...args) => sent.push(args),
+  });
+  const click = () => {
+    for (const name of ['matrixSelectedId', 'hideFullSharePrice', 'hiddenOneTimeSelection',
+      'matrixQuoteMissing', 'publicCreateNeedsSplitSubscriptionSelection']) {
+      vm.runInContext(emit(`globalThis.${name} = ${declarations.get(name).initializer.getText(file)}`), c);
+    }
+    const handler = declarations.get('handleCreateSubmit').initializer.arguments[0].getText(file);
+    vm.runInContext(emit(`(${handler})()`), c);
+    return h.visual();
+  };
+  c.publicSplitPricePreview.bySubscriptionId.subscription = { state: 'available', amountMinor: 87500, discounted: true };
+  c.publicCreateSurchargeMinor = 87500;
+  assert.equal(click().disabled, true);
+  assert.deepEqual(sent, []);
+  c.splitCheckoutMode = 'subscription';
+  assert.deepEqual(click(), { label: 'Создать игру по подписке за 875 ₽', disabled: false, busy: false });
+  assert.deepEqual(sent.pop(), ['subscription', 'subscription']);
+  c.splitCheckoutMode = 'one_time';
+  c.gameCreationPending = true;
+  assert.equal(click().label, 'Проверить создание игры');
+  assert.deepEqual(sent.pop(), ['subscription', 'subscription']);
+  c.gameCreationPending = false;
+  c.publicSplitPricePreview.bySubscriptionId.subscription = { state: 'unavailable' };
+  assert.equal(click().disabled, false);
+  assert.deepEqual(sent.pop(), ['one_time']);
+});
 
 for (const stage of ['profile', 'slot']) {
   test(`pending ${stage}: visible busy state, deadline unlocks, late read cannot create or overwrite state`, async t => {

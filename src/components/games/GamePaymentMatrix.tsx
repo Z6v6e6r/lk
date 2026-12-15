@@ -129,12 +129,14 @@ export function MatrixPaymentOptions(props: Prices & {
   wholeCourt?: boolean;
   promo?: boolean;
   ordinaryDisabled?: boolean;
+  hideFullPrice?: boolean;
   selected: string | null | undefined;
   disabled: boolean;
   onChange: (id: string | null) => void;
 }) {
   const name = useId();
   const { count, share, wholeCourt, promo, selected, disabled, onChange } = props;
+  const hideFullPrice = !wholeCourt && props.hideFullPrice;
   const ordinary = {
     id: null, kind: "full", available: !props.ordinaryDisabled, base: null,
     amount: props.ordinaryDisabled ? "—" : price(share),
@@ -146,14 +148,14 @@ export function MatrixPaymentOptions(props: Prices & {
     {wholeCourt && <p className="matrix-notice">Полная оплата корта: подписка, Резидентство и абонементы не применяются.</p>}
     <fieldset className="matrix-options" disabled={disabled}>
       <legend>Выберите способ записи</legend>
-      {[ordinary, ...(wholeCourt ? [] : rights(props))].map(row => {
+      {[...(hideFullPrice ? [] : [ordinary]), ...(wholeCourt ? [] : rights(props))].map(row => {
         const checked = !props.offer && row.id === selected && row.available;
         return <label key={row.id == null ? "full" : "right-" + row.id}
           className={`matrix-option matrix-option--${row.kind} ${checked ? "is-selected" : ""}`}>
           <input type="radio" name={name} checked={checked} disabled={!row.available} onChange={() => onChange(row.id)} />
           <span className="matrix-option-copy"><strong>{row.title}</strong>{row.detail && <span>{row.detail}</span>}</span>
           <span className="matrix-option-value">
-            {row.base && <span className="matrix-base-price matrix-option-base-price"><span>Полная цена</span><del>{row.base}</del></span>}
+            {!hideFullPrice && row.base && <span className="matrix-base-price matrix-option-base-price"><span>Полная цена</span><del>{row.base}</del></span>}
             <strong>{row.amount}</strong>
           </span>
         </label>;

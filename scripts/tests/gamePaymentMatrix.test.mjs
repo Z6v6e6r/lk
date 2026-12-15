@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
+import { hasScheduleDiscount, schedulePriceLabels } from "../../src/components/games/schedule/priceLabels.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -50,8 +51,38 @@ test("payer comparison and checkout use the actual share count and individual qu
   assert.doesNotMatch(render(MatrixPaymentOptions, { selected: undefined }), /checked=""/);
 });
 
+test("schedule checkout shows the same discount as the payer card without changing JOIN", () => {
+  const pass = { state: "available", basePriceMinor: 125000, amountMinor: 87500, paidMinutes: 60,
+    discounted: true, detail: "Доплата за 60 мин" };
+  const display = { bySubscriptionId: schedulePriceLabels({ pass }, 60) };
+  const options = [prices.options[0]];
+  const hideFullPrice = hasScheduleDiscount(1250, options, display.bySubscriptionId);
+  const html = render(MatrixPaymentOptions, { options, preview: display, share: 1250, count: 4, selected: "pass", hideFullPrice });
+  assert.match(html, /Скидка по подписке 30%.*875 ₽/);
+  assert.doesNotMatch(html, /Доплата|Разовое участие|Полная цена|1.250 ₽|matrix-option--full/);
+  assert.equal(html.match(/type="radio"/g)?.length, 1);
+  assert.equal(html.match(/checked=""/g)?.length, 1);
+  assert.match(render(JoinPaymentMatrix, { preview: { bySubscriptionId: { pass } } }), /Доплата за 60 мин/);
+});
+
+test("only a confirmed cheaper current option hides the ordinary CREATE row", () => {
+  const quote = { state: "available", basePriceMinor: 125000, amountMinor: 0, paidMinutes: 0, discounted: true };
+  for (const [change, hidden] of [[{}, true], [{ amountMinor: 87500 }, true], [{ amountMinor: 125000 }, false],
+    [{ state: "checking" }, false], [{ state: "unavailable" }, false], [{ state: "limit-used" }, false],
+    [{ amountMinor: null }, false], [{ discounted: false }, false]]) {
+    const bySubscriptionId = { pass: { ...quote, ...change } };
+    const hideFullPrice = hasScheduleDiscount(1250, prices.options, bySubscriptionId);
+    assert.equal(hideFullPrice, hidden);
+    const html = render(MatrixPaymentOptions, { preview: { bySubscriptionId }, share: 1250, hideFullPrice });
+    assert.equal(html.includes("Разовое участие"), !hidden);
+    if (hidden) assert.doesNotMatch(html, /Полная цена|1.250 ₽/);
+  }
+  assert.equal(hasScheduleDiscount(1250, [], { pass: quote }), false);
+  assert.match(render(JoinPaymentMatrix, {}), /Разовое участие/);
+});
+
 test("whole court keeps only the host price and the applied promo", () => {
-  const html = render(MatrixPaymentOptions, { selected: null, wholeCourt: true, share: 2700, promo: true });
+  const html = render(MatrixPaymentOptions, { selected: null, wholeCourt: true, hideFullPrice: true, share: 2700, promo: true });
   assert.equal(html.match(/type="radio"/g)?.length, 1);
   assert.match(html, /По промокоду/);
   assert.match(html, /2.700 ₽/);
