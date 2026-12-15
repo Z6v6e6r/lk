@@ -72,7 +72,8 @@ function main(folder, profile) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
-  const receipt = profile === '--game-seat-receipt-147';
+  const organizer = profile === '--organizer-return-147';
+  const receipt = organizer || profile === '--game-seat-receipt-147';
   const friendshipQuota = receipt || profile === '--friendship-quota-147' || profile === '--create-speed-147';
   const paidGroup = profile === '--paid-group-147' || friendshipQuota;
   const paidJoin = profile === '--paid-join-147' || paidGroup;
@@ -158,6 +159,19 @@ function main(folder, profile) {
     payload.set(guard, after);
     files[guard] = digest;
   }
+  if (organizer) {
+    // LK #716 changes only the graph pin over the installed #706 profile.
+    const guard = 'lib/lk1LiveGatewayGuard.mjs';
+    const after = Buffer.from(payload.get(guard).toString().replace(
+      '6f3ddf5eb7d0b4b4659d9a4e7a3b990f56beb49a6e42a280d5fb9b74eaad91ba',
+      'a005c01b889b2e236ff8d382807b23d1d9ea95d3b71c3a3c105f31acc436dce4'));
+    const digest = crypto.createHash('sha256').update(after).digest('hex');
+    if (digest !== '68f9a19c730ecbfb80f2b33e4b1d4afbfb4dcf679b5402d3e0bfbf8662f09514') {
+      throw Error('ORGANIZER_RETURN_WORKER_DRIFT');
+    }
+    payload.set(guard, after);
+    files[guard] = digest;
+  }
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   for (const [file, bytes] of payload) {
@@ -170,8 +184,8 @@ function main(folder, profile) {
 
 try {
   const [folder, profile, ...extra] = process.argv.slice(2);
-  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147', '--friendship-quota-147', '--create-speed-147', '--game-seat-receipt-147'].includes(profile))) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147|--friendship-quota-147|--create-speed-147|--game-seat-receipt-147]');
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147', '--friendship-quota-147', '--create-speed-147', '--game-seat-receipt-147', '--organizer-return-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147|--friendship-quota-147|--create-speed-147|--game-seat-receipt-147|--organizer-return-147]');
   }
   main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
