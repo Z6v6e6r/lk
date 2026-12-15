@@ -118,6 +118,32 @@ test('results dispatch rejects both ambiguous orders and a command aimed at anot
   }
 });
 
+test('imported results reach the normal LK card and reject match commands without a write', () => {
+  const rows = [
+    { id: 'p1', name: 'Synthetic 1', rank: 1, wins: 4, pointsFor: 86 },
+    { id: 'p2', name: 'Synthetic 2', rank: 2, wins: 3, pointsFor: 76 },
+    { id: 'p3', name: 'Synthetic 3', rank: 3, wins: 3, pointsFor: 72 },
+    { id: 'p4', name: 'Synthetic 4', rank: 4, wins: 2, pointsFor: 66 },
+  ];
+  const cupTournamentId = 'decaf0000000000000000000';
+  const document = { tournamentId: cupTournamentId, exerciseId: sourceId, tournamentType: 'fpr_6x25', rounds: [],
+    participants: rows.map(({ id, name }) => ({ id, name })), params: { sourceExerciseId: sourceId, finished: true },
+    fprFinalTableAudit: { operationId: 'synthetic-import', evidenceSha256: 'a'.repeat(64), importedAt: end },
+    fprFinalTable: { version: 1, sourceExerciseId: sourceId, cupTournamentId, communityId: 'club', publicationId: 'post',
+      finishedAt: end, roundsPlayed: 6, rows },
+  };
+  const history = normalizeTournamentHistoryRecord(finalResponse({ payload: [document] }).payload[0]);
+  assert.equal(history.tournamentId, sourceId);
+  assert.deepEqual(history.fprFinalTable.rows, rows);
+  assert.deepEqual(buildResultRows(history, []).map(row => [row.rank, row.wins, row.losses, row.pointsFor, row.pointsAgainst]),
+    [[1, 4, 2, 86, 64], [2, 3, 3, 76, 74], [3, 3, 3, 72, 78], [4, 2, 4, 66, 84]]);
+  assert.deepEqual(history.rounds, []);
+  const recalculate = new Function('msg', buildFprNodeFunction('msg.mongoUpdate = { forbidden: true }; return msg;', 'recalculate'));
+  const result = recalculate({ payload: [document], req: { body: { params: { fprCommand: { action: 'finish' } } } } });
+  assert.equal(result.statusCode, 422);
+  assert.equal(result.mongoUpdate, undefined);
+});
+
 test('conflicting root/nested source identity cannot open results through either event', () => {
   const doc = fixture('fpr-11111111-2222-4333-8444-555555555555');
   doc.params.sourceExerciseId = 'different-source';

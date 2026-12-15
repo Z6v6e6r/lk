@@ -187,7 +187,7 @@ export function getTournamentProgressState(history: TournamentHistoryRecord | nu
   if (!history) return "not_started";
   const params = asRecord(history.params);
   if (history.tournamentType === "fpr_6x25") {
-    return asRecord(params?.fpr6x25)?.status === "completed" ? "completed" : "in_progress";
+    return history.fprFinalTable || asRecord(params?.fpr6x25)?.status === "completed" ? "completed" : "in_progress";
   }
   if (
     isClassicMexicanoTournament(history) &&

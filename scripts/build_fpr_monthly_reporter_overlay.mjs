@@ -2,7 +2,7 @@
 // No current-link, timer, environment or report writes are performed here.
 import fs from "node:fs";import path from "node:path";import {pathToFileURL} from "node:url";
 import {sha256,fprWorkerReplacements} from "./build_fpr_rating_worker_overlay.mjs";
-export const monthlyFprFiles=["src/services/community-rating/facts.ts","src/services/community-rating/recalculation.ts","src/services/community-rating/monthly.ts","src/services/community-rating/fpr.ts","src/components/tournaments/fpr6x25.ts","src/services/player-rating/tournamentExclusionGuard.ts"];
+export const monthlyFprFiles=["src/services/community-rating/facts.ts","src/services/community-rating/recalculation.ts","src/services/community-rating/monthly.ts","src/services/community-rating/fpr.ts","src/components/tournaments/fpr6x25.ts","src/services/player-rating/tournamentExclusionGuard.ts","src/components/tournaments/fprFinalTable.ts"];
 export const monthlyContextPatch={before:"extractCommunityRatingFacts({ ...source, feedPosts, collectedAt: updatedAt })",after:"extractCommunityRatingFacts({ ...source, feedPosts, publicationContextPosts: source.feedPosts, collectedAt: updatedAt })"};
 export const monthlyExclusionPatch={
 before:'if (getTournamentRatingExclusion(input.tournament, standing.id, "community")\n        || input.fpr?.legacySource && getTournamentRatingExclusion(input.fpr.legacySource, standing.id, "community")) return null;',
