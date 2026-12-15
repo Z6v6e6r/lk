@@ -13,6 +13,7 @@ export function SubscriptionOfferSection(props: {
 }): React.JSX.Element {
   const railRef = useRef<HTMLDivElement>(null);
   const railId = useId();
+  const [selectedStop, setSelectedStop] = useState(0);
   const [scroll, setScroll] = useState({ position: 0, max: 0, stops: [0], stopPlans: [0] });
 
   useEffect(() => {
@@ -61,9 +62,14 @@ export function SubscriptionOfferSection(props: {
       ? scroll.stops.find(stop => stop > position + 1) ?? scroll.max
       : [...scroll.stops].reverse().find(stop => stop < position - 1) ?? 0);
   };
-  const activeStop = scroll.stops.reduce((closest, stop, index) =>
+  const selectStop = (index: number) => {
+    setSelectedStop(index);
+    goTo(scroll.stops[index] ?? 0);
+  };
+  const nearestStop = scroll.stops.reduce((closest, stop, index) =>
     Math.abs(stop - scroll.position) <= Math.abs(scroll.stops[closest] - scroll.position) ? index : closest, 0);
-
+  // Several cards can share the last scroll position on a wide screen.
+  const activeStop = scroll.stops[selectedStop] === scroll.stops[nearestStop] ? selectedStop : nearestStop;
 
   return (
     <section className="subscription-offer-section" aria-labelledby={`${props.section.id}-title`}>
@@ -152,12 +158,13 @@ export function SubscriptionOfferSection(props: {
             if (!step) return;
             event.preventDefault();
             const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
-            const nextIndex = Math.min(buttons.length - 1, Math.max(0, activeStop + step));
+            const currentIndex = buttons.findIndex(button => button === event.target);
+            const nextIndex = Math.min(buttons.length - 1, Math.max(0, currentIndex + step));
             buttons[nextIndex]?.focus();
-            goTo(scroll.stops[nextIndex] ?? 0);
+            selectStop(nextIndex);
           }}
         >
-          {scroll.stops.map((stop, index) => {
+          {scroll.stops.map((_, index) => {
             const plan = props.section.plans[scroll.stopPlans[index]];
             if (!plan) return null;
             return (
@@ -166,7 +173,7 @@ export function SubscriptionOfferSection(props: {
                 type="button"
                 aria-controls={railId}
                 aria-current={activeStop === index ? 'true' : undefined}
-                onClick={() => goTo(stop)}
+                onClick={() => selectStop(index)}
               >
                 {plan.shortLabel ?? plan.label}
               </button>
