@@ -2632,11 +2632,11 @@ export default function TournamentSignupPage({
                                           <small>{isConfirming ? "Подтверждаем запись…" : product.name}</small>
                                         </span>
                                         <span className="event-discount-prices">
+                                          <strong>{formatMoneyMinor(residentDayQuote.amountMinor)}</strong>
                                           {checkout.oneTimes.length === 1 && checkout.oneTimes[0].cost != null
                                             && checkout.oneTimes[0].cost > residentDayQuote.amountMinor
                                             && (residentDayQuote.included || Math.ceil(checkout.oneTimes[0].cost / 2) === residentDayQuote.amountMinor)
                                             && <del>{formatMoneyMinor(checkout.oneTimes[0].cost)}</del>}
-                                          <strong>{formatMoneyMinor(residentDayQuote.amountMinor)}</strong>
                                         </span>
                                       </button>
                                     );
@@ -2719,8 +2719,8 @@ export default function TournamentSignupPage({
                                             <small>{discount.subscriptionName}</small>
                                           </span>
                                           <span className="event-discount-prices">
-                                            <del>{formatMoneyMinor(discount.basePriceMinor)}</del>
                                             <strong>{formatMoneyMinor(discount.amountMinor)}</strong>
+                                            <del>{formatMoneyMinor(discount.basePriceMinor)}</del>
                                           </span>
                                         </> : <>
                                           <span>{product.name}</span>
