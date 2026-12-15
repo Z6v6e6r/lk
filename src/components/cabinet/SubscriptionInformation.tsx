@@ -1,4 +1,5 @@
 import React from "react";
+import { cabinetSubscriptionDisplay } from "./subscriptionDisplay";
 import { Modal } from "../UI/Modal";
 import type {
   Subscription,
@@ -51,6 +52,7 @@ export const SubscriptionInformation: React.FC<
     );
   }
 
+  const display = cabinetSubscriptionDisplay(sub, subName);
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={subName}>
       <div className="modalContent">
@@ -59,11 +61,11 @@ export const SubscriptionInformation: React.FC<
             <span className="label">Статус:</span>
             <span
               style={{
-                color: sub.status === "ACTIVE" ? "#28a745" : "#dc3545",
+                color: display.fromPurchase ? "#166534" : display.active ? "#28a745" : "#dc3545",
               }}
               className="status"
             >
-              {sub.status === "ACTIVE" ? "Активен" : sub.activationDate == null ? "Не активирован" : "Истек"}
+              {display.status}
             </span>
           </div>
 
@@ -88,9 +90,9 @@ export const SubscriptionInformation: React.FC<
           </div>
 
           <div className="dateCard">
-            <div className='dateLabel'>Дата активации</div>
+            <div className="dateLabel">{display.fromPurchase ? "Начало действия" : "Дата активации"}</div>
             <div className="dateValue">
-              {formatDate(sub.activationDate) || "Не активирован"}
+              {display.fromPurchase ? "С момента покупки" : formatDate(sub.activationDate) || "Не активирован"}
             </div>
           </div>
         </div>
