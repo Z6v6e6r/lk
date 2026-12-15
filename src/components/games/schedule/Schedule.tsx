@@ -662,8 +662,8 @@ export function ScheduleShare({ share, duration, loading, options, previews, joi
           {options.map(option => {
             const { subscriptionId, name } = option;
             const preview = previews[subscriptionId];
-            return hasScheduleDiscount(share, [option], previews)
-              ? <GameDiscountPrice key={subscriptionId} name={name} quote={preview} duration={duration} ordinary={price} />
+            return share != null && hasScheduleDiscount(share, [option], previews)
+              ? <GameDiscountPrice key={subscriptionId} name={name} quote={preview} duration={duration} ordinaryMinor={Math.round(share * 100)} />
               : <ScheduleQuote key={subscriptionId} name={name} preview={preview} />;
           })}
         </small>

@@ -1,15 +1,18 @@
 import { discountPercent } from "./schedule/priceLabels";
 import type { SubscriptionPricePreview } from "./subscriptionPricePreview";
 
-export function GameDiscountPrice({ name, quote, duration, ordinary, minimum }: {
+export function GameDiscountPrice({ name, quote, duration, ordinaryMinor, minimum }: {
   name: string;
   quote: SubscriptionPricePreview;
   duration: number;
-  ordinary: string;
+  ordinaryMinor: number;
   minimum?: boolean;
 }) {
   if (quote.state !== "available" || quote.amountMinor == null) return null;
-  const percent = quote.amountMinor === 0 ? 100 : discountPercent(quote, duration);
+  const ordinary = (ordinaryMinor / 100).toLocaleString("ru-RU") + " ₽";
+  // A tariff rate cannot describe a comparison against a different promotional share.
+  const rate = quote.basePriceMinor === ordinaryMinor ? discountPercent(quote, duration) : null;
+  const percent = quote.amountMinor === 0 ? 100 : rate;
   return (
     <span className="game-discount-price">
       <strong>{percent ? `Ваша скидка ${percent}%` : "Ваша цена"}</strong>

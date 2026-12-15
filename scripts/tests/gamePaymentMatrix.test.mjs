@@ -51,6 +51,22 @@ test("payer comparison and checkout use the actual share count and individual qu
   assert.doesNotMatch(render(MatrixPaymentOptions, { selected: undefined }), /checked=""/);
 });
 
+test("comparison uses the current share, even when the quoted tariff differs", () => {
+  const quote = { state: "available", basePriceMinor: 300000, amountMinor: 70000,
+    paidMinutes: 30, discounted: true };
+  const promo = { duration: 90, share: 2000, preview: { bySubscriptionId: { res: quote } } };
+  for (const component of [GamePayerChoice, MatrixPaymentOptions]) {
+    const html = render(component, promo);
+    assert.match(html, /Ваша цена.*700 ₽.*<del[^>]*>2.000 ₽<\/del>/);
+    assert.doesNotMatch(html, /3.000 ₽|Ваша скидка 30%/);
+    for (const share of [null, 700, 500]) {
+      assert.doesNotMatch(render(component, { ...promo, share }), /<del/);
+    }
+  }
+  assert.doesNotMatch(render(JoinPaymentMatrix, promo), /<del|Разовое участие|2.000 ₽|3.000 ₽/);
+  assert.doesNotMatch(render(MatrixPaymentOptions, { ...promo, hideFullPrice: true }), /<del|Разовое участие/);
+});
+
 test("CREATE and JOIN show the same confirmed discount without a full-price choice", () => {
   const pass = { state: "available", basePriceMinor: 125000, amountMinor: 87500, paidMinutes: 60,
     discounted: true, detail: "Доплата за 60 мин" };

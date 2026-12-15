@@ -17,7 +17,7 @@ export function SubscriptionPricePreviewAside({ name, duration, ordinaryPrice, o
     <span className={`game-payment-choice-aside game-payment-choice-aside--price-preview${discounted ? " has-discount" : ""}`}>
       {discounted ? (
         <span className="game-discount-preview" role="status" aria-live="polite" aria-atomic="true">
-          <GameDiscountPrice name={name} quote={preview} duration={duration} ordinary={ordinaryPrice} minimum />
+          <GameDiscountPrice name={name} quote={preview} duration={duration} ordinaryMinor={ordinaryPriceMinor} minimum />
         </span>
       ) : <strong className="game-payment-choice-price">{ordinaryPrice}</strong>}
       {!discounted && showPreview && (

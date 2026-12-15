@@ -70,7 +70,8 @@ function price(amount: number | null) {
   return amount == null ? "Цена уточняется" : amount.toLocaleString("ru-RU") + " ₽";
 }
 
-function rights({ options, preview }: Prices) {
+function rights({ options, preview, share }: Prices) {
+  const ordinaryMinor = share != null && Number.isFinite(share) ? Math.round(share * 100) : null;
   return options.map(option => {
     const quote = preview.bySubscriptionId[option.subscriptionId];
     const available = quote?.state === "available" && quote.amountMinor != null;
@@ -82,7 +83,8 @@ function rights({ options, preview }: Prices) {
       detail: available ? [option.balanceLabel, quote.detail].filter(Boolean).join(" · ")
         : quote?.label || "Стоимость не подтверждена",
       amount: available ? price(quote.amountMinor! / 100) : "—",
-      base: available && quote.discounted && quote.basePriceMinor != null ? price(quote.basePriceMinor / 100) : null,
+      base: available && quote.discounted && quote.basePriceMinor != null
+        && ordinaryMinor != null && quote.amountMinor! < ordinaryMinor ? ordinaryMinor : null,
       available,
     };
   });
@@ -109,8 +111,8 @@ export function GamePayerChoice(props: Prices & {
           </span>
           {rights(props).map(row => (
             <span key={row.id} className={`matrix-quarter-row matrix-quarter-row--${row.kind} ${row.available ? "" : "is-unavailable"}`}>
-              {row.base ? (
-                <GameDiscountPrice name={row.title} quote={row.quote} duration={props.duration} ordinary={row.base} />
+              {row.base != null ? (
+                <GameDiscountPrice name={row.title} quote={row.quote} duration={props.duration} ordinaryMinor={row.base} />
               ) : <>
                 <span><b>{row.title}</b><small>{row.detail}</small></span>
                 <span className="matrix-quarter-price"><strong>{row.amount}</strong></span>
@@ -160,8 +162,8 @@ export function MatrixPaymentOptions(props: Prices & {
         return <label key={row.id == null ? "full" : "right-" + row.id}
           className={`matrix-option matrix-option--${row.kind} ${checked ? "is-selected" : ""}`}>
           <input type="radio" name={name} checked={checked} disabled={!row.available} onChange={() => onChange(row.id)} />
-          {!hideFullPrice && row.base ? (
-            <GameDiscountPrice name={row.title} quote={row.quote} duration={props.duration} ordinary={row.base} />
+          {!hideFullPrice && row.base != null ? (
+            <GameDiscountPrice name={row.title} quote={row.quote} duration={props.duration} ordinaryMinor={row.base} />
           ) : <>
             <span className="matrix-option-copy"><strong>{row.title}</strong>{row.detail && <span>{row.detail}</span>}</span>
             <span className="matrix-option-value"><strong>{row.amount}</strong></span>
