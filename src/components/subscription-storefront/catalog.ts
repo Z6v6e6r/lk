@@ -87,7 +87,12 @@ export function subHabAdditionalPlans(
       id: 'ra-boost',
       label: 'РАбуста',
       artUrl: new URL('./assets/plan-art/ra-boost.svg', import.meta.url).href,
-      benefitGroups: raBenefits,
+      benefitGroups: raBenefits.map(group => group.id === 'booking-limit' ? {
+        ...group,
+        items: group.items.map(item => item.id === 'active-bookings'
+          ? { ...item, label: 'До 4 активных записей' }
+          : item),
+      } : group),
       billingOptions: [{
         id: 'weekly',
         label: '7 дней',
