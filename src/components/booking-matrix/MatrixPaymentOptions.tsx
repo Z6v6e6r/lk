@@ -120,7 +120,8 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     if (isPersonalGame && option.kind === 'full') return 'Разовое участие';
     if (isPersonalGame && profile.subscription && option.kind === 'subscription' && option.mode === 'book') return 'Моя доля · по подписке';
     if (option.kind !== 'subscription') return optionNames[option.kind];
-    if (option.benefit === 'free-event') return `По подписке ${option.subscriptionName || (option.subscriptionPlan === 'friendship-2' ? 'Дружба 2.0' : 'РА')} — бесплатно`;
+    if (option.benefit === 'free-event' && option.subscriptionName) return `По подписке ${option.subscriptionName}`;
+    if (option.benefit === 'free-event') return `По подписке ${option.subscriptionPlan === 'friendship-2' ? 'Дружба 2.0' : 'РА'} — бесплатно`;
     if (option.benefit === 'discount') return `По подписке · скидка ${price.discount}%`;
     if (option.benefit === 'partial-hour') return `По подписке · ${option.freeMinutes} минут бесплатно`;
     if (!profile.subscription && !excludedGroup) return 'Бесплатно при наличии подписки';
@@ -130,8 +131,7 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
   };
   const detail = (option: PaymentOption) => {
     if (option.mode === 'offer' && option.subscriptionPlan === 'ra') return 'После оформления, если доступен дневной лимит';
-    if (option.subscriptionName && option.benefit === 'free-event') return 'Участие входит в подписку · без доплаты';
-    if (option.subscriptionName) return option.subscriptionName;
+    if (option.subscriptionName) return option.benefit === 'free-event' ? '' : option.subscriptionName;
     if (option.mode === 'offer') return option.kind === 'residency'
       ? 'Скидка 50%, если турнир входит в Резидентство' : 'Если турнир входит в тариф и остался дневной лимит';
     if (option.reason === 'excluded-group') return option.kind === 'residency' ? 'Резидентство не действует на эту категорию групповых' : 'Подписка не действует на эту категорию групповых';
