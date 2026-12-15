@@ -4923,7 +4923,7 @@ export default function GamesPage({
   const [loadingSlotPrice, setLoadingSlotPrice] = useState(false);
   const [loadingPay, setLoadingPay] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
-  const [gamePreparationStage, setGamePreparationStage] = useState<"profile" | "slot" | "confirmation" | null>(null);
+  const [gamePreparationStage, setGamePreparationStage] = useState<"profile" | "slot" | "subscription" | "card" | "confirmation" | null>(null);
   const gamePreparationRef = useRef<AbortController | null>(null);
   const gameCreationRef = useRef<AbortController | null>(null);
   const [gameCreationPending, setGameCreationPending] = useState(false);
@@ -7348,7 +7348,7 @@ export default function GamesPage({
         ? "Проверяем доступность корта…"
         : gamePreparationStage === "confirmation"
           ? "Проверяем создание игры…"
-          : "Создаём игру…"
+          : gamePreparationStage === "card" ? "Открываем игру…" : "Создаём игру…"
     : gameCreationPending
     ? "Проверить создание игры"
     : publicCreateNeedsSplitSubscriptionSelection
@@ -11099,7 +11099,23 @@ export default function GamesPage({
     const isCurrentCreation = () => gameCreationRef.current === creationController
       && !creationController.signal.aborted && readAuthToken() === creationSession;
     try {
+    const subscriptionCreate = resolvedPaymentMode === "subscription";
+    if (subscriptionCreate) setGamePreparationStage("subscription");
+    // Only the organizer-only shape can be reconstructed by the server.
+    // Older servers ignore this additive presentation capsule.
+    const saveOnServer = subscriptionCreate && !waitlistPlayers.length
+      && (participants.length === 0 || (participants.length === 1 && participants[0].source === "ORGANIZER"
+        && participants[0].id === clientId));
     const paymentResult = await apiCreatePadelSplitGamePayment({
+      ...(saveOnServer ? { createCard: {
+        version: 1 as const, slotId: selectedSlotId, isPrivate, ratingGame: effectiveRatingGame,
+        minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
+        maxRating: effectiveRatingGame ? (RATING_LABELS[maxRating] ?? null) : null,
+        ...buildGameOptionalMetadataFields({ gameTitle: gameTitleDraft,
+          participantComment: gameParticipantCommentDraft, joinPrice: gameJoinPriceDraft }),
+        ...publicCreatePreciseRatingMetadata,
+        communityAutoPublish: buildCommunityAutopublishMetadata() ?? undefined,
+      } } : {}),
       date: fromDate,
       fromTime,
       toTime,
@@ -11369,17 +11385,43 @@ export default function GamesPage({
     };
 
     if (!paymentResult.data.paymentUrl && resolvedPaymentAmount <= 0) {
-      const directCreateResult = await apiCreatePadelGameRecord({
-        ...payload,
-        status: "PAID",
-        payment: {
-          ...payload.payment,
-          paid: true,
-          paidAt,
-        },
-      });
+      setGamePreparationStage("card");
+      const serverId = paymentResult.data.serverCardId;
+      // A server-owned confirmation must never fall through to a mutable
+      // browser upsert, including a failed, stale or malformed readback.
+      const serverOwned = serverId !== undefined;
+      const directCreateResult = serverOwned
+        ? (serverId && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(serverId)
+          ? await apiFetchPadelGameRecord(serverId, { retries: 0, cache: "no-store" })
+          : { data: null, error: null })
+        : await apiCreatePadelGameRecord({
+          ...payload,
+          status: "PAID",
+          payment: {
+            ...payload.payment,
+            paid: true,
+            paidAt,
+          },
+        });
       if (!isCurrentCreation()) { setLoadingPay(false); return; }
 
+      const saved = directCreateResult.data;
+      // The public card may omit private identifiers. Reject any conflicting
+      // evidence before navigating, publishing or closing the attempt.
+      const savedBooking = saved?.booking;
+      if (serverOwned && (!saved?.id || saved.id !== serverId || saved.status !== "PAID" || saved.archived
+        || (savedBooking?.studioId && savedBooking.studioId !== studioId)
+        || (savedBooking?.roomId && savedBooking.roomId !== courtId)
+        || (savedBooking?.date && savedBooking.date !== fromDate)
+        || (savedBooking?.timeFrom && savedBooking.timeFrom !== fromTime)
+        || (savedBooking?.timeTo && savedBooking.timeTo !== toTime)
+        || (savedBooking?.vivaExerciseId && savedBooking.vivaExerciseId !== paymentResult.data.exerciseId)
+        || (savedBooking?.exerciseId && savedBooking.exerciseId !== paymentResult.data.exerciseId)
+        || (savedBooking?.bookingIds?.length && !savedBooking.bookingIds.includes(paymentResult.data.bookingId ?? "")))) {
+        setGameCreationPending(true);
+        setLoadingPay(false);
+        return;
+      }
       if (!directCreateResult.data?.id) {
         setPayError(directCreateResult.error?.message || "Не удалось создать split-игру");
         setLoadingPay(false);
@@ -18734,11 +18776,17 @@ export default function GamesPage({
                       ? "Проверяем доступность корта…"
                       : gamePreparationStage === "confirmation" || gameCreationPending
                         ? "Проверяем создание игры…"
-                        : "Создаём игру…"}
+                        : gamePreparationStage === "subscription"
+                          ? "Проверяем подписку и создаём игру…"
+                          : gamePreparationStage === "card" ? "Открываем игру…" : "Создаём игру…"}
                 </strong>
                 <span>{gameCreationPending && !loadingPay
                   ? "Подтверждение пока не получено. Нажмите «Проверить создание игры»: проверим ту же попытку без повторного создания."
-                  : "Ожидаем подтверждение. Это может занять некоторое время."}</span>
+                  : gamePreparationStage === "card"
+                    ? "Бронь подтверждена. Загружаем карточку игры."
+                    : gamePreparationStage === "subscription" || gamePreparationStage === "confirmation"
+                      ? "Ждём подтверждения брони. Повторно создавать игру не нужно."
+                      : "Ожидаем подтверждение. Это может занять некоторое время."}</span>
                 <div className={`game-create-progress-track${gameCreationPending && !loadingPay ? " is-paused" : ""}`} aria-hidden="true" />
               </div>
             )}

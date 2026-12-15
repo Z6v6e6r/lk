@@ -408,3 +408,30 @@ test('a stale schedule server stops checkout before the slot or any write', asyn
   assert.equal(h.state.writes, 0);
   assert.match(h.state.error, /Бронь не создана/);
 });
+
+test('server-owned card never posts a second card, including a stale or missing readback', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  for (const data of [{ id, status: 'PAID' }, null, { id, status: 'CANCELLED' },
+    { id, status: 'PAID', booking: { roomId: 'other' } }, { id: 'foreign', status: 'PAID' }]) {
+    const h = harness('slot');
+    let reads = 0;
+    h.context.apiCreatePadelSplitGamePayment = async params => {
+      assert.equal(params.createCard.version, 1);
+      assert.equal(params.createCard.gameTitle, 'Synthetic game');
+      return { data: { serverCardId: id, operationId: 'original', paymentRef: 'ref', toPay: 0,
+        bookingId: 'booking', exerciseId: 'exercise' } };
+    };
+    h.context.apiFetchPadelGameRecord = async key => {
+      reads++;
+      assert.equal(key, id);
+      return { data };
+    };
+    const pending = h.submit(); await flush(); h.read.resolve({ data: [] }); await pending;
+    assert.equal(reads, 1);
+    assert.equal(h.state.cardPayloads.length, 0);
+    const valid = data?.id === id && data.status === 'PAID' && !data.booking;
+    assert.deepEqual(h.state.completed, valid ? ['original'] : []);
+    assert.equal(h.state.step, valid ? 'details' : null);
+    assert.equal(h.context.gameCreationPending, !valid);
+  }
+});
