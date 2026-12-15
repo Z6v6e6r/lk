@@ -1,4 +1,5 @@
 import { useState, type ComponentProps } from "react";
+import { hasScheduleDiscount, schedulePriceLabels } from "./schedule/priceLabels";
 import { GameOfferAction, gameOffers, MatrixPaymentOptions, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
 
 type Props = Pick<ComponentProps<typeof MatrixPaymentOptions>, "options" | "preview" | "share" | "count" | "disabled"> & {
@@ -17,10 +18,13 @@ export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, 
   const [selected, setSelected] = useState<string | null>(null);
   const [offer, setOffer] = useState<GameOffer | null>(null);
   const offers = gameOffers(offerCheck, prices.share, duration, Boolean(loading || error || full || prices.options.length));
-  const quote = selected && prices.preview.bySubscriptionId[selected];
+  const options = loading || error || full ? [] : prices.options;
+  const bySubscriptionId = schedulePriceLabels(prices.preview.bySubscriptionId, duration);
+  const quote = selected && bySubscriptionId[selected];
   const hasShare = prices.share != null && Number.isFinite(prices.share) && prices.share > 0;
-  const confirmed = selected === null ? hasShare : (!loading && !error && quote && quote.state === "available"
-    && quote.amountMinor !== null && prices.options.some(option => option.subscriptionId === selected));
+  const hideFullPrice = hasShare && hasScheduleDiscount(prices.share, options, bySubscriptionId);
+  const confirmed = selected === null ? hasShare && !hideFullPrice : (quote && quote.state === "available"
+    && quote.amountMinor != null && options.some(option => option.subscriptionId === selected));
   const amount = selected ? (quote && quote.amountMinor != null ? quote.amountMinor / 100 : null) : prices.share;
   const locked = disabled || busy || full;
   return <div className="matrix-payment">
@@ -28,7 +32,8 @@ export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, 
       : loading ? <p role="status">Проверяем доступные абонементы...</p>
       : error ? <p role="alert" className="game-pay-error">{error}</p>
       : !offers.length && !prices.options.length && <p role="status">Подходящий абонемент не найден</p>}
-    <MatrixPaymentOptions {...prices} ordinaryDisabled={!hasShare} options={loading || error || full ? [] : prices.options}
+    <MatrixPaymentOptions {...prices} options={options} preview={{ bySubscriptionId }}
+      ordinaryDisabled={!hasShare} hideFullPrice={hideFullPrice}
       offers={offers} offer={offer} onOffer={setOffer}
       selected={selected} onChange={id => { setOffer(null); setSelected(id); }} disabled={locked} />
     {!full && !loading && <button type="button" className="game-summary-edit-button"
@@ -45,6 +50,7 @@ export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, 
           else onJoin("subscription", selected);
         }}>
         {busy ? "Готовим оплату..." : full ? "Мест нет" : selected === null && !hasShare ? "Цена уточняется"
+          : selected === null && hideFullPrice ? "Выберите подписку"
           : !confirmed ? "Выберите доступный способ оплаты"
           : selected && amount === 0 ? "Присоединиться по абонементу"
           : amount == null ? "Оплатить стоимость" : `Оплатить ${amount.toLocaleString("ru-RU")} ₽`}
