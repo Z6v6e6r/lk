@@ -8,7 +8,7 @@ import {
   type LevelDisplay,
   type LevelRangeDisplay,
 } from "./levelRange";
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { Children, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import type { SubscriptionPricePreview } from "../subscriptionPricePreview";
 import type { GamePlayFormat, Studio } from "../../../utils/apiClient";
 import { EventCalendarIcon, TrainingPeopleIcon } from "./ScheduleIcons";
@@ -495,13 +495,28 @@ export function GameLevels({
   disable: () => void;
 }) {
   const levelRange = quarterRangeDisplay(quarterRange);
-  const single =
-    Math.floor(quarterRange.from / QUARTERS_PER_LEVEL) === Math.floor(quarterRange.to / QUARTERS_PER_LEVEL);
   return (
     <section className="game-schedule-card game-schedule-stack">
       <div className="game-schedule-settings-row">
         <h2 className="game-schedule-settings-heading">Уровень игроков</h2>
-        <span aria-live="polite">{active ? <LevelRange range={levelRange} /> : "Без уровня"}</span>
+        <span className="schedule-level-selection" aria-live="polite">
+          {active ? (
+            <>
+              <LevelRange range={levelRange} />
+              <button
+                type="button"
+                className="schedule-unrated"
+                onClick={disable}
+                aria-label="Без уровня"
+                title="Без уровня"
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            </>
+          ) : "Без уровня"}
+        </span>
       </div>
       <div
         className="game-schedule-levels game-schedule-levels--quarters"
@@ -553,24 +568,47 @@ export function GameLevels({
           );
         })}
       </div>
-      <small className="game-schedule-review-note">
-        {!active
-          ? "Результаты игры не влияют на уровень. Выберите уровень, чтобы включить рейтинг."
-          : single
-            ? "Нажимайте на выбранный уровень, чтобы перебрать диапазоны по ступеням."
-            : "Нажимайте на край диапазона, чтобы менять его по ступеням."}
-        {active && (
-          <button className="schedule-unrated" type="button" onClick={disable}>
-            Без уровня
-          </button>
-        )}
-      </small>
-      {active && (quarterRange.from % QUARTERS_PER_LEVEL !== 0 || (quarterRange.to + 1) % QUARTERS_PER_LEVEL !== 0) && (
-        <small className="game-schedule-review-note">
-          Четверти — ориентир для игроков. При записи учитывается только буквенный диапазон.
-        </small>
-      )}
     </section>
+  );
+}
+
+const VISIBLE_PUBLICATION_ROWS = 3;
+
+export function CommunityPublicationList({ collapsible, children }: { collapsible: boolean; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const groupId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const wasExpanded = useRef(false);
+  useLayoutEffect(() => {
+    // A long list can shrink past the top of the viewport when it closes.
+    if (wasExpanded.current && !expanded) toggle.current?.scrollIntoView({ block: "nearest" });
+    wasExpanded.current = expanded;
+  }, [expanded]);
+
+  // Count the general list and the station in the same order as the other destinations.
+  const rows = Children.toArray(children);
+  const extra = collapsible ? rows.length - VISIBLE_PUBLICATION_ROWS : 0;
+  return (
+    <>
+      <div id={groupId} className="game-autopublish-row" role="group" aria-label="Выбор сообществ для публикации">
+        {extra > 0 && !expanded ? rows.slice(0, VISIBLE_PUBLICATION_ROWS) : rows}
+      </div>
+      {extra > 0 && (
+        <button
+          type="button"
+          ref={toggle}
+          className="schedule-community-toggle"
+          aria-controls={groupId}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {expanded ? "Свернуть" : `Ещё ${extra}`}
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="m4 7 5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
+    </>
   );
 }
 
