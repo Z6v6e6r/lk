@@ -10,7 +10,7 @@ import {
   PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID,
   FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS, FRIENDSHIP_TWO_HOURS_TYPE_IDS,
   isSubHabCatalogue, parseFriendshipTwoHoursProduct, readSubHabProductPrice,
-  storefrontPlanKeysForSearch, subHabAdditionalPlans,
+  storefrontPlanKeysForSearch, subHabAdditionalPlans, subHabCataloguePlans,
 } from '../../src/components/subscription-storefront/catalog.ts';
 import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import { fastOfferKey, isFastOffer } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
@@ -24,9 +24,28 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
   assert.equal(isSubHabCatalogue('/subsription', ''), false);
 });
 
+test('sub_hab separates weekly and monthly RA and keeps both Friendship options on the last card', () => {
+  const prices = { residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null };
+  const counters = storefrontPlanKeysForSearch('').map(id => ({
+    id, label: id, benefitGroups: [],
+    billingOptions: id === 'friendship'
+      ? friendshipBillingOptions([]).filter(option => option.id !== 'annual')
+      : billingFromStatus(available),
+  }));
+  const plans = subHabCataloguePlans(prices, [], counters);
+  assert.deepEqual(plans.map(plan => plan.id), ['residency', 'ra-boost', 'ra', 'energy5', 'friendship']);
+  assert.deepEqual(plans.map(plan => plan.billingOptions.map(option => fastOfferKey(plan.id, option.id))), [
+    ['residency'], ['ra-boost'], ['ra'], ['energy5'], ['friendship', 'friendship-two-hours'],
+  ]);
+});
+
 test('additional offers show prices and benefits with only a matching Residency quote eligible for checkout', () => {
   const prices = { residency: 79_000, residencyCheckout: 79_000, raBoost: 880_000, raBoostCheckout: 880_000 };
-  const raBenefits = [{ id: 'daily', title: '1 час в день на выбор', items: [] }];
+  const raBenefits = [
+    { id: 'daily', title: '1 час в день на выбор', items: [] },
+    { id: 'booking-limit', title: 'Планирование:', kind: 'note' as const,
+      items: [{ id: 'active-bookings', label: 'До 8 активных записей' }] },
+  ];
   const [residency, boost] = subHabAdditionalPlans(prices, raBenefits);
   assert.equal(residency.label, 'Резидент');
   assert.equal(residency.billingOptions[0].priceMinor, 79_000);
@@ -47,7 +66,9 @@ test('additional offers show prices and benefits with only a matching Residency 
   assert.equal(boost.billingOptions[0].informationalPriceMinor, 880_000);
   assert.equal(boost.billingOptions[0].ctaDisabled, true);
   assert.equal(boost.billingOptions[0].statusMessage, 'Условия подписки «РА» на 7 дней');
-  assert.strictEqual(boost.benefitGroups, raBenefits);
+  assert.strictEqual(boost.benefitGroups[0], raBenefits[0]);
+  assert.equal(boost.benefitGroups[1].items[0].label, 'До 4 активных записей');
+  assert.equal(raBenefits[1].items[0].label, 'До 8 активных записей');
   assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), 'ra-boost');
   assert.equal(isFastOffer(boost.id), true);
 });
