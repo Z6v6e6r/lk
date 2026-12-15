@@ -3940,6 +3940,14 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  createCard?: {
+    version: 1;
+    isPrivate: boolean;
+    ratingGame: boolean;
+    minRating: string | null;
+    maxRating: string | null;
+    slotId: string;
+  } & Record<string, unknown>;
   date: string;
   fromTime: string;
   toTime: string;
@@ -3985,6 +3993,7 @@ export interface PadelSplitPaymentModeOption {
 }
 
 export interface PadelSplitPaymentResult {
+  serverCardId?: string | null;
   paymentRef: string | null;
   operationId?: string | null;
   gameId?: string | null;
@@ -8978,6 +8987,7 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
 
   return {
     paymentRef: pickString(data, ["paymentRef", "ref"]) ?? null,
+    ...(data.serverCardId !== undefined ? { serverCardId: pickString(data, ["serverCardId"]) } : {}),
     operationId: pickString(data, ["operationId"]) ?? null,
     gameId: pickString(data, ["gameId"]) ?? null,
     settlementState: pickString(data, ["settlementState"]) ?? null,
@@ -9065,6 +9075,7 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
     vivaDirectionId: params.vivaDirectionId ?? null,
     vivaExerciseTypeId: params.vivaExerciseTypeId ?? null,
     paymentDeadlineMinutes: params.paymentDeadlineMinutes ?? null,
+    ...(params.createCard && params.paymentMode === "subscription" ? { createCard: params.createCard } : {}),
     expectedPricingPolicy: params.expectedPricingPolicy ?? null,
   };
 }
@@ -9235,8 +9246,10 @@ async function requestPadelSplitPayment(
 
   try {
     const response = await runWithAbortTimeout(
-      splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
-        ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
+      splitRequest.path.startsWith("/lk/games/split/create?")
+        ? 16_000
+        : splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
+          ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
     );
