@@ -1,3 +1,4 @@
+import { isResidencyPurchaseRoute } from '../../residency/residencyPurchase';
 import { DIRECT_RECOVERY_PRODUCT, readClosedDirectCheckout } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
@@ -68,12 +69,19 @@ const liveProductIds: Record<string, string> = {
   'friendship-two-hours': '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e',
 };
 
-export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
+export interface ZeroOfferQuote { priceMinor: number; activationDays?: number; cabinetResidency?: true }
+
+function isCabinetResidency(key: string): boolean {
+  if (key !== 'residency') return false;
+  const url = new URL(window.location.href);
+  return (url.pathname === '/lk_new' || url.pathname === '/lk_new/')
+    && url.searchParams.get('buyResidency') === '1' && isResidencyPurchaseRoute(url.search);
+}
 
 /** Public subscription resources omit admin-only productType/showToUser fields.
  * This proves exact product terms, not catalogue visibility or resident benefits.
  */
-export function parseZeroLiveProductQuote(payload: unknown, key: string): ZeroOfferQuote {
+export function parseZeroLiveProductQuote(payload: unknown, key: string, cabinetResidency = false): ZeroOfferQuote {
   if (!Object.prototype.hasOwnProperty.call(liveProductIds, key)
     || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Product unavailable');
   const product = payload as Record<string, unknown>;
@@ -104,6 +112,19 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string): ZeroOf
   } else if (key === 'friendship-two-hours') {
     if (!scope(product.hasDirectionLimitation, product.availableDirections, [4588, 5278])
       || !scope(product.hasTypeLimitation, product.availableTypes, [1613, 839])) throw new Error('Product coverage mismatch');
+  } else if (cabinetResidency) {
+    // The cabinet sells the resident-day tariff. Other Zero Blocks retain their original scope.
+    const types = Array.isArray(product.availableTypes) ? product.availableTypes.map(row => row?.id) : [];
+    if (product.cost !== 79000 || priceMinor !== 79000 || product.activationDays !== 0
+      || ('onlyInternalSale' in product && product.onlyInternalSale !== false) || product.validityMonths !== null || product.freezingDays !== 0
+      || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true
+      || !Array.isArray(product.availableDirections) || product.availableDirections.length !== 1
+      || product.availableDirections[0]?.id !== 7291 || product.hasTypeLimitation !== true
+      || types.length !== 2 || !types.includes(839) || !types.includes(2572)
+      || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false) {
+      throw new Error('Residency product coverage mismatch');
+    }
+    return { priceMinor, activationDays: 0, cabinetResidency: true };
   } else if (product.activationDays !== 0 || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== false
     || product.hasTypeLimitation !== true || !Array.isArray(product.availableTypes)
     || product.availableTypes.length !== 1 || product.availableTypes[0]?.id !== 2572) {
@@ -170,7 +191,7 @@ export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Pro
   );
   try {
     if (product.error) throw new Error('Product unavailable');
-    const quote = parseZeroLiveProductQuote(product.data, key);
+    const quote = parseZeroLiveProductQuote(product.data, key, isCabinetResidency(key));
     if (key === 'friendship-two-hours') {
       const status = await request<unknown>('/lk/tournaments/summer-subscription/status?counterKey=friendship_two_hours',
         { method: 'GET', cache: 'no-store', baseUrl: getServ2Origin() || '', signal, retries: 0 });
@@ -263,6 +284,10 @@ export function buildZeroReturnUrl(key: string): string {
   return appendCurrentAuthModeToNavigableUrl(url).toString();
 }
 
+function isResidencyPaymentUrl(paymentUrl: unknown): paymentUrl is string {
+  return typeof paymentUrl === 'string' && /^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]+$/.test(paymentUrl);
+}
+
 function bankUrl(value: string): string {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid payment URL');
@@ -284,7 +309,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
     if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
     if (price !== expectedPrice) throw new StorefrontPaymentError('Цена изменилась. Обновите данные и подтвердите новую цену.');
     if (offer.liveProductId && (!expectedQuote || expectedQuote.priceMinor !== price
-      || expectedQuote.activationDays !== quote.activationDays)) {
+      || expectedQuote.cabinetResidency !== quote.cabinetResidency || expectedQuote.activationDays !== quote.activationDays)) {
       throw new StorefrontPaymentError('Условия активации изменились. Обновите данные перед оплатой.');
     }
     const ownerBinding = (await subscriptionPromoAttemptKey(sharedProductId || key, phone)).split(':').pop()!;
@@ -313,6 +338,14 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const ids = [result.data.transactionId, result.data.id].filter((id): id is string => typeof id === 'string' && Boolean(id.trim()));
         if (new Set(ids).size > 1) throw new Error('Conflicting transaction ids');
         const transactionId = ids[0];
+        if (quote.cabinetResidency && (!transactionId || (paid != null && paid !== false) || toPay !== price
+          || !isResidencyPaymentUrl(paymentUrl)
+          || !parseZeroOperationLink({ ...result.data, paid: paid ?? false }, Date.now(), true))) {
+          // A later status read must not reopen an invoice that failed the original checks.
+          saveAttempt({ ...attempt, transactionId, state: 'failed' });
+          if (transactionId) await recordOrdinarySubscriptionAttempt(directProductId, phone, { transactionId });
+          throw new Error('Unverified Residency invoice');
+        }
         if (transactionId) { saveAttempt({ ...attempt, transactionId }); if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { transactionId }); }
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
@@ -477,7 +510,9 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       method: 'GET', auth: true, retries: 0, cache: 'no-store',
     });
     if (!current() || operation.error) return pending;
-    const paymentUrl = parseZeroOperationLink(operation.data);
+    const cabinet = isCabinetResidency(key);
+    const paymentUrl = parseZeroOperationLink(operation.data, Date.now(), cabinet);
+    if (cabinet && !isResidencyPaymentUrl(paymentUrl)) return pending;
     return paymentUrl ? { status: 'redirect' as const, paymentUrl } : pending;
   });
 }
