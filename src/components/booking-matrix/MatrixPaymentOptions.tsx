@@ -47,6 +47,7 @@ type Props = {
   eventDetails?: BookingEventDetails;
   gamePaymentScope?: GamePaymentScope;
   quote: MatrixQuote;
+  catalogue?: React.ReactNode;
   onTournamentOffer?: (kind: 'residency' | 'subscription') => void;
   ownerKey: string;
   disabled?: boolean;
@@ -67,10 +68,16 @@ export function MatrixPaymentOptions(props: Props) {
 }
 
 function PaymentPanel({ service, eventName, gamePaymentScope, quote,
-  disabled = false, full = false, registered = false, onSchedule, onCancel, actions, onTournamentOffer }: Props) {
+  disabled = false, full = false, registered = false, onSchedule, onCancel, actions, onTournamentOffer, catalogue }: Props) {
   const { profile, context: paymentContext, passRemaining } = quote;
   // The host can only submit existing booking methods. Never expose a bundled purchase.
-  const options = quote.options.filter(option => option.mode === 'book' || option.mode === 'unavailable'
+  const referenceAmount = quote.options.find(option => option.kind === 'full')?.amount ?? null;
+  const reduced = (option: PaymentOption) => service === 'tournament' && option.kind === 'subscription'
+    && option.mode === 'book' && referenceAmount != null && option.amount != null
+    && option.amount >= 0 && option.amount < referenceAmount;
+  const hideRegular = quote.options.some(reduced);
+  const options = quote.options.filter(option => !hideRegular || option.kind !== 'full')
+    .filter(option => option.mode === 'book' || option.mode === 'unavailable'
     || (service === 'tournament' && onTournamentOffer && option.mode === 'offer'
       && (option.kind === 'residency' || option.kind === 'subscription')));
   const settings = { ...paymentContext, applicability: quote.applicability };
@@ -94,7 +101,6 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
   const selectedKey = (selected === 'boost:book' || selected === 'subscription:book') && combinedSubscription ? paymentOptionKey(combinedSubscription) : selected;
   const choice = available.find(option => paymentOptionKey(option) === selectedKey);
   const locked = disabled || full || busy || error;
-  const referenceAmount = options.find(option => option.kind === 'full')?.amount ?? null;
 
   const inFlight = useRef(false);
   const startCheckout = (order: OrderSummary, option: PaymentOption) => {
@@ -104,6 +110,8 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
   const usesAllowance = (option: PaymentOption) => option.mode === 'book' && (option.kind === 'pass' || ((option.kind === 'subscription' || option.kind === 'boost') && ['free-hour', 'partial-hour', 'free-event', 'free-training'].includes(option.benefit || '')));
   const allowanceText = (option: PaymentOption) => option.kind === 'pass' ? `Спишем 1 из ${passRemaining} тренировок Энергии 5. После записи останется ${trainingCount(passRemaining - 1)}.` : `Запись использует ${option.freeMinutes ? `${option.freeMinutes} мин` : '1 занятие'} дневного лимита ${option.kind === 'boost' ? 'РАбуста' : 'подписки'}.`;
   const title = (option: PaymentOption) => {
+    if (option.mode === 'offer' && option.subscriptionPlan === 'ra') return 'По подписке РА';
+    if (reduced(option) && option.benefit === 'discount' && option.discountPercent) return `Ваша скидка ${option.discountPercent}%`;
     if (option.mode === 'offer') return optionNames[option.kind];
     if (option.withResidency) return `С Резидентством и РАбуста${option.amount === 0 ? ' — бесплатно' : ''}`;
     if (option.withSubscription) return `С подпиской и РАбуста${option.amount === 0 ? ' — бесплатно' : ''}`;
@@ -112,7 +120,7 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     if (isPersonalGame && option.kind === 'full') return 'Разовое участие';
     if (isPersonalGame && profile.subscription && option.kind === 'subscription' && option.mode === 'book') return 'Моя доля · по подписке';
     if (option.kind !== 'subscription') return optionNames[option.kind];
-    if (option.benefit === 'free-event') return `По подписке ${option.subscriptionPlan === 'friendship-2' ? 'Дружба 2.0' : 'РА'} — бесплатно`;
+    if (option.benefit === 'free-event') return `По подписке ${option.subscriptionName || (option.subscriptionPlan === 'friendship-2' ? 'Дружба 2.0' : 'РА')} — бесплатно`;
     if (option.benefit === 'discount') return `По подписке · скидка ${price.discount}%`;
     if (option.benefit === 'partial-hour') return `По подписке · ${option.freeMinutes} минут бесплатно`;
     if (!profile.subscription && !excludedGroup) return 'Бесплатно при наличии подписки';
@@ -121,6 +129,9 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     return 'Подписка';
   };
   const detail = (option: PaymentOption) => {
+    if (option.mode === 'offer' && option.subscriptionPlan === 'ra') return 'После оформления, если доступен дневной лимит';
+    if (option.subscriptionName && option.benefit === 'free-event') return 'Участие входит в подписку · без доплаты';
+    if (option.subscriptionName) return option.subscriptionName;
     if (option.mode === 'offer') return option.kind === 'residency'
       ? 'Скидка 50%, если турнир входит в Резидентство' : 'Если турнир входит в тариф и остался дневной лимит';
     if (option.reason === 'excluded-group') return option.kind === 'residency' ? 'Резидентство не действует на эту категорию групповых' : 'Подписка не действует на эту категорию групповых';
@@ -145,14 +156,14 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     return '';
   };
   const amount = (option: PaymentOption) => {
-    if (option.mode === 'offer') return formatRubles(option.amount!);
+    if (option.mode === 'offer' || reduced(option)) return formatRubles(option.amount!);
     return option.reason === 'unknown-price' ? 'Нужен расчёт' : option.mode === 'unavailable' ? 'Не действует'
       : option.reason === 'training-only' ? 'Выбрать тариф'
       : option.benefit === 'partial-hour' && option.amount == null ? 'Нужен расчёт'
         : option.kind === 'pass' ? `Остаток: ${trainingCount(passRemaining)}` : option.amount === 0 ? 'Бесплатно' : formatRubles(option.amount!);
   };
   const confirmText = choice?.mode === 'offer'
-    ? choice.kind === 'residency' ? 'Оформить Резидентство' : 'Выбрать подписку'
+    ? choice.kind === 'residency' ? 'Оформить Резидентство' : choice.subscriptionPlan === 'ra' ? 'Выбрать подписку РА' : 'Выбрать подписку'
     : bookingButtonText(choice);
 
   const submit = async (option: PaymentOption) => {
@@ -217,9 +228,9 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
           const optionDetail = detail(option);
           const copy = <><span className={`matrix-icon matrix-icon--${displayKind}`}><PaymentIcon kind={displayKind} /></span>
             <span className="matrix-option-copy"><strong>{title(option)}</strong>{optionDetail && <span>{optionDetail}</span>}{isPersonalGame && option.kind === 'full' && <span className="matrix-option-share">Моя доля 1/4 стоимости</span>}</span>
-            <span className="matrix-option-value">{showBasePrice && <span className="matrix-base-price matrix-option-base-price"><span>Полная цена</span><del>{formatRubles(referenceAmount!)}</del></span>}{option.kind === 'pass' ? <strong className="matrix-pass-balance"><span>Остаток:</span><span>{trainingCount(passRemaining)}</span></strong> : <strong>{amount(option)}</strong>}</span></>;
+            <span className="matrix-option-value">{showBasePrice && <span className="matrix-base-price matrix-option-base-price">{!reduced(option) && <span>Полная цена</span>}<del>{formatRubles(referenceAmount!)}</del></span>}{option.kind === 'pass' ? <strong className="matrix-pass-balance"><span>Остаток:</span><span>{trainingCount(passRemaining)}</span></strong> : <strong>{amount(option)}</strong>}</span></>;
           const optionKey = paymentOptionKey(option);
-          const classes = `matrix-option matrix-option--${displayKind} ${choice && paymentOptionKey(choice) === optionKey ? 'is-selected' : ''} ${option.mode === 'quote' ? 'is-quote' : ''}`;
+          const classes = `matrix-option ${reduced(option) ? 'event-discount-card ' : ''}matrix-option--${displayKind} ${choice && paymentOptionKey(choice) === optionKey ? 'is-selected' : ''} ${option.mode === 'quote' ? 'is-quote' : ''}`;
           if (isSelectableMethod(option)) return <label key={optionKey} className={classes}>
             <input type="radio" name={`${groupId}-method`} value={optionKey} checked={!!choice && paymentOptionKey(choice) === optionKey} disabled={locked} onChange={() => setSelected(optionKey)} />{copy}
           </label>;
@@ -245,10 +256,11 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
         <p className="matrix-payment-footnote matrix-current-only">{paymentFootnote}</p>
         <details className="matrix-lk2-only matrix-booking-terms"><summary>Условия записи<span aria-hidden="true">⌄</span></summary><p>{paymentFootnote}</p></details>
       </div>
+      {!locked && !pendingAllowance && catalogue}
     </>}
     <Modal isOpen={!!pendingAllowance} onClose={() => setPendingAllowance(null)} title="Подтвердите использование льготы" variant="fullscreen" bodyClassName="matrix-purchase-modal">
       <PurchaseOfferLayout footer={<button type="button" className="matrix-confirm" disabled={locked || !pendingAllowance} onClick={() => void confirm(true)}>{pendingAllowance?.amount ? `Подтвердить и перейти к оплате ${formatRubles(pendingAllowance.amount)}` : 'Подтвердить и записаться'}</button>}>
-        <section className="matrix-purchase-benefits"><h2 tabIndex={-1} data-purchase-title>Использование льготы</h2><p>{pendingAllowance ? allowanceText(pendingAllowance) : ''}</p><p>Можно вернуться и выбрать оплату без использования льгот.</p></section>
+        <section className="matrix-purchase-benefits"><h2 tabIndex={-1} data-purchase-title>Использование льготы</h2><p>{pendingAllowance ? allowanceText(pendingAllowance) : ''}</p><p>Можно вернуться к выбору способа записи.</p></section>
       </PurchaseOfferLayout>
     </Modal>
     <Modal isOpen={loginOpen && !isAuthenticated} onClose={() => setLoginOpen(false)} title="Вход для записи" variant="dialog"><AuthForm onLogin={() => setLoginOpen(false)} /></Modal>

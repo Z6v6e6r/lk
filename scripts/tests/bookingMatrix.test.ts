@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, ordinaryTariff, ordinaryQuote, tournamentOffers } from '../../src/components/booking-matrix/nativeQuote.ts';
+import { tournamentPayment } from '../../src/components/booking-matrix/tournamentPayment.ts';
 import { eventSubscriptionUrl, friendsTournamentDirection } from '../../src/components/booking-matrix/subscriptionOffers.ts';
 import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
@@ -15,6 +16,63 @@ const tariff: TournamentVivaProduct = { id: 'tariff', source: 'one-time', type: 
 const pass: TournamentVivaProduct = { ...tariff, id: 'instance', source: 'client-subscription',
   type: 'SUBSCRIPTION', name: 'Энергия 5', visitsTotal: 5,
   raw: { visitsLeft: 2, clientSubscriptionId: 'instance', productId: 'dfa72adf-233b-4285-8d69-e5eab4234fbe' } };
+
+const tournamentQuote = {
+  kind: 'TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1' as const, status: 'AVAILABLE' as const, actorClientId: 'player',
+  exerciseId: 'tour', startsAt: '2026-12-16T18:00:00+03:00', durationMinutes: 120,
+  subscriptionId: 'friend', subscriptionName: 'Дружба 2.0', productId: tariff.id,
+  discountPercent: 50, basePriceMinor: 122550, amountMinor: 61275, evaluatedAt: 1000, expiresAt: 46000,
+};
+const tournamentInput = {
+  products: [tariff], owned: [], discounts: [tournamentQuote], ownerKey: 'player', eventKey: 'tour',
+  startsAt: tournamentQuote.startsAt, durationMinutes: 120, compare: true, register: async () => {},
+};
+
+test('tournament method picker retains exact quotes and separates a zero-price storefront link from booking', async () => {
+  const submitted: TournamentVivaProduct[] = [];
+  const other = { ...tournamentQuote, subscriptionId: 'second', discountPercent: 30, amountMinor: 85785 };
+  const panel = tournamentPayment({ ...tournamentInput, discounts: [other, tournamentQuote],
+    register: async product => { submitted.push(product); } })!;
+  assert.equal(submitted.length, 0);
+  assert.equal(defaultPaymentOption(panel.quote.options)?.amount, 612.75);
+  assert.deepEqual(panel.quote.options.filter(o => o.mode === 'offer').map(o => o.amount), [0]);
+  assert.deepEqual(Object.keys(panel.actions), ['subscription:book', 'subscription:book:1']);
+  await panel.actions['subscription:book:1']();
+  assert.equal(submitted[0].tournamentDiscountQuote, other);
+  await panel.actions['subscription:book']();
+  assert.equal(submitted[1].tournamentDiscountQuote, tournamentQuote);
+  assert.equal(submitted[1].cost, 61275);
+});
+
+test('tournament options distinguish free, partial, pass and FPR and reject conflicting source data', async () => {
+  const free = { ...tournamentQuote, discountPercent: 100, amountMinor: 0 };
+  const partial = { ...tournamentQuote, freeMinutes: 60, paidMinutes: 60, amountMinor: 30638 };
+  const fpr = { ...tournamentQuote, fprV5QuoteDigest: 'sha256:' + 'a'.repeat(64), fprV5OperationId: 'quote' };
+  for (const [row, benefit] of [[free, 'free-event'], [partial, 'partial-hour'], [fpr, 'discount']] as const) {
+    const panel = tournamentPayment({ ...tournamentInput, discounts: [row], compare: false })!;
+    assert.equal(defaultPaymentOption(panel.quote.options)?.benefit, benefit);
+    assert.equal(panel.quote.options.some(o => o.mode === 'offer'), false);
+  }
+  const ordinary = tournamentPayment({ ...tournamentInput, discounts: [], owned: [pass] })!;
+  assert.deepEqual(Object.keys(ordinary.actions).sort(), ['full:book', 'pass:book']);
+  const zero = { ...tournamentQuote, subscriptionId: pass.id, discountPercent: 0, amountMinor: tariff.cost! };
+  const mixed = tournamentPayment({ ...tournamentInput, owned: [pass], discounts: [zero, tournamentQuote] })!;
+  assert.deepEqual(Object.keys(mixed.actions).sort(), ['pass:book', 'subscription:book']);
+  const sent: TournamentVivaProduct[] = [];
+  const noBenefit = tournamentPayment({ ...tournamentInput, discounts: [zero], owned: [pass],
+    register: async product => { sent.push(product); } })!;
+  assert.deepEqual(noBenefit.quote.options.map(option => option.kind), ['full', 'pass']);
+  await noBenefit.actions['full:book']();
+  await noBenefit.actions['pass:book']();
+  assert.equal(sent[0], tariff);
+  assert.equal(sent[1], pass);
+  for (const change of [{ ownerKey: 'other' }, { eventKey: 'other' }, { startsAt: '' }, { durationMinutes: 60 },
+    { products: [] }, { products: [tariff, tariff] }, { discounts: [free, free] },
+    { discounts: [{ ...tournamentQuote, amountMinor: 0 }] },
+    { discounts: [{ ...tournamentQuote, productId: 'other' }] }]) {
+    assert.equal(tournamentPayment({ ...tournamentInput, ...change }), null);
+  }
+});
 
 test('native quote preserves original objects, uses minor units once, and defaults to money before pass consent', () => {
   const match = ordinaryTariff([tariff], [pass])!;

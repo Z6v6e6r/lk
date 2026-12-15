@@ -22,5 +22,8 @@ export function purchasePickerOption(choices: PurchaseChoice[]): PaymentOption |
 }
 
 export function paymentOptionKey(option: PaymentOption) {
+  if (option.kind === 'subscription' && option.mode === 'book' && option.subscriptionIndex) {
+    return `subscription:book:${option.subscriptionIndex}`;
+  }
   return `${option.kind}:${option.mode === 'offer' ? 'offer' : 'book'}`;
 }
