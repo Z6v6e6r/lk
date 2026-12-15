@@ -14,6 +14,9 @@ export type PaymentOption = {
   amount: number | null;
   benefit?: SubscriptionBenefit;
   subscriptionPlan?: SubscriptionPlan;
+  subscriptionIndex?: number;
+  subscriptionName?: string;
+  discountPercent?: number;
   withResidency?: boolean;
   withSubscription?: boolean;
   reason?: 'excluded-group' | 'not-applicable' | 'training-only' | 'unknown-duration' | 'unknown-price' | 'pro-direction' | 'active-limit' | 'daily-limit';

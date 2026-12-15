@@ -1639,6 +1639,7 @@ export default function TournamentSignupPage({
     }
     if (!nextCheckout.profile) return;
     if (isRestoringSession || nextCheckout !== checkout
+      || (MATRIX_TOURNAMENT && !residentDay && !oneTimeOnly && discountPending)
       || ((product.source === "one-time" || product.tournamentDiscountQuote) && (discountPending || discountError))
       || (product.tournamentDiscountQuote && !currentDiscountQuotes.includes(product.tournamentDiscountQuote))) {
       setError("Условия записи изменились. Обновите варианты записи.");
@@ -1794,6 +1795,8 @@ export default function TournamentSignupPage({
     detail,
     discountError,
     discountPending,
+    oneTimeOnly,
+    residentDay,
     isAuthenticated,
     isRestoringSession,
     loadDetail,
@@ -2165,10 +2168,11 @@ export default function TournamentSignupPage({
     && eventTariffs(checkout, selectedExerciseId, purchasableSubscriptionProducts).length === 1
     && currentDiscountQuotes.some(q => q.discountPercent === 30 || q.discountPercent === 50));
 
+  const tournamentPasses = purchasableSubscriptionProducts.filter(product => product.source === "subscription");
   const matrixPanel = MATRIX_TOURNAMENT && canRegister && registration?.status === "NONE" && registration.canRegister === true
     && !registrationFailed && !continuationQuote && !canPayPending && !canCancel && !residentDay
     && !oneTimeOnly && !subscriptionUsageShadowEnabled && !isRestoringSession && isAuthenticated
-    && !discountPending && !discountError && !currentDiscountQuotes.length && !authRequired
+    && !discountPending && !discountError && !authRequired
     && selectedExerciseId && selectedTournament && checkout?.profile?.id && checkout.exercise.id === selectedExerciseId
     && checkoutPreparedFor === checkoutContextKey && !checkout.customPricing
     && checkout.purchasedProducts.every(product => checkout.clientSubscriptions.includes(product))
@@ -2179,7 +2183,22 @@ export default function TournamentSignupPage({
       eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
         location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
       products: eventTariffs(checkout, selectedExerciseId, purchasableSubscriptionProducts), owned: checkout.clientSubscriptions, disabled: actionLoading,
-      onTournamentOffer: offerCheckout === checkout && registrationSessionIdentity
+      discounts: currentDiscountQuotes, startsAt: String(checkout.exercise.timeFrom || checkout.exercise.startsAt || ''),
+      catalogue: currentDiscountQuotes.length > 0 && tournamentPasses.length > 0 ? (
+        <details className="tournament-signup-payment-group">
+          <summary className="tournament-signup-payment-purchase-toggle">Показать абонементы</summary>
+          <div className="tournament-signup-payment-purchase-list">
+            {tournamentPasses.map(product => (
+              <button key={product.id} className="tournament-signup-payment-option" type="button" disabled={actionLoading}
+                onClick={() => void completeVivaRegistration(checkout, product)}>
+                <span>{product.name}</span>
+                <strong>{formatTournamentPaymentProductPrice(product)}{formatTournamentPaymentProductVisits(product)}</strong>
+              </button>
+            ))}
+          </div>
+        </details>
+      ) : undefined,
+      onTournamentOffer: (showRaOffer || offerCheckout === checkout) && registrationSessionIdentity
         && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken()) ? kind => {
           if (registrationSessionIdentity !== tournamentPaymentSessionIdentity(readAuthToken())) {
             setError("Обновите страницу для проверки подписок.");
@@ -2580,6 +2599,8 @@ export default function TournamentSignupPage({
                       <div role="alert">Не удалось проверить запись.
                         <button type="button" disabled={loadingDetail} onClick={() => void loadDetail(selectedId)}>Повторить проверку</button>
                       </div>
+                    ) : MATRIX_TOURNAMENT && !residentDay && !oneTimeOnly && discountPending ? (
+                      <div className="tournament-signup-muted" role="status">Проверяем скидку по подписке…</div>
                     ) : matrixPanel ?? (
                       <div className="tournament-signup-auth">
                         <div className="tournament-signup-auth-head">
