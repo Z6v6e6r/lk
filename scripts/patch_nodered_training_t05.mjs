@@ -58,8 +58,8 @@ function managed(source) {
     'const payload = ctx.lk1TransactionPayload;']) {
     source = once(source, anchor, `if (ctx.managedAction === 'BOOK_GROUP_TRAINING'
     && (ctx.category === 'group_training' || ctx.lk1?.target?.category === 'GROUP_TRAINING')
-    && (ctx.trainingReceipt || levelGroupMode() === 'enforce')
-    && !paymentBound(ctx, Date.now())) {
+    && (trainingStopNew719 || ((ctx.trainingReceipt || levelGroupMode() === 'enforce')
+      && !paymentBound(ctx, Date.now())))) {
     return finishPending(ctx, 'Требуется сверка исходной записи', { code: 'TRAINING_PAYMENT_BINDING_REQUIRED' });
   }
   ` + anchor);
@@ -79,8 +79,30 @@ function ordinary(source) {
   ` + dispatch) + '\n' + paymentBound.toString();
 }
 
-// Offline only. Both inputs are private and immutable. Never install the donor
-// graph or replace its shared router unless the incumbent is exactly the same.
+
+// The branch is a closed release. Both entry points stay closed even in a
+// long-lived Node-RED process with legacy environment values.
+function closed(body) {
+  const predicate = "env.get('LK_TRAINING_LEVEL_STOP_NEW') === 'true'";
+  if (body.split(predicate).length !== 3) throw Error('T05_STOP_DRIFT');
+  return 'const trainingStopNew719 = true;\n' + body.replaceAll(predicate, 'trainingStopNew719');
+}
+
+export const activeRouter = 'lk_training_closed_719';
+export const inputs = [
+  'lk_subscription_booking_http_20260804', 'lk_subscription_managed_policy_20260820',
+  'lk_subscription_booking_find_20260804', 'lk_subscription_booking_insert_20260804',
+  'lk_subscription_booking_update_20260804', 'lk_subscription_booking_options_20260804',
+  'lk_subscription_product_finish_20260907', 'organizer_handoff_20260913_cleanup_write_ack',
+  'lk_game_unpaid_rejoin_leave_find', 'lk_game_unpaid_rejoin_leave_catch',
+];
+
+function redirect(node) {
+  node.wires = node.wires.map(port => port.map(id => id === router ? activeRouter : id));
+}
+
+// Load all receivers BEFORE switching any existing wire. Preserve the old
+// instance, its delayed callbacks and its single global initializer for R.
 export function composeTraining(liveBytes, trainingBytes) {
   if (sha256(liveBytes) !== stock || sha256(trainingBytes) !== reviewed) throw Error('T05_INPUT_DRIFT');
   const current = JSON.parse(liveBytes);
@@ -93,19 +115,45 @@ export function composeTraining(liveBytes, trainingBytes) {
     !n.id.startsWith('lk_level_group_local_v1_') && !n.id.startsWith(router + '_training_observe'))) {
     throw Error('T05_ROUTE_DRIFT');
   }
-  target.func = managed(donor.func);
-  target.wires[0] = donor.wires[0];
+  const incoming = current.filter(n => n.wires?.flat().includes(router));
+  if (incoming.length !== inputs.length || incoming.some(n => !inputs.includes(n.id)
+    || n.wires.flat().filter(id => id === router).length !== 1)) throw Error('T05_INPUT_SET');
+  const receiver = structuredClone(target);
+  receiver.id = activeRouter;
+  receiver.name = 'Closed TRAINING • subscription booking 719';
+  receiver.initialize = '';
+  receiver.y = Number(target.y) + 60;
+  const gate = "  if ((trainingStopNew719) && (ctx.category === 'group_training'";
+  receiver.func = once(closed(managed(donor.func)), gate, `  if (trainingStopNew719 && index === OUTPUT_MONGO_INSERT && ctx.step === 'operation_insert'
+    && ctx.caller === 'http' && ctx.category === 'group_training' && !ctx.lk1IngressReplay
+    && !ctx.upstreamAttemptedAt && !ctx.confirmedBookingId && !ctx.managedEntitlementOperationId) {
+    levelGroupManagedSaveEffect(ctx, index, value);
+    return levelGroupManagedFailure(ctx, { status: 409, code: 'TRAINING_STOP_NEW',
+      message: 'Запись на групповые тренировки временно закрыта.' });
+  }
+${gate}`);
+  receiver.wires[0] = donor.wires[0];
+  for (const n of added) if (n.wires?.flat().includes(router)) redirect(n);
+  added.push(receiver);
   const writer = added.find(n => n.id === checkout);
-  writer.func = ordinary(writer.func);
+  writer.func = closed(ordinary(writer.func));
   const nodes = current.concat(added);
   const ids = new Set(nodes.map(n => n.id));
   if (ids.size !== nodes.length || [target, ...added].some(n =>
     [n.z, n.clientNode, ...(n.scope || []), ...(n.wires || []).flat()].some(id => id && !ids.has(id)))) {
     throw Error('T05_GRAPH_DRIFT');
   }
+  const warmBytes = Buffer.from(JSON.stringify(nodes, null, 4));
+  const warmContract = buildExactGraphContract({ liveBytes, candidateBytes: warmBytes, deploymentId: 'training-t05-load',
+    allowedChanges: [], allowedAdditionIds: added.map(n => n.id) });
+  validateReviewedFlowContract({ liveBytes, candidateBytes: warmBytes, contract: warmContract });
+  incoming.forEach(redirect);
   const candidateBytes = Buffer.from(JSON.stringify(nodes, null, 4));
   const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId: 'training-t05',
-    allowedChanges: [{ id: router, fields: ['func', 'wires'] }], allowedAdditionIds: added.map(n => n.id) });
+    allowedChanges: inputs.map(id => ({ id, fields: ['wires'] })), allowedAdditionIds: added.map(n => n.id) });
   validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
-  return { candidateBytes, contract };
+  const switchContract = buildExactGraphContract({ liveBytes: warmBytes, candidateBytes, deploymentId: 'training-t05-switch',
+    allowedChanges: inputs.map(id => ({ id, fields: ['wires'] })), allowedAdditionIds: [] });
+  validateReviewedFlowContract({ liveBytes: warmBytes, candidateBytes, contract: switchContract });
+  return { candidateBytes, contract, warmBytes, warmContract, switchContract };
 }

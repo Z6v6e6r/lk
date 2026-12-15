@@ -1,3 +1,4 @@
+import { trainingReconciledSeat } from './training_free.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -6,8 +7,10 @@ const guard = 'lib/lk1LiveGatewayGuard.mjs';
 const runner = 'run_lk1_unpaid_booking_cancellation.mjs';
 const cursor = 'lib/lk1UnpaidScanCursor.mjs';
 const sourceFlow = 'a005c01b889b2e236ff8d382807b23d1d9ea95d3b71c3a3c105f31acc436dce4';
-export const trainingFlow = 'fbe8ab3885b268470b807298944c1f895cf72bfbe3e75e20ad25616722f0d8c6';
-export const trainingRouter = '69de12d63f0b256db9fdc8415289dfe09478cbed83cbbfdf1b5cf9b4d0d40ff0';
+export const trainingFlow = '79cc816fd1bce55734e65a91d8775ff96099d49810bcdb8430cd8e1f7f3f4e1b';
+export const trainingWarm = 'db47d690bbba0fa14c63950b7538af47341122a4f44b0d48114f3971963527c2';
+export const trainingReverse = 'e69996c2ca78a3296a25423b6f63d57c702945bc9dcf49f9ad68ed34a73353c4';
+export const trainingRouter = 'b0081a372a6ecfa6c88e81d91d7914b3ae558289594a1cd06a619130705d2928';
 
 function once(source, anchor, replacement) {
   if (source.split(anchor).length !== 2) throw Error('T05_WORKER_ANCHOR_DRIFT');
@@ -29,8 +32,28 @@ export function bindTrainingWorker(payload, files) {
     files: { ...files, [guard]: sha(serving) } };
   if (sha(JSON.stringify(current, null, 2) + '\n') !== 'f3c6caea5532ecaa3ac7c3aaa99a598a3631136dd121c9feab492d90d9857b7c'
     || Object.keys(files).some(file => sha(payload.get(file)) !== files[file])) throw Error('T05_WORKER_PREIMAGE');
-  update(guard, serving.replace(sourceFlow, trainingFlow)
+  const trained = serving.replaceAll('lk_subscription_booking_router_20260804', 'lk_training_closed_719');
+  if (trained.split('lk_training_closed_719').length !== 3) throw Error('T05_GUARD_ROUTE_DRIFT');
+  update(guard, trained.replace(sourceFlow, trainingFlow)
     .replace('0433790b4b33ceedec67f4d099a58478c62aeeb447252a5181648f2e299bc78b', trainingRouter));
+  const free = 'lib/lk1FreeCancellationWorker.mjs';
+  const proof = readFileSync(new URL('../nodered_lk1_hub_nodes/daily_visit_pre_dispatch_release.js', import.meta.url), 'utf8')
+    .split('const lk1PreDispatchContext =')[0];
+  const seat = `import { isDeepStrictEqual } from 'node:util';
+import { lk1FreeBinding, lk1FreeJobKey, lk1FreeLockKey, lk1FreeNativeOperation,
+  lk1FreeServiceDate } from './lk1FreeCancellation.mjs';
+${trainingReconciledSeat.toString()}`;
+  const step = '    effect = lk1FreeStep(begun.state, input, now());';
+  update(free, once(payload.get(free).toString(), step, `    const originalRead = begun.state.stage === 'operation';
+${step}
+    if (originalRead && effect.kind === 'reply' && effect.payload.state === 'UNVERIFIED'
+      && effect.payload.details?.code === 'LK1_FREE_CANCEL_OPERATION_UNSUPPORTED'
+      && !shouldStop() && await trainingReconciledSeat(job, operations, input.payload, {
+        lk1FreeBinding, lk1FreeJobKey, lk1FreeLockKey, lk1FreeNativeOperation,
+        lk1PreDispatchAt, lk1PreDispatchReleaseId, isDeepStrictEqual,
+      }) && !shouldStop()) {
+      return { state: 'SKIPPED', reason: 'TRAINING_RECONCILED_PREPARED' };
+    }`) + '\n' + proof + '\n' + seat);
   const lock = readFileSync(new URL('./training_lock.mjs', import.meta.url), 'utf8');
   const resumed = once(payload.get(cursor).toString(), "if (error?.code !== 'ENOENT') throw error;", 'throw error;');
   update(cursor, once(resumed, 'saved.freeCancelAfterId !== undefined && ', '') + '\n' + lock);
@@ -66,5 +89,6 @@ export function trainingSelector(selector, candidate) {
   if (sha(selector) !== 'c6287e1dcbf76625c8e5848506ca173f2818e854b6ade8f3230c74582862e329'
     || sha(candidate) !== trainingFlow) throw Error('T05_SELECTOR_DRIFT');
   const match = 'digest === "' + sourceFlow + '"';
-  return Buffer.from(once(selector.toString(), match, match + ' || digest === "' + trainingFlow + '"'));
+  return Buffer.from(once(selector.toString(), match, match + ' || digest === "' + trainingFlow + '" || digest === "'
+    + trainingWarm + '" || digest === "' + trainingReverse + '"'));
 }
