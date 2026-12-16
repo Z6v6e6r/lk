@@ -8,7 +8,7 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const booking = 'lk_subscription_booking_router_20260804';
 const result = 'lk_split_create_result_handler_20261113';
 const preimages = new Map([
-  [booking, '909b906fcaeeffc4e60c18955a1d24264ca5d37c0b65933ec42eee5513a1ae97'],
+  [booking, 'cf67494fe6538d1443bfe1ba9fc9346dc1656214ee4a8f3721aee2201c312d05'],
   [result, '333c04d205e6a25bbed5e712dc1b849422889d6b3dedf015d72586c19d913b3d'],
 ]);
 
@@ -52,7 +52,7 @@ export function composeFriendshipInvoice(liveBytes) {
     }
     new Function('msg', 'global', 'node', 'env', 'splitCreateTimingCrypto', n.func);
   }
-  const candidateBytes = Buffer.from(JSON.stringify(flow, null, 2) + '\n');
+  const candidateBytes = Buffer.from(JSON.stringify(flow, null, 4));
   const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId: 'friendship-create-invoice',
     allowedChanges: [...preimages.keys()].map(id => ({ id, fields: ['func'] })), allowedAdditionIds: [] });
   validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
