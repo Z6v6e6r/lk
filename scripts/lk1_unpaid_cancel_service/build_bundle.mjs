@@ -72,7 +72,8 @@ function main(folder, profile) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
-  const organizer = profile === '--organizer-return-147';
+  const zavidovo = profile === '--zavidovo-147';
+  const organizer = zavidovo || profile === '--organizer-return-147';
   const receipt = organizer || profile === '--game-seat-receipt-147';
   const friendshipQuota = receipt || profile === '--friendship-quota-147' || profile === '--create-speed-147';
   const paidGroup = profile === '--paid-group-147' || friendshipQuota;
@@ -172,6 +173,21 @@ function main(folder, profile) {
     payload.set(guard, after);
     files[guard] = digest;
   }
+  if (zavidovo) {
+    // The opening changes the graph and the subscription gateway, never the cancellation policy.
+    const guard = 'lib/lk1LiveGatewayGuard.mjs';
+    const after = Buffer.from(payload.get(guard).toString()
+      .replace('a005c01b889b2e236ff8d382807b23d1d9ea95d3b71c3a3c105f31acc436dce4',
+        '291230890df370366f4d6a9572a81aac712495d9bf4b3df4da21e8f908169050')
+      .replace('0433790b4b33ceedec67f4d099a58478c62aeeb447252a5181648f2e299bc78b',
+        'e4f7b5f6444dc3cbcfb9822110f4ca4dba11d7ac72611ea9cbcbb6895454e4de'));
+    const digest = crypto.createHash('sha256').update(after).digest('hex');
+    if (digest !== '63e60dbc7d891a2dd649f91d20542f5ea3957cae97278336dee8586a3bb14bfa') {
+      throw Error('ZAVIDOVO_WORKER_DRIFT');
+    }
+    payload.set(guard, after);
+    files[guard] = digest;
+  }
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   for (const [file, bytes] of payload) {
@@ -184,8 +200,8 @@ function main(folder, profile) {
 
 try {
   const [folder, profile, ...extra] = process.argv.slice(2);
-  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147', '--friendship-quota-147', '--create-speed-147', '--game-seat-receipt-147', '--organizer-return-147'].includes(profile))) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147|--friendship-quota-147|--create-speed-147|--game-seat-receipt-147|--organizer-return-147]');
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147', '--friendship-quota-147', '--create-speed-147', '--game-seat-receipt-147', '--organizer-return-147', '--zavidovo-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147|--friendship-quota-147|--create-speed-147|--game-seat-receipt-147|--organizer-return-147|--zavidovo-147]');
   }
   main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
