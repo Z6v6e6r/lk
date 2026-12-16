@@ -31,7 +31,7 @@ export function zavidovoOpeningAmount(from: string, to: string) {
   return start >= 420 && duration > 0 ? duration / 30 * 500 : null;
 }
 
-export const ZAVIDOVO_NOTICE = "Завидово · 20–25 декабря — 1 000 ₽ за час корта. Без дополнительных скидок и списаний по абонементам.";
+export const ZAVIDOVO_NOTICE = "20–25 декабря — техническое открытие. 1 час — 1 000 рублей.";
 export const ZAVIDOVO_CLOSED = "Бронирование в Завидово доступно на даты с 20 декабря.";
 export const ZAVIDOVO_UNCONFIRMED = "Стоимость открытия пока не подтверждена. Выберите другую дату или попробуйте позже.";
 

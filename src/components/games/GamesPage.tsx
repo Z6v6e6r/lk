@@ -5624,7 +5624,9 @@ export default function GamesPage({
   const studiosByCity = useMemo(() => {
     const groups = new Map<string, Studio[]>();
     filteredStudios.forEach((item) => {
-      const city = item.city.trim() || "Другой город";
+      const city = item.id === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9"
+        ? "Завидово"
+        : item.city.trim() || "Другой город";
       const current = groups.get(city) ?? [];
       current.push(item);
       groups.set(city, current);
