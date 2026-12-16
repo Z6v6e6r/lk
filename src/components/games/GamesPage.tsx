@@ -1,3 +1,4 @@
+import { bookingStation, inactiveBookingLabel } from "./bookingStations";
 import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED } from "../../utils/zavidovoBooking";
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
 import { ClubPicker, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
@@ -5282,7 +5283,7 @@ export default function GamesPage({
         const nextStudios = publicCreateEntry && PUBLIC_GAME_STATION_ID
           ? allStudios.filter((station) => station.id === PUBLIC_GAME_STATION_ID)
           : allStudios;
-        setStudios(nextStudios);
+        setStudios(nextStudios.map(bookingStation));
         setStudio((prev) =>
           prev && nextStudios.some((station) => station.id === prev.id) ? prev : null,
         );
@@ -5327,7 +5328,7 @@ export default function GamesPage({
 
     publicCreatePresetHandledRef.current = true;
     const matchedStudio = findStudioByPreset(studios, presetStudioId, presetStudioName);
-    if (!matchedStudio) {
+    if (!matchedStudio || matchedStudio.isActive === false) {
       if (presetStudioName) {
         setStudiosQuery((prev) => prev || presetStudioName);
       }
@@ -5631,16 +5632,19 @@ export default function GamesPage({
   const studiosByCity = useMemo(() => {
     const groups = new Map<string, Studio[]>();
     filteredStudios.forEach((item) => {
-      const city = item.city.trim() || "Другой город";
+      const city = item.id === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9"
+        ? "Завидово"
+        : item.city.trim() || "Другой город";
       const current = groups.get(city) ?? [];
       current.push(item);
       groups.set(city, current);
     });
     const cityPriority = new Map([
       ["москва", 0],
-      ["санкт-петербург", 1],
-      ["сириус", 2],
-      ["сочи", 2],
+      ["завидово", 1],
+      ["санкт-петербург", 2],
+      ["сириус", 3],
+      ["сочи", 3],
     ]);
     return Array.from(groups.entries()).sort(([left], [right]) => {
       const leftPriority = cityPriority.get(left.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
@@ -15661,7 +15665,7 @@ export default function GamesPage({
                       <div className="game-card-title">{s.name}</div>
                       {s.address && <div className="game-card-sub">{s.address}</div>}
                       {s.isActive === false ? (
-                        <div className="game-card-sub game-station-card-status">Скоро открытие</div>
+                        <div className="game-card-sub game-station-card-status">{inactiveBookingLabel(s.id)}</div>
                       ) : (
                         <div className="game-card-sub">{formatStationCourtSummary(s)}</div>
                       )}
