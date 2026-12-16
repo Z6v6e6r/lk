@@ -265,3 +265,22 @@ test('attempt references remain bounded and are cleared only after LK persistenc
   for (let i = 0; i < 63; i++) store.begin(`extra-${i}`, 'ref');
   assert.throws(() => store.begin('overflow', 'ref'), /LIMIT/);
 });
+
+test('missing invoice keeps the attempt for support, but a delayed checkout still wins', async () => {
+  const missing = { ...pending(), data: { ...pending().data, operationId: binding.operationId,
+    code: 'SPLIT_CREATE_INVOICE_NOT_FOUND', paymentUrl: 'PRIVATE' } };
+  const options = { session: () => 'synthetic', wait: async () => {}, delaysMs: [0, 0] };
+  const review = await recoverSplitCreateResult(binding, async () => missing, options);
+  assert.deepEqual(review.data, { operationId: binding.operationId, state: 'PENDING_CONFIRMATION',
+    code: 'SPLIT_CREATE_INVOICE_REVIEW' });
+  let calls = 0;
+  const late = await recoverSplitCreateResult(binding, async () => ++calls === 1 ? missing : {
+    status: 200, error: null, data: { ...success(), toPayMinor: 30625, toPay: 306.25,
+      settlementState: 'PAYMENT_REQUIRED', transactionId: id(7), paymentUrl: 'https://pay.vivacrm.ru/fixture' },
+  }, options);
+  assert.equal(late.status, 200);
+  assert.equal(calls, 2);
+  missing.data.operationId = 'other';
+  assert.deepEqual(await recoverSplitCreateResult(binding, async () => missing, options),
+    pendingSplitCreateResult(binding.operationId));
+});
