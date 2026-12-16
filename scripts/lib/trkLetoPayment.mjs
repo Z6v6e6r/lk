@@ -79,7 +79,7 @@ export function letoPayment() {
       || page.last !== true || page.totalPages !== 1 || !same(0, page.pageable?.pageNumber)
       || page.hasNext || !page.content.every(object)) return null;
     const s = one(page.content.filter(row => instances(row).includes(id)));
-    if (!alive(s) || !soleRight(page,id,now) || exact(instances(s)) !== id || !same(ctx.actorClientId,...owners(s))
+    if (!alive(s) || s.receiptPending || !soleRight(page,id,now) || exact(instances(s)) !== id || !same(ctx.actorClientId,...owners(s))
       || exact(sku(s)) !== product
       || s.status !== 'ACTIVE' || !same('ACTIVE',s.state,s.subscriptionStatus)
       || s.paymentMethod !== 'WIDGET' || s.cost !== amount || !same('RUB',s.currency)
@@ -108,11 +108,13 @@ export function letoPayment() {
       || t.transactionFormat !== 'SUBSCRIPTION' || t.sum !== amount || t.toPay !== amount || t.discount !== 0
       || t.deposit !== 0 || !same('RUB',t.currency,t.organization?.currency) || t.possibleDoublePayment !== false || t.processingStatus != null
       || !Array.isArray(t.transactionRefunds) || t.transactionRefunds.length || t.receiptPending !== false
-      || !alive(t.cardPaymentInfo) || t.cardPaymentInfo.status !== 'CONFIRMED' || !(time(t.paymentDate,true) <= now)) return null;
+      || (t.createDate!=null && !(time(t.createDate,true)<=time(t.paymentDate,true)))
+      || !alive(t.cardPaymentInfo) || t.cardPaymentInfo.declineOutcome!=null || t.cardPaymentInfo.status !== 'CONFIRMED' || !(time(t.paymentDate,true) <= now)) return null;
     const line = one(t.products), leg = one(t.paymentLegs), receipt = one(t.receipts);
     if (!alive(line) || !alive(leg) || !saleReceipt(receipt,ctx.actorClientId,p.transaction,id) || line.type !== 'SUBSCRIPTION' || !same(1,t.productsCount)
-      || exact([line.id,line.uuid,line.productId,line.product?.id,line.product?.uuid,t.productId]) !== product
-      || !same(id,line.clientSubscriptionId,line.subscriptionId) || line.count !== 1 || line.cost !== amount
+      || exact([line.id,line.uuid,line.productId,line.product?.id,line.product?.uuid,t.productId,t.subscriptionProductId]) !== product
+      || !same(id,line.clientSubscriptionId,line.subscriptionId,leg.clientSubscriptionId,leg.subscriptionId,
+        t.cardPaymentInfo.clientSubscriptionId,t.cardPaymentInfo.subscriptionId) || line.count !== 1 || line.cost !== amount
       || line.discount !== 0 || !same('RUB',line.currency,leg?.currency,receipt?.currency)
       || leg?.source !== 'CARD_ONLINE' || leg.amountKopecks !== amount
       || receipt.id !== p.receipt || receipt.type !== 'SUBSCRIPTION_SELL' || receipt.status !== 'done'

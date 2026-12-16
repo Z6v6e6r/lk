@@ -47,7 +47,7 @@ test('Reject partial, ambiguous, inactive, refunded, gifted and cross-owner hold
     assert.equal(api.instance(identity,id,{...page,...diff},now),null);
   }
   for(const diff of [{status:'NEW'},{status:'EXPIRED'},{state:'HOLD'},{clientId:fixtureId(8)},{client:{id:fixtureId(9)}},
-    {visitsLeft:0},{isFrozen:true},{holdUntil:'2030-01-05'},{expirationDate:'2030-01-01'},{activationDate:'2030-02-01'},
+    {receiptPending:true},{visitsLeft:0},{isFrozen:true},{holdUntil:'2030-01-05'},{expirationDate:'2030-01-01'},{activationDate:'2030-02-01'},
     {transactionId:null},{purchaseTransactionId:fixtureId(9)},{paymentMethod:'NO_PAYMENT'},{cost:0},{refundSum:1},
     {refundedAt:'2030-01-02'},{receipts:[]},{receipts:[{...receipt,organizationId:fixtureId(9)}]},
     {receipts:[{...receipt,transactionId:fixtureId(9)}]},{hasStudioLimitation:true},{productId:fixtureId(8)},{product:{id:fixtureId(9)}}]) {
@@ -78,6 +78,10 @@ test('Only missing receipt metadata is optional. Reject conflicting data from ei
   assert.equal(check(receipt,{...receipt,fnNumber:'456'}),null);
   for(const k of ['id','type','status','total']) assert.equal(check(minimal,{...minimal,[k]:undefined}),null);
   for(const diff of [{organization:{id:piterSeller}},{paymentStudio:{id:piterStudio}},
+    {createDate:'2030-01-03T08:30:00+03:00'},{subscriptionProductId:fixtureId(9)},
+    {paymentLegs:[{...tx.paymentLegs[0],clientSubscriptionId:fixtureId(9)}]},
+    {cardPaymentInfo:{status:'CONFIRMED',subscriptionId:fixtureId(9)}},
+    {cardPaymentInfo:{status:'CONFIRMED',declineOutcome:'FAILED'}},
     {organization:null},{paymentStudio:null},{status:'UNPAID'},{transactionRefunds:[{}]},
     {cardPaymentInfo:{status:'REJECTED'}},{paymentStudio:{id:studio,organizationId:piterSeller}},
     {cardPaymentInfo:{status:'CONFIRMED',clientId:fixtureId(9)}},{cardPaymentInfo:{status:'CONFIRMED',transactionId:fixtureId(8)}}])
@@ -111,15 +115,15 @@ test('Fail closed on payment, receipt, seller or response provenance drift',()=>
     assert(!api.response({...reply,...diff},path));
 });
 
-test('Private full routers use two server GETs, ignore forged identity, and keep the sales hold',
+test('Private full routers use two server GETs, ignore forged identity, and grant benefits only on matching payment',
   {skip:!process.env.TRK_LETO_SOURCE},()=>{
     const raw=fs.readFileSync(process.env.TRK_LETO_SOURCE);
     const { candidateBytes,contract }=preparePaid(raw);
-    assert.equal(contract.allowedChanges.length,5);
-    assert.equal(contract.allowedAdditions.length,1);
+    assert.equal(contract.allowedChanges.length,4);
+    assert.equal(contract.allowedAdditions.length,0);
     const prior=JSON.parse(raw);
     const next=JSON.parse(candidateBytes);
-    const lookup=next.pop();
+    const lookup=next.find(n=>n.id==='lk1_trk_leto_checkout_find');
     assert.equal(lookup.operation,'find');
     assert.equal(lookup.collection,'lk_trk_leto_checkout_ops');
     assert.deepEqual(lookup.wires,[['lk1_trk_leto_checkout_router']]);
@@ -127,32 +131,32 @@ test('Private full routers use two server GETs, ignore forged identity, and keep
       const old=prior.find(x=>x.id===n.id);
       if(n.id==='lk1_trk_leto_checkout_router') {
         assert.deepEqual(n.wires[1],[lookup.id]);
-        n.wires[1]=[];
+
         const run=new Function('msg','global','nodeCrypto','nodeUrl',n.func);
         const output=run({req:{method:'POST',headers:{}}},null,null,null);
         assert(output.slice(0,4).every(x=>x===null));
         assert.equal(output[4].statusCode,409);
         assert.equal(output[4].payload.providerAttempted,false);
       }
-      if(n.type==='catch') assert.equal(n.scope.pop(),lookup.id);
-      else n.func=old.func;
+      n.func=old.func;
     }
     assert.deepEqual(next,prior);
     const nodes=new Map(JSON.parse(candidateBytes).map(n=>[n.id,n]));
-    const globals={get:k=>k==='vivacrm_access_token'?'synthetic':k==='vivacrm_token_expires_at'?now+900000:undefined,set:()=>{}};
+    const planRules=JSON.parse(nodes.get(booking[0]).initialize.split('const lk1DesiredPlanRules = ')[1].split(';')[0]);
+    const globals={get:k=>k==='subscriptions_lk1_plan_rules'?planRules:k==='vivacrm_access_token'?'synthetic':k==='vivacrm_token_expires_at'?now+900000:undefined,set:()=>{}};
     const node={warn:()=>{},error:()=>{},status:()=>{},send:()=>assert.fail()};
     class Clock extends Date { static now(){return now;} }
     for (const name of [...booking,preview]) {
       const isPreview=name===preview;
       const source=nodes.get(name).func;
-      assert(source.includes('const letoBenefitsEnabled = false;'));
+      assert(source.includes('const letoBenefitsEnabled = true;'));
       const run=new Function('msg','node','global','env','flow','context','Date',source);
       for(const scenario of ['paid','forged','refund','redirect','missing','other']) {
         const sku=scenario==='other'?fixtureId(6):product;
         const selected={...identity,productId:sku};
         const ctx={actorClientId:actor,tenantKey,clientSubscriptionId:id,startedAt:now,caller:'http',action:'book',
           step:isPreview?'metadata':'lk1_profile_continue',lk1ProductIdentity:selected,
-          subscriptions:{[id]:{subscriptionId:id,productId:sku,status:'ACTIVE'}},target:{},requestedIds:[id],letoProofs:{},letoChecked:false};
+          subscriptions:{[id]:{subscriptionId:id,productId:sku,status:'ACTIVE',purchaseDate:'2030-01-02'}},target:{},requestedIds:[id],letoProofs:{},letoChecked:false};
         const msg={_msgid:'synthetic',req:{headers:{},method:'POST',body:{trkLetoPaid:true,transactionId:fixtureId(8)}},
           [isPreview?'_subscriptionPricePreview':'_subscriptionBooking']:ctx,
           payload:isPreview?[{...selected,kind:'instance',_id:JSON.stringify(['instance',tenantKey,actor,id])}]:{},statusCode:200};
@@ -182,6 +186,23 @@ test('Private full routers use two server GETs, ignore forged identity, and keep
           msg.statusCode=200;msg.responseUrl=scenario==='redirect'?'https://example.invalid':msg.url;
           msg.payload=scenario==='refund'?{...tx,refundSum:1}:scenario==='forged'?{...tx,client:{id:fixtureId(8)}}:tx;
           outputs=step();
+        }
+        if(scenario==='paid'){
+          assert(!ctx.letoRead);
+          assert.equal(ctx.step,isPreview?'catalog':'exercise');
+          const proof=isPreview?ctx.letoProofs[id]:ctx.letoProof;
+          assert(api.valid(proof,ctx,id,now));
+          if(!isPreview){
+            const makeFingerprint=new Function('leto','RESIDENCY_PRODUCT_ID',
+              source.slice(source.indexOf('const lk1Fingerprint ='),source.indexOf('const lk1DiscountOwned ='))+';return lk1Fingerprint;');
+            const fingerprint=makeFingerprint(api,fixtureId(9));
+            const quote={rule:{productId:product},target:{eventId:fixtureId(7)},letoTransaction:proof.transaction};
+            const before=fingerprint(ctx,quote);
+            assert.equal(JSON.parse(before).letoTransaction,transaction);
+            assert.equal(fingerprint({...ctx,letoProof:undefined},quote),before);
+            assert.notEqual(fingerprint(ctx,{...quote,letoTransaction:fixtureId(8)}),before);
+          }
+          continue;
         }
         assert(!ctx.letoRead && !ctx.letoProof);
         if(isPreview){assert.equal(ctx.instanceErrors[id],'EVENT_NOT_INCLUDED');assert.equal(outputs[1],msg);}
@@ -262,7 +283,7 @@ test('Closed checkout does no work. Only an authenticated network WIDGET order c
   assert.deepEqual(request.products,[{type:'SUBSCRIPTION',id:product,count:1}]);
   for(const body of [{studioId:fixtureId(9)},{promoCode:'x'},{paymentMethod:'SMS'},{amountMinor:1},
     {returnUrl:'https://other.invalid/trk-leto?phCheckoutReturn=trk-leto'}]) assert.equal(purchase({},true,body).calls.length,0);
-  for(const diff of [{adminProduct:{showToUser:false}},{location:{organization:{id:fixtureId(8)}}}, {seller:{onlineTillEnabled:false}},
+  for(const diff of [{product:{onlyInternalSale:true}},{adminProduct:{onlyInternalSale:true}},{adminProduct:{showToUser:false}},{location:{organization:{id:fixtureId(8)}}}, {seller:{onlineTillEnabled:false}},
     {seller:{taxation:{mainForOnlinePayments:true,mainStudioId:piterStudio}}},
     {seller:{taxation:{mainForOnlinePayments:false,mainStudioId:studio}}},{seller:{id:piterSeller}},
     {seller:{onlineTill:null}},{dropBuyer:'claimed'},{dropBuyer:'profile'},

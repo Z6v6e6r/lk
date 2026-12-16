@@ -1,4 +1,26 @@
-# TRK Leto closed installation
+# TRK Leto network subscription
+
+## Opening procedure
+
+Use the approved four-function contract from a freshly verified primary graph.
+Preserve the previous launcher profile and both worker bindings for recovery.
+Verify both authenticated flow reads against disk, the worker health, and the
+dedicated storefront manifest before enabling external sale in Viva. Confirm
+the unchanged network product and payment organization. Publish only the
+corporate landing page, then check the guest checkout, invitation and schedule.
+No test invoice or paid booking is part of this procedure.
+
+The production storefront resolves the monthly offer only on the corporate
+path. Viva may also surface a sellable product in its own feeds. The public
+page and a community invitation are independent of eligibility. Benefits
+require a matching paid transaction and sale receipt. Persist the transaction
+identifier in the server quote for retries. Before a separate surcharge,
+refresh account and transaction evidence and verify the original binding.
+A failed check never authorizes another payment. On incident, close sales
+first, retain outstanding orders for reconciliation and restore the matched
+versions using the reviewed recovery procedure.
+
+## Historical closed installation
 
 The LK team owns the offer and policies. Audience is the corporate landing page.
 Only the monthly product is bound. Keep Viva internal-only, the storefront sale disabled,

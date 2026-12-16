@@ -5,10 +5,10 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const source = '894ba638cfd98492912273ec252a0a41cc0f6d02315a4bd2a8b97467f29bf81b';
-const target = '8f7b71c42198379f91d0cf1fa66eb2e2c4f182eb6fcece63ec9deb95e5cc7021';
+const source = 'ba521aefea2ff1600e9907dfbbb91ba0744fe0a276cf2d76c80c50dcb9055123';
+const target = 'a06671af40d6ac7ef44e6d4d01b584228096ffe12c9392c4693bddb97cdee120';
 export function prepareSelector(selector, before, candidate) {
-  assert.equal(sha(selector), '1d8c52b714b9e1ef1c40453ad47d36257adce7b8894bf84c8ca9c3e7604d8c5a');
+  assert.equal(sha(selector), '513ab17670f565fce3e7157ae1a8e9d529ac45d204b77c512a1c1fc2230220e5');
   assert.equal(sha(before), source);
   assert.equal(sha(candidate), target);
   const old = 'digest === "' + source + '"';
@@ -16,7 +16,7 @@ export function prepareSelector(selector, before, candidate) {
   assert.equal(text.split(old).length, 2);
   assert(!text.includes(target));
   const result = text.replace(old, old + ' || digest === "' + target + '"');
-  assert.equal(sha(result), '05f385597731ad64854f6aadcb63a366e8e58d3be2691d23fe1127d5ba8bce4c');
+  assert.equal(sha(result), '50b6f80548321fe51ed81bd770a70ef873d5fa968c16345c074f51733207b391');
   return result;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

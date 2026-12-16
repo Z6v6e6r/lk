@@ -115,7 +115,7 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
     return ids.every(id => Number.isSafeInteger(id)) && required.every(id => ids.includes(id));
   }
   if (key === TRK_LETO_OFFER.key) {
-    if (!TRK_LETO_OFFER.saleEnabled || ('currency' in product && product.currency !== 'RUB')
+    if (!letoSaleEnabled() || ('currency' in product && product.currency !== 'RUB')
       || product.cost !== TRK_LETO_OFFER.priceMinor || priceMinor !== TRK_LETO_OFFER.priceMinor
       || product.activationDays !== 0 || product.validityMonths !== null || product.freezingDays !== 0
       || product.renewalAvailable !== false || product.timeLimitation !== 'NONE'
@@ -162,7 +162,7 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
 export function resolveZeroOffer(key: string): ZeroOffer | null {
   if (typeof key !== 'string') return null;
   if (key === TRK_LETO_OFFER.key) {
-    if (!TRK_LETO_OFFER.saleEnabled) return null;
+    if (!letoSaleEnabled()) return null;
     return { key, label: TRK_LETO_OFFER.label, period: '30 дней', planId: key,
       billingOptionId: TRK_LETO_OFFER.billingOptionId, target: null, promo: null, liveProductId: TRK_LETO_OFFER.productId };
   }
@@ -232,6 +232,13 @@ export function isSubHabRecoveryOffer(key: string): boolean {
 
 export function usesStrictDirectCheckout(key: string): boolean {
   return key === TRK_LETO_OFFER.key || key === ORBIT_OFFER_KEY || isSubHabDirectCheckout(key);
+}
+
+function letoSaleEnabled(): boolean {
+  const page = new URL(window.location.href);
+  return TRK_LETO_OFFER.saleEnabled && !IS_DEV_RELEASE_CHANNEL
+    && ['https://padlhub.ru', 'https://www.padlhub.ru'].includes(page.origin)
+    && ['/trk-leto', '/trk-leto/'].includes(page.pathname);
 }
 
 export function orbitSaleEnabled(): boolean {
@@ -631,7 +638,7 @@ async function confirmZeroPaymentOwned(key: string) {
 async function resumeLeto(phone: string, current: () => boolean, mode: 'resume' | 'status-only' | 'cancel') {
   const { key, productId, priceMinor } = TRK_LETO_OFFER;
   const pending = { status: 'pending' as const, message: 'Не удалось подтвердить статус счёта. Не платите повторно. Обратитесь в поддержку для сверки покупки.' };
-  if (!TRK_LETO_OFFER.saleEnabled || mode === 'cancel' || !phone.trim() || !current()) return pending;
+  if (!letoSaleEnabled() || mode === 'cancel' || !phone.trim() || !current()) return pending;
   const accountKey = await subscriptionPromoAttemptKey(productId, phone);
   return navigator.locks.request(accountKey, { ifAvailable: true }, async ownerLock => {
     if (!ownerLock || !current()) return pending;

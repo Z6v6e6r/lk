@@ -207,7 +207,7 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
     case 'product': {
       const scope = (rows,ids) => Array.isArray(rows) && rows.length === ids.length
         && ids.every(id=>rows.some(row=>row?.id===id));
-      if (exact([data.id,data.uuid,data.productId])!==product || data.cost!==amount
+      if (data.onlyInternalSale===true || data.showToUser===false || exact([data.id,data.uuid,data.productId])!==product || data.cost!==amount
         || !same(amount,data.discountPrice) || !same('RUB',data.currency) || data.visits!==30
         || data.activationDays!==0 || data.validityDays!==30 || data.validityMonths!==null || data.freezingDays!==0
         || data.renewalAvailable!==false || data.variant!=='BY_VISITS' || data.appliesTo!=='BOOKING'
@@ -218,7 +218,7 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
       return send(state,'adminProduct','/api/v1/products/subscriptions/'+product);
     }
     case 'adminProduct': {
-      if (data.id!==product || data.showToUser!==true || data.cost!==amount
+      if (data.id!==product || data.onlyInternalSale===true || data.showToUser!==true || data.cost!==amount
         || data.hasStudioLimitation!==false || data.validityDays!==30) return refuse();
       return send(state,'location','/api/v1/studios/'+studio);
     }

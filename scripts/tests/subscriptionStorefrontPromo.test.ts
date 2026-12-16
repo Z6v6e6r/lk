@@ -293,6 +293,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   let storageFails = false;
   const writes: any[] = [], confirms: any[] = [], counterRequests: string[] = [];
   Object.assign(f.globals.window.location, { origin: 'https://padlhub.ru', pathname: '/spb2', href: 'https://padlhub.ru/spb2?authMode=viva&code=private&summerPaymentRef=foreign&utm_source=tilda#old' });
+  if (overrides.TRK_LETO_OFFER) f.globals.window.location.href = 'https://padlhub.ru/trk-leto';
   Object.assign(f.globals.window, { crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' } });
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
@@ -876,10 +877,20 @@ test('every direct/counter amount and conflicting transaction id fails closed af
 });
 
 
-test('TRK Leto reservation cannot resolve a direct purchase, promo or annual fallback', async () => {
+test('TRK Leto stays out of other pages and never resolves a fast, promo or annual fallback', async () => {
   const f = zeroFixture();
   const offer = storefrontCatalog.TRK_LETO_OFFER;
-  assert.equal(offer.saleEnabled, false);
+  assert.equal(offer.saleEnabled, true);
+  for (const href of ['https://padlhub.ru/vsk','https://padlhub.ru/sub_hab?offer=trk-leto',
+    'https://other.invalid/trk-leto','http://padlhub.ru/trk-leto','https://padlhub.ru/trk-leto/other']) {
+    f.globals.window.location.href=href;
+    assert.equal(f.adapter.canOpenZeroOffer(offer.key),false);
+  }
+  for(const href of ['https://padlhub.ru/trk-leto','https://www.padlhub.ru/trk-leto/?phCheckoutReturn=trk-leto']){
+    f.globals.window.location.href=href;
+    assert.equal(f.adapter.canOpenZeroOffer(offer.key),true);
+  }
+  f.globals.window.location.href='https://padlhub.ru/spb2';
   assert.equal(offer.productId, '906e163f-52c3-442d-9054-6466fe2f4d34');
   for (const key of [offer.key, offer.productId, 'trk-leto-year', 'trk-leto-promo']) {
     assert.equal(f.adapter.resolveZeroOffer(key), null);
