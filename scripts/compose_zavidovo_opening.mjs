@@ -46,6 +46,11 @@ function split(source) {
       subServiceIds: ctx.subServiceIds };
     return outputs;
   }`, true);
+  s = insert(s, 'if (!isOk(msg.statusCode)) {', `
+if ((ctx.step === "zavidovo_available" || ctx.step === "zavidovo_join_exercise")
+  && (msg.error || !isOk(msg.statusCode))) {
+  return fail(409, "Не удалось подтвердить доступность игры", { code: "ZAVIDOVO_UNCONFIRMED" });
+}`);
   s = insert(s, 'const continueSplitAfterTrustedLocation = (ctx) => {', deny(false), true);
   s = insert(s, 'const continueSplitAfterToken = (ctx) => {', deny(false) + `
   if (ctx.action === "join" && zavidovoPeriod(ctx.studioId, ctx.date) === "opening") {

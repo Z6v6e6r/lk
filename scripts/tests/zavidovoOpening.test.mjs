@@ -165,6 +165,13 @@ test('private rehearsal: only five function bodies change, no side effects or fa
     assert.ok(!blocked[0]);
   }
   const join = { ...base, action: 'join', step: 'zavidovo_join_exercise', exerciseId: 'example' };
+  for (const step of ['zavidovo_available', 'zavidovo_join_exercise']) {
+    for (const statusCode of [401, 503]) {
+      const failure = run('8f7bd5b482fe9763', { statusCode, _splitCtx: { ...base, step }, payload: { reason: 'internal-only' } });
+      assert.equal(failure[1].statusCode, 409);
+      assert.ok(!failure[0] && !JSON.stringify(failure[1].payload).includes('internal-only'));
+    }
+  }
   const invalid = split(join, { id: 'foreign' });
   assert.equal(invalid[1]?.statusCode, 409);
   const exercise = { id: 'example', studio: { id: studioId }, room: { id: rooms[0] },
