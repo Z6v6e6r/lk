@@ -15,10 +15,13 @@ const hints = {
 };
 
 export function mapCupTicketMessage(message, { user, chat, mid, timestamp, text, attachments }) {
-  if (!validAccount(user) || !validAccount(chat) || !validMessageId(mid) || timestamp > 4_102_444_800_000 ||
-      !text || text.startsWith('/') || text.includes('\0') || [...text].length > 4000 || attachments.length) return;
+  if (!validAccount(user) || !validAccount(chat) || timestamp > 4_102_444_800_000 ||
+      (text.startsWith('/') && !attachments.length && !message.link)) return;
   const linked = message.link;
-  if (linked != null && (linked.type !== 'reply' || !validMessageId(linked.message?.mid))) return;
+  if (!validMessageId(mid) || !text || text.includes('\0') || [...text].length > 4000 || attachments.length
+    || (linked != null && (linked.type !== 'reply' || !validMessageId(linked.message?.mid)))) {
+    return { chat, subject: user, sentAt: timestamp, unsupported: true, quoted: linked != null };
+  }
   return { chat, subject: user, messageId: mid, sentAt: timestamp, body: text,
     ...(linked ? { parentId: linked.message.mid } : {}) };
 }
@@ -66,6 +69,30 @@ export function createCupTicketReplies(key, handoff, fetchCup = fetch) {
   }
 
   return {
+    async list({ subject, chat, sentAt }, page) {
+      const result = await call('receive', { subject, chat, sentAt, route: { page } });
+      if (['refused', 'stale', 'unmatched'].includes(result?.outcome)) return result;
+      if (result?.outcome !== 'menu' || !Array.isArray(result.tickets) || result.tickets.length > 5
+        || typeof result.more !== 'boolean' || !result.tickets.every(t => uuid.test(t?.id)
+          && /^PDH-[1-9][0-9]*$/.test(t.number) && typeof t.subject === 'string' && [...t.subject].length <= 60
+          && ['OPEN', 'IN_PROGRESS', 'WAITING_USER', 'WAITING_DEVELOPMENT', 'RESOLVED'].includes(t.status))) {
+        throw Error('CUP_RECIPIENT_LIST');
+      }
+      return result;
+    },
+    async select({ subject, chat, sentAt, messageId, body, control }, ticketId) {
+      const route = control ? { checkId: ticketId } : { ticketId, messageId, text: body };
+      const result = await call('receive', { subject, chat, sentAt, route });
+      if (![control ? 'available' : 'stored', 'unavailable', 'refused', 'unmatched', 'stale'].includes(result?.outcome)) {
+        throw Error('CUP_RECIPIENT_RESULT');
+      }
+      return result.outcome;
+    },
+    async present({ subject, chat }, message, stopped) {
+      const dialogue = { chatId: chat, userId: subject };
+      if (!await handoff.verifiedDialog(dialogue) || stopped()) return;
+      return handoff.sendMessage(dialogue, message);
+    },
     async receive(message) {
       const result = await call('receive', message);
       if (!outcomes.has(result?.outcome)) throw Error('CUP_TICKET_REPLY_OUTCOME');

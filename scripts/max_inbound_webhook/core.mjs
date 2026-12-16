@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { Recipients, recipientCallback } from './recipient.mjs';
 import { mapCupTicketMessage } from './cup-ticket-replies.mjs';
 import { CUP_HANDOFF_WINDOW_MS, cupHandoffStartKey, mapCupHandoff } from './cup-handoff.mjs';
 
@@ -145,6 +146,10 @@ export function mapUpdate(raw, botId, stationEnabled = false, cupHandoffEnabled 
     const handoff = mapCupHandoff(raw, botId);
     if (handoff) return handoff;
   }
+  if (cupTicketsEnabled && raw?.update_type === 'message_callback') {
+    const control = recipientCallback(raw, botId);
+    if (control) return { key: sha(`MAX_BOT\0message_callback\0${id(raw.callback.callback_id)}`), cupTicketMessage: control };
+  }
   if (stationEnabled && raw?.update_type === 'message_callback') return mapStationCallback(raw, botId);
   need(object(raw) && raw.update_type === 'message_created', 'UNSUPPORTED_UPDATE');
   const m = raw.message; need(object(m) && object(m.sender) && object(m.recipient), 'INVALID_MESSAGE');
@@ -182,6 +187,9 @@ export function mapUpdate(raw, botId, stationEnabled = false, cupHandoffEnabled 
   if (stationEnabled && text === '/station' && attachments.length === 0) {
     return { key, stationAction: { type: 'menu', userId: user, chatId: chat } };
   }
+  if (cupTicketsEnabled && text === '/recipient' && !attachments.length) {
+    return { key, cupTicketMessage: { subject: user, chat, sentAt: timestamp, control: { action: 'command' } } };
+  }
   const cupTicketMessage = cupTicketsEnabled
     ? mapCupTicketMessage(m, { user, chat, mid, timestamp, text, attachments })
     : undefined;
@@ -209,13 +217,20 @@ function cupContactKey(subject, chat) {
 export class Inbox {
   constructor(dir, { maxRecords = 20_000, maxBytes = 1_073_741_824, minFreeBytes = 268_435_456 } = {}) {
     privateDirectory(dir); this.dir = dir; this.maxRecords = maxRecords; this.maxBytes = maxBytes; this.minFreeBytes = minFreeBytes;
-    this.index = new Map(); this.cupContacts = new Set(); this.bytes = 0;
+    this.preferences = new Map(); this.index = new Map(); this.cupContacts = new Set(); this.bytes = 0;
     for (const name of fs.readdirSync(dir)) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) { need(name.startsWith('.tmp-') || name === '.runtime.lock', 'UNKNOWN_INBOX_FILE'); if (name === '.runtime.lock') readPrivate(path.join(dir, name), 1024); continue; }
       const record = this.read(name.slice(0, 64)); this.index.set(record.key, this.summary(record)); this.trackCupContact(record); this.bytes += fs.statSync(path.join(dir, name)).size;
     }
   }
   trackCupContact(record) {
+    if (record.preference) {
+      const { subject, chat } = record.cupTicketMessage;
+      const key = subject + '/' + chat;
+      if ((this.preferences.get(key)?.version ?? 0) <= record.preference.version) {
+        this.preferences.set(key, record.preference);
+      }
+    }
     if (record.cupHandoffConfirmationDigest) {
       const { userId, chatId } = record.cupHandoffAction;
       this.cupContacts.add(cupContactKey(userId, chatId));
@@ -225,6 +240,7 @@ export class Inbox {
     return { phase: r.phase, acceptedAt: r.acceptedAt, cupHandoff: Boolean(r.cupHandoffAction),
       cupHandoffRetryAt: r.cupHandoffRetryAt,
       cupTicketPending: Boolean(r.cupTicketMessage) && r.cupTicketOutcome !== 'legacy',
+      ticketContact: r.cupTicketMessage && cupContactKey(r.cupTicketMessage.subject, r.cupTicketMessage.chat),
       cupTicketRetryAt: r.cupTicketRetryAt };
   }
   read(key) {
@@ -270,6 +286,15 @@ export class Inbox {
       need(object(r.cupTicketMessage) && !r.stationAction && !r.cupHandoffAction &&
         r.cupTicketHash === sha(canonical(r.cupTicketMessage)), 'INBOX_CUP_TICKET_CORRUPT');
     }
+    if (r.recipientHash !== undefined || r.target || r.preference || r.menu) {
+      need(r.recipientHash === this.recipientHash(r), 'INBOX_RECIPIENT_CORRUPT');
+    }
+    if (r.recipientPhase !== undefined) {
+      need(r.cupTicketMessage && r.phase === 'REVIEW' && ['QUEUED', 'DISPATCH_INTENT', 'WAITING'].includes(r.recipientPhase),
+        'INBOX_RECIPIENT_PHASE');
+      r.phase = r.recipientPhase;
+      delete r.recipientPhase;
+    }
     if (r.cupTicketPhase !== undefined) {
       need(r.cupTicketMessage && r.phase === 'REVIEW' && ['QUEUED', 'DISPATCH_INTENT'].includes(r.cupTicketPhase),
         'INBOX_CUP_TICKET_PHASE');
@@ -278,7 +303,11 @@ export class Inbox {
     }
     return r;
   }
+  recipientHash(r) {
+    return sha(canonical([r.cupTicketHash, r.target, r.previous, r.preference, r.menu, r.page, r.chosenAt]));
+  }
   write(record, exclusive = false) {
+    if (record.cupTicketMessage) record.recipientHash = this.recipientHash(record);
     privateDirectory(this.dir); const target = path.join(this.dir, record.key + '.json');
     const oldSize = exclusive ? 0 : readPrivate(target, 4_194_304).length;
     // A previous receiver understands REVIEW and leaves unfinished station actions in custody.
@@ -300,7 +329,10 @@ export class Inbox {
     if (record.cupHandoffAction && ['QUEUED', 'DISPATCH_INTENT'].includes(record.phase)) {
       stored = { ...record, phase: 'REVIEW', cupHandoffPhase: record.phase };
     }
-    if (record.cupTicketMessage && record.cupTicketOutcome !== 'legacy' && ['QUEUED', 'DISPATCH_INTENT'].includes(record.phase)) {
+    if ((record.cupTicketMessage?.control || record.page !== undefined || record.target)
+      && record.cupTicketOutcome !== 'legacy' && ['QUEUED', 'DISPATCH_INTENT', 'WAITING'].includes(record.phase)) {
+      stored = { ...record, phase: 'REVIEW', recipientPhase: record.phase };
+    } else if (record.cupTicketMessage && record.cupTicketOutcome !== 'legacy' && ['QUEUED', 'DISPATCH_INTENT'].includes(record.phase)) {
       stored = { ...record, phase: 'REVIEW', cupTicketPhase: record.phase };
     }
     const body = Buffer.from(JSON.stringify(stored) + '\n'); need(body.length <= 4_194_304, 'RECORD_TOO_LARGE');
@@ -355,6 +387,10 @@ export class Inbox {
       record.cupTicketMessage = candidate;
       record.cupTicketHash = sha(canonical(record.cupTicketMessage));
     }
+    if (candidate?.control && !record.cupTicketMessage) {
+      record.phase = 'IGNORED';
+      record.ignored = 'UNBOUND_RECIPIENT_CONTROL';
+    }
     this.write(record, true); return { duplicate: false, key: mapped.key };
   }
   counts() { const counts = { records: this.index.size, bytes: this.bytes }; for (const r of this.index.values()) counts[r.phase] = (counts[r.phase] ?? 0) + 1; return counts; }
@@ -364,6 +400,7 @@ export class Inbox {
 export class Dispatcher {
   constructor(inbox, { ready, post, confirm, station, cupHandoff, cupTickets, paused = () => false }) {
     need(typeof paused === 'function', 'PAUSE_CONFIGURATION');
+    this.recipients = new Recipients(inbox, cupTickets, station, () => this.stopping || this.isPaused());
     Object.assign(this, { inbox, ready, post, confirm, station, cupHandoff, cupTickets, paused }); this.running = false; this.stopping = false;
   }
   isPaused() { try { return this.paused() !== false; } catch { return true; } }
@@ -373,6 +410,7 @@ export class Dispatcher {
     try {
       let handoffKey;
       let cupTicketKey;
+      const deferredContacts = new Set();
       for (const key of this.inbox.pending()) {
         if (this.stopping || this.isPaused()) break;
         const summary = this.inbox.index.get(key);
@@ -381,6 +419,9 @@ export class Dispatcher {
           continue;
         }
         if (summary.cupTicketPending) {
+          // A delayed selection must not be overtaken by a later message for the same recipient.
+          if (deferredContacts.has(summary.ticketContact)) continue;
+          deferredContacts.add(summary.ticketContact);
           if (this.cupTickets && (summary.cupTicketRetryAt ?? 0) <= Date.now()) cupTicketKey ??= key;
           continue;
         }
@@ -453,8 +494,13 @@ export class Dispatcher {
     if (!r.cupTicketOutcome) {
       let outcome;
       try {
+        if (!r.cupTicketMessage.parentId) {
+          await this.recipients.route(r);
+          return;
+        }
         outcome = await this.cupTickets.receive(r.cupTicketMessage);
-      } catch {
+      } catch (error) {
+        if (r.phase !== 'QUEUED' || ['EIO', 'ENOSPC', 'EROFS', 'EACCES'].includes(error?.code)) throw error;
         r.cupTicketAttempts = (r.cupTicketAttempts ?? 0) + 1;
         if (r.cupTicketAttempts >= 10) {
           this.review(r, 'CUP_TICKET_RECEIVE_UNCONFIRMED');
@@ -572,6 +618,10 @@ export class Dispatcher {
     } else {
       r.nextPart += 1;
       r.phase = r.nextPart < r.dtos.length ? 'QUEUED' : 'DELIVERED';
+    }
+    if (r.phase === 'DELIVERED' && r.target?.station) {
+      await this.recipients.chosen(r);
+      return;
     }
     this.inbox.write(r);
   }
