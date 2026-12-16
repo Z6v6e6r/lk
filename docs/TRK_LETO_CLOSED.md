@@ -82,3 +82,12 @@ externally available product scope, first activation, one issuance, pending and
 expired orders, repeat purchase and refund handling. Obtain separate authority for
 real transactions, Viva changes, activation and page publication. Neither the browser
 nor the return URL proves issuance. Keep ambiguous attempts pending.
+
+## Primary ingress
+
+The exact location in scripts/nginx/lk-trk-leto-purchase-location.conf precedes
+the static /lk/ fallback on padlhub.su. It depends on the existing checkout CORS
+maps and rate limit zone. Only POST and OPTIONS are exposed. Keep the prior
+configuration outside the sites-enabled glob. Verify nginx -t, a graceful reload,
+204 for trusted preflight, 403 for foreign preflight and 409 with
+providerAttempted false on the closed route. The reserve host stays unchanged.
