@@ -1,4 +1,5 @@
-import { IS_DEV_RELEASE_CHANNEL } from '../../consts/api_config';
+import { IS_DEV_RELEASE_CHANNEL, SERV2 } from '../../consts/api_config';
+import { RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import { accountAttemptKeys } from './promoCodeAttempt';
 import { checkoutSessionToken, checkoutTransportMatches } from './zeroCheckoutSession';
 import { parseZeroAttempt } from './zeroCheckoutCustody';
@@ -28,6 +29,33 @@ type Result =
   | { status: 'pending'; message: string }
   | { status: 'redirect'; paymentUrl: string };
 type Legacy = { counterKey?: string; paymentRef?: string; transactionId?: string; planId?: string };
+
+// A lost purchase response can leave both account-bound markers without the provider ID.
+// The journal identifies a candidate only. Do not store it or trust it as payment evidence.
+async function lookupRaBoostOrder(token: string, current: () => boolean): Promise<string | null> {
+  if (!current() || IS_DEV_RELEASE_CHANNEL) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(new URL('/lk/subscriptions/ra-boost/purchase', SERV2).href, {
+      method: 'POST',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ action: 'lookup' }),
+    });
+    if (!current() || response.status !== 200) return null;
+    const row = await response.json();
+    return current() && row?.action === 'lookup' && row.productId === RA_BOOST_PRODUCT_ID &&
+      uuid(row.transactionId) && Object.keys(row).length === 3 ? row.transactionId : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function read(
   input: Input,
@@ -225,7 +253,15 @@ export async function recoverInvoice(
             (shared.transactionId && attempt.transactionId && shared.transactionId !== attempt.transactionId))
         )
           return retry;
-        const id = attempt.transactionId ?? shared?.transactionId;
+        let id = attempt.transactionId ?? shared?.transactionId;
+        if (key === 'ra-boost' && id === undefined && productId === RA_BOOST_PRODUCT_ID &&
+          attempt.state === 'pending' && attempt.ownerBinding === own && !rows.length &&
+          attempt.amountMinor !== undefined && attempt.amountMinor > 0 &&
+          shared?.kind === 'ordinary' && shared.paymentRef === attempt.paymentRef &&
+          Object.keys(shared).length === 2) {
+          id = await lookupRaBoostOrder(token, current);
+          if (!current() || !uuid(id)) return retry;
+        }
         if (!uuid(id) && key !== 'friendship') return retry;
         input = {
           offer: key,

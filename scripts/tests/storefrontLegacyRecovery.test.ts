@@ -22,6 +22,9 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
   const store = new Map<string, string>();
   const locks = new Set<string>();
   const calls: Record<string, unknown>[] = [];
+  const lookups: unknown[] = [];
+  let lookupResult: unknown = { action: 'lookup', productId: 'synthetic', transactionId: id };
+  let afterLookup = () => {};
   const target = { counterKey, directProductId: 'synthetic' };
   let session = 'fixture',
     change = () => {},
@@ -54,6 +57,8 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
       },
     },
     IS_DEV_RELEASE_CHANNEL: false,
+    SERV2: 'https://fixture.invalid/seliger',
+    RA_BOOST_PRODUCT_ID: 'synthetic',
     parseZeroAttempt,
     resolveZeroOffer: () => ({ target, liveProductId: 'synthetic' }),
     isSubHabRecoveryOffer: () => true,
@@ -63,9 +68,18 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
     checkoutTransportMatches: () => true,
     readStorefrontCheckoutClosure: async () => (proof ? { state: 'closed' } : null),
     fetch: async (url: string, opts: RequestInit) => {
-      assert.equal(url, 'https://padlhub.su/api/subscriptions/checkout-status');
       assert.equal(locks.size, 2);
       const body = JSON.parse(String(opts.body));
+      if (url === 'https://fixture.invalid/lk/subscriptions/ra-boost/purchase') {
+        assert.equal(opts.method, 'POST');
+        assert.equal(opts.redirect, 'error');
+        assert.equal(opts.cache, 'no-store');
+        assert.equal((opts.headers as Record<string,string>).Authorization, 'Bearer fixture');
+        lookups.push(body);
+        afterLookup();
+        return { status: 200, json: async () => lookupResult };
+      }
+      assert.equal(url, 'https://padlhub.su/api/subscriptions/checkout-status');
       calls.push(body);
       change();
       return {
@@ -74,7 +88,7 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
           ...body,
           state,
           productId: 'synthetic',
-          amountMinor: 2380000,
+          amountMinor: offer === 'ra-boost' ? 880000 : 2380000,
           transactionId: id,
           checkedAt: new Date().toISOString(),
           ...(state === 'active'
@@ -90,6 +104,9 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
   return {
     store,
     calls,
+    lookups,
+    lookup: (result: unknown) => { lookupResult = result; },
+    onLookup: (run: () => void) => { afterLookup = run; },
     locks,
     run: (resume = false) => api.recoverInvoice(offer, 'fixture', () => true, resume),
     switch: () => {
@@ -103,6 +120,60 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
     },
   };
 }
+const weeklyKey = key + '-boost';
+const withoutId = { key: 'ra-boost', ownerBinding: mine.split(':')[1], paymentRef: 'zero-' + id,
+  state: 'pending', amountMinor: 880000 };
+function weekly(state: string) {
+  const f = fixture(state, 'ra-boost');
+  f.store.set(weeklyKey, JSON.stringify(withoutId));
+  f.store.set(mine, JSON.stringify({ kind: 'ordinary', paymentRef: withoutId.paymentRef }));
+  return f;
+}
+
+test('lost RA Boost response uses only the journal ID and a fresh CUP decision under both locks', async () => {
+  const f = weekly('active');
+  assert.equal((await f.run()).status, 'active');
+  assert.equal((await f.run(true)).status, 'redirect');
+  assert.deepEqual(f.lookups, [{action:'lookup'}, {action:'lookup'}]);
+  assert.deepEqual(f.calls, [false,true].map(resume => ({
+    version: 1, offer: 'ra-boost', transactionId: id, amountMinor: 880000, resume,
+  })));
+  assert.equal(f.store.get(weeklyKey), JSON.stringify(withoutId));
+  for (const [state, expected] of [['paid','paid'],['closed','restart'],['paid-review','pending'],['review','pending']]) {
+    const g = weekly(state);
+    assert.equal((await g.run()).status, expected);
+    assert.equal(g.store.size, expected === 'pending' ? 2 : 0);
+    assert.equal(g.calls.length, 1);
+  }
+  const unarchived = weekly('closed');
+  unarchived.deny();
+  assert.equal((await unarchived.run(true)).status,'pending');
+  assert.equal(unarchived.store.size,2);
+});
+
+test('RA Boost never resumes an unbound or replaced attempt or uses an unverified lookup response', async () => {
+  for (const mode of ['unbound','failed','differentRef','mixed','locked','afterLookup','session','differentProduct',
+    'wrongAmount','invalid','link','unknown','replaced']) {
+    const f = weekly('active');
+    if (mode === 'unbound') f.store.set(weeklyKey, JSON.stringify({...withoutId,ownerBinding:undefined}));
+    if (mode === 'failed') f.store.set(weeklyKey, JSON.stringify({...withoutId,state:'failed'}));
+    if (mode === 'differentRef') f.store.set(mine, JSON.stringify({kind:'ordinary',paymentRef:'other'}));
+    if (mode === 'mixed') f.store.set(legacy, JSON.stringify([{counterKey:'ra_boost',paymentRef:ref}]));
+    if (mode === 'locked') f.locks.add(mine);
+    if (mode === 'afterLookup') f.onLookup(() => f.store.set(mine,'changed'));
+    if (mode === 'session') f.onLookup(f.switch);
+    if (mode === 'differentProduct') f.lookup({action:'lookup',productId:'another',transactionId:id});
+    if (mode === 'wrongAmount') f.store.set(weeklyKey, JSON.stringify({...withoutId,amountMinor:750000}));
+    if (mode === 'invalid') f.lookup({action:'lookup',productId:'synthetic',transactionId:'not-an-id'});
+    if (mode === 'link') f.lookup({action:'lookup',productId:'synthetic',transactionId:id,paymentUrl:'https://fixture.invalid'});
+    if (mode === 'unknown') f.lookup(null);
+    if (mode === 'replaced') f.onread(() => f.store.set(weeklyKey,'changed'));
+    assert.equal((await f.run(true)).status,'pending',mode);
+    assert.ok(f.store.has(weeklyKey) && f.store.has(mine),mode);
+    assert.equal(f.calls.length, ['wrongAmount','replaced'].includes(mode) ? 1 : 0,mode);
+  }
+});
+
 test('legacy-only RA removes just the proven entry without a new purchase', async () => {
   const f = fixture(),
     other = { counterKey: 'energy5', paymentRef: 'unrelated' };
