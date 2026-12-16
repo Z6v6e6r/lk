@@ -23,39 +23,6 @@ export function links(campaign) {
   );
 }
 
-export function clicks(campaign, result) {
-  const expected = links(campaign);
-  const { fields, data } = result;
-  check(Array.isArray(data) && Array.isArray(fields));
-  const indices = ['url', 'email', 'count'].map((k) => fields.indexOf(k));
-  check(indices.every((i) => i >= 0));
-  const visited = {};
-  const unique = new Map();
-  for (const row of data) {
-    const [url, email, count] = indices.map((i) => row[i]);
-    const link = URL.parse(url);
-    if (!link || link.origin !== 'https://padlhub.ru' || link.username || link.password) continue;
-    const content = link.searchParams.get('utm_content');
-    if (!Object.hasOwn(expected, content)) continue;
-    const target = new URL(expected[content]);
-    check(
-      target.pathname === link.pathname &&
-        [...target.searchParams].every(
-          ([key, v]) => link.searchParams.getAll(key).length === 1 && link.searchParams.get(key) === v,
-        ),
-    );
-    check(typeof email === 'string' && email.trim() && /^[1-9]\d*$/.test(String(count)) && valid(+count));
-    const set = unique.get(content) ?? new Set();
-    set.add(email.trim().toLowerCase());
-    unique.set(content, set);
-    const total = (visited[content]?.total ?? 0) + Number(count);
-    check(valid(total));
-    visited[content] = { total, unique: set.size };
-  }
-  // An absent link could also be untracked or from another campaign. Never invent zeroes.
-  return { campaign, visited };
-}
-
 function agrees(value, ...aliases) {
   return aliases.every((alias) => alias == null || alias === value);
 }
@@ -158,7 +125,8 @@ export async function raReport(campaign, rows, read) {
 }
 
 export function summary(campaign, inputs) {
-  const names = Object.keys(links(campaign));
+  links(campaign);
+  const names = ['ra_boost'];
   const sources = new Map();
   for (const item of inputs) {
     const name = item.visited ? 'clicks' : item.content;
@@ -168,7 +136,10 @@ export function summary(campaign, inputs) {
   return names.map((content) => {
     const row = sources.get(content);
     const visit = sources.get('clicks')?.visited[content];
-    if (visit) check(valid(visit.total) && valid(visit.unique) && visit.unique <= visit.total);
+    if (visit)
+      check(
+        valid(visit.unique) && (visit.total === null || (valid(visit.total) && visit.unique <= visit.total)),
+      );
     if (row)
       check(
         [row.paid, row.gross, row.refund, row.review, row.pending].every(valid) &&
@@ -187,7 +158,8 @@ export function summary(campaign, inputs) {
       netRub: money(row?.gross - row?.refund),
       pending: row?.pending ?? null,
       review: row?.review ?? null,
-      status: !row || !visit ? 'missing' : row.review ? 'review' : row.pending ? 'open' : 'snapshot',
+      status:
+        !row || visit?.total == null ? 'missing' : row.review ? 'review' : row.pending ? 'open' : 'snapshot',
     };
   });
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
-import { clicks, links, raReport, summary } from '../mail/report.mjs';
+import { links, raReport, summary } from '../mail/report.mjs';
 
 const campaign = 'ph_202612_gifts';
 const targets = links(campaign);
@@ -41,43 +41,6 @@ test('only the CUP mail link changes destination and no personal fields are forw
   ]) {
     assert.equal(simulate(href), undefined);
   }
-});
-
-test('clicks are grouped per CTA. Missing revenue does not become zero', () => {
-  const data = {
-    fields: ['url', 'count', 'email'],
-    data: [
-      [targets.ra_boost, 2, 'mock-one'],
-      [targets.ra_boost, '1', 'MOCK-ONE'],
-    ],
-  };
-  const totals = clicks(campaign, data);
-  assert.deepEqual(totals.visited.ra_boost, { total: 3, unique: 1 });
-  assert.ok(!JSON.stringify(totals).toLowerCase().includes('mock-one'));
-  assert.equal(summary(campaign, [totals])[0].netRub, null);
-  assert.throws(() => summary(campaign, [totals, totals]));
-  assert.throws(() => clicks('ph_202612_other', data));
-  assert.throws(() => links('invalid-code'));
-});
-
-test('two products suffice for the net amount after a gift refund', async () => {
-  const { dashboard } = await import('../mail/dashboard.mjs');
-  const data = clicks(campaign, {
-    fields: ['url', 'count', 'email'],
-    data: [
-      [targets.ra_boost, 1, 'first'],
-      [targets.gift_cup, 2, 'second'],
-    ],
-  });
-  const sale = { campaign, paid: 1, pending: 0, review: 0 };
-  const rows = summary(campaign, [
-    data,
-    { ...sale, content: 'ra_boost', gross: 880000, refund: 0 },
-    { ...sale, content: 'gift_cup', gross: 500000, refund: 12345 },
-  ]);
-  assert.equal(rows.length, 2);
-  assert.equal(rows[1].netRub, '4876.55');
-  assert.match(dashboard(rows).replaceAll(/\s/g, ''), /13676,55₽/);
 });
 
 test('Viva binds order, owner, SKU and actual amount. Never count mismatches or pending as revenue', async () => {
@@ -148,8 +111,63 @@ test('dashboard renders only aggregate rows and no raw payload or invented grand
       },
     ]),
   );
-  assert.match(html, /Нет общей суммы/);
+  assert.match(html.replaceAll(/\s/g, ''), /8800₽/);
+  assert.ok(!html.includes('Сертификаты'));
+  assert.match(dashboard(summary(campaign, [])), /Нет общей суммы/);
   assert.match(html, /Рабуста/);
   assert.ok(!html.includes('<script>'));
   assert.throws(() => summary(campaign, [{ campaign: 'ph_202612_other', content: 'gift_cup' }]));
+});
+
+test('CSV export handles grouped, event and aggregate reports without storing addresses', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'ra-import-'));
+  const csv = join(dir, 'links.csv');
+  const run = (text, extra = []) => {
+    writeFileSync(csv, text, { mode: 0o600 });
+    const result = spawnSync('python3', ['-B', 'scripts/mail/unisender.py', campaign, csv, ...extra], {
+      encoding: 'utf8',
+    });
+    assert.doesNotMatch(result.stdout + result.stderr, /mock-one/i);
+    if (result.status !== 0) return null;
+    return JSON.parse(result.stdout).visited.ra_boost;
+  };
+  try {
+    const url = targets.ra_boost;
+    assert.deepEqual(run('\ufeffСсылка;Уникальные переходы;Переходы\r\n"' + url + '";4;7'), {
+      total: 7,
+      unique: 4,
+    });
+    assert.deepEqual(run('URL,email,count\n' + url + ',mock-one,2\n' + url + ',MOCK-ONE,1'), {
+      total: 3,
+      unique: 1,
+    });
+    assert.deepEqual(run('Email;Время перехода\nmock-one;10:10\nmock-one;11:15', ['--single-link', url]), {
+      total: null,
+      unique: 1,
+    });
+    assert.deepEqual(run('email\nmock-one', ['--single-link', url]), { total: null, unique: 1 });
+    assert.equal(run('email;destination;count\nmock-one;other;5', ['--single-link', url]), null);
+    assert.equal(run('email;URL ссылки;count\nmock-one;other;5', ['--single-link', url]), null);
+    assert.equal(run('email\nmock-one', ['--single-link', targets.gift_cup]), null);
+    for (const bad of [
+      'email\nmock-one',
+      'url,email\n' + url.replace('gifts', 'different') + ',mock-one',
+      'url,email\n' + url + '&utm_medium=x,mock-one',
+      'url,count,unique\n' + url + ',1,2',
+      'url,count,unique\n' + url + ',2,1\n' + url + ',2,1',
+      'url,email\n' + targets.gift_cup + ',mock-one',
+    ])
+      assert.equal(run(bad), null);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('release pairing refuses unreviewed deployment inputs', async () => {
+  const { pairedFiles } = await import('../mail/prepare-release.mjs');
+  assert.throws(() => pairedFiles(Buffer.from('different'), Buffer.alloc(0)), /Unexpected launcher/);
 });

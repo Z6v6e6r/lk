@@ -1,7 +1,7 @@
 import { dashboard } from './dashboard.mjs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
-import { clicks, links, raReport, summary } from './report.mjs';
+import { links, raReport, summary } from './report.mjs';
 
 const [source, campaign, ...args] = process.argv.slice(2);
 const env = process.env;
@@ -16,23 +16,10 @@ async function json(url, options) {
 
 async function collect() {
   const targets = links(campaign);
-  if (source === 'links') return targets;
+  if (source === 'links') return { ra_boost: targets.ra_boost };
   if (source === 'summary' || source === 'html') {
     const files = await Promise.all(args.map(async (file) => JSON.parse(await readFile(file, 'utf8'))));
     return summary(campaign, files);
-  }
-  if (source === 'clicks' && args.length === 1 && /^[1-9]\d*$/.test(args[0]) && env.UNISENDER_API_KEY) {
-    const body = new URLSearchParams({
-      format: 'json',
-      api_key: env.UNISENDER_API_KEY,
-      campaign_id: args[0],
-      group: '1',
-    });
-    const { result } = await json('https://api.unisender.com/ru/api/getVisitedLinks', {
-      method: 'POST',
-      body,
-    });
-    return clicks(campaign, result);
   }
   if (source === 'ra' && env.RA_READ_MONGO_URI && env.VIVA_READ_TOKEN) {
     const { MongoClient } = await import('mongodb');
