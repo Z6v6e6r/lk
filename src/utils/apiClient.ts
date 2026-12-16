@@ -10715,7 +10715,11 @@ export async function apiFetchMasterServiceTimeslots(
     };
   }
 
-  const items = extractMasterServiceTimeslotItems(result.data);
+  const items = extractMasterServiceTimeslotItems(result.data).filter(item => {
+    if (studioId !== "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9") return true;
+    return isRecord(item) && item.studioId === studioId && typeof item.timeFrom === "string"
+      && item.timeFrom.startsWith(date + "T") && (item.date == null || item.date === date);
+  });
   let parsed = items
     .map((item, index) => normalizeMasterServiceTimeslot(item, index))
     .filter((item): item is GameTimeSlot => item !== null);

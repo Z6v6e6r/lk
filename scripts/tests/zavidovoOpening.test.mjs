@@ -145,6 +145,17 @@ test('private rehearsal: only five function bodies change, no side effects or fa
     if (allowed) {
       assert.equal(output[0]?.method, 'POST');
       assert.equal(output[0]?._splitCtx.shareAmount, 250);
+      assert.ok(output[0].url.endsWith('/timeslots'));
+      const slot = { studioId, roomId: rooms[0], subServiceId: base.subServiceIds[0],
+        timeFrom: '2026-12-25T23:00:00+03:00', availableDuration: 'PT1H' };
+      const check = (day, change) => split({ ...output[0]._splitCtx, date: day },
+        { byTrainer: { NO_TRAINER: { slots: [[{ ...slot, ...change }]] } } });
+      for (const day of [20, 21, 22, 23, 24]) assert.equal(check('2026-12-' + day, {})[1]?.statusCode, 409);
+      for (const delta of [{ roomId: rooms[1] }, { timeFrom: null }, { availableDuration: 'PT30M' },
+        { studioId: 'other' }, { date: '2026-12-20' }]) assert.equal(check(base.date, delta)[1]?.statusCode, 409);
+      const ready = check(base.date, {});
+      assert.ok(ready[0]?.url.endsWith('/exercises'));
+      assert.equal(ready[0].method, 'POST');
     } else assert.equal(output[1]?.statusCode, 409);
   }
   for (const change of [{ paymentMode: 'subscription' }, { transactionPaymentMethod: 'SUBSCRIPTION' },

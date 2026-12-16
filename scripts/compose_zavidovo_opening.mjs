@@ -35,7 +35,17 @@ const deny = (requirePrice) => `
 function split(source) {
   // Before any new exercise, booking, or subscription preflight. Existing settlement
   // and compensation states must still be able to finish.
-  let s = insert(source, 'const continueSplitAfterVerifiedPrice = (ctx) => {', deny(true), true);
+  let s = insert(source, 'const continueSplitAfterVerifiedPrice = (ctx) => {', deny(true) + `
+  if (ctx.action === "create" && zavidovoPeriod(ctx.studioId, ctx.date) === "opening"
+    && ctx.step !== "zavidovo_available") {
+    ctx.step = "zavidovo_available";
+    const outputs = endUserRequest(ctx, "/products/master-services/" + encodeURIComponent(ctx.masterServiceId) + "/timeslots");
+    msg.method = "POST";
+    msg.headers["Content-Type"] = "application/json";
+    msg.payload = { date: ctx.date, trainers: { type: "NO_TRAINER" }, roomFormat: "FULL_ROOM",
+      subServiceIds: ctx.subServiceIds };
+    return outputs;
+  }`, true);
   s = insert(s, 'const continueSplitAfterTrustedLocation = (ctx) => {', deny(false), true);
   s = insert(s, 'const continueSplitAfterToken = (ctx) => {', deny(false) + `
   if (ctx.action === "join" && zavidovoPeriod(ctx.studioId, ctx.date) === "opening") {
@@ -60,6 +70,19 @@ function split(source) {
       { code: "ZAVIDOVO_PAYMENT_UNCONFIRMED", transactionId: responsePayload.transactionId });
   }`);
   s = insert(s, 'if (ctx.step === "ordinary_price_studios") {', `
+if (ctx.step === "zavidovo_available") {
+  const slots = msg.payload?.byTrainer?.NO_TRAINER?.slots;
+  const start = Date.parse(ctx.date + "T" + ctx.fromTime + "+03:00");
+  const valid = Array.isArray(slots) && slots.flat(4).some(slot => {
+    if (slot?.studioId !== ctx.studioId || slot.roomId !== ctx.roomId
+      || slot.subServiceId !== zavidovoCourt(ctx.roomId)
+      || (slot.date != null && slot.date !== ctx.date) || Date.parse(slot.timeFrom) !== start) return false;
+    const duration = /^PT(?:(\\d+)H)?(?:(\\d+)M)?$/.exec(slot.availableDuration);
+    return duration && Number(duration[1] || 0) * 60 + Number(duration[2] || 0) >= ctx.durationMinutes;
+  });
+  if (!valid) return fail(409, "Выбранное время недоступно. Обновите расписание", { code: "ZAVIDOVO_UNAVAILABLE" });
+  return continueSplitAfterVerifiedPrice(ctx);
+}
 if (ctx.step === "zavidovo_join_exercise") {
   if (!zavidovoMatchesExercise(ctx, msg.payload?.data || msg.payload)) {
     return fail(409, "Обновите данные игры в Завидово", { code: "ZAVIDOVO_GAME_MISMATCH" });
