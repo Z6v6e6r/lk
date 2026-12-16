@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-const routes = { ra_boost: '/sub_hab', gift_bitrix: '/giftcard', gift_cup: '/giftcard' };
+const routes = { ra_boost: '/sub_hab', gift_cup: '/giftcard' };
 const valid = (n) => Number.isSafeInteger(n) && n >= 0;
 const check = (ok) => {
   if (!ok) throw Error('Invalid or incomplete campaign data');
@@ -157,81 +157,6 @@ export async function raReport(campaign, rows, read) {
   return out;
 }
 
-function rub(value) {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
-  if (!match) return null;
-  const amount = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
-  return valid(amount) && amount > 0 ? amount : null;
-}
-
-export async function bitrixReport(campaign, call, categories) {
-  check(
-    Array.isArray(categories) && categories.length && categories.every((id) => /^(0|[1-9]\d*)$/.test(id)),
-  );
-  const out = report(campaign, 'gift_bitrix');
-  const tags = {
-    UTM_SOURCE: 'unisender',
-    UTM_MEDIUM: 'email',
-    UTM_CAMPAIGN: campaign,
-    UTM_CONTENT: 'gift_bitrix',
-  };
-  const filter = Object.fromEntries(Object.entries(tags).map(([k, v]) => ['=' + k, v]));
-  const seen = new Set();
-  let last = 0;
-  out.partial = 0;
-  for (;;) {
-    const { result: deals } = await call('crm.deal.list', {
-      filter: { ...filter, '>ID': last, '@CATEGORY_ID': categories },
-      order: { ID: 'ASC' },
-      select: ['ID', 'CATEGORY_ID', 'CURRENCY_ID', 'OPPORTUNITY', ...Object.keys(tags)],
-      start: -1,
-    });
-    check(Array.isArray(deals));
-    if (!deals.length) return out;
-    for (const deal of deals) {
-      const id = Number(deal.ID);
-      check(valid(id) && id > last && Object.entries(tags).every(([k, v]) => deal[k] === v));
-      check(categories.includes(String(deal.CATEGORY_ID)));
-      last = id;
-      const { result: payments } = await call('crm.item.payment.list', { entityTypeId: 2, entityId: id });
-      check(Array.isArray(payments));
-      let gross = 0,
-        review = false;
-      for (const p of payments) {
-        const key = Number(p.id);
-        check(valid(key) && key > 0 && !seen.has(key));
-        seen.add(key);
-        const {
-          result: { payment },
-        } = await call('sale.payment.get', { id: key });
-        const amount = rub(p.sum);
-        // Return markers alone cannot prove the amount refunded. Quarantine the deal.
-        if (
-          Number(payment.id) !== key ||
-          payment.paid !== p.paid ||
-          payment.currency !== 'RUB' ||
-          p.currency !== 'RUB' ||
-          !amount ||
-          amount !== rub(payment.sum) ||
-          !['Y', 'N'].includes(p.paid) ||
-          payment.isReturn !== 'N' ||
-          payment.payReturnDate ||
-          payment.marked === 'Y'
-        )
-          review = true;
-        else if (p.paid === 'Y') gross += amount;
-      }
-      const expected = rub(deal.OPPORTUNITY);
-      if (review || deal.CURRENCY_ID !== 'RUB' || (gross && (!expected || gross > expected))) out.review++;
-      else if (gross) {
-        if (gross === expected) out.paid++;
-        else out.partial++;
-        out.gross += gross;
-      } else out.pending++;
-    }
-  }
-}
-
 export function summary(campaign, inputs) {
   const names = Object.keys(links(campaign));
   const sources = new Map();
@@ -247,9 +172,8 @@ export function summary(campaign, inputs) {
     if (row)
       check(
         [row.paid, row.gross, row.refund, row.review, row.pending].every(valid) &&
-          valid(row.partial ?? 0) &&
           row.gross >= row.refund &&
-          row.paid + (row.partial ?? 0) > 0 === row.gross > 0,
+          row.paid > 0 === row.gross > 0,
       );
     const money = (n) => (row ? (n / 100).toFixed(2) : null);
     return {
@@ -263,9 +187,7 @@ export function summary(campaign, inputs) {
       netRub: money(row?.gross - row?.refund),
       pending: row?.pending ?? null,
       review: row?.review ?? null,
-      partial: row ? (row.partial ?? 0) : null,
-      status:
-        !row || !visit ? 'missing' : row.review ? 'review' : row.pending || row.partial ? 'open' : 'snapshot',
+      status: !row || !visit ? 'missing' : row.review ? 'review' : row.pending ? 'open' : 'snapshot',
     };
   });
 }

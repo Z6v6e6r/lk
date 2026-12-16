@@ -3,73 +3,44 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
-import { bitrixReport, clicks, links, raReport, summary } from '../mail/report.mjs';
+import { clicks, links, raReport, summary } from '../mail/report.mjs';
 
 const campaign = 'ph_202612_gifts';
 const targets = links(campaign);
 const script = readFileSync(new URL('../../docs/mail/giftcard.html', import.meta.url), 'utf8')
   .trim()
   .slice(8, -9);
-const form = 'https://b24-x4u4jd.bitrix24site.ru/crm_form_44h3p/';
-function simulate(href, forms = [form]) {
-  const anchors = forms.map((href) => ({ href }));
-  const root = { nodeType: 1, matches: () => false, querySelectorAll: () => anchors };
-  let observer, redirect;
+function simulate(href) {
+  let redirect;
   runInNewContext(script, {
     URL,
     URLSearchParams,
-    document: { documentElement: root },
     location: {
       href,
       replace: (url) => {
         redirect = url;
       },
     },
-    MutationObserver: class {
-      constructor(fn) {
-        observer = fn;
-      }
-      observe() {}
-    },
   });
-  if (observer) observer([{ type: 'childList', addedNodes: [root] }]);
-  return { urls: anchors.map((a) => a.href), redirect };
+  return redirect;
 }
 
-test('Tilda routes only tagged links and never forwards customer data', () => {
-  const foreign = form.replace('.ru/', '.ru.invalid/');
-  const { urls, redirect } = simulate(targets.gift_bitrix + '&email=private&code=secret', [
-    form,
-    foreign,
-    form + '?other',
-  ]);
-  assert.deepEqual(urls, [form + '?' + new URL(targets.gift_bitrix).searchParams, foreign, form + '?other']);
-  assert.equal(redirect, undefined);
+test('only the CUP mail link changes destination and no personal fields are forwarded', () => {
+  assert.deepEqual(Object.keys(targets), ['ra_boost', 'gift_cup']);
   assert.equal(
-    simulate(targets.gift_cup + '&email=private').redirect,
+    simulate(targets.gift_cup + '&email=private&code=secret'),
     'https://padlhub.su/giftcard/#' + new URL(targets.gift_cup).searchParams,
   );
   for (const href of [
+    'https://padlhub.ru/giftcard',
     targets.gift_cup + '&utm_medium=x',
-    targets.gift_bitrix.replace('gifts', 'bad1'),
+    targets.gift_cup.replace('gifts', 'bad1'),
+    targets.gift_cup.replace('gift_cup', 'other'),
     targets.ra_boost,
     targets.gift_cup.replace('.ru', '.example'),
   ]) {
-    assert.deepEqual(simulate(href), { urls: [form], redirect: undefined });
+    assert.equal(simulate(href), undefined);
   }
-});
-
-test('all live denominations use a recognized form', { skip: !process.env.GIFT_PUBLIC_HTML }, () => {
-  const html = readFileSync(process.env.GIFT_PUBLIC_HTML, 'utf8');
-  const forms = [
-    ...new Set([...html.matchAll(/href="(https:\/\/b24-[^"]+\/crm_form_[a-z0-9]+\/)"/g)].map((m) => m[1])),
-  ];
-  assert.equal(forms.length, 16);
-  assert.ok(
-    simulate(targets.gift_bitrix, forms).urls.every(
-      (x) => new URL(x).searchParams.get('utm_campaign') === campaign,
-    ),
-  );
 });
 
 test('clicks are grouped per CTA. Missing revenue does not become zero', () => {
@@ -89,69 +60,24 @@ test('clicks are grouped per CTA. Missing revenue does not become zero', () => {
   assert.throws(() => links('invalid-code'));
 });
 
-test('Bitrix filters exact tags, pages by ID, deduplicates, excludes uncertain refunds and unpaid deals', async () => {
-  const call = async (method, args) => {
-    if (method === 'crm.deal.list') {
-      const start = args.filter['>ID'];
-      assert.equal(args.filter['=UTM_CONTENT'], 'gift_bitrix');
-      return {
-        result:
-          start === 3
-            ? []
-            : [
-                {
-                  ID: String(start + 1),
-                  CATEGORY_ID: '9',
-                  CURRENCY_ID: 'RUB',
-                  OPPORTUNITY: '246.90',
-                  UTM_SOURCE: 'unisender',
-                  UTM_MEDIUM: 'email',
-                  UTM_CONTENT: 'gift_bitrix',
-                  UTM_CAMPAIGN: campaign,
-                },
-              ],
-      };
-    }
-    const p = (id) => ({ id, currency: 'RUB', paid: id === 3 ? 'N' : 'Y', sum: '123.45' });
-    if (method === 'crm.item.payment.list')
-      return { result: args.entityId === 1 ? [p(1), p(2)] : [p(args.entityId + 1)] };
-    assert.equal(method, 'sale.payment.get');
-    return { result: { payment: { ...p(args.id), isReturn: args.id === 4 ? 'Y' : 'N' } } };
-  };
-  const b = await bitrixReport(campaign, call, ['9']);
-  assert.deepEqual(b, {
-    campaign,
-    content: 'gift_bitrix',
-    paid: 1,
-    gross: 24690,
-    refund: 0,
-    pending: 1,
-    review: 1,
-    partial: 0,
+test('two products suffice for the net amount after a gift refund', async () => {
+  const { dashboard } = await import('../mail/dashboard.mjs');
+  const data = clicks(campaign, {
+    fields: ['url', 'count', 'email'],
+    data: [
+      [targets.ra_boost, 1, 'first'],
+      [targets.gift_cup, 2, 'second'],
+    ],
   });
-  assert.equal(summary(campaign, [b])[1].netRub, '246.90');
-  await assert.rejects(
-    bitrixReport(
-      campaign,
-      async (m, a) => {
-        const data = await call(m, a);
-        if (m === 'crm.item.payment.list') data.result.push(data.result[0]);
-        return data;
-      },
-      ['9'],
-    ),
-  );
-  const partial = await bitrixReport(
-    campaign,
-    async (m, a) => {
-      const data = await call(m, a);
-      if (m === 'crm.deal.list' && data.result.length) data.result[0].OPPORTUNITY = '500';
-      return data;
-    },
-    ['9'],
-  );
-  assert.deepEqual([partial.paid, partial.partial, partial.gross], [0, 1, 24690]);
-  await assert.rejects(bitrixReport(campaign, call, ['8']));
+  const sale = { campaign, paid: 1, pending: 0, review: 0 };
+  const rows = summary(campaign, [
+    data,
+    { ...sale, content: 'ra_boost', gross: 880000, refund: 0 },
+    { ...sale, content: 'gift_cup', gross: 500000, refund: 12345 },
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].netRub, '4876.55');
+  assert.match(dashboard(rows).replaceAll(/\s/g, ''), /13676,55₽/);
 });
 
 test('Viva binds order, owner, SKU and actual amount. Never count mismatches or pending as revenue', async () => {

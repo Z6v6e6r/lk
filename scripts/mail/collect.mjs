@@ -1,11 +1,10 @@
 import { dashboard } from './dashboard.mjs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
-import { bitrixReport, clicks, links, raReport, summary } from './report.mjs';
+import { clicks, links, raReport, summary } from './report.mjs';
 
 const [source, campaign, ...args] = process.argv.slice(2);
 const env = process.env;
-const portal = env.GIFT_CERTIFICATE_LEGACY_BITRIX_WEBHOOK_BASE;
 
 async function json(url, options) {
   const response = await fetch(url, { ...options, signal: AbortSignal.timeout(20000), redirect: 'error' });
@@ -34,23 +33,6 @@ async function collect() {
       body,
     });
     return clicks(campaign, result);
-  }
-  if (
-    source === 'bitrix' &&
-    /^https:\/\/ffcteam\.bitrix24\.ru\/rest\/[1-9]\d*\/[a-zA-Z0-9_-]+\/$/.test(portal ?? '')
-  ) {
-    return bitrixReport(
-      campaign,
-      async (method, payload) => {
-        await pause(550);
-        return json(portal + method + '.json', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-      },
-      env.GIFT_CERTIFICATE_LEGACY_BITRIX_CATEGORY_IDS?.split(','),
-    );
   }
   if (source === 'ra' && env.RA_READ_MONGO_URI && env.VIVA_READ_TOKEN) {
     const { MongoClient } = await import('mongodb');
