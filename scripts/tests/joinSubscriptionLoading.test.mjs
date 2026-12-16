@@ -85,6 +85,12 @@ function harness() {
  h.render();return h;
 }
 
+test('unpaid Viva seat blocks a new checkout before or after a roster refresh', async () => {
+ const h=harness();await h.resolve();h.props.ownInvoiceHold=true;h.render();
+ assert.equal(h.result.canJoin,false);
+ h.unmount();
+});
+
 test('new game/metadata object instances do not reload options or reset received prices',async()=>{
  const h=harness();await h.resolve();await h.advance(300);
  assert.equal(h.result.preview.state,'available');const names=h.result.options.map(o=>o.name).join(',');
@@ -171,10 +177,4 @@ test('pending retry stays bound to the game it was raised for',()=>{
  const gateStart=source.lastIndexOf('{detailsSplitJoinPending',renderStart);
  assert.ok(gateStart>0&&gateStart<renderStart);
  assert.match(source.slice(gateStart,renderStart),/detailsSplitJoinPending\.gameId === gameRecordId/);
-});
-
-test('unpaid Viva seat blocks a new checkout before or after a roster refresh', async () => {
- const h=harness();await h.resolve();h.props.ownInvoiceHold=true;h.render();
- assert.equal(h.result.canJoin,false);
- h.unmount();
 });

@@ -2127,7 +2127,13 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
 
       <div className="game-section game-join-actions">
-        {subscriptionUsageShadowEnabled ? (
+        {ownInvoiceHold && !alreadyJoined && !subscriptionUsageShadowEnabled ? (
+          heldInvoiceUrl(invoiceHolds, profile?.id, currentPayment, currentPayment) ? (
+            <button type="button" className="section-cta" disabled={!canPrimaryAction}
+              onClick={() => { void submitDecision("join"); }}>Оплатить</button>
+          ) :
+          <p role="status">Если ссылка на оплату не появилась, напишите в поддержку. Повторно записываться не нужно.</p>
+        ) : subscriptionUsageShadowEnabled ? (
           <button
             className="section-cta"
             type="button"
@@ -2140,12 +2146,6 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               ? "Проверяем ограничения..."
               : "Проверить присоединение без записи"}
           </button>
-        ) : ownInvoiceHold && !alreadyJoined ? (
-          heldInvoiceUrl(invoiceHolds, profile?.id, currentPayment, currentPayment) ? (
-            <button type="button" className="section-cta" disabled={!canPrimaryAction}
-              onClick={() => { void submitDecision("join"); }}>Оплатить</button>
-          ) :
-          <p role="status">Если ссылка на оплату не появилась, напишите в поддержку. Повторно записываться не нужно.</p>
         ) : matrixJoin && splitPaymentGame && !alreadyJoined ? (
           currentPayment && !isSplitPaymentInactiveStatus(currentPayment.status) ? (
             <button type="button" className="section-cta" disabled={!canPrimaryAction}
