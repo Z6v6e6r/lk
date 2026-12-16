@@ -17917,7 +17917,7 @@ export default function GamesPage({
                       Покинуть игру
                     </button>
                   </div>
-                ) : detailsCurrentUserLeavePayment ? (
+                ) : ownInvoiceHold && !detailsCurrentUserLeavePayment ? null : detailsCurrentUserLeavePayment ? (
                   <button
                     data-lk-leave-action="GAME_LEAVE"
                     className="game-join-split-pay-option"
@@ -17927,7 +17927,7 @@ export default function GamesPage({
                   >
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
-                ) : ownInvoiceHold ? null : matrixJoin ? (
+                ) : matrixJoin ? (
                   <div ref={pricePanel}>
                     <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
                       key={JSON.stringify([gameRecordId, profileId])}
