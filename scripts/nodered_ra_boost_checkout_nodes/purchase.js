@@ -51,7 +51,7 @@ function providerPayload(state) {
 if (!op) {
   const body = rbRequest(msg.payload);
   const authorization = msg.req?.headers?.authorization;
-  if (!rbEnabled()) return reject(503, 'RA_BOOST_CHECKOUT_UNAVAILABLE');
+  if (!body?.lookup && !rbEnabled()) return reject(503, 'RA_BOOST_CHECKOUT_UNAVAILABLE');
   if (msg.req?.method !== 'POST' || (origin && !knownOrigin) || Object.keys(msg.req?.query || {}).length || !body) {
     return reject(400, 'RA_BOOST_REQUEST_INVALID');
   }
@@ -65,12 +65,21 @@ switch (op.phase) {
     const actor = accepted && rbProfile(msg.payload);
     if (!actor) return reject(401, 'RA_BOOST_AUTH_REQUIRED');
     const key = 'ra-boost:rb05:' + rbHash([rbTenant, actor.id, rbProduct].join('\0'));
-    return output(1, envelope({ ...op, actor, key, phase:'find' }, [{ _id:key }, { limit:1 }]));
+    return output(1, envelope({ ...op, actor, key, phase:'find' },
+      [{ _id:key }, { limit:1, readConcern:{level:'majority'} }]));
   }
   case 'find': {
     if (msg.error || !Array.isArray(msg.payload) || msg.payload.length > 1) return reject(503,'RA_BOOST_CHECKOUT_UNAVAILABLE');
-    if (!rbEnabled() || Date.now() >= op.until) return reject(503,'RA_BOOST_CHECKOUT_UNAVAILABLE');
+    if ((!op.lookup && !rbEnabled()) || Date.now() >= op.until) return reject(503,'RA_BOOST_CHECKOUT_UNAVAILABLE');
     const row = msg.payload[0];
+    if (op.lookup) {
+      // No claim, insert, release or provider mutation on this path. Only CUP can return
+      // a payment link or settle a browser attempt after checking the exact invoice.
+      if (row?._id !== op.key || row.kind !== rbVersion || row.state !== 'ORDER'
+        || typeof row.claim !== 'string' || !rbUuid.test(row.claim)
+        || typeof row.orderId !== 'string' || !rbUuid.test(row.orderId)) return unknown();
+      return response(200, { action:'lookup', productId:rbProduct, transactionId:row.orderId });
+    }
     const fields = { kind:rbVersion, state:'CHECKING', claim:op.claim, until:op.until };
     if (!row) return output(3, envelope({ ...op, phase:'inserted' }, [{ _id:op.key, ...fields }, { writeConcern:{w:'majority',j:true} }]));
     if (row._id !== op.key || row.kind !== rbVersion || !rbUuid.test(row.claim || '')
@@ -136,8 +145,9 @@ switch (op.phase) {
     if (msg.error || ![200,201].includes(msg.statusCode) || msg.responseUrl !== op.url || !rbObject(row)) return unknown();
     const orderId = rbSame([row.id,row.transactionId]);
     if (!rbUuid.test(orderId || '')) return unknown();
-    const state = { ...op, orderId, paid:row.paid === true, resultAmount:row.toPay, urlFromInvoice:rbBankUrl(row.paymentUrl),
-      hadInvoiceLink:row.paymentUrl != null };
+    const links = [row.paymentUrl,row.cardPaymentInfo?.paymentUrl].filter(x => x != null);
+    const state = { ...op, orderId, paid:row.paid === true, resultAmount:row.toPay,
+      urlFromInvoice:rbBankUrl(rbSame(links)), hadInvoiceLink:links.length > 0 };
     // Persist the provider ID before any reply, even if the amount or link is unusable.
     return update(state, 'orderSaved', lock(op,'DISPATCHING'),
       { $set:{ state:'ORDER',orderId } });
