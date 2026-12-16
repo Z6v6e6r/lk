@@ -346,6 +346,18 @@ export function resolveSubscriptionDecisionPresentation({
         continueWithoutSubscription: false,
       };
     }
+    const invoiceIssue = codes.find(code => code === "JOIN_INVOICE_NOT_FOUND" || code === "JOIN_INVOICE_REVIEW");
+    if (action === "JOIN_GAME" && invoiceIssue && codes.includes("PENDING_CONFIRMATION")) {
+      return {
+        kind: "PENDING_CONFIRMATION",
+        title: "Участие пока не подтверждено",
+        message: "Не удалось получить ссылку на оплату. Напишите в поддержку и укажите дату и время игры. Повторно записываться не нужно.",
+        reasonCode: invoiceIssue,
+        retryable: false,
+        subscriptionApplied: false,
+        continueWithoutSubscription: false,
+      };
+    }
     if (includesCode(codes, PENDING_CODES)) {
       return {
         kind: "PENDING_CONFIRMATION",
