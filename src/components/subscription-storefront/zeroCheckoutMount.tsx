@@ -1,3 +1,4 @@
+import { TRK_LETO_OFFER } from './catalog';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 import { createRoot, type Root } from 'react-dom/client';
 import { Component, type ReactNode } from 'react';
@@ -103,9 +104,9 @@ export function resumeCheckout(expectedOfferKey?: string): boolean {
   if (keys.length) {
     cancelFastIntent();
     const key = keys[0];
-    if (keys.length === 1 && !hasRecordedZeroAttempt(key)) clearSubHabCheckoutReturn(key);
+    if (keys.length === 1 && key !== TRK_LETO_OFFER.key && !hasRecordedZeroAttempt(key)) clearSubHabCheckoutReturn(key);
     return keys.length === 1 && (!expectedOfferKey || key === expectedOfferKey)
-      && canOpenZeroOffer(key) && hasRecordedZeroAttempt(key)
+      && canOpenZeroOffer(key) && (key === TRK_LETO_OFFER.key || hasRecordedZeroAttempt(key))
       ? mountCheckout(key, undefined, usesStrictDirectCheckout(key) || isSubHabRecoveryOffer(key) ? 'status-only' : 'manual') : false;
   }
   if (isCheckoutReturn()) { cancelFastIntent(); return false; }

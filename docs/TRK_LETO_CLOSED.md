@@ -51,14 +51,15 @@ focused entry points. Never put the input files, receipts or runtime credentials
     node scripts/prepare_trk_leto_paid_launcher.mjs "$SELECTOR" "$SOURCE" "$NEW_DIRECTORY/candidate.flow.json" "$NEW_DIRECTORY/selector.next"
     node scripts/prepare_trk_leto_worker.mjs "$DETACHED_WORKER" "$MANIFEST_SHA" "$SOURCE" "$SHA" "$NEW_DIRECTORY/candidate.flow.json" "$COMMIT" "$NEW_WORKER"
 
-Only four existing function bodies change. The two booking routers and preview
+The release changes four function bodies, connects the checkout's second output
+to lk1_trk_leto_checkout_find and adds this read to the existing catch scope. The two booking routers and preview
 router share a verifier with the isolated POST /lk/subscriptions/trk-leto/purchase
 handler. The checkout is compiled with enabled set to false and returns 409
 before any provider or database operation. The three benefit switches remain false.
 
 The first-purchase contract authenticates the buyer, enforces network terms, requires
 an externally available administrative SKU and checks the online default seller,
-payment studio and till. Existing orders or rights block a new attempt. Only after a
+payment studio and till. Only after a
 durable claim in lk_trk_leto_checkout_ops may a single end-user WIDGET request run
 with the buyer's bearer token. No studio or organization override, SMS or admin create
 fallback. Before redirecting to the bank, an independent admin GET must confirm
@@ -75,6 +76,28 @@ Missing issuer data means the seller is inferred from the linked transaction.
 Reject explicit conflicts and malformed fiscal values. Compare available fiscal
 fields across reads, then discard them. Proof expires after 20 seconds.
 Never use a browser payment flag as proof.
+
+## Recovery and subsequent purchases
+
+The same authenticated endpoint accepts status and resume with the exact amount
+and an optional transaction UUID. Neither action can create a transaction. Status
+never returns a bank link. Resume checks visibility and the seller again. Keep the
+URL out of browser storage. Complete history for the buyer and product is required.
+The transaction GET uses the accounting studio filter required by Viva. The write
+continues to omit a studio. Reject incomplete pages, mismatched details and two
+concurrent rights even when their payment IDs differ.
+
+Replace an ORDER only by matching its old claim and order atomically. Require
+confirmed unpaid card expiry, a paid EXPIRED right past its Moscow end date, or
+a completed full refund of 680000 kopecks in both records. For previously paid
+rights compare the original sale receipt again. A partial return, uncertain
+receipt or contradictory evidence stops checkout. A DISPATCHING record may only
+be linked to one new matching transaction inside its 30-second creation window.
+No timeout releases a claim. Support must reconcile unresolved cases against
+the original journal and provider history. Never delete the claim to retry.
+A terminal status releases the matching browser attempt for a new explicit
+confirmation. Rollback restores the prior graph, launcher, worker and storefront
+without deleting purchase records. The prior graph stays closed.
 
 Before opening, confirm the eventual /trk-leto return path, visibility of the
 offer, first activation, one issuance, pending and expired orders, repeat purchase

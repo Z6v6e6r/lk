@@ -5,7 +5,7 @@ import { withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscript
 import { previewSubscriptionPromoCode, readSubscriptionPromoTransactionPaid, type SubscriptionPromoQuote } from '../../utils/subscriptionPromoCode';
 import { apiBuySubscroption, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, request, getServ2Origin, type TournamentSubscriptionConfirmResult } from '../../utils/apiClient';
 import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
-import { API_BASE, IS_DEV_RELEASE_CHANNEL, TENANT_KEY } from '../../consts/api_config';
+import { API_BASE, IS_DEV_RELEASE_CHANNEL, TENANT_KEY, SERV2 } from '../../consts/api_config';
 import { ORBIT_PRODUCT_ID, RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
@@ -354,7 +354,7 @@ function readAttempt(key: string): Attempt | null {
 }
 
 export function clearSubHabCheckoutReturn(key: string): void {
-  if (!isSubHabRecoveryOffer(key)) return;
+  if (!isSubHabRecoveryOffer(key) && key !== TRK_LETO_OFFER.key) return;
   const url = new URL(window.location.href);
   const values = url.searchParams.getAll(ZERO_CHECKOUT_RETURN);
   if (values.length !== 1 || values[0] !== key) return;
@@ -388,6 +388,17 @@ function bankUrl(value: string): string {
 /** All creates follow an explicit trusted card gesture or authenticated dialog confirmation.
  * Durable markers contain no phone, access token or bank URL and never expire on ambiguity.
  */
+function letoBankLink(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 4096 && /^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]+$/.test(value);
+}
+function letoResultMatches(data: Record<string, unknown>): data is Record<string, unknown> & { transactionId: string } {
+  return data.productId === TRK_LETO_OFFER.productId && data.toPay === TRK_LETO_OFFER.priceMinor
+    && typeof data.transactionId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(data.transactionId)
+    && (data.id === undefined || data.id === data.transactionId);
+}
+const letoEnded = (state: unknown) => state === 'EXPIRED' || state === 'REFUNDED' || state === 'INVOICE_EXPIRED';
+const letoRestart = () => ({ status: 'restart' as const, message: 'Предыдущая покупка закрыта. Для новой покупки подтвердите цену ещё раз.' });
+
 export async function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote) {
   const offer = resolveZeroOffer(key);
   if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || (promoQuote ? expectedPrice < 0 : expectedPrice <= 0)) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
@@ -420,7 +431,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
     const ownerBinding = (await subscriptionPromoAttemptKey(sharedProductId || key, phone)).split(':').pop()!;
     if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
     const attempt: Attempt = { key, paymentRef: `zero-${window.crypto.randomUUID()}`, state: 'pending', ownerBinding,
-      ...(isSubHabRecoveryOffer(key) ? { amountMinor: price } : {}) };
+      ...(isSubHabRecoveryOffer(key) || key === TRK_LETO_OFFER.key ? { amountMinor: price } : {}) };
     const returnUrl = buildZeroReturnUrl(key);
     try { saveAttempt(attempt); }
     catch { throw new StorefrontPaymentError('Разрешите сохранение данных сайта, чтобы продолжить оформление.'); }
@@ -479,11 +490,26 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
         const verifyInvoice = subHabDirect || isSubHabRecoveryOffer(key);
+        const letoData = result.data as unknown as Record<string, unknown>;
+        if (key === TRK_LETO_OFFER.key && letoResultMatches(letoData) && paymentUrl === undefined && paid === undefined
+          && (letoData.state === 'ACTIVE' || letoEnded(letoData.state))) {
+          const accountKey = await subscriptionPromoAttemptKey(directProductId, phone);
+          if (!canProceed() || readAttempt(key)?.paymentRef !== attempt.paymentRef
+            || window.localStorage.getItem(accountKey) !== JSON.stringify({ kind: 'ordinary', paymentRef: attempt.paymentRef })) {
+            throw new Error('Checkout changed');
+          }
+          if (letoEnded(letoData.state)) {
+            window.localStorage.removeItem(accountKey);
+            window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+            return letoRestart();
+          }
+          saveAttempt({ ...attempt, transactionId });
+          await recordOrdinarySubscriptionAttempt(directProductId, phone, { transactionId, paymentRef: attempt.paymentRef });
+          return { status: 'settled' as const, message: 'У вас уже есть действующая подписка «Дружба.Лето». Новый счёт не создан.' };
+        }
         const letoInvoiceInvalid = key === TRK_LETO_OFFER.key && (
-          !transactionId || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(transactionId)
-          || paid !== false || !paymentUrl || !/^https:\/\/pay\.vivacrm\.ru\/[^\s]+$/.test(paymentUrl)
+          !letoResultMatches(letoData) || letoData.state !== 'UNPAID' || paid !== false || !letoBankLink(paymentUrl)
           || price !== TRK_LETO_OFFER.priceMinor
-          || [result.data.id, result.data.transactionId].some(id => id != null && id !== transactionId)
         );
         const legacySettled = !promoQuote && key !== TRK_LETO_OFFER.key && key !== ORBIT_OFFER_KEY && paid === true && toPay === 0;
         const priceMismatch = toPay !== price && !legacySettled;
@@ -600,12 +626,62 @@ async function confirmZeroPaymentOwned(key: string) {
 }
 
 /** Resume only the saved account/offer attempt. Never issue a purchase POST here. */
+// The browser may have lost one or both markers. Only the authenticated server
+// can recover an order. Missing markers never authorize a new purchase here.
+async function resumeLeto(phone: string, current: () => boolean, mode: 'resume' | 'status-only' | 'cancel') {
+  const { key, productId, priceMinor } = TRK_LETO_OFFER;
+  const pending = { status: 'pending' as const, message: 'Не удалось подтвердить статус счёта. Не платите повторно. Обратитесь в поддержку для сверки покупки.' };
+  if (!TRK_LETO_OFFER.saleEnabled || mode === 'cancel' || !phone.trim() || !current()) return pending;
+  const accountKey = await subscriptionPromoAttemptKey(productId, phone);
+  return navigator.locks.request(accountKey, { ifAvailable: true }, async ownerLock => {
+    if (!ownerLock || !current()) return pending;
+    const localKey = ATTEMPT_PREFIX + key;
+    return navigator.locks.request(localKey, { ifAvailable: true }, async lock => {
+      if (!lock || !current()) return pending;
+      const local = window.localStorage.getItem(localKey), sharedRaw = window.localStorage.getItem(accountKey);
+      const attempt = parseZeroAttempt(local, key);
+      let shared;
+      try { shared = JSON.parse(sharedRaw || 'null'); } catch { return pending; }
+      if (local !== null && (!attempt || attempt.state !== 'pending' || !attempt.ownerBinding
+        || attempt.ownerBinding !== accountKey.split(':').pop() || attempt.amountMinor != null && attempt.amountMinor !== priceMinor)) return pending;
+      if (sharedRaw !== null && (shared?.kind !== 'ordinary' || !/^zero-[a-z0-9-]{36}$/.test(shared.paymentRef)
+        || shared.paid != null || attempt && shared.paymentRef !== attempt.paymentRef
+        || attempt?.transactionId && shared.transactionId != null && shared.transactionId !== attempt.transactionId)) return pending;
+      const transactionId = attempt?.transactionId ?? shared?.transactionId;
+      if (transactionId !== undefined && (typeof transactionId !== 'string' || !/^[a-f0-9-]{36}$/i.test(transactionId))) return pending;
+      const result = await request<Record<string, unknown>>(new URL(SERV2).origin + '/lk/subscriptions/trk-leto/purchase', {
+        method: 'POST', auth: true, retries: 0, redirect: 'error', cache: 'no-store',
+        body: JSON.stringify({ action: mode === 'resume' ? 'resume' : 'status', amountMinor: priceMinor, transactionId }),
+      });
+      const data = result.data;
+      if (!current() || window.localStorage.getItem(localKey) !== local || window.localStorage.getItem(accountKey) !== sharedRaw
+        || result.error || !data || !letoResultMatches(data) || transactionId && data.transactionId !== transactionId) return pending;
+      if (data.state === 'UNPAID') {
+        if (data.paid !== false || (mode === 'resume' ? !letoBankLink(data.paymentUrl) : data.paymentUrl !== undefined)) return pending;
+        const paymentRef = attempt?.paymentRef ?? shared?.paymentRef ?? 'zero-' + window.crypto.randomUUID();
+        saveAttempt({ key, paymentRef, transactionId: data.transactionId, state: 'pending',
+          ownerBinding: accountKey.split(':').pop(), amountMinor: priceMinor });
+        window.localStorage.setItem(accountKey, JSON.stringify({ kind: 'ordinary', paymentRef, transactionId: data.transactionId }));
+        if (mode === 'resume' && letoBankLink(data.paymentUrl)) return { status: 'redirect' as const, paymentUrl: bankUrl(data.paymentUrl) };
+        return { status: 'pending' as const, message: 'Счёт ещё не оплачен. Можно продолжить оплату по прежнему счёту.' };
+      }
+      if (data.paymentUrl !== undefined || data.paid !== undefined) return pending;
+      if (data.state === 'ACTIVE') return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка «Дружба.Лето» действует.' };
+      if (!letoEnded(data.state)) return pending;
+      if (sharedRaw !== null) window.localStorage.removeItem(accountKey);
+      if (local !== null) window.localStorage.removeItem(localKey);
+      return letoRestart();
+    });
+  });
+}
+
 export async function resumeZeroPayment(key: string, phone: string, canProceed: () => boolean, mode: 'resume' | 'status-only' | 'cancel' = 'resume') {
   const subHabDirect = usesStrictDirectCheckout(key);
   const pending = { status: 'pending' as const, message: subHabDirect
     ? 'Не удалось подтвердить статус оплаты. Проверьте подписки в личном кабинете или обратитесь в поддержку.'
     : ZERO_PENDING_MESSAGE };
   if (!navigator.locks || mode === 'cancel' && !canCancelSavedSubHabCheckout(key)) return pending;
+  if (key === TRK_LETO_OFFER.key) return resumeLeto(phone, canProceed, mode);
   return navigator.locks.request(ATTEMPT_PREFIX + key, { ifAvailable: true }, async lock => {
     const offer = resolveZeroOffer(key), attempt = readAttempt(key);
     if (!lock || !offer || !attempt || !phone.trim() || !canProceed()) return pending;
@@ -657,7 +733,6 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       if (shared?.kind !== 'ordinary' || !(shared.paymentRef === attempt.paymentRef
         || attempt.transactionId && shared.transactionId === attempt.transactionId)) return pending;
     }
-    if (key === TRK_LETO_OFFER.key && (!attempt.ownerBinding || attempt.state !== 'pending')) return pending;
     if (attempt.state === 'paid') return paid;
     const isOrbit = key === ORBIT_OFFER_KEY;
     const { transactionId, paymentRef, amountMinor } = attempt;
@@ -752,12 +827,6 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     if (!current() || !usesArchiveProof && state?.error) return pending;
     const transactionStatus = state?.error ? undefined : state?.data?.transactionStatus;
     if (transactionStatus === 'REFUND' || transactionStatus === 'REFUNDED') return pending;
-    if (key === TRK_LETO_OFFER.key) {
-      // Only the authenticated server can verify seller, receipt and issued subscription.
-      return transactionStatus === 'PAID'
-        ? { status: 'pending' as const, message: 'Платёж получен. Проверьте подписку в личном кабинете. Повторно платить не нужно.' }
-        : pending;
-    }
     if (transactionStatus === 'PAID') {
       saveAttempt({ ...attempt, state: 'paid' });
       return paid;

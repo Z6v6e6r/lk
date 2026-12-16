@@ -57,14 +57,30 @@ export function letoPayment() {
     && msg.url === 'https://api.vivacrm.ru' + path && msg.responseUrl === msg.url
     && !msg.redirectList?.length && object(msg.payload);
   const one = rows => Array.isArray(rows) && rows.length === 1 && object(rows[0]) ? rows[0] : null;
+  const sku = r => [r.product?.id,r.product?.uuid,r.productId,r.subscriptionProductId,r.templateId,r.template?.id];
+  const expired = (r,now) => {
+    if (r.status!=='EXPIRED' || !same('EXPIRED',r.state,r.subscriptionStatus) || !date(r.expirationDate)
+      || r.isFrozen || r.frozenUntil || r.frozenAt || r.holdUntil || r.refundPending) return false;
+    const end = Date.parse(r.expirationDate+'T23:59:59.999+03:00');
+    const start=date(r.activationDate) ? Date.parse(r.activationDate+'T00:00:00+03:00') : time(r.activationDate,false);
+    return start<=end && end<now && [r.expiresAt,r.activeTo].every(v=>v==null || v===r.expirationDate
+      || (time(v,false)<=now && time(v,false)>end-86400000 && time(v,false)<=end));
+  };
+  const fullReturn = (r,now) => r.status==='REFUNDED' && same('REFUNDED',r.state,r.subscriptionStatus)
+    && r.refundSum===amount && same(amount,r.refundedAmount) && time(r.refundedAt,false)<=now
+    && !r.refundPending && !r.receiptPending && same(true,r.refunded,r.isRefunded)
+    && (r.refundStatus==null || ['REFUND','REFUNDED','FULL','COMPLETED'].includes(r.refundStatus));
+  // Validate across all orders for this buyer, not only the requested transaction.
+  const soleRight = (page,id,now) => page.content.every(r=>!sku(r).some(v=>typeof v==='string' && v.toLowerCase()===product)
+    || (exact(sku(r))===product && (exact(instances(r))===id || expired(r,now) || fullReturn(r,now))));
   const instance = (ctx, id, page, now) => {
     if (!account(ctx,id) || !Number.isSafeInteger(now) || !object(page) || !Array.isArray(page.content)
       || page.content.length > 200 || page.totalElements !== page.content.length || !same(page.content.length,page.numberOfElements) || page.number !== 0
       || page.last !== true || page.totalPages !== 1 || !same(0, page.pageable?.pageNumber)
       || page.hasNext || !page.content.every(object)) return null;
     const s = one(page.content.filter(row => instances(row).includes(id)));
-    if (!alive(s) || exact(instances(s)) !== id || !same(ctx.actorClientId,...owners(s))
-      || exact([s.product?.id,s.product?.uuid,s.productId,s.subscriptionProductId,s.templateId,s.template?.id]) !== product
+    if (!alive(s) || !soleRight(page,id,now) || exact(instances(s)) !== id || !same(ctx.actorClientId,...owners(s))
+      || exact(sku(s)) !== product
       || s.status !== 'ACTIVE' || !same('ACTIVE',s.state,s.subscriptionStatus)
       || s.paymentMethod !== 'WIDGET' || s.cost !== amount || !same('RUB',s.currency)
       || s.variant !== 'BY_VISITS' || s.appliesTo !== 'BOOKING' || s.visitsTotal !== 30
@@ -111,5 +127,5 @@ export function letoPayment() {
   };
   const valid = (p,ctx,id,now) => fresh(p,ctx,id,now) && Number.isSafeInteger(p.verified)
     && p.started <= p.verified && p.verified <= now;
-  return { product, seller, studio, amount, merchant, consistentRoute, time, uuid, exact, same, owners, account, ownerPath, paymentPath, response, instance, confirm, valid };
+  return { saleReceipt, fiscalFields, alive, sku, instances, transactions, expired, fullReturn, product, seller, studio, amount, merchant, consistentRoute, time, uuid, exact, same, owners, account, ownerPath, paymentPath, response, instance, confirm, valid };
 }

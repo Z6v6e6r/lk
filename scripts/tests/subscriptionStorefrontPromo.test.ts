@@ -313,7 +313,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
     PATRIOTS_PLAN_ID: 'patriots',
     PATRIOTS_PRODUCT_ID: '37ab3713-4431-4815-96ba-d7ece76a9241',
     VSK_PRODUCT_ID: '94e32355-1c69-462b-9f2a-77f2817cb24c',
-    TRK_LETO_OFFER: storefrontCatalog.TRK_LETO_OFFER,
+    SERV2: 'https://primary.invalid', TRK_LETO_OFFER: storefrontCatalog.TRK_LETO_OFFER,
     API_BASE: 'https://api.vivacrm.ru', TENANT_KEY: 'iSkq6G',
     canContinue: (row: any) => row.canPurchase && row.bindingReady && row.priceMinor > 0 && row.remainingCount > 0,
     appendCurrentAuthModeToNavigableUrl: (url: URL) => { url.searchParams.set('authMode', 'viva'); return url; },
@@ -1813,7 +1813,7 @@ test('Leto invoice requires an exact single reference and never equates the brow
     assert.equal(refusal.adapter.hasZeroAttempt(offer.key), status !== 409);
     assert.equal(refusal.stored.size, status === 409 ? 0 : 2);
   }
-  const positive = { transactionId, paid: false, toPay: 680000, paymentUrl: 'https://pay.vivacrm.ru/zero' };
+  const positive = { productId: offer.productId, state: 'UNPAID', transactionId, paid: false, toPay: 680000, paymentUrl: 'https://pay.vivacrm.ru/zero' };
   const quote = { priceMinor: 680000, activationDays: 0 };
   for (const change of [{ transactionId: null }, { transactionId: 'other' }, { paid: true }, { toPay: 0, paid: true },
     { toPay: 6800 }, { paymentUrl: null }, { paymentUrl: 'https://other.invalid/bank' }, { id: 'foreign' }]) {
@@ -1829,4 +1829,46 @@ test('Leto invoice requires an exact single reference and never equates the brow
   assert.equal((await f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote)).status, 'redirect');
   assert.equal((await f.adapter.resumeZeroPayment(offer.key, fixturePhone, () => true, 'status-only')).status, 'pending');
   assert.equal(f.writes.length, 1);
+});
+
+test('Leto bank return reads the primary only, restores lost markers and never creates an order', async () => {
+  const offer = { ...storefrontCatalog.TRK_LETO_OFFER, saleEnabled: true };
+  const transactionId = '00000000-0000-4000-8000-000000000022';
+  const base = { productId: offer.productId, transactionId, toPay: 680000 };
+  const unpaid = { ...base, state: 'UNPAID', paid: false };
+  const paymentUrl = 'https://pay.vivacrm.ru/only';
+  let data: object = unpaid;
+  const calls: any[] = [];
+  const f = zeroFixture({ TRK_LETO_OFFER: offer,
+    request: async (url: string, options: RequestInit & {auth: boolean; retries: number}) => {
+      assert.equal(url, 'https://primary.invalid/lk/subscriptions/trk-leto/purchase');
+      assert.equal(options.auth, true); assert.equal(options.retries, 0); assert.equal(options.redirect, 'error');
+      calls.push(JSON.parse(String(options.body))); return { data };
+    },
+  });
+  const read = (open = false, phone = fixturePhone) => f.adapter.resumeZeroPayment(offer.key, phone, () => true, open ? 'resume' : 'status-only');
+  assert.equal((await read()).status, 'pending');
+  assert.equal(f.stored.size, 2);
+  assert.deepEqual(calls[0], { action: 'status', amountMinor: 680000 });
+  data = { ...unpaid, paymentUrl };
+  assert.equal((await read(true, 'other')).status, 'pending');
+  assert.equal(calls.length, 1);
+  f.globals.window.localStorage.removeItem('fixture:' + 'a'.repeat(64));
+  assert.equal((await read(true)).status, 'redirect');
+  assert.deepEqual(calls[1], { action: 'resume', amountMinor: 680000, transactionId });
+  assert.equal(f.stored.size, 2);
+  assert(!JSON.stringify([...f.stored]).includes(paymentUrl));
+  for (const change of [{ paymentUrl: 'https://other.invalid' }, { transactionId: transactionId.replace(/22$/, '33') },
+    { state: 'ACTIVE' }, { productId: 'other' }, { toPay: 1 }]) {
+    data = { ...unpaid, paymentUrl, ...change };
+    assert.equal((await read(true)).status, 'pending'); assert.equal(f.stored.size, 2);
+  }
+  data = { ...base, state: 'ACTIVE' };
+  assert.equal((await read()).status, 'paid');
+  for (const state of ['REFUNDED', 'EXPIRED', 'INVOICE_EXPIRED']) {
+    data = unpaid; await read();
+    data = { ...base, state };
+    assert.equal((await read(true)).status, 'restart'); assert.equal(f.stored.size, 0);
+  }
+  assert.equal(f.writes.length, 0);
 });

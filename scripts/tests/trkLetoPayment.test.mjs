@@ -115,20 +115,27 @@ test('Private full routers use two server GETs, ignore forged identity, and keep
   {skip:!process.env.TRK_LETO_SOURCE},()=>{
     const raw=fs.readFileSync(process.env.TRK_LETO_SOURCE);
     const { candidateBytes,contract }=preparePaid(raw);
-    assert.equal(contract.allowedChanges.length,4);
-    assert.equal(contract.allowedAdditions.length,0);
+    assert.equal(contract.allowedChanges.length,5);
+    assert.equal(contract.allowedAdditions.length,1);
     const prior=JSON.parse(raw);
     const next=JSON.parse(candidateBytes);
+    const lookup=next.pop();
+    assert.equal(lookup.operation,'find');
+    assert.equal(lookup.collection,'lk_trk_leto_checkout_ops');
+    assert.deepEqual(lookup.wires,[['lk1_trk_leto_checkout_router']]);
     for(const n of next) if(contract.allowedChanges.some(c=>c.id===n.id)){
       const old=prior.find(x=>x.id===n.id);
       if(n.id==='lk1_trk_leto_checkout_router') {
+        assert.deepEqual(n.wires[1],[lookup.id]);
+        n.wires[1]=[];
         const run=new Function('msg','global','nodeCrypto','nodeUrl',n.func);
         const output=run({req:{method:'POST',headers:{}}},null,null,null);
         assert(output.slice(0,4).every(x=>x===null));
         assert.equal(output[4].statusCode,409);
         assert.equal(output[4].payload.providerAttempted,false);
       }
-      n.func=old.func;
+      if(n.type==='catch') assert.equal(n.scope.pop(),lookup.id);
+      else n.func=old.func;
     }
     assert.deepEqual(next,prior);
     const nodes=new Map(JSON.parse(candidateBytes).map(n=>[n.id,n]));
@@ -199,32 +206,37 @@ const terms = {id:product,cost:680000,visits:30,activationDays:0,validityDays:30
   hasDirectionLimitation:true,hasTypeLimitation:true,hasDayLimitation:false,hasDayTimeLimitation:false,
   hasTimeRangeLimitation:false,timeLimitation:'NONE',availableDirections:[4588,7291,7608,7610].map(id=>({id})),
   availableTypes:[839,1613,2349].map(id=>({id}))};
-const empty = {last:true,number:0,content:[],totalElements:0};
+const empty = {last:true,number:0,totalPages:0,content:[],totalElements:0};
 const origin = 'https://padlhub.ru';
 const invoice = {id:transaction,toPay:680000,paid:false,paymentUrl:'https://pay.vivacrm.ru/fixture'};
 function purchase(changes={},enabled=true,body={}) {
   let msg={req:{method:'POST',headers:{origin,authorization:'Bearer '+'fixture'.repeat(5)}},
-    payload:{amountMinor:680000,returnUrl:origin+'/trk-leto?phCheckoutReturn=trk-leto',...body}};
+    payload:{amountMinor:680000,...(body.action?{}:{returnUrl:origin+'/trk-leto?phCheckoutReturn=trk-leto'}),...body}};
   const calls=[];
   const samples={profile:user,product:terms,adminProduct:{...terms,showToUser:true},location,seller:organization,rights:empty,orders:empty,created:invoice,
     saved:{acknowledged:true,matchedCount:1,modifiedCount:1},
     verify:{...tx,createDate:new Date(Date.now()-10000).toISOString(),paymentDate:null,status:'UNPAID',receipts:[],paymentDueDate:new Date(Date.now()+300000).toISOString(),
       cardPaymentInfo:{status:'NEW',paymentUrl:invoice.paymentUrl}}};
-  for(let i=0;i<13;i++){
+  for(let i=0;i<30;i++){
     const out=letoCheckout(msg,session,crypto,url,api,enabled);
     assert.equal(out.filter(Boolean).length,1);
     if(out[4]) return {calls,response:out[4]};
-    assert(!out[1]);
+
     msg=out.find(Boolean);
     const phase=msg._letoOrder.phase;
     if(out[0]){
       assert.equal(msg.followRedirects,false);
       assert.equal(msg.headers.Authorization,'Bearer '+(['profile','product','created'].includes(phase)?'fixture':'service').repeat(5));
       assert.equal(msg.method,phase==='created'?'POST':'GET');
+      if(phase==='orders') assert.equal(msg.url,'https://api.vivacrm.ru/api/v1/transactions?studioId='+studio+'&clientIds='+actor+'&productIds='+product+'&size=200&page=0');
       if(msg.method==='POST') calls.push([msg.url,msg.payload]);
       msg.statusCode=200;msg.responseUrl=msg.url;
     }
-    const sample=phase==='claimed'?{acknowledged:true,insertedId:msg.payload[0]._id}:samples[phase];
+    if(phase==='find'){
+      msg.payload=changes.prior ? [{...changes.prior,_id:msg._letoOrder.key}] : [];
+      continue;
+    }
+    const sample=phase==='detail'?changes.detail:phase==='renewed'||phase==='recovered'?samples.saved:phase==='claimed'?{acknowledged:true,insertedId:msg.payload[0]._id}:samples[phase];
     assert(sample);
     msg.payload={...sample,...changes[phase]};
     if(changes.dropBuyer===phase) delete msg.req.headers.authorization;
@@ -271,4 +283,89 @@ test('Closed checkout does no work. Only an authenticated network WIDGET order c
     assert.equal(result.response.statusCode,503);
     assert(!JSON.stringify(result.response.payload).includes('paymentUrl'));
   }
+});
+
+const daysAgo = days => new Date(Date.now()-days*86400000).toISOString();
+const old = fixtureId(50);
+const prior = {state:'ORDER',order:old,claim:fixtureId(51)};
+const orders = {...page,content:[{id:old}]};
+const active = {...right,transactionId:old,activationDate:daysAgo(2),expirationDate:daysAgo(-25).slice(0,10)};
+const settled = {...tx,id:old,createDate:daysAgo(3),paymentDate:daysAgo(2)};
+const ended = {...active,status:'EXPIRED',activationDate:daysAgo(40),expirationDate:daysAgo(10).slice(0,10)};
+const returned = {...active,status:'REFUNDED',refundedAt:daysAgo(1),refundSum:680000};
+const refund = {...settled,status:'REFUND',refundedAt:daysAgo(1),refundSum:680000};
+const expiredTx = {...settled,createDate:daysAgo(41),paymentDate:daysAgo(40)};
+const history = (r,t) => ({prior,orders,rights:{...page,content:[r]},detail:t});
+const bill = {...settled,status:'UNPAID',paymentDate:null,paymentDueDate:daysAgo(-1),receipts:[],
+  cardPaymentInfo:{status:'NEW',paymentUrl:invoice.paymentUrl}};
+
+test('Only a confirmed end or full refund permits an atomic replacement of the prior claim',()=>{
+  for(const [r,t] of [[ended,expiredTx],[returned,refund]]){
+    const changes=history(r,t);
+    const result=purchase(changes);
+    assert.equal(result.calls.length,1);
+    assert.equal(result.response.payload.paymentUrl,invoice.paymentUrl);
+    const status=purchase(changes,true,{action:'resume',transactionId:old});
+    assert.equal(status.calls.length,0);
+    assert.equal(status.response.payload.state,r.status);
+    assert.equal(purchase({...changes,renewed:{matchedCount:0}}).calls.length,0);
+    assert.equal(purchase({...changes,created:{id:old}}).response.statusCode,503);
+  }
+  for(const [r,t] of [[{...ended,receiptPending:true},expiredTx],
+    [returned,{...refund,paymentLegs:[{...tx.paymentLegs[0],transactionRefunds:[{status:'PENDING',sum:1}]}]}],
+    [ended,settled],[{...ended,activationDate:daysAgo(-1)},expiredTx],[ended,{...expiredTx,receipts:[]}],
+    [ended,{...expiredTx,products:[{...tx.products[0],status:'REFUNDED'}]}],
+    [returned,{...refund,refunded:false}],[returned,{...refund,transactionRefunds:[{sum:680000,status:'UNKNOWN'}]}],
+    [returned,{...refund,transactionRefunds:Array(2).fill({sum:680000,status:'CONFIRMED'})}],
+    [returned,{...refund,paymentLegs:[{...tx.paymentLegs[0],refundStatus:'PARTIAL'}]}],[{...ended,expirationDate:daysAgo(-1).slice(0,10)},expiredTx],
+    [{...ended,isFrozen:true},expiredTx],[ended,{...expiredTx,isPaid:false}],
+    [returned,{...refund,refundSum:1}],[{...returned,refundSum:340000},refund],[returned,{...refund,refundPending:true}],
+    [returned,{...refund,transactionRefunds:[{sum:1}]}],[returned,{...refund,refundedAt:daysAgo(-1)}],
+    [returned,{...refund,refundStatus:'PARTIAL'}],[active,refund],[returned,settled],[active,{...settled,receipts:[]}]]){
+    const result=purchase(history(r,t));
+    assert.equal(result.calls.length,0);assert.equal(result.response.statusCode,503);
+  }
+});
+
+test('Two active rights for different orders invalidate both, one paid right prevents a new invoice',()=>{
+  const second={...right,subscriptionId:fixtureId(88),transactionId:fixtureId(89)};
+  for(const other of [second,{...second,productId:product.toUpperCase()}]){
+    const both={...page,totalElements:2,content:[right,other]};
+    for(const instance of [id,other.subscriptionId]) assert.equal(api.instance(identity,instance,both,now),null);
+  }
+  const one=purchase(history(active,settled));
+  assert.equal(one.calls.length,0);assert.equal(one.response.payload.state,'ACTIVE');
+  assert.equal(one.response.payload.paymentUrl,undefined);
+});
+
+test('Recovery binds one unpaid order without a second create. A status check never returns a bank link',()=>{
+  const changes={orders,detail:bill,prior};
+  for(const action of ['status','resume',undefined]){
+    const result=purchase(changes,true,action?{action,transactionId:old}:{});
+    assert.equal(result.calls.length,0);assert.equal(result.response.payload.state,'UNPAID');
+    assert.equal(result.response.payload.paymentUrl,action==='status'?undefined:invoice.paymentUrl);
+  }
+  const lost={state:'DISPATCHING',claim:prior.claim,seen:[],at:Date.parse(bill.createDate)-1000};
+  const found=purchase({...changes,prior:lost},true,{action:'resume'});
+  assert.equal(found.response.payload.transactionId,old);assert.equal(found.calls.length,0);
+  for(const diff of [{prior:lost,recovered:{matchedCount:0}},{prior:{...lost,at:Date.now()}},{prior:{...lost,at:lost.at-100000}},{prior:{...lost,seen:[old]}},
+    {orders:empty},{orders:{...orders,last:false}},{detail:{...bill,client:{id:fixtureId(9)}}},
+    {detail:{...bill,paymentDueDate:daysAgo(1)}},{detail:{...bill,cardPaymentInfo:{status:'NEW',paymentUrl:'https://other.invalid'}}}]){
+    const result=purchase({...changes,...diff});assert.equal(result.calls.length,0);assert.equal(result.response.statusCode,503);
+  }
+  for(const body of [{action:'status',transactionId:transaction},{action:'resume',returnUrl:origin},{action:'cancel'}]){
+    const result=purchase(changes,true,body);
+    assert.equal(result.calls.length,0);assert(!result.response.payload.paymentUrl);
+  }
+  assert.equal(purchase({...changes,adminProduct:{showToUser:false}},true,{action:'resume'}).response.statusCode,409);
+  assert.equal(purchase({...changes,detail:{...bill,subscriptionId:id}},true,{action:'resume'}).response.statusCode,503);
+  for (const diff of [{refundPending:true},{refunded:true},{transactionRefunds:[{sum:1}]},{refundStatus:'PARTIAL'}]) {
+    assert.equal(purchase({...history(ended,expiredTx),orders:{...orders,content:[{id:old,...diff}]}}).calls.length,0);
+  }
+  assert.equal(purchase({...changes,orders:{...orders,content:[{id:old,paid:true}]}}).response.statusCode,503);
+  assert.equal(purchase({...history(ended,expiredTx),rights:{...page,totalElements:2,content:[ended,
+    {...ended,product:{id:fixtureId(56)},subscriptionId:fixtureId(57)}]}}).calls.length,0);
+  const expiredBill={...bill,paymentDueDate:daysAgo(1),cardPaymentInfo:{status:'REJECTED',declineOutcome:'EXPIRED',declineReason:'OTHER',declineMessage:null}};
+  const result=purchase({...changes,detail:expiredBill},true,{action:'status'});
+  assert.equal(result.calls.length,0);assert.equal(result.response.payload.state,'INVOICE_EXPIRED');
 });
