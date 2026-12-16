@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import ts from "typescript";
+import { hasUnpaidRosterEntry } from "../../src/components/games/rosterSyncReconcile.ts";
 
 const source = fs.readFileSync("src/components/games/GamesPage.tsx", "utf8");
 const ast = ts.createSourceFile("GamesPage.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -140,9 +141,11 @@ test("actual participant can enter a result when excluded by the organizer UI fl
   const node = findNode("isCurrentUserResultParticipant") as ts.VariableDeclaration;
   const eligible = (roster: any[]) => runtime(`return ${node.initializer!.getText(ast)};`, {
     isCurrentUserConfirmedParticipant: false, detailsSourceParticipants: roster,
+    hasUnpaidRosterEntry, invoiceHolds: [{ id: "organizer", bookingId: "reserved" }],
     isCurrentUserPlayer: (p: any) => p.id === "organizer",
   });
   assert.equal(eligible(players), true);
+  assert.equal(eligible([{ ...players[3], source: "ADMIN", vivaBookingId: "reserved" }]), false);
   assert.equal(eligible(players.slice(0, 3)), false);
   assert.equal(eligible([{ ...players[3], status: "PENDING" }]), false);
 });
