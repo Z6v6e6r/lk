@@ -641,3 +641,8 @@ test('unverified booking categories stay visible and cannot open any booking mod
     assert.equal(resolveAtlantyEventBookingMode(mode, undefined, '6180:2349'), mode);
   }
 });
+
+test("the schedule IIFE exposes the strict studio capability after assigning its exports", () => {
+  const entry = fs.readFileSync(new URL("../../src/atlanty-schedule.tsx", import.meta.url), "utf8");
+  assert.match(entry, /export const strictStudioVersion = 1;/);
+});

@@ -19,6 +19,9 @@ type AtlantyMountOptions = {
   config?: AtlantyScheduleConfig;
 };
 
+// Vite assigns the IIFE exports to the same global after the entry point has run.
+export const strictStudioVersion = 1;
+
 type AtlantyScheduleWidgetModule = {
   strictStudioVersion: 1;
   mount: (options?: AtlantyMountOptions) => void;
@@ -134,7 +137,7 @@ function scheduleAutoMount() {
 }
 
 if (typeof window !== "undefined") {
-  (window as AtlantyWindow).LKWidgetAtlantySchedule = { strictStudioVersion: 1, mount, update, unmount };
+  (window as AtlantyWindow).LKWidgetAtlantySchedule = { strictStudioVersion, mount, update, unmount };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => {

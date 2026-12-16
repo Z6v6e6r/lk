@@ -329,7 +329,7 @@ export function scopedStorefrontStatuses<T extends StorefrontStatus>(statuses: T
     : status.counterKey !== 'network_friendship' && status.counterKey !== 'friendship_two_hours');
 }
 
-// Reservation only. A direct Viva offer would bypass employee approval and merchant validation.
+// Open by link once product, merchant and paid-entitlement rules are verified.
 export const TRK_LETO_OFFER = {
   key: 'trk-leto', label: 'Дружба.Лето', billingOptionId: 'monthly', productId: null, saleEnabled: false,
 } as const;
