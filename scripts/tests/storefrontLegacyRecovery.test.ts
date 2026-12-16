@@ -219,3 +219,55 @@ test('updating a sibling preserves old, direct and unrecognized records beyond t
   exports.removePendingPaymentEntry(old[0].paymentRef);
   assert.equal(JSON.parse(raw).length, 2);
 });
+
+function novemberRa(localState: string, remoteState: string) {
+  const f = fixture(remoteState);
+  f.store.set(key, JSON.stringify({ key: 'ra', ownerBinding: mine.split(':')[1], state: localState,
+    paymentRef: 'zero-' + id, transactionId: id }));
+  f.store.set(mine, JSON.stringify({ kind: 'ordinary', transactionId: id }));
+  return f;
+}
+
+test('RA direct checkout with a pre-reference account marker reconciles the exact paid UUID', async () => {
+  for (const local of ['pending', 'paid']) {
+    const f = novemberRa(local, 'paid');
+    assert.equal((await f.run(true)).status, 'restart');
+    assert.deepEqual(f.calls, [{ version: 1, offer: 'ra', transactionId: id, resume: false }]);
+    assert.equal(f.store.size, 0);
+    assert.equal((await f.run()).status, 'idle');
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test('RA recovery preserves locks on an unverified, superseded or conflicting old pair', async () => {
+  for (const mode of ['unavailable', 'review', 'paid-review', 'active', 'closed', 'other-id', 'ref', 'tab', 'session']) {
+    const f = novemberRa('paid', ['other-id','ref','tab','session'].includes(mode) ? 'paid' : mode);
+    if (mode === 'other-id') f.store.set(mine, JSON.stringify({kind:'ordinary', transactionId: id + 'x'}));
+    if (mode === 'ref') f.store.set(mine, JSON.stringify({kind:'ordinary', transactionId:id, paymentRef:'other'}));
+    if (mode === 'tab') f.onread(() => f.store.set(mine, 'newer'));
+    if (mode === 'session') f.onread(f.switch);
+    assert.equal((await f.run(true)).status, 'pending', mode);
+    assert.ok(f.store.has(key) && f.store.has(mine));
+    if (mode === 'tab') assert.equal(f.store.get(mine), 'newer');
+    assert.ok(f.calls.every(c => c.resume === false));
+  }
+  for (const patch of [{paymentRef:'other'}, {transactionId:id + 'x'}, {kind:'promo'}, {paid:true}]) {
+    const f = novemberRa('pending', 'paid');
+    f.store.set(mine, JSON.stringify({kind:'ordinary',transactionId:id,...patch}));
+    assert.equal((await f.run()).status, 'pending');
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('legacy RA active cannot resume, missing account binding cannot be inferred', async () => {
+  const active = novemberRa('pending', 'active');
+  assert.equal((await active.run(true)).status, 'pending');
+  assert.equal(active.calls[0].resume, false);
+  assert.equal(active.store.size, 2);
+  const unknown = novemberRa('pending', 'paid');
+  const data = JSON.parse(unknown.store.get(key)!);
+  delete data.ownerBinding;
+  unknown.store.set(key, JSON.stringify(data));
+  assert.equal((await unknown.run()).status, 'pending');
+  assert.equal(unknown.calls.length, 0);
+});
