@@ -30,6 +30,8 @@ import {
 import "./AtlantySchedulePage.css";
 
 export type AtlantyScheduleConfig = {
+  /** Require both a Viva studio and an exact direction/type pair. */
+  strictStudioId?: string;
   /** Текст пилюли по умолчанию, если у категории нет своего label. */
   pillLabel?: string;
   /** Необязательный заголовок над слайдером. */
@@ -416,6 +418,7 @@ export default function AtlantySchedulePage({ config = {} }: { config?: AtlantyS
       maxEvents,
       maxPerCategory,
       categories,
+      strictStudioId: config.strictStudioId,
       forceRefresh: reloadToken > 0,
       signal: controller?.signal,
     }).then((result) => {
@@ -436,7 +439,7 @@ export default function AtlantySchedulePage({ config = {} }: { config?: AtlantyS
       active = false;
       controller?.abort();
     };
-  }, [daysAhead, maxEvents, maxPerCategory, categories, reloadToken]);
+  }, [daysAhead, maxEvents, maxPerCategory, categories, config.strictStudioId, reloadToken]);
 
   const updateNav = useCallback(() => {
     const element = trackRef.current;

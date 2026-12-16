@@ -11,6 +11,7 @@ import {
   buildAtlantyCategoriesSignature,
   buildAtlantyPeriodUrl,
   limitAtlantyEventsPerCategory,
+  normalizeAtlantyCategories,
   normalizeAtlantyEventList,
   resolveAtlantyCategories,
   resolveAtlantyDateFrom,
@@ -31,6 +32,7 @@ export type AtlantyScheduleResult = {
 };
 
 export type AtlantyScheduleFetchOptions = {
+  strictStudioId?: string;
   /** Сколько дней вперёд смотреть расписание. */
   daysAhead?: number;
   /** Дата начала окна (YYYY-MM-DD); по умолчанию — сегодня в часовом поясе клуба. */
@@ -247,10 +249,18 @@ export async function apiFetchAtlantyEvents(
     options.maxPerCategory ?? ATLANTY_SCHEDULE_MAX_PER_CATEGORY,
   );
   const now = options.now ?? Date.now();
-  const categories = resolveAtlantyCategories(options.categories);
+  const strict = options.strictStudioId !== undefined;
+  const categories = strict
+    ? normalizeAtlantyCategories(options.categories)
+    : resolveAtlantyCategories(options.categories);
+  if (strict && (typeof options.strictStudioId !== "string" || !options.strictStudioId.trim()
+    || !categories.length || categories.some(c => !c.directionId || !c.typeId))) {
+    return { data: [], error: null };
+  }
   const cacheKey = buildCacheKey(categories);
 
-  if (!options.forceRefresh) {
+  // Cached cards no longer carry the original studio and type. Never reuse them in strict mode.
+  if (!strict && !options.forceRefresh) {
     const cached = readCache(cacheKey);
     if (cached) return { data: cached, error: null };
   }
@@ -269,6 +279,7 @@ export async function apiFetchAtlantyEvents(
         ...normalizeAtlantyEventList(payload, {
           timeZone,
           now,
+          strictStudioId: options.strictStudioId,
           categories,
         }),
       );
@@ -289,7 +300,7 @@ export async function apiFetchAtlantyEvents(
     }
     const events = limitAtlantyEventsPerCategory(sorted, maxPerCategory, maxEvents);
 
-    writeCache(cacheKey, events);
+    if (!strict) writeCache(cacheKey, events);
     return { data: events, error: null };
   } catch (error) {
     const failure = classifyAtlantyFetchError(error);

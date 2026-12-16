@@ -863,6 +863,19 @@ test('every direct/counter amount and conflicting transaction id fails closed af
 });
 
 
+test('TRK Leto reservation cannot resolve a direct purchase, promo or annual fallback', async () => {
+  const f = zeroFixture();
+  const offer = storefrontCatalog.TRK_LETO_OFFER;
+  assert.equal(offer.saleEnabled, false);
+  assert.equal(offer.productId, null);
+  for (const key of [offer.key, 'trk-leto-year', 'trk-leto-promo']) {
+    assert.equal(f.adapter.resolveZeroOffer(key), null);
+    assert.equal(fastOfferKey(key, 'monthly'), null);
+    assert.equal(fastOfferKey(key, 'annual'), null);
+    await assert.rejects(f.adapter.loadZeroOfferPrice(key));
+  }
+});
+
 test('VSK sells only its exact live monthly product, without annual or arbitrary aliases', async () => {
   const f = zeroFixture();
   const offer = f.adapter.resolveZeroOffer('vsk')!;

@@ -20,6 +20,7 @@ type AtlantyMountOptions = {
 };
 
 type AtlantyScheduleWidgetModule = {
+  strictStudioVersion: 1;
   mount: (options?: AtlantyMountOptions) => void;
   update: (options?: AtlantyMountOptions) => void;
   unmount: () => void;
@@ -43,6 +44,13 @@ function readRuntimeConfig(): AtlantyScheduleConfig {
   return runtime && typeof runtime === "object" ? runtime : {};
 }
 
+// Drop any open modal and cards immediately when switching a restricted schedule.
+function scheduleKey(config: AtlantyScheduleConfig) {
+  return config.strictStudioId === undefined
+    ? undefined
+    : JSON.stringify([config.strictStudioId, normalizeAtlantyCategories(config.categories)]);
+}
+
 function renderInto(targetId: string, config: AtlantyScheduleConfig) {
   const container = document.getElementById(targetId);
   if (!container) return false;
@@ -52,7 +60,7 @@ function renderInto(targetId: string, config: AtlantyScheduleConfig) {
   mountedTargetId = targetId;
   atlantyRoot.render(
     <StrictMode>
-      <AtlantySchedulePage config={config} />
+      <AtlantySchedulePage key={scheduleKey(config)} config={config} />
     </StrictMode>,
   );
   return true;
@@ -75,7 +83,7 @@ function update(options: AtlantyMountOptions = {}) {
   const config = options.config || readRuntimeConfig();
   atlantyRoot.render(
     <StrictMode>
-      <AtlantySchedulePage config={config} />
+      <AtlantySchedulePage key={scheduleKey(config)} config={config} />
     </StrictMode>,
   );
 }
@@ -126,7 +134,7 @@ function scheduleAutoMount() {
 }
 
 if (typeof window !== "undefined") {
-  (window as AtlantyWindow).LKWidgetAtlantySchedule = { mount, update, unmount };
+  (window as AtlantyWindow).LKWidgetAtlantySchedule = { strictStudioVersion: 1, mount, update, unmount };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => {
