@@ -142,7 +142,7 @@ import crypto from 'node:crypto';
 import * as url from 'node:url';
 import { letoCheckout } from '../lib/trkLetoCheckout.mjs';
 
-const user = {id:actor,phone:'+70000000000'};
+const user = {id:actor,phone:'+7'+'0'.repeat(10)};
 const session = {get:k=>k.endsWith('_at') ? Date.now()+60000 : 'fixture'.repeat(5)};
 const location = {id:studio,organization:{id:seller}};
 const organization = {id:seller,currency:'RUB',receiptsEnabled:true,acquiringTillEnabled:true,
