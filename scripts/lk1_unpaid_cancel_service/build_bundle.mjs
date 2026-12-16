@@ -72,7 +72,8 @@ function main(folder, profile) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
     if (JSON.stringify(files) !== JSON.stringify(reference.files)) throw new Error('DEPLOYED_147_PAYLOAD_DRIFT');
   }
-  const joinInvoice = profile === '--join-invoice-147';
+  const raBoost = profile === '--ra-boost-727-147';
+  const joinInvoice = raBoost || profile === '--join-invoice-147';
   const zavidovo = joinInvoice || profile === '--zavidovo-147';
   const organizer = zavidovo || profile === '--organizer-return-147';
   const receipt = organizer || profile === '--game-seat-receipt-147';
@@ -204,6 +205,19 @@ function main(folder, profile) {
     payload.set(guard, after);
     files[guard] = digest;
   }
+  if (raBoost) {
+    // #727 changes only the RA Boost checkout function. Keep the #725 gateway and policy.
+    const guard = 'lib/lk1LiveGatewayGuard.mjs';
+    const after = Buffer.from(payload.get(guard).toString().replace(
+      '53e5b6d9c20306b72b04225f5a05f47f9e5b8013686de6983966847de4f2228c',
+      'd9ae1639b4b52c409a2ad5f8ee173dfb1a26cd177cf23e5acdd82e1ee101b934'));
+    const digest = crypto.createHash('sha256').update(after).digest('hex');
+    if (digest !== '38b37a76108d5a125c8a37e2071ea87d6f2bbb1de26b7f209ee859a2c54325ef') {
+      throw Error('RA_BOOST_WORKER_DRIFT');
+    }
+    payload.set(guard, after);
+    files[guard] = digest;
+  }
   fs.mkdirSync(folder, { mode: 0o700 });
   fs.mkdirSync(path.join(folder, 'lib'), { mode: 0o700 });
   for (const [file, bytes] of payload) {
@@ -216,8 +230,8 @@ function main(folder, profile) {
 
 try {
   const [folder, profile, ...extra] = process.argv.slice(2);
-  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147', '--friendship-quota-147', '--create-speed-147', '--game-seat-receipt-147', '--organizer-return-147', '--zavidovo-147', '--join-invoice-147'].includes(profile))) {
-    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147|--friendship-quota-147|--create-speed-147|--game-seat-receipt-147|--organizer-return-147|--zavidovo-147|--join-invoice-147]');
+  if (!folder || extra.length || (profile !== undefined && !['--deployed-147', '--group-training-147', '--game-seat-147', '--subhub-147', '--paid-join-147', '--paid-group-147', '--friendship-quota-147', '--create-speed-147', '--game-seat-receipt-147', '--organizer-return-147', '--zavidovo-147', '--join-invoice-147', '--ra-boost-727-147'].includes(profile))) {
+    throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--deployed-147|--group-training-147|--game-seat-147|--subhub-147|--paid-join-147|--paid-group-147|--friendship-quota-147|--create-speed-147|--game-seat-receipt-147|--organizer-return-147|--zavidovo-147|--join-invoice-147|--ra-boost-727-147]');
   }
   main(folder, profile);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
