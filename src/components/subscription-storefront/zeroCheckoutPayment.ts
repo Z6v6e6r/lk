@@ -439,9 +439,24 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
       if (directProductId) {
         const result = await apiBuySubscroption(directProductId, phone, {
           baseRedirectUrl: returnUrl, successUrl: returnUrl, failUrl: returnUrl, retries: 0,
-          ...(directProductId === RA_BOOST_PRODUCT_ID ? { expectedAmountMinor: price } : {}),
+          ...(directProductId === RA_BOOST_PRODUCT_ID || key === TRK_LETO_OFFER.key ? { expectedAmountMinor: price } : {}),
           ...(promoQuote ? { promoCode: promoQuote.promoCode } : {}),
         });
+        if (key === TRK_LETO_OFFER.key && result.error?.status === 409 && !result.data) {
+          const refusal = result.error.raw;
+          if (refusal && typeof refusal === 'object' && 'code' in refusal && refusal.code === 'TRK_LETO_UNAVAILABLE'
+            && 'providerAttempted' in refusal && refusal.providerAttempted === false) {
+            const accountKey = await subscriptionPromoAttemptKey(directProductId, phone);
+            const shared = window.localStorage.getItem(accountKey);
+            if (readAttempt(key)?.paymentRef === attempt.paymentRef
+              && shared === JSON.stringify({ kind: 'ordinary', paymentRef: attempt.paymentRef })) {
+              window.localStorage.removeItem(accountKey);
+              window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+              rejectedBeforeCreate = true;
+              throw new StorefrontPaymentError('Оформление «Дружба.Лето» недоступно. Счёт не создан.');
+            }
+          }
+        }
         if (directProductId === RA_BOOST_PRODUCT_ID && result.error) {
           const refusal = result.error.raw;
           if (refusal && typeof refusal === 'object' && 'providerAttempted' in refusal && refusal.providerAttempted === false) {
@@ -466,7 +481,8 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const verifyInvoice = subHabDirect || isSubHabRecoveryOffer(key);
         const letoInvoiceInvalid = key === TRK_LETO_OFFER.key && (
           !transactionId || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(transactionId)
-          || paid === true || !paymentUrl || price !== TRK_LETO_OFFER.priceMinor
+          || paid !== false || !paymentUrl || !/^https:\/\/pay\.vivacrm\.ru\/[^\s]+$/.test(paymentUrl)
+          || price !== TRK_LETO_OFFER.priceMinor
           || [result.data.id, result.data.transactionId].some(id => id != null && id !== transactionId)
         );
         const legacySettled = !promoQuote && key !== TRK_LETO_OFFER.key && key !== ORBIT_OFFER_KEY && paid === true && toPay === 0;

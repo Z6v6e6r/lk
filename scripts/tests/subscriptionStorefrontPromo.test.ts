@@ -209,6 +209,18 @@ test('shared API preserves legacy retry behavior and honors the promo no-retry o
   assert.deepEqual(JSON.parse(calls[2][1].body), {
     amountMinor: 750000, returnUrl: 'https://padlhub.ru/sub_hab?phCheckoutReturn=ra-boost', promoCode: 'TEST',
   });
+  const leto = storefrontCatalog.TRK_LETO_OFFER;
+  await context.exports.apiBuySubscroption(leto.productId, fixturePhone, { expectedAmountMinor: 680000, retries: 1 });
+  const [letoUrl, init] = calls.at(-1)!;
+  assert.equal(letoUrl, 'https://lk-fixture.invalid/lk/subscriptions/trk-leto/purchase');
+  assert.equal(init.retries, 0);
+  assert.equal(init.redirect, 'error');
+  assert.equal(init.auth, true);
+  assert.deepEqual(JSON.parse(init.body), { amountMinor:680000, returnUrl:'/ok' });
+  const count = calls.length;
+  await assert.rejects(context.exports.apiBuySubscroption(leto.productId, fixturePhone));
+  await assert.rejects(context.exports.apiBuySubscroption(leto.productId, fixturePhone, {expectedAmountMinor:680000,promoCode:'NO'}));
+  assert.equal(calls.length,count);
 });
 
 
@@ -1788,10 +1800,23 @@ test('Leto invoice requires an exact single reference and never equates the brow
   const create = () => zeroFixture({ TRK_LETO_OFFER: offer,
     request: async (url: string) => ({ data: url.endsWith('/status') ? { transactionStatus: 'PAID' } : product }),
   });
-  const positive = { transactionId, paid: false, toPay: 680000, paymentUrl: 'https://bank.example/zero' };
+  const refusal = zeroFixture({ TRK_LETO_OFFER: offer,
+    request: async () => ({ data: product }),
+    recordOrdinarySubscriptionAttempt: async (_id: string, _phone: string, evidence: object) => {
+      refusal.globals.window.localStorage.setItem('fixture:' + 'a'.repeat(64), JSON.stringify({kind:'ordinary', ...evidence}));
+    },
+  });
+  const denied = {code:'TRK_LETO_UNAVAILABLE',providerAttempted:false};
+  for (const status of [409, 503]) {
+    refusal.setResult({error:{status,raw:denied}});
+    await assert.rejects(refusal.adapter.createZeroPayment(offer.key,fixturePhone,680000,()=>true,{priceMinor:680000,activationDays:0}));
+    assert.equal(refusal.adapter.hasZeroAttempt(offer.key), status !== 409);
+    assert.equal(refusal.stored.size, status === 409 ? 0 : 2);
+  }
+  const positive = { transactionId, paid: false, toPay: 680000, paymentUrl: 'https://pay.vivacrm.ru/zero' };
   const quote = { priceMinor: 680000, activationDays: 0 };
   for (const change of [{ transactionId: null }, { transactionId: 'other' }, { paid: true }, { toPay: 0, paid: true },
-    { toPay: 6800 }, { paymentUrl: null }, { id: 'foreign' }]) {
+    { toPay: 6800 }, { paymentUrl: null }, { paymentUrl: 'https://other.invalid/bank' }, { id: 'foreign' }]) {
     const f = create();
     f.setResult({ data: { ...positive, ...change } });
     await assert.rejects(f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote));

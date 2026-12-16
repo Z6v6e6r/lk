@@ -2,7 +2,8 @@
 // The caller supplies only server-authenticated identity and direct Viva GET responses.
 export function letoPayment() {
   const product = '906e163f-52c3-442d-9054-6466fe2f4d34';
-  const seller = 'c10a9972-c8dd-43c3-beaa-b1672856ad9f';
+  const seller = 'a905ae22-981e-4fdc-8d70-1232c9647d63';
+  const studio = '1ea77cbf-bc36-49a1-96d6-f35c216a409b';
   const amount = 680000;
   const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
   const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -11,6 +12,16 @@ export function letoPayment() {
     const id = values.find(x => x != null);
     return uuid(id) && same(id, ...values) ? id : null;
   };
+  // The accounting location is independent of the subscription's network coverage.
+  const merchant = r => exact([r.organization?.id,r.organizationId,r.organization?.uuid]) === seller
+    && exact([r.paymentStudio?.id,r.paymentStudioId,r.paymentStudio?.uuid]) === studio
+    && same(seller,r.paymentStudio?.organization?.id,r.paymentStudio?.organizationId,r.paymentOrganizationId,
+      r.paymentOrganization?.id,r.merchantOrganizationId,r.sellerOrganizationId);
+  const fiscalSeller = r => exact([r.organizationId,r.organization?.id,r.organization?.uuid,
+    r.sellerOrganizationId,r.sellerOrganization?.id]) === seller
+    && same(seller,r.paymentOrganizationId,r.paymentOrganization?.id,r.merchantOrganizationId,
+      r.paymentStudio?.organizationId,r.paymentStudio?.organization?.id)
+    && same(studio,r.paymentStudioId,r.paymentStudio?.id);
   const owners = r => [r.clientId, r.client?.id, r.client?.uuid, r.client?.clientId, r.ownerClientId];
   const instances = r => [r.subscriptionId, r.clientSubscriptionId, r.id, r.uuid];
   const transactions = r => [r.transactionId, r.purchaseTransactionId, r.transactionUuid, r.transaction?.id, r.transaction?.uuid];
@@ -57,7 +68,8 @@ export function letoPayment() {
     const transaction = exact(transactions(s));
     const receipt = one(s.receipts);
     if (!(from <= now && now <= until) || !transaction || !alive(receipt) || !uuid(receipt?.id)
-      || !same(seller,receipt.organizationId,receipt.organization?.id,s.organizationId,s.organization?.id)
+      || !same(seller,receipt.organizationId,receipt.organization?.id,receipt.sellerOrganizationId,receipt.merchantOrganizationId,
+        receipt.paymentOrganizationId,s.organizationId,s.organization?.id) || !same(studio,s.paymentStudioId,s.paymentStudio?.id)
       || !same(transaction,receipt.transactionId,receipt.transaction?.id) || !same('RUB',receipt.currency)
       || !same('SUBSCRIPTION_SELL',receipt.type) || !same('done',receipt.status) || !same(amount,receipt.total)
       || page.content.filter(row => transactions(row).includes(transaction)).length !== 1) return null;
@@ -70,7 +82,7 @@ export function letoPayment() {
   const confirm = (ctx, id, p, t, now) => {
     if (!fresh(p,ctx,id,now) || !alive(t) || exact([t.id,t.transactionId,t.uuid,t.transactionUuid]) !== p.transaction
       || exact(owners(t)) !== ctx.actorClientId || !same(id,t.clientSubscriptionId,t.subscriptionId)
-      || exact([t.organization?.id,t.organizationId]) !== seller || t.paymentMethod !== 'WIDGET'
+      || !merchant(t) || t.paymentMethod !== 'WIDGET'
       || t.status !== 'PAID' || !same('PAID',t.paymentStatus,t.transactionStatus,t.state)
       || t.transactionFormat !== 'SUBSCRIPTION' || t.sum !== amount || t.toPay !== amount || t.discount !== 0
       || t.deposit !== 0 || !same('RUB',t.currency,t.organization?.currency) || t.possibleDoublePayment !== false || t.processingStatus != null
@@ -82,7 +94,7 @@ export function letoPayment() {
       || !same(id,line.clientSubscriptionId,line.subscriptionId) || line.count !== 1 || line.cost !== amount
       || line.discount !== 0 || !same('RUB',line.currency,leg?.currency,receipt?.currency)
       || leg?.source !== 'CARD_ONLINE' || leg.amountKopecks !== amount
-      || receipt?.id !== p.receipt || receipt.type !== 'SUBSCRIPTION_SELL' || receipt.status !== 'done'
+      || !fiscalSeller(receipt) || receipt?.id !== p.receipt || receipt.type !== 'SUBSCRIPTION_SELL' || receipt.status !== 'done'
       || !same(seller,receipt.organizationId,receipt.organization?.id,leg.organizationId,leg.organization?.id,
         line.organizationId,line.organization?.id,t.cardPaymentInfo.organizationId)
       || !same(p.transaction,receipt.transactionId,receipt.transaction?.id,leg.transactionId,leg.transaction?.id,line.transactionId)
@@ -92,5 +104,5 @@ export function letoPayment() {
   };
   const valid = (p,ctx,id,now) => fresh(p,ctx,id,now) && Number.isSafeInteger(p.verified)
     && p.started <= p.verified && p.verified <= now;
-  return { product, account, ownerPath, paymentPath, response, instance, confirm, valid };
+  return { product, seller, studio, amount, merchant, time, uuid, exact, same, owners, account, ownerPath, paymentPath, response, instance, confirm, valid };
 }
