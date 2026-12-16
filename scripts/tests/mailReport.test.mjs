@@ -76,17 +76,17 @@ test('clicks are grouped per CTA. Missing revenue does not become zero', () => {
   const data = {
     fields: ['url', 'count', 'email'],
     data: [
-      [targets.ra_boost, 2, 'a@example.test'],
-      [targets.ra_boost, '1', 'A@example.test'],
+      [targets.ra_boost, 2, 'mock-one'],
+      [targets.ra_boost, '1', 'MOCK-ONE'],
     ],
   };
   const totals = clicks(campaign, data);
   assert.deepEqual(totals.visited.ra_boost, { total: 3, unique: 1 });
-  assert.ok(!JSON.stringify(totals).includes('@'));
+  assert.ok(!JSON.stringify(totals).toLowerCase().includes('mock-one'));
   assert.equal(summary(campaign, [totals])[0].netRub, null);
   assert.throws(() => summary(campaign, [totals, totals]));
   assert.throws(() => clicks('ph_202612_other', data));
-  assert.throws(() => links('user@example.test'));
+  assert.throws(() => links('invalid-code'));
 });
 
 test('Bitrix filters exact tags, pages by ID, deduplicates, excludes uncertain refunds and unpaid deals', async () => {
