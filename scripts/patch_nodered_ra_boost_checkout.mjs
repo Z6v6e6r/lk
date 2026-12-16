@@ -82,7 +82,7 @@ export function upgradeRaBoostCheckout(liveBytes, deploymentId) {
   const router = prior.find(node => node.id === ids.router);
   if (prior.length !== reserved.size || new Set(prior.map(node => node.id)).size !== reserved.size
     || createHash('sha256').update(router?.func ?? '').digest('hex') !==
-      '64476d22edb30bbc10630e1d17dda2d8eaca5370938c040aaaf647223da65e14') {
+      'aa6176635d0c4b510171dddda7fb02370dd7f04d5cd61b6bae6596b2777b6f79') {
     throw Error('RA_BOOST_PREIMAGE_DRIFT');
   }
   const rest = source.filter(node => !reserved.has(node.id));
