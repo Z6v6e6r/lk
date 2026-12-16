@@ -331,6 +331,11 @@ test('station service validates the exact verified pair and uses fixed MAX endpo
   await assert.rejects(service.verifiedOwner(selection), /STATION_BOT_IDENTITY/);
   providerBot = botId;
   assert.equal(await service.verifiedOwner(selection), verifiedClient.id);
+  assert.equal(await service.recipientStation(selection), null);
+  client = { ...verifiedClient, currentStationId: 'UNASSIGNED' };
+  assert.equal(await service.recipientStation(selection), null);
+  client = { ...verifiedClient, currentStationId: stationId };
+  assert.equal(await service.recipientStation(selection), verifiedClient.id);
   await service.reply(menu, 'menu');
   await service.reply(selection, 'saved');
   const [lookup, lookupOptions] = calls[0];

@@ -313,17 +313,38 @@ receiver. The CUP credential only reaches the pinned private service on
 `receive` routes. The existing webhook endpoint and webhook secret serve all
 events as before.
 
-Only private text from a chat with a retained accepted CUP confirmation can
-enter the ticket bridge. A quote can address a delivered Staff reply in the
-same verified chat. Plain text goes to the only matching open ticket. CUP
-returns a hint if it cannot pick a ticket in an already bound chat. Chats
-without a CUP confirmation and existing slash commands or attachment paths use
-legacy dispatch. Definitive no-binding results from CUP also use legacy
-dispatch. Uncertain CUP results retry against the same provider message ID
-before going to REVIEW. A successful ticket response and an uncertain provider
-send are never replayed into the legacy system.
+Only private messages from a chat with a retained accepted CUP confirmation
+enter recipient selection. An explicit reply to a delivered Staff message
+keeps its existing ticket binding. Commands such as `/station` keep their
+own handlers. Plain messages without open tickets follow station dispatch.
 
-For activation, confirm the migration and private endpoints on the CUP side
+With one or more open MAX tickets, the bot holds the original message in
+the private inbox and asks which recipient to use. It displays up to five
+tickets per page, their numbers, short subjects and statuses. The customer
+can pick a station or ticket, cancel, or open the existing intake form.
+The intake link does not submit the held text. Use `/station` if no station
+is configured, then return to the same menu. Photos, oversized text and
+malformed replies cannot be posted to tickets. When a ticket is selected
+or a choice is required, the bot holds these for explicit station choice
+or cancellation. The ticket API accepts plain text up to 4,000 characters.
+
+A button references an inbox item, random prompt token and option, never
+a ticket UUID. The bot checks the conversation, user and bot-authored prompt
+before consuming a choice. The `WAITING` item is stored as `REVIEW` for older
+receivers. Each prompt is valid for 30 minutes. Successful selection sets a
+preference for the exact MAX user and chat. Ordinary messages renew its
+30-minute idle timeout. «Сменить получателя» or `/recipient` clears the
+preference and opens a menu for future messages without replaying text.
+Closing a selected ticket requires a fresh choice, even for the last ticket.
+The latest version of the preference is recovered from the private inbox.
+
+CUP revalidates the ticket on each write. Uncertain API results retry with
+the same recipient and provider message ID before going to `REVIEW`.
+Provider sends with uncertain outcomes are never repeated automatically.
+Monitor `WAITING`, `REVIEW`, and the age of queued messages. Pause dispatch
+on misrouting or duplicates and reconcile unresolved inbox records.
+
+For activation, confirm CUP Support migration `0014` and updated `receive` on the CUP side
 first. Test one synthetic ticket through both directions, ordinary text with
 one or several open tickets, a closed ticket, and a separate MAX chat on the
 legacy path. Before reverting the receiver or disabling its key, pause

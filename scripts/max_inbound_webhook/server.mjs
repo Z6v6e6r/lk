@@ -109,7 +109,10 @@ export function createStationService(config, db, request = jsonFetch) {
     confirmContact: (contact, receipt) => persistenceConfirmer(db, config.mongo)({
       ...contact, kind: 'CONTACT',
     }, receipt),
-    async verifiedOwner({ userId, chatId }) {
+    async recipientStation(action) {
+      return this.verifiedOwner(action, true);
+    },
+    async verifiedOwner({ userId, chatId }, requireStation = false) {
       const url = new URL('http://127.0.0.1:3000/api/support/clients/resolve');
       url.search = new URLSearchParams({ connector: 'MAX_BOT', externalUserId: userId, externalChatId: chatId });
       const { client } = await request(url, { headers: integrationHeaders(config) });
@@ -125,6 +128,7 @@ export function createStationService(config, db, request = jsonFetch) {
       }, { projection: { id: 1 }, readConcern: { level: 'majority' }, timeoutMS: 5000 });
       need(persisted?.id === client.id, 'STATION_OWNER_PERSISTENCE');
       await verifyBotIdentity();
+      if (requireStation && (!client.currentStationId || client.currentStationId === 'UNASSIGNED')) return null;
       return persisted.id;
     },
     async reply(action, outcome) {
