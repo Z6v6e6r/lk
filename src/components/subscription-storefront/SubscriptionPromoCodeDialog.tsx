@@ -21,7 +21,7 @@ function money(amount: number): string {
 type PromoCodeDialogProps = { title: string; onClose: () => void } & (
   | { mode: 'orbit-preview' }
   | { mode: 'cabinet-ra-boost' }
-  | { mode?: never; subHabOffer?: string; productId: string; planId: string; billingOptionId: StorefrontBillingOptionId }
+  | { mode?: never; previewOnly?: boolean; subHabOffer?: string; productId: string; planId: string; billingOptionId: StorefrontBillingOptionId }
 );
 
 export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
@@ -31,6 +31,9 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
     : cabinetRaBoost ? RA_BOOST_PRODUCT_ID : props.productId;
   const subHabOffer = props.mode === undefined ? props.subHabOffer : undefined;
   const checkoutAuth = props.mode !== undefined || Boolean(subHabOffer);
+  // The invoice hook pauses while this dialog is open. Keep the restriction
+  // from the opening gesture even if the parent clears its in-memory status.
+  const previewOnly = props.mode === undefined && props.previewOnly === true;
   const annual = props.mode === undefined && props.billingOptionId === 'annual';
   const auth = useAuth();
   const authenticated = auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
@@ -138,7 +141,7 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
   }
 
   async function pay() {
-    if (props.mode === 'orbit-preview' || busy.current || !currentQuote || (annual && !annualTermsAccepted)) return;
+    if (previewOnly || props.mode === 'orbit-preview' || busy.current || !currentQuote || (annual && !annualTermsAccepted)) return;
     const selected = currentQuote;
     const requestGeneration = generation.current;
     let operationActive = true;
@@ -187,6 +190,7 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
       {auth.isRestoringSession ? <p role="status">Проверяем вход…</p> : !authenticated ? <><p>Войдите, чтобы проверить промокод.</p><AuthForm onLogin={() => {}} /></>
         : settled ? <p role="status">Оплата подтверждена. Проверьте абонемент в личном кабинете.</p>
           : <>
+            {previewOnly && <p role="status">Можно проверить скидку. Для новой покупки закройте окно и проверьте предыдущий счёт на карточке РА.</p>}
             <form onSubmit={event => { event.preventDefault(); void apply(); }}>
               <label htmlFor={`${id}-code`}>Промокод</label>
               <div className="subscription-code-controls">
@@ -197,13 +201,13 @@ export function SubscriptionPromoCodeDialog(props: PromoCodeDialogProps) {
               </div>
             </form>
             {currentQuote && <div className="subscription-code-price" role="status">
-              <p>{props.mode === 'orbit-preview' ? 'Скидка по промокоду' : 'Промокод применён. Скидка'} {money(currentQuote.price.discountMinor)}.</p>
-              <p><s>{money(currentQuote.price.sumMinor)}</s> <strong>{props.mode === 'orbit-preview' ? 'Цена со скидкой' : 'К оплате'} {money(currentQuote.price.toPayMinor)}</strong></p>
+              <p>{previewOnly || props.mode === 'orbit-preview' ? 'Скидка по промокоду' : 'Промокод применён. Скидка'} {money(currentQuote.price.discountMinor)}.</p>
+              <p><s>{money(currentQuote.price.sumMinor)}</s> <strong>{previewOnly || props.mode === 'orbit-preview' ? 'Цена со скидкой' : 'К оплате'} {money(currentQuote.price.toPayMinor)}</strong></p>
               {annual && <label className="subscription-consent">
                 <input type="checkbox" checked={annualTermsAccepted} disabled={processing} onChange={event => setAnnualTermsAccepted(event.target.checked)} />
                 <span>Я ознакомился(ась) и согласен(на) с условиями годовой подписки</span>
               </label>}
-              {props.mode !== 'orbit-preview' && <button type="button" className="auth-btn" disabled={processing || (annual && !annualTermsAccepted)} onClick={() => { void pay(); }}>
+              {!previewOnly && props.mode !== 'orbit-preview' && <button type="button" className="auth-btn" disabled={processing || (annual && !annualTermsAccepted)} onClick={() => { void pay(); }}>
                 {processing ? 'Создаём оплату…' : `Оформить за ${money(currentQuote.price.toPayMinor)}`}
               </button>}
             </div>}

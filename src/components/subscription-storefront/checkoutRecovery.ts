@@ -205,7 +205,18 @@ export async function recoverInvoice(
 
       let input: Input;
       let removeIndex = -1;
-      if (attempt && attempt.state !== 'paid') {
+      // Older direct RA checkouts stored the UUID in both account-bound records,
+      // but only the offer record carried paymentRef. A local "paid" flag alone
+      // is never a receipt. Reconcile this exact pair without resuming a charge.
+      const legacyRaPair = key === 'ra' && !rows.length && attempt?.ownerBinding === own
+        && attempt.amountMinor === undefined && (attempt.state === 'paid' || attempt.state === 'pending')
+        && uuid(attempt.transactionId) && shared?.kind === 'ordinary'
+        && shared.transactionId === attempt.transactionId
+        && Object.keys(shared).every(field => field === 'kind' || field === 'transactionId');
+      if (legacyRaPair && attempt) {
+        input = { offer: key, transactionId: attempt.transactionId };
+        resume = false;
+      } else if (attempt && attempt.state !== 'paid') {
         if (
           shared &&
           (shared.kind !== 'ordinary' ||
@@ -255,6 +266,10 @@ export async function recoverInvoice(
       }
       const result = await read(input, productId, token, resume && rows.length <= 1, current);
       if (!current()) return retry;
+      if (legacyRaPair && result.status === 'active') {
+        return { status: 'pending', message: 'Предыдущий счёт РА ещё действует. Проверьте статус позже или обратитесь в поддержку.' };
+      }
+      if (legacyRaPair && attempt?.state === 'paid' && result.status !== 'paid') return retry;
       if (result.status !== 'restart' && result.status !== 'paid') return result;
       if (removeIndex >= 0) {
         const value = JSON.stringify(legacy.filter((_, index) => index !== removeIndex));
@@ -267,7 +282,10 @@ export async function recoverInvoice(
         url.searchParams.delete('subscriptionPromoReturn');
         window.history.replaceState(window.history.state, '', url.href);
       }
-      if (attempt && attempt.state !== 'paid') store.removeItem(attemptKey);
+      if (attempt && (legacyRaPair || attempt.state !== 'paid')) store.removeItem(attemptKey);
+      if (legacyRaPair && result.status === 'paid') {
+        return { status: 'restart', message: 'Предыдущая оплата РА подтверждена. Перед новой покупкой проверьте срок абонемента в личном кабинете.' };
+      }
       return result;
     });
   });

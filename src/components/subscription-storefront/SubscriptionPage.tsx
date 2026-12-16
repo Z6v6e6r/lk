@@ -61,7 +61,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null,
   });
   const [error, setError] = useState(false);
-  const [promoSelection, setPromoSelection] = useState<{ subHabOffer?: string; productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
+  const [promoSelection, setPromoSelection] = useState<{ previewOnly?: boolean; subHabOffer?: string; productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
   const [notice, setNotice] = useState<string | null>(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('subscriptionPromoReturn') === '1'
     ? 'Покупка отправлена в Viva. Проверьте абонементы в личном кабинете; если результат неясен, обратитесь в поддержку.' : null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -318,8 +318,10 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
           if (!productId) return null;
           const plan = plans.find(item => item.id === selection.planId);
           const option = plan?.billingOptions.find(item => item.id === billingOptionId);
-          return <button type="button" className="subscription-card__promo-trigger" disabled={disabled || option?.canResume}
-            onClick={() => setPromoSelection({ planId: selection.planId, billingOptionId, productId,
+          const previewOnly = offer?.key === 'ra' && option?.canResume === true;
+          return <button type="button" className="subscription-card__promo-trigger" aria-haspopup="dialog"
+            disabled={!previewOnly && (disabled || option?.canResume)}
+            onClick={() => setPromoSelection({ previewOnly, planId: selection.planId, billingOptionId, productId,
               subHabOffer: offer?.key, title: `${offer?.label ?? plan?.label ?? ''} · ${option?.label ?? ''}` })}>
             У меня есть промокод
           </button>;
