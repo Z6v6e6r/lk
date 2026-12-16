@@ -33,6 +33,7 @@ function harness(stage) {
   const state = { error: null, profileReads: 0, slotReads: 0, writes: 0, profileUpdates: 0, slotUpdates: 0, signal: null,
     cardPayloads: [], completed: [], step: null };
   const context = {
+    opening: false, quoteReady: true,
     AbortController, Promise, Date, Math, Set, isRequestTimeoutError, runWithAbortTimeout,
     CLUB_ON_SITE_BOOKING: false, clubBookingOnly: false,
     scheduleView: false, subscriptionUsageShadowEnabled: false, studioId: 'studio', selectedDate: new Date('2030-01-01'),
@@ -382,6 +383,7 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   const read = deferred();
   const signals = [];
   const context = vm.createContext({
+    zavidovoPeriod: () => 'ordinary',
     API_BASE: 'https://example.invalid', TENANT_KEY: 'synthetic', ENABLE_MASTER_SERVICE_AUTO_DISCOVERY: true,
     resolveMasterServiceIdByStudio: async (_studio, signal) => { signals.push(signal); return 'master'; },
     bootstrapMasterService: async (_master, _studio, signal) => { signals.push(signal); },

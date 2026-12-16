@@ -1,3 +1,4 @@
+import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED } from "../../utils/zavidovoBooking";
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
 import { ClubPicker, GameLevels, LevelRange, Schedule, ScheduleHeader, ScheduleQuote } from "./schedule/Schedule";
 import { TrainingPeopleIcon } from "./schedule/ScheduleIcons";
@@ -5717,6 +5718,9 @@ export default function GamesPage({
     return unique.sort((a, b) => a.localeCompare(b, "ru"));
   }, [durationScopedSlots, courtId]);
   const studioId = studio?.id ?? null;
+  const launchPeriod = zavidovoPeriod(studioId, selectedDate && formatDateLocalIso(selectedDate));
+  const opening = launchPeriod === "opening";
+  const [quotedSlot, setQuotedSlot] = useState<string | null>(null);
   const studioMasterServiceId = studio?.masterServiceId ?? null;
   const studioName = studio?.name ?? "Станция";
   const studioSubServiceIds = useMemo(() => studio?.subServiceIds ?? [], [studio?.subServiceIds]);
@@ -6683,6 +6687,7 @@ export default function GamesPage({
 
     let alive = true;
     setLoadingSlotPrice(true);
+    setQuotedSlot(null);
     setSlotPrice(null);
 
     const fromTime = time;
@@ -6702,6 +6707,7 @@ export default function GamesPage({
         if (!alive) return;
         if (typeof res.data === "number") {
           setSlotPrice(res.data);
+          setQuotedSlot(promoSelectionKey);
           return;
         }
         setSlotPrice(null);
@@ -6726,6 +6732,7 @@ export default function GamesPage({
     duration,
     selectedSlotId,
     resolvedSelectedSubServiceIds,
+    promoSelectionKey,
   ]);
 
   useEffect(() => {
@@ -6980,12 +6987,20 @@ export default function GamesPage({
   const canContinueGameCreation = isBookingPresetMode
     ? bookingPreset.canCreateFromPreset
     : Boolean(isPlaceStepComplete && isTimeStepComplete);
-  const isContinueDisabled = () => !(hasCompleteTimeSelection && paymentMode);
+  const quoteReady = launchPeriod === "ordinary" || (opening && quotedSlot === promoSelectionKey && slotPrice != null);
+  const openingNotice = opening && (
+    <p role="status" className="game-empty">
+      {hasCompleteTimeSelection && !quoteReady
+        ? loadingSlotPrice ? "Проверяем стоимость…" : ZAVIDOVO_UNCONFIRMED
+        : ZAVIDOVO_NOTICE}
+    </p>
+  );
+  const isContinueDisabled = () => !(hasCompleteTimeSelection && paymentMode && quoteReady);
   const canProceedToPayment = !isContinueDisabled();
   const showInlinePaymentSection = !isBookingPresetMode && canProceedToPayment;
   const basePaymentAmount = slotPrice ?? selectedSlot?.price ?? selectedCourt?.price ?? null;
-  const paymentAmount = promoPricePreview ?? basePaymentAmount;
-  const activeSplitPaymentPromoConfig = resolveSplitPaymentPromoConfigForSelection({
+  const paymentAmount = opening ? (quoteReady ? slotPrice : null) : promoPricePreview ?? basePaymentAmount;
+  const activeSplitPaymentPromoConfig = opening ? { ...splitPaymentPromoConfig, enabled: false } : resolveSplitPaymentPromoConfigForSelection({
     config: splitPaymentPromoConfig,
     date: selectedDate,
     studioId,
@@ -7073,9 +7088,10 @@ export default function GamesPage({
     () => buildComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
     [],
   );
-  const splitHasEligibleSubscriptions = splitSubscriptions.length > 0;
+  const splitHasEligibleSubscriptions = !opening && splitSubscriptions.length > 0;
   const splitSubscriptionPaymentOptions = useMemo(
     () => {
+      if (opening) return [];
       return splitSubscriptions.map((subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
@@ -7091,7 +7107,7 @@ export default function GamesPage({
       })
         .filter(item => item !== null);
     },
-    [splitSubscriptions, splitSubscriptionNamesById],
+    [opening, splitSubscriptions, splitSubscriptionNamesById],
   );
   const splitHasSubscriptionPaymentOptions = splitSubscriptionPaymentOptions.length > 0;
   const normalizedGameTitle = gameTitleDraft.trim();
@@ -7208,7 +7224,7 @@ export default function GamesPage({
     enabled: shouldPreviewSplitSubscriptionPrices && canProceedToPayment && !splitPaymentAvailabilityLabelIsError,
     availabilityLoading: splitSubscriptionsLoading,
   });
-  const shouldShowPublicSplitSubscriptionInfoBadge = !splitHasSubscriptionPaymentOptions
+  const shouldShowPublicSplitSubscriptionInfoBadge = !opening && !splitHasSubscriptionPaymentOptions
     && !splitSubscriptionsLoading
     && !splitPaymentAvailabilityLabelIsError;
   const renderSelectedParamsChips = () => (
@@ -7313,8 +7329,8 @@ export default function GamesPage({
   const [createOfferCheck, setCreateOfferCheck] = useState<OfferCheck | null>(null);
   const [createOffer, setCreateOffer] = useState<GameOffer | null>(null);
   const matrixCheckout = matrixCreate && !subscriptionUsageShadowEnabled;
-  const selectedOffer = matrixCheckout && splitPaymentSelected && !gameCreationPending ? createOffer : null;
-  const offers = gameOffers(createOfferCheck, splitShareAmount, duration,
+  const selectedOffer = !opening && matrixCheckout && splitPaymentSelected && !gameCreationPending ? createOffer : null;
+  const offers = gameOffers(opening ? null : createOfferCheck, splitShareAmount, duration,
     Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length));
   const matrixSelectedId = splitPaymentSelected && splitCheckoutMode === "subscription"
     ? selectedSplitSubscriptionId ?? undefined : null;
@@ -7493,14 +7509,23 @@ export default function GamesPage({
   }, [splitShareCountByGameFormat]);
   // Start the existing read path once the schedule is ready, before payer selection.
   // Keep one enabled state so selecting split payment reuses the background result.
-  const splitSubscriptionsEnabled = splitPaymentSelected || (
+  useEffect(() => {
+    if (!opening) return;
+    setSplitSubscriptionsLoading(false);
+    setSplitSubscriptionsError(null);
+    setSplitSubscriptions([]);
+    setCreateOffer(null);
+    setCreateOfferCheck(null);
+    setSplitCheckoutMode("one_time");
+  }, [opening]);
+  const splitSubscriptionsEnabled = !opening && (splitPaymentSelected || (
     usePublicCreateWizard
     && (step === "time" || step === "create")
     && subscriptionPrefetchReady
     && !loadingTimeslots
     && !timeslotsError
     && !splitSubscriptionsError
-  );
+  ));
   useEffect(() => {
     if (!splitSubscriptionsEnabled) return;
     // The schedule effect may have started a new request in this same effect flush.
@@ -8584,18 +8609,21 @@ export default function GamesPage({
     () => String(detailsSplitPaymentMetadata?.selectedPaymentMode || "").trim().toLowerCase() === "subscription",
     [detailsSplitPaymentMetadata],
   );
+  const joinPeriod = zavidovoPeriod(activeGameRecord?.booking?.studioId, activeGameRecord?.booking?.date || detailsDateKey);
+  const openingJoin = joinPeriod === "opening";
   const detailsSplitOrdinaryPricing = useSplitOrdinaryPrice({
     booking: activeGameRecord?.booking ?? null,
     metadata: isRecordObject(activeGameRecord?.metadata)
       ? activeGameRecord.metadata as Record<string, unknown>
       : null,
-    splitPayment: detailsSplitPaymentMetadata,
+    splitPayment: openingJoin ? null : detailsSplitPaymentMetadata,
     shareCount: detailsSplitShareCount,
     // A subscription-organized game is priced by its campaign/CUP snapshot, not
     // by the plain court share, so the ordinary lookup must not override it.
     enabled: isDetailsSplitPaymentGame && !detailsSplitOrganizerUsedSubscription,
   });
   const detailsSplitShareAmount = useMemo(() => {
+    if (openingJoin) return detailsSplitOrdinaryPricing.price?.shareAmount ?? null;
     const organizerUsedSubscription = detailsSplitOrganizerUsedSubscription;
     let promoAmount: number | null = null;
     if (organizerUsedSubscription && activeGameRecord?.booking) {
@@ -8643,6 +8671,7 @@ export default function GamesPage({
     activeGameRecord,
     detailsSplitPaymentMetadata,
     detailsMetadata,
+    openingJoin,
     detailsSplitOrdinaryPricing.price?.shareAmount,
     detailsSplitOrdinaryPricing.status,
     detailsSplitOrganizerUsedSubscription,
@@ -8678,13 +8707,13 @@ export default function GamesPage({
     && !hasCurrentUserActiveSplitPayment
     && detailsHasFreeSlots
   );
-  const canCurrentUserJoinSplitGameInDetails = canCurrentUserCheckSplitSubscriptionsInDetails
+  const canCurrentUserJoinSplitGameInDetails = joinPeriod !== "closed" && canCurrentUserCheckSplitSubscriptionsInDetails
     && !leavePendingMessage
     && !updatingGameRoster
     && !updatingGameMeta
     && !joiningSplitPayment;
   const detailsSplitSubscriptionOptions = useMemo(() => (
-    detailsSplitSubscriptions
+    openingJoin ? [] : detailsSplitSubscriptions
       .map((subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
@@ -8697,7 +8726,7 @@ export default function GamesPage({
         return { subscriptionId, name, balanceLabel, residencyGameCandidate: Boolean(subscription.residencyGameCandidate) };
       })
       .filter(item => item !== null)
-  ), [detailsSplitSubscriptions, detailsSplitSubscriptionNamesById]);
+  ), [openingJoin, detailsSplitSubscriptions, detailsSplitSubscriptionNamesById]);
   // Roster/status refreshes replace the record object without changing subscription
   // eligibility. Keep the load context stable until actual game conditions change.
   const detailsSplitSubscriptionLoadContext = useMemo(() => ({
@@ -8823,7 +8852,7 @@ export default function GamesPage({
     subscriptionUsageShadowEnabled,
   ]);
   useEffect(() => {
-    if (!canCurrentUserCheckSplitSubscriptionsInDetails) {
+    if (joinPeriod !== "ordinary" || !canCurrentUserCheckSplitSubscriptionsInDetails) {
       detailsSplitSubscriptionRequestRef.current += 1;
       setDetailsSplitSubscriptionsLoading(false);
       setDetailsSplitSubscriptionsError(null);
@@ -8833,7 +8862,7 @@ export default function GamesPage({
     }
     void loadDetailsSplitSubscriptions();
     return () => { detailsSplitSubscriptionRequestRef.current += 1; };
-  }, [canCurrentUserCheckSplitSubscriptionsInDetails, loadDetailsSplitSubscriptions]);
+  }, [joinPeriod, canCurrentUserCheckSplitSubscriptionsInDetails, loadDetailsSplitSubscriptions]);
   const detailsSplitJoinOneTimeLabel = joiningSplitPayment
     ? "Готовим оплату..."
     : `Оплатить стоимость${detailsSplitShareAmount != null ? ` · ${formatPrice(detailsSplitShareAmount)} ₽` : ""}`;
@@ -11026,6 +11055,10 @@ export default function GamesPage({
       return;
     }
     if (!studioId || !selectedDate || !courtId || !time || !selectedSlotId) return;
+    if (!quoteReady || (opening && preferredPaymentMode === "subscription")) {
+      setPayError(quoteReady ? ZAVIDOVO_NOTICE : ZAVIDOVO_UNCONFIRMED);
+      return;
+    }
     if (!validateGamePublicationFields()) return;
     if (!splitPaymentAvailable) {
       setPaymentMode("self");
@@ -11514,6 +11547,8 @@ export default function GamesPage({
     selectedSlotId,
     resolvedSelectedSubServiceIds,
     splitPaymentAvailable,
+    quoteReady,
+    opening,
     activeSplitPaymentPromoConfig,
     splitShareCount,
     splitHasEligibleSubscriptions,
@@ -14672,7 +14707,7 @@ export default function GamesPage({
       return;
     }
     if (!canCurrentUserJoinSplitGameInDetails || !gameRecordId || !activeGameRecord) return;
-    if (joiningSplitPayment) return;
+    if (joiningSplitPayment || (openingJoin && preferredPaymentMode !== "one_time")) return;
     if (preferredPaymentMode === "subscription"
       && detailsJoinPricePreview.bySubscriptionId[String(preferredClientSubscriptionId || "")]?.state !== "available") {
       setGameRosterError("Сначала проверьте стоимость и лимиты по выбранной подписке");
@@ -15295,6 +15330,7 @@ export default function GamesPage({
       }
     }
   }, [
+    openingJoin,
     detailsJoinPricePreview.bySubscriptionId,
     canCurrentUserJoinSplitGameInDetails,
     gameRecordId,
@@ -15691,6 +15727,7 @@ export default function GamesPage({
               : noCourtsForSelection ? "Нет доступных кортов для выбранного времени" : null}
             when={scheduleWhen} disabled={isContinueDisabled()}
             next={() => { if (!isContinueDisabled()) setStep("create"); }}>
+            {openingNotice}
             {canProceedToPayment && (
               <div className="game-schedule-card game-schedule-payer-card">
                 <fieldset className="game-schedule-payers">
@@ -15997,6 +16034,7 @@ export default function GamesPage({
           </div>
         </div>
 
+        {openingNotice}
         {matrixCheckout && splitPaymentAvailable && canProceedToPayment ? (
           <div className="game-section">
             <GamePayerChoice split={splitPaymentSelected} court={paymentAmount}
@@ -17882,6 +17920,16 @@ export default function GamesPage({
                   >
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
+                ) : openingJoin ? (
+                  <div className="game-join-split-pay-actions">
+                    <p role="status">{detailsSplitOrdinaryPricing.status === "pending"
+                      ? "Проверяем стоимость…" : detailsSplitShareAmount ? ZAVIDOVO_NOTICE : ZAVIDOVO_UNCONFIRMED}</p>
+                    <button className="game-join-split-pay-option" type="button" data-lk-leave-action="GAME_JOIN"
+                      disabled={!canCurrentUserJoinSplitGameInDetails || !detailsSplitShareAmount}
+                      onClick={() => { void handleSplitJoinCurrentUserFromDetails("one_time"); }}>
+                      {detailsSplitJoinOneTimeLabel}
+                    </button>
+                  </div>
                 ) : matrixJoin ? (
                   <div ref={pricePanel}>
                     <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
@@ -18697,11 +18745,12 @@ export default function GamesPage({
           </div>
         )}
 
+        {openingNotice}
         {showInlinePaymentSection && (
           <div className={matrixCheckout ? "matrix-payment" : "game-payment-stack"}>
             {matrixCheckout && (
               <>
-                <MatrixPaymentOptions wholeCourt={!splitPaymentSelected} promo={Boolean(promoCodeApplied)}
+                <MatrixPaymentOptions wholeCourt={!splitPaymentSelected} promo={!opening && Boolean(promoCodeApplied)}
                   count={splitShareCount} share={splitPaymentSelected ? splitShareAmount : paymentAmount}
                   options={splitSubscriptionPaymentOptions} preview={publicSplitPricePreview}
                   disabled={loadingPay || splitSubscriptionsLoading && splitPaymentSelected}
@@ -18713,7 +18762,7 @@ export default function GamesPage({
                     if (id) setSelectedSplitSubscriptionId(id);
                   }} />
                 {shouldShowPublicSplitPaymentAvailabilityLabel && <div role="status">{splitPaymentAvailabilityLabel}</div>}
-                {splitPaymentSelected && !splitSubscriptionsLoading && (
+                {!opening && splitPaymentSelected && !splitSubscriptionsLoading && (
                   <button type="button" className="game-summary-edit-button" disabled={loadingPay}
                     onClick={() => { void loadSplitSubscriptions().then(publicSplitPricePreview.refresh); }}>
                     Обновить стоимость по подпискам
@@ -18846,7 +18895,7 @@ export default function GamesPage({
                 timeRange={paymentTimeRange}
               />
             )}
-            {!CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled && !splitPaymentSelected && (
+            {!CLUB_ON_SITE_BOOKING && !subscriptionUsageShadowEnabled && !opening && !splitPaymentSelected && (
               <>
                 <button
                   className={`game-promo-trigger ${promoCodeApplied ? "applied" : ""}`}
@@ -18992,7 +19041,7 @@ export default function GamesPage({
       </Modal>
 
       <Modal
-        isOpen={promoModalOpen}
+        isOpen={!opening && promoModalOpen}
         onClose={() => {
           setPromoModalOpen(false);
           setPromoError(null);

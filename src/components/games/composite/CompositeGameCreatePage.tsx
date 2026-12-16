@@ -1,3 +1,4 @@
+import { zavidovoPeriod } from "../../../utils/zavidovoBooking";
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import type { GameTimeSlot, Studio } from "../../../utils/apiClient";
@@ -193,6 +194,12 @@ export default function CompositeGameCreatePage({
   }, [presetStudioId, presetStudioName, selectedStudioId, studios]);
 
   useEffect(() => {
+    if (zavidovoPeriod(selectedStudio?.id, selectedDateKey) === "opening") {
+      setRawTimeslots([]);
+      setLoadingTimeslots(false);
+      setTimeslotsError("Для акции в Завидово выберите обычную бронь корта.");
+      return;
+    }
     if (!selectedStudio || !selectedDateKey) {
       setRawTimeslots([]);
       setTimeslotsError(null);
@@ -312,7 +319,7 @@ export default function CompositeGameCreatePage({
   }, [selectedCandidateId, selectedDateKey, selectedDuration, selectedStudioId]);
 
   async function handleCompositeSubmit() {
-    if (!selectedStudio || !selectedCandidate) return;
+    if (!selectedStudio || !selectedCandidate || zavidovoPeriod(selectedStudio.id, selectedDateKey) !== "ordinary") return;
 
     setSubmittingSelection(true);
     setSubmitError(null);

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { composeGameCreatePreparation, gameCreatePreparationIds }
   from './patch_nodered_game_create_preparation.mjs';
-import { gameCreatePreparationSource, gameCreateServiceTable, gameCreateSelectorSha256 }
+import { matchesLk1Catalog, gameCreatePreparationSource, gameCreateServiceTable, gameCreateSelectorSha256 }
   from './lib/gameCreatePreparationSource.mjs';
 import { extractSubscriptionPricePreviewSource } from './lib/subscriptionPricePreviewSources.mjs';
 import { assertFlowArray, verifyWorkspace } from './verify_nodered_source_origin.mjs';
@@ -71,7 +71,7 @@ export function assertLiveGameCreateFacts(flow) {
     throw new Error('CREATE_LIVE_SERVICE_TABLE_UNREADABLE');
   }
   const stations = Object.keys(gameCreateServiceTable).sort();
-  if (!isDeepStrictEqual(Object.keys(live || {}).sort(), stations) || stations.some((id) =>
+  if ((!isDeepStrictEqual(Object.keys(live || {}).sort(), stations) && !matchesLk1Catalog(live)) || stations.some((id) =>
     live[id].masterServiceId !== gameCreateServiceTable[id].masterServiceId
     || !isDeepStrictEqual(live[id].subServiceIds, [gameCreateServiceTable[id].subServiceId]))) {
     throw new Error('CREATE_LIVE_SERVICE_TABLE_PARITY_INVALID');

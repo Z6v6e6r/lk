@@ -106,9 +106,22 @@ const stations = [
     lng: 39.950883,
     panoramicCourtsCount: 4,
   },
+  {
+    id: "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9",
+    name: "Завидово",
+    city: "Вараксино",
+    address: "Тверская обл., Вараксино, Тверской б-р, 12",
+    panoramicCourtsCount: 5,
+    singleCourtsCount: 1,
+  },
 ];
 
 const serviceByStation = {
+  "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9": {
+    masterServiceId: "26c3e2b0-0269-4404-9a42-037d5d218a2b",
+    preferredSubServiceId: "24e07dde-f232-4a5a-a030-24813b1b81f7",
+    subServiceIds: ["24e07dde-f232-4a5a-a030-24813b1b81f7", "2618226d-2478-4b4a-9018-631416c7c66e"],
+  },
   "6a7a9edc-6869-40ad-a5a1-8a1cdfb746a1": {
     masterServiceId: "2f4155ad-7bc0-4a15-a12c-da7fce15c37a",
     preferredSubServiceId: "415edff9-b4ad-4d88-8709-75f1ab7d4081",

@@ -26,10 +26,22 @@ const stable = (t) =>
       .sort()
       .map((station) => [station, t[station].masterServiceId, t[station].subServiceId]),
   );
+// The private LK2 selector remains fixed at eight. LK1 has one additional
+// reviewed station with two formats which this selector cannot represent.
+const zavidovo = '35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9';
+export function matchesLk1Catalog(catalog) {
+  const opening = catalog?.[zavidovo];
+  return Object.keys(catalog || {}).length === 9 && !Object.hasOwn(table, zavidovo)
+    && opening?.masterServiceId === '26c3e2b0-0269-4404-9a42-037d5d218a2b'
+    && opening.preferredSubServiceId === '24e07dde-f232-4a5a-a030-24813b1b81f7'
+    && JSON.stringify(opening.subServiceIds) ===
+      JSON.stringify(['24e07dde-f232-4a5a-a030-24813b1b81f7', '2618226d-2478-4b4a-9018-631416c7c66e'])
+    && Object.keys(table).every(id => Object.hasOwn(catalog, id));
+}
 if (
   Object.keys(table).length !== 8 ||
   stable(table) !== stable(preview) ||
-  Object.keys(onboarding).length !== 8 ||
+  !matchesLk1Catalog(onboarding) ||
   Object.keys(table).some(
     (id) =>
       onboarding[id]?.masterServiceId !== table[id].masterServiceId ||
