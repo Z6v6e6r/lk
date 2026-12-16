@@ -18,10 +18,18 @@ const byClientId = new Map();
 list.forEach((item) => {
   const client = item?.client;
   const clientId = String(client?.id || "").trim();
-  if (isCancelled(item) || !clientId || byClientId.has(clientId)) return;
+  if (isCancelled(item) || !clientId) return;
+  // This public projection only carries seat availability. Keep payment details private.
+  const reserved = item.paymentType === "ON_PLACE" && item.detailedPaymentType === "ON_PLACE"
+    && !item.clientSubscriptionId && !item.clientOneTimeId && !item.freeVisitId
+    && item.amountDue?.state === "UNPAID" && item.amountDue.paidKopecks === 0
+    && !item.settled && !item.paid && !item.isPaid;
+  const previous = byClientId.get(clientId);
+  if (previous && (previous.seatReserved !== true || reserved || item.amountDue?.state !== "PAID")) return;
   byClientId.set(clientId, {
     id: item.id,
     spot: item.spot,
+    ...(reserved ? { seatReserved: true } : {}),
     isCancelled: false,
     client: {
       id: clientId,

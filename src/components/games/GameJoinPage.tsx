@@ -30,6 +30,10 @@ import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
   reconcileRosterWithViva,
+  splitRosterBookings,
+  hasUnpaidRosterEntry,
+  heldInvoiceUrl,
+  type SplitInvoiceHolds,
   type RosterSyncLeaveEvent,
 } from "./rosterSyncReconcile";
 import {
@@ -254,7 +258,7 @@ function resolveSplitPaymentJoinDecision(statusRaw: unknown): JoinDecision {
   const status = String(statusRaw || "").trim().toUpperCase();
   if (!status) return "WAITLIST";
   if (
-    status.includes("PAID")
+    (status.includes("PAID") && !status.includes("UNPAID"))
     || status.includes("JOIN")
     || status.includes("CONFIRM")
     || status.includes("SUCCESS")
@@ -796,6 +800,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const [game, setGame] = useState<PadelGameRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [invoiceSnapshot, setInvoiceSnapshot] = useState<{ record: PadelGameRecord; holds: SplitInvoiceHolds } | null>(null);
+  const [invoiceReview, setInvoiceReview] = useState<{ gameId: string; actor: unknown } | null>(null);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<"join" | "decline" | null>(null);
   const [confirmingSplitPaymentRef, setConfirmingSplitPaymentRef] = useState<string | null>(null);
@@ -948,7 +954,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       .then((result) => {
         if (!alive || !result.data) return;
 
-        const vivaPlayers = extractExerciseBookingRows(result.data)
+        const snapshot = splitRosterBookings(extractExerciseBookingRows(result.data),
+          splitPaymentGame, sourceParticipants);
+        setInvoiceSnapshot({ record: game, holds: snapshot.holds });
+        const vivaPlayers = snapshot.rows
           .map((item) => normalizeVivaBookingParticipant(item))
           .filter((item): item is PadelGamePlayer => item !== null)
           .filter((item) => item.status !== "WAITLIST");
@@ -1008,8 +1017,15 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     };
   }, [game, profile, subscriptionUsageShadowEnabled]);
 
-  const myDecision = useMemo(() => resolveMyDecision(game, profile), [game, profile]);
+  const invoiceHolds = useMemo(() => invoiceSnapshot && invoiceSnapshot.record === game
+    ? invoiceSnapshot.holds : [], [invoiceSnapshot, game]);
+  const ownInvoiceHold = invoiceHolds.some(h => h.id === normalizeComparableId(profile?.id))
+    || Boolean(invoiceReview && invoiceReview.gameId === game?.id && invoiceReview.actor === profile?.id);
+  const myDecision = useMemo(() => resolveMyDecision(game && invoiceHolds.length
+    ? { ...game, participants: game.participants?.filter(p => !hasUnpaidRosterEntry(invoiceHolds, p)) }
+    : game, profile), [game, profile, invoiceHolds]);
   const statusLabel = useMemo(() => {
+    if (ownInvoiceHold && myDecision !== "JOINED") return "Бронь ожидает оплаты. Участие пока не подтверждено.";
     switch (myDecision) {
       case "JOINED":
         return "Вы в составе игры";
@@ -1020,7 +1036,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       default:
         return "Вы пока не присоединились";
     }
-  }, [game, myDecision]);
+  }, [game, myDecision, ownInvoiceHold]);
 
   const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
   const loadSplitSubscriptionOptions = useCallback(async () => {
@@ -1332,8 +1348,18 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       setSubmitting(target);
       setDecisionError(null);
 
-      const freshRecordResult = await apiFetchPadelGameRecord(game.id);
+      const previous = ownInvoiceHold && target === "join" ? findMySplitPayment(game, profile) : null;
+      const session = readAuthToken();
+      const freshRecordResult = await apiFetchPadelGameRecord(game.id, { retries: 0, cache: "no-store" });
       let actualGame = freshRecordResult.data ?? game;
+      if (ownInvoiceHold && target !== "decline") {
+        setSubmitting(null);
+        const url = session && session === readAuthToken() && !freshRecordResult.error && freshRecordResult.data?.id === game.id
+          && heldInvoiceUrl(invoiceHolds, profile.id, previous, findMySplitPayment(actualGame, profile));
+        if (url) window.location.href = url;
+        else setDecisionError("Не удалось подтвердить текущий счёт. Обратитесь в поддержку.");
+        return;
+      }
 
       if (target === "decline") {
         const leaveResult = await apiLeavePadelGameAsCurrentUser(actualGame.id);
@@ -1609,14 +1635,16 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           if (dailyLimitMessage) {
             setDecisionError(dailyLimitMessage);
           } else if (resolvedPaymentMode === "subscription") {
-            setDecisionError(formatSubscriptionDecisionPresentation(
-              resolveSubscriptionDecisionPresentation({
-                action: "JOIN_GAME",
-                requestedPaymentMode: "subscription",
-                durationMinutes: bookingDurationMinutes,
-                error: paymentResult.error,
-              }),
-            ));
+            const decision = resolveSubscriptionDecisionPresentation({
+              action: "JOIN_GAME",
+              requestedPaymentMode: "subscription",
+              durationMinutes: bookingDurationMinutes,
+              error: paymentResult.error,
+            });
+            if (decision.reasonCode?.startsWith("JOIN_INVOICE_")) {
+              setInvoiceReview({ gameId: actualGame.id, actor: profile.id });
+            }
+            setDecisionError(formatSubscriptionDecisionPresentation(decision));
           } else {
             setDecisionError(paymentResult.error?.message || "Не удалось создать оплату участия");
           }
@@ -1917,6 +1945,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     },
     [
       joinPricePreview.bySubscriptionId,
+      invoiceHolds,
+      ownInvoiceHold,
       cabinetUrl,
       comment,
       game,
@@ -2037,7 +2067,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const primaryButtonLabel = alreadyJoined ? "Открыть игру" : joinButtonLabel;
 
   const matrixJoin = import.meta.env.VITE_LK1_MATRIX_JOIN === "1";
-  const currentPayment = matrixJoin && splitPaymentGame && profile ? findMySplitPayment(game, profile) : null;
+  const currentPayment = splitPaymentGame && profile ? findMySplitPayment(game, profile) : null;
   return (
     <div data-matrix-route={matrixJoin ? "JOIN" : undefined} className="app-container game-container game-join-container">
       {matrixJoin && <style>{joinSkin}</style>}
@@ -2110,6 +2140,12 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               ? "Проверяем ограничения..."
               : "Проверить присоединение без записи"}
           </button>
+        ) : ownInvoiceHold && !alreadyJoined ? (
+          heldInvoiceUrl(invoiceHolds, profile?.id, currentPayment, currentPayment) ? (
+            <button type="button" className="section-cta" disabled={!canPrimaryAction}
+              onClick={() => { void submitDecision("join"); }}>Оплатить</button>
+          ) :
+          <p role="status">Если ссылка на оплату не появилась, напишите в поддержку. Повторно записываться не нужно.</p>
         ) : matrixJoin && splitPaymentGame && !alreadyJoined ? (
           currentPayment && !isSplitPaymentInactiveStatus(currentPayment.status) ? (
             <button type="button" className="section-cta" disabled={!canPrimaryAction}
@@ -2123,7 +2159,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               count={splitShareCount} share={splitShareAmount}
               loading={splitSubscriptionsLoading} error={splitSubscriptionsError}
               disabled={!canPrimaryAction} busy={submitting === "join"}
-              full={(game.participants?.length ?? 0) >= resolveMaxPlayers(game)}
+              full={(game.participants?.length ?? 0) + invoiceHolds.filter(h =>
+                !game.participants?.some(p => normalizeComparableId(p.id) === h.id)).length >= resolveMaxPlayers(game)}
               onRefresh={() => { void loadSplitSubscriptionOptions().then(joinPricePreview.refresh); }}
               onJoin={(mode, id) => { void submitDecision("join", mode, id); }} />
           )
