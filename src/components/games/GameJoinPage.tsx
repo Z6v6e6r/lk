@@ -1,3 +1,4 @@
+import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED, ZAVIDOVO_CLOSED } from "../../utils/zavidovoBooking";
 import type { OfferCheck } from "./GamePaymentMatrix";
 import { JoinPaymentMatrix } from "./JoinPaymentMatrix";
 import joinSkin from "./booking-join.css?inline";
@@ -805,6 +806,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const [splitSubscriptionOptions, setSplitSubscriptionOptions] = useState<SplitJoinSubscriptionOption[]>([]);
   const [splitPaymentPromoConfig, setSplitPaymentPromoConfig] =
     useState<PadelSplitPaymentPromoConfig | null>(null);
+  const period = zavidovoPeriod(game?.booking?.studioId, game?.booking?.date);
+  const opening = period === "opening";
   const splitPricingGameId = game && isSplitPaymentGame(game) ? game.id : null;
   const subscriptionUsageShadowJoinPreview = useMemo(() => (
     game?.id
@@ -913,7 +916,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const splitOrdinaryPricing = useSplitOrdinaryPrice({
     booking: game?.booking ?? null,
     metadata: isRecord(game?.metadata) ? game.metadata : null,
-    splitPayment: splitPaymentForPricing,
+    splitPayment: opening ? null : splitPaymentForPricing,
     shareCount: splitPricingShareCount,
     // A subscription-organized game is priced by its campaign/CUP snapshot, not
     // by the plain court share, so the ordinary lookup must not override it.
@@ -1034,7 +1037,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       setSplitSubscriptionOptions([]);
       return;
     }
-    if (!game || !profile || !isSplitPaymentGame(game) || myDecision === "JOINED") {
+    if (period !== "ordinary" || !game || !profile || !isSplitPaymentGame(game) || myDecision === "JOINED") {
       setSplitSubscriptionsLoading(false);
       setSplitSubscriptionsError(null);
       setSplitSubscriptionOptions([]);
@@ -1115,7 +1118,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     } finally {
       if (isCurrent()) setSplitSubscriptionsLoading(false);
     }
-  }, [game, myDecision, profile, subscriptionUsageShadowEnabled]);
+  }, [period, game, myDecision, profile, subscriptionUsageShadowEnabled]);
 
   useEffect(() => {
     void loadSplitSubscriptionOptions();
@@ -1126,7 +1129,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     target: createJoinSubscriptionPriceTarget({ gameId: game?.id || null, date: game?.booking?.date || null,
       fromTime: game?.booking?.timeFrom || null, durationMinutes: game?.booking?.durationMinutes || 0 }),
     subscriptionIds: splitSubscriptionOptions.map(option => option.subscriptionId), actorId: profile?.id || null,
-    enabled: Boolean(game && isSplitPaymentGame(game) && myDecision !== "JOINED" && !submitting
+    enabled: Boolean(period === "ordinary" && game && isSplitPaymentGame(game) && myDecision !== "JOINED" && !submitting
       && !subscriptionUsageShadowEnabled && !splitSubscriptionsError), availabilityLoading: splitSubscriptionsLoading,
   });
 
@@ -1440,6 +1443,13 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           return;
         }
 
+        const currentPeriod = zavidovoPeriod(actualGame.booking?.studioId, actualGame.booking?.date);
+        if (currentPeriod !== period || currentPeriod === "closed" || (opening
+          && (explicitSplitPaymentMode !== "one_time" || !resolvedSplitOrdinaryShareAmount))) {
+          setDecisionError(currentPeriod === "closed" ? ZAVIDOVO_CLOSED : ZAVIDOVO_UNCONFIRMED);
+          setSubmitting(null);
+          return;
+        }
         if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
           const reservation = await apiCommandPadelGameRoster(actualGame.id, "JOIN_GAME");
           canonicalReservationId = reservation.data?.reservationId ?? null;
@@ -1916,6 +1926,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       window.location.href = buildCabinetGameUrl(cabinetUrl, actualGame.id);
     },
     [
+      period,
+      opening,
       joinPricePreview.bySubscriptionId,
       cabinetUrl,
       comment,
@@ -2008,10 +2020,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const alreadyJoined = myDecision === "JOINED";
   const splitPaymentGame = isSplitPaymentGame(game);
   const splitShareAmount = resolveSplitDisplayShareAmount({
-    promoShareAmount: resolvedSplitPromoShareAmount,
+    promoShareAmount: opening ? null : resolvedSplitPromoShareAmount,
     ordinaryShareAmount: resolvedSplitOrdinaryShareAmount,
     ordinaryStatus: splitOrdinaryPricing.status,
-    storedShareAmount: splitStoredShareAmount,
+    storedShareAmount: opening ? null : splitStoredShareAmount,
     storedIsCanonical: splitStoredPriceIsCanonical,
   });
   const splitShareCount = getSplitShareCount(game) ?? (resolveMaxPlayers(game) <= DEFAULT_SINGLES_MAX_PLAYERS ? 2 : 4);
@@ -2110,6 +2122,18 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               ? "Проверяем ограничения..."
               : "Проверить присоединение без записи"}
           </button>
+        ) : splitPaymentGame && !alreadyJoined && period !== "ordinary"
+          && !(profile && findMySplitPayment(game, profile)?.status === "PAYMENT_PENDING") ? (
+          <div className="game-join-split-pay-actions">
+            <p role="status">{period === "closed" ? ZAVIDOVO_CLOSED
+              : splitOrdinaryPricing.status === "pending" ? "Проверяем стоимость…"
+              : splitShareAmount ? ZAVIDOVO_NOTICE : ZAVIDOVO_UNCONFIRMED}</p>
+            <button type="button" className="game-join-split-pay-option game-join-split-pay-option-primary"
+              disabled={!opening || !canPrimaryAction || !splitShareAmount || (game.participants?.length ?? 0) >= resolveMaxPlayers(game)}
+              onClick={() => { void submitDecision("join", "one_time"); }}>
+              {splitJoinOneTimeLabel}
+            </button>
+          </div>
         ) : matrixJoin && splitPaymentGame && !alreadyJoined ? (
           currentPayment && !isSplitPaymentInactiveStatus(currentPayment.status) ? (
             <button type="button" className="section-cta" disabled={!canPrimaryAction}

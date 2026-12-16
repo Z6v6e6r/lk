@@ -1,3 +1,4 @@
+import { zavidovoCheckoutMatches, zavidovoNoDiscount, zavidovoPeriod, zavidovoCourt, zavidovoOpeningAmount, ZAVIDOVO_CLOSED, ZAVIDOVO_UNCONFIRMED } from "./zavidovoBooking";
 import { moscowBookingEndIso } from "./bookingEndTime";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
@@ -2133,6 +2134,8 @@ function extractStudioGameModes(payload: unknown, studioId?: string | null): Stu
       const id = pickString(item, ["id", "subServiceId", "serviceId", "uuid"]);
       if (!id) return null;
 
+      if (studioId === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9"
+        && id !== "24e07dde-f232-4a5a-a030-24813b1b81f7" && id !== "2618226d-2478-4b4a-9018-631416c7c66e") return null;
       const name = pickString(item, ["name", "title", "description"]) || "";
       const exerciseDirection = isRecord(item.exerciseDirection) ? item.exerciseDirection : null;
       const durationRaw =
@@ -9915,6 +9918,10 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
     };
   }
 
+  const period = zavidovoPeriod(studioId, fromDate);
+  if (period === "closed") {
+    return { data: null as number | null, error: { status: 409, message: ZAVIDOVO_CLOSED }, status: 409 as ApiStatus };
+  }
   const explicitMasterServiceId = params.masterServiceId?.trim() || null;
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
@@ -9989,6 +9996,16 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
     };
   }
 
+  if (period === "opening") {
+    const expected = zavidovoOpeningAmount(fromTime, toTime);
+    const service = zavidovoCourt(roomId);
+    const quote = service && isRecord(result.data) ? result.data[service] : null;
+    const actual = isRecord(quote) && (quote.to == null || quote.to === quote.from) ? quote.from : null;
+    if (masterServiceId !== "26c3e2b0-0269-4404-9a42-037d5d218a2b" || !service
+      || subServiceIds.length !== 1 || subServiceIds[0] !== service || expected === null || actual !== expected) {
+      return { data: null as number | null, error: { status: 409, message: ZAVIDOVO_UNCONFIRMED }, status: 409 as ApiStatus };
+    }
+  }
   const price =
     extractPriceAmountForSubServices(result.data, subServiceIds) ??
     extractPriceAmount(result.data);
@@ -10160,6 +10177,11 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     };
   }
 
+  const period = zavidovoPeriod(studioId, fromDate);
+  if (period === "closed" || (period === "opening" && promoCode)) {
+    const message = period === "closed" ? ZAVIDOVO_CLOSED : "При открытии Завидово промокоды не действуют.";
+    return { data: null as PaymentUrl | null, error: { status: 409, message }, status: 409 as ApiStatus };
+  }
   const explicitMasterServiceId = params.masterServiceId?.trim() || null;
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
@@ -10231,6 +10253,9 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
   const toDateTimeLocal = moscowBookingEndIso(fromDate, fromTime, toTime).slice(0, -6);
   const clientId = params.clientId?.trim() || null;
   let promoDiscountAmount: number | null = null;
+  if (period === "opening" && !clientId) {
+    return { data: null, error: { status: 409, message: ZAVIDOVO_UNCONFIRMED }, status: 409 as ApiStatus };
+  }
   if (clientId) {
     const discountsUrl =
       `${API_BASE}/end-user/api/v1/${TENANT_KEY}/promo/discounts`
@@ -10245,6 +10270,12 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
       discountsUrl,
       { method: "GET", auth: true, retries: 0 },
     );
+    if (period === "opening") {
+      const discounts = promoDiscountsResult.data;
+      if (promoDiscountsResult.error || !zavidovoNoDiscount(discounts)) {
+        return { data: null, error: { status: 409, message: ZAVIDOVO_UNCONFIRMED }, status: 409 as ApiStatus };
+      }
+    }
     if (!promoDiscountsResult.error && promoCode) {
       const promoSummary = extractPromoDiscountSummary(promoDiscountsResult.data);
       if (promoSummary) {
@@ -10303,13 +10334,13 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     {
       method: "POST",
       auth: true,
-      retries: 1,
+      retries: period === "opening" ? 0 : 1,
       body: JSON.stringify(primaryPayPayload),
     },
   );
 
   if (payResult.error) {
-    if (oneTimeIds.length > 0) {
+    if (period === "ordinary" && oneTimeIds.length > 0) {
       const primaryOneTimeId = oneTimeIds[0];
       const clientPhone = params.clientPhone?.trim() || null;
       const txPayloads: Record<string, unknown>[] = [
@@ -10398,7 +10429,12 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     promoDiscountAmount != null && latestPrice.data != null
       ? Math.max(latestPrice.data - promoDiscountAmount, 0)
       : null;
-  const toPay =
+  const openingAmount = period === "opening" ? latestPrice.data : null;
+  if (period === "opening" && !zavidovoCheckoutMatches(payResult.data, openingAmount)) {
+    return { data: null, status: 409 as ApiStatus, error: { status: 409,
+      message: "Сумма оплаты не подтверждена. Проверьте бронь в личном кабинете перед повторной попыткой." } };
+  }
+  const toPay = openingAmount ??
     extractPriceAmountForSubServices(payResult.data, subServiceIds) ??
     extractPriceAmount(payResult.data) ??
     discountedLatestPrice ??
@@ -10462,6 +10498,9 @@ export async function apiFetchMasterServiceTimeslots(
   signal?.throwIfAborted();
   const explicitMasterServiceId = options.masterServiceId?.trim() || null;
   const studioId = options.studioId?.trim() || null;
+  if (zavidovoPeriod(studioId, date) === "closed") {
+    return { data: [] as GameTimeSlot[], error: { status: 409, message: ZAVIDOVO_CLOSED }, status: 409 as ApiStatus };
+  }
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
       ? await resolveMasterServiceIdByStudio(studioId, signal)
@@ -10494,7 +10533,9 @@ export async function apiFetchMasterServiceTimeslots(
     isUuidLike(value),
   );
   const explicitPreferredSubServiceId = options.preferredSubServiceId?.trim() || null;
-  const cachedPreferredSubServiceId = studioId
+  const pinnedFormat = studioId === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9"
+    && (explicitPreferredIds.length > 0 || explicitPreferredSubServiceId);
+  const cachedPreferredSubServiceId = studioId && !pinnedFormat
     ? (masterServiceStudioPreferredSubServiceCache.get(cacheKey) ?? null)
     : null;
   const preferredSubServiceIds = uniqueIds([
@@ -10544,7 +10585,11 @@ export async function apiFetchMasterServiceTimeslots(
     };
   }
 
-  const items = extractMasterServiceTimeslotItems(result.data);
+  const items = extractMasterServiceTimeslotItems(result.data).filter(item => {
+    if (studioId !== "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9") return true;
+    return isRecord(item) && item.studioId === studioId && typeof item.timeFrom === "string"
+      && item.timeFrom.startsWith(date + "T") && (item.date == null || item.date === date);
+  });
   let parsed = items
     .map((item, index) => normalizeMasterServiceTimeslot(item, index))
     .filter((item): item is GameTimeSlot => item !== null);
@@ -10563,6 +10608,14 @@ export async function apiFetchMasterServiceTimeslots(
     parsed = parsed.filter((slot) => roomSet.has(slot.roomId));
   }
 
+  if (studioId === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9") {
+    parsed = parsed.flatMap(slot => {
+      const service = zavidovoCourt(slot.roomId);
+      if (!service || !preferredSubServiceIds.includes(service)
+        || (slot.subServiceIds.length && !slot.subServiceIds.includes(service))) return [];
+      return [{ ...slot, subServiceIds: [service] }];
+    });
+  }
   const unique = new Map<string, GameTimeSlot>();
   parsed.forEach((slot) => {
     const key = `${slot.date ?? date}-${slot.roomId}-${slot.time}`;

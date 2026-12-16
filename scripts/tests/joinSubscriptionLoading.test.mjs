@@ -10,8 +10,12 @@ const source = fs.readFileSync('src/components/games/GamesPage.tsx', 'utf8');
 const start = source.indexOf('  const canCurrentUserCheckSplitSubscriptionsInDetails =');
 const end = source.indexOf('  const shouldShowCurrentUserLeaveActionInDetails =', start);
 assert.ok(start > 0 && end > start);
+const periodStart = source.indexOf('  const joinPeriod =');
+const periodEnd = source.indexOf('  const detailsSplitOrdinaryPricing =', periodStart);
+assert.ok(periodStart > 0 && periodEnd > periodStart && periodEnd < start);
 const fixtureSource = `
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {zavidovoPeriod} from './src/utils/zavidovoBooking';
 import {useSubscriptionPricePreview} from './src/components/games/useSubscriptionPricePreview';
 import {createJoinSubscriptionPriceTarget} from './src/components/games/subscriptionPricePreview';
 const fetchJoinSubscriptions = () => globalThis.loadSubscriptions();
@@ -39,6 +43,7 @@ export function useFixture(props) {
  const [detailsSplitSubscriptions,setDetailsSplitSubscriptions]=useState([]);
  const [detailsSplitSubscriptionNamesById,setDetailsSplitSubscriptionNamesById]=useState({});
  const detailsSplitSubscriptionRequestRef=useRef(0);
+ ${source.slice(periodStart,periodEnd)}
  ${source.slice(start,end)}
  return {options:detailsSplitSubscriptionOptions,loading:detailsSplitSubscriptionsLoading,error:detailsSplitSubscriptionsError,
  canJoin:canCurrentUserJoinSplitGameInDetails,preview:detailsJoinPricePreview,retry:loadDetailsSplitSubscriptions};
@@ -171,4 +176,29 @@ test('pending retry stays bound to the game it was raised for',()=>{
  const gateStart=source.lastIndexOf('{detailsSplitJoinPending',renderStart);
  assert.ok(gateStart>0&&gateStart<renderStart);
  assert.match(source.slice(gateStart,renderStart),/detailsSplitJoinPending\.gameId === gameRecordId/);
+});
+
+test('Zavidovo clears stale subscription options while keeping the opening share payable', async () => {
+ const h = harness();
+ await h.resolve();
+ await h.advance(300);
+ assert.equal(h.result.options.length, 2);
+ const select = date => {
+  h.props.activeGameRecord.booking = { ...h.props.activeGameRecord.booking, date,
+   studioId: '35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9' };
+  h.render();
+ };
+ select('2026-12-25');
+ await h.advance(300);
+ assert.equal(h.result.options.length, 0);
+ assert.equal(h.result.canJoin, true);
+ assert.equal(h.subscriptions.length, 1);
+ assert.equal(h.previews.length, 1);
+ select('2026-12-19');
+ assert.equal(h.result.canJoin, false);
+ select('2026-12-26');
+ assert.equal(h.subscriptions.length, 2);
+ await h.resolve();
+ assert.equal(h.result.options.length, 2);
+ h.unmount();
 });
