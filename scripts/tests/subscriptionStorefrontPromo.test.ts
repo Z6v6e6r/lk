@@ -1776,3 +1776,32 @@ test('sub_hab managed coupon does not report paid without the exact server recei
   assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'paid');
   assert.equal(f.writes.length, 1);
 });
+
+test('Leto invoice requires an exact single reference and never equates the browser marker to issuance', async () => {
+  const offer = { ...storefrontCatalog.TRK_LETO_OFFER, saleEnabled: true };
+  const transactionId = '00000000-0000-4000-8000-000000000022';
+  const product = liveProductFixture('vsk', {
+    id: offer.productId, freezingDays: 0, validityMonths: null, renewalAvailable: false, timeLimitation: 'NONE',
+    availableTypes: [839, 1613, 2349].map(id => ({ id })),
+    availableDirections: [4588, 7291, 7608, 7610].map(id => ({ id })),
+  });
+  const create = () => zeroFixture({ TRK_LETO_OFFER: offer,
+    request: async (url: string) => ({ data: url.endsWith('/status') ? { transactionStatus: 'PAID' } : product }),
+  });
+  const positive = { transactionId, paid: false, toPay: 680000, paymentUrl: 'https://bank.example/zero' };
+  const quote = { priceMinor: 680000, activationDays: 0 };
+  for (const change of [{ transactionId: null }, { transactionId: 'other' }, { paid: true }, { toPay: 0, paid: true },
+    { toPay: 6800 }, { paymentUrl: null }, { id: 'foreign' }]) {
+    const f = create();
+    f.setResult({ data: { ...positive, ...change } });
+    await assert.rejects(f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote));
+    assert.equal(f.writes.length, 1);
+    await assert.rejects(f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote));
+    assert.equal(f.writes.length, 1);
+  }
+  const f = create();
+  f.setResult({ data: positive });
+  assert.equal((await f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote)).status, 'redirect');
+  assert.equal((await f.adapter.resumeZeroPayment(offer.key, fixturePhone, () => true, 'status-only')).status, 'pending');
+  assert.equal(f.writes.length, 1);
+});

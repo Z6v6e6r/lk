@@ -231,7 +231,7 @@ export function isSubHabRecoveryOffer(key: string): boolean {
 }
 
 export function usesStrictDirectCheckout(key: string): boolean {
-  return key === ORBIT_OFFER_KEY || isSubHabDirectCheckout(key);
+  return key === TRK_LETO_OFFER.key || key === ORBIT_OFFER_KEY || isSubHabDirectCheckout(key);
 }
 
 export function orbitSaleEnabled(): boolean {
@@ -464,9 +464,14 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
         const verifyInvoice = subHabDirect || isSubHabRecoveryOffer(key);
-        const legacySettled = !promoQuote && key !== ORBIT_OFFER_KEY && paid === true && toPay === 0;
+        const letoInvoiceInvalid = key === TRK_LETO_OFFER.key && (
+          !transactionId || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(transactionId)
+          || paid === true || !paymentUrl || price !== TRK_LETO_OFFER.priceMinor
+          || [result.data.id, result.data.transactionId].some(id => id != null && id !== transactionId)
+        );
+        const legacySettled = !promoQuote && key !== TRK_LETO_OFFER.key && key !== ORBIT_OFFER_KEY && paid === true && toPay === 0;
         const priceMismatch = toPay !== price && !legacySettled;
-        const unverifiedInvoice = priceMismatch || (verifyInvoice && (!transactionId || (paid === true && Boolean(paymentUrl))))
+        const unverifiedInvoice = letoInvoiceInvalid || priceMismatch || (verifyInvoice && (!transactionId || (paid === true && Boolean(paymentUrl))))
           || Boolean(promoQuote && price === 0 && paymentUrl);
         if (transactionId) {
           // Keep custody of an unverified invoice and block subsequent attempts to resume its link.
@@ -546,6 +551,8 @@ function matchesManagedAttempt(result: TournamentSubscriptionConfirmResult, atte
 
 /** Caller holds the same offer lock used by create/renewal. */
 async function confirmZeroPaymentOwned(key: string) {
+  // A local attempt or a transaction status is not proof of an issued entitlement.
+  if (key === TRK_LETO_OFFER.key) return { status: 'pending' as const, message: ZERO_PENDING_MESSAGE };
   const offer = resolveZeroOffer(key);
   const attempt = readAttempt(key);
   if (attempt?.state === 'paid') return { status: 'paid' as const, message: 'Оплата подтверждена. Подписка оформлена.' };
@@ -634,6 +641,7 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       if (shared?.kind !== 'ordinary' || !(shared.paymentRef === attempt.paymentRef
         || attempt.transactionId && shared.transactionId === attempt.transactionId)) return pending;
     }
+    if (key === TRK_LETO_OFFER.key && (!attempt.ownerBinding || attempt.state !== 'pending')) return pending;
     if (attempt.state === 'paid') return paid;
     const isOrbit = key === ORBIT_OFFER_KEY;
     const { transactionId, paymentRef, amountMinor } = attempt;
@@ -728,6 +736,12 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     if (!current() || !usesArchiveProof && state?.error) return pending;
     const transactionStatus = state?.error ? undefined : state?.data?.transactionStatus;
     if (transactionStatus === 'REFUND' || transactionStatus === 'REFUNDED') return pending;
+    if (key === TRK_LETO_OFFER.key) {
+      // Only the authenticated server can verify seller, receipt and issued subscription.
+      return transactionStatus === 'PAID'
+        ? { status: 'pending' as const, message: 'Платёж получен. Проверьте подписку в личном кабинете. Повторно платить не нужно.' }
+        : pending;
+    }
     if (transactionStatus === 'PAID') {
       saveAttempt({ ...attempt, state: 'paid' });
       return paid;

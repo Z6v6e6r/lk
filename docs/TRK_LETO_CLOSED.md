@@ -39,3 +39,36 @@ its lock and lease, verify both active-flow reads, the runtime, guard, worker st
 public bundles. Stop on any drift, payment availability or unexpected dispatch.
 Recovery requires the matching retained graph and worker together under the same
 reviewed procedure. Never restore an unrelated graph, issue refunds or delete rights.
+
+## Closed paid verification
+
+This follow-up runs after the first closed installation. Use a fresh private workspace,
+the exact live graph and the current installed worker. Build only with the following
+focused entry points. Never put the input files, receipts or runtime credentials in Git.
+
+    TRK_LETO_SOURCE="$SOURCE" node --test scripts/tests/trkLetoPayment.test.mjs
+    node scripts/prepare_trk_leto_paid.mjs "$SOURCE" "$NEW_DIRECTORY"
+    node scripts/prepare_trk_leto_paid_launcher.mjs "$SELECTOR" "$SOURCE" "$NEW_DIRECTORY/candidate.flow.json" "$NEW_DIRECTORY/selector.next"
+    node scripts/prepare_trk_leto_worker.mjs "$DETACHED_WORKER" "$MANIFEST_SHA" "$SOURCE" "$SHA" "$NEW_DIRECTORY/candidate.flow.json" "$COMMIT" "$NEW_WORKER"
+
+Only the two booking routers and the preview router change. No new endpoints,
+startup hooks, writes or background scans. An authenticated identity triggers two
+server reads. The complete first page of the actor's Viva subscriptions must prove a
+unique active instance, then its transaction must prove the expected product, client,
+network seller, amount, confirmed online card payment and matching completed fiscal
+sale receipt. Pages above 200 or multiple candidate instances in preview fail closed.
+No local paid marker, unauthenticated input or community role can satisfy the check.
+Only transient identity fields are kept between reads. No receipt body goes into
+the booking ledger. The transaction ID is part of the future booking fingerprint.
+
+Sales and benefit activation are separate holds. The deployed verifier can read and
+reject while closed. Keep letoBenefitsEnabled and saleEnabled false. The future
+pre-write path repeats the reads and compares the binding. The prepared storefront
+also rejects inconsistent invoices and does not announce issuance on browser state.
+Its status-only return still needs a live account-bound confirmation before a fully
+automatic success screen or retry can be enabled. Do not clear an ambiguous attempt.
+
+Before opening, verify the approved merchant and checkout location, external
+availability, first activation, the actual paid receipt and idempotent issuance, and
+test a refund without reusing a stale right. A separate decision is required for
+opening sales, changing Viva settings, publishing the page or executing transactions.
