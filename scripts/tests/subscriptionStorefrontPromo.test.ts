@@ -1788,6 +1788,22 @@ test('RA Boost and Residency coupons save the same invoice as regular checkout a
     let lookups = 0;
     const f = zeroFixture({
       SUB_HAB_RECOVERY_ENABLED: true,
+      usesInvoiceJournal: (k:string) => k === 'residency',
+      checkoutSessionToken: () => 'synthetic', checkoutTransportMatches: () => true,
+      recordOrdinarySubscriptionAttempt: async (_:string, _phone:string, evidence:object) => {
+        f.stored.set('fixture:'+'a'.repeat(64), JSON.stringify({kind:'ordinary',...evidence}));
+      },
+      storefrontInvoice: async (attempt:any, actual:string, _token:string, current:()=>boolean, create:any) => {
+        assert.equal(current(),true);
+        assert.equal(actual,RESIDENCY_PRODUCT_ID);
+        assert.equal(attempt.amountMinor,coupon.toPayMinor);
+        f.writes.push([actual,fixturePhone,{promoCode:create.promoCode,successUrl:create.returnUrl}]);
+        return tx;
+      },
+      readCreatedInvoice: async (_key:string, actual:string, id:string, amount:number, _token:string, current:()=>boolean) => {
+        assert.equal(current(),true);assert.equal(actual,productId);assert.equal(id,tx);assert.equal(amount,coupon.toPayMinor);
+        return { status:'redirect',paymentUrl };
+      },
       isSubHabDirectRecoveryProduct: (candidate: string) => candidate === productId,
       readSubHabCheckoutState: async (actualProduct: string, actualTx: string, amount: number, current: () => boolean) => {
         assert.equal(actualProduct, productId);

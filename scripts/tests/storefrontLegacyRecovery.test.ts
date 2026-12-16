@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
 import ts from 'typescript';
-import { parseZeroAttempt } from '../../src/components/subscription-storefront/zeroCheckoutCustody.ts';
+import { hasVerifiedCheckoutReset, parseZeroAttempt } from '../../src/components/subscription-storefront/zeroCheckoutCustody.ts';
 
-const source = fs
-  .readFileSync('src/components/subscription-storefront/checkoutRecovery.ts', 'utf8')
+const source = ['storefrontInvoice','invoiceStatus','checkoutRecovery'].map(file =>
+  fs.readFileSync('src/components/subscription-storefront/' + file + '.ts', 'utf8')).join('\n')
   .replace(/^import .*$/gm, '');
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -25,6 +25,9 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
   const lookups: unknown[] = [];
   let lookupResult: unknown = { action: 'lookup', productId: 'synthetic', transactionId: id };
   let afterLookup = () => {};
+  let monthly: Record<string,unknown> = {};
+  let receipt: unknown = null;
+  let confirmations=0;
   const target = { counterKey, directProductId: 'synthetic' };
   let session = 'fixture',
     change = () => {},
@@ -59,7 +62,10 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
     IS_DEV_RELEASE_CHANNEL: false,
     SERV2: 'https://fixture.invalid/seliger',
     RA_BOOST_PRODUCT_ID: 'synthetic',
-    parseZeroAttempt,
+    parseZeroAttempt, hasVerifiedCheckoutReset,
+    apiConfirmTournamentSubscriptionPurchase: async (ref:string) => {
+      assert.equal(ref,'zero-'+id);confirmations++;return {data:receipt};
+    },
     resolveZeroOffer: () => ({ target, liveProductId: 'synthetic' }),
     isSubHabRecoveryOffer: () => true,
     resolveStorefrontPromoTarget: () => (['ra-boost', 'residency'].includes(offer) ? null : target),
@@ -79,13 +85,19 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
         afterLookup();
         return { status: 200, json: async () => lookupResult };
       }
+      if (url === 'https://padlhub.su/api/subscriptions/checkout-invoice') {
+        assert.equal((opts.headers as Record<string,string>)['Idempotency-Key'],body.paymentRef);
+        assert.equal(opts.redirect,'error');assert.equal(opts.credentials,'omit');
+        assert.equal(body.action,'lookup');lookups.push(body);afterLookup();
+        return { status:200,json:async()=>lookupResult };
+      }
       assert.equal(url, 'https://padlhub.su/api/subscriptions/checkout-status');
       calls.push(body);
       change();
       return {
         status: 200,
         json: async () => ({
-          ...body,
+          ...body, ...monthly,
           state,
           productId: 'synthetic',
           amountMinor: offer === 'ra-boost' ? 880000 : 2380000,
@@ -105,6 +117,8 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
     store,
     calls,
     lookups,
+    monthly:(released:boolean,proof?:unknown)=>{monthly={monthlyOwner:true,reservationReleased:released};receipt=proof},
+    confirmations:()=>confirmations,
     lookup: (result: unknown) => { lookupResult = result; },
     onLookup: (run: () => void) => { afterLookup = run; },
     locks,
@@ -341,4 +355,78 @@ test('legacy RA active cannot resume, missing account binding cannot be inferred
   unknown.store.set(key, JSON.stringify(data));
   assert.equal((await unknown.run()).status, 'pending');
   assert.equal(unknown.calls.length, 0);
+});
+
+test('all four direct offers recover by the original ref before a separate CUP decision; never create on retry',async()=>{
+  for(const key of ['residency','ra','energy5','friendship-two-hours']){
+    const attempt={...withoutId,key,amountMinor:2380000};
+    const request={version:1,offer:key,paymentRef:attempt.paymentRef,amountMinor:attempt.amountMinor};
+    const result={...request,productId:'synthetic',transactionId:id};
+    for(const mode of ['active','closed','wrong-ref','wrong-product','changed','unknown','link','saved']){
+      const f=fixture(mode==='closed'?'closed':'active',key);
+      f.store.set('padlhub_zero_checkout_attempt_v1:'+key,JSON.stringify({...attempt,...(mode==='saved'?{transactionId:id}:{})}));
+      f.store.set(mine,JSON.stringify({kind:'ordinary',paymentRef:attempt.paymentRef}));
+      f.lookup(mode==='unknown'?null:mode==='wrong-ref'?{...result,paymentRef:'zero-'+id.slice(0,-1)+'7'}:
+        mode==='wrong-product'?{...result,productId:'another'}:mode==='link'?{...result,paymentUrl:'https://fixture.invalid'}:result);
+      if(mode==='changed')f.onLookup(f.switch);
+      const actual=await f.run(true);
+      assert.equal(actual.status,mode==='closed'?'restart':['active','saved'].includes(mode)?'redirect':'pending');
+      assert.deepEqual(f.lookups,mode==='saved'?[]:[{...request,action:'lookup'}]);
+      assert.equal(f.calls.length,['closed','active','saved'].includes(mode)?1:0);
+      assert.equal(f.store.size,mode==='closed'?0:2);
+    }
+  }
+});
+
+test('one hour only clears after exact owner receipt or CUP proof of canonical release',async()=>{
+  for(const mode of ['unknown','other','released','receipt']){
+    const f=fixture('closed','friendship','friendship');
+    const attempt={...withoutId,key:'friendship',amountMinor:2380000};
+    f.store.set('padlhub_zero_checkout_attempt_v1:friendship',JSON.stringify(attempt));
+    f.store.set(mine,JSON.stringify({kind:'ordinary',paymentRef:attempt.paymentRef,counterKey:'friendship',annual:false}));
+    f.monthly(mode==='released',mode==='unknown'?null:{paymentRef:attempt.paymentRef,counterKey:'friendship',status:'FAILED',
+      failed:true,paid:false,paymentUrl:null,transactionId:mode==='other'?'another':id,
+      checkoutReset:{version:1,state:'PROVIDER_EXPIRED_UNPAID',paymentRef:attempt.paymentRef,transactionId:id,operationId:id,
+        closureKind:'PROVIDER_CARD_EXPIRED_UNPAID',expireAcknowledged:false,terminalCardStatus:'REJECTED',declineOutcome:'EXPIRED',
+        paymentIdSha256:'1'.repeat(64),paymentUrlSha256:'a'.repeat(64),verifiedAt:new Date().toISOString()}});
+    const cleared=mode==='released'||mode==='receipt';
+    assert.equal((await f.run()).status,cleared?'restart':'pending');
+    assert.equal(f.store.size,cleared?0:2);
+    assert.equal(f.confirmations(),mode==='released'?0:1);
+  }
+});
+
+test('create transport accepts only a bound invoice or an explicit pre-dispatch refusal', async () => {
+  const api = {} as typeof import('../../src/components/subscription-storefront/storefrontInvoice');
+  const attempt = { key: 'ra', paymentRef: 'zero-' + id, amountMinor: 79000 };
+  const expected = { version: 1, offer: attempt.key, paymentRef: attempt.paymentRef, amountMinor: attempt.amountMinor };
+  const create = { returnUrl: 'https://padlhub.ru/sub_hab?phCheckoutReturn=ra' };
+  const invoice = { ...expected, productId: 'fixture', transactionId: id };
+  const refusal = { offer: 'ra', paymentRef: attempt.paymentRef, code: 'INVOICE_QUOTE_UNVERIFIED', providerAttempted: false };
+  let reply: unknown = invoice, current = true, refused = 0, requests = 0;
+  vm.runInNewContext(compiled, {
+    exports: api, IS_DEV_RELEASE_CHANNEL: false, AbortController, setTimeout, clearTimeout,
+    fetch: async (url: string, opts: RequestInit) => {
+      requests++;
+      assert.equal(url, 'https://padlhub.su/api/subscriptions/checkout-invoice');
+      assert.equal(opts.redirect, 'error');
+      assert.equal((opts.headers as Record<string,string>)['Idempotency-Key'], attempt.paymentRef);
+      assert.deepEqual(JSON.parse(String(opts.body)), {...expected, action:'create', ...create});
+      if (reply === null) throw Error('lost response');
+      return { status: 200, json: async () => reply };
+    },
+  });
+  const run = () => api.storefrontInvoice(attempt,'fixture','synthetic',()=>current,create,()=>refused++);
+  assert.equal(await run(),id);
+  for (reply of [null,{...invoice, amountMinor:1},{...invoice,extra:true},
+    {...refusal,providerAttempted:true},{...refusal,paymentRef:'other'},{...refusal,offer:'other'}]) {
+    assert.equal(await run(),null);
+  }
+  assert.equal(refused,0);
+  reply = refusal;
+  assert.equal(await run(),null);
+  assert.equal(refused,1);
+  current = false;
+  assert.equal(await run(),null);
+  assert.equal(requests,8);
 });

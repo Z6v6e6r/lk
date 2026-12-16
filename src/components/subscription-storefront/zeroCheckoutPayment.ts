@@ -1,3 +1,6 @@
+import { readCreatedInvoice } from './invoiceStatus';
+import { storefrontInvoice, usesInvoiceJournal } from './storefrontInvoice';
+import { checkoutSessionToken, checkoutTransportMatches } from './zeroCheckoutSession';
 import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState, readStorefrontCheckoutClosure } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
@@ -461,6 +464,34 @@ async function createZeroPaymentAttempt(key: string, phone: string, expectedPric
       const target = offer.target;
       const directProductId = offer.liveProductId || target?.directProductId;
       if (directProductId) {
+        if (SUB_HAB_RECOVERY_ENABLED && isSubHabRecoveryOffer(key) && key !== 'ra-boost' &&
+            !IS_DEV_RELEASE_CHANNEL && usesInvoiceJournal(key)) {
+          const token = checkoutSessionToken();
+          const ownKey = await subscriptionPromoAttemptKey(directProductId, phone);
+          const active = () => canProceed() && !!token && checkoutSessionToken() === token && checkoutTransportMatches(token);
+          const bound = () => active() && window.localStorage.getItem(ATTEMPT_PREFIX + key) === JSON.stringify(attempt)
+            && window.localStorage.getItem(ownKey) === JSON.stringify({kind:'ordinary',paymentRef:attempt.paymentRef});
+          if (!token || !bound()) throw new Error('Checkout changed');
+          const transactionId = await storefrontInvoice(attempt,directProductId,token,bound,
+            {returnUrl,...(promoQuote ? {promoCode:promoQuote.promoCode.trim()} : {})}, () => {
+              if (!bound()) return;
+              window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+              window.localStorage.removeItem(ownKey);
+              rejectedBeforeCreate = true;
+            });
+          if (rejectedBeforeCreate) throw new StorefrontPaymentError('Счёт не создан. Обновите страницу и проверьте условия покупки.');
+          if (!transactionId || !bound()) throw new Error('Unknown invoice');
+          const saved = {...attempt,transactionId};
+          saveAttempt(saved);
+          await recordOrdinarySubscriptionAttempt(directProductId,phone,{transactionId,paymentRef:attempt.paymentRef});
+          const current = () => active() && window.localStorage.getItem(ATTEMPT_PREFIX + key) === JSON.stringify(saved)
+            && window.localStorage.getItem(ownKey) === JSON.stringify({kind:'ordinary',transactionId,paymentRef:attempt.paymentRef});
+          const outcome = await readCreatedInvoice(key,directProductId,transactionId,price,token,current);
+          if (!current()) throw new Error('Checkout changed');
+          if (outcome.status === 'redirect') return {status:'redirect' as const,paymentUrl:outcome.paymentUrl};
+          if (outcome.status === 'paid') return {status:'settled' as const,message:outcome.message};
+          return {status:'pending' as const,message:outcome.message};
+        }
         const result = await apiBuySubscroption(directProductId, phone, {
           baseRedirectUrl: returnUrl, successUrl: returnUrl, failUrl: returnUrl, retries: 0,
           ...(directProductId === RA_BOOST_PRODUCT_ID ? { expectedAmountMinor: price } : {}),

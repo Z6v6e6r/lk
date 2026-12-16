@@ -131,7 +131,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         && (!verifyExistingPayment || !!session && !document.hidden)
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
       if (verifyExistingPayment && subHabRecovery && !cancel) {
-        const result=await withZeroDeadline(recoverInvoice(offerKey,phone,canProceed,reopen && !automatic));
+        const result=await withZeroDeadline(recoverInvoice(offerKey,phone,canProceed,reopen && !automatic), RA_BOOST_CREATE_DEADLINE_MS);
         if (!canProceed()) return;
         if (result.status==='redirect') {
           window.location.assign(result.paymentUrl);
@@ -151,7 +151,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
         ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : resuming || reopen ? 'resume' : 'status-only'))
         : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote),
-          offerKey === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
+          offerKey === 'ra-boost' || subHabRecovery ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
       if (!canProceed()) return;
       if (subHabRecovery && (result.status === 'restart' || result.status === 'paid')) clearSubHabCheckoutReturn(offerKey);
       if (result.status === 'restart' && automatic && fast && !checkingDirectPayment && !subHabRecovery) {

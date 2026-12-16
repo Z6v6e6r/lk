@@ -1,3 +1,4 @@
+import { storefrontInvoice, usesInvoiceJournal } from './storefrontInvoice';
 import { IS_DEV_RELEASE_CHANNEL, SERV2 } from '../../consts/api_config';
 import { RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import { accountAttemptKeys } from './promoCodeAttempt';
@@ -5,29 +6,11 @@ import { checkoutSessionToken, checkoutTransportMatches } from './zeroCheckoutSe
 import { parseZeroAttempt } from './zeroCheckoutCustody';
 import { isSubHabRecoveryOffer, resolveZeroOffer } from './zeroCheckoutPayment';
 import { resolveStorefrontPromoTarget } from './payment';
-import { readStorefrontCheckoutClosure } from './directCheckoutRecovery';
+import { uuid, idle, read, retry, type Input, type Result } from './invoiceStatus';
+export { retry };
 
 const legacyKey = 'padlhub_tournament_subscription_pending_refs';
 const prefix = 'padlhub_zero_checkout_attempt_v1:';
-const uuid = (v: unknown): v is string =>
-  typeof v === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
-export const retry = {
-  status: 'pending' as const,
-  message: 'Не удалось подтвердить оплату. Проверьте статус ещё раз.',
-};
-const cleared = { status: 'restart' as const, message: 'Срок счёта истёк. Списания не было.' };
-const idle = { status: 'idle' as const, message: '' };
-const paid = { status: 'paid' as const, message: 'Оплата подтверждена. Подписка в личном кабинете.' };
-const active = { status: 'active' as const, message: 'Можно продолжить оплату по прежнему счёту.' };
-type Input = { offer: string; paymentRef?: string; transactionId?: string; amountMinor?: number };
-type Result =
-  | typeof retry
-  | typeof cleared
-  | typeof idle
-  | typeof paid
-  | typeof active
-  | { status: 'pending'; message: string }
-  | { status: 'redirect'; paymentUrl: string };
 type Legacy = { counterKey?: string; paymentRef?: string; transactionId?: string; planId?: string };
 
 // A lost purchase response can leave both account-bound markers without the provider ID.
@@ -52,83 +35,6 @@ async function lookupRaBoostOrder(token: string, current: () => boolean): Promis
       uuid(row.transactionId) && Object.keys(row).length === 3 ? row.transactionId : null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function read(
-  input: Input,
-  productId: string,
-  token: string,
-  resume: boolean,
-  current: () => boolean
-): Promise<Result> {
-  if (!current() || IS_DEV_RELEASE_CHANNEL) return retry;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15500);
-  try {
-    const response = await fetch('https://padlhub.su/api/subscriptions/checkout-status', {
-      method: 'POST',
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-      body: JSON.stringify({ version: 1, ...input, resume }),
-    });
-    if (!current() || response.status !== 200) return retry;
-    const r = await response.json();
-    if (
-      !current() ||
-      r?.version !== 1 ||
-      r.offer !== input.offer ||
-      r.productId !== productId ||
-      r.paymentRef !== input.paymentRef ||
-      !uuid(r.transactionId) ||
-      (input.transactionId !== undefined && r.transactionId !== input.transactionId) ||
-      !Number.isSafeInteger(r.amountMinor) ||
-      r.amountMinor < 0 ||
-      (input.amountMinor !== undefined && r.amountMinor !== input.amountMinor) ||
-      !(Math.abs(Date.now() - Date.parse(r.checkedAt)) < 120000)
-    )
-      return retry;
-    if (r.state === 'active' && Date.parse(r.expiresAt) > Date.now()) {
-      if (!resume) return active;
-      if (
-        typeof r.paymentUrl === 'string' &&
-        /^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]{1,4032}$/.test(r.paymentUrl)
-      )
-        return { status: 'redirect', paymentUrl: r.paymentUrl };
-    }
-    if (r.paymentUrl !== undefined) return retry;
-    if (r.state === 'paid') return paid;
-    if (r.state === 'paid-review')
-      return {
-        status: 'pending',
-        message: 'Оплата получена. Проверяем выдачу подписки. Повторно платить не нужно.',
-      };
-    if (r.state === 'review')
-      return {
-        status: 'pending',
-        message: 'Срок счёта истёк. Проверяем статус платежа. Повторно платить не нужно.',
-      };
-    if (r.state !== 'closed' || r.amountMinor <= 0) return retry;
-    // The existing owner must acknowledge release of a managed monthly hold.
-    if (input.paymentRef?.startsWith('zero-') || (!input.paymentRef && input.offer !== 'friendship')) {
-      const proof = await readStorefrontCheckoutClosure(
-        {
-          productId,
-          transactionId: r.transactionId,
-          ...(input.paymentRef ? { paymentRef: input.paymentRef } : {}),
-          amountMinor: r.amountMinor,
-          action: 'status',
-        },
-        current
-      );
-      if (!current() || proof?.state !== 'closed') return retry;
-    }
-    return cleared;
   } finally {
     clearTimeout(timer);
   }
@@ -261,6 +167,12 @@ export async function recoverInvoice(
           Object.keys(shared).length === 2) {
           id = await lookupRaBoostOrder(token, current);
           if (!current() || !uuid(id)) return retry;
+        }
+        if (id === undefined && key !== 'ra-boost' && key !== 'friendship' &&
+          attempt.state === 'pending' && attempt.ownerBinding === own && !rows.length &&
+          attempt.amountMinor !== undefined && shared?.kind === 'ordinary' &&
+          shared.paymentRef === attempt.paymentRef && Object.keys(shared).length === 2 && usesInvoiceJournal(key)) {
+          id = (await storefrontInvoice(attempt, productId, token, current)) ?? undefined;
         }
         if (!uuid(id) && key !== 'friendship') return retry;
         input = {
