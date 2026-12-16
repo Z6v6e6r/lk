@@ -1793,7 +1793,7 @@ test('RA Boost and Residency coupons save the same invoice as regular checkout a
       recordOrdinarySubscriptionAttempt: async (_:string, _phone:string, evidence:object) => {
         f.stored.set('fixture:'+'a'.repeat(64), JSON.stringify({kind:'ordinary',...evidence}));
       },
-      storefrontInvoice: async (attempt:any, actual:string, _token:string, current:()=>boolean, create:any) => {
+      storefrontInvoice: async (attempt:{amountMinor?:number}, actual:string, _token:string, current:()=>boolean, create:{promoCode?:string;returnUrl:string}) => {
         assert.equal(current(),true);
         assert.equal(actual,RESIDENCY_PRODUCT_ID);
         assert.equal(attempt.amountMinor,coupon.toPayMinor);

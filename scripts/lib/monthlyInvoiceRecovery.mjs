@@ -14,7 +14,8 @@ export function monthlyPollRecovery(source) {
 
 // Only a GET of the transaction already claimed by the ledger may complete a partial observation.
 // WAITING is permitted for an active card only. Never change the expiry verifier's contract.
-function monthlyInvoiceReadback(operation, t, now) {
+// These helpers are defined by the containing Node-RED function.
+const readbackSource = String.raw`function monthlyInvoiceReadback(operation, t, now) {
   const r = operation.request;
   if (!dcrManagedEnabled() || r.productId !== DCR_MONTHLY_FRIENDSHIP || !dcrUUID(operation.transactionId)
     || t?.id !== operation.transactionId || (t.transactionUuid != null && t.transactionUuid !== t.id)
@@ -34,11 +35,11 @@ function monthlyInvoiceReadback(operation, t, now) {
   if (!dcrUnpaidInvoice(invoice,{id:r.clientId,phone:dcrPhone(r.clientPhone)},now,r.productId,true,active,r.amountMinor)) return null;
   return {statusCode:200, transactionId:t.id, amountMinor:t.toPay, paymentUrl:t.cardPaymentInfo.paymentUrl,
     expiresAt:new Date(Date.parse(t.paymentDueDate)).toISOString()};
-}
+}`;
 
 export function monthlyAtomicRecovery(source) {
   let s = replaceOnce(source, 'function proveMonthlyFriendshipExpiry(',
-    monthlyInvoiceReadback.toString() + '\nfunction proveMonthlyFriendshipExpiry(');
+    readbackSource + '\nfunction proveMonthlyFriendshipExpiry(');
   // Persist the original partial evidence first. The projection makes a failed GET recoverable by ref.
   const reply = 'return reply(null, 200, ctx.monthlyOperation);';
   s = replaceOnce(s, reply, `const op = ctx.monthlyOperation;
