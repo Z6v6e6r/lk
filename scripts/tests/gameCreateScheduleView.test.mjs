@@ -1,3 +1,4 @@
+import { bookingStation } from "../../src/components/games/bookingStations.ts";
 import {
   wholeLevels,
   changeQuarterRange,
@@ -45,6 +46,20 @@ test("CREATE shows a closed club but cannot select it and preserves distinct cit
   assert.match(html, /Скоро открытие/);
   assert.match(html, /панорамик: 2/);
   assert.equal((html.match(/aria-expanded="true"/g) ?? []).length, 2);
+});
+
+test("Sochi stays visible but cannot start a booking, without changing the source", () => {
+  const sochi = { id: "233c1405-1eac-40de-8ec6-1cf7e24c9276", name: "Сочи", isActive: true };
+  const zavidovo = { id: "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9", name: "Завидово", isActive: true };
+  const html = render(ClubPicker, {
+    search: "",
+    cities: [["Завидово", [bookingStation(zavidovo)]], ["Сириус", [bookingStation(sochi)]]],
+  });
+  assert.match(html, /aria-label="Сочи"[^>]+disabled/);
+  assert.match(html, /Бронирование недоступно/);
+  assert.doesNotMatch(html, /Скоро открытие|aria-label="Завидово"[^>]+disabled/);
+  assert.equal(sochi.isActive, true);
+  assert.equal(bookingStation(zavidovo), zavidovo);
 });
 
 const schedule = {

@@ -120,7 +120,13 @@
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.composite-create__station-button:hover,
+.composite-create__station-button:disabled {
+  cursor: not-allowed;
+  color: #656070;
+  background: #f4f3f6;
+}
+
+.composite-create__station-button:hover:not(:disabled),
 .composite-create__date-button:hover,
 .composite-create__duration-button:hover,
 .composite-create__candidate:hover {

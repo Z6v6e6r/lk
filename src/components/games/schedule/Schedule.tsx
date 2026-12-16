@@ -1,3 +1,4 @@
+import { inactiveBookingLabel } from "../bookingStations";
 import {
   LEVELS,
   QUARTERS_PER_LEVEL,
@@ -153,7 +154,7 @@ export function ScheduleHeader({
 }
 
 function stationDetails(studio: Studio) {
-  if (studio.isActive === false) return "Скоро открытие";
+  if (studio.isActive === false) return inactiveBookingLabel(studio.id);
   return [
     studio.panoramicCourtsCount && "панорамик: " + studio.panoramicCourtsCount,
     studio.singleCourtsCount && "сингл: " + studio.singleCourtsCount,
