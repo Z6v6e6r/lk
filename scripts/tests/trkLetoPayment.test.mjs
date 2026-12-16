@@ -7,8 +7,10 @@ import { booking, product } from '../prepare_trk_leto.mjs';
 
 const api = letoPayment();
 const fixtureId = n => '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
-const actor = fixtureId(1), id = fixtureId(2), transaction = fixtureId(3), seller = 'a905ae22-981e-4fdc-8d70-1232c9647d63';
-const studio = '1ea77cbf-bc36-49a1-96d6-f35c216a409b';
+const actor = fixtureId(1), id = fixtureId(2), transaction = fixtureId(3), seller = 'c10a9972-c8dd-43c3-beaa-b1672856ad9f';
+const studio = '3266d827-2662-4540-9376-daac10f3875e';
+const piterSeller = 'a905ae22-981e-4fdc-8d70-1232c9647d63';
+const piterStudio = '1ea77cbf-bc36-49a1-96d6-f35c216a409b';
 const tenantKey = 'iSkq6G';
 const identity = { actorClientId:actor, tenantKey, subscriptionId:id, productId:product, name:'fixture' };
 const now = Date.parse('2030-01-03T11:00:00Z');
@@ -52,13 +54,42 @@ test('Reject partial, ambiguous, inactive, refunded, gifted and cross-owner hold
     assert.equal(api.instance(identity,id,{...page,content:[{...right,...diff}]},now),null);
   }
 });
+test('Only missing receipt metadata is optional. Reject conflicting data from either GET',()=>{
+  const minimal = {id:receipt.id,type:'SUBSCRIPTION_SELL',status:'done',total:680000};
+  const link = r=>api.instance(identity,id,{...page,content:[{...right,receipts:[r]}]},now);
+  const check = (a,b,extra={})=>api.confirm(identity,id,link(a),{...tx,receipts:[b],...extra},now+1);
+  for(const copy of [minimal,{...minimal,organizationId:null,fnNumber:null,fiscalDocumentNumber:null,
+    fiscalDocumentAttribute:null},{...minimal,fnNumber:'123'},receipt]){
+    const proof=check(copy,copy);
+    assert(api.valid(proof,identity,id,now+2));
+    assert(!('fiscalValues' in proof));
+  }
+  assert(check(receipt,minimal));
+  assert(check(minimal,receipt));
+  for (const diff of [{organizationId:piterSeller},{paymentStudioId:piterStudio},{sellerOrganization:{id:piterSeller}},
+    {product:{uuid:fixtureId(9)}},{paymentOrganization:{uuid:piterSeller}},{paymentStudio:{organization:{uuid:piterSeller}}},
+    {clientId:fixtureId(9)},{transactionUuid:fixtureId(9)},{transaction:{uuid:fixtureId(9)}},{receiptId:fixtureId(9)},
+    {errorCode:'FAILED'},{errorRetryable:true},{receiptPending:true},{status:'new'},{type:'SUBSCRIPTION_REFUND'},
+    {total:679999},{refunded:true},{fnNumber:'bad'},{fiscalDocumentNumber:0},{fiscalDocumentAttribute:'?'}]){
+    const invalid={...minimal,...diff};
+    assert.equal(check(invalid,minimal),null);
+    assert.equal(check(minimal,invalid),null);
+  }
+  assert.equal(check(receipt,{...receipt,fnNumber:'456'}),null);
+  for(const k of ['id','type','status','total']) assert.equal(check(minimal,{...minimal,[k]:undefined}),null);
+  for(const diff of [{organization:{id:piterSeller}},{paymentStudio:{id:piterStudio}},
+    {organization:null},{paymentStudio:null},{status:'UNPAID'},{transactionRefunds:[{}]},
+    {cardPaymentInfo:{status:'REJECTED'}},{paymentStudio:{id:studio,organizationId:piterSeller}},
+    {cardPaymentInfo:{status:'CONFIRMED',clientId:fixtureId(9)}},{cardPaymentInfo:{status:'CONFIRMED',transactionId:fixtureId(8)}}])
+    assert.equal(check(minimal,minimal,diff),null);
+});
 test('Fail closed on payment, receipt, seller or response provenance drift',()=>{
   const link=api.instance(identity,id,page,now);
   const badReceipt=diff=>({receipts:[{...receipt,...diff}]});
   const badLine=diff=>({products:[{...tx.products[0],...diff}]});
   for (const diff of [{organization:{id:fixtureId(87)}},{paymentStudio:null},{paymentStudio:{id:fixtureId(8)}},
     {paymentStudioId:fixtureId(9)},{paymentStudio:{id:studio,organizationId:fixtureId(8)}},
-    badReceipt({organizationId:undefined,paymentOrganizationId:seller}),badReceipt({merchantOrganizationId:fixtureId(9)}),badReceipt({organizationId:undefined}),badReceipt({organization:{id:fixtureId(9)}}),badReceipt({fnNumber:null}),
+    badReceipt({merchantOrganizationId:fixtureId(9)}),badReceipt({organization:{id:fixtureId(9)}}),
     {status:'UNPAID'},{paid:false},{isPaid:false},{refundDate:'2030-01-03'},{transactionUuid:fixtureId(9)},
     {organization:{id:seller,currency:'USD'}},{paymentLegs:[{...tx.paymentLegs[0],status:'REFUNDED'}]},
     badReceipt({refunded:true}),badLine({status:'REFUNDED'}),{cancellationDate:'2030-01-03'},{status:'PARTIALLY_PAID'},{status:'REFUNDED'},{paymentStatus:'WAITING'},
@@ -70,7 +101,7 @@ test('Fail closed on payment, receipt, seller or response provenance drift',()=>
     {processingStatus:'STARTED'},{possibleDoublePayment:true},{cardPaymentInfo:{status:'REJECTED'}},
     {refundSum:1},{refundedAt:'2030-01-02'},{transactionRefunds:[{}]},{receiptPending:true},{receipts:[]},
     {receipts:[receipt,receipt]},badReceipt({id:fixtureId(9)}),badReceipt({total:6800}),badReceipt({status:'failed'}),
-    badReceipt({type:'SUBSCRIPTION_REFUND'}),badReceipt({fnNumber:null}),badReceipt({organizationId:fixtureId(9)}),
+    badReceipt({type:'SUBSCRIPTION_REFUND'}),badReceipt({organizationId:fixtureId(9)}),
     badLine({refunded:true}),badLine({id:fixtureId(8)}),badLine({count:2}),badLine({cost:0}),badLine({discount:1}),
     {products:[...tx.products,...tx.products]}]) assert.equal(api.confirm(identity,id,link,{...tx,...diff},now+1),null);
   const path=api.paymentPath(transaction), url='https://api.vivacrm.ru'+path;
@@ -84,7 +115,22 @@ test('Private full routers use two server GETs, ignore forged identity, and keep
   {skip:!process.env.TRK_LETO_SOURCE},()=>{
     const raw=fs.readFileSync(process.env.TRK_LETO_SOURCE);
     const { candidateBytes,contract }=preparePaid(raw);
-    assert.equal(contract.allowedChanges.length,3);
+    assert.equal(contract.allowedChanges.length,4);
+    assert.equal(contract.allowedAdditions.length,0);
+    const prior=JSON.parse(raw);
+    const next=JSON.parse(candidateBytes);
+    for(const n of next) if(contract.allowedChanges.some(c=>c.id===n.id)){
+      const old=prior.find(x=>x.id===n.id);
+      if(n.id==='lk1_trk_leto_checkout_router') {
+        const run=new Function('msg','global','nodeCrypto','nodeUrl',n.func);
+        const output=run({req:{method:'POST',headers:{}}},null,null,null);
+        assert(output.slice(0,4).every(x=>x===null));
+        assert.equal(output[4].statusCode,409);
+        assert.equal(output[4].payload.providerAttempted,false);
+      }
+      n.func=old.func;
+    }
+    assert.deepEqual(next,prior);
     const nodes=new Map(JSON.parse(candidateBytes).map(n=>[n.id,n]));
     const globals={get:k=>k==='vivacrm_access_token'?'synthetic':k==='vivacrm_token_expires_at'?now+900000:undefined,set:()=>{}};
     const node={warn:()=>{},error:()=>{},status:()=>{},send:()=>assert.fail()};
@@ -143,9 +189,10 @@ import * as url from 'node:url';
 import { letoCheckout } from '../lib/trkLetoCheckout.mjs';
 
 const user = {id:actor,phone:'+7'+'0'.repeat(10)};
-const session = {get:k=>k.endsWith('_at') ? Date.now()+60000 : 'fixture'.repeat(5)};
+const session = {get:k=>k.endsWith('_at') ? Date.now()+60000 : 'service'.repeat(5)};
 const location = {id:studio,organization:{id:seller}};
-const organization = {id:seller,currency:'RUB',receiptsEnabled:true,acquiringTillEnabled:true,
+const organization = {id:seller,currency:'RUB',receiptsEnabled:true,taxation:{mainForOnlinePayments:true,mainStudioId:studio},
+  onlineTillEnabled:true,onlineTill:{fiscalServiceProvider:'ORANGE_DATA'},
   onlinePaymentEnabled:true,terminal:{acquiring:'TINKOFF'}};
 const terms = {id:product,cost:680000,visits:30,activationDays:0,validityDays:30,validityMonths:null,
   freezingDays:0,renewalAvailable:false,variant:'BY_VISITS',appliesTo:'BOOKING',hasStudioLimitation:false,
@@ -172,6 +219,7 @@ function purchase(changes={},enabled=true,body={}) {
     const phase=msg._letoOrder.phase;
     if(out[0]){
       assert.equal(msg.followRedirects,false);
+      assert.equal(msg.headers.Authorization,'Bearer '+(['profile','product','created'].includes(phase)?'fixture':'service').repeat(5));
       assert.equal(msg.method,phase==='created'?'POST':'GET');
       if(msg.method==='POST') calls.push([msg.url,msg.payload]);
       msg.statusCode=200;msg.responseUrl=msg.url;
@@ -179,12 +227,13 @@ function purchase(changes={},enabled=true,body={}) {
     const sample=phase==='claimed'?{acknowledged:true,insertedId:msg.payload[0]._id}:samples[phase];
     assert(sample);
     msg.payload={...sample,...changes[phase]};
+    if(changes.dropBuyer===phase) delete msg.req.headers.authorization;
     if(changes.interrupt===phase) msg.error={message:'timeout'};
   }
   assert.fail('Unexpected retry');
 }
 
-test('Closed checkout does no work. Only an authenticated Piter WIDGET order can release the exact bank URL',()=>{
+test('Closed checkout does no work. Only an authenticated network WIDGET order can release the exact bank URL',()=>{
   const closed=purchase({},false);
   assert.equal(closed.response.payload.providerAttempted,false);
   assert.equal(closed.calls.length,0);
@@ -192,20 +241,25 @@ test('Closed checkout does no work. Only an authenticated Piter WIDGET order can
   assert.equal(success.response.payload.paymentUrl,invoice.paymentUrl);
   assert.equal(success.calls.length,1);
   const [[path,request]]=success.calls;
-  assert.equal(path,'https://api.vivacrm.ru/api/v1/transactions');
-  assert.equal(request.studioId,studio);
+  assert.equal(path,'https://api.vivacrm.ru/end-user/api/v1/iSkq6G/transactions');
+  for(const key of ['clientId','studioId','organizationId','deposit','offlineTillId']) assert(!(key in request));
+  assert.equal(request.id,product);
+  assert.equal(request.clientPhone,user.phone);
   assert.equal(request.paymentMethod,'WIDGET');
-  assert.equal(request.clientId,actor);
+  assert.equal(request.count,1);
   assert.deepEqual(request.products,[{type:'SUBSCRIPTION',id:product,count:1}]);
   for(const body of [{studioId:fixtureId(9)},{promoCode:'x'},{paymentMethod:'SMS'},{amountMinor:1},
     {returnUrl:'https://other.invalid/trk-leto?phCheckoutReturn=trk-leto'}]) assert.equal(purchase({},true,body).calls.length,0);
-  for(const diff of [{adminProduct:{showToUser:false}},{location:{organization:{id:fixtureId(8)}}},{seller:{acquiringTillEnabled:false}},
+  for(const diff of [{adminProduct:{showToUser:false}},{location:{organization:{id:fixtureId(8)}}}, {seller:{onlineTillEnabled:false}},
+    {seller:{taxation:{mainForOnlinePayments:true,mainStudioId:piterStudio}}},
+    {seller:{taxation:{mainForOnlinePayments:false,mainStudioId:studio}}},{seller:{id:piterSeller}},
+    {seller:{onlineTill:null}},{dropBuyer:'claimed'},{dropBuyer:'profile'},
     {product:{hasStudioLimitation:true}},{profile:{clientId:fixtureId(9)}},{claimed:{acknowledged:false}},
     {orders:{totalElements:1}},{rights:{content:[right],totalElements:1}},
     {rights:{content:[{product:{uuid:product}}],totalElements:1}}]){
     assert.equal(purchase(diff).calls.length,0);
   }
-  for(const diff of [{verify:{isPaid:true}},{verify:{isRefunded:true}},{verify:{receipts:[receipt]}},
+  for(const diff of [{verify:{organization:{id:piterSeller}}},{verify:{paymentStudio:{id:piterStudio}}},{verify:{isPaid:true}},{verify:{isRefunded:true}},{verify:{receipts:[receipt]}},
     {verify:{paymentLegs:[{...tx.paymentLegs[0],status:'REFUNDED'}]}},{verify:{paymentDueDate:'2030-01-03T11:00:00'}},
     {verify:{cardPaymentInfo:{status:'NEW',paymentUrl:invoice.paymentUrl,declineReason:'OTHER'}}},
     {verify:{productId:fixtureId(9)}},{verify:{transactionUuid:fixtureId(9)}},{verify:{organization:{id:fixtureId(9)}}},{verify:{paymentStudio:null}},{verify:{paymentStudioId:fixtureId(8)}},

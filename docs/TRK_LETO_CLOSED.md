@@ -40,9 +40,9 @@ public bundles. Stop on any drift, payment availability or unexpected dispatch.
 Recovery requires the matching retained graph and worker together under the same
 reviewed procedure. Never restore an unrelated graph, issue refunds or delete rights.
 
-## Closed Piter checkout and receipt verification
+## Closed network checkout and receipt verification
 
-This follow-up requires the closed verification graph installed from 7967048b2. Use a fresh private workspace,
+This follow-up requires the closed verification graph installed from fe65a8fd8. Use a fresh private workspace,
 the exact live graph and the current installed worker. Build only with the following
 focused entry points. Never put the input files, receipts or runtime credentials in Git.
 
@@ -51,37 +51,35 @@ focused entry points. Never put the input files, receipts or runtime credentials
     node scripts/prepare_trk_leto_paid_launcher.mjs "$SELECTOR" "$SOURCE" "$NEW_DIRECTORY/candidate.flow.json" "$NEW_DIRECTORY/selector.next"
     node scripts/prepare_trk_leto_worker.mjs "$DETACHED_WORKER" "$MANIFEST_SHA" "$SOURCE" "$SHA" "$NEW_DIRECTORY/candidate.flow.json" "$COMMIT" "$NEW_WORKER"
 
-Only the two booking routers and preview router change on existing tabs. The dedicated
-POST and OPTIONS /lk/subscriptions/trk-leto/purchase route lives on an isolated tab.
-Its ten new nodes use the existing HTTP and Mongo settings. The checkout function
-is compiled with enabled set to false. It returns 409 before any provider or database
-operation. The separate benefit switches in all three routers also remain false.
-The original network default and shared station configuration stay untouched.
+Only four existing function bodies change. The two booking routers and preview
+router share a verifier with the isolated POST /lk/subscriptions/trk-leto/purchase
+handler. The checkout is compiled with enabled set to false and returns 409
+before any provider or database operation. The three benefit switches remain false.
 
-The staged purchase contract authenticates the buyer, enforces the monthly network
-terms, requires an externally available administrative SKU, checks the Piter studio
-and organization, and rejects existing rights or orders. The first-purchase claim in
-lk_trk_leto_checkout_ops must be durable before a single admin WIDGET create with
-the Piter studio. There is no SMS or default seller fallback. An independent order
-GET must match the merchant, payment studio, account, product, amount, card and
-live URL before redirect. No automatic replay or deletion on an uncertain outcome.
-Keep the SKU hidden while validating provider behavior. The proposed return path
-/trk-leto needs to match the eventual published page.
+The first-purchase contract authenticates the buyer, enforces network terms, requires
+an externally available administrative SKU and checks the online default seller,
+payment studio and till. Existing orders or rights block a new attempt. Only after a
+durable claim in lk_trk_leto_checkout_ops may a single end-user WIDGET request run
+with the buyer's bearer token. No studio or organization override, SMS or admin create
+fallback. Before redirecting to the bank, an independent admin GET must confirm
+ООО «СПОРТ ПЛЮС», «Тестовая станция 2», buyer, product, amount, card and URL.
+The Piter venue remains the corporate event location. Other products and Viva
+settings are unchanged.
 
-The routers require a complete first page of at most 200 subscriptions for the
-authenticated account and a unique instance. Confirm the linked order and a single
-matching fiscal sale receipt. Require Piter as transaction seller and explicit
-receipt issuer, including fiscal identifiers. A bank receipt reporting done without
-these fields fails verification. Never infer the issuer from the studio alone.
-Proof expires after 20 seconds and is rechecked on the future pre-write path.
-Do not store raw receipt data or pass a browser payment flag as proof.
+Require a complete first page of at most 200 subscriptions for the authenticated
+account, one active instance, the matching PAID order, confirmed online card,
+no refunds and one matching SUBSCRIPTION_SELL receipt with status done and the
+full amount. The seller and payment studio on the transaction are mandatory.
+The accepted exception permits missing issuer and fiscal identifiers on the receipt.
+Missing issuer data means the seller is inferred from the linked transaction.
+Reject explicit conflicts and malformed fiscal values. Compare available fiscal
+fields across reads, then discard them. Proof expires after 20 seconds.
+Never use a browser payment flag as proof.
 
-Before opening, prove that Viva accepts this exact network product through the Piter
-studio and that the bank provides independently verifiable fiscal data. Verify the
-externally available product scope, first activation, one issuance, pending and
-expired orders, repeat purchase and refund handling. Obtain separate authority for
-real transactions, Viva changes, activation and page publication. Neither the browser
-nor the return URL proves issuance. Keep ambiguous attempts pending.
+Before opening, confirm the eventual /trk-leto return path, visibility of the
+offer, first activation, one issuance, pending and expired orders, repeat purchase
+and refund handling. Do not retry an uncertain create. Obtain separate authority
+for real transactions, Viva changes, activation and page publication.
 
 ## Primary ingress
 

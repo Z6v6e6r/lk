@@ -13,17 +13,19 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
   const pending = () => reply(503,{code:'TRK_LETO_ORDER_UNVERIFIED'});
   if (!enabled) return refuse();
   const {seller,studio,product,amount,exact,uuid,same,owners} = api;
-  const send = (s,phase,path,payload,token) => {
-    const auth = token || 'Bearer ' + (global.get('vivacrm_access_token') || '');
-    if (!/^Bearer [A-Za-z0-9._~+/=-]{20,8192}$/.test(auth)
-      || (!token && !(Number(global.get('vivacrm_token_expires_at')) > Date.now()+15000))) return pending();
+  const tenant = '/end-user/api/v1/iSkq6G';
+  const send = (s,phase,path,payload) => {
+    const buyer = path.startsWith(tenant+'/');
+    if (payload && (!buyer || path!==tenant+'/transactions')) return pending();
+    const auth = buyer ? msg.req?.headers?.authorization : 'Bearer ' + (global.get('vivacrm_access_token') || '');
+    if (typeof auth!=='string' || !/^Bearer [A-Za-z0-9._~+/=-]{20,8192}$/.test(auth)
+      || (!buyer && !(Number(global.get('vivacrm_token_expires_at')) > Date.now()+15000))) return pending();
     const url = 'https://api.vivacrm.ru' + path;
     const method = payload ? 'POST' : 'GET';
     return out(0,{...base,_letoOrder:{...s,phase,url,method},url,method,followRedirects:false,
       requestTimeout:5000,headers:{Authorization:auth,Accept:'application/json',
         ...(payload ? {'Content-Type':'application/json'} : {})},payload});
   };
-  const tenant = '/end-user/api/v1/iSkq6G';
   const data = msg.payload;
   if (!state) {
     const auth = msg.req?.headers?.authorization;
@@ -35,7 +37,7 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
     if (url.origin !== origin || url.username || url.password || !/^\/trk-leto\/?$/.test(url.pathname)
       || url.searchParams.get('phCheckoutReturn') !== 'trk-leto') return refuse();
     return send({until:Date.now()+30000,returnUrl:origin+url.pathname+'?phCheckoutReturn=trk-leto'},
-      'profile',tenant+'/profile',undefined,auth);
+      'profile',tenant+'/profile');
   }
   const {phase,actor,key,claim,order} = state;
   if (msg.error || Date.now() >= state.until) return pending();
@@ -74,7 +76,9 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
       return send(state,'seller','/api/v1/organizations/'+seller);
     case 'seller':
       if (data.id!==seller || data.currency!=='RUB' || data.onlinePaymentEnabled!==true || data.receiptsEnabled!==true
-        || data.acquiringTillEnabled!==true || data.terminal?.acquiring!=='TINKOFF') return refuse();
+        || data.taxation?.mainForOnlinePayments!==true || data.taxation.mainStudioId!==studio
+        || data.onlineTillEnabled!==true || data.onlineTill?.fiscalServiceProvider!=='ORANGE_DATA'
+        || data.terminal?.acquiring!=='TINKOFF') return refuse();
       return send(state,'rights',api.ownerPath({actorClientId:actor}));
     case 'rights': {
       // First purchase only. An ambiguous attempt or prior order needs independent reconciliation.
@@ -92,17 +96,20 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
       return out(3,{...base,_letoOrder:{...state,phase:'claimed',key:id,claim:nonce},
         payload:[{_id:id,claim:nonce,state:'DISPATCHING',at:Date.now()},majority]});
     }
-    case 'claimed':
+    case 'claimed': {
       if (data?.acknowledged!==true || data.insertedId!==key) return pending();
-      return send(state,'created','/api/v1/transactions',{clientId:actor,clientPhone:state.phone,studioId:studio,
-        paymentMethod:'WIDGET',products:[{type:'SUBSCRIPTION',id:product,count:1}],deposit:0,offlineTillId:null,
-        successUrl:state.returnUrl,failUrl:state.returnUrl});
+      // Same network WIDGET contract as apiBuySubscroption. No station or merchant override.
+      const line = {type:'SUBSCRIPTION',id:product,count:1};
+      const url = state.returnUrl;
+      return send(state,'created',tenant+'/transactions',{clientPhone:state.phone,paymentMethod:'WIDGET',
+        products:[line],...line,baseRedirectUrl:url,redirectUrl:url,returnUrl:url,successUrl:url,
+        successRedirectUrl:url,failUrl:url,failRedirectUrl:url,failureRedirectUrl:url});
+    }
     case 'created': {
       const id = exact([data.id,data.transactionId,data.uuid,data.transactionUuid]);
       if (!id || data.toPay!==amount || data.paid!==false || typeof data.paymentUrl!=='string'
         || !/^https:\/\/pay\.vivacrm\.ru\/[^\s]+$/.test(data.paymentUrl) || data.paymentUrl.length>4096
-        || !same(seller,data.organizationId,data.organization?.id)
-        || !same(studio,data.paymentStudioId,data.paymentStudio?.id)) return pending();
+        || !api.consistentRoute(data)) return pending();
       return out(2,{...base,_letoOrder:{...state,phase:'saved',order:id,bank:data.paymentUrl},
         payload:[{_id:key,claim,state:'DISPATCHING'},{$set:{state:'ORDER',order:id}},majority]});
     }
@@ -128,7 +135,7 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
         || exact([line.id,line.uuid,line.productId,line.product?.id,line.product?.uuid,data.productId,data.subscriptionProductId])!==product || line.count!==1
         || line.cost!==amount || line.discount!==0 || !Array.isArray(data.paymentLegs) || data.paymentLegs.length!==1
         || leg?.source!=='CARD_ONLINE' || leg.amountKopecks!==amount
-        || !same(seller,leg.organizationId,leg.organization?.id,line.organizationId,line.organization?.id,card?.organizationId)
+        || ![data,leg,line,card].every(api.consistentRoute)
         || !Array.isArray(data.transactionRefunds) || data.transactionRefunds.length || data.refundSum || data.refundedAt
         || !['NEW','UNPAID'].includes(card?.status) || card.paymentUrl!==state.bank || card.declineOutcome!=null
         || card.declineReason!=null || card.declineMessage!=null || data.receiptPending!==false

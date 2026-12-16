@@ -2,8 +2,8 @@
 // The caller supplies only server-authenticated identity and direct Viva GET responses.
 export function letoPayment() {
   const product = '906e163f-52c3-442d-9054-6466fe2f4d34';
-  const seller = 'a905ae22-981e-4fdc-8d70-1232c9647d63';
-  const studio = '1ea77cbf-bc36-49a1-96d6-f35c216a409b';
+  const seller = 'c10a9972-c8dd-43c3-beaa-b1672856ad9f';
+  const studio = '3266d827-2662-4540-9376-daac10f3875e';
   const amount = 680000;
   const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
   const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -15,13 +15,13 @@ export function letoPayment() {
   // The accounting location is independent of the subscription's network coverage.
   const merchant = r => exact([r.organization?.id,r.organizationId,r.organization?.uuid]) === seller
     && exact([r.paymentStudio?.id,r.paymentStudioId,r.paymentStudio?.uuid]) === studio
-    && same(seller,r.paymentStudio?.organization?.id,r.paymentStudio?.organizationId,r.paymentOrganizationId,
-      r.paymentOrganization?.id,r.merchantOrganizationId,r.sellerOrganizationId);
-  const fiscalSeller = r => exact([r.organizationId,r.organization?.id,r.organization?.uuid,
-    r.sellerOrganizationId,r.sellerOrganization?.id]) === seller
-    && same(seller,r.paymentOrganizationId,r.paymentOrganization?.id,r.merchantOrganizationId,
-      r.paymentStudio?.organizationId,r.paymentStudio?.organization?.id)
-    && same(studio,r.paymentStudioId,r.paymentStudio?.id);
+    && consistentRoute(r);
+  // Viva may omit issuer and fiscal identifiers. Never override conflicting values.
+  const consistentRoute = r => same(seller,r.organizationId,r.organization?.id,r.organization?.uuid,
+    r.sellerOrganizationId,r.sellerOrganization?.id,r.sellerOrganization?.uuid,
+    r.paymentOrganizationId,r.paymentOrganization?.id,r.paymentOrganization?.uuid,r.merchantOrganizationId,
+    r.paymentStudio?.organizationId,r.paymentStudio?.organization?.id,r.paymentStudio?.organization?.uuid)
+    && same(studio,r.paymentStudioId,r.paymentStudio?.id,r.paymentStudio?.uuid);
   const owners = r => [r.clientId, r.client?.id, r.client?.uuid, r.client?.clientId, r.ownerClientId];
   const instances = r => [r.subscriptionId, r.clientSubscriptionId, r.id, r.uuid];
   const transactions = r => [r.transactionId, r.purchaseTransactionId, r.transactionUuid, r.transaction?.id, r.transaction?.uuid];
@@ -35,6 +35,13 @@ export function letoPayment() {
     && same(0, r.refundSum, r.refundedAmount) && same('NONE', r.refundStatus)
     && [r.transactionRefunds, r.refunds].every(x => x == null || (Array.isArray(x) && !x.length));
   const fiscal = value => typeof value === 'string' ? /^[1-9]\d*$/.test(value) : Number.isSafeInteger(value) && value > 0;
+  const fiscalFields = ['fnNumber','fiscalDocumentNumber','fiscalDocumentAttribute'];
+  const saleReceipt = (r,actor,transaction,id) => alive(r) && uuid(r.id) && same(r.id,r.uuid,r.receiptId)
+    && consistentRoute(r) && same(actor,...owners(r)) && same(transaction,...transactions(r))
+    && same(id,r.subscriptionId,r.clientSubscriptionId) && same(product,r.productId,r.product?.id,r.product?.uuid,r.subscriptionProductId)
+    && same('RUB',r.currency) && same('SUBSCRIPTION_SELL',r.type) && same('done',r.status) && same(amount,r.total)
+    && !r.errorCode && !r.errorText && !r.errorCategory && !r.errorRetryable && !r.receiptPending
+    && fiscalFields.every(k=>r[k]==null || fiscal(r[k]));
   const date = value => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value)
     && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
   const time = (value, zoned) => {
@@ -67,13 +74,11 @@ export function letoPayment() {
     const until = Date.parse(s.expirationDate+'T23:59:59.999+03:00');
     const transaction = exact(transactions(s));
     const receipt = one(s.receipts);
-    if (!(from <= now && now <= until) || !transaction || !alive(receipt) || !uuid(receipt?.id)
-      || !same(seller,receipt.organizationId,receipt.organization?.id,receipt.sellerOrganizationId,receipt.merchantOrganizationId,
-        receipt.paymentOrganizationId,s.organizationId,s.organization?.id) || !same(studio,s.paymentStudioId,s.paymentStudio?.id)
-      || !same(transaction,receipt.transactionId,receipt.transaction?.id) || !same('RUB',receipt.currency)
-      || !same('SUBSCRIPTION_SELL',receipt.type) || !same('done',receipt.status) || !same(amount,receipt.total)
+    if (!(from <= now && now <= until) || !transaction
+      || !consistentRoute(s) || !saleReceipt(receipt,ctx.actorClientId,transaction,id)
       || page.content.filter(row => transactions(row).includes(transaction)).length !== 1) return null;
-    return { tenant:ctx.tenantKey, actor:ctx.actorClientId, id, product, transaction, receipt:receipt.id, from, until, started:now };
+    return { tenant:ctx.tenantKey, actor:ctx.actorClientId, id, product, transaction, receipt:receipt.id,
+      fiscalValues:fiscalFields.map(k=>receipt[k] == null ? null : String(receipt[k])), from, until, started:now };
   };
   const fresh = (p, ctx, id, now) => account(ctx,id) && p?.product === product && p.tenant === ctx.tenantKey
     && p.actor === ctx.actorClientId && p.id === id && uuid(p.transaction) && uuid(p.receipt)
@@ -89,20 +94,22 @@ export function letoPayment() {
       || !Array.isArray(t.transactionRefunds) || t.transactionRefunds.length || t.receiptPending !== false
       || !alive(t.cardPaymentInfo) || t.cardPaymentInfo.status !== 'CONFIRMED' || !(time(t.paymentDate,true) <= now)) return null;
     const line = one(t.products), leg = one(t.paymentLegs), receipt = one(t.receipts);
-    if (!alive(line) || !alive(leg) || !alive(receipt) || line.type !== 'SUBSCRIPTION' || !same(1,t.productsCount)
+    if (!alive(line) || !alive(leg) || !saleReceipt(receipt,ctx.actorClientId,p.transaction,id) || line.type !== 'SUBSCRIPTION' || !same(1,t.productsCount)
       || exact([line.id,line.uuid,line.productId,line.product?.id,line.product?.uuid,t.productId]) !== product
       || !same(id,line.clientSubscriptionId,line.subscriptionId) || line.count !== 1 || line.cost !== amount
       || line.discount !== 0 || !same('RUB',line.currency,leg?.currency,receipt?.currency)
       || leg?.source !== 'CARD_ONLINE' || leg.amountKopecks !== amount
-      || !fiscalSeller(receipt) || receipt?.id !== p.receipt || receipt.type !== 'SUBSCRIPTION_SELL' || receipt.status !== 'done'
-      || !same(seller,receipt.organizationId,receipt.organization?.id,leg.organizationId,leg.organization?.id,
-        line.organizationId,line.organization?.id,t.cardPaymentInfo.organizationId)
-      || !same(p.transaction,receipt.transactionId,receipt.transaction?.id,leg.transactionId,leg.transaction?.id,line.transactionId)
-      || !same(ctx.actorClientId,...owners(receipt),...owners(leg),...owners(line))
-      || receipt.total !== amount || ![receipt.fnNumber,receipt.fiscalDocumentNumber,receipt.fiscalDocumentAttribute].every(fiscal)) return null;
-    return { ...p, verified:now };
+      || receipt.id !== p.receipt || receipt.type !== 'SUBSCRIPTION_SELL' || receipt.status !== 'done'
+      || ![line,leg,t.cardPaymentInfo].every(consistentRoute)
+      || !same(p.transaction,...transactions(leg),...transactions(line),...transactions(t.cardPaymentInfo))
+      || !same(ctx.actorClientId,...owners(leg),...owners(line),...owners(t.cardPaymentInfo))
+      || receipt.total !== amount || !Array.isArray(p.fiscalValues) || p.fiscalValues.length!==fiscalFields.length
+      || fiscalFields.some((k,i)=>receipt[k]!=null && p.fiscalValues[i]!=null && String(receipt[k])!==p.fiscalValues[i])) return null;
+    const proof = { ...p, verified:now };
+    delete proof.fiscalValues;
+    return proof;
   };
   const valid = (p,ctx,id,now) => fresh(p,ctx,id,now) && Number.isSafeInteger(p.verified)
     && p.started <= p.verified && p.verified <= now;
-  return { product, seller, studio, amount, merchant, time, uuid, exact, same, owners, account, ownerPath, paymentPath, response, instance, confirm, valid };
+  return { product, seller, studio, amount, merchant, consistentRoute, time, uuid, exact, same, owners, account, ownerPath, paymentPath, response, instance, confirm, valid };
 }
