@@ -6,7 +6,7 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 const routerId = 'lk_subscription_booking_router_20260804';
 const projectionId = 'efa2b09c651dac1f';
 const projectionPreimage = 'd36e997c64327784a208a268c9a67e5f4acf365662d15f160016bccb3f01ff88';
-const preimage = '0433790b4b33ceedec67f4d099a58478c62aeeb447252a5181648f2e299bc78b';
+const preimage = 'e4f7b5f6444dc3cbcfb9822110f4ca4dba11d7ac72611ea9cbcbb6895454e4de';
 const sha = value => createHash('sha256').update(value).digest('hex');
 export const runtime = fs.readFileSync(new URL('./nodered_lk1_hub_nodes/join_invoice_recovery.js', import.meta.url), 'utf8');
 
