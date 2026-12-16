@@ -301,6 +301,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
     PATRIOTS_PLAN_ID: 'patriots',
     PATRIOTS_PRODUCT_ID: '37ab3713-4431-4815-96ba-d7ece76a9241',
     VSK_PRODUCT_ID: '94e32355-1c69-462b-9f2a-77f2817cb24c',
+    TRK_LETO_OFFER: storefrontCatalog.TRK_LETO_OFFER,
     API_BASE: 'https://api.vivacrm.ru', TENANT_KEY: 'iSkq6G',
     canContinue: (row: any) => row.canPurchase && row.bindingReady && row.priceMinor > 0 && row.remainingCount > 0,
     appendCurrentAuthModeToNavigableUrl: (url: URL) => { url.searchParams.set('authMode', 'viva'); return url; },
@@ -867,13 +868,40 @@ test('TRK Leto reservation cannot resolve a direct purchase, promo or annual fal
   const f = zeroFixture();
   const offer = storefrontCatalog.TRK_LETO_OFFER;
   assert.equal(offer.saleEnabled, false);
-  assert.equal(offer.productId, null);
-  for (const key of [offer.key, 'trk-leto-year', 'trk-leto-promo']) {
+  assert.equal(offer.productId, '906e163f-52c3-442d-9054-6466fe2f4d34');
+  for (const key of [offer.key, offer.productId, 'trk-leto-year', 'trk-leto-promo']) {
     assert.equal(f.adapter.resolveZeroOffer(key), null);
     assert.equal(fastOfferKey(key, 'monthly'), null);
     assert.equal(fastOfferKey(key, 'annual'), null);
     await assert.rejects(f.adapter.loadZeroOfferPrice(key));
   }
+});
+
+test('TRK Leto synthetic activation uses the exact network product and refuses foreign directions', async () => {
+  const offer = storefrontCatalog.TRK_LETO_OFFER;
+  const product = liveProductFixture('vsk', {
+    id: offer.productId, freezingDays: 0, validityMonths: null, renewalAvailable: false, timeLimitation: 'NONE',
+    availableTypes: [839, 1613, 2349].map(id => ({ id })),
+    availableDirections: [4588, 7291, 7608, 7610].map(id => ({ id })),
+  });
+  const blocked = zeroFixture();
+  assert.throws(() => blocked.adapter.parseZeroLiveProductQuote(product, offer.key));
+  const arrayKey = [offer.key] as unknown as string;
+  assert.equal(blocked.adapter.resolveZeroOffer(arrayKey), null);
+  assert.throws(() => blocked.adapter.parseZeroLiveProductQuote(product, arrayKey));
+  await assert.rejects(blocked.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true));
+  assert.equal(blocked.writes.length, 0);
+  const f = zeroFixture({ TRK_LETO_OFFER: { ...offer, saleEnabled: true } });
+  assert.equal(f.adapter.resolveZeroOffer(offer.key)?.liveProductId, offer.productId);
+  assert.equal(f.adapter.resolveZeroOffer('trk-leto-year'), null);
+  assert.equal(f.adapter.parseZeroLiveProductQuote(product, offer.key).priceMinor, 680000);
+  for (const change of [{ currency: 'USD' }, { id: storefrontCatalog.VSK_PRODUCT_ID }, { showToUser: false }, { cost: 6800 },
+    { discountPrice: 1 }, { hasStudioLimitation: true }, { activationDays: 1 }, { visits: 29 },
+    { availableTypes: [{ id: 2349 }] }, ...[6975, 6977, 7609, 4588].map(direction =>
+      ({ availableDirections: [4588, 7291, 7608, direction].map(id => ({ id })) }))]) {
+    assert.throws(() => f.adapter.parseZeroLiveProductQuote({ ...product, ...change }, offer.key));
+  }
+  assert.equal(f.writes.length, 0);
 });
 
 test('VSK sells only its exact live monthly product, without annual or arbitrary aliases', async () => {
