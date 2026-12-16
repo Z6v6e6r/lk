@@ -39,3 +39,19 @@ its lock and lease, verify both active-flow reads, the runtime, guard, worker st
 public bundles. Stop on any drift, payment availability or unexpected dispatch.
 Recovery requires the matching retained graph and worker together under the same
 reviewed procedure. Never restore an unrelated graph, issue refunds or delete rights.
+
+## Runtime follow-up
+
+The launcher also checks the exact graph bytes. Prepare its additional admission
+offline with prepare_trk_leto_launcher.mjs against both verified graphs and the
+exact selector preimage. Check both profiles and refusal of a changed byte before
+installing. The existing profile, retained environment and credentials must remain
+unchanged. Hold both locks throughout forward recovery and observation.
+
+The isolated trk_leto_feed.mjs process defaults to dry run. Its only write mode
+is --apply, limited to revision 1 of the named closed corporate record. It reads
+the next fourteen days of public schedule, filters exact Piter pairs, and claims
+future posts transactionally. Refresh and explicit cancellation apply only to its
+own unarchived posts. A missing schedule item never authorizes removal. Disable
+the independent timer before deploying a shared rating worker that implements
+corporate projections. No membership, rating, message or provider writes.
