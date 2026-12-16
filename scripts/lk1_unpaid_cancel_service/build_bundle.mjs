@@ -178,11 +178,11 @@ function main(folder, profile) {
     const guard = 'lib/lk1LiveGatewayGuard.mjs';
     const after = Buffer.from(payload.get(guard).toString()
       .replace('a005c01b889b2e236ff8d382807b23d1d9ea95d3b71c3a3c105f31acc436dce4',
-        '291230890df370366f4d6a9572a81aac712495d9bf4b3df4da21e8f908169050')
+        'dee57e042d03eccb5737b61960eb0f3c6a264b939b7a5208f0c7a15cd1cc644e')
       .replace('0433790b4b33ceedec67f4d099a58478c62aeeb447252a5181648f2e299bc78b',
         'e4f7b5f6444dc3cbcfb9822110f4ca4dba11d7ac72611ea9cbcbb6895454e4de'));
     const digest = crypto.createHash('sha256').update(after).digest('hex');
-    if (digest !== '63e60dbc7d891a2dd649f91d20542f5ea3957cae97278336dee8586a3bb14bfa') {
+    if (digest !== 'df8e525f2565421c6c73937a9672b82793e6acdd9dd1d1874099cbb56ee43bdf') {
       throw Error('ZAVIDOVO_WORKER_DRIFT');
     }
     payload.set(guard, after);
