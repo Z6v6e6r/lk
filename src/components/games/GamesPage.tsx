@@ -178,6 +178,10 @@ import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
   reconcileRosterWithViva,
+  splitRosterBookings,
+  hasUnpaidRosterEntry,
+  heldInvoiceUrl,
+  type SplitInvoiceHolds,
   type RosterSyncLeaveEvent,
 } from "./rosterSyncReconcile";
 import {
@@ -4988,9 +4992,12 @@ export default function GamesPage({
     setGameRecordError("Игра недоступна");
     setStep("unavailable");
   }, []);
+  const [invoiceSnapshot, setInvoiceSnapshot] = useState<{ record: PadelGameRecord; holds: SplitInvoiceHolds } | null>(null);
   const [gameRosterError, setGameRosterError] = useState<string | null>(null);
   const [detailsSplitJoinPending, setDetailsSplitJoinPending] = useState<{
     released?: boolean;
+    invoiceReview?: boolean;
+    actor?: string | null;
     gameId: string | null;
     message: string;
     reason: string | null;
@@ -7973,6 +7980,8 @@ export default function GamesPage({
   useEffect(() => {
     setDetailsSelectedCommunityUnpublishIds([]);
   }, [activeGameRecord?.id, detailsPublishedCommunityCards.length]);
+  const invoiceHolds = useMemo(() => invoiceSnapshot && invoiceSnapshot.record === activeGameRecord
+    ? invoiceSnapshot.holds : [], [invoiceSnapshot, activeGameRecord]);
   const detailsParticipants = useMemo<PadelGamePlayer[]>(() => {
     const organizerParticipant = detailsOrganizerPlayer && detailsOrganizerInMatch
       ? {
@@ -7984,6 +7993,7 @@ export default function GamesPage({
 
     const rosterParticipants = detailsSourceParticipants
       .filter((player) => {
+        if (hasUnpaidRosterEntry(invoiceHolds, player)) return false;
         if (!detailsOrganizerInMatch && detailsOrganizerKey) {
           return getPadelPlayerIdentityKey(player) !== detailsOrganizerKey;
         }
@@ -8001,6 +8011,7 @@ export default function GamesPage({
     ]).slice(0, detailsMaxPlayers);
   }, [
     detailsSourceParticipants,
+    invoiceHolds,
     detailsOrganizerInMatch,
     detailsOrganizerKey,
     detailsOrganizerPlayer,
@@ -8399,11 +8410,15 @@ export default function GamesPage({
     [detailsParticipants, isCurrentUserPlayer],
   );
   const isCurrentUserConfirmedParticipant = Boolean(detailsCurrentUserParticipant);
+  const ownInvoiceHold = !isCurrentUserConfirmedParticipant && (
+    invoiceHolds.some(h => h.id === normalizeComparableId(profileId))
+    || (detailsSplitJoinPending?.gameId === gameRecordId && detailsSplitJoinPending?.actor === profileId && detailsSplitJoinPending?.invoiceReview)
+  );
   // Result eligibility follows actual membership, even when legacy UI metadata
   // incorrectly marks a participating organizer as out of the match.
   const isCurrentUserResultParticipant = isCurrentUserConfirmedParticipant
     || detailsSourceParticipants.some((player) => (
-      (!player.status || player.status === "CONFIRMED") && isCurrentUserPlayer(player)
+      !hasUnpaidRosterEntry(invoiceHolds, player) && (!player.status || player.status === "CONFIRMED") && isCurrentUserPlayer(player)
     ));
 
   const storedInWaitlist = useMemo(
@@ -8426,6 +8441,7 @@ export default function GamesPage({
       : [];
     for (const item of payments) {
       if (!isSplitPaymentReservationActive(item.status)) continue;
+      if (ownInvoiceHold && !heldInvoiceUrl(invoiceHolds, profileId, item, item)) continue;
       if (isSplitPaymentPendingExpired(item, detailsSplitPaymentMetadata, splitPendingNowTs)) continue;
       const paymentId = normalizeComparableId(item.clientId);
       const paymentPhone = normalizePhoneForGame(
@@ -8439,6 +8455,8 @@ export default function GamesPage({
     return null;
   }, [
     hasCurrentUserIdentityInDetails,
+    ownInvoiceHold,
+    invoiceHolds,
     activeGameRecord,
     detailsSplitPaymentMetadata,
     profileId,
@@ -8480,7 +8498,7 @@ export default function GamesPage({
   const detailsNeedsVivaRosterSync = isDetailsSplitPaymentGame
     || isCabinetBookingConvertedGame(activeGameRecord);
   const detailsSplitOccupancy = useMemo(() => resolveSplitPaymentOccupancy({
-    participants: detailsParticipants,
+    participants: [...detailsParticipants, ...invoiceHolds.filter(h => !detailsParticipants.some(p => normalizeComparableId(p.id) === h.id))],
     payments: Array.isArray(detailsSplitPaymentMetadata?.payments)
       ? detailsSplitPaymentMetadata.payments
       : [],
@@ -8490,6 +8508,7 @@ export default function GamesPage({
     paymentDeadlineMinutes: SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES,
   }), [
     detailsParticipants,
+    invoiceHolds,
     detailsSplitPaymentMetadata,
     detailsMaxPlayers,
     splitPendingNowTs,
@@ -8650,7 +8669,7 @@ export default function GamesPage({
     splitPaymentPromoConfig,
   ]);
   const isDetailsWaitlistEnabled = activeGameRecord?.invite?.waitlistEnabled ?? waitlistEnabled;
-  const splitWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && isDetailsSplitPaymentGame
+  const splitWaitlist = LEGACY_ROSTER_BRIDGE_ENABLED && isDetailsSplitPaymentGame && !ownInvoiceHold
     && (isCurrentUserInWaitlist || (!detailsHasFreeSlots && isDetailsWaitlistEnabled)) && !hasCurrentUserActiveSplitPayment
     && !detailsCurrentUserLeavePayment;
   const canCurrentUserJoinGameInDetails = Boolean(
@@ -8668,7 +8687,7 @@ export default function GamesPage({
     && (detailsHasFreeSlots || isDetailsWaitlistEnabled),
   );
   const canCurrentUserCheckSplitSubscriptionsInDetails = Boolean(
-    gameRecordId
+    gameRecordId && !ownInvoiceHold
     && !isReadOnlySyntheticGame
     && isDetailsSplitPaymentGame
     && !isCurrentUserOrganizerByDetails
@@ -9009,7 +9028,10 @@ export default function GamesPage({
       .then((result) => {
         if (!alive || !result.data) return;
 
-        const vivaPlayers = extractExerciseBookingRows(result.data)
+        const snapshot = splitRosterBookings(extractExerciseBookingRows(result.data),
+          isDetailsSplitPaymentGame, detailsSourceParticipants);
+        setInvoiceSnapshot({ record: activeGameRecord, holds: snapshot.holds });
+        const vivaPlayers = snapshot.rows
           .map((item) => normalizeVivaBookingParticipant(item))
           .filter((item): item is PadelGamePlayer => item !== null)
           .filter((item) => item.status !== "WAITLIST");
@@ -14865,9 +14887,11 @@ export default function GamesPage({
           if (presentation.kind === "PENDING_CONFIRMATION" || presentation.kind === "BOOKING_RELEASED") {
             setDetailsSplitJoinPending({
               released: presentation.kind === "BOOKING_RELEASED",
+              actor: profileId,
+              invoiceReview: presentation.reasonCode?.startsWith("JOIN_INVOICE_"),
               gameId: gameRecordId,
               message: presentationMessage,
-              reason: presentation.kind === "BOOKING_RELEASED" ? null
+              reason: presentation.kind === "BOOKING_RELEASED" || presentation.reasonCode?.startsWith("JOIN_INVOICE_") ? null
                 : resolveSplitJoinPendingReason(paymentResult.error?.message, presentationMessage),
               subscriptionId: resolvedClientSubscriptionId,
             });
@@ -16829,13 +16853,18 @@ export default function GamesPage({
             </div>
           </div>
           {gameRosterError && <div className="game-empty game-pay-error">{gameRosterError}</div>}
-          {detailsSplitJoinPending && detailsSplitJoinPending.gameId === gameRecordId && (
+          {ownInvoiceHold && !hasCurrentUserActiveSplitPayment && !detailsSplitJoinPending && (
+            <div className="game-empty" role="status">
+              Бронь ожидает оплаты. Участие пока не подтверждено. Если ссылки нет, напишите в поддержку.
+            </div>
+          )}
+          {detailsSplitJoinPending && detailsSplitJoinPending.gameId === gameRecordId && detailsSplitJoinPending.actor === profileId && (
             <div className="game-empty details-roster-join-status" role="status" aria-live="polite">
               <span>{detailsSplitJoinPending.message}</span>
               {detailsSplitJoinPending.reason && (
                 <span className="details-roster-join-status-reason">{detailsSplitJoinPending.reason}</span>
               )}
-              <button
+              {!detailsSplitJoinPending.invoiceReview && canCurrentUserJoinSplitGameInDetails && <button
                 data-lk-leave-action="GAME_JOIN"
                 type="button"
                 className="details-roster-action"
@@ -16848,7 +16877,7 @@ export default function GamesPage({
                 }}
               >
                 {detailsSplitJoinPending.released ? "Присоединиться снова" : "Проверить снова"}
-              </button>
+              </button>}
             </div>
           )}
           {leavePendingMessage && (
@@ -17853,8 +17882,24 @@ export default function GamesPage({
                       className="game-join-split-pay-option game-join-split-pay-option-primary"
                       type="button"
                       disabled={!detailsCurrentUserPendingSplitPaymentPaymentUrl}
-                      onClick={() => {
+                      onClick={async () => {
                         if (!detailsCurrentUserPendingSplitPaymentPaymentUrl) return;
+                        if (!ownInvoiceHold) {
+                          navigateToExternalUrl(detailsCurrentUserPendingSplitPaymentPaymentUrl);
+                          return;
+                        }
+                        if (!gameRecordId) return;
+                        const session = readAuthToken();
+                        const fresh = await apiFetchPadelGameRecord(gameRecordId, { retries: 0, cache: "no-store" });
+                        const split = fresh.data?.metadata?.splitPayment;
+                        const payments = isRecordObject(split) && Array.isArray(split.payments) ? split.payments : [];
+                        const matches = payments.filter(isRecordObject).filter(item =>
+                          heldInvoiceUrl(invoiceHolds, profileId, detailsCurrentUserPendingSplitPayment, item));
+                        if (!session || readAuthToken() !== session || fresh.error || fresh.data?.id !== gameRecordId
+                          || matches.length !== 1 || !isRecordObject(split) || isSplitPaymentPendingExpired(matches[0], split, Date.now())) {
+                          setGameRosterError("Не удалось подтвердить текущий счёт. Обратитесь в поддержку.");
+                          return;
+                        }
                         navigateToExternalUrl(detailsCurrentUserPendingSplitPaymentPaymentUrl);
                       }}
                     >
@@ -17882,7 +17927,7 @@ export default function GamesPage({
                   >
                     {leavePendingMessage ? "Покидаем игру..." : "Покинуть игру"}
                   </button>
-                ) : matrixJoin ? (
+                ) : ownInvoiceHold ? null : matrixJoin ? (
                   <div ref={pricePanel}>
                     <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
                       key={JSON.stringify([gameRecordId, profileId])}
