@@ -352,3 +352,12 @@ test('expired menu and foreign chat cannot consume the held message', async t =>
   assert.deepEqual(f.legacy, []);
   assert.match(f.shown.at(-1).text, /не действует/);
 });
+
+test('ticket subjects cannot inject lines or directional overrides into menu text or buttons', async t => {
+  const f = recipientFixture(t);
+  f.items[0].subject = 'Тема\nсообщения\u202e с\u0001текстом';
+  await f.send(event('clean-title', 'Вопрос'));
+  const prompt = f.shown[0];
+  assert.ok(prompt.text.includes('PDH-1 · Тема сообщения  с текстом (Открыто)'));
+  assert.equal(prompt.attachments[0].payload.buttons[1][0].text, 'PDH-1 · Тема сообщения  с текстом');
+});

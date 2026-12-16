@@ -38,7 +38,7 @@ function menuMessage(record, tickets, more) {
     : record.cupTicketMessage.control
     ? 'Кому отправлять следующие сообщения?' : 'Куда отправить ваше сообщение?'];
   for (const [i, ticket] of tickets.entries()) {
-    const title = ticket.subject.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').trim();
+    const title = ticket.subject.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
     lines.push(ticket.number + ' · ' + title + ' (' + status[ticket.status] + ')');
     buttons.push(button(ticket.number + ' · ' + [...title].slice(0, 30).join(''), prefix + i));
   }
