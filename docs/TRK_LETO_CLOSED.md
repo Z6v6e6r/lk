@@ -42,7 +42,7 @@ reviewed procedure. Never restore an unrelated graph, issue refunds or delete ri
 
 ## Closed network checkout and receipt verification
 
-This follow-up requires the closed verification graph installed from fe65a8fd8. Use a fresh private workspace,
+This follow-up requires the closed verification graph with the #730 recovery update. Use a fresh private workspace,
 the exact live graph and the current installed worker. Build only with the following
 focused entry points. Never put the input files, receipts or runtime credentials in Git.
 

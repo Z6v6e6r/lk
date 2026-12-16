@@ -6,7 +6,7 @@ import { letoCheckout } from './lib/trkLetoCheckout.mjs';
 import { booking } from './prepare_trk_leto.mjs';
 import { buildExactGraphContract, sha256, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
-export const before = '1edab92da1d98dadc391b4c23e466538f29b41342cf3955e00d9da0990c89291';
+export const before = '01ca1137827359d698fbff59d5db9d57c44b93fdd3982a9ac8f39793c671bf81';
 export const preview = 'lk_subscription_price_preview_20260908_router';
 export const route = '/lk/subscriptions/trk-leto/purchase';
 const checkout = 'lk1_trk_leto_checkout_router';
