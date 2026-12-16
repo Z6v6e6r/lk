@@ -37,7 +37,7 @@ export function useFixture(props) {
  const detailsDurationMinutes=activeGameRecord.booking.durationMinutes, detailsSplitPaymentMetadata=activeGameRecord.metadata.splitPayment;
  const isReadOnlySyntheticGame=false,isDetailsSplitPaymentGame=true,isCurrentUserOrganizerByDetails=false;
  const hasCurrentUserIdentityInDetails=Boolean(profileId),isCurrentUserConfirmedParticipant=false,isCurrentUserInWaitlist=false;
- const hasCurrentUserActiveSplitPayment=false,detailsHasFreeSlots=true,subscriptionUsageShadowEnabled=false,step='details';
+ const ownInvoiceHold=Boolean(props.ownInvoiceHold),hasCurrentUserActiveSplitPayment=false,detailsHasFreeSlots=true,subscriptionUsageShadowEnabled=false,step='details';
  const [detailsSplitSubscriptionsLoading,setDetailsSplitSubscriptionsLoading]=useState(false);
  const [detailsSplitSubscriptionsError,setDetailsSplitSubscriptionsError]=useState(null);
  const [detailsSplitSubscriptions,setDetailsSplitSubscriptions]=useState([]);
@@ -89,6 +89,12 @@ function harness() {
  };
  h.render();return h;
 }
+
+test('unpaid Viva seat blocks a new checkout before or after a roster refresh', async () => {
+ const h=harness();await h.resolve();h.props.ownInvoiceHold=true;h.render();
+ assert.equal(h.result.canJoin,false);
+ h.unmount();
+});
 
 test('new game/metadata object instances do not reload options or reset received prices',async()=>{
  const h=harness();await h.resolve();await h.advance(300);
