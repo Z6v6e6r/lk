@@ -11,7 +11,7 @@ import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, TRK_LETO_OFFER, VSK_PRODUCT_ID } from './catalog';
 
 import { isOrbitStorefront, ORBIT_OFFER_KEY, parseOrbitProductQuote } from './orbitOffer';
 
@@ -69,6 +69,7 @@ export interface ZeroOffer {
 }
 
 const liveProductIds: Record<string, string> = {
+  [TRK_LETO_OFFER.key]: TRK_LETO_OFFER.productId,
   vsk: VSK_PRODUCT_ID,
   residency: '4037a3a3-e551-4f9a-a9db-1410e46b8635',
   'ra-boost': RA_BOOST_PRODUCT_ID,
@@ -91,6 +92,7 @@ function exactVivaScope(rows: unknown, expected: readonly number[]): boolean {
  * This proves exact product terms, not catalogue visibility or resident benefits.
  */
 export function parseZeroLiveProductQuote(payload: unknown, key: string, catalogue?: 'sub_hab'): ZeroOfferQuote {
+  if (typeof key !== 'string') throw new Error('Invalid offer key');
   if (key === ORBIT_OFFER_KEY) return parseOrbitProductQuote(payload);
   if (!Object.prototype.hasOwnProperty.call(liveProductIds, key)
     || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Product unavailable');
@@ -112,7 +114,16 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
     const ids = value.map(row => row && typeof row === 'object' ? row.id : row);
     return ids.every(id => Number.isSafeInteger(id)) && required.every(id => ids.includes(id));
   }
-  if (key === 'vsk') {
+  if (key === TRK_LETO_OFFER.key) {
+    if (!TRK_LETO_OFFER.saleEnabled || ('currency' in product && product.currency !== 'RUB')
+      || product.cost !== TRK_LETO_OFFER.priceMinor || priceMinor !== TRK_LETO_OFFER.priceMinor
+      || product.activationDays !== 0 || product.validityMonths !== null || product.freezingDays !== 0
+      || product.renewalAvailable !== false || product.timeLimitation !== 'NONE'
+      || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true || product.hasTypeLimitation !== true
+      || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false
+      || !exactVivaScope(product.availableDirections, [4588, 7291, 7608, 7610])
+      || !exactVivaScope(product.availableTypes, [839, 1613, 2349])) throw new Error('TRK Leto product unavailable');
+  } else if (key === 'vsk') {
     const ids = (value: unknown) => Array.isArray(value) ? value.map(row => row && typeof row === 'object' ? row.id : row).sort((a, b) => a - b) : [];
     const directions = JSON.stringify(ids(product.availableDirections));
     if (product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true || product.hasTypeLimitation !== true
@@ -149,6 +160,12 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
 }
 
 export function resolveZeroOffer(key: string): ZeroOffer | null {
+  if (typeof key !== 'string') return null;
+  if (key === TRK_LETO_OFFER.key) {
+    if (!TRK_LETO_OFFER.saleEnabled) return null;
+    return { key, label: TRK_LETO_OFFER.label, period: '30 дней', planId: key,
+      billingOptionId: TRK_LETO_OFFER.billingOptionId, target: null, promo: null, liveProductId: TRK_LETO_OFFER.productId };
+  }
   if (key === ORBIT_OFFER_KEY) return { key, label: 'Орбита', period: '30 дней', planId: key,
     billingOptionId: 'monthly', target: null, promo: null, liveProductId: ORBIT_PRODUCT_ID };
   if (key === 'ra-boost') return { key, label: 'РАбуста', period: '7 дней', planId: key,
