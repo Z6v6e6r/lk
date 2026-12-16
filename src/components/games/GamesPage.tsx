@@ -11229,7 +11229,9 @@ export default function GamesPage({
         : null;
       if (pending) {
         setGameCreationPending(true);
-        setPayError(null);
+        setPayError(isRecordObject(paymentResult.error?.raw) && paymentResult.error.raw.code === "SPLIT_CREATE_INVOICE_REVIEW"
+          ? "Бронь сохранена. Не удалось подтвердить счёт на доплату. Обратитесь в поддержку для проверки. Новую бронь создавать не нужно."
+          : null);
       } else if (resolvedPaymentMode === "subscription" && isSplitCreatePreDispatchRefusal(paymentResult.error)) {
         setGameCreationPending(false);
         const raw = paymentResult.error?.raw;
@@ -18865,7 +18867,7 @@ export default function GamesPage({
                   </div>
                 )
             )}
-            {(loadingPay || gameCreationPending) && !subscriptionUsageShadowEnabled && (
+            {(loadingPay || (gameCreationPending && !payError)) && !subscriptionUsageShadowEnabled && (
               <div className="game-create-progress" role="status" aria-live="polite" aria-atomic="true">
                 <strong>
                   {gamePreparationStage === "profile"

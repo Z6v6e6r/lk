@@ -437,3 +437,21 @@ test('server-owned card never posts a second card, including a stale or missing 
     assert.equal(h.context.gameCreationPending, !valid);
   }
 });
+
+test('unverified surcharge keeps the same attempt, shows support and never saves a paid card', async () => {
+  const h = harness('slot');
+  h.context.apiCreatePadelSplitGamePayment = async (_params, options) => {
+    if (!options.recoveryOnly) h.state.writes++;
+    return { data: null, status: 202, error: { status: 202, raw: {
+      state: 'PENDING_CONFIRMATION', code: 'SPLIT_CREATE_INVOICE_REVIEW',
+    } } };
+  };
+  const submit = h.submit();
+  await flush(); h.read.resolve({ data: [] }); await submit;
+  assert.match(h.state.error, /Бронь сохранена.*поддержку.*Новую бронь создавать не нужно/);
+  assert.equal(h.visual().label, 'Проверить создание игры');
+  await h.submit();
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.cardPayloads.length, 0);
+  assert.equal(h.context.gameCreationPending, true);
+});

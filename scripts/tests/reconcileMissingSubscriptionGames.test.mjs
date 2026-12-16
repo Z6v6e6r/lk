@@ -33,6 +33,7 @@ const subscriptionBooking = {
 
 const operation = {
   _id: "op-1",
+  lk1: { decision: { benefit: { finalPriceMinor: 0 } } },
   exerciseId: "exercise-1",
   bookingId: "booking-1",
   actorClientId: "actor-1",
@@ -43,6 +44,7 @@ const client = { id: "actor-1", firstName: "Виталий", lastName: "Коня
 
 test("active subscription gap without a game is restorable", () => {
   const verdict = classifyMissingGame({
+    operation,
     exercise,
     rosterBooking: subscriptionBooking,
     services,
@@ -55,6 +57,7 @@ test("active subscription gap without a game is restorable", () => {
 test("non-subscription payment gap is never auto-restored", () => {
   for (const paymentType of ["ON_PLACE", "ONE_TIME", null]) {
     const verdict = classifyMissingGame({
+      operation,
       exercise,
       rosterBooking: { ...subscriptionBooking, paymentType, clientSubscriptionId: null },
       services,
@@ -67,6 +70,7 @@ test("non-subscription payment gap is never auto-restored", () => {
 
 test("cancelled exercise or booking gap needs no restoration", () => {
   const cancelledBooking = classifyMissingGame({
+    operation,
     exercise,
     rosterBooking: { ...subscriptionBooking, isCancelled: true },
     services,
@@ -74,6 +78,7 @@ test("cancelled exercise or booking gap needs no restoration", () => {
   });
   assert.equal(cancelledBooking.kind, GAP_REASONS.CANCELLED);
   const cancelledExercise = classifyMissingGame({
+    operation,
     exercise: { ...exercise, canceled: true },
     rosterBooking: subscriptionBooking,
     services,
@@ -84,9 +89,11 @@ test("cancelled exercise or booking gap needs no restoration", () => {
 
 test("missing court services or price stays unresolved instead of guessed", () => {
   assert.equal(classifyMissingGame({
+    operation,
     exercise, rosterBooking: subscriptionBooking, services: null, shareAmountMinor: 250000,
   }).kind, GAP_REASONS.UNRESOLVED);
   assert.equal(classifyMissingGame({
+    operation,
     exercise, rosterBooking: subscriptionBooking, services, shareAmountMinor: null,
   }).kind, GAP_REASONS.UNRESOLVED);
 });
@@ -129,4 +136,13 @@ test("restored payload mirrors the browser split widget contract", () => {
   assert.equal(payload.participants.length, 1);
   assert.equal(payload.participants[0].source, "ORGANIZER");
   assert.equal(payload.participants[0].phone, "79939674020");
+});
+
+test("a confirmed visit never erases an outstanding or unknown surcharge", () => {
+  for (const lk1 of [undefined, {}, { decision: { benefit: { finalPriceMinor: 30625 } } },
+    { ...operation.lk1, transactionIntent: { chargeMinor: 30625 } }, { ...operation.lk1, checkout: {} }]) {
+    const verdict = classifyMissingGame({ operation: { ...operation, lk1 }, exercise,
+      rosterBooking: subscriptionBooking, services, shareAmountMinor: 131250 });
+    assert.equal(verdict.kind, GAP_REASONS.MANUAL_PAYMENT);
+  }
 });
