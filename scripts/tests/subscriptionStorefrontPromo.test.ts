@@ -470,6 +470,17 @@ test('Zero Block persists ref before one counter POST; reopening and concurrent 
   assert.equal(f.writes.length, 1);
 });
 
+test('RA mail link keeps only validated campaign dimensions through checkout', () => {
+  const f = zeroFixture();
+  const url = 'https://padlhub.ru/sub_hab?utm_source=unisender&utm_medium=email&utm_campaign=ph_202612_gifts&utm_content=ra_boost';
+  for (const href of [url, url+'&utm_campaign=other', url+'&phCheckoutReturn=ra-boost', url.replace('ra_boost','gift_cup')]) {
+    f.globals.window.location.href = href+'&code=other&utm_term=ignore';
+    const target = new URL(f.adapter.buildZeroReturnUrl('ra-boost'));
+    assert.equal(target.searchParams.get('utm_campaign'), href === url ? 'ph_202612_gifts' : null);
+    assert.ok(!target.searchParams.has('utm_term') && !target.searchParams.has('code'));
+  }
+});
+
 test('Zero Block return URL keeps landing path and safe attribution, strips unrelated auth/payment parameters', () => {
   const url = new URL(zeroFixture().adapter.buildZeroReturnUrl('friendship-year'));
   assert.equal(url.pathname, '/spb2');

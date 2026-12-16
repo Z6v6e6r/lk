@@ -364,12 +364,24 @@ export function clearSubHabCheckoutReturn(key: string): void {
   window.history.replaceState(window.history.state, '', url.href);
 }
 
+function mailReturn(page: URL, target: URL): string {
+  const tags = page.searchParams;
+  const campaign = tags.get('utm_campaign') ?? '';
+  const mail = { utm_source:'unisender', utm_medium:'email', utm_campaign:campaign, utm_content:'ra_boost' };
+  if (!tags.has(ZERO_CHECKOUT_RETURN) && /^ph_20[0-9]{2}(0[1-9]|1[0-2])_[a-z]{2,20}$/.test(campaign)
+    && Object.entries(mail).every(([k,v]) => tags.getAll(k).length === 1 && tags.get(k) === v)) {
+    for (const [k,v] of Object.entries(mail)) target.searchParams.set(k,v);
+  }
+  return target.href;
+}
+
 export function buildZeroReturnUrl(key: string): string {
   const url = new URL(window.location.href);
   // Never echo an OAuth code, tokens or another payment's return parameters to the bank.
   const query = new URLSearchParams();
   for (const name of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
     const value = url.searchParams.get(name);
+    if (key === 'ra-boost' && url.searchParams.getAll('utm_source').includes('unisender')) continue;
     if (value && value.length <= 500) query.set(name, value);
   }
   for (const name of ['offer', 'offerKey']) { const value = url.searchParams.get(name); if (value && resolveStorefrontPromo(value)) query.set(name, value); }
@@ -378,7 +390,8 @@ export function buildZeroReturnUrl(key: string): string {
   query.set(ZERO_CHECKOUT_RETURN, key);
   url.search = query.toString();
   url.hash = '';
-  return appendCurrentAuthModeToNavigableUrl(url).toString();
+  const target = new URL(appendCurrentAuthModeToNavigableUrl(url).toString());
+  return key === 'ra-boost' ? mailReturn(new URL(window.location.href), target) : target.href;
 }
 
 function bankUrl(value: string): string {
@@ -403,7 +416,7 @@ export async function createCabinetRaBoostPayment(phone: string, quote: ZeroOffe
       || window.localStorage.getItem(key) !== raw) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
     return { status: 'redirect' as const, paymentUrl: returnUrl };
   }
-  return createZeroPaymentAttempt('ra-boost', phone, promoQuote?.toPayMinor ?? quote.priceMinor, canProceed, quote, promoQuote, returnUrl);
+  return createZeroPaymentAttempt('ra-boost', phone, promoQuote?.toPayMinor ?? quote.priceMinor, canProceed, quote, promoQuote, mailReturn(page, new URL(returnUrl)));
 }
 
 export function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote) {

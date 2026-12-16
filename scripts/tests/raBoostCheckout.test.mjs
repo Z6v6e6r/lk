@@ -219,6 +219,17 @@ test('rejects spoofed buyer or return data and catalog/quote drift before create
   }
 });
 
+test('bind only the expected email campaign to a newly created order', async () => {
+  const url = site + '/sub_hab?phCheckoutReturn=ra-boost&utm_source=unisender&utm_medium=email&utm_content=ra_boost&utm_campaign=ph_202612_gifts';
+  for (const returnUrl of [url,url.replace('email','other'),url.replace('gifts','bad%40data'),url.replace('ra_boost','gift_cup')]) {
+    const f = stand();
+    const result = await f.request({body:{returnUrl}});
+    assert.equal(result.status,200);
+    assert.deepEqual(f.store.current()['mailOrders.'+orderId],returnUrl===url ? {campaign:'ph_202612_gifts',amount:basePrice} : undefined);
+    assert.ok(!JSON.stringify(result).includes('gifts'));
+  }
+});
+
 function waiting(amount = basePrice) {
   return {
     status:'WAITING', createDate:elapsed(), paymentMethod:'WIDGET', possibleDoublePayment:false, receiptPending:false,

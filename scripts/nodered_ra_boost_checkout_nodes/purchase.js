@@ -132,7 +132,12 @@ switch (op.phase) {
       const restored = op.previousOrder ? { state:'ORDER',orderId:op.previousOrder } : { state:'IDLE' };
       return update(op,'unsentRestored',lock(op,'DISPATCHING'),{ $set:restored });
     }
-    const returnUrl = op.returnUrl;
+    const target = new nodeUrl.URL(op.returnUrl);
+    // Keep attribution local. A return from the bank must not start another email visit.
+    if (target.searchParams.get('utm_source') === 'unisender') {
+      for (const key of ['utm_source','utm_medium','utm_campaign','utm_content','utm_term']) target.searchParams.delete(key);
+    }
+    const returnUrl = target.href;
     return transport({ ...op, claimed:false }, 'created', rbUser + '/transactions', 'POST',
       { ...providerPayload(op), baseRedirectUrl:returnUrl, redirectUrl:returnUrl, returnUrl,
         successUrl:returnUrl, successRedirectUrl:returnUrl, failUrl:returnUrl,
@@ -149,8 +154,16 @@ switch (op.phase) {
     const state = { ...op, orderId, paid:row.paid === true, resultAmount:row.toPay,
       urlFromInvoice:rbBankUrl(rbSame(links)), hadInvoiceLink:links.length > 0 };
     // Persist the provider ID before any reply, even if the amount or link is unusable.
-    return update(state, 'orderSaved', lock(op,'DISPATCHING'),
-      { $set:{ state:'ORDER',orderId } });
+    // Keep the original order binding across re-purchases. Never use a browser return as proof of payment.
+    const tags = new nodeUrl.URL(op.returnUrl).searchParams;
+    const campaign = tags.get('utm_campaign');
+    const fields = { state:'ORDER',orderId };
+    if (tags.get('utm_source') === 'unisender' && tags.get('utm_medium') === 'email'
+      && tags.get('utm_content') === 'ra_boost' && campaign && /^ph_20[0-9]{2}(0[1-9]|1[0-2])_[a-z]{2,20}$/.test(campaign)
+      && op.amountMinor > 0 && op.amountMinor === row.toPay) {
+      fields['mailOrders.' + orderId] = { campaign, amount:op.amountMinor };
+    }
+    return update(state, 'orderSaved', lock(op,'DISPATCHING'), { $set:fields });
   }
   case 'orderSaved':
     if (!matched || op.resultAmount !== op.amountMinor
