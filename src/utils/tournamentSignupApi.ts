@@ -3760,10 +3760,29 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   // Preserve the original event decision even if the secondary FPR lookup returns an empty 200.
   const emptyTournamentPreview = !result.error && result.status === 200
     && Array.isArray(result.data?.quotes) && result.data.quotes.length === 0;
-  if (!LK1_FPR_V5_ENABLED || !actorClientId || signal?.aborted || legacy.error
-    || legacy.data?.quotes?.some(quote => quote.status === "AVAILABLE")) return { ...legacy, emptyTournamentPreview };
+  const rows = legacy.data?.quotes;
+  if (!LK1_FPR_V5_ENABLED || !actorClientId || signal?.aborted || legacy.error || !Array.isArray(rows)
+    || new Set(rows.map(row => row?.subscriptionId)).size !== rows.length) return { ...legacy, emptyTournamentPreview };
+
+  // A different plan can be free or discounted without consuming the residency right.
+  // Keep the original quote objects so each choice uses its own booking route.
   const fpr = await fetchTournamentFprV5Quotes(exerciseId, actorClientId, signal, subscriptionId);
-  return { ...fpr, emptyTournamentPreview };
+  if (fpr.error || !fpr.data || signal?.aborted) return { ...fpr, emptyTournamentPreview };
+  if (!rows.some(row => row.status === "AVAILABLE")) return { ...fpr, emptyTournamentPreview };
+  const quotes = new Map(rows.map(row => [row.subscriptionId, row]));
+  for (const resident of fpr.data.quotes) {
+    const current = quotes.get(resident.subscriptionId);
+    // The first preview may include a full-price placeholder for this same right.
+    // Only compare like-for-like quotes. Keep invalid rows visible to the checkout guard.
+    if (!current || current.status !== "AVAILABLE"
+      || (isTournamentSubscriptionDiscountQuote(current, exerciseId, actorClientId)
+        && current.productId === resident.productId && current.basePriceMinor === resident.basePriceMinor
+        && current.durationMinutes === resident.durationMinutes && Date.parse(current.startsAt) === Date.parse(resident.startsAt)
+        && resident.amountMinor !== null && current.amountMinor !== null && resident.amountMinor < current.amountMinor)) {
+      quotes.set(resident.subscriptionId, resident);
+    }
+  }
+  return { ...legacy, data: { quotes: [...quotes.values()] }, emptyTournamentPreview };
 }
 
 const tournamentCheckoutRetryKeys = new Map<string, string>();
