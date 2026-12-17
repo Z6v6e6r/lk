@@ -44,6 +44,26 @@ test('tournament method picker retains exact quotes and separates a zero-price s
   assert.equal(submitted[1].cost, 61275);
 });
 
+test('tournament picker shows residency beside another plan and preselects the lowest confirmed amount', async () => {
+  const resident = { ...tournamentQuote, subscriptionId: 'res', subscriptionName: 'Резидентство',
+    fprV5QuoteDigest: 'sha256:' + 'a'.repeat(64), fprV5OperationId: 'fixture' };
+  for (const other of [tournamentQuote, { ...tournamentQuote, discountPercent: 100, amountMinor: 0 },
+    { ...tournamentQuote, discountPercent: 30, amountMinor: 85785 }]) {
+    const sent: TournamentVivaProduct[] = [];
+    const panel = tournamentPayment({ ...tournamentInput, discounts: [other, resident],
+      register: async product => { sent.push(product); } })!;
+    const choices = panel.quote.options.filter(row => row.kind === 'subscription' && row.mode === 'book');
+    assert.equal(choices.length, 2);
+    const best = other.amountMinor <= resident.amountMinor ? other : resident;
+    assert.equal(defaultPaymentOption(panel.quote.options)?.subscriptionName, best.subscriptionName);
+    assert.equal(sent.length, 0);
+    await panel.actions['subscription:book']();
+    await panel.actions['subscription:book:1']();
+    assert.equal(sent[0].tournamentDiscountQuote, best);
+    assert.equal(sent[1].tournamentDiscountQuote, best === other ? resident : other);
+  }
+});
+
 test('tournament options distinguish free, partial, pass and FPR and reject conflicting source data', async () => {
   const free = { ...tournamentQuote, discountPercent: 100, amountMinor: 0 };
   const partial = { ...tournamentQuote, freeMinutes: 60, paidMinutes: 60, amountMinor: 30638 };

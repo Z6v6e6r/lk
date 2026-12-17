@@ -293,6 +293,34 @@ test("secondary empty FPR response does not erase a refusal or a known subscript
   }
 });
 
+test("residency is quoted alongside other plans without duplicating an instance or hiding pending payment", async () => {
+  const resident = { ...quote, subscriptionId: "resident", discountPercent: 50, amountMinor: 350001,
+    fprV5QuoteDigest: "sha256:" + "a".repeat(64), fprV5OperationId: "fixture-operation" };
+  const free = { ...quote, subscriptionId: "free", discountPercent: 100, amountMinor: 0 };
+  const preview = (rows: unknown[], secondary: unknown) => loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+    ...previewDependencies(async () => ({ data: { quotes: rows }, status: 200, error: null })),
+    LK1_FPR_V5_ENABLED: true, isTournamentSubscriptionDiscountQuote, fetchTournamentFprV5Quotes: async () => secondary,
+  })(quote.exerciseId, undefined, undefined, quote.actorClientId);
+  const success = { data: { quotes: [resident] }, status: 200, error: null };
+  for (const other of [free, quote]) {
+    const result = await preview([other, { ...resident, status: "UNAVAILABLE" }], success);
+    assert.deepEqual(result.data.quotes, [other, resident]);
+    assert.equal(result.data.quotes[1], resident);
+    assert.equal(matchTournamentSubscriptionDiscount(result.data.quotes, oneTime), other === free ? free : resident);
+  }
+  const full = { ...quote, subscriptionId: resident.subscriptionId, amountMinor: quote.basePriceMinor, discountPercent: 0 };
+  assert.deepEqual((await preview([free, full], success)).data.quotes, [free, resident]);
+  for (const row of [{ ...full, actorClientId: "other" }, { ...full, productId: "wrong" },
+    { ...full, amountMinor: 42 }, { ...free, subscriptionId: resident.subscriptionId }]) {
+    assert.equal((await preview([row], success)).data.quotes[0], row);
+  }
+  assert.deepEqual((await preview([resident], success)).data.quotes, [resident]);
+  assert.deepEqual((await preview([free], { ...success, data: { quotes: [] } })).data.quotes, [free]);
+  const pending = await preview([free], { status: 202, data: null, error: { status: 202, message: "pending" } });
+  assert.equal(pending.error.status, 202);
+  assert.equal(pending.data, null);
+});
+
 test("LK1 requests an FPR v5 quote only on the enabled route with a bound actor", async () => {
   let calls = 0;
   const fetchQuotes = loadFunction("apiFetchTournamentSubscriptionDiscounts", {
