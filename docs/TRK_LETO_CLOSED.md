@@ -134,3 +134,19 @@ maps and rate limit zone. Only POST and OPTIONS are exposed. Keep the prior
 configuration outside the sites-enabled glob. Verify nginx -t, a graceful reload,
 204 for trusted preflight, 403 for foreign preflight and 409 with
 providerAttempted false on the closed route. The reserve host stays unchanged.
+
+## Special tournament 5550
+
+For a paid Leto subscription the server-resolved tournament with direction 5550,
+type 1013 and studio Piter receives a 50% discount against its Viva one-time tariff.
+It never uses a visit, including the first event of the day. Do not add this shared
+event to the Viva visit scope or to the exclusive corporate directions. Tournament
+7610 keeps its visit rule. The Tilda schedule displays cards, while the LK tournament
+form handles booking. A schedule entry alone cannot authorize a discount.
+
+Use scripts/prepare_trk_leto_special.mjs with the verified live source, installed
+selector and a new private output directory. Set TRK_LETO_SPECIAL_SOURCE and
+TRK_LETO_SPECIAL_SELECTOR to those two input paths for scripts/tests/trkLetoSpecial.test.mjs.
+Only the func fields of the three evaluators above change. Both HTTP routes, the
+checkout and the booking gateway digest stay unchanged. Rebind the worker to the
+new file digest and preserve the matching rollback pair before deployment.
