@@ -7,6 +7,9 @@ type Checkout = {
   from: string;
   to: string;
   rubles: number;
+  // Only the station-specific server draft verifies the invoice when Viva
+  // omits the reservation cost. A candidate URL is never proof of settlement.
+  verifiedDraftRequired?: boolean;
   current: () => boolean;
   bookings: () => Promise<ApiResult<BookingsResponse>>;
   available: () => Promise<boolean>;
@@ -64,7 +67,7 @@ async function inspect(c: Checkout) {
     || !ref(b.id) || !ref(e.id) || !ref(t?.transactionId) || t.transactionStatus !== "WAITING"
     || card?.status !== "NEW" || !checkoutUrl(card.paymentUrl)
     || !inTime(t) || !inTime(card) || !inTime(b)
-    || b.cost !== c.rubles * 100) return refused(conflict);
+    || (b.cost !== c.rubles * 100 && !(b.cost == null && c.verifiedDraftRequired))) return refused(conflict);
   return payment(c, card.paymentUrl, t.transactionId, b.id, e.id);
 }
 
@@ -74,7 +77,7 @@ function parseReply(raw: unknown, rubles: number) {
   for (const part of parts) {
     if (parts.length > 20) throw Error();
     for (const nested of [part.data, part.result, part.transaction, part.cardPaymentInfo,
-      part.cardPaymentStatus, part.transactionStatus, part.payment]) {
+      part.cardPaymentStatus, part.transactionStatus, part.payment, part.operationResult]) {
       if (record(nested)) parts.push(nested);
     }
   }
@@ -89,8 +92,8 @@ function parseReply(raw: unknown, rubles: number) {
   for (const p of parts) {
     for (const key of ["toPay", "amount", "price", "total", "finalPrice", "sum"]) {
       const n = p[key];
-      if (n !== undefined) hasAmount = true;
-      if (n !== undefined && n !== rubles && n !== rubles * 100) throw Error();
+      if (n != null) hasAmount = true;
+      if (n != null && n !== rubles && n !== rubles * 100) throw Error();
     }
     if (p.currency != null && p.currency !== "RUB") throw Error();
     if (p.paid || p.isCancelled || p.cancelled || p.refunded
@@ -101,7 +104,7 @@ function parseReply(raw: unknown, rubles: number) {
       hasAmount = true;
     }
     if (!inTime(p)) throw Error();
-    urls.push(p.paymentUrl, p.paymentLink, p.redirectUrl, p.checkoutUrl);
+    urls.push(p.paymentUrl, p.paymentLink, p.redirectUrl, p.checkoutUrl, p.cardPaymentUrl, p.paymentPageUrl);
     bookings.push(p.bookingId);
     if (p.bookingIds != null) {
       if (!Array.isArray(p.bookingIds) || p.bookingIds.length !== 1) throw Error();
@@ -160,7 +163,10 @@ export async function zavidovoCheckout(c: Checkout): Promise<ApiResult<PaymentUr
       }
       // A partial /pay echo is never grounds for resubmission. Recover the
       // original transaction from one exact, still payable reservation.
-      for (const delay of [0, 350, 900]) {
+      const waits = c.verifiedDraftRequired
+        ? [0, 350, 900, 1600, 2500, 4000, 6000, 8000, 8000, 9000]
+        : [0, 350, 900];
+      for (const delay of waits) {
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
         if (!c.current()) return refused(pending);
         const found = await inspect(c);

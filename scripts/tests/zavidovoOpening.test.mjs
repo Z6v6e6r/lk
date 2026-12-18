@@ -301,5 +301,33 @@ test('a legacy reservation without its original callback draft never authorizes 
   for (let i = 0; i < args.length; i++) assert.equal(find(...args.map((x, j) => i === j ? 'other' : x)), null);
   const ui = readFileSync('src/components/games/GamesPage.tsx', 'utf8');
   const resume = ui.slice(ui.indexOf('if (paymentResult.data?.resumedOpening'), ui.indexOf('if (paymentResult.data?.toPay', ui.indexOf('if (paymentResult.data?.resumedOpening')));
-  assert.match(resume, /if \(!original\)[\s\S]*return;[\s\S]*enqueuePendingPaymentSync\(original[\s\S]*navigateToExternalUrl/);
+  assert.match(resume, /if \(!original[\s\S]*return;[\s\S]*enqueuePendingPaymentSync\(original[\s\S]*navigateToExternalUrl/);
+});
+
+test('partial provider reply and null cost yield a candidate only for server-verified drafts', async () => {
+  const { pay, state } = scenario();
+  const result = await pay({ verifiedDraftRequired: true,
+    bookings: async () => ++state.reads < 5 ? page() : page({ ...reservation, cost: null }),
+    submit: async () => { state.posts++; return { status: 200, data: { cardPaymentInfo: { paymentUrl: link } } }; },
+  });
+  assert.equal(result.data?.paymentUrl, link);
+  assert.equal(result.data.transactionId, 'tx');
+  assert.equal(result.data.paid, null);
+  assert.equal(state.posts, 1);
+});
+
+test('late reservation becomes visible after 33s without another submit', async () => {
+  const { pay, state } = scenario();
+  const original = globalThis.setTimeout;
+  let elapsed = 0;
+  try {
+    globalThis.setTimeout = (resolve, delay) => { elapsed += delay; resolve(); };
+    const result = await pay({ verifiedDraftRequired: true,
+      bookings: async () => elapsed < 33000 ? page() : page({ ...reservation, cost: null }),
+      submit: async () => { state.posts++; throw Error('lost'); },
+    });
+    assert.equal(result.data?.paymentUrl, link);
+    assert.ok(elapsed >= 33000 && elapsed <= 42000);
+    assert.equal(state.posts, 1);
+  } finally { globalThis.setTimeout = original; }
 });

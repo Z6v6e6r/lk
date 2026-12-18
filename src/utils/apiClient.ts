@@ -3191,6 +3191,7 @@ export interface PadelGameRecordPayload {
     vivaExerciseId?: string | null;
   };
   payment: {
+    transactionId?: string;
     amount: number | null;
     paymentUrl: string | null;
     paymentMethod: "WIDGET";
@@ -6585,6 +6586,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
 
     return {
       id: directId,
+      tenantKey: pickString(payload, ["tenantKey"]) ?? (dataPayload ? pickString(dataPayload, ["tenantKey"]) : null),
       revision: Number.isSafeInteger(revision) && Number(revision) > 0 ? Number(revision) : null,
       inviteUrl: inviteUrl ?? null,
       status: status ?? null,
@@ -7350,6 +7352,15 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
     error: response.error,
     status: response.status,
   };
+}
+
+export async function hasZavidovoPaymentSupport(signal: AbortSignal): Promise<boolean> {
+  const result = await rawRequest<unknown>("/lk/games/checkout/zavidovo", {
+    auth: true, redirect: "error", method: "GET", baseUrl: getServ2Origin() || "",
+    cache: "no-store", retries: 0, signal,
+  });
+  return !result.error && result.status === 200 && isRecord(result.data)
+    && result.data.zavidovoPaymentVersion === 1;
 }
 
 export async function apiFetchPadelGameRecord(
@@ -9888,7 +9899,7 @@ interface MasterServicePriceParams {
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
-  openingSelection?: { signal: AbortSignal; available: () => Promise<boolean> };
+  openingSelection?: { verifiedDraftRequired?: boolean; signal: AbortSignal; available: () => Promise<boolean> };
   clientId?: string | null;
   clientPhone?: string | null;
   baseRedirectUrl?: string | null;
@@ -10337,6 +10348,7 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     const current = () => !!openingSession && readAuthToken() === openingSession
       && !params.openingSelection?.signal.aborted;
     return zavidovoCheckout({
+      verifiedDraftRequired: params.openingSelection?.verifiedDraftRequired,
       studioId, roomId, clientId: clientId ?? "", from: fromDateTimeWithOffset, to: toDateTimeWithOffset,
       rubles: latestPrice.data ?? 0, current,
       available: params.openingSelection?.available ?? (async () => false),
