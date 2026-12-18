@@ -1,4 +1,5 @@
-import { hasCheckableSubHabAttempt, hasRecordedZeroAttempt, hasZeroAttempt, isSubHabDirectCheckout, parseZeroLiveProductQuote, resolveZeroOffer } from './zeroCheckoutPayment';
+import { useInvoiceStatus } from './useInvoiceStatus';
+import { hasZeroAttempt, parseZeroLiveProductQuote, resolveZeroOffer } from './zeroCheckoutPayment';
 import { openCheckoutStatus, startCheckout } from './zeroCheckoutMount';
 import { fastOfferKey } from './zeroCheckoutOffers';
 import { usePendingCheckoutReconciliation } from './usePendingCheckoutReconciliation';
@@ -11,9 +12,9 @@ import { RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase';
 import { SubscriptionStorefront } from './SubscriptionStorefront';
 import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentation } from './presentation';
 import {
-  billingFromStatus, canContinue, energy5BillingOptions, storefrontPlanKeysForSearch,
+  billingFromStatus, canContinue, energy5BillingOptions, eventStorefrontPlans, storefrontPlanKeysForSearch,
   friendshipBillingOptions, holdMonthlyFriendship, isSubHabCatalogue, readSubHabProductPrice,
-  scopedStorefrontStatuses, subHabAdditionalPlans,
+  scopedStorefrontStatuses, subHabAdditionalPlans, subHabCataloguePlans,
   ATLANTY_PLAN_ID, ATLANTY_VARIANT, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, atlantyBillingOptions, normalizeStorefrontVariant,
   parseFriendshipTwoHoursProduct, type StorefrontStatus, type SubHabPrices,
 } from './catalog';
@@ -60,7 +61,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null,
   });
   const [error, setError] = useState(false);
-  const [promoSelection, setPromoSelection] = useState<{ subHabOffer?: string; productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
+  const [promoSelection, setPromoSelection] = useState<{ previewOnly?: boolean; subHabOffer?: string; productId: string; title: string; planId: string; billingOptionId: StorefrontBillingOptionId } | null>(null);
   const [notice, setNotice] = useState<string | null>(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('subscriptionPromoReturn') === '1'
     ? 'Покупка отправлена в Viva. Проверьте абонементы в личном кабинете; если результат неясен, обратитесь в поддержку.' : null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -125,6 +126,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
    */
   useEffect(() => {
     if (previewView || confirmationStartedRef.current) return;
+    if (showSubHabOffers) { clearStorefrontPaymentRef(); return; }
     const urlPaymentRef = readStorefrontPaymentRef(window.location.search);
     if (!urlPaymentRef) return;
     confirmationStartedRef.current = true;
@@ -162,7 +164,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     })();
 
     return () => { cancelled = true; };
-  }, [cabinetUrl, previewView]);
+  }, [cabinetUrl, previewView, showSubHabOffers]);
 
   useEffect(() => {
     const onCheckoutNotice = (event: Event) => {
@@ -180,7 +182,10 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     try {
       if (!key || !option || option.ctaDisabled || !option.canResume && option.priceMinor === null) throw new StorefrontPaymentError('Этот вариант подписки пока недоступен для оплаты');
       if (showSubHabOffers && option.canResume) {
-        if (gesture.isTrusted) openCheckoutStatus(key);
+        if (gesture.isTrusted && invoices[key]?.status==='paid') {
+          window.location.assign(CABINET_URL || '/lk_new');
+        } else if (gesture.isTrusted && !openCheckoutStatus(key)) setNotice('Обновите статус подписки в личном кабинете.');
+
         return;
       }
       startCheckout(key, option.priceMinor ?? 0, gesture, option.canResume);
@@ -230,39 +235,35 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       }];
     });
   const [residencyPlan, boostPlan] = subHabAdditionalPlans(subHabPrices, summerPlanPresentation.ra.benefitGroups);
-  const basePlans = showSubHabOffers ? [residencyPlan, ...counterPlans.map(plan => {
-    if (plan.id === 'energy5') return { ...plan, tagTone: '#747178', ctaLabel: 'Оформить абонемент' };
-    if (plan.id !== 'ra') return plan;
-    return {
-      ...plan,
-      ctaDisabled: false,
-      initialBillingOptionId: 'monthly',
-      billingOptions: [
-        ...boostPlan.billingOptions.map(option => ({ ...option, benefitGroups: boostPlan.benefitGroups })),
-        ...plan.billingOptions.map(option => ({ ...option, ctaDisabled: plan.ctaDisabled || option.ctaDisabled })),
-      ],
-    };
-  })] : counterPlans;
+  const eventPlans = showSubHabOffers ? eventStorefrontPlans(search, boostPlan, counterPlans) : null;
+  const basePlans = eventPlans ?? (showSubHabOffers
+    ? subHabCataloguePlans(residencyPlan, boostPlan, counterPlans)
+    : counterPlans);
+  const invoices = useInvoiceStatus(showSubHabOffers && !promoSelection);
   const checkingPayments = usePendingCheckoutReconciliation(basePlans.flatMap(plan =>
     plan.billingOptions.flatMap(option => {
       const key = fastOfferKey(plan.id, option.id);
       return key ? [key] : [];
-    })), !previewView && !isAtlantyVariant);
+    })), !previewView && !isAtlantyVariant && !showSubHabOffers);
   const plans = basePlans.map(plan => {
     const pending = plan.billingOptions.some(option => {
       const key = fastOfferKey(plan.id, option.id);
-      return key && hasZeroAttempt(key);
+      return key && (hasZeroAttempt(key) || invoices[key]);
     });
     if (!pending) return plan;
     return { ...plan, ctaDisabled: false, billingOptions: plan.billingOptions.map(option => {
       const key = fastOfferKey(plan.id, option.id);
-      const canResume = Boolean(key && hasZeroAttempt(key));
+      const canResume = Boolean(key && (hasZeroAttempt(key) || invoices[key]));
       const checking = Boolean(key && checkingPayments.includes(key));
       if (!canResume || !key) return { ...option, canResume: false, ctaDisabled: plan.ctaDisabled || option.ctaDisabled };
-      if (showSubHabOffers && !hasRecordedZeroAttempt(key)
-        || isSubHabDirectCheckout(key) && !hasCheckableSubHabAttempt(key)) {
-        return { ...option, canResume, ctaDisabled: true, ctaLabel: 'Статус оплаты не подтверждён',
-          statusMessage: 'Проверьте подписки в личном кабинете или обратитесь в поддержку.' };
+      if (showSubHabOffers) {
+        const invoice=invoices[key];
+        const checkingNow=invoice?.status==='checking';
+        const ctaLabel=checkingNow ? 'Проверяем оплату…'
+          : invoice?.status==='paid' ? 'Перейти в личный кабинет'
+          : invoice?.status==='active' ? 'Продолжить оплату' : 'Проверить оплату ещё раз';
+        return { ...option, canResume, ctaDisabled:checkingNow, ctaLabel,
+          statusMessage:invoice?.message || (checkingNow ? undefined : 'Проверим предыдущий счёт перед новой покупкой.') };
       }
       return { ...option, canResume, ctaDisabled: checking, statusMessage: undefined,
         ctaLabel: checking ? 'Проверяем оплату…' : showSubHabOffers ? 'Проверить оплату' : 'Продолжить оплату' };
@@ -275,8 +276,9 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       sections: [{ id: 'subscription-atlanty', plans }],
     }
     : {
-      id: 'lk1-subscriptions', title: 'Играй в падел выгодно',
-      description: 'Выберите подписку под свой ритм игры', markUrl, markAlt: 'Подписка',
+      id: 'lk1-subscriptions', title: eventPlans ? 'Выбор подписки' : 'Играй в падел выгодно',
+      description: eventPlans ? 'Сравните сроки и условия' : 'Выберите подписку под свой ритм игры',
+      markUrl: eventPlans ? undefined : markUrl, markAlt: 'Подписка',
       layout: showSubHabOffers ? 'sub-hab' : undefined,
       sections: [{ id: 'subscriptions-monthly', title: showSubHabOffers ? 'Подписки на всю сеть' : undefined, plans }],
     });
@@ -316,8 +318,10 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
           if (!productId) return null;
           const plan = plans.find(item => item.id === selection.planId);
           const option = plan?.billingOptions.find(item => item.id === billingOptionId);
-          return <button type="button" className="subscription-card__promo-trigger" disabled={disabled || option?.canResume}
-            onClick={() => setPromoSelection({ planId: selection.planId, billingOptionId, productId,
+          const previewOnly = offer?.key === 'ra' && option?.canResume === true;
+          return <button type="button" className="subscription-card__promo-trigger" aria-haspopup="dialog"
+            disabled={!previewOnly && (disabled || option?.canResume)}
+            onClick={() => setPromoSelection({ previewOnly, planId: selection.planId, billingOptionId, productId,
               subHabOffer: offer?.key, title: `${offer?.label ?? plan?.label ?? ''} · ${option?.label ?? ''}` })}>
             У меня есть промокод
           </button>;

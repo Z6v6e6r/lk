@@ -1,3 +1,6 @@
+import { readCreatedInvoice } from './invoiceStatus';
+import { storefrontInvoice, usesInvoiceJournal } from './storefrontInvoice';
+import { checkoutSessionToken, checkoutTransportMatches } from './zeroCheckoutSession';
 import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState, readStorefrontCheckoutClosure } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
@@ -314,7 +317,9 @@ function saveAttempt(attempt: Attempt) {
 
 /** Never discard an ambiguous legacy pending entry based on its age. */
 function hasLegacyPending(key: string): boolean {
-  const offer = resolveZeroOffer(key), target = offer?.target;
+  const offer = resolveZeroOffer(key);
+  const target = offer?.target || (isSubHabRecoveryOffer(key) && offer?.liveProductId
+    ? {counterKey:key === 'friendship-two-hours' ? 'friendship_two_hours' : key === 'ra-boost' ? 'ra_boost' : key} : null);
   if (!target) return false;
   const raw = window.localStorage.getItem('padlhub_tournament_subscription_pending_refs');
   if (!raw) return false;
@@ -359,12 +364,24 @@ export function clearSubHabCheckoutReturn(key: string): void {
   window.history.replaceState(window.history.state, '', url.href);
 }
 
+function mailReturn(page: URL, target: URL): string {
+  const tags = page.searchParams;
+  const campaign = tags.get('utm_campaign') ?? '';
+  const mail = { utm_source:'unisender', utm_medium:'email', utm_campaign:campaign, utm_content:'ra_boost' };
+  if (!tags.has(ZERO_CHECKOUT_RETURN) && /^ph_20[0-9]{2}(0[1-9]|1[0-2])_[a-z]{2,20}$/.test(campaign)
+    && Object.entries(mail).every(([k,v]) => tags.getAll(k).length === 1 && tags.get(k) === v)) {
+    for (const [k,v] of Object.entries(mail)) target.searchParams.set(k,v);
+  }
+  return target.href;
+}
+
 export function buildZeroReturnUrl(key: string): string {
   const url = new URL(window.location.href);
   // Never echo an OAuth code, tokens or another payment's return parameters to the bank.
   const query = new URLSearchParams();
   for (const name of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
     const value = url.searchParams.get(name);
+    if (key === 'ra-boost' && url.searchParams.getAll('utm_source').includes('unisender')) continue;
     if (value && value.length <= 500) query.set(name, value);
   }
   for (const name of ['offer', 'offerKey']) { const value = url.searchParams.get(name); if (value && resolveStorefrontPromo(value)) query.set(name, value); }
@@ -373,7 +390,8 @@ export function buildZeroReturnUrl(key: string): string {
   query.set(ZERO_CHECKOUT_RETURN, key);
   url.search = query.toString();
   url.hash = '';
-  return appendCurrentAuthModeToNavigableUrl(url).toString();
+  const target = new URL(appendCurrentAuthModeToNavigableUrl(url).toString());
+  return key === 'ra-boost' ? mailReturn(new URL(window.location.href), target) : target.href;
 }
 
 function bankUrl(value: string): string {
@@ -398,7 +416,7 @@ export async function createCabinetRaBoostPayment(phone: string, quote: ZeroOffe
       || window.localStorage.getItem(key) !== raw) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
     return { status: 'redirect' as const, paymentUrl: returnUrl };
   }
-  return createZeroPaymentAttempt('ra-boost', phone, promoQuote?.toPayMinor ?? quote.priceMinor, canProceed, quote, promoQuote, returnUrl);
+  return createZeroPaymentAttempt('ra-boost', phone, promoQuote?.toPayMinor ?? quote.priceMinor, canProceed, quote, promoQuote, mailReturn(page, new URL(returnUrl)));
 }
 
 export function createZeroPayment(key: string, phone: string, expectedPrice: number, canProceed: () => boolean, expectedQuote?: ZeroOfferQuote | null, promoQuote?: SubscriptionPromoQuote) {
@@ -459,6 +477,34 @@ async function createZeroPaymentAttempt(key: string, phone: string, expectedPric
       const target = offer.target;
       const directProductId = offer.liveProductId || target?.directProductId;
       if (directProductId) {
+        if (SUB_HAB_RECOVERY_ENABLED && isSubHabRecoveryOffer(key) && key !== 'ra-boost' &&
+            !IS_DEV_RELEASE_CHANNEL && usesInvoiceJournal(key)) {
+          const token = checkoutSessionToken();
+          const ownKey = await subscriptionPromoAttemptKey(directProductId, phone);
+          const active = () => canProceed() && !!token && checkoutSessionToken() === token && checkoutTransportMatches(token);
+          const bound = () => active() && window.localStorage.getItem(ATTEMPT_PREFIX + key) === JSON.stringify(attempt)
+            && window.localStorage.getItem(ownKey) === JSON.stringify({kind:'ordinary',paymentRef:attempt.paymentRef});
+          if (!token || !bound()) throw new Error('Checkout changed');
+          const transactionId = await storefrontInvoice(attempt,directProductId,token,bound,
+            {returnUrl,...(promoQuote ? {promoCode:promoQuote.promoCode.trim()} : {})}, () => {
+              if (!bound()) return;
+              window.localStorage.removeItem(ATTEMPT_PREFIX + key);
+              window.localStorage.removeItem(ownKey);
+              rejectedBeforeCreate = true;
+            });
+          if (rejectedBeforeCreate) throw new StorefrontPaymentError('Счёт не создан. Обновите страницу и проверьте условия покупки.');
+          if (!transactionId || !bound()) throw new Error('Unknown invoice');
+          const saved = {...attempt,transactionId};
+          saveAttempt(saved);
+          await recordOrdinarySubscriptionAttempt(directProductId,phone,{transactionId,paymentRef:attempt.paymentRef});
+          const current = () => active() && window.localStorage.getItem(ATTEMPT_PREFIX + key) === JSON.stringify(saved)
+            && window.localStorage.getItem(ownKey) === JSON.stringify({kind:'ordinary',transactionId,paymentRef:attempt.paymentRef});
+          const outcome = await readCreatedInvoice(key,directProductId,transactionId,price,token,current);
+          if (!current()) throw new Error('Checkout changed');
+          if (outcome.status === 'redirect') return {status:'redirect' as const,paymentUrl:outcome.paymentUrl};
+          if (outcome.status === 'paid') return {status:'settled' as const,message:outcome.message};
+          return {status:'pending' as const,message:outcome.message};
+        }
         const result = await apiBuySubscroption(directProductId, phone, {
           baseRedirectUrl: returnUrl, successUrl: returnUrl, failUrl: returnUrl, retries: 0,
           ...(directProductId === RA_BOOST_PRODUCT_ID ? { expectedAmountMinor: price } : {}),

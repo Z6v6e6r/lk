@@ -470,6 +470,17 @@ test('Zero Block persists ref before one counter POST; reopening and concurrent 
   assert.equal(f.writes.length, 1);
 });
 
+test('RA mail link keeps only validated campaign dimensions through checkout', () => {
+  const f = zeroFixture();
+  const url = 'https://padlhub.ru/sub_hab?utm_source=unisender&utm_medium=email&utm_campaign=ph_202612_gifts&utm_content=ra_boost';
+  for (const href of [url, url+'&utm_campaign=other', url+'&phCheckoutReturn=ra-boost', url.replace('ra_boost','gift_cup')]) {
+    f.globals.window.location.href = href+'&code=other&utm_term=ignore';
+    const target = new URL(f.adapter.buildZeroReturnUrl('ra-boost'));
+    assert.equal(target.searchParams.get('utm_campaign'), href === url ? 'ph_202612_gifts' : null);
+    assert.ok(!target.searchParams.has('utm_term') && !target.searchParams.has('code'));
+  }
+});
+
 test('Zero Block return URL keeps landing path and safe attribution, strips unrelated auth/payment parameters', () => {
   const url = new URL(zeroFixture().adapter.buildZeroReturnUrl('friendship-year'));
   assert.equal(url.pathname, '/spb2');
@@ -1788,6 +1799,22 @@ test('RA Boost and Residency coupons save the same invoice as regular checkout a
     let lookups = 0;
     const f = zeroFixture({
       SUB_HAB_RECOVERY_ENABLED: true,
+      usesInvoiceJournal: (k:string) => k === 'residency',
+      checkoutSessionToken: () => 'synthetic', checkoutTransportMatches: () => true,
+      recordOrdinarySubscriptionAttempt: async (_:string, _phone:string, evidence:object) => {
+        f.stored.set('fixture:'+'a'.repeat(64), JSON.stringify({kind:'ordinary',...evidence}));
+      },
+      storefrontInvoice: async (attempt:{amountMinor?:number}, actual:string, _token:string, current:()=>boolean, create:{promoCode?:string;returnUrl:string}) => {
+        assert.equal(current(),true);
+        assert.equal(actual,RESIDENCY_PRODUCT_ID);
+        assert.equal(attempt.amountMinor,coupon.toPayMinor);
+        f.writes.push([actual,fixturePhone,{promoCode:create.promoCode,successUrl:create.returnUrl}]);
+        return tx;
+      },
+      readCreatedInvoice: async (_key:string, actual:string, id:string, amount:number, _token:string, current:()=>boolean) => {
+        assert.equal(current(),true);assert.equal(actual,productId);assert.equal(id,tx);assert.equal(amount,coupon.toPayMinor);
+        return { status:'redirect',paymentUrl };
+      },
       isSubHabDirectRecoveryProduct: (candidate: string) => candidate === productId,
       readSubHabCheckoutState: async (actualProduct: string, actualTx: string, amount: number, current: () => boolean) => {
         assert.equal(actualProduct, productId);

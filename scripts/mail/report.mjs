@@ -1,0 +1,165 @@
+import { createHash } from 'node:crypto';
+
+const routes = { ra_boost: '/sub_hab', gift_cup: '/giftcard' };
+const valid = (n) => Number.isSafeInteger(n) && n >= 0;
+const check = (ok) => {
+  if (!ok) throw Error('Invalid or incomplete campaign data');
+};
+const sku = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export function links(campaign) {
+  check(typeof campaign === 'string' && /^ph_20[0-9]{2}(0[1-9]|1[0-2])_[a-z]{2,20}$/.test(campaign));
+  return Object.fromEntries(
+    Object.entries(routes).map(([content, path]) => [
+      content,
+      'https://padlhub.ru' +
+        path +
+        '?utm_source=unisender&utm_medium=email&utm_campaign=' +
+        campaign +
+        '&utm_content=' +
+        content,
+    ]),
+  );
+}
+
+function agrees(value, ...aliases) {
+  return aliases.every((alias) => alias == null || alias === value);
+}
+function report(campaign, content) {
+  links(campaign);
+  return { campaign, content, paid: 0, gross: 0, refund: 0, pending: 0, review: 0 };
+}
+
+export async function raReport(campaign, rows, read) {
+  const out = report(campaign, 'ra_boost');
+  const seen = new Set();
+  for await (const row of rows) {
+    for (const [id, tag] of Object.entries(row.mailOrders)) {
+      if (tag.campaign !== campaign) continue;
+      check(uuid.test(id) && !seen.has(id.toLowerCase()));
+      seen.add(id.toLowerCase());
+      const t = await read(id);
+      const client = t.client?.id ?? t.clientId;
+      const owner =
+        'ra-boost:rb05:' + createHash('sha256').update(['iSkq6G', client, sku].join('\0')).digest('hex');
+      const line = t.products?.[0];
+      if (
+        typeof client !== 'string' ||
+        !uuid.test(client) ||
+        !agrees(client, t.clientId, t.client?.uuid, t.client?.clientId) ||
+        owner !== row._id ||
+        t.id !== id ||
+        !agrees(id, t.uuid, t.transactionId, t.transactionUuid) ||
+        !agrees(t.status, t.state, t.paymentStatus, t.transactionStatus) ||
+        !Array.isArray(t.products) ||
+        t.products.length !== 1 ||
+        line?.id !== sku ||
+        line.count !== 1 ||
+        !agrees(sku, t.productId, line.productId, line.product?.id, line.uuid) ||
+        line.type !== 'SUBSCRIPTION' ||
+        t.paymentMethod !== 'WIDGET' ||
+        t.sum !== 880000 ||
+        (t.discount ?? 0) !== t.sum - t.toPay ||
+        [t, line].some(
+          (r) =>
+            r.isCancelled ||
+            r.isCanceled ||
+            r.cancelled ||
+            r.canceled ||
+            r.cancelledAt ||
+            r.canceledAt ||
+            r.revoked ||
+            r.isRevoked ||
+            r.revokedAt ||
+            (r.refundStatus && r.refundStatus !== 'NONE'),
+        ) ||
+        !valid(t.toPay) ||
+        !t.toPay ||
+        t.toPay !== tag.amount ||
+        t.possibleDoublePayment ||
+        t.processingStatus ||
+        (t.currency != null && !['RUB', 643, '643'].includes(t.currency))
+      ) {
+        out.review++;
+        continue;
+      }
+      const refund = t.refundSum ?? 0;
+      if (
+        ['WAITING', 'UNPAID'].includes(t.status) &&
+        !t.paid &&
+        !refund &&
+        !t.paymentDate &&
+        t.cardPaymentInfo?.status !== 'CONFIRMED'
+      ) {
+        out.pending++;
+        continue;
+      }
+      const returned = ['REFUND', 'REFUNDED'].includes(t.status);
+      const legs = t.paymentLegs;
+      if (
+        t.paid === false ||
+        (t.transactionRefunds != null &&
+          (!Array.isArray(t.transactionRefunds) || (t.transactionRefunds.length && !refund))) ||
+        !valid(refund) ||
+        refund > t.toPay ||
+        (returned && refund === 0) ||
+        (!returned &&
+          (!['PAID', 'COMPLETED'].includes(t.status) || t.cardPaymentInfo?.status !== 'CONFIRMED')) ||
+        (!refund &&
+          (line.refunded || t.refunded || t.refundedAt || t.isRefunded || t.cancelled || t.revoked)) ||
+        !Array.isArray(legs) ||
+        legs.length !== 1 ||
+        !legs.every((l) => l.source === 'CARD_ONLINE' && valid(l.amountKopecks)) ||
+        legs.reduce((s, l) => s + l.amountKopecks, 0) !== t.toPay
+      ) {
+        out.review++;
+        continue;
+      }
+      out.paid++;
+      out.gross += t.toPay;
+      out.refund += refund;
+    }
+  }
+  return out;
+}
+
+export function summary(campaign, inputs) {
+  links(campaign);
+  const names = ['ra_boost'];
+  const sources = new Map();
+  for (const item of inputs) {
+    const name = item.visited ? 'clicks' : item.content;
+    check(item.campaign === campaign && !sources.has(name) && [...names, 'clicks'].includes(name));
+    sources.set(name, item);
+  }
+  return names.map((content) => {
+    const row = sources.get(content);
+    const visit = sources.get('clicks')?.visited[content];
+    if (visit)
+      check(
+        valid(visit.unique) && (visit.total === null || (valid(visit.total) && visit.unique <= visit.total)),
+      );
+    if (row)
+      check(
+        [row.paid, row.gross, row.refund, row.review, row.pending].every(valid) &&
+          row.gross >= row.refund &&
+          row.paid > 0 === row.gross > 0,
+      );
+    const money = (n) => (row ? (n / 100).toFixed(2) : null);
+    return {
+      campaign,
+      content,
+      clicks: visit?.total ?? null,
+      unique: visit?.unique ?? null,
+      paid: row?.paid ?? null,
+      grossRub: money(row?.gross),
+      refundRub: money(row?.refund),
+      netRub: money(row?.gross - row?.refund),
+      pending: row?.pending ?? null,
+      review: row?.review ?? null,
+      status:
+        !row || visit?.total == null ? 'missing' : row.review ? 'review' : row.pending ? 'open' : 'snapshot',
+    };
+  });
+}

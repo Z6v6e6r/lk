@@ -1,3 +1,4 @@
+import { monthlyAtomicRecovery, monthlyPollRecovery } from './monthlyInvoiceRecovery.mjs';
 import fs from 'node:fs';
 import { storefrontClosureFacts } from '../patch_direct_checkout_recovery.mjs';
 import { monthlyFriendshipCustodyRuntimeSource } from './monthlyFriendshipCustody.mjs';
@@ -23,14 +24,14 @@ export function monthlyFriendshipSource(name, sourceBody) {
   const base = () => sourceBody ?? read(name === 'atomic' ? 'piter_atomic_router' : name);
   if (name === 'atomic') {
     const helper = fs.readFileSync(new URL('../nodered_monthly_friendship_nodes/fn_monthly_friendship_custody.js', import.meta.url), 'utf8');
-    return prelude() + monthlyCapacitySource() + storefrontClosureFacts() + '\n' + helper + '\n' + replace(base(),
+    return monthlyAtomicRecovery(prelude() + monthlyCapacitySource() + storefrontClosureFacts() + '\n' + helper + '\n' + replace(base(),
       'const ctx = msg._summerSubscriptionCtx;\nif (!ctx || (!isPiter(ctx) && !isHub(ctx))) {',
       `const ctx = msg._summerSubscriptionCtx;
 const monthlyResult = runMonthlyFriendshipCustody({ msg, globalContext: global, capacityProbe: monthlyCapacityProbe,
   observe: annualHistory.observe, admission: subscriptionCounterEpoch.admission,
   verifyExpired: proveMonthlyFriendshipExpiry });
 if (monthlyResult !== undefined) return monthlyResult;
-if (!ctx || (!isPiter(ctx) && !isHub(ctx))) {`);
+if (!ctx || (!isPiter(ctx) && !isHub(ctx))) {`));
   }
   if (name === 'purchase_router') {
     let source = base();
@@ -98,7 +99,7 @@ const monthly = env.get('LK1_SUB_HAB_CHECKOUT_RECOVERY') === 'true'
   && custody.ledgerId === 'monthly-friendship:' + encodeURIComponent(owner.tenantId) + ':' + encodeURIComponent(owner.inventoryId)
   && record._id === custody.ledgerId + ':' + ctx.paymentRef;
 const isHistory = record.documentType`);
-    return replace(source, 'const decision = paymentPolling.plan(row, { recovery: ctx.reconcile === true });', `const now = Date.now();
+    return monthlyPollRecovery(replace(source, 'const decision = paymentPolling.plan(row, { recovery: ctx.reconcile === true });', `const now = Date.now();
 const saved = row.paymentPolling || {};
 const nextMonthlyCheckAt = paymentPolling.timestamp(saved.nextMonthlyCheckAt);
 // A monthly reserve outlives the generic checkout link window. Use the same
@@ -108,7 +109,7 @@ const decision = monthly ? {
   value: nextMonthlyCheckAt !== null && nextMonthlyCheckAt > now ? null : {
     ...saved, nextMonthlyCheckAt: new Date(now + paymentPolling.intervalMs).toISOString(),
   },
-} : paymentPolling.plan(row, { recovery: ctx.reconcile === true });`);
+} : paymentPolling.plan(row, { recovery: ctx.reconcile === true });`));
   }
   if (name === 'confirm_resolve') {
     const source = replace(base(), 'const currentStatus = String(record.status || "").trim().toUpperCase();',

@@ -3,7 +3,7 @@ import type { SubscriptionPlanView } from './model';
 export const storefrontPlanKeys = ['friendship', 'ra', 'academy', 'energy5'] as const;
 export type StorefrontPlanKey = typeof storefrontPlanKeys[number];
 
-/** The training CTA opens the two plans that include group training benefits. */
+/** Legacy links have a separate checkout contract outside the sub_hab catalogue. */
 export function storefrontPlanKeysForSearch(search: string): readonly StorefrontPlanKey[] {
   return new URLSearchParams(search).get('plans') === 'ra,academy'
     ? ['ra', 'academy']
@@ -16,6 +16,26 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
     && params.get('plans') !== 'ra,academy'
     && normalizeStorefrontVariant(params.get('variant')) !== ATLANTY_VARIANT
     && !params.has('offer') && !params.has('offerKey');
+}
+
+// Filter existing offers only. The URL must never supply a price, product ID or eligibility.
+export function eventStorefrontPlans(
+  search: string, boost: SubscriptionPlanView, counters: readonly SubscriptionPlanView[],
+): SubscriptionPlanView[] | null {
+  const filter = new URLSearchParams(search).get('plans');
+  const league = filter === 'ra-boost,ra,friendship-two-hours';
+  if (!league && filter !== 'ra-boost,ra') return null;
+
+  const plans = [boost, ...counters.filter(plan => plan.id === 'ra')];
+  const friendship = counters.find(plan => plan.id === 'friendship');
+  const twoHours = friendship?.billingOptions.find(option => option.id === 'monthly-two-hours');
+  if (league && friendship && twoHours) {
+    plans.push({
+      ...friendship, label: 'Дружба 2.0', shortLabel: 'Дружба 2.0', artUrl: undefined,
+      initialBillingOptionId: twoHours.id, billingOptions: [twoHours],
+    });
+  }
+  return plans;
 }
 
 export function holdMonthlyFriendship(pathname: string, hold = import.meta.env?.VITE_SUB_HAB_HOLD_MONTHLY_FRIENDSHIP === 'true'): boolean {
@@ -91,7 +111,12 @@ export function subHabAdditionalPlans(
       id: 'ra-boost',
       label: 'РАбуста',
       artUrl: new URL('./assets/plan-art/ra-boost.svg', import.meta.url).href,
-      benefitGroups: raBenefits,
+      benefitGroups: raBenefits.map(group => group.id === 'booking-limit' ? {
+        ...group,
+        items: group.items.map(item => item.id === 'active-bookings'
+          ? { ...item, label: 'До 4 активных записей' }
+          : item),
+      } : group),
       billingOptions: [{
         id: 'weekly',
         label: '7 дней',
@@ -100,9 +125,23 @@ export function subHabAdditionalPlans(
         informationalPriceMinor: prices.raBoost ?? undefined,
         ctaDisabled: !canBuyRaBoost,
         ctaLabel: canBuyRaBoost ? 'Оформить подписку' : 'Пока недоступно',
-        statusMessage: 'Условия подписки «РА» на 7 дней',
       }],
     },
+  ];
+}
+
+export function subHabCataloguePlans(
+  resident: SubscriptionPlanView,
+  boost: SubscriptionPlanView,
+  counterPlans: readonly SubscriptionPlanView[],
+): SubscriptionPlanView[] {
+  return [
+    resident, boost,
+    ...counterPlans.filter(plan => plan.id === 'ra'),
+    ...counterPlans.filter(plan => plan.id === 'energy5').map(plan => ({
+      ...plan, shortLabel: 'Энергия 5', tagTone: '#747178', ctaLabel: 'Оформить абонемент',
+    })),
+    ...counterPlans.filter(plan => plan.id === 'friendship'),
   ];
 }
 
