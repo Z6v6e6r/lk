@@ -589,7 +589,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
     setError: noOp, setActionLoading: noOp, setConfirmingSubscriptionProductKey: noOp, setCheckout: noOp,
     setSubscriptionConfirmationNotice: value => { notice = value; },
     getTournamentBookingLevelDenial,
-    isTournamentCapacityError: () => false, items: [],
+    isTournamentCapacityError: () => false, itemsRef: { current: [] },
     setLoadingDetail: noOp, setRegistrationResolvedFor: noOp, setRegistrationSessionIdentity: noOp,
     setDetail: noOp, setRegistration: noOp, publicRosterDetailAbortRef: { current: null },
     apiFetchTournamentSignupDetail: async () => {

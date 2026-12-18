@@ -988,6 +988,10 @@ export default function TournamentSignupPage({
 
   const [dateIndex, setDateIndex] = useState(initialDateIndex >= 0 ? initialDateIndex : DAYS_BEFORE_TODAY);
   const [items, setItems] = useState<TournamentSignupSummary[]>([]);
+  // Detail reads use the last committed list only as a fallback. A late list
+  // refresh must not invalidate registration or abort an in-flight quote.
+  const itemsRef = useRef(items);
+  useEffect(() => { itemsRef.current = items; }, [items]);
   const [selectedId, setSelectedId] = useState<string | null>(targetTournamentId);
   const { checkLevel, levelOnboardingDialog } = useLevelOnboardingGate(selectedId);
   const [detail, setDetail] = useState<TournamentSignupDetail | null>(null);
@@ -1326,7 +1330,7 @@ export default function TournamentSignupPage({
     setRegistrationResolvedFor(null);
     const detailResult = await apiFetchTournamentSignupDetail(tournamentId);
     if (!isCurrentDetail()) return;
-    const listedTournament = items.find((item) => item.id === tournamentId);
+    const listedTournament = itemsRef.current.find((item) => item.id === tournamentId);
     const exerciseId = detailResult.data?.exerciseId || listedTournament?.exerciseId || tournamentId;
     const startsAt = Date.parse(detailResult.data?.startsAt || listedTournament?.startsAt || "");
     const endsAt = Date.parse(detailResult.data?.endsAt || listedTournament?.endsAt || "");
@@ -1421,7 +1425,7 @@ export default function TournamentSignupPage({
       if (rosterRequest) void rosterRequest.finally(finishRosterRead);
       else finishRosterRead();
     }
-  }, [isAuthenticated, items, loadPublicRoster, subscriptionUsageShadowEnabled]);
+  }, [isAuthenticated, loadPublicRoster, subscriptionUsageShadowEnabled]);
 
   const ensurePricingPreviewLoaded = useCallback(async (tournament: TournamentSignupSummary | null | undefined) => {
     if (subscriptionUsageShadowEnabled) return;
@@ -2757,7 +2761,7 @@ export default function TournamentSignupPage({
                                         <small>После оформления, если доступен дневной лимит</small>
                                       </span>
                                       <strong>0 ₽</strong>
-                                    </> : "Записаться по подписке"}
+                                    </> : "Оформить подписку"}
                                   </button>
                                 </div>
                               )
