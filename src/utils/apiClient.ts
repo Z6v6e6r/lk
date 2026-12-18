@@ -6560,6 +6560,9 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
 
     return {
       id: directId,
+      ...(metadataPayload?.schedulePaymentVersion === 1 && String(metadataPayload.paymentRef).startsWith("zav1-")
+        ? { tenantKey: pickString(payload, ["tenantKey"]) ?? (dataPayload ? pickString(dataPayload, ["tenantKey"]) : null) }
+        : {}),
       revision: Number.isSafeInteger(revision) && Number(revision) > 0 ? Number(revision) : null,
       inviteUrl: inviteUrl ?? null,
       status: status ?? null,
