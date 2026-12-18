@@ -11715,15 +11715,15 @@ export default function GamesPage({
     const pendingPaymentWindow = opening ? openPendingPaymentWindow() : null;
     let paymentWindowRedirected = false;
     const discardPendingPaymentWindow = () => {
-      if (!paymentWindowRedirected) closePendingPaymentWindow(pendingPaymentWindow);
+      if (pendingPaymentWindow && !paymentWindowRedirected) closePendingPaymentWindow(pendingPaymentWindow);
     };
     const navigateToExternalUrlForOpeningPayment = (url: string): boolean => {
-      if (navigatePendingPaymentWindow(pendingPaymentWindow, url)) {
+      if (pendingPaymentWindow && navigatePendingPaymentWindow(pendingPaymentWindow, url)) {
         paymentWindowRedirected = true;
         setLoadingPay(false);
         return true;
       }
-      closePendingPaymentWindow(pendingPaymentWindow);
+      if (pendingPaymentWindow) closePendingPaymentWindow(pendingPaymentWindow);
       const navigated = navigateToExternalUrl(url);
       if (navigated && opening) setLoadingPay(false);
       return navigated;
