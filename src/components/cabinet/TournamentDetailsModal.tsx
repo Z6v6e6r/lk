@@ -3,12 +3,11 @@ import { fprStandings, validateFprState } from "../tournaments/fpr6x25";
 import { AvatarImage } from "../UI/AvatarImage";
 import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../UI/Modal";
-import { apiFetchPadelLiveRatings, apiFetchTournamentParticipants } from "../../utils/apiClient";
+import { apiFetchTournamentParticipants } from "../../utils/apiClient";
 import { getLetterGrade } from "../../utils/customFields";
 import type {
   Booking,
   ExerciseBooking,
-  PadelLiveRatingItem,
   TournamentHistoryParticipant,
   TournamentHistoryRecord,
   Trainer,
@@ -287,14 +286,6 @@ function sanitizeTournamentParticipant(participant: ExerciseBooking): ExerciseBo
   };
 }
 
-function buildParticipantIdentityKey(clientId: string | null | undefined, phone: string | null | undefined, name: string) {
-  const safeClientId = String(clientId || "").trim();
-  if (safeClientId) return `id:${safeClientId}`;
-  const safePhone = normalizePhone(phone);
-  if (safePhone) return `phone:${safePhone}`;
-  return `name:${name.trim().toLowerCase()}`;
-}
-
 function resolveParticipantRawRating(participant: ExerciseBooking): { rating: string | null; ratingNumeric: number | null } {
   const raw = participant as ExerciseBooking & {
     ratingNumeric?: number | string | null;
@@ -491,7 +482,6 @@ function normalizeParticipantKey(id: string | null, phone: string | null, name: 
 function buildParticipantList(
   liveParticipants: ExerciseBooking[],
   historyParticipants: TournamentHistoryParticipant[],
-  liveRatingsMap: Map<string, PadelLiveRatingItem>,
 ): TournamentParticipantView[] {
   const map = new Map<string, TournamentParticipantView>();
 
@@ -518,9 +508,6 @@ function buildParticipantList(
       const lastName = participant.client?.lastName || "";
       const name = `${firstName} ${lastName}`.trim() || `Участник ${index + 1}`;
       const key = normalizeParticipantKey(participant.client?.id || null, null, name);
-      const liveRating = liveRatingsMap.get(
-        buildParticipantIdentityKey(participant.client?.id || null, null, name),
-      ) || null;
       const rawRating = resolveParticipantRawRating(participant);
       map.set(key, {
         key,
@@ -528,8 +515,8 @@ function buildParticipantList(
         order: typeof participant.spot === "number" && Number.isFinite(participant.spot) ? participant.spot : index + 1,
         name,
         photo: participant.client?.photo || null,
-        rating: liveRating?.rating || rawRating.rating || null,
-        ratingNumeric: liveRating?.ratingNumeric ?? rawRating.ratingNumeric ?? null,
+        rating: rawRating.rating || null,
+        ratingNumeric: rawRating.ratingNumeric ?? null,
       });
     });
 
@@ -831,7 +818,6 @@ export function TournamentDetailsModal({
   const [participantsLoading, setParticipantsLoading] = useState(false);
   const [participantsError, setParticipantsError] = useState<string | null>(null);
   const [participants, setParticipants] = useState<ExerciseBooking[]>([]);
-  const [liveRatingsMap, setLiveRatingsMap] = useState<Map<string, PadelLiveRatingItem>>(new Map());
 
   useEffect(() => {
     if (!isOpen) {
@@ -851,49 +837,20 @@ export function TournamentDetailsModal({
     setParticipantsLoading(true);
     setParticipantsError(null);
     void apiFetchTournamentParticipants(exerciseId, { signal: participantsController.signal })
-      .then(async (result) => {
+      .then((result) => {
         if (!alive) return;
         if (result.error) {
           setParticipants([]);
-          setLiveRatingsMap(new Map());
           setParticipantsError(result.error.message || "Не удалось загрузить состав");
           return;
         }
         const nextParticipants = extractTournamentBookings(result.data)
           .map((participant) => sanitizeTournamentParticipant(participant));
         setParticipants(nextParticipants);
-
-        const ratingPlayers = nextParticipants.map((participant, index) => {
-          const firstName = participant.client?.firstName || "";
-          const lastName = participant.client?.lastName || "";
-          const name = `${firstName} ${lastName}`.trim() || `Участник ${index + 1}`;
-          const rawRating = resolveParticipantRawRating(participant);
-          return {
-            clientId: participant.client?.id || null,
-            phone: null,
-            name,
-            rating: rawRating.rating,
-            ratingNumeric: rawRating.ratingNumeric,
-          };
-        }).filter((player) => player.clientId);
-
-        if (ratingPlayers.length === 0) {
-          setLiveRatingsMap(new Map());
-          return;
-        }
-
-        const liveRatingsResult = await apiFetchPadelLiveRatings(ratingPlayers);
-        const nextRatingsMap = new Map<string, PadelLiveRatingItem>();
-        (liveRatingsResult.data ?? []).forEach((item) => {
-          const key = buildParticipantIdentityKey(item.clientId, null, item.name || "");
-          nextRatingsMap.set(key, item);
-        });
-        setLiveRatingsMap(nextRatingsMap);
       })
       .catch(() => {
         if (!alive) return;
         setParticipants([]);
-        setLiveRatingsMap(new Map());
         setParticipantsError("Не удалось загрузить состав");
       })
       .finally(() => {
@@ -910,8 +867,8 @@ export function TournamentDetailsModal({
 
   const trainer = booking?.exercise?.trainers?.[0] ?? null;
   const roster = useMemo(
-    () => buildParticipantList(participants, customTournament?.participants ?? [], liveRatingsMap),
-    [customTournament?.participants, liveRatingsMap, participants],
+    () => buildParticipantList(participants, customTournament?.participants ?? []),
+    [customTournament?.participants, participants],
   );
   const resultRows = useMemo(
     () => buildResultRows(customTournament, roster),
