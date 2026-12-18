@@ -16,7 +16,8 @@ export async function storefrontInvoice(
   token: string,
   current: () => boolean,
   create?: { returnUrl: string; promoCode?: string },
-  onRefusal?: () => void
+  onRefusal?: () => void,
+  onVerification?: (seconds: number) => void
 ): Promise<string | null> {
   const { key: offer, paymentRef, amountMinor } = attempt;
   if (
@@ -31,7 +32,8 @@ export async function storefrontInvoice(
   )
     return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), create ? 42000 : 10000);
+  const verifyMissing = !create && offer === 'residency' && amountMinor > 0 && !!onVerification;
+  const timer = setTimeout(() => controller.abort(), create ? 42000 : verifyMissing ? 22000 : 10000);
   try {
     const response = await fetch('https://padlhub.su/api/subscriptions/checkout-invoice', {
       method: 'POST',
@@ -50,11 +52,23 @@ export async function storefrontInvoice(
         offer,
         paymentRef,
         amountMinor,
+        ...(verifyMissing ? { verifyMissing: true } : {}),
         ...create,
       }),
     });
     if (!current() || response.status !== 200) return null;
     const r = await response.json();
+    if (
+      verifyMissing && current() && r?.version === 1 &&
+      r.offer === offer && r.productId === productId && r.paymentRef === paymentRef &&
+      r.amountMinor === amountMinor && Object.keys(r).length === 7
+    ) {
+      if (r.state === 'recheck' && Number.isSafeInteger(r.retryAfterSeconds) &&
+          r.retryAfterSeconds > 0 && r.retryAfterSeconds <= 1500) onVerification?.(r.retryAfterSeconds);
+      if (r.state === 'no-open-invoice' && typeof r.checkedAt === 'string' &&
+          Math.abs(Date.now() - Date.parse(r.checkedAt)) < 120000) onVerification?.(0);
+      return null;
+    }
     if (
       create &&
       current() &&
