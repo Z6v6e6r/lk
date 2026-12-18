@@ -124,6 +124,21 @@ test("builds the base and Питер requests with singular studioId", () => {
   assert.equal(piterParams.getAll("studioId").length, 1);
 });
 
+test("requests Завидово separately and keeps its group classes in the default schedule", () => {
+  const studio = { id: "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9", name: "Завидово" };
+  const queries = buildGroupScheduleSourceQueries("2026-12-20");
+  assert.deepEqual(queries.filter((query) => query.includes(studio.id)), [
+    `?date=2026-12-20&studioId=${studio.id}`,
+  ]);
+  const group = makeExercise({ studio, id: "group" });
+  const game = makeExercise({ studio, id: "game", type: { id: 847 } });
+  const tournament = makeExercise({ studio, id: "tournament", type: { id: 839 } });
+  const items = normalizeGroupTrainingList([group, game, tournament]);
+  assert.deepEqual(items.map((item) => item.id), ["group", "game"]);
+  assert.equal(normalizeGroupTraining(group)?.studioName, studio.name);
+  assert.equal(normalizeGroupTraining(group, { availableStudioIds: [allowedStudioId] }), null);
+});
+
 test("merges and dedupes group training lists keeping base-first duplicates and chronological order", () => {
   const merged = mergeGroupTrainingLists(
     [
