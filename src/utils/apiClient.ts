@@ -7411,6 +7411,15 @@ export async function hasSchedulePaymentSupport(signal: AbortSignal): Promise<bo
     && result.data.schedulePaymentVersion === 1;
 }
 
+export async function hasZavidovoPaymentSupport(signal: AbortSignal): Promise<boolean> {
+  const result = await rawRequest<unknown>("/lk/games/checkout/zavidovo", {
+    auth: true, redirect: "error", method: "GET", baseUrl: getServ2Origin() || "",
+    cache: "no-store", retries: 0, signal,
+  });
+  return !result.error && result.status === 200 && isRecord(result.data)
+    && result.data.zavidovoPaymentVersion === 1;
+}
+
 export async function apiFetchPadelGameRecord(
   gameId: string,
   options: Pick<RequestOptions, "retries" | "cache"> = {},
@@ -10007,7 +10016,7 @@ interface MasterServicePriceParams {
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
-  openingSelection?: { signal: AbortSignal; available: () => Promise<boolean> };
+  openingSelection?: { verifiedDraftRequired?: boolean; signal: AbortSignal; available: () => Promise<boolean> };
   scheduleCheckout?: { canSubmit: () => boolean; signal: AbortSignal };
   clientId?: string | null;
   clientPhone?: string | null;
@@ -10460,6 +10469,7 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     const current = () => !!openingSession && readAuthToken() === openingSession
       && !params.openingSelection?.signal.aborted && (params.scheduleCheckout?.canSubmit() ?? true);
     return zavidovoCheckout({
+      verifiedDraftRequired: params.openingSelection?.verifiedDraftRequired,
       studioId, roomId, clientId: clientId ?? "", from: fromDateTimeWithOffset, to: toDateTimeWithOffset,
       rubles: latestPrice.data ?? 0, current,
       available: params.openingSelection?.available ?? (async () => false),
