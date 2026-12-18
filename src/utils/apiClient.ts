@@ -1,4 +1,5 @@
-import { zavidovoCheckoutMatches, zavidovoNoDiscount, zavidovoPeriod, zavidovoCourt, zavidovoOpeningAmount, ZAVIDOVO_CLOSED, ZAVIDOVO_UNCONFIRMED } from "./zavidovoBooking";
+import { zavidovoCheckout } from "./zavidovoCheckout";
+import { zavidovoNoDiscount, zavidovoPeriod, zavidovoCourt, zavidovoOpeningAmount, ZAVIDOVO_CLOSED, ZAVIDOVO_UNCONFIRMED } from "./zavidovoBooking";
 import { moscowBookingEndIso } from "./bookingEndTime";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
@@ -3707,6 +3708,7 @@ export interface SubscriptionName {
 }
 
 export interface PaymentUrl {
+  resumedOpening?: boolean;
   id?: string;
   transactionId?: string;
   toPay: number;
@@ -9886,6 +9888,7 @@ interface MasterServicePriceParams {
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
+  openingSelection?: { signal: AbortSignal; available: () => Promise<boolean> };
   clientId?: string | null;
   clientPhone?: string | null;
   baseRedirectUrl?: string | null;
@@ -10182,6 +10185,7 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     const message = period === "closed" ? ZAVIDOVO_CLOSED : "При открытии Завидово промокоды не действуют.";
     return { data: null as PaymentUrl | null, error: { status: 409, message }, status: 409 as ApiStatus };
   }
+  const openingSession = period === "opening" ? readAuthToken() : null;
   const explicitMasterServiceId = params.masterServiceId?.trim() || null;
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
@@ -10329,12 +10333,29 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     ...(promoCode ? { promoCode } : {}),
   };
 
+  if (period === "opening") {
+    const current = () => !!openingSession && readAuthToken() === openingSession
+      && !params.openingSelection?.signal.aborted;
+    return zavidovoCheckout({
+      studioId, roomId, clientId: clientId ?? "", from: fromDateTimeWithOffset, to: toDateTimeWithOffset,
+      rubles: latestPrice.data ?? 0, current,
+      available: params.openingSelection?.available ?? (async () => false),
+      bookings: () => request<BookingsResponse>(`/end-user/api/v2/${TENANT_KEY}/bookings?size=1000`, {
+        method: "GET", auth: true, sessionCurrent: current, cache: "no-store", retries: 0,
+        signal: AbortSignal.timeout(10000),
+      }),
+      submit: () => request<unknown>(basePayUrl, {
+        method: "POST", auth: true, sessionCurrent: current, retries: 0, redirect: "error", signal: AbortSignal.timeout(25000),
+        body: JSON.stringify(primaryPayPayload),
+      }),
+    });
+  }
   const payResult = await request<unknown>(
     basePayUrl,
     {
       method: "POST",
       auth: true,
-      retries: period === "opening" ? 0 : 1,
+      retries: 1,
       body: JSON.stringify(primaryPayPayload),
     },
   );
@@ -10429,12 +10450,7 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     promoDiscountAmount != null && latestPrice.data != null
       ? Math.max(latestPrice.data - promoDiscountAmount, 0)
       : null;
-  const openingAmount = period === "opening" ? latestPrice.data : null;
-  if (period === "opening" && !zavidovoCheckoutMatches(payResult.data, openingAmount)) {
-    return { data: null, status: 409 as ApiStatus, error: { status: 409,
-      message: "Сумма оплаты не подтверждена. Проверьте бронь в личном кабинете перед повторной попыткой." } };
-  }
-  const toPay = openingAmount ??
+  const toPay =
     extractPriceAmountForSubServices(payResult.data, subServiceIds) ??
     extractPriceAmount(payResult.data) ??
     discountedLatestPrice ??

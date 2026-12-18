@@ -52,21 +52,3 @@ export function zavidovoNoDiscount(value: unknown): boolean {
   }
   return understood;
 }
-
-// A redirect without an amount is pending, never proof that the booking was paid.
-export function zavidovoCheckoutMatches(reply: unknown, expected: number | null): boolean {
-  if (!reply || typeof reply !== "object" || !expected) return false;
-  const data = reply as Record<string, unknown>;
-  const ref = (id: unknown) => typeof id === "string" && !!id.trim();
-  if (typeof data.paymentUrl !== "string") return false;
-  try {
-    const url = new URL(data.paymentUrl);
-    if (url.origin !== "https://pay.vivacrm.ru" || url.username || url.password) return false;
-  } catch {
-    return false;
-  }
-  const amounts = ["toPay", "amount", "price", "total", "finalPrice"].filter(key => key in data);
-  if (amounts.length) return amounts.every(key => data[key] === expected);
-  return ref(data.transactionId) && ref(data.exerciseId)
-    && Array.isArray(data.bookingIds) && data.bookingIds.length === 1 && ref(data.bookingIds[0]);
-}

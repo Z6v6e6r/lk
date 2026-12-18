@@ -109,6 +109,7 @@ import {
   PAYMENT_REF_QUERY_KEY,
   enqueuePendingPaymentSync,
   extractBookingIdsFromUrl,
+  findOpeningPaymentDraft,
   getPendingPaidGameDraft,
   processPendingPaymentSyncQueue,
   savePendingPaidGameDraft,
@@ -10105,7 +10106,7 @@ export default function GamesPage({
 
   const prepareGamePayment = useCallback(async (hasPendingCreate?: (profile: {
     clientId: string | null; clientPhone: string | null;
-  }) => boolean) => {
+  }) => boolean, deferOpeningSlot = false) => {
     const controller = new AbortController();
     gamePreparationRef.current = controller;
     try {
@@ -10118,6 +10119,8 @@ export default function GamesPage({
         // A previous CREATE may already own this slot. This branch is permitted
         // only when its next request is a GET of that exact pending operation.
         if (hasPendingCreate?.(profile)) return profile;
+        // Opening checkout checks existing reservations before looking for a free court.
+        if (deferOpeningSlot) return profile;
         setGamePreparationStage("slot");
         const available = await revalidateSelectedSlotForPayment(signal);
         signal.throwIfAborted();
@@ -11610,7 +11613,13 @@ export default function GamesPage({
       [PAYMENT_REF_QUERY_KEY]: paymentRef,
     });
 
-    const profile = await prepareGamePayment();
+    const openingSession = opening ? readAuthToken() : null;
+    const profile = await prepareGamePayment(undefined, opening);
+    if (opening && (!openingSession || readAuthToken() !== openingSession)) {
+      setPayError("Сеанс изменился. Обновите страницу.");
+      setLoadingPay(false);
+      return;
+    }
     if (!profile) {
       setLoadingPay(false);
       return;
@@ -11618,7 +11627,13 @@ export default function GamesPage({
     const clientId = profile.clientId;
     const clientPhone = profile.clientPhone;
 
+    const selection = opening ? new AbortController() : null;
+    if (selection) gamePreparationRef.current = selection;
     const paymentResult = await apiPayMasterService({
+      openingSelection: selection ? {
+        signal: selection.signal,
+        available: () => runWithAbortTimeout(20_000, revalidateSelectedSlotForPayment, selection.signal),
+      } : undefined,
       date: fromDate,
       fromTime,
       toTime,
@@ -11632,6 +11647,24 @@ export default function GamesPage({
       promoCode: promoCodeApplied,
     });
 
+    if (selection && gamePreparationRef.current === selection) gamePreparationRef.current = null;
+    if (selection?.signal.aborted || (opening && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
+    if (paymentResult.data?.resumedOpening && paymentResult.data.paymentUrl) {
+      const prior = paymentResult.data;
+      const original = findOpeningPaymentDraft(clientId, prior.bookingIds?.[0], prior.exerciseId,
+        paymentResult.data.paymentUrl, prior.toPay);
+      if (!original) {
+        setPayError("Бронь уже существует. Для проверки оплаты обратитесь в поддержку. Новая бронь не создана.");
+        setLoadingPay(false);
+        return;
+      }
+      enqueuePendingPaymentSync(original, prior.bookingIds ?? [], "pay_click");
+      if (!navigateToExternalUrl(paymentResult.data.paymentUrl)) {
+        setPayError("Не удалось открыть страницу оплаты");
+        setLoadingPay(false);
+      }
+      return;
+    }
     if (paymentResult.data?.toPay && paymentResult.data.toPay > 0) {
       setSlotPrice(paymentResult.data.toPay);
     }
@@ -11896,6 +11929,12 @@ export default function GamesPage({
       };
 
       savePendingPaidGameDraft(paymentRef, draftPayload, resolvedBookingIds);
+      if (opening && findOpeningPaymentDraft(clientId, resolvedBookingIds[0], resolvedExerciseId,
+        paymentResult.data.paymentUrl, resolvedPaymentAmount) !== paymentRef) {
+        setPayError("Не удалось сохранить данные оплаты. Обратитесь в поддержку, не создавая новую бронь.");
+        setLoadingPay(false);
+        return;
+      }
       enqueuePendingPaymentSync(paymentRef, resolvedBookingIds, "pay_click");
 
       if (!navigateToExternalUrl(paymentResult.data.paymentUrl)) {
@@ -11908,6 +11947,8 @@ export default function GamesPage({
     setPayError(paymentResult.error?.message ?? "Не удалось сформировать ссылку на оплату");
     setLoadingPay(false);
   }, [
+    opening,
+    revalidateSelectedSlotForPayment,
     studioId,
     studioMasterServiceId,
     studioName,
