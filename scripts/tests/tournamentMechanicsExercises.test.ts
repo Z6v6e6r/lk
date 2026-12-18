@@ -4,7 +4,7 @@ import {
   buildTournamentMechanicsFallbackExercises,
   mergeTournamentMechanicsExercises,
 } from "../../src/utils/tournamentMechanicsExercises.ts";
-import { isTournamentExerciseCategory } from "../../src/utils/tournamentCategory.ts";
+import { isTournamentExerciseCategory, isTournamentMechanicsExerciseCategory } from "../../src/utils/tournamentCategory.ts";
 import type { Exercise } from "../../src/utils/apiClient.ts";
 import type { TournamentSignupSummary } from "../../src/utils/tournamentSignupApi.ts";
 import { filterVisibleTournamentExercises } from "../../src/components/tournaments/tournamentVisibility.ts";
@@ -119,6 +119,22 @@ test("a corporate CUP snapshot supplies a recognizable mechanics card without a 
   assert.equal(exercise.direction.id, 6306);
   assert.equal(exercise.type.id, 2349);
   assert.equal(isTournamentExerciseCategory(exercise), true);
+});
+
+test("LEO Telecom is recognized only in mechanics and keeps the host restriction", () => {
+  const [exercise] = buildTournamentMechanicsFallbackExercises([makeSummary({
+    title: "Новогодний кубок ЛЕО ТЕЛЕКОМ",
+    format: "Турнир",
+    trainerName: null,
+    raw: { gameId: "7613", exerciseTypeId: "2349", isPublic: false },
+  })]);
+  assert.equal(isTournamentMechanicsExerciseCategory(exercise), true);
+  assert.equal(isTournamentExerciseCategory(exercise), false);
+  assert.equal(filterVisibleTournamentExercises([exercise], "host", true, true).length, 1);
+  assert.equal(filterVisibleTournamentExercises([exercise], "player", false, true).length, 0);
+  assert.equal(isTournamentMechanicsExerciseCategory({ direction: { id: "7613" }, type: { id: "2349" } }), true);
+  assert.equal(isTournamentMechanicsExerciseCategory({ direction: { id: 6152 }, type: { id: 2349 } }), false);
+  assert.equal(isTournamentMechanicsExerciseCategory({ direction: { id: 7613 }, type: { id: 839 } }), false);
 });
 
 test("a skinned children's tournament keeps its Viva identity and assigned trainer in mechanics", () => {
