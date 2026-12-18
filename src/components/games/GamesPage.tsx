@@ -878,6 +878,61 @@ function navigateToExternalUrl(urlRaw: string): boolean {
   }
 }
 
+function openPendingPaymentWindow(): Window | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const pendingWindow = window.open("about:blank", "_blank");
+    if (!pendingWindow) return null;
+    try {
+      pendingWindow.document.title = "Подготовка к оплате";
+      const label = pendingWindow.document.createElement("div");
+      label.textContent = "Подготовка к оплате… Не закрывайте вкладку.";
+      label.style.cssText =
+        "margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Arial,sans-serif;color:#1b1638;background:#f7f5fc;text-align:center";
+      pendingWindow.document.body.replaceChildren(label);
+      pendingWindow.document.body.style.margin = "0";
+    } catch {
+      // The payment tab remains usable if the waiting placeholder cannot be rendered.
+    }
+    return pendingWindow;
+  } catch {
+    return null;
+  }
+}
+
+function closePendingPaymentWindow(pendingWindow: Window | null): void {
+  if (!pendingWindow || pendingWindow.closed) return;
+  try {
+    if (!pendingWindow.location.href.startsWith("about:blank")) return;
+    pendingWindow.close();
+  } catch {
+    // Ignore cleanup errors when the payment tab is already leaving.
+  }
+}
+
+function navigatePendingPaymentWindow(pendingWindow: Window | null, urlRaw: string): boolean {
+  if (!pendingWindow || pendingWindow.closed) return false;
+  const target = urlRaw.trim();
+  if (!target) return false;
+  try {
+    pendingWindow.opener = null;
+  } catch {
+    // Continue with navigation; opener cleanup is best-effort.
+  }
+  try {
+    pendingWindow.location.replace(target);
+    return true;
+  } catch {
+    try {
+      pendingWindow.location.assign(target);
+      return true;
+    } catch {
+      closePendingPaymentWindow(pendingWindow);
+      return false;
+    }
+  }
+}
+
 function trackGameRecordCreateEvent(
   type: "requested" | "success" | "failed",
   payload: Record<string, unknown>,
@@ -11653,6 +11708,27 @@ export default function GamesPage({
     if (!studioId || !selectedDate || !courtId || !time || !selectedSlotId) return;
     if (!clubBookingOnly && !validateGamePublicationFields()) return;
 
+    // Opening checkout can wait several seconds for Viva and the server lookup.
+    // Open the payment tab synchronously in the click gesture, then navigate
+    // that tab once the verified link arrives; otherwise mobile browsers can
+    // drop the later script navigation and leave the user on this screen.
+    const pendingPaymentWindow = opening ? openPendingPaymentWindow() : null;
+    let paymentWindowRedirected = false;
+    const discardPendingPaymentWindow = () => {
+      if (pendingPaymentWindow && !paymentWindowRedirected) closePendingPaymentWindow(pendingPaymentWindow);
+    };
+    const navigateToExternalUrlForOpeningPayment = (url: string): boolean => {
+      if (pendingPaymentWindow && navigatePendingPaymentWindow(pendingPaymentWindow, url)) {
+        paymentWindowRedirected = true;
+        setLoadingPay(false);
+        return true;
+      }
+      if (pendingPaymentWindow) closePendingPaymentWindow(pendingPaymentWindow);
+      const navigated = navigateToExternalUrl(url);
+      if (navigated && opening) setLoadingPay(false);
+      return navigated;
+    };
+
     setLoadingPay(true);
     setPayError(null);
     setGameRecordError(null);
@@ -11669,11 +11745,13 @@ export default function GamesPage({
     const openingSession = opening ? readAuthToken() : null;
     const profile = await prepareGamePayment(undefined, opening);
     if (opening && (!openingSession || readAuthToken() !== openingSession)) {
+      discardPendingPaymentWindow();
       setPayError("Сеанс изменился. Обновите страницу.");
       setLoadingPay(false);
       return;
     }
     if (!profile) {
+      discardPendingPaymentWindow();
       setLoadingPay(false);
       return;
     }
@@ -11713,12 +11791,14 @@ export default function GamesPage({
       } catch {
         setPayError("Не удалось проверить бронь. Повторная попытка проверит тот же слот.");
       } finally {
+        discardPendingPaymentWindow();
         setLoadingPay(false);
       }
       return;
     }
 
     if (scheduleView && gameCreationRef.current) {
+      discardPendingPaymentWindow();
       setPayError("Проверьте предыдущую попытку оплаты в личном кабинете.");
       setLoadingPay(false);
       return;
@@ -11805,7 +11885,7 @@ export default function GamesPage({
         if (!setVerifiedLink(saved, paymentResult.data.paymentUrl)) return;
       }
       enqueuePendingPaymentSync(original, prior.bookingIds ?? [], "pay_click");
-      if (!navigateToExternalUrl(paymentResult.data.paymentUrl)) {
+      if (!navigateToExternalUrlForOpeningPayment(paymentResult.data.paymentUrl)) {
         setPayError("Не удалось открыть страницу оплаты");
         setLoadingPay(false);
       }
@@ -12103,7 +12183,7 @@ export default function GamesPage({
       }
       enqueuePendingPaymentSync(paymentRef, resolvedBookingIds, "pay_click");
 
-      if (!navigateToExternalUrl(paymentResult.data.paymentUrl)) {
+      if (!navigateToExternalUrlForOpeningPayment(paymentResult.data.paymentUrl)) {
         setPayError("Не удалось открыть страницу оплаты");
         setLoadingPay(false);
       }
@@ -12119,6 +12199,7 @@ export default function GamesPage({
         setLoadingPay(false);
       }
     } finally {
+      discardPendingPaymentWindow();
       if (selection && gamePreparationRef.current === selection) gamePreparationRef.current = null;
       if (opening && gameCreationRef.current === selfController) gameCreationRef.current = null;
     }
