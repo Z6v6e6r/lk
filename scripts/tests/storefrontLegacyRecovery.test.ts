@@ -371,7 +371,7 @@ test('all four direct offers recover by the original ref before a separate CUP d
       if(mode==='changed')f.onLookup(f.switch);
       const actual=await f.run(true);
       assert.equal(actual.status,mode==='closed'?'restart':['active','saved'].includes(mode)?'redirect':'pending');
-      assert.deepEqual(f.lookups,mode==='saved'?[]:[{...request,action:'lookup'}]);
+      assert.deepEqual(f.lookups,mode==='saved'?[]:[{...request,action:'lookup',...(key==='residency'?{verifyMissing:true}:{})}]);
       assert.equal(f.calls.length,['closed','active','saved'].includes(mode)?1:0);
       assert.equal(f.store.size,mode==='closed'?0:2);
     }
@@ -429,4 +429,33 @@ test('create transport accepts only a bound invoice or an explicit pre-dispatch 
   current = false;
   assert.equal(await run(),null);
   assert.equal(requests,8);
+});
+
+test('missing Residency invoice only releases the exact pair after explicit fresh server proof', async () => {
+  const k = 'padlhub_zero_checkout_attempt_v1:residency';
+  const attempt = { ...withoutId, key: 'residency', amountMinor: 79000 };
+  const proof = { version: 1, state: 'no-open-invoice', offer: 'residency', productId: 'synthetic',
+    amountMinor: 79000, paymentRef: attempt.paymentRef, checkedAt: new Date().toISOString() };
+  for (const mode of ['ok', 'wait', 'background', 'wrong-ref', 'stale', 'extra', 'changed', 'owner', 'amount', 'storage', 'old-api']) {
+    const f = fixture('active', 'residency');
+    f.store.set(k, JSON.stringify(attempt));
+    f.store.set(mine, JSON.stringify({ kind: 'ordinary', paymentRef: attempt.paymentRef }));
+    const first = { ...proof, state: 'recheck', retryAfterSeconds: 1500 } as Record<string, unknown>;
+    delete first.checkedAt;
+    f.lookup(mode === 'wait' ? first : mode === 'old-api' ? { state: 'unavailable' } :
+      mode === 'wrong-ref' ? { ...proof, paymentRef: 'zero-' + another } :
+      mode === 'amount' ? { ...proof, amountMinor: 1 } :
+      mode === 'owner' ? { ...proof, productId: 'other' } :
+      mode === 'stale' ? { ...proof, checkedAt: new Date(0).toISOString() } :
+      mode === 'extra' ? { ...proof, transactionId: id } : proof);
+    if (mode === 'changed') f.onLookup(f.switch);
+    if (mode === 'storage') f.onLookup(() => f.store.set(mine, JSON.stringify({ kind: 'ordinary', transactionId: id })));
+    const result = await f.run(mode !== 'background');
+    assert.equal(result.status, mode === 'ok' ? 'restart' : 'pending', mode);
+    if (mode === 'wait') assert.match('message' in result ? result.message : '', /25 мин/);
+    assert.equal(f.store.size, mode === 'ok' ? 0 : 2, mode);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.lookups, [{ version: 1, action: 'lookup', offer: 'residency', amountMinor: 79000,
+      paymentRef: attempt.paymentRef, ...(mode === 'background' ? {} : { verifyMissing: true }) }]);
+  }
 });

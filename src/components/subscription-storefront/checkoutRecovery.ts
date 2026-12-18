@@ -172,7 +172,18 @@ export async function recoverInvoice(
           attempt.state === 'pending' && attempt.ownerBinding === own && !rows.length &&
           attempt.amountMinor !== undefined && shared?.kind === 'ordinary' &&
           shared.paymentRef === attempt.paymentRef && Object.keys(shared).length === 2 && usesInvoiceJournal(key)) {
-          id = (await storefrontInvoice(attempt, productId, token, current)) ?? undefined;
+          // Only an explicit check of this exact unsent pair can release it. Never create on recovery.
+          let wait: number | undefined;
+          const verify = resume && key === 'residency' && Object.keys(attempt).length === 5
+            ? (seconds: number) => { wait = seconds; } : undefined;
+          id = (await storefrontInvoice(attempt, productId, token, current, undefined, undefined, verify)) ?? undefined;
+          if (wait !== undefined && current()) {
+            if (wait > 0) return { status: 'pending' as const,
+              message: 'Проверяем, создался ли счёт. Повторите проверку через ' + Math.ceil(wait / 60) + ' мин. Повторно платить пока не нужно.' };
+            store.removeItem(actorKey);
+            store.removeItem(attemptKey);
+            return { status: 'restart' as const, message: 'Открытого счёта нет. Выберите Резидентство и подтвердите покупку заново.' };
+          }
         }
         if (!uuid(id) && key !== 'friendship') return retry;
         input = {
