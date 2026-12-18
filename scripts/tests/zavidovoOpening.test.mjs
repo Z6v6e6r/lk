@@ -330,3 +330,77 @@ test('a legacy reservation without its original callback draft never authorizes 
   const resume = ui.slice(ui.indexOf('if (paymentResult.data?.resumedOpening'), ui.indexOf('if (paymentResult.data?.toPay', ui.indexOf('if (paymentResult.data?.resumedOpening')));
   assert.match(resume, /if \(!original[\s\S]*return;[\s\S]*enqueuePendingPaymentSync\(original[\s\S]*navigateToExternalUrl/);
 });
+
+const gamesPageSource = readFileSync('src/components/games/GamesPage.tsx', 'utf8');
+const gamesPageTs = ts.createSourceFile('GamesPage.tsx', gamesPageSource, ts.ScriptTarget.Latest, true);
+function gamesPageFunction(name) {
+  const fn = gamesPageTs.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === name);
+  assert.ok(fn, `missing function ${name}`);
+  return fn.getText(gamesPageTs);
+}
+const paymentWindowHelpers = new Function('window',
+  ts.transpileModule(['openPendingPaymentWindow', 'closePendingPaymentWindow', 'navigatePendingPaymentWindow']
+    .map(gamesPageFunction).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  + ';return { openPendingPaymentWindow, closePendingPaymentWindow, navigatePendingPaymentWindow };');
+
+function fakePaymentWindow({ replaceError = false, assignError = false } = {}) {
+  const calls = [];
+  const label = { textContent: '', style: { cssText: '' } };
+  const doc = { title: '', body: { style: {}, replaceChildren(node) { this.child = node; } },
+    createElement() { return label; } };
+  const win = {
+    closed: false, opener: {}, document: doc,
+    location: {
+      href: 'about:blank',
+      replace(url) { calls.push(['replace', url]); if (replaceError) throw Error('replace blocked'); },
+      assign(url) { calls.push(['assign', url]); if (assignError) throw Error('assign blocked'); },
+    },
+    close() { calls.push(['close']); win.closed = true; },
+  };
+  return { win, calls, doc, label };
+}
+
+test('opening payment tab is opened before async work and navigated after verification', () => {
+  const fake = fakePaymentWindow();
+  const api = paymentWindowHelpers({ open: (...args) => {
+    assert.deepEqual(args, ['about:blank', '_blank']);
+    return fake.win;
+  } });
+  const pending = api.openPendingPaymentWindow();
+  assert.equal(pending, fake.win);
+  assert.equal(fake.doc.title, 'Подготовка к оплате');
+  assert.match(fake.label.textContent, /Подготовка к оплате/);
+  assert.equal(api.navigatePendingPaymentWindow(pending, ` ${link} `), true);
+  assert.equal(fake.win.opener, null);
+  assert.deepEqual(fake.calls, [['replace', link]]);
+  const handler = gamesPageSource.slice(
+    gamesPageSource.indexOf('const handleMasterServicePay = useCallback'),
+    gamesPageSource.indexOf('const handleA3PayDevVivaBookingCreate = useCallback'),
+  );
+  assert.match(handler, /const pendingPaymentWindow = opening \? openPendingPaymentWindow\(\) : null;/);
+  const openAt = handler.indexOf('openPendingPaymentWindow()');
+  const prepareAt = handler.indexOf('await prepareGamePayment');
+  assert.ok(openAt >= 0 && prepareAt > openAt, 'payment tab must open before the first payment-path await');
+  assert.doesNotMatch(handler, /navigateToExternalUrl\(paymentResult\.data\.paymentUrl\)/);
+  assert.equal((handler.match(/navigateToExternalUrlForOpeningPayment\(paymentResult\.data\.paymentUrl\)/g) || []).length, 2);
+  assert.match(handler, /finally \{[\s\S]*discardPendingPaymentWindow\(\);/);
+});
+
+test('payment tab falls back and cleans up when popup or navigation is blocked', () => {
+  assert.equal(paymentWindowHelpers({ open: () => null }).openPendingPaymentWindow(), null);
+  assert.equal(paymentWindowHelpers({ open: () => { throw Error('popup blocked'); } }).openPendingPaymentWindow(), null);
+  const assignFake = fakePaymentWindow({ replaceError: true });
+  const assignApi = paymentWindowHelpers({});
+  assert.equal(assignApi.navigatePendingPaymentWindow(assignFake.win, link), true);
+  assert.deepEqual(assignFake.calls, [['replace', link], ['assign', link]]);
+  const blocked = fakePaymentWindow({ replaceError: true, assignError: true });
+  assert.equal(paymentWindowHelpers({}).navigatePendingPaymentWindow(blocked.win, link), false);
+  assert.deepEqual(blocked.calls, [['replace', link], ['assign', link], ['close']]);
+  const closed = fakePaymentWindow();
+  closed.win.closed = true;
+  assert.equal(paymentWindowHelpers({}).navigatePendingPaymentWindow(closed.win, link), false);
+  assert.deepEqual(closed.calls, []);
+  const blank = fakePaymentWindow();
+  assert.equal(paymentWindowHelpers({}).navigatePendingPaymentWindow(blank.win, '   '), false);
+  assert.deepEqual(blank.calls, []);
+});
