@@ -1,5 +1,5 @@
-import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
-import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { isKidsAcademyTraining, isPiterKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { isSpanishTrainingExercise } from "../../src/utils/spanishTrainingExclusion.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -18,7 +18,7 @@ import { selectTournamentVivaOwnBooking } from "../../src/utils/tournamentVivaBo
 function loadCheckoutFunction(name: string, dependencies: Record<string, unknown>) {
   dependencies = {
     hasExactResidentDayProduct, isExactResidentDayTournament, matchesResidentDayConfirmation, normalizeResidentDayQuote,
-    isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isSpanishTrainingExercise,
+    isKidsAcademyTraining, isPiterKidsAcademyTraining, oneTimeTournamentDirection, isResidentDayTournament, isSpanishTrainingExercise,
     isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies,
   };
   const source = ts.createSourceFile("tournamentSignupApi.ts",
@@ -368,4 +368,40 @@ test("GT/T checkout preserves exact activation and expiry gates for Viva microse
     assert.equal(candidates({ expirationDate: invalid }).length, 0);
   }
   assert.equal(candidates({ status: "NEW", activationDate: null, expirationDate: null }).length, 0);
+});
+
+test("manual Energy price preserves only eligible visits from the matching private tournament", async () => {
+  const visit = { id: "pass", source: "client-subscription" };
+  const energy = { id: "energy", source: "custom-tournament-energy" };
+  const exercise = { id: "target", availableClientSubscriptions: [visit] };
+  let category = "tournament";
+  let eligible = true;
+  const checkout = loadCheckoutFunction("apiFetchTournamentVivaCheckout", {
+    TENANT_KEY: "fixture",
+    request: async (url: string) => {
+      assert.ok(url.endsWith("/profile") || url.endsWith("/exercises/target"));
+      return { status: 200, data: url.endsWith("/profile") ? { id: "actor" } : exercise };
+    },
+    isRecord: Boolean, pickNestedRecord: () => null, pickString: () => null,
+    resolveTournamentCustomPricing: () => ({ amount: 5500 }),
+    buildTournamentCustomEnergyProduct: () => energy,
+    pickFirstArray: () => exercise.availableClientSubscriptions,
+    normalizeVivaProducts: (products: unknown) => products,
+    filterClientSubscriptionsForExercise: (products: unknown) => eligible ? products : [],
+    resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => category,
+    resolveClientSubscriptionProductNames: async (products: unknown) => products,
+  });
+  const result = await checkout("target");
+  assert.deepEqual(result.data.clientSubscriptions, [visit]);
+  assert.deepEqual(result.data.purchasedProducts, [visit]);
+  assert.deepEqual(result.data.subscriptions, [energy]);
+  assert.deepEqual(result.data.oneTimes, []);
+  eligible = false;
+  assert.deepEqual((await checkout("target")).data.clientSubscriptions, []);
+  eligible = true;
+  category = "group_training";
+  assert.deepEqual((await checkout("target")).data.clientSubscriptions, []);
+  category = "tournament";
+  exercise.id = "different";
+  assert.deepEqual((await checkout("target")).data.clientSubscriptions, []);
 });

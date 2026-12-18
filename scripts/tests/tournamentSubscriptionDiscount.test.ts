@@ -10,7 +10,7 @@ import { isGroupSubscriptionDiscountQuote, matchGroupSubscriptionDiscount } from
 import {
   buildTournamentSubscriptionDiscountProduct,
   isTournamentSubscriptionDiscountQuote,
-  matchTournamentSubscriptionDiscount,
+  matchTournamentSubscriptionDiscount, oneTimeTournamentDirection,
   type TournamentSubscriptionDiscountQuote,
 } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
@@ -42,7 +42,7 @@ const params = {
 };
 
 function loadFunction(name: string, dependencies: Record<string, unknown> = {}) {
-  dependencies = { isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+  dependencies = { oneTimeTournamentDirection, isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false,
     LK1_FPR_V5_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("api.ts", fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
@@ -274,6 +274,51 @@ test("a tournament-contour refusal keeps the ordinary tariff bookable instead of
   assert.equal(result.error, null, "an out-of-contour refusal must not reach the payment gate");
   assert.deepEqual(result.data, { quotes: [] });
   assert.equal(result.status, 503);
+  assert.equal(result.emptyTournamentPreview, false);
+});
+
+test("secondary empty FPR response does not erase a refusal or a known subscription", async () => {
+  for (const [first, expected] of [
+    [{ data: null, error: { raw: { error: { code: "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED" } } }, status: 503 }, false],
+    [{ data: { quotes: [{ status: "UNAVAILABLE" }] }, error: null, status: 200 }, false],
+    [{ data: { quotes: [] }, error: null, status: 200 }, true],
+  ] as const) {
+    const fetchQuotes = loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+      ...previewDependencies(async () => first), LK1_FPR_V5_ENABLED: true,
+      fetchTournamentFprV5Quotes: async () => ({ data: { quotes: [] }, error: null, status: 200 }),
+    });
+    const result = await fetchQuotes(quote.exerciseId, undefined, undefined, quote.actorClientId);
+    assert.deepEqual(result.data, { quotes: [] });
+    assert.equal(result.emptyTournamentPreview, expected);
+  }
+});
+
+test("residency is quoted alongside other plans without duplicating an instance or hiding pending payment", async () => {
+  const resident = { ...quote, subscriptionId: "resident", discountPercent: 50, amountMinor: 350001,
+    fprV5QuoteDigest: "sha256:" + "a".repeat(64), fprV5OperationId: "fixture-operation" };
+  const free = { ...quote, subscriptionId: "free", discountPercent: 100, amountMinor: 0 };
+  const preview = (rows: unknown[], secondary: unknown) => loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+    ...previewDependencies(async () => ({ data: { quotes: rows }, status: 200, error: null })),
+    LK1_FPR_V5_ENABLED: true, isTournamentSubscriptionDiscountQuote, fetchTournamentFprV5Quotes: async () => secondary,
+  })(quote.exerciseId, undefined, undefined, quote.actorClientId);
+  const success = { data: { quotes: [resident] }, status: 200, error: null };
+  for (const other of [free, quote]) {
+    const result = await preview([other, { ...resident, status: "UNAVAILABLE" }], success);
+    assert.deepEqual(result.data.quotes, [other, resident]);
+    assert.equal(result.data.quotes[1], resident);
+    assert.equal(matchTournamentSubscriptionDiscount(result.data.quotes, oneTime), other === free ? free : resident);
+  }
+  const full = { ...quote, subscriptionId: resident.subscriptionId, amountMinor: quote.basePriceMinor, discountPercent: 0 };
+  assert.deepEqual((await preview([free, full], success)).data.quotes, [free, resident]);
+  for (const row of [{ ...full, actorClientId: "other" }, { ...full, productId: "wrong" },
+    { ...full, amountMinor: 42 }, { ...free, subscriptionId: resident.subscriptionId }]) {
+    assert.equal((await preview([row], success)).data.quotes[0], row);
+  }
+  assert.deepEqual((await preview([resident], success)).data.quotes, [resident]);
+  assert.deepEqual((await preview([free], { ...success, data: { quotes: [] } })).data.quotes, [free]);
+  const pending = await preview([free], { status: 202, data: null, error: { status: 202, message: "pending" } });
+  assert.equal(pending.error.status, 202);
+  assert.equal(pending.data, null);
 });
 
 test("LK1 requests an FPR v5 quote only on the enabled route with a bound actor", async () => {
@@ -523,7 +568,8 @@ test("tournament UI binds asynchronous checkout and quotes to actor/event and di
   assert.match(page, /currentDiscountQuotes\.includes\(product\.tournamentDiscountQuote\)/);
   assert.match(page, /role="status">Проверяем скидку по подписке/);
   assert.match(page, /Обновить варианты записи/);
-  assert.match(page, /formatMoneyMinor\(discount\.amountMinor\)/);
+  assert.match(page, /<strong>\{formatMoneyMinor\(discount\.amountMinor\)\}<\/strong>\s*<del>\{formatMoneyMinor\(discount\.basePriceMinor\)\}<\/del>/);
+  assert.match(page, /<strong>\{formatMoneyMinor\(residentDayQuote\.amountMinor\)\}<\/strong>[^<]*<del>\{formatMoneyMinor\(checkout\.oneTimes\[0\]\.cost\)\}/);
   assert.match(page, /discount\.discountPercent/);
   assert.match(page, /product\.source === "one-time" && \(discountPending \|\| Boolean\(discountError\)\)/);
   assert.match(page, /onClick=\{\(\) => void completeVivaRegistration\(checkout, bookingProduct\)\}/);

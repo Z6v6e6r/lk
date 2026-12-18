@@ -78,6 +78,7 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
     let requests = 0;
     const pending: Promise<void>[] = [];
     const common = {
+      MATRIX_TOURNAMENT: false,
       subscriptionUsageShadowEnabled: false, canRegister: true, isAuthenticated: true, isRestoringSession: false,
       setCheckoutPreparedFor: (key: string | null) => { state.checkoutPreparedFor = key; },
       setCheckout: (value: null) => { state.checkout = value; },
@@ -126,4 +127,14 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
     assert.equal(requests, 4, "a new event gets one fresh checkout");
   }
   assert.match(pageSource, /onClick=\{\(\) => void loadCheckout\(isAuthenticated \? "auth" : "public"\)\}/);
+});
+
+test("list refreshes do not restart the selected detail while a quote is in flight", () => {
+  const loadDetail = pageSource.slice(pageSource.indexOf("const loadDetail = useCallback"),
+    pageSource.indexOf("const ensurePricingPreviewLoaded"));
+  assert.match(loadDetail, /itemsRef\.current\.find/);
+  assert.doesNotMatch(loadDetail, /\}, \[[^\]]*\bitems\b/);
+  assert.match(pageSource, /itemsRef\.current = items/);
+  assert.match(pageSource, /\[loadDetail, selectedId, phone\]/);
+  assert.doesNotMatch(pageSource, /\[loadDetail,[^\]]*(?:items|listedExerciseId|selectedListTournament)/);
 });

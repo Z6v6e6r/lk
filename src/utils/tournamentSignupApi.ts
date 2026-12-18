@@ -194,6 +194,11 @@ export interface TournamentVivaProduct {
 }
 
 export interface TournamentVivaCheckout {
+  /** Only a successful exercise read can bind a category-specific offer. */
+  verifiedExerciseId?: string;
+  /** True for complete ordinary tariffs, false for partial catalog reads.
+   * Absent for other products and public fallback. */
+  privateCatalogVerified?: boolean;
   profile: UserProfileType | null;
   exercise: Record<string, unknown>;
   studioId: string | null;
@@ -2782,15 +2787,26 @@ export async function apiFetchTournamentVivaCheckout(
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
+  const clientSubscriptions = oneTimeOnly ? [] : filterClientSubscriptionsForExercise(
+    normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
+    exerciseId,
+    exercise,
+  );
   if (customPricing) {
+    // The override prices the Energy purchase. Only the authenticated exercise
+    // can supply existing visits, which still use the normal booking gateway.
+    const visits = exerciseResult.status === 200 && exercise.id === exerciseId && profileResult.data.id
+      && resolveSubscriptionCategoryDailyLimitCategoryFromEvent(exercise) === "tournament"
+      ? await resolveClientSubscriptionProductNames(clientSubscriptions, profileResult.data.phone)
+      : [];
     return {
       data: {
         profile: profileResult.data,
         exercise,
         studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
         customPricing,
-        purchasedProducts: [],
-        clientSubscriptions: [],
+        purchasedProducts: visits,
+        clientSubscriptions: visits,
         oneTimes: [],
         subscriptions: [buildTournamentCustomEnergyProduct(customPricing)],
       },
@@ -2813,11 +2829,6 @@ export async function apiFetchTournamentVivaCheckout(
     }),
   ]);
 
-  const clientSubscriptions = oneTimeOnly ? [] : filterClientSubscriptionsForExercise(
-    normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
-    exerciseId,
-    exercise,
-  );
   const ownership = exactResidentDay
     ? await apiFetchSubscriptions({ includeFinished: true, size: 1000 })
     : null;
@@ -2858,10 +2869,24 @@ export async function apiFetchTournamentVivaCheckout(
     ? await quoteResidentDaySubscriptions(exerciseId, namedClientSubscriptions, ownership?.error ? null : ownership?.data)
     : namedClientSubscriptions;
 
+  // The native normalizer also accepts paged containers. Even a page
+  // with no offers cannot prove that the service list is unambiguous.
+  const completeCatalog = !oneTimesResult.error && oneTimesResult.status === 200
+    && subscriptionsResult?.status === 200 && !subscriptionsResult.error
+    && Array.isArray(oneTimesResult.data) && oneTimes.length === oneTimesResult.data.length
+    && Array.isArray(subscriptionsResult.data) && subscriptions.length === subscriptionsResult.data.length;
+  const ordinaryRights = Array.isArray(exercise.availableClientSubscriptions)
+    && resolvedClientSubscriptions.length === exercise.availableClientSubscriptions.length
+    && Array.isArray(exercise.availableClientOneTimes) && !exercise.availableClientOneTimes.length;
+
   return {
     data: {
       profile: profileResult.data,
       exercise,
+      ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
+        && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
+      ...(!oneTimeOnly && !residentDay && !kidsAcademyTraining && ordinaryRights
+        ? { privateCatalogVerified: completeCatalog } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [...resolvedClientSubscriptions, ...clientOneTimes],
@@ -3050,6 +3075,8 @@ export async function apiFetchTournamentVivaPublicCheckout(
     data: {
       profile: null,
       exercise,
+      ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
+        && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [],
@@ -3719,7 +3746,7 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   signal?: AbortSignal,
   subscriptionId?: string,
   actorClientId?: string,
-): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }>> {
+): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }> & { emptyTournamentPreview: boolean }> {
   const result = await request<{ quotes: TournamentSubscriptionDiscountQuote[] }>("/lk/subscriptions/game-price-preview", {
     method: "POST", baseUrl: getServ2Origin(), auth: true, retries: 0, signal,
     body: JSON.stringify({ target: { targetKind: "TOURNAMENT", exerciseId },
@@ -3736,9 +3763,32 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   const errorBody = isRecord(errorRaw) && isRecord(errorRaw.error) ? errorRaw.error : null;
   const legacy = errorBody?.code === "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"
     ? { data: { quotes: [] }, error: null, status: result.status } : result;
-  if (!LK1_FPR_V5_ENABLED || !actorClientId || signal?.aborted || legacy.error
-    || legacy.data?.quotes?.some(quote => quote.status === "AVAILABLE")) return legacy;
-  return fetchTournamentFprV5Quotes(exerciseId, actorClientId, signal, subscriptionId);
+  // Preserve the original event decision even if the secondary FPR lookup returns an empty 200.
+  const emptyTournamentPreview = !result.error && result.status === 200
+    && Array.isArray(result.data?.quotes) && result.data.quotes.length === 0;
+  const rows = legacy.data?.quotes;
+  if (!LK1_FPR_V5_ENABLED || !actorClientId || signal?.aborted || legacy.error || !Array.isArray(rows)
+    || new Set(rows.map(row => row?.subscriptionId)).size !== rows.length) return { ...legacy, emptyTournamentPreview };
+
+  // A different plan can be free or discounted without consuming the residency right.
+  // Keep the original quote objects so each choice uses its own booking route.
+  const fpr = await fetchTournamentFprV5Quotes(exerciseId, actorClientId, signal, subscriptionId);
+  if (fpr.error || !fpr.data || signal?.aborted) return { ...fpr, emptyTournamentPreview };
+  if (!rows.some(row => row.status === "AVAILABLE")) return { ...fpr, emptyTournamentPreview };
+  const quotes = new Map(rows.map(row => [row.subscriptionId, row]));
+  for (const resident of fpr.data.quotes) {
+    const current = quotes.get(resident.subscriptionId);
+    // The first preview may include a full-price placeholder for this same right.
+    // Only compare like-for-like quotes. Keep invalid rows visible to the checkout guard.
+    if (!current || current.status !== "AVAILABLE"
+      || (isTournamentSubscriptionDiscountQuote(current, exerciseId, actorClientId)
+        && current.productId === resident.productId && current.basePriceMinor === resident.basePriceMinor
+        && current.durationMinutes === resident.durationMinutes && Date.parse(current.startsAt) === Date.parse(resident.startsAt)
+        && resident.amountMinor !== null && current.amountMinor !== null && resident.amountMinor < current.amountMinor)) {
+      quotes.set(resident.subscriptionId, resident);
+    }
+  }
+  return { ...legacy, data: { quotes: [...quotes.values()] }, emptyTournamentPreview };
 }
 
 const tournamentCheckoutRetryKeys = new Map<string, string>();
