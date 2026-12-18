@@ -11633,8 +11633,8 @@ export default function GamesPage({
     const fromTime = time;
     const toTime = addMinutesToTime(fromTime, duration);
     const subServiceIds = resolvedSelectedSubServiceIds;
-    const paymentRef = (opening ? "zav1-" : "") + generatePaymentRef();
-    const baseRedirectUrl = buildBaseRedirectUrl(fromDate, {
+    let paymentRef = (opening ? "zav1-" : "") + generatePaymentRef();
+    let baseRedirectUrl = buildBaseRedirectUrl(fromDate, {
       [PAYMENT_REF_QUERY_KEY]: paymentRef,
     });
 
@@ -11655,9 +11655,10 @@ export default function GamesPage({
     const selection = opening ? new AbortController() : null;
     if (selection) gamePreparationRef.current = selection;
     const staleSelfCheckout = () => Boolean(selection?.signal.aborted);
+    try {
     const paymentResult = await apiPayMasterService({
       openingSelection: selection ? {
-        verifiedDraftRequired: true,
+        paymentRef,
         signal: selection.signal,
         available: () => runWithAbortTimeout(20_000, revalidateSelectedSlotForPayment, selection.signal),
       } : undefined,
@@ -11683,15 +11684,23 @@ export default function GamesPage({
         setLoadingPay(false);
         return false;
       }
-      if (!clientId || !openingSession || clientId !== saved.organizer?.id) return false;
+      if (!clientId || !openingSession || clientId !== saved.organizer?.id) {
+        setPayError("Не удалось подтвердить владельца брони. Обновите страницу.");
+        setLoadingPay(false);
+        return false;
+      }
       setCheckoutLink({ key: promoSelectionKey, owner: clientId, validSession: () => readAuthToken() === openingSession, url, expires });
       return true;
     };
-    if (paymentResult.data?.resumedOpening && paymentResult.data.paymentUrl) {
+    if (opening && paymentResult.data?.openingRef) {
+      paymentRef = paymentResult.data.openingRef;
+      baseRedirectUrl = buildBaseRedirectUrl(fromDate, { [PAYMENT_REF_QUERY_KEY]: paymentRef });
+    }
+    if (paymentResult.data?.resumedOpening && paymentResult.data.paymentUrl && (!paymentResult.data.openingRef || getPendingPaidGameDraft(paymentRef))) {
       const prior = paymentResult.data;
       const original = findOpeningPaymentDraft(clientId, prior.bookingIds?.[0], prior.exerciseId,
         paymentResult.data.paymentUrl, prior.toPay);
-      if (!original || !original.startsWith("zav1-")) {
+      if (!original || (prior.openingRef && original !== paymentRef) || !original.startsWith("zav1-")) {
         setPayError("Бронь уже существует. Для проверки оплаты обратитесь в поддержку. Новая бронь не создана.");
         setLoadingPay(false);
         return;
@@ -12024,6 +12033,15 @@ export default function GamesPage({
 
     setPayError(paymentResult.error?.message ?? "Не удалось сформировать ссылку на оплату");
     setLoadingPay(false);
+    } catch (error) {
+      if (!opening) throw error;
+      if (!staleSelfCheckout()) {
+        setPayError("Не удалось проверить счёт. Повторное нажатие проверит статус без новой оплаты.");
+        setLoadingPay(false);
+      }
+    } finally {
+      if (selection && gamePreparationRef.current === selection) gamePreparationRef.current = null;
+    }
   }, [
     promoSelectionKey,
     opening,
