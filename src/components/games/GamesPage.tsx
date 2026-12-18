@@ -69,6 +69,7 @@ import {
   apiFetchPadelChatsByPhone,
   apiFetchPadelGameChatMessages,
   apiFetchPadelGameRecord,
+  apiFetchPadelGameByPaymentRef,
   hasSchedulePaymentSupport,
   apiFetchPadelGamesByPhone,
   apiMarkPadelGameChatRead,
@@ -112,6 +113,7 @@ import {
   PAYMENT_REF_QUERY_KEY,
   enqueuePendingPaymentSync,
   extractBookingIdsFromUrl,
+  findOpeningPaymentDraft,
   getPendingPaidGameDraft,
   processPendingPaymentSyncQueue,
   savePendingPaidGameDraft,
@@ -10131,7 +10133,7 @@ export default function GamesPage({
 
   const prepareGamePayment = useCallback(async (hasPendingCreate?: (profile: {
     clientId: string | null; clientPhone: string | null;
-  }) => boolean) => {
+  }) => boolean, deferOpeningSlot = false) => {
     const controller = new AbortController();
     gamePreparationRef.current = controller;
     try {
@@ -10150,6 +10152,8 @@ export default function GamesPage({
           return null;
         }
         signal.throwIfAborted();
+        // Opening checkout checks existing reservations before looking for a free court.
+        if (deferOpeningSlot) return profile;
         setGamePreparationStage("slot");
         const available = await revalidateSelectedSlotForPayment(signal);
         signal.throwIfAborted();
@@ -11645,7 +11649,13 @@ export default function GamesPage({
       [PAYMENT_REF_QUERY_KEY]: paymentRef,
     });
 
-    const profile = await prepareGamePayment();
+    const openingSession = opening ? readAuthToken() : null;
+    const profile = await prepareGamePayment(undefined, opening);
+    if (opening && (!openingSession || readAuthToken() !== openingSession)) {
+      setPayError("Сеанс изменился. Обновите страницу.");
+      setLoadingPay(false);
+      return;
+    }
     if (!profile) {
       setLoadingPay(false);
       return;
@@ -11701,7 +11711,13 @@ export default function GamesPage({
     if (scheduleView) gameCreationRef.current = selfController;
     const staleSelfCheckout = () => scheduleView && (gameCreationRef.current !== selfController
       || selfController.signal.aborted || readAuthToken() !== selfSession);
+    const selection = opening ? new AbortController() : null;
+    if (selection) gamePreparationRef.current = selection;
     const paymentResult = await apiPayMasterService({
+      openingSelection: selection ? {
+        signal: selection.signal,
+        available: () => runWithAbortTimeout(20_000, revalidateSelectedSlotForPayment, selection.signal),
+      } : undefined,
       scheduleCheckout: scheduleView ? { canSubmit: () => !staleSelfCheckout(), signal: selfController.signal } : undefined,
       date: fromDate,
       fromTime,
@@ -11717,6 +11733,38 @@ export default function GamesPage({
     });
 
     if (staleSelfCheckout()) { setLoadingPay(false); return; }
+    if (selection && gamePreparationRef.current === selection) gamePreparationRef.current = null;
+    if (selection?.signal.aborted || (opening && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
+    if (opening && scheduleView && !paymentResult.data) gameCreationRef.current = null;
+    if (paymentResult.data?.resumedOpening && paymentResult.data.paymentUrl) {
+      const prior = paymentResult.data;
+      const original = findOpeningPaymentDraft(clientId, prior.bookingIds?.[0], prior.exerciseId,
+        paymentResult.data.paymentUrl, prior.toPay);
+      if (!original) {
+        setPayError("Бронь уже существует. Для проверки оплаты обратитесь в поддержку. Новая бронь не создана.");
+        setLoadingPay(false);
+        return;
+      }
+      if (scheduleView) {
+        const { data: saved } = await apiFetchPadelGameByPaymentRef(original, prior.bookingIds, { mode: "combined" });
+        if (staleSelfCheckout()) { setLoadingPay(false); return; }
+        if (!saved || saved.metadata?.paymentRef !== original || saved.metadata.scheduleTransactionBound !== true
+          || saved.metadata.schedulePaymentVersion !== 1 || saved.status !== "PAYMENT_PENDING"
+          || saved.organizer?.id !== clientId || saved.booking?.exerciseId !== prior.exerciseId
+          || saved.booking?.bookingIds?.length !== 1 || saved.booking.bookingIds[0] !== prior.bookingIds?.[0]
+          || saved.payment?.amount !== prior.toPay || saved.payment?.paid !== false) {
+          setPayError("Не удалось подтвердить сохранение игры. Обратитесь в поддержку.");
+          setLoadingPay(false);
+          return;
+        }
+      }
+      enqueuePendingPaymentSync(original, prior.bookingIds ?? [], "pay_click");
+      if (!navigateToExternalUrl(paymentResult.data.paymentUrl)) {
+        setPayError("Не удалось открыть страницу оплаты");
+        setLoadingPay(false);
+      }
+      return;
+    }
     if (paymentResult.data?.toPay && paymentResult.data.toPay > 0) {
       setSlotPrice(paymentResult.data.toPay);
     }
@@ -11983,6 +12031,12 @@ export default function GamesPage({
       };
 
       savePendingPaidGameDraft(paymentRef, draftPayload, resolvedBookingIds);
+      if (opening && findOpeningPaymentDraft(clientId, resolvedBookingIds[0], resolvedExerciseId,
+        paymentResult.data.paymentUrl, resolvedPaymentAmount) !== paymentRef) {
+        setPayError("Не удалось сохранить данные оплаты. Обратитесь в поддержку, не создавая новую бронь.");
+        setLoadingPay(false);
+        return;
+      }
       if (scheduleView) {
         if (!draftPayload.payment.transactionId || !resolvedExerciseId || resolvedBookingIds.length !== 1
           || !clientId || !(resolvedPaymentAmount > 0)) {
@@ -12011,6 +12065,8 @@ export default function GamesPage({
     setPayError(paymentResult.error?.message ?? "Не удалось сформировать ссылку на оплату");
     setLoadingPay(false);
   }, [
+    opening,
+    revalidateSelectedSlotForPayment,
     clubBookingOnly,
     setActiveGameRecordStore,
     studioId,
