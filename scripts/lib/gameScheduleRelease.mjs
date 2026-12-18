@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { openingRoute, openingVerify, openingHelpers, openingCapability } from './zavidovoPayment.mjs';
 import { composeGameQuarterRelease } from './gameQuarterRelease.mjs';
 import { gameSchedulePaymentSource } from './gameSchedulePaymentSource.mjs';
 import { gameScheduleReceiptSource, scheduleReceiptRequest } from './gameScheduleReceipt.mjs';
@@ -135,16 +136,28 @@ function capability(msg, env) {
     headers: { 'Cache-Control': 'no-store' }, payload: { schedulePaymentVersion: ready ? 1 : null } };
 }
 
+export function composeZavidovoPayment(liveBytes) {
+  if (digest(liveBytes) !== '9a198671798b42be51841dec4162f12aad34d7dda85b50e3250a666ff37660ac') {
+    throw Error('Zavidovo source drift');
+  }
+  return compose(liveBytes, true);
+}
+
 export function composeScheduleRelease(liveBytes) {
+  return compose(liveBytes, false);
+}
+
+function compose(liveBytes, opening) {
   const baseline = JSON.parse(liveBytes);
-  const { candidateBytes: participant } = composeGameQuarterRelease(liveBytes);
+  const participant = opening ? liveBytes : composeGameQuarterRelease(liveBytes).candidateBytes;
   const graph = JSON.parse(participant);
   const byId = key => graph.find(node => node.id === key);
   const base = byId(create);
   const z = base.z;
   const lookup = read('fn_game_payment_confirm_lookup.js');
-  const prepare = handler('fn_create.js');
-  const router = handler('fn_game_payment_confirm_router.js');
+  const scoped = source => opening ? source.replaceAll('PADLHUB_PLATFORM_TENANT_KEY', 'LK1_BOOKED_OPERATION_OWNER_TENANT_KEY') : source;
+  const prepare = scoped(handler('fn_create.js'));
+  const router = scoped(handler('fn_game_payment_confirm_router.js'));
   const patch = byId('e0d7883bc1a9fa8c');
   const marker = 'const privateGame = msg._organizerGuardSnapshot?.privateGame;';
   const original = read('fn_patch.js');
@@ -157,13 +170,17 @@ export function composeScheduleRelease(liveBytes) {
     const node = byId(key);
     node.func = gameSchedulePaymentSource(file, node.func);
   }
-  base.func = safe('return (' + route.toString() + ')(msg, () => ' + inline(lookup)
-    + ', () => ' + inline(prepare) + ', () => ' + inline(base.func) + ');', 1);
-  base.wires.push([id('find')], [id('draft')]);
+  const routing = '(' + route.toString() + ')(msg, () => ' + inline(lookup)
+    + ', () => ' + inline(prepare) + ', () => ' + (opening ? 'null' : inline(base.func)) + ')';
+  base.func = safe(opening ? openingHelpers + '\nreturn (' + openingRoute.toString() + ')(msg, () => '
+    + routing + ', () => ' + inline(base.func) + ', () => [null, refusal(msg)]);' : 'return ' + routing + ';', 1);
+  base.wires.push([id('find')], [id(opening ? 'verify' : 'draft')]);
   base.outputs = base.wires.length;
-  const verification = safe('return (' + verify.toString() + ')(msg, () => ' + inline(router)
+  const checking = '(' + verify.toString() + ')(msg, () => ' + inline(router)
     + ', (msg) => ' + inline(prepare) + ', ' + scheduleReceiptRequest.toString()
-    + ', env.get("PADLHUB_PLATFORM_TENANT_KEY"));', 2);
+    + scoped(', env.get("PADLHUB_PLATFORM_TENANT_KEY"))');
+  const verification = safe(opening ? openingHelpers + '\nreturn (' + openingVerify.toString()
+    + ')(msg, () => ' + checking + ', () => [null, null, refusal(msg)]);' : 'return ' + checking + ';', 2);
   const added = [];
   function add(name, settings, wires) {
     added.push({ id: id(name), z, name: 'LK1 schedule ' + name, x: 620, y: 4300 + added.length * 55, ...settings, wires });
@@ -179,27 +196,27 @@ export function composeScheduleRelease(liveBytes) {
   mongo('draft', 'lk_games', 'updateOne', 'ack');
   fn('ack', refusal.toString() + '\nreturn (' + draftAck.toString() + ')(msg);', [response]);
   mongo('find', 'lk_games', 'find', 'verify');
-  fn('verify', verification, [id('http'), create, response, id('claim'), id('read'), gate]);
+  fn('verify', verification, [id('http'), create, response, id('claim'), id('read'), gate, ...(opening ? [id('draft')] : [])]);
   add('http', { type: 'http request', method: 'use', ret: 'obj', paytoqs: 'ignore',
     url: '', headers: [], senderr: true }, [[id('verify')]]);
   mongo('claim', 'lk_game_payment_evidence_claims', 'updateOne', 'verify');
   mongo('read', 'lk_game_payment_evidence_claims', 'find', 'verify');
   add('fail', { type: 'catch', scope: ['http', 'draft', 'find', 'claim', 'read'].map(id), uncaught: false }, [[id('error')]]);
   fn('error', refusal.toString() + '\nreturn refusal(msg, 503);', [response]);
-  add('ready', { type: 'http in', method: 'get', url: '/lk/games/checkout/capabilities', upload: false, swaggerDoc: '' }, [[id('version')]]);
-  fn('version', 'return (' + capability.toString() + ')(msg, env);', [response]);
+  add('ready', { type: 'http in', method: 'get', url: opening ? '/lk/games/checkout/zavidovo' : '/lk/games/checkout/capabilities', upload: false, swaggerDoc: '' }, [[id('version')]]);
+  fn('version', 'return (' + (opening ? openingCapability : capability).toString() + ')(msg, env);', [response]);
   for (const node of [...added, base, patch, byId(gate)]) {
     if (node.type === 'function') new Function('msg', 'global', 'env', 'node', node.func);
   }
   const candidateBytes = Buffer.from(JSON.stringify([...graph, ...added], null, 2) + '\n');
-  if (digest(candidateBytes) !== 'de1a33cce13af3824ce57f198aa922f28ab4f707e01d3d83bd8cc90285f4eb4f') {
+  if (!opening && digest(candidateBytes) !== 'de1a33cce13af3824ce57f198aa922f28ab4f707e01d3d83bd8cc90285f4eb4f') {
     throw Error('Schedule graph drift');
   }
   const allowedChanges = graph.flatMap((node, i) => {
     const fields = node.id === create ? ['func', 'outputs', 'wires'] : ['func'];
     return baseline[i].func === node.func ? [] : [{ id: node.id, fields }];
   });
-  const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId: 'lk1-schedule-v1',
+  const contract = buildExactGraphContract({ liveBytes, candidateBytes, deploymentId: opening ? 'lk1-zavidovo-pay' : 'lk1-schedule-v1',
     allowedChanges, allowedAdditionIds: added.map(n => n.id) });
   validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
   return { candidateBytes, contract, sha256: digest(candidateBytes) };
