@@ -2787,15 +2787,26 @@ export async function apiFetchTournamentVivaCheckout(
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
+  const clientSubscriptions = oneTimeOnly ? [] : filterClientSubscriptionsForExercise(
+    normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
+    exerciseId,
+    exercise,
+  );
   if (customPricing) {
+    // The override prices the Energy purchase. Only the authenticated exercise
+    // can supply existing visits, which still use the normal booking gateway.
+    const visits = exerciseResult.status === 200 && exercise.id === exerciseId && profileResult.data.id
+      && resolveSubscriptionCategoryDailyLimitCategoryFromEvent(exercise) === "tournament"
+      ? await resolveClientSubscriptionProductNames(clientSubscriptions, profileResult.data.phone)
+      : [];
     return {
       data: {
         profile: profileResult.data,
         exercise,
         studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
         customPricing,
-        purchasedProducts: [],
-        clientSubscriptions: [],
+        purchasedProducts: visits,
+        clientSubscriptions: visits,
         oneTimes: [],
         subscriptions: [buildTournamentCustomEnergyProduct(customPricing)],
       },
@@ -2818,11 +2829,6 @@ export async function apiFetchTournamentVivaCheckout(
     }),
   ]);
 
-  const clientSubscriptions = oneTimeOnly ? [] : filterClientSubscriptionsForExercise(
-    normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
-    exerciseId,
-    exercise,
-  );
   const ownership = exactResidentDay
     ? await apiFetchSubscriptions({ includeFinished: true, size: 1000 })
     : null;

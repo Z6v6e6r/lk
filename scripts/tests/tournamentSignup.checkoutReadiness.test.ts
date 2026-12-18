@@ -128,3 +128,13 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
   }
   assert.match(pageSource, /onClick=\{\(\) => void loadCheckout\(isAuthenticated \? "auth" : "public"\)\}/);
 });
+
+test("list refreshes do not restart the selected detail while a quote is in flight", () => {
+  const loadDetail = pageSource.slice(pageSource.indexOf("const loadDetail = useCallback"),
+    pageSource.indexOf("const ensurePricingPreviewLoaded"));
+  assert.match(loadDetail, /itemsRef\.current\.find/);
+  assert.doesNotMatch(loadDetail, /\}, \[[^\]]*\bitems\b/);
+  assert.match(pageSource, /itemsRef\.current = items/);
+  assert.match(pageSource, /\[loadDetail, selectedId, phone\]/);
+  assert.doesNotMatch(pageSource, /\[loadDetail,[^\]]*(?:items|listedExerciseId|selectedListTournament)/);
+});
