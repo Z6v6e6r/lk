@@ -96,7 +96,7 @@ function client(name, deps) {
 }
 test('whole court refuses stale price, codes, additional discounts and unexpected settlement', async () => {
   const id = base.subServiceIds[0];
-  let quote = { from: 6000 }, discounts = [], toPay = 1000, writes = 0;
+  let quote = { from: 6000 }, discounts = [], toPay = 1000, writes = 0, reserved = false;
   const deps = { ...policy, zavidovoCheckout, readAuthToken: () => 'synthetic', ENABLE_MASTER_SERVICE_AUTO_DISCOVERY: false, TENANT_KEY: 'test', API_BASE: 'https://test.invalid',
     GAME_BOOKING_UTC_OFFSET: '+03:00', bookingEndIso: () => '2026-12-26T00:00:00+03:00', uniqueIds: a => a,
     masterServiceStudioPreferredSubServiceCache: new Map(), masterServiceStudioSubServicesCache: new Map(),
@@ -105,13 +105,21 @@ test('whole court refuses stale price, codes, additional discounts and unexpecte
     extractOneTimeCandidates: () => [], selectOneTimeIdsForPay: () => [], extractPaymentUrl: () => 'https://test.invalid',
     extractBookingIdsFromPaymentPayload: () => [], extractExerciseIdFromPaymentPayload: () => null,
     pickNumeric: data => data.toPay, pickString: () => 'synthetic',
+    getServ2Origin: () => 'https://test.invalid',
+    rawRequest: async (url, init) => {
+      assert.equal(url, '/lk/games/checkout/zavidovo/resolve');
+      assert.equal(init.retries, 0);
+      assert.equal(init.auth, true);
+      assert.equal(JSON.parse(init.body).clientId, 'synthetic');
+      return reserved ? ready({ amountMinor: toPay === 0 ? 0 : 100000 }) : clear();
+    },
     request: async (url, init) => {
       if (url.includes('/bookings?')) return page();
       if (init.method === 'POST') {
         assert.match(url, /\/pay$/);
         assert.equal(init.retries, 0);
         assert.ok(!JSON.parse(init.body).promoCode);
-        writes++;
+        writes++; reserved = true;
         return { status: 200, data: { ...(toPay == null ? {} : { toPay }), transactionId: 'example',
           bookingIds: ['booking'], exerciseId: 'exercise', paymentUrl: 'https://pay.vivacrm.ru/example' } };
       }
@@ -119,7 +127,7 @@ test('whole court refuses stale price, codes, additional discounts and unexpecte
     } };
   deps.apiFetchMasterServicePrice = client('apiFetchMasterServicePrice', deps);
   const pay = client('apiPayMasterService', deps);
-  const args = { ...base, openingSelection: { signal: new AbortController().signal, available: async () => true }, clientId: 'synthetic', baseRedirectUrl: 'https://test.invalid' };
+  const args = { ...base, openingSelection: { paymentRef, signal: new AbortController().signal, available: async () => true }, clientId: 'synthetic', baseRedirectUrl: 'https://test.invalid' };
   assert.equal((await pay(args)).status, 409);
   quote = { from: 1000, to: 2000 };
   assert.equal((await pay(args)).status, 409);
@@ -132,10 +140,10 @@ test('whole court refuses stale price, codes, additional discounts and unexpecte
   assert.equal(writes, 0);
   discounts = [];
   assert.equal((await pay(args)).data.toPay, 1000);
-  memory.clear();
+  memory.clear(); reserved = false;
   toPay = 0;
   assert.equal((await pay(args)).status, 409);
-  memory.clear();
+  memory.clear(); reserved = false;
   toPay = null;
   const pending = await pay(args);
   assert.equal(pending.data.toPay, 1000);
@@ -208,17 +216,18 @@ test('private rehearsal: only five function bodies change, no side effects or fa
 
 const link = 'https://pay.vivacrm.ru/example';
 const from = '2026-12-20T15:00:00+03:00', to = '2026-12-20T16:00:00+03:00';
-const echo = { paymentUrl: link, bookingId: 'booking', exerciseId: 'exercise', transactionId: 'tx', toPay: 100000 };
-const reservation = { id: 'booking', isCancelled: false, cost: 100000,
-  exercise: { id: 'exercise', studio: { id: studioId }, room: { id: rooms[0] }, timeFrom: from, timeTo: to },
-  transactionStatus: { transactionId: 'tx', transactionStatus: 'WAITING', cardPaymentStatus: { status: 'NEW', paymentUrl: link } } };
+const paymentRef = 'zav1-fixture-checkout';
+const clear = () => ({ status: 200, data: { state: 'CLEAR', checkedAt: Date.now() } });
+const ready = (extra = {}) => ({ status: 200, data: { state: 'READY', paymentUrl: link,
+  bookingId: 'booking', exerciseId: 'exercise', transactionId: 'tx', amountMinor: 100000,
+  createdAt: Date.now(), paymentDueDate: new Date(Date.now() + 600000).toISOString(), ...extra } });
 function scenario() {
   memory.clear();
   const state = { posts: 0, reads: 0 };
-  const input = { studioId, roomId: rooms[0], clientId: 'fixture-viewer', from, to, rubles: 1000,
+  const input = { studioId, roomId: rooms[0], clientId: 'fixture-viewer', from, to, rubles: 1000, paymentRef,
     current: () => true, available: async () => true,
-    bookings: async () => { state.reads++; return state.posts ? page(reservation) : page(); },
-    submit: async () => { state.posts++; return { data: echo, status: 200 }; } };
+    lookup: async () => { state.reads++; return state.posts ? ready() : clear(); },
+    submit: async () => { state.posts++; return { status: 200 }; } };
   return { input, state, pay: changes => zavidovoCheckout({ ...input, ...changes }) };
 }
 test('one POST across parallel tabs, retry and refresh, original booking and amount only', async () => {
@@ -226,15 +235,16 @@ test('one POST across parallel tabs, retry and refresh, original booking and amo
   let release, entered;
   const held = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
-  const first = pay({ submit: async () => { state.posts++; entered(); await held; return { status: 200, data: echo }; } });
+  const first = pay({ submit: async () => { state.posts++; entered(); await held; return { status: 200 }; } });
   await started;
   const second = await pay();
   release();
   assert.equal(second.status, 409);
   assert.equal((await first).data.paymentUrl, link);
   assert.equal(state.posts, 1);
-  const next = await pay({ available: async () => assert.fail('occupied slot') });
+  const next = await pay({ paymentRef: 'zav1-a-new-reference', available: async () => assert.fail('occupied slot') });
   assert.equal(next.data.resumedOpening, true);
+  assert.equal(next.data.openingRef, paymentRef);
   assert.deepEqual(next.data.bookingIds, ['booking']);
   assert.equal(next.data.toPay, 1000);
   assert.equal(next.data.paid, null);
@@ -251,38 +261,55 @@ test('lost POST reply, nested links and partial responses reconcile to a single 
     assert.equal(state.reads, 2);
   }
 });
-test('no automatic retry when the write is ambiguous even after reload or change of court', async () => {
+test('ambiguous write survives reload and court change, delayed lookup resumes the original callback', async () => {
   const { state, pay } = scenario();
-  const options = { bookings: async () => page(), submit: async () => { state.posts++; throw Error(); } };
-  assert.equal((await pay(options)).status, 409);
-  for (const roomId of rooms) assert.equal((await pay({ ...options, roomId })).status, 409);
-  assert.equal(state.posts, 1);
+  const options = { lookup: async () => clear(), submit: async () => { state.posts++; throw Error(); } };
+  const original = globalThis.setTimeout;
+  try {
+    globalThis.setTimeout = resolve => resolve();
+    assert.equal((await pay(options)).status, 409);
+    for (const roomId of rooms) assert.equal((await pay({ ...options, roomId })).status, 409);
+    const recovered = await pay({ paymentRef: 'zav1-replacement-test' });
+    assert.equal(recovered.data.openingRef, paymentRef);
+    assert.equal(state.posts, 1);
+  } finally { globalThis.setTimeout = original; }
 });
-test('refuse incomplete reads, other courts, mismatched amounts, paid or expired and multiple matches', async () => {
+test('refuse unknown reads, pending reservations, stale sessions and unavailable courts', async () => {
   const { pay, state } = scenario();
-  const t = reservation.transactionStatus;
-  for (const result of [{ error: {} }, { data: { ...page().data, last: false } }, page(reservation, reservation),
-    page({ ...reservation, cost: 1 }), page({ ...reservation, cost: null }),
-    page({ ...reservation, transactionStatus: { ...t, paymentDueDate: '2020-01-01T00:00:00Z' } }), page({ ...reservation, exercise: { ...reservation.exercise, room: { id: rooms[1] } } }),
-    page({ ...reservation, transactionStatus: { ...t, transactionStatus: 'PAID' } }),
-    page({ ...reservation, transactionStatus: { ...t, cardPaymentStatus: { ...t.cardPaymentStatus, status: 'REJECTED' } } })]) {
-    assert.equal((await pay({ bookings: async () => result })).status, 409);
+  for (const result of [{ error: {} }, { status: 503 }, { status: 409 }, { status: 200, data: { state: 'PENDING' } },
+    { status: 200, data: { state: 'CLEAR' } }, { status: 200, data: { state: 'UNKNOWN' } }]) {
+    assert.equal((await pay({ lookup: async () => result })).status, 409);
   }
   assert.equal((await pay({ current: () => false })).status, 409);
   assert.equal((await pay({ available: async () => false })).status, 409);
   assert.equal(state.posts, 0);
 });
 test('no redirect for inconsistent evidence, stale identity, expired or untrusted links', async () => {
-  for (const change of [{ toPay: 999 }, { amount: 0 }, { paymentUrl: 'https://pay.vivacrm.ru.evil.invalid/x' },
-    { paymentUrl: 'https://other' + '@pay.vivacrm.ru/x' }, { paymentUrl: 'https://pay.vivacrm.ru/' },
-    { status: 'PAID' }, { currency: 'EUR' }, { bookingIds: ['other'] }, { paymentDueDate: '2020-01-01' },
-    { exerciseId: undefined, transactionId: 'other' }]) {
+  for (const change of [{ amountMinor: 999 }, { createdAt: Date.now() - 15000 }, { createdAt: Date.now() + 150000 },
+    { paymentUrl: 'https://pay.vivacrm.ru.evil.invalid/x' }, { paymentUrl: 'https://other' + '@pay.vivacrm.ru/x' },
+    { paymentUrl: 'https://pay.vivacrm.ru/' }, { bookingId: null }, { paymentDueDate: '2020-01-01' },
+    { exerciseId: undefined }, { transactionId: null }]) {
     const { pay, state } = scenario();
-    assert.equal((await pay({ submit: async () => { state.posts++; return { status: 200, data: { ...echo, ...change } }; } })).status, 409);
+    assert.equal((await pay({ lookup: async () => state.posts ? ready(change) : clear() })).status, 409);
+    assert.equal(state.posts, 1);
   }
   const { pay, state } = scenario();
   assert.equal((await pay({ current: () => !state.posts })).status, 409);
   assert.equal(state.posts, 1);
+});
+test('resolve a hung provider reply through the authenticated lookup without a second submit', async () => {
+  const { pay, state } = scenario();
+  const result = await pay({ submit: () => { state.posts++; return new Promise(() => {}); } });
+  assert.equal(result.data.paymentUrl, link);
+  assert.equal(state.posts, 1);
+});
+
+test('legacy READY is resume-only and never invents a callback or submits', async () => {
+  const { pay, state } = scenario();
+  const result = await pay({ lookup: async () => ready() });
+  assert.equal(result.data.openingRef, undefined);
+  assert.equal(result.data.resumedOpening, true);
+  assert.equal(state.posts, 0);
 });
 
 test('a legacy reservation without its original callback draft never authorizes a redirect', () => {
@@ -302,32 +329,4 @@ test('a legacy reservation without its original callback draft never authorizes 
   const ui = readFileSync('src/components/games/GamesPage.tsx', 'utf8');
   const resume = ui.slice(ui.indexOf('if (paymentResult.data?.resumedOpening'), ui.indexOf('if (paymentResult.data?.toPay', ui.indexOf('if (paymentResult.data?.resumedOpening')));
   assert.match(resume, /if \(!original[\s\S]*return;[\s\S]*enqueuePendingPaymentSync\(original[\s\S]*navigateToExternalUrl/);
-});
-
-test('partial provider reply and null cost yield a candidate only for server-verified drafts', async () => {
-  const { pay, state } = scenario();
-  const result = await pay({ verifiedDraftRequired: true,
-    bookings: async () => ++state.reads < 5 ? page() : page({ ...reservation, cost: null }),
-    submit: async () => { state.posts++; return { status: 200, data: { cardPaymentInfo: { paymentUrl: link } } }; },
-  });
-  assert.equal(result.data?.paymentUrl, link);
-  assert.equal(result.data.transactionId, 'tx');
-  assert.equal(result.data.paid, null);
-  assert.equal(state.posts, 1);
-});
-
-test('late reservation becomes visible after 33s without another submit', async () => {
-  const { pay, state } = scenario();
-  const original = globalThis.setTimeout;
-  let elapsed = 0;
-  try {
-    globalThis.setTimeout = (resolve, delay) => { elapsed += delay; resolve(); };
-    const result = await pay({ verifiedDraftRequired: true,
-      bookings: async () => elapsed < 33000 ? page() : page({ ...reservation, cost: null }),
-      submit: async () => { state.posts++; throw Error('lost'); },
-    });
-    assert.equal(result.data?.paymentUrl, link);
-    assert.ok(elapsed >= 33000 && elapsed <= 42000);
-    assert.equal(state.posts, 1);
-  } finally { globalThis.setTimeout = original; }
 });

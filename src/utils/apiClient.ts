@@ -3718,6 +3718,7 @@ export interface SubscriptionName {
 
 export interface PaymentUrl {
   resumedOpening?: boolean;
+  openingRef?: string;
   id?: string;
   transactionId?: string;
   toPay: number;
@@ -10016,7 +10017,7 @@ interface MasterServicePriceParams {
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
-  openingSelection?: { verifiedDraftRequired?: boolean; signal: AbortSignal; available: () => Promise<boolean> };
+  openingSelection?: { paymentRef: string; signal: AbortSignal; available: () => Promise<boolean> };
   scheduleCheckout?: { canSubmit: () => boolean; signal: AbortSignal };
   clientId?: string | null;
   clientPhone?: string | null;
@@ -10417,30 +10418,6 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     }
   }
 
-  await request<unknown>(`${API_BASE}/end-user/api/v1/${TENANT_KEY}/messenger/bots`, {
-    method: "GET",
-    auth: true,
-    retries: 0,
-  });
-
-  const oneTimesFilterResult = await request<unknown>(
-    `${API_BASE}/end-user/api/v1/${TENANT_KEY}/one-times/filter?subServiceIds=${encodeURIComponent(subServiceIds.join(","))}&studioId=${encodeURIComponent(studioId)}&exerciseStartDateTime=${encodeURIComponent(fromDateTimeWithOffset)}&exerciseEndDateTime=${encodeURIComponent(toDateTimeWithOffset)}`,
-    { method: "GET", auth: true, retries: 0 },
-  );
-  const oneTimeCandidates = oneTimesFilterResult.error
-    ? []
-    : extractOneTimeCandidates(oneTimesFilterResult.data);
-  const oneTimeIds = oneTimesFilterResult.error
-    ? []
-    : selectOneTimeIdsForPay(oneTimeCandidates, {
-        roomId,
-        subServiceIds,
-        fromDateTimeWithOffset,
-        toDateTimeWithOffset,
-        fromDateTimeLocal,
-        toDateTimeLocal,
-      });
-
   const basePayUrl =
     `${API_BASE}/end-user/api/v1/${TENANT_KEY}/products/master-services/${masterServiceId}/pay`;
   const baseRedirectUrl =
@@ -10469,13 +10446,14 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     const current = () => !!openingSession && readAuthToken() === openingSession
       && !params.openingSelection?.signal.aborted && (params.scheduleCheckout?.canSubmit() ?? true);
     return zavidovoCheckout({
-      verifiedDraftRequired: params.openingSelection?.verifiedDraftRequired,
+      paymentRef: params.openingSelection?.paymentRef ?? "",
       studioId, roomId, clientId: clientId ?? "", from: fromDateTimeWithOffset, to: toDateTimeWithOffset,
       rubles: latestPrice.data ?? 0, current,
       available: params.openingSelection?.available ?? (async () => false),
-      bookings: () => request<BookingsResponse>(`/end-user/api/v2/${TENANT_KEY}/bookings?size=1000`, {
-        method: "GET", auth: true, sessionCurrent: current, cache: "no-store", retries: 0,
-        signal: AbortSignal.timeout(10000),
+      lookup: preflight => rawRequest<unknown>("/lk/games/checkout/zavidovo/resolve", {
+        method: "POST", baseUrl: getServ2Origin() || "", auth: true, sessionCurrent: current,
+        cache: "no-store", retries: 0, redirect: "error", signal: AbortSignal.timeout(22000),
+        body: JSON.stringify({ studioId, roomId, clientId, preflight, from: fromDateTimeWithOffset, to: toDateTimeWithOffset }),
       }),
       submit: () => request<unknown>(basePayUrl, {
         method: "POST", auth: true, sessionCurrent: current, retries: 0, redirect: "error", signal: AbortSignal.timeout(25000),
@@ -10483,6 +10461,30 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
       }),
     });
   }
+  await request<unknown>(`${API_BASE}/end-user/api/v1/${TENANT_KEY}/messenger/bots`, {
+    method: "GET",
+    auth: true,
+    retries: 0,
+  });
+
+  const oneTimesFilterResult = await request<unknown>(
+    `${API_BASE}/end-user/api/v1/${TENANT_KEY}/one-times/filter?subServiceIds=${encodeURIComponent(subServiceIds.join(","))}&studioId=${encodeURIComponent(studioId)}&exerciseStartDateTime=${encodeURIComponent(fromDateTimeWithOffset)}&exerciseEndDateTime=${encodeURIComponent(toDateTimeWithOffset)}`,
+    { method: "GET", auth: true, retries: 0 },
+  );
+  const oneTimeCandidates = oneTimesFilterResult.error
+    ? []
+    : extractOneTimeCandidates(oneTimesFilterResult.data);
+  const oneTimeIds = oneTimesFilterResult.error
+    ? []
+    : selectOneTimeIdsForPay(oneTimeCandidates, {
+        roomId,
+        subServiceIds,
+        fromDateTimeWithOffset,
+        toDateTimeWithOffset,
+        fromDateTimeLocal,
+        toDateTimeLocal,
+      });
+
   const payResult = await request<unknown>(
     basePayUrl,
     {
