@@ -14,6 +14,9 @@ const residencyEnsure = (ctx,exercise,phase) => {
   if (typeof isProTrainingExercise==='function' && resolveCategory(exercise)==='group_training' && isProTrainingExercise(exercise)) {
     return lk1Stop(ctx,'RESIDENCY_PRO_TRAINING_EXCLUDED');
   }
+  if (resolveCategory(exercise)==='group_training' && isResidencyTrialTrainingExercise(exercise)) {
+    return lk1Stop(ctx,'RESIDENCY_TRIAL_TRAINING_EXCLUDED');
+  }
   const config=residencyConfig(ctx);
   if (!config || !isObj(exercise)) return lk1Stop(ctx,'RESIDENCY_BOOKING_NOT_CONFIGURED');
   if (ctx.residencyContinuePhase===phase) {
