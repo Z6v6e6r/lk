@@ -6,7 +6,7 @@ import './residencyGameSubscriptions.test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import {RESIDENCY_PRODUCT_ID,validateResidencyBookingContext,residencyTransportConfig,residencySetting} from '../lib/residencyBookingContext.mjs';
+import {RESIDENCY_PRODUCT_ID,validateResidencyBookingContext,residencyTransportConfig,residencySetting,isResidencyTrialTrainingExercise} from '../lib/residencyBookingContext.mjs';
 import {composeResidencyEvaluator,composeResidencyGateway,composeResidencyPreview} from '../lib/residencyBookingSources.mjs';
 import {extractSubscriptionPricePreviewSource} from '../lib/subscriptionPricePreviewSources.mjs';
 import path from 'node:path';
@@ -32,6 +32,51 @@ function input(category='GAME',durationMinutes=60,basePriceMinor=100000) {
     usage:{activeServiceScope:'SUBSCRIPTION_BENEFIT_ONLY',activeServices:0,usedOrReservedFreeMinutesToday:0,dailyBucketLocalDate:new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(target.startsAt)),freeFirstEvent:{covered:false}}};
 }
 const decide=i=>{const msg={_managedSubscriptionPolicyInput:i};new Function('msg',evaluator)(msg);return msg._managedSubscriptionPolicyDecision;};
+
+test('Residency trial-training exclusion matches only the first trial direction or its exact title',()=>{
+  assert.equal(isResidencyTrialTrainingExercise({direction:{id:3108}}),true);
+  assert.equal(isResidencyTrialTrainingExercise({directionId:3108}),true);
+  assert.equal(isResidencyTrialTrainingExercise({externalEventTypeId:'viva:direction:3108:type:605'}),true);
+  assert.equal(isResidencyTrialTrainingExercise({direction:{id:9999,name:'Первая пробная тренировка'}}),true);
+  for(const value of [{direction:{id:3107}},{direction:{id:4971}},{direction:{id:5506}},
+    {direction:{id:9999,name:'Пробная групповая тренировка'}},null]) assert.equal(isResidencyTrialTrainingExercise(value),false);
+});
+
+test('the Residency evaluator refuses the first trial training while the ordinary group discount stays',()=>{
+  const i=input('GROUP_TRAINING');
+  i.residencyContext.context.policy.benefitRules.find(rule=>rule.category==='GROUP_TRAINING')
+    .externalEventTypeIds.push('viva:direction:3108:type:605');
+  i.target.externalEventTypeId='viva:direction:3108:type:605';i.target.directionId=3108;
+  const blocked=decide(i);
+  assert.equal(blocked.eligible,false);
+  assert.ok(blocked.blockers.some(blocker=>blocker.code==='RESIDENCY_BOOKING_CONTEXT_INVALID'));
+  const control=decide(input('GROUP_TRAINING'));
+  assert.equal(control.eligible,true);
+  assert.equal(control.benefit.finalPriceMinor,50000);
+});
+
+test('the Residency gateway refuses the first trial training before any context request is prepared',()=>{
+  const source=fs.readFileSync(new URL('../nodered_residency_booking_nodes/gateway.js',import.meta.url),'utf8');
+  const start=source.indexOf('const residencyEnsure =');
+  const end=source.indexOf('// RESIDENCY_STEPS');
+  assert.ok(start>=0&&end>start,'residencyEnsure source is present');
+  const make=()=>new Function('residencyIdentity','resolveCategory','isProTrainingExercise','isResidencyTrialTrainingExercise',
+    'lk1Stop','residencyConfig','isObj','validateResidencyBookingContext','residencyTarget','managedActionForTarget',
+    'prepareManagedHttp',`${source.slice(start,end)}\nreturn residencyEnsure;`)(()=>true,()=> 'group_training',()=>false,
+    isResidencyTrialTrainingExercise,(_ctx,code)=>({code}),()=>{throw Error('residencyConfig must not run');},
+    value=>!!value,()=>{throw Error('context validation must not run');},()=> ({}),()=> 'BOOK_GROUP_TRAINING',
+    (...args)=>({http:args[1]}));
+  const trial=make();
+  assert.deepEqual(trial({}, {direction:{id:3108},type:{id:605}}, 'exercise'), {code:'RESIDENCY_TRIAL_TRAINING_EXCLUDED'});
+  assert.deepEqual(trial({}, {externalEventTypeId:'viva:direction:3108:type:605'}, 'exercise_recheck'),
+    {code:'RESIDENCY_TRIAL_TRAINING_EXCLUDED'});
+  const ordinary=new Function('residencyIdentity','resolveCategory','isProTrainingExercise','isResidencyTrialTrainingExercise',
+    'lk1Stop','residencyConfig','isObj','validateResidencyBookingContext','residencyTarget','managedActionForTarget',
+    'prepareManagedHttp',`${source.slice(start,end)}\nreturn residencyEnsure;`)(()=>true,()=> 'group_training',()=>false,
+    isResidencyTrialTrainingExercise,(_ctx,code)=>({code}),()=>({}),value=>!!value,()=>{throw Error('context validation must not run');},
+    ()=> ({}),()=> 'BOOK_GROUP_TRAINING',(...args)=>({http:args[1]}));
+  assert.deepEqual(ordinary({}, {direction:{id:6307},type:{id:2349}}, 'exercise'), {http:'residency_context'});
+});
 const testUuid = (number) => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 
 test('ordinary group discovery includes only the exact, owned, unactivated Residency product', () => {

@@ -12,6 +12,16 @@ owners are preserved. New station scope is the explicit published `allStations`
 wildcard; no local list of studios can silently narrow the benefit. Event selectors
 remain bound to the reviewed canonical dictionary of the publication.
 
+## Исключение «Первой пробной тренировки»
+
+Решение владельца 2026-12-19: скидка Резидентства 50% не применяется к направлению Viva
+3108 «Первая пробная тренировка» (тип 605). Исключение проверяется по серверному
+направлению события до чтения контекста CUP: advisory preview возвращает
+`RESIDENCY_TRIAL_TRAINING_EXCLUDED`, gateway останавливает запись с тем же кодом, а
+evaluator отклоняет такой quote. Событие остаётся доступно по обычному тарифу или
+через другую применимую подписку. Остальные групповые тренировки сохраняют 50%;
+турнирные правила и «День резидента» не меняются.
+
 ## Server evidence and pricing
 
 The exact server-resolved product enters the residency branch independently of

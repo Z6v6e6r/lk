@@ -1097,6 +1097,21 @@ test('residency group preview applies 50 percent without visit-redemption eligib
   assert.equal(result.findings.filter(f=>f.residencyRead).length,1);
 });
 
+test('residency group preview does not discount «Первая пробная тренировка» (direction 3108)',()=>{
+  const date=new Date(Math.ceil((Date.now()+3600000)/1800000)*1800000+10800000).toISOString().slice(0,19)+'+03:00';
+  const exercise={id:uuid(98),studio:{id:station},room:{id:room},direction:{id:3108,name:'Первая пробная тренировка'},type:{id:605},
+    timeFrom:date,timeTo:new Date(Date.parse(date)+3600000).toISOString(),availableClientSubscriptions:[]};
+  const row=subscription(RESIDENCY_PRODUCT_ID,{visitsLeft:0});
+  const result=preview({composition:residencyComposition,subscriptions:[row],groupExercise:exercise,
+    globals:{...residencyGlobals,subscriptions_residency_booking_enabled:false,subscriptions_residency_preview_enabled:true},
+    residencyContext:({id})=>{const v=residencyFixture({clientSubscriptionId:id});delete v.startsAt;
+      v.context.policy.benefitRules.find(rule=>rule.category==='GROUP_TRAINING').externalEventTypeIds.push('viva:direction:3108:type:605');return v;}});
+  assert.equal(result.quotes[0].status,'UNAVAILABLE');
+  assert.equal(result.quotes[0].amountMinor,null);
+  assert.equal(result.quotes[0].reasonCode,'RESIDENCY_TRIAL_TRAINING_EXCLUDED');
+  assert.equal(result.findings.filter(f=>f.residencyRead).length,0);
+});
+
 test('the installed Residency router can take the same shortcut exactly once', () => {
   const installed = composeResidencyPreview(router, { skipUnusedUsage: false });
   assert.equal(optimizeResidencyPreviewUsageReads(installed), residencyRouterBody);
@@ -1137,7 +1152,7 @@ test('only Residency skips usage reads and still verifies the tournament tariff 
 
 test('mixed Residency and RA retain the daily allowance calculation in either order', () => {
   const startsAt = residencyStartsAt();
-  const exercise = { ...residencyEvent({ startsAt }), direction: { id: 3108 }, type: { id: 605 } };
+  const exercise = { ...residencyEvent({ startsAt }), direction: { id: 3685 }, type: { id: 605 } };
   const residency = subscription(RESIDENCY_PRODUCT_ID, { visitsLeft: 0 });
   const other = subscription(RA, { subscriptionId: uuid(21) });
   const previousBooking = {
@@ -1149,7 +1164,7 @@ test('mixed Residency and RA retain the daily allowance calculation in either or
   const evidence = ({ id }) => {
     const value = residencyFixture({ clientSubscriptionId: id });
     value.context.policy.benefitRules.find(rule => rule.category === 'GROUP_TRAINING')
-      .externalEventTypeIds.push('viva:direction:3108:type:605');
+      .externalEventTypeIds.push('viva:direction:3685:type:605');
     return value;
   };
   for (const subscriptions of [[residency, other], [other, residency]]) {
