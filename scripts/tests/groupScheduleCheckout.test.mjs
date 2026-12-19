@@ -345,7 +345,7 @@ function paymentOptions(overrides = {}) {
     && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
-    subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
+    subscriptionUsageShadowEnabled: false, pendingLevelCheckout: false, registrationLoading: false, isRegistered: false,
     trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
     pricePanel: { current: null }, priceLoadFailed: false, ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
@@ -451,6 +451,7 @@ test("booking callback forwards the promo unchanged and cannot bypass trial elig
   for (const blocked of [false, true]) {
     const calls = [];
     const complete = callback("completeRegistration", {
+      pendingLevelCheckouts: new Set(), checkoutSessionRef: { current: null }, isGroupScheduleTournament: () => false,
       admissionRef: { current: { detail: training } }, checkLevel: async () => true,
       subscriptionUsageShadowEnabled: false, selectedId: training.id, registrationRequestIdRef: { current: 1 },
       pendingGroupVisit: () => null, beginGroupVisit, endGroupVisit,
@@ -856,9 +857,10 @@ test("double click and reopening a pending group visit cannot submit a second bo
   let finish;
   const submitted = new Promise(resolve => { finish = resolve; });
   const complete = callback("completeRegistration", {
+      pendingLevelCheckouts: new Set(), checkoutSessionRef: { current: null }, isGroupScheduleTournament: () => false,
     admissionRef: { current: { detail: training } }, checkLevel: async () => true,
     subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
-    registrationRequestIdRef: { current: 1 }, isGroupScheduleTournament: () => false,
+    registrationRequestIdRef: { current: 1 },
     beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
     setDetailError() {}, setActionLoading() {}, setActionMessage() {}, setPendingVisit() {},
     buildPaymentReturnUrls: () => ({}), apiCreateTournamentVivaTransaction: async params => {
@@ -948,4 +950,69 @@ test("equivalent list and detail objects keep one registration context, material
     && node.arguments[0].getText(page).includes("openRegistration()"));
   const triggers = effect.arguments[1].elements.map(item => item.getText(page));
   assert.ok(triggers.includes("registrationKey") && triggers.includes("phone") && !triggers.includes("selectedDetail"));
+});
+
+test("T05 group copay never polls by resubmitting a lost or pending booking", async () => {
+  const fn = find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === "apiCreateTournamentVivaBookingFromSubscription");
+  for (const status of [202, null, 504, 409]) {
+    const calls = [];
+    const book = evaluate(fn.getText(api), {
+      LEVEL_GROUP_WRITER_ENABLED: true, readAuthToken: () => "session",
+      resolveSubscriptionCategoryDailyLimitDateFromEvent: () => null,
+      resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
+      pickSubscriptionLookupId: () => weekly.id,
+      getTournamentSubscriptionRejoinTracker: () => ({ resolve: id => id, rememberReleased() {} }),
+      getServ2Origin: () => "https://fixture.invalid",
+      pickString: (row, keys) => keys.map(k => row?.[k]).find(Boolean),
+      isRecord: value => !!value && typeof value === "object",
+      pollSubscriptionBookingConfirmation: () => assert.fail("duplicate"),
+      request: async (url, options) => {
+        calls.push(new URL(url, "https://fixture.invalid").searchParams.get("operationId"));
+        assert.equal(options.retries, 0);
+        assert.equal(options.redirect, "error");
+        return status === 202 ? { status, data: { state: "PENDING_CONFIRMATION" } } : { status, error: { status } };
+      },
+    });
+    const result = await book({ clientId: profile.id, exerciseId: training.id, product: weekly,
+      ordinaryGroupCheckout: true, groupCheckoutSession: "session" });
+    assert.equal(calls.length, 1);
+    assert.equal(result.status, status === 409 ? 409 : 202);
+    if (status !== 409) assert.deepEqual(result.error.raw, { code: "LEVEL_GROUP_CHECKOUT_PENDING", operationId: calls[0] });
+  }
+});
+
+test("T05 payment redirect follows the same unpaid operation and session only", async () => {
+  const fn = name => find(api, n => ts.isFunctionDeclaration(n) && n.name?.text === name).getText(api);
+  const isRecord = value => value !== null && typeof value === "object";
+  const paid = evaluate(fn("readVivaPaymentPaidState"), {
+    isRecord, VIVA_PAID_TRANSACTION_STATUSES: ["PAID", "SUCCEEDED"], VIVA_UNPAID_TRANSACTION_STATUSES: ["UNPAID", "NOT_PAID"],
+  });
+  for (const status of ["UNPAID", "NOT_PAID", "PAID", "SUCCEEDED", "EXPIRED", "UNKNOWN", "statePaid", "conflict", "changed", "foreign", "past"]) {
+    let calls = 0, session = "session";
+    const buy = evaluate(fn("apiCreateLevelGroupCheckout"), {
+      readAuthToken: () => session, SERV2: "https://fixture.invalid", isRecord, resolveConfiguredAuthMode: () => "test",
+      trialGroupCheckoutOperationId: () => "original", pickString: row => row.id,
+      request: async (url, opts) => {
+        calls++;
+        assert.equal(opts.retries, 0);
+        assert.equal(opts.redirect, "error");
+        return { status: 200, data: { id: "original" } };
+      },
+      isClosedLevelGroupPayment: evaluate(fn("isClosedLevelGroupPayment"), { isRecord, VIVA_PAID_TRANSACTION_STATUSES: ["PAID", "SUCCEEDED"] }),
+      isVivaFailedOperation: () => false,
+      readVivaPaymentPaidState: paid, normalizeServerTournamentTransactionResult: raw => ({ raw }),
+      withTournamentPaymentBudget: promises => promises[0], extractTransactionId: row => row.id,
+      readTrustedPaymentUrl: value => value,
+      pollTournamentVivaOperationResolution: async () => {
+        if (status === "changed") session = "other";
+        return { paymentUrl: "https://payment.invalid/", paymentExpiresAt: status === "past" ? new Date(0).toISOString() : null,
+          raw: { id: status === "foreign" ? "other" : "original",
+            ...(status === "statePaid" ? { state: "PAID" } : status === "conflict" ? { status: "UNPAID", state: "PAID" }
+              : { status: ["changed", "foreign", "past"].includes(status) ? "UNPAID" : status }) } };
+      },
+    });
+    const result = await buy({ groupCheckoutSession: "session", clientId: "actor", exerciseId: "event", product: product() });
+    assert.equal(calls, 1);
+    assert.equal(result.status, ["UNPAID", "NOT_PAID"].includes(status) ? 200 : 202, status);
+  }
 });
