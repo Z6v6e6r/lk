@@ -10990,6 +10990,15 @@ export async function apiBuySubscroption(
   const failUrl = options.failUrl?.trim() || options.baseRedirectUrl?.trim() || FAIL_URL;
   const baseRedirectUrl = options.baseRedirectUrl?.trim() || successUrl;
 
+  // Leto must never fall through to the network-default WIDGET transaction.
+  if (subscroptionId.trim().toLowerCase() === "906e163f-52c3-442d-9054-6466fe2f4d34") {
+    if (options.promoCode || options.expectedAmountMinor !== 680000) throw new Error("TRK_LETO_OFFER_INVALID");
+    return request<PaymentUrl>(new URL(SERV2).origin + "/lk/subscriptions/trk-leto/purchase", {
+      method: "POST", auth: true, retries: 0, redirect: "error",
+      body: JSON.stringify({ amountMinor: options.expectedAmountMinor, returnUrl: successUrl }),
+    });
+  }
+
   if (subscroptionId.trim().toLowerCase() === RA_BOOST_PRODUCT_ID) {
     // The server derives the buyer and product and owns the only create
     // request for this product in LK. A failed gate has no direct fallback.

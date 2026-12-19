@@ -209,6 +209,18 @@ test('shared API preserves legacy retry behavior and honors the promo no-retry o
   assert.deepEqual(JSON.parse(calls[2][1].body), {
     amountMinor: 750000, returnUrl: 'https://padlhub.ru/sub_hab?phCheckoutReturn=ra-boost', promoCode: 'TEST',
   });
+  const leto = storefrontCatalog.TRK_LETO_OFFER;
+  await context.exports.apiBuySubscroption(leto.productId, fixturePhone, { expectedAmountMinor: 680000, retries: 1 });
+  const [letoUrl, init] = calls.at(-1)!;
+  assert.equal(letoUrl, 'https://lk-fixture.invalid/lk/subscriptions/trk-leto/purchase');
+  assert.equal(init.retries, 0);
+  assert.equal(init.redirect, 'error');
+  assert.equal(init.auth, true);
+  assert.deepEqual(JSON.parse(init.body), { amountMinor:680000, returnUrl:'/ok' });
+  const count = calls.length;
+  await assert.rejects(context.exports.apiBuySubscroption(leto.productId, fixturePhone));
+  await assert.rejects(context.exports.apiBuySubscroption(leto.productId, fixturePhone, {expectedAmountMinor:680000,promoCode:'NO'}));
+  assert.equal(calls.length,count);
 });
 
 
@@ -281,6 +293,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   let storageFails = false;
   const writes: any[] = [], confirms: any[] = [], counterRequests: string[] = [];
   Object.assign(f.globals.window.location, { origin: 'https://padlhub.ru', pathname: '/spb2', href: 'https://padlhub.ru/spb2?authMode=viva&code=private&summerPaymentRef=foreign&utm_source=tilda#old' });
+  if (overrides.TRK_LETO_OFFER) f.globals.window.location.href = 'https://padlhub.ru/trk-leto';
   Object.assign(f.globals.window, { crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' } });
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
@@ -301,7 +314,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
     PATRIOTS_PLAN_ID: 'patriots',
     PATRIOTS_PRODUCT_ID: '37ab3713-4431-4815-96ba-d7ece76a9241',
     VSK_PRODUCT_ID: '94e32355-1c69-462b-9f2a-77f2817cb24c',
-    TRK_LETO_OFFER: storefrontCatalog.TRK_LETO_OFFER,
+    SERV2: 'https://primary.invalid', TRK_LETO_OFFER: storefrontCatalog.TRK_LETO_OFFER,
     API_BASE: 'https://api.vivacrm.ru', TENANT_KEY: 'iSkq6G',
     canContinue: (row: any) => row.canPurchase && row.bindingReady && row.priceMinor > 0 && row.remainingCount > 0,
     appendCurrentAuthModeToNavigableUrl: (url: URL) => { url.searchParams.set('authMode', 'viva'); return url; },
@@ -864,10 +877,20 @@ test('every direct/counter amount and conflicting transaction id fails closed af
 });
 
 
-test('TRK Leto reservation cannot resolve a direct purchase, promo or annual fallback', async () => {
+test('TRK Leto stays out of other pages and never resolves a fast, promo or annual fallback', async () => {
   const f = zeroFixture();
   const offer = storefrontCatalog.TRK_LETO_OFFER;
-  assert.equal(offer.saleEnabled, false);
+  assert.equal(offer.saleEnabled, true);
+  for (const href of ['https://padlhub.ru/vsk','https://padlhub.ru/sub_hab?offer=trk-leto',
+    'https://other.invalid/trk-leto','http://padlhub.ru/trk-leto','https://padlhub.ru/trk-leto/other']) {
+    f.globals.window.location.href=href;
+    assert.equal(f.adapter.canOpenZeroOffer(offer.key),false);
+  }
+  for(const href of ['https://padlhub.ru/trk-leto','https://www.padlhub.ru/trk-leto/?phCheckoutReturn=trk-leto']){
+    f.globals.window.location.href=href;
+    assert.equal(f.adapter.canOpenZeroOffer(offer.key),true);
+  }
+  f.globals.window.location.href='https://padlhub.ru/spb2';
   assert.equal(offer.productId, '906e163f-52c3-442d-9054-6466fe2f4d34');
   for (const key of [offer.key, offer.productId, 'trk-leto-year', 'trk-leto-promo']) {
     assert.equal(f.adapter.resolveZeroOffer(key), null);
@@ -1775,4 +1798,88 @@ test('sub_hab managed coupon does not report paid without the exact server recei
   f.setConfirmation({ data: { ...managed, status: 'PAID', paid: true, toPayMinor: 0 } });
   assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'paid');
   assert.equal(f.writes.length, 1);
+});
+
+test('Leto invoice requires an exact single reference and never equates the browser marker to issuance', async () => {
+  const offer = { ...storefrontCatalog.TRK_LETO_OFFER, saleEnabled: true };
+  const transactionId = '00000000-0000-4000-8000-000000000022';
+  const product = liveProductFixture('vsk', {
+    id: offer.productId, freezingDays: 0, validityMonths: null, renewalAvailable: false, timeLimitation: 'NONE',
+    availableTypes: [839, 1613, 2349].map(id => ({ id })),
+    availableDirections: [4588, 7291, 7608, 7610].map(id => ({ id })),
+  });
+  const create = () => zeroFixture({ TRK_LETO_OFFER: offer,
+    request: async (url: string) => ({ data: url.endsWith('/status') ? { transactionStatus: 'PAID' } : product }),
+  });
+  const refusal = zeroFixture({ TRK_LETO_OFFER: offer,
+    request: async () => ({ data: product }),
+    recordOrdinarySubscriptionAttempt: async (_id: string, _phone: string, evidence: object) => {
+      refusal.globals.window.localStorage.setItem('fixture:' + 'a'.repeat(64), JSON.stringify({kind:'ordinary', ...evidence}));
+    },
+  });
+  const denied = {code:'TRK_LETO_UNAVAILABLE',providerAttempted:false};
+  for (const status of [409, 503]) {
+    refusal.setResult({error:{status,raw:denied}});
+    await assert.rejects(refusal.adapter.createZeroPayment(offer.key,fixturePhone,680000,()=>true,{priceMinor:680000,activationDays:0}));
+    assert.equal(refusal.adapter.hasZeroAttempt(offer.key), status !== 409);
+    assert.equal(refusal.stored.size, status === 409 ? 0 : 2);
+  }
+  const positive = { productId: offer.productId, state: 'UNPAID', transactionId, paid: false, toPay: 680000, paymentUrl: 'https://pay.vivacrm.ru/zero' };
+  const quote = { priceMinor: 680000, activationDays: 0 };
+  for (const change of [{ transactionId: null }, { transactionId: 'other' }, { paid: true }, { toPay: 0, paid: true },
+    { toPay: 6800 }, { paymentUrl: null }, { paymentUrl: 'https://other.invalid/bank' }, { id: 'foreign' }]) {
+    const f = create();
+    f.setResult({ data: { ...positive, ...change } });
+    await assert.rejects(f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote));
+    assert.equal(f.writes.length, 1);
+    await assert.rejects(f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote));
+    assert.equal(f.writes.length, 1);
+  }
+  const f = create();
+  f.setResult({ data: positive });
+  assert.equal((await f.adapter.createZeroPayment(offer.key, fixturePhone, 680000, () => true, quote)).status, 'redirect');
+  assert.equal((await f.adapter.resumeZeroPayment(offer.key, fixturePhone, () => true, 'status-only')).status, 'pending');
+  assert.equal(f.writes.length, 1);
+});
+
+test('Leto bank return reads the primary only, restores lost markers and never creates an order', async () => {
+  const offer = { ...storefrontCatalog.TRK_LETO_OFFER, saleEnabled: true };
+  const transactionId = '00000000-0000-4000-8000-000000000022';
+  const base = { productId: offer.productId, transactionId, toPay: 680000 };
+  const unpaid = { ...base, state: 'UNPAID', paid: false };
+  const paymentUrl = 'https://pay.vivacrm.ru/only';
+  let data: object = unpaid;
+  const calls: any[] = [];
+  const f = zeroFixture({ TRK_LETO_OFFER: offer,
+    request: async (url: string, options: RequestInit & {auth: boolean; retries: number}) => {
+      assert.equal(url, 'https://primary.invalid/lk/subscriptions/trk-leto/purchase');
+      assert.equal(options.auth, true); assert.equal(options.retries, 0); assert.equal(options.redirect, 'error');
+      calls.push(JSON.parse(String(options.body))); return { data };
+    },
+  });
+  const read = (open = false, phone = fixturePhone) => f.adapter.resumeZeroPayment(offer.key, phone, () => true, open ? 'resume' : 'status-only');
+  assert.equal((await read()).status, 'pending');
+  assert.equal(f.stored.size, 2);
+  assert.deepEqual(calls[0], { action: 'status', amountMinor: 680000 });
+  data = { ...unpaid, paymentUrl };
+  assert.equal((await read(true, 'other')).status, 'pending');
+  assert.equal(calls.length, 1);
+  f.globals.window.localStorage.removeItem('fixture:' + 'a'.repeat(64));
+  assert.equal((await read(true)).status, 'redirect');
+  assert.deepEqual(calls[1], { action: 'resume', amountMinor: 680000, transactionId });
+  assert.equal(f.stored.size, 2);
+  assert(!JSON.stringify([...f.stored]).includes(paymentUrl));
+  for (const change of [{ paymentUrl: 'https://other.invalid' }, { transactionId: transactionId.replace(/22$/, '33') },
+    { state: 'ACTIVE' }, { productId: 'other' }, { toPay: 1 }]) {
+    data = { ...unpaid, paymentUrl, ...change };
+    assert.equal((await read(true)).status, 'pending'); assert.equal(f.stored.size, 2);
+  }
+  data = { ...base, state: 'ACTIVE' };
+  assert.equal((await read()).status, 'paid');
+  for (const state of ['REFUNDED', 'EXPIRED', 'INVOICE_EXPIRED']) {
+    data = unpaid; await read();
+    data = { ...base, state };
+    assert.equal((await read(true)).status, 'restart'); assert.equal(f.stored.size, 0);
+  }
+  assert.equal(f.writes.length, 0);
 });
