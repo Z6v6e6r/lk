@@ -117,6 +117,14 @@ configuration, updates the explicit refresh route and residency-only reader, and
 never deploys or enables a flag. The original first-install composer remains for
 its original source generation. Source drift requires review, not changed pins.
 
+Для исключения «Первой пробной тренировки» (направление 3108) на уже установленном
+контуре используйте `node scripts/patch_nodered_residency_trial_exclusion.mjs --workspace
+/private/fresh-live --output-dir /private/new-candidate`. Он требует четыре проверенных
+preimage-хеша установленных функций, встраивает helper исключения и меняет только поле
+`func` этих четырёх узлов: gateway (проверка `residencyEnsure`), preview и оба evaluator.
+Кандидат и reviewed-flow contract создаются только локально; скрипт не деплоит и не
+включает флаги. При дрейфе исходника нужен новый review, а не подмена пинов.
+
 CUP bounds source reads plus persistence to eight seconds, inside the ten-second
 HTTP timeout. Each preview and prewrite refreshes source evidence; failures refuse
 new work. Stable CONFIRMED/PENDING replay still precedes provider refresh and

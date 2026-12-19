@@ -16,6 +16,7 @@ import {composeResidencyFlow,RESIDENCY_TARGETS,assertResidencyOutputPath} from '
 import {residencyFixture} from './fixtures/residency-booking-context.mjs';
 import {composeResidencyPaidJoin,withPaidJoinWindow} from '../patch_nodered_residency_paid_join.mjs';
 import {composeResidencyRefreshFlow,refreshResidencyFunction} from '../patch_nodered_residency_refresh.mjs';
+import {composeResidencyTrialExclusion,RESIDENCY_TRIAL_TARGETS} from '../patch_nodered_residency_trial_exclusion.mjs';
 import {composeFriendshipSpecialArtifacts} from '../patch_live_friendship_special_residency_preview.mjs';
 import {composeResidencyGroupDiscoveryArtifacts,includeFirstUseResidencyInGroupDiscovery} from '../patch_live_residency_group_quote_discovery.mjs';
 const evaluator=composeResidencyEvaluator(fs.readFileSync(new URL('../nodered_lk1_hub_nodes/evaluator.js',import.meta.url),'utf8'));
@@ -76,6 +77,30 @@ test('the Residency gateway refuses the first trial training before any context 
     isResidencyTrialTrainingExercise,(_ctx,code)=>({code}),()=>({}),value=>!!value,()=>{throw Error('context validation must not run');},
     ()=> ({}),()=> 'BOOK_GROUP_TRAINING',(...args)=>({http:args[1]}));
   assert.deepEqual(ordinary({}, {direction:{id:6307},type:{id:2349}}, 'exercise'), {http:'residency_context'});
+});
+
+test('Residency trial-exclusion generation patch rejects any other live source',()=>{
+  assert.throws(()=>composeResidencyTrialExclusion(Buffer.from('[]')),/RESIDENCY_TRIAL_PREIMAGE_DRIFT/);
+  assert.equal(RESIDENCY_TRIAL_TARGETS.length,4);
+});
+const trialLive=process.env.RESIDENCY_TRIAL_LIVE_FIXTURE;
+test('live Residency trial exclusion changes only the four reviewed function bodies',{skip:!trialLive},()=>{
+  const before=JSON.parse(fs.readFileSync(trialLive));
+  const packet=composeResidencyTrialExclusion(fs.readFileSync(trialLive));
+  assert.equal(packet.candidate.length,before.length);
+  const changed=packet.candidate.map((node,index)=>JSON.stringify(node)!==JSON.stringify(before[index])?node.id:null).filter(Boolean);
+  assert.deepEqual(changed.sort(),RESIDENCY_TRIAL_TARGETS.map(target=>target.id).sort());
+  for(const target of RESIDENCY_TRIAL_TARGETS) {
+    const next=packet.candidate.find(node=>node.id===target.id).func;
+    assert.ok(next.includes('function isResidencyTrialTrainingExercise(exercise)'));
+    assert.ok(next.includes('RESIDENCY_TRIAL_TRAINING_DIRECTION_IDS'));
+  }
+  assert.ok(packet.candidate.find(node=>node.id==='lk_subscription_booking_router_20260804').func
+    .includes("RESIDENCY_TRIAL_TRAINING_EXCLUDED"));
+  assert.ok(packet.candidate.find(node=>node.id==='lk_subscription_price_preview_20260908_router').func
+    .includes("quote(id,'UNAVAILABLE',null,0,0,'RESIDENCY_TRIAL_TRAINING_EXCLUDED')"));
+  for(const id of ['lk_subscription_managed_policy_20260820','lk_subscription_price_preview_20260908_evaluate'])
+    assert.ok(packet.candidate.find(node=>node.id===id).func.includes('|| isResidencyTrialTrainingExercise(residencyInput.target)'));
 });
 const testUuid = (number) => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 

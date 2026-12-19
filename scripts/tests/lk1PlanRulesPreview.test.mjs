@@ -1099,7 +1099,7 @@ test('residency group preview applies 50 percent without visit-redemption eligib
 
 test('residency group preview does not discount «Первая пробная тренировка» (direction 3108)',()=>{
   const date=new Date(Math.ceil((Date.now()+3600000)/1800000)*1800000+10800000).toISOString().slice(0,19)+'+03:00';
-  const exercise={id:uuid(98),studio:{id:station},room:{id:room},direction:{id:3108,name:'Первая пробная тренировка'},type:{id:605},
+  const exercise={id:uuid(98),studio:{id:station},room:{id:room},direction:{id:3108},type:{id:605},
     timeFrom:date,timeTo:new Date(Date.parse(date)+3600000).toISOString(),availableClientSubscriptions:[]};
   const row=subscription(RESIDENCY_PRODUCT_ID,{visitsLeft:0});
   const result=preview({composition:residencyComposition,subscriptions:[row],groupExercise:exercise,
