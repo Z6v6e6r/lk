@@ -432,6 +432,7 @@ jobs:
           node --experimental-strip-types --test
           scripts/tests/tournamentParticipantRead.test.ts
           scripts/tests/tournamentParticipantRead.apiClient.test.mjs
+          scripts/tests/cupProfileLevel.apiClient.test.mjs
           scripts/tests/tournamentParticipantsContainmentV2.test.ts
           scripts/tests/tournamentParticipantsManualRefreshBackend.test.ts
           scripts/tests/tournamentParticipantsManualRefreshPatch.test.mjs

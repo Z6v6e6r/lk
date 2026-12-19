@@ -4,6 +4,12 @@ import { rosterViewer, parseDispatched, type RosterViewer } from "./legacyRoster
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
 import { RA_BOOST_PRODUCT_ID } from "../consts/subscriptionProductIds";
 import { CUSTOM_FIELD_IDS } from "./customFields";
+import {
+  RETIRED_PROFILE_LEVEL_FIELD_IDS,
+  cupProfileLevelFromResponse,
+  withCupProfileLevel,
+  type CupProfileLevelResponse,
+} from "./profileLevel";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
 import { restorePartnerBookingBindings } from "./partnerRosterProjection";
@@ -4773,6 +4779,19 @@ async function withRetry<T>(
 
 const vivaProfilePath = `/end-user/api/v1/${TENANT_KEY}/profile`;
 
+async function attachCupProfileLevel(
+  result: ApiResult<UserProfileType>,
+  signal?: AbortSignal,
+): Promise<ApiResult<UserProfileType>> {
+  if (!result.data) return result;
+  const response = await request<CupProfileLevelResponse>("/lk/games/ratings/me", {
+    method: "GET", baseUrl: getServ2Origin() || "", auth: true, cache: "no-store", retries: 1, signal,
+  });
+  signal?.throwIfAborted();
+  const level = cupProfileLevelFromResponse(result.data.id, response.data, response.status);
+  return { ...result, data: withCupProfileLevel(result.data, level) };
+}
+
 export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true } = {}): Promise<ApiResult<UserProfileType>> {
   signal?.throwIfAborted();
   const token = CLUB_ON_SITE_BOOKING ? readAuthToken() : null;
@@ -4785,7 +4804,7 @@ export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true }
   const profile = await request<UserProfileType>(vivaProfilePath, {
     ...clubSession, method: "GET", auth: true, retries: 1, signal,
   });
-  if (!CLUB_ON_SITE_BOOKING) return profile;
+  if (!CLUB_ON_SITE_BOOKING) return attachCupProfileLevel(profile, signal);
   if (readAuthToken() !== token) return changedSession();
   if (!profile.data || profile.error || !clubLevel) return profile;
   const levels = await request<{ level: number | null; grade: string | null }>("/lk/onboarding/level", {
@@ -4804,10 +4823,10 @@ export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true }
   return { ...profile, data: { ...profile.data, customFields } };
 }
 
-// Only level-restricted events require a fresh CUP read. Keep club and ordinary profile reads independent.
 export async function apiFetchAdmissionProfile(signal: AbortSignal) {
   const result = await apiFetchProfile(signal, { clubLevel: false });
   if (!result.data || result.error) return result;
+  if (!CLUB_ON_SITE_BOOKING) return result;
   const response = await request<{ ok: boolean; items: Array<PlayerLevel & { clientId: string }> }>("/lk/games/ratings/me", {
     method: "GET", baseUrl: getServ2Origin() || "", auth: true, cache: "no-store", retries: 0, signal,
   });
@@ -4824,11 +4843,17 @@ export async function apiFetchAdmissionProfile(signal: AbortSignal) {
 }
 
 export async function apiUpdateProfile(data: UpdateProfileData) {
+  const safeData: UpdateProfileData = { ...data };
+  if (data.customFields) {
+    const fields = data.customFields.filter((field) => !RETIRED_PROFILE_LEVEL_FIELD_IDS.has(field.id));
+    if (fields.length === 0) delete safeData.customFields;
+    else safeData.customFields = fields;
+  }
   return request<UserProfileType>(vivaProfilePath, {
     method: "PATCH",
     auth: true,
     retries: 1,
-    body: JSON.stringify(data),
+    body: JSON.stringify(safeData),
   });
 }
 
