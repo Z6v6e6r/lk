@@ -142,12 +142,21 @@ export async function persistServerGameDraftWithReadback(
   // draft write after an ambiguous transport result; recover only by readback.
   const writeResult = await dependencies.createDraft(payload, { retries: 0, keepalive: true });
   const writeError = writeResult.error?.message ?? null;
+  // A stored schedule draft never contains a checkout URL. A read alone cannot
+  // vouch for a new link after the current invoice check failed or timed out.
+  const requireAck = payload.metadata?.schedulePaymentVersion === 1
+    && (payload.settings?.payMode === "split" || paymentRef.startsWith("court1-"));
+  if (requireAck && (writeResult.error || writeResult.status !== 200 || !writeResult.data?.id
+    || !/^https:\/\/pay\.vivacrm\.ru\/[a-zA-Z0-9_-]{1,512}$/.test(payload.payment.paymentUrl ?? ""))) {
+    return { record: null, error: writeError || "Сервер не подтвердил ссылку на оплату" };
+  }
 
   let lastLookupError: string | null = null;
   for (const delayMs of readbackDelaysMs) {
     if (delayMs > 0) await wait(delayMs);
     const lookupResult = await dependencies.lookupDraft(paymentRef, bookingIds);
     if (isExactServerGameDraftReadback(lookupResult.data, paymentRef, bookingIds)
+      && (!requireAck || writeResult.data?.id === lookupResult.data.id)
       && matchesScheduleDraft(lookupResult.data, payload)) {
       return { record: lookupResult.data, error: null };
     }

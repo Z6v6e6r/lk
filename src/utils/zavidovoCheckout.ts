@@ -1,6 +1,7 @@
 import type { ApiResult, PaymentUrl } from "./apiClient";
 
 type Checkout = {
+  ordinary?: boolean;
   studioId: string;
   roomId: string;
   clientId: string;
@@ -17,7 +18,8 @@ type Checkout = {
 type Row = Record<string, unknown>;
 const record = (x: unknown): x is Row => !!x && typeof x === "object" && !Array.isArray(x);
 const ref = (x: unknown): x is string => typeof x === "string" && /^[\w-]{1,128}$/.test(x);
-const callback = (x: unknown): x is string => typeof x === "string" && /^zav1-[\w-]{12,64}$/.test(x);
+const callback = (c: Checkout, x: unknown): x is string => typeof x === "string"
+  && (c.ordinary ? /^court1-[\w-]{12,64}$/ : /^zav1-[\w-]{12,64}$/).test(x);
 const pending = "Счёт пока не найден. Нажмите ещё раз, чтобы проверить уже отправленную заявку.";
 const conflict = "На это время уже есть бронь. Проверьте её в личном кабинете или обратитесь в поддержку.";
 const refused = (message: string): ApiResult<PaymentUrl> =>
@@ -30,19 +32,19 @@ async function digest(text: string) {
 
 function verified(c: Checkout, row: Row, intent: unknown, resume: boolean): ApiResult<PaymentUrl> {
   const legacy = resume && intent === null;
-  if (!legacy && (!record(intent) || !callback(intent.paymentRef)
+  if (!legacy && (!record(intent) || !callback(c, intent.paymentRef)
     || typeof intent.checkedAt !== "number" || !Number.isSafeInteger(intent.checkedAt)
     || typeof row.createdAt !== "number" || row.createdAt < intent.checkedAt - 3000
     || row.createdAt > intent.checkedAt + 120000)) return refused(conflict);
   if (row.state !== "READY"
     || typeof row.createdAt !== "number" || !Number.isSafeInteger(row.createdAt)
-    || row.amountMinor !== c.rubles * 100 || !ref(row.bookingId) || !ref(row.exerciseId)
+    || row.amountMinor !== Math.round(c.rubles * 100) || !ref(row.bookingId) || !ref(row.exerciseId)
     || !ref(row.transactionId) || typeof row.paymentUrl !== "string"
     || !/^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_-]{1,512}$/.test(row.paymentUrl)
     || typeof row.paymentDueDate !== "string" || !(Date.parse(row.paymentDueDate) > Date.now())) return refused(conflict);
   return { status: 200, error: null, data: { paymentUrl: row.paymentUrl, transactionId: row.transactionId,
     bookingIds: [row.bookingId], exerciseId: row.exerciseId, vivaExerciseId: row.exerciseId,
-    toPay: c.rubles, paid: null, openingRef: record(intent) && callback(intent.paymentRef) ? intent.paymentRef : undefined, resumedOpening: resume } };
+    toPay: c.rubles, paid: null, openingRef: record(intent) && callback(c, intent.paymentRef) ? intent.paymentRef : undefined, resumedOpening: resume } };
 }
 
 async function resolve(c: Checkout, preflight = false) {
@@ -58,9 +60,12 @@ export async function zavidovoCheckout(c: Checkout): Promise<ApiResult<PaymentUr
   let sent = false;
   try {
     const start = Date.parse(c.from), end = Date.parse(c.to);
-    if (!c.clientId || !callback(c.paymentRef) || !c.current() || !(end > start) || end - start > 86400000
-      || (end - start) / 1800000 * 500 !== c.rubles) return refused(conflict);
-    const lock = "lk:zav:v1:" + await digest(JSON.stringify([c.clientId, c.studioId]));
+    if (!c.clientId || !callback(c, c.paymentRef) || !c.current() || !(end > start) || end - start > 86400000
+      || (c.ordinary
+        ? !(c.rubles > 0) || !Number.isSafeInteger(Math.round(c.rubles * 100))
+          || Math.abs(c.rubles * 100 - Math.round(c.rubles * 100)) > 0.000001 || (end - start) % 1800000 !== 0
+        : (end - start) / 1800000 * 500 !== c.rubles)) return refused(conflict);
+    const lock = (c.ordinary ? "lk:court:v1:" : "lk:zav:v1:") + await digest(JSON.stringify([c.clientId, c.studioId]));
     const attempt = lock + ":intent:" + await digest(JSON.stringify([c.roomId, start, end]));
     const keys: string[] = [];
     for (let t = start; t < end; t += 1800000) keys.push(lock + ":" + await digest(String(t)));

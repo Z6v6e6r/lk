@@ -7434,12 +7434,12 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
 // A stale frontend or an older flow must stop before any CREATE or payment.
 export async function hasSchedulePaymentSupport(signal: AbortSignal): Promise<boolean> {
   // Match writePadelGameRecord exactly. A standby GET cannot vouch for the write host.
-  const result = await rawRequest<unknown>("/lk/games/checkout/capabilities", {
+  const result = await rawRequest<unknown>("/lk/games/checkout/capabilities?checkoutClient=2", {
     auth: true, redirect: "error",
     method: "GET", baseUrl: getServ2Origin() || "", cache: "no-store", retries: 0, signal,
   });
   return !result.error && result.status === 200 && isRecord(result.data)
-    && result.data.schedulePaymentVersion === 1;
+    && result.data.checkoutClient === 2 && result.data.schedulePaymentVersion === 1;
 }
 
 export async function hasZavidovoPaymentSupport(signal: AbortSignal): Promise<boolean> {
@@ -10360,7 +10360,7 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     const message = period === "closed" ? ZAVIDOVO_CLOSED : "При открытии Завидово промокоды не действуют.";
     return { data: null as PaymentUrl | null, error: { status: 409, message }, status: 409 as ApiStatus };
   }
-  const openingSession = period === "opening" ? readAuthToken() : null;
+  const openingSession = period === "opening" || params.scheduleCheckout ? readAuthToken() : null;
   const explicitMasterServiceId = params.masterServiceId?.trim() || null;
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
@@ -10487,18 +10487,23 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
   if (params.scheduleCheckout && !params.scheduleCheckout.canSubmit()) {
     return { data: null, error: { status: 409, message: "Условия оплаты изменились" }, status: 409 as ApiStatus };
   }
-  if (period === "opening") {
+  if (period === "opening" || params.scheduleCheckout) {
+    const ordinary = period === "ordinary";
+    const rubles = (latestPrice.data ?? 0) - (ordinary ? promoDiscountAmount ?? 0 : 0);
+    if (ordinary && !(rubles > 0)) {
+      return { data: null, error: { status: 409, message: "Стоимость корта не подтверждена. Обновите расписание." }, status: 409 as ApiStatus };
+    }
     const current = () => !!openingSession && readAuthToken() === openingSession
       && !params.openingSelection?.signal.aborted && (params.scheduleCheckout?.canSubmit() ?? true);
     return zavidovoCheckout({
       paymentRef: params.openingSelection?.paymentRef ?? "",
       studioId, roomId, clientId: clientId ?? "", from: fromDateTimeWithOffset, to: toDateTimeWithOffset,
-      rubles: latestPrice.data ?? 0, current,
+      rubles, current, ordinary,
       available: params.openingSelection?.available ?? (async () => false),
-      lookup: preflight => rawRequest<unknown>("/lk/games/checkout/zavidovo/resolve", {
+      lookup: preflight => rawRequest<unknown>(ordinary ? "/lk/games/checkout/resolve" : "/lk/games/checkout/zavidovo/resolve", {
         method: "POST", baseUrl: getServ2Origin() || "", auth: true, sessionCurrent: current,
         cache: "no-store", retries: 0, redirect: "error", signal: AbortSignal.timeout(22000),
-        body: JSON.stringify({ studioId, roomId, clientId, preflight, from: fromDateTimeWithOffset, to: toDateTimeWithOffset }),
+        body: JSON.stringify({ studioId, roomId, clientId, preflight, ...(ordinary ? { amountMinor: Math.round(rubles * 100) } : {}), from: fromDateTimeWithOffset, to: toDateTimeWithOffset }),
       }),
       submit: () => request<unknown>(basePayUrl, {
         method: "POST", auth: true, sessionCurrent: current, retries: 0, redirect: "error", signal: AbortSignal.timeout(25000),
@@ -10535,8 +10540,7 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     {
       method: "POST",
       auth: true,
-      retries: params.scheduleCheckout ? 0 : 1,
-      signal: params.scheduleCheckout?.signal,
+      retries: 1,
       body: JSON.stringify(primaryPayPayload),
     },
   );
