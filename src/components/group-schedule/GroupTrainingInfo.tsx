@@ -3,7 +3,7 @@ import { AvatarImage } from "../UI/AvatarImage";
 import { GameDateIcon, GameLevelIcon, GameLocationIcon, MembersCountIcon } from "../cabinet/community-feed/CommunityIcons";
 import type { GroupTrainingSummary } from "../../utils/groupScheduleModel";
 
-export function GroupTrainingInfo({ training }: { training: GroupTrainingSummary }) {
+export function GroupTrainingInfo({ training, matrix = false }: { training: GroupTrainingSummary; matrix?: boolean }) {
   const allowedLevel = getEventAllowedLevelLabel(training);
   const date = training.date ? new Date(`${training.date}T00:00:00`) : null;
   const validDate = date && !Number.isNaN(date.getTime()) ? date : null;
@@ -31,7 +31,9 @@ export function GroupTrainingInfo({ training }: { training: GroupTrainingSummary
           </div>
           <div className="group-schedule-trainer-info-row">
             <GameLevelIcon />
-            <span>{allowedLevel ? `Допустимый уровень: ${allowedLevel}` : "Уровень уточняется"}</span>
+            {matrix && allowedLevel
+              ? <span role="group" aria-label="Допустимый уровень">{allowedLevel}</span>
+              : <span>{allowedLevel ? `Допустимый уровень: ${allowedLevel}` : "Уровень уточняется"}</span>}
           </div>
           <div className="group-schedule-trainer-info-row">
             <MembersCountIcon />

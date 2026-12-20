@@ -1,3 +1,4 @@
+import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { isSpanishTrainingExercise } from "../../src/utils/spanishTrainingExclusion.ts";
 import { SubscriptionRejoinTracker } from "../../src/utils/subscriptionRejoin.ts";
@@ -43,7 +44,7 @@ const params = {
 };
 
 function loadFunction(name: string, dependencies: Record<string, unknown> = {}) {
-  dependencies = { oneTimeTournamentDirection, isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, LK1_FPR_V5_ENABLED: false, ...dependencies };
+  dependencies = { isExactResidentDayTournament, oneTimeTournamentDirection, isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, LK1_FPR_V5_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("api.ts", fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert.ok(declaration, name);

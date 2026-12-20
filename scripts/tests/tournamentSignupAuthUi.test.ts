@@ -12,8 +12,10 @@ const vivaAuthFormSource = fs.readFileSync("src/components/auth/VivaAuthForm.tsx
 test("tournament signup detail embeds a compact Viva auth form with required consents", () => {
   assert.match(
     tournamentSignupPageSource,
-    /<section className="tournament-signup-section tournament-signup-detail">[\s\S]*?\{authRequired && \([\s\S]*?<AuthForm[\s\S]*?allowPhoneLogin=\{false\}/,
+    /<section className="tournament-signup-section tournament-signup-detail">[\s\S]*?\{authRequired && \([\s\S]*?<AuthForm[\s\S]*?onLogin=\{/,
   );
+  assert.doesNotMatch(tournamentSignupPageSource, /allowPhoneLogin=\{false\}/);
+  assert.match(vivaAuthFormSource, /allowPhoneLogin = true/);
   assert.ok(appCssSource.includes(
     ".tournament-signup-detail > .tournament-signup-auth > .auth-wrapper {\n  min-height: 0;\n  padding: 0;\n  background: transparent;\n  align-items: stretch;\n  justify-content: flex-start;",
   ));
