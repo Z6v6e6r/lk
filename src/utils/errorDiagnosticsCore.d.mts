@@ -1,3 +1,4 @@
+export { customerStep } from "./customerSteps.mjs";
 export const SCHEMA_VERSION: number;
 export const UUID: RegExp;
 export const ROUTES: string[];

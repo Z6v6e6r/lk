@@ -1,3 +1,4 @@
+import { customerStep, serverStep } from "../../src/utils/customerSteps.mjs";
 import { createDiagnosticBudget } from "../../src/utils/diagnosticBudget.mjs";
 import { randomUUID, createHmac, createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -8,10 +9,12 @@ import { createSubscriptionBookingConflictObserver } from "./subscription-bookin
 import { previewEmptyTariffFacts } from "./preview-empty-tariffs.mjs";
 
 // Importing this module has no timers, writes, network or registration side effects.
-export function createDiagnostics({ sink, release, key, detailLimit = 600, now = () => new Date(), monotonic = () => performance.now() } = {}) {
+export function createDiagnostics({ sink, customerSink, release, key, detailLimit = 600, now = () => new Date(), monotonic = () => performance.now() } = {}) {
   const contexts = new WeakMap();
   const bookingConflict = createSubscriptionBookingConflictObserver(() => now().getTime());
   const metrics = { observed: 0, suppressed: 0, loggerFailures: 0 };
+  const stepBudget = createDiagnosticBudget(detailLimit);
+  const collectorBudget = createDiagnosticBudget(detailLimit);
   const budget = createDiagnosticBudget(detailLimit);
   let suppressionTimer = null;
   const ref = (domain, value) => {
@@ -44,7 +47,14 @@ export function createDiagnostics({ sink, release, key, detailLimit = 600, now =
     }
     return ctx;
   }
+  function deliverStep(step) {
+    if (!step || !customerSink) return;
+    try {
+      Promise.resolve(customerSink(step)).catch(() => { metrics.loggerFailures++; });
+    } catch { metrics.loggerFailures++; }
+  }
   function deliver(event) {
+    if (customerSink) deliverStep(serverStep(event));
     try {
       const pending = event ? sink?.(event) : undefined;
       if (pending && typeof pending.catch === "function") pending.catch(() => { metrics.loggerFailures++; });
@@ -62,6 +72,12 @@ export function createDiagnostics({ sink, release, key, detailLimit = 600, now =
       const event = sanitizeEvent({ ...ctx, ...fields, schemaVersion: 1, diagnosticEventId: randomUUID(), serverTimeUtc: now().toISOString(),
         durationMs: Math.max(0, monotonic() - ctx.started), source: "node_red", serverRelease: release, sourceRelease: release, suppressed: false });
       if (!event) return;
+      // Intake traffic has a separate ceiling so it cannot starve the business routes.
+      if (["/lk/analytics/events", "/lk/analytics/event"].includes(ctx.routeTemplate)) {
+        if (collectorBudget.admit(monotonic(), event.eventKind)) deliver(event);
+        else metrics.suppressed++;
+        return;
+      }
       if (!budget.admit(monotonic(), event.eventKind)) {
         metrics.suppressed++;
         if (!suppressionTimer) { suppressionTimer = setTimeout(flushSuppressed, 1000); suppressionTimer.unref?.(); }
@@ -105,6 +121,15 @@ export function createDiagnostics({ sink, release, key, detailLimit = 600, now =
       providerCode: body?.code ?? body?.error, ...fields });
   }
   function clientEnvelope(body, msg = {}) {
+    if (body?.event === "customer_step_v1") {
+      const payload = customerStep(body.payload);
+      if (!payload || !stepBudget.admit(monotonic(), "client_error")) {
+        metrics.suppressed++;
+        return null;
+      }
+      deliverStep(payload);
+      return { event: "customer_step_v1", timestamp: now().toISOString(), payload };
+    }
     if (body?.event !== "client_error") return null;
     try {
       const safe = sanitizeEvent(body.payload);
