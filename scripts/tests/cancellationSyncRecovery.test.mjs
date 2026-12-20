@@ -1,3 +1,4 @@
+import './gameSeatRelease.test.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import test from 'node:test';

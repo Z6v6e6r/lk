@@ -282,3 +282,51 @@ export function reconcileRosterWithViva(params: {
     staleSourcePlayersRemoved,
   };
 }
+
+// Viva creates an ON_PLACE seat before it emits a card invoice. Attendance
+// (visitConfirmed) is independent of payment and cannot prove either outcome.
+export function splitRosterBookings(rows: unknown[], split: boolean, source: PadelGamePlayer[]) {
+  const holds: { id: string; bookingId: string }[] = [];
+  if (!split) return { rows, holds };
+  const eligible = rows.filter(value => {
+    if (!value || typeof value !== "object") return true;
+    const row = value as Record<string, unknown>;
+    const due = row.amountDue as Record<string, unknown> | null;
+    if (row.isCancelled || row.cancelled || row.canceled || row.cancellationDate || row.cancelledAt) return true;
+    const rawHold = row.paymentType === "ON_PLACE" && row.detailedPaymentType === "ON_PLACE"
+      && !row.clientSubscriptionId && !row.clientOneTimeId && !row.freeVisitId
+      && due?.state === "UNPAID" && due.paidKopecks === 0 && !row.settled && !row.paid && !row.isPaid;
+    if (row.seatReserved !== true && !rawHold) return true;
+    const bookingId = normalizeComparableId(row.id ?? row.bookingId);
+    if (bookingId && source.some(p => p.source === "PARTNER_API" && p.vivaBookingId === bookingId)) {
+      // The named partner binding, not the technical client, owns this seat.
+      return true;
+    }
+    const id = normalizeComparableId((row.client as { id?: unknown } | null)?.id ?? row.clientId);
+    if (id && bookingId && !holds.some(h => h.id === id)) holds.push({ id, bookingId });
+    return false;
+  });
+  return { rows: eligible, holds };
+}
+
+export type SplitInvoiceHolds = ReturnType<typeof splitRosterBookings>["holds"];
+
+export function hasUnpaidRosterEntry(holds: SplitInvoiceHolds, player: PadelGamePlayer) {
+  return player.source === "ADMIN" && !player.membershipId && holds.some(hold =>
+    hold.id === normalizeComparableId(player.id) && (!player.vivaBookingId || player.vivaBookingId === hold.bookingId));
+}
+
+// A resume click may only open the same, still pending bill. It never falls
+// through to the code that would request a new booking.
+export function heldInvoiceUrl(holds: SplitInvoiceHolds, actor: unknown,
+  original: Record<string, unknown> | null, fresh: Record<string, unknown> | null) {
+  const id = normalizeComparableId(actor);
+  if (!id || !original || !fresh || !holds.some(h => h.id === id && h.bookingId === normalizeComparableId(fresh.bookingId))
+    || original.status !== "PAYMENT_PENDING" || fresh.status !== original.status
+    || normalizeComparableId(fresh.clientId) !== id
+    || [fresh.paymentRef, fresh.transactionId].some(value => typeof value !== "string" || !value.trim())
+    || typeof fresh.amountMinor !== "number" || !Number.isSafeInteger(fresh.amountMinor) || fresh.amountMinor <= 0
+    || ["clientId", "paymentRef", "bookingId", "transactionId", "paymentUrl", "amountMinor"].some(k => original[k] !== fresh[k])
+    || typeof fresh.paymentUrl !== "string" || !/^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]+$/.test(fresh.paymentUrl)) return null;
+  return fresh.paymentUrl;
+}

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import fs from 'node:fs';
 import { monthlyFriendshipSource, monthlyCapacitySource } from '../lib/monthlyFriendshipSource.mjs';
 import { monthlyFriendshipCustody as c } from '../lib/monthlyFriendshipCustody.mjs';
+import { monthlyOpeningDigest, withMonthlyFriendshipQuota } from '../lib/monthlyFriendshipQuota.mjs';
+import { composeMonthlyFriendshipQuota } from '../compose_monthly_friendship_quota.mjs';
+
 const at = '2026-11-02T12:00:00.000Z';
 const phone = '+7' + '9990000000';
 class Clock extends Date { constructor(...args) { super(...(args.length ? args : [at])); } static now() { return Date.parse(at); } }
@@ -28,11 +32,12 @@ function matches(row, query) {
     return stable(current) === stable(value);
   });
 }
-function harness({ enabled = true, rows = [] } = {}) {
+function harness({ enabled = true, closureEnabled = false, rows = [] } = {}) {
   const values = new Map([['monthly_friendship_custody_binding', { version: 1, enabled, tenantId: scope.tenant_id, inventoryId: scope.inventoryId }]]);
   const globals = { get: key => values.get(key) }, store = clone(rows), posts = [];
   const run = msg => {
-    const output = atomic(msg, globals, { get: () => undefined }, { warn: () => undefined });
+    const output = atomic(msg, globals, { get: key => closureEnabled
+      && ['LK1_SUB_HAB_CHECKOUT_RECOVERY','LK1_SUB_HAB_CHECKOUT_CLOSURE'].includes(key) ? 'true' : undefined }, { warn: () => undefined });
     const port = output.findIndex(x => x !== null); assert.ok(port >= 0); return { port, msg: output[port] };
   };
   const io = edge => {
@@ -239,4 +244,202 @@ test('failed response ID never claims transaction ownership; valid 2xx without U
   const attributable = harness(); attributable.advance(start(), { provider: () => ({ statusCode: 201, body: { id: 'attributable', toPay: 980000 } }) });
   assert.equal(attributable.store.find(r => r.documentType === c.kind).operations[0].transactionId, 'attributable');
   assert.equal(attributable.store.find(r => r.documentType === 'MONTHLY_FRIENDSHIP_IDENTITY_V1').identityValue, 'attributable');
+});
+
+test('monthly owner frees an expired provider-terminal reserve through the aggregate, then reads it back', () => {
+  const request = {
+    ...scope,paymentRef:'fixture-payment',clientId:'00000000-0000-4000-8000-000000000033',clientPhone:phone,
+    productId:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',productName:'Fixture',campaignKey:'fixture-campaign',
+    amountMinor:980000,providerProductCostMinor:980000,discountMinor:0,releasePhase:null,dailyDropDate:null,counterEpoch:null,
+    providerPayload:{clientPhone:phone,paymentMethod:'WIDGET',deposit:0,offlineTillId:null,
+      products:[{id:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',type:'SUBSCRIPTION',count:1,customAmount:null,discount:0}]},
+  };
+  const time = Date.parse(at);
+  const createdAt=new Date(time-3600000).toISOString();
+  const expiresAt=new Date(time-60000).toISOString();
+  const id='00000000-0000-4000-8000-000000000055';
+  const paymentUrl='https://pay.vivacrm.ru/fixture';
+  const l = c.initial(scope,createdAt);
+  const reserved=c.reserve(l,request,{...scope,ledgerRevision:l.revision,remaining:1},createdAt).next;
+  const dispatched=c.dispatch(reserved,request,createdAt).next;
+  const pending=c.result(dispatched,request,{statusCode:200,transactionId:id,amountMinor:980000,paymentUrl,expiresAt},createdAt).next;
+  const h=harness({closureEnabled:true,rows:[pending]});
+  const transaction={
+    id,status:'UNPAID',client:{id:request.clientId,phone},products:[{id:request.productId,type:'SUBSCRIPTION',count:1,cost:980000,discount:0}],
+    sum:980000,toPay:980000,discount:0,deposit:0,createDate:createdAt,paymentDueDate:expiresAt,processingStatus:null,
+    possibleDoublePayment:false,receiptPending:false,paymentMethod:'CARD',transactionFormat:'SUBSCRIPTION',
+    paymentLegs:[{source:'CARD_ONLINE',amountKopecks:980000}],purchasedServices:[],receipts:[],executedSurcharges:[],
+    paidByOtherSaleBookingIds:[],transactionRefunds:[],cardPaymentInfo:{paymentId:'fixture-payment-id',paymentUrl,status:'REJECTED',
+      declineOutcome:'EXPIRED',declineReason:'OTHER',declineMessage:null},
+  };
+  const confirmation=()=>start({step:'monthly_confirm_start',monthlyScope:scope,clientId:request.clientId,productId:request.productId});
+  assert.equal(c.countingRows(h.store,scope).length,1);
+  const stale=h.advance(confirmation(),{provider:()=>({statusCode:200,body:{...transaction,processingStatus:'PROCESSING'}})});
+  assert.equal(stale.msg.payload.checkoutReset,undefined);
+  assert.equal(c.countingRows(h.store,scope).length,1);
+  const result=h.advance(confirmation(),{provider:()=>({statusCode:200,body:transaction})});
+  assert.equal(result.msg.payload.status,'FAILED');
+  assert.equal(result.msg.payload.checkoutReset.transactionId,id);
+  assert.equal(result.msg.payload.paymentUrl,null);
+  assert.equal(h.store.find(row=>row.documentType===c.kind).operations[0].state,'CLOSED_UNPAID');
+  assert.equal(c.countingRows(h.store,scope).length,0);
+  assert.equal(h.posts.length,0);
+  const replay=h.advance(confirmation(),{provider:()=>({statusCode:200,body:transaction})});
+  assert.deepEqual(clone(replay.msg.payload.checkoutReset),clone(result.msg.payload.checkoutReset));
+});
+
+test('public polling keeps durable admission for the expired monthly owner while legacy links still archive locally', () => {
+  const confirm = compile('confirm_resolve'), poll = compile('poll_admit');
+  const ackSource = fs.readFileSync(new URL('../nodered_games_nodes/fn_tournament_subscription_poll_ack.js',import.meta.url), 'utf8');
+  const ack = new Function('msg', ackSource);
+  const h = harness({closureEnabled:true});
+  const env = { get: key => key === 'VIVACRM_TOKEN_REQUEST_BODY' ? 'grant_type=fixture'
+    : ['LK1_SUB_HAB_CHECKOUT_RECOVERY','LK1_SUB_HAB_CHECKOUT_CLOSURE'].includes(key) ? 'true' : undefined };
+  const ctx = {action:'confirm',step:'resolve_record',counterKey:'friendship',inventoryId:scope.inventoryId,paymentRef:'fixture-payment'};
+  const ledgerId = c.id(scope.tenant_id, scope.inventoryId);
+  const record = {
+    _id: ledgerId + ':' + ctx.paymentRef, paymentRef:ctx.paymentRef, transactionId:'fixture-tx',
+    counterKey:'friendship',inventoryId:scope.inventoryId,clientId:'fixture-client',clientPhone:phone,
+    productId:'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b',createdAt:'2026-11-02T11:00:00.000Z',expiresAt:'2026-11-02T11:30:00.000Z',
+    status:'PAYMENT_PENDING',monthlyCustody:{version:1,ledgerId,tenantId:scope.tenant_id},
+  };
+  const node = {warn:()=>undefined};
+  const admit = row => {
+    const input={_summerSubscriptionCtx:{...ctx},payload:[row]};
+    const selected=confirm(input,h.globals,env,node);
+    assert.ok(selected[4]);
+    return poll(selected[4],h.globals,env,node);
+  };
+  const claimed = admit(record)[0];
+  assert.ok(claimed._paymentPollingClaim.dispatch);
+  assert.equal(claimed.payload[0].transactionId,record.transactionId);
+  assert.equal(claimed.payload[2].upsert,false);
+  const saved={...record,paymentPolling:clone(claimed.payload[1].$set.paymentPolling)};
+  const [proven] = ack({...claimed,payload:saved});
+  const [token] = confirm(proven,h.globals,env,node);
+  assert.equal(token._summerSubscriptionCtx.monthlyAfterToken,true);
+  assert.equal(token._summerSubscriptionCtx.step,'token_confirm');
+  assert.equal(admit(saved)[1]._paymentPollingStopped,true);
+  const legacy={...record,_id:'legacy',monthlyCustody:undefined};
+  assert.equal(admit(legacy)[0]._paymentPollingClaim.dispatch,false);
+  assert.equal(admit({...record,expiresAt:'2026-11-02T12:15:00.000Z'})[0]._paymentPollingClaim.dispatch,false);
+  assert.equal(admit({...record,monthlyCustody:{...record.monthlyCustody,tenantId:'foreign'}})[0]._paymentPollingClaim.dispatch,false);
+});
+
+function openingFixture(day = '2026-12-15', refundRestoresCapacity = true) {
+  const inventoryId = 'ab_leto_20260910_epoch_friendship';
+  const productId = 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b';
+  const uid = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+  const owner = { version: 1, tenantId: scope.tenant_id, owner: 'fixture', enabled: true,
+    inventoryId, productId, costMinor: 980000, ledgerId: c.id(scope.tenant_id, inventoryId), writer: 'piter_atomic_router_20260903' };
+  const epoch = { startedAt: '2026-12-10T21:00:00.000Z', limit: 7, active: uid(1),
+    refunded: uid(2), expired: [uid(3),uid(4),uid(5)], refundRestoresCapacity };
+  const digest = monthlyOpeningDigest({ ...owner, epoch });
+  const values = { monthly_friendship_custody_binding: owner, subscription_counter_epoch_started_at: '2026-09-11T04:39:55.976Z',
+    summer_subscription_sales_20260909_enabled: true };
+  const globals = { get: key => values[key] };
+  const env = { get: key => key === 'LK1_MONTHLY_FRIENDSHIP_BINDING' ? JSON.stringify({ ...owner, epoch })
+    : key === 'VIVACRM_TOKEN_REQUEST_BODY' ? 'fixture-only' : undefined };
+  const ctx = fixtureContext({ inventoryId, productId, stagedRelease: true, dailyLimit: 7, launchLimit: 150,
+    dailyDropDate: day, forcedDailyDropStartsAt: values.subscription_counter_epoch_started_at,
+    dailyCapEnabled: false, releasePhase: 'daily', saleType: 'summer_campaign', planKey: 'friendship' });
+  ctx.transactionPayload.products[0].id = productId;
+  const legacy = { counterKey: 'friendship', inventoryId, productId, createdAt: epoch.startedAt, status: 'PAID' };
+  const ledger = c.initial({ ...scope, inventoryId }, '2026-12-15T08:00:00.000Z');
+  const rows = [ledger, ...Array.from({ length: 11 }, (_, i) => ({ ...legacy, transactionId: uid(20+i),
+    createdAt: '2026-12-10T20:59:59.999Z' })), { ...legacy, transactionId: epoch.refunded },
+    ...epoch.expired.map(transactionId => ({ ...legacy, transactionId, status: 'FAILED' }))];
+  class Today extends Date {
+    constructor(...args) { super(...(args.length ? args : [day + 'T09:00:00Z'])); }
+    static now() { return Date.parse(day + 'T09:00:00Z'); }
+  }
+  const run = (name, msg) => {
+    const source = withMonthlyFriendshipQuota(name, monthlyFriendshipSource(name), digest);
+    const fn = vm.runInNewContext('(function(msg,global,env,node){' + source + '\n})', { URL, Buffer, Intl, Date: Today });
+    return fn(msg, globals, env, { warn: () => {} });
+  };
+  const status = () => run('status_response', { payload: rows, _summerSubscriptionCtx: {
+    counters: [clone(ctx)], singleCounter: true, selectedCounterKey: 'friendship' } })[0].payload;
+  const limit = () => run('purchase_limit', { payload: rows, _summerSubscriptionCtx: clone(ctx) });
+  const reserve = (n, promo = false) => {
+    const request = { ...scope, inventoryId, productId, productName: ctx.productName, campaignKey: ctx.campaignKey,
+      paymentRef: 'quota-' + n, clientId: 'client-' + n, clientPhone: phone, amountMinor: 980000,
+      providerProductCostMinor: 980000, discountMinor: 0, releasePhase: 'daily', dailyDropDate: day,
+      counterEpoch: null, providerPayload: ctx.transactionPayload };
+    if (promo) {
+      request.amountMinor = 882000;
+      request.discountMinor = 98000;
+      request.providerPayload = clone(request.providerPayload);
+      request.providerPayload.promoCode = 'FIXTURE10';
+      delete request.providerPayload.products[0].discount;
+      values.summer_subscription_friendship_promo_enabled = true;
+    }
+    const msg = { payload: rows, _summerSubscriptionCtx: { ...clone(ctx), step: 'monthly_found',
+      productCostMinor: request.amountMinor, priceMinor: request.amountMinor, discountMinor: request.discountMinor,
+      clientId: request.clientId, paymentRef: request.paymentRef, monthlyRequest: request } };
+    return run('atomic', msg);
+  };
+  return { rows, epoch, owner, values, ctx, status, limit, reserve };
+}
+
+test('one monthly quota survives the daily rollover and includes the outside sale exactly once', () => {
+  const a = openingFixture();
+  assert.equal(a.status().remainingCount, 6);
+  assert.equal(a.limit()[0]._summerSubscriptionCtx.remainingBefore, 6);
+  const next = openingFixture('2026-12-16');
+  const [query, update] = a.reserve(1)[1].payload;
+  next.rows[0] = { ...query, ...update.$set };
+  const status = next.status();
+  assert.equal(status.paidCount, 1);
+  assert.equal(status.reservedCount, 1);
+  assert.equal(status.remainingCount, 5);
+  assert.equal(status.dailyDropActive, false);
+  assert.equal(next.limit()[0]._summerSubscriptionCtx.remainingBefore, 5);
+  next.epoch.refundRestoresCapacity = false;
+  assert.equal(next.status().canPurchase, false);
+  assert.equal(openingFixture('2026-12-16', false).status().remainingCount, 5);
+});
+
+test('same last slot is fenced by ledger CAS and a fresh probe rejects oversell', () => {
+  const f = openingFixture();
+  for (let n = 0; n < 6; n++) {
+    const [query, update] = f.reserve(n)[1].payload;
+    assert.equal(stable(query), stable(f.rows[0]));
+    if (n === 5) assert.equal(stable(f.reserve(7)[1].payload[0]), stable(query));
+    f.rows[0] = { ...query, ...update.$set };
+  }
+  assert.equal(f.status().canPurchase, false);
+  assert.equal(f.status().remainingCount, 0);
+  assert.equal(f.limit()[1].statusCode, 409);
+  assert.equal(f.reserve(7)[3].statusCode, 409);
+});
+
+test('monthly status and create both fail closed on missing custody, unknown receipt or scope drift', () => {
+  for (const change of [
+    f => { f.rows.push({ ...f.rows.at(-1), transactionId: 'new-legacy' }); },
+    f => { f.epoch.active = f.epoch.active.replace(/1$/, '9'); },
+    f => { f.rows.shift(); }, f => { f.rows.pop(); }, f => { f.rows.push(f.rows.at(-1)); },
+    f => { f.rows.at(-1).status = 'PAYMENT_PENDING'; }, f => { f.epoch.active = f.epoch.refunded; },
+    f => { f.owner.enabled = false; }, f => { f.owner.tenantId = 'other'; },
+    f => { f.epoch.startedAt = at; }, f => { f.epoch.limit = 8; },
+    f => { delete f.epoch.refundRestoresCapacity; }, f => { f.ctx.productId = 'wrong'; },
+  ]) {
+    const f = openingFixture();
+    change(f);
+    assert.equal(f.status().canPurchase, false);
+    assert.equal(f.limit()[1].statusCode, 503);
+  }
+  assert.throws(() => composeMonthlyFriendshipQuota(Buffer.from('[]'), 'drift'), /GRAPH_DRIFT/);
+  assert.throws(() => withMonthlyFriendshipQuota('atomic', '', '0'.repeat(64)), /ANCHOR_DRIFT/);
+});
+
+test('promo shares the ordinary monthly quota and a claim cannot dispatch after reconciliation drift', () => {
+  const f = openingFixture();
+  const [query, update] = f.reserve(1, true)[1].payload;
+  f.rows[0] = { ...query, ...update.$set };
+  assert.equal(f.status().reservedCount, 1);
+  assert.equal(f.limit()[0]._summerSubscriptionCtx.remainingBefore, 5);
+  assert.equal(f.reserve(1, true)[1].payload[1].$set.operations[0].state, 'DISPATCHING');
+  f.rows.pop();
+  assert.equal(f.reserve(1, true)[3].statusCode, 503);
 });

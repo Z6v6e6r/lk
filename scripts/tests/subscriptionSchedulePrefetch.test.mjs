@@ -35,21 +35,24 @@ function harness() {
     step: 'time', studioId: 'synthetic-studio', dates: ['2030-01-01'], dateIndex: 0,
     studioMasterServiceId: 'synthetic-service', activeModePreferredSubServiceId: null,
     activeModeSubServiceIds: [], activeModePreferredRoomIds: [], resolvedGameFormat: 'doubles',
-    duration: 60, selectedDate: '2030-01-01', splitRequiredDirectionIds: new Set(),
+    duration: 60, profileId: 'synthetic-actor', selectedDate: '2030-01-01', splitRequiredDirectionIds: new Set(),
     splitRequiredTypeIds: new Set(), splitRequiredSubscriptionVisits: 1,
-    usePublicCreateWizard: true, splitPaymentSelected: false,
+    usePublicCreateWizard: true, splitPaymentSelected: false, opening: false,
     subscriptionPrefetchReady: false, loadingTimeslots: false, timeslotsError: null,
     splitSubscriptionsError: null, splitSubscriptionRequestRef: { current: 0 },
     subscriptionPrefetchReadyRef: { current: false },
     splitSubscriptionsLoading: false, splitSubscriptions: [], splitSubscriptionNamesById: {},
     formatDateLocalIso: value => value, matchesCourtNameByGameFormat: () => true,
     filterSplitEligibleSubscriptions: values => values, normalizeComparableId: value => value,
+    excludeDeclaredResidencyFromVisitOptions: values => values,
+    discoverResidencyGameSubscriptions: async (_snapshot, ordinary) => ordinary,
+    readAuthToken: () => 'synthetic-session',
     apiFetchMasterServiceTimeslots: () => timetable.promise,
     apiFetchSubscriptions: () => { calls++; return subscriptions.promise; },
     apiFetchProfile: async () => ({ data: { phone: '' } }),
     useCallback: callback => callback,
   };
-  for (const name of ['LoadingTimeslots', 'TimeslotsError', 'Timeslots', 'SubscriptionPrefetchReady', 'SplitSubscriptionsLoading', 'SplitSubscriptionsError', 'SplitSubscriptions', 'SplitSubscriptionNamesById']) {
+  for (const name of ['LoadingTimeslots', 'TimeslotsError', 'Timeslots', 'SubscriptionPrefetchReady', 'SplitSubscriptionsLoading', 'SplitSubscriptionsError', 'SplitSubscriptions', 'SplitSubscriptionNamesById', 'CreateOfferCheck']) {
     const key = name[0].toLowerCase() + name.slice(1);
     state[`set${name}`] = value => { state[key] = typeof value === 'function' ? value(state[key]) : value; };
   }

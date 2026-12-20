@@ -10,15 +10,22 @@ const source = fs.readFileSync('src/components/games/GamesPage.tsx', 'utf8');
 const start = source.indexOf('  const canCurrentUserCheckSplitSubscriptionsInDetails =');
 const end = source.indexOf('  const shouldShowCurrentUserLeaveActionInDetails =', start);
 assert.ok(start > 0 && end > start);
+const periodStart = source.indexOf('  const joinPeriod =');
+const periodEnd = source.indexOf('  const detailsSplitOrdinaryPricing =', periodStart);
+assert.ok(periodStart > 0 && periodEnd > periodStart && periodEnd < start);
 const fixtureSource = `
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {zavidovoPeriod} from './src/utils/zavidovoBooking';
 import {useSubscriptionPricePreview} from './src/components/games/useSubscriptionPricePreview';
 import {createJoinSubscriptionPriceTarget} from './src/components/games/subscriptionPricePreview';
-const apiFetchSubscriptions = () => globalThis.loadSubscriptions();
+const fetchJoinSubscriptions = () => globalThis.loadSubscriptions();
 const apiFetchSubscriptioName = (...args) => globalThis.loadName(...args);
 const toFiniteNumber = value => value == null ? null : Number(value);
 const buildComparableIdSet = values => new Set(values);
 const filterSplitCategoryCompatibleSubscriptions = values => values;
+const excludeDeclaredResidencyFromVisitOptions = values => values;
+const discoverResidencyGameSubscriptions = async (_snapshot, ordinary) => ordinary;
+const readAuthToken = () => 'synthetic-session';
 const normalizeComparableId = value => String(value || '').trim();
 const resolveSplitSubscriptionDisplayName = (s,names) => names[s.subscriptionId] || s.name;
 const formatSplitSubscriptionValidityLabel = () => 'synthetic expiry';
@@ -30,12 +37,13 @@ export function useFixture(props) {
  const detailsDurationMinutes=activeGameRecord.booking.durationMinutes, detailsSplitPaymentMetadata=activeGameRecord.metadata.splitPayment;
  const isReadOnlySyntheticGame=false,isDetailsSplitPaymentGame=true,isCurrentUserOrganizerByDetails=false;
  const hasCurrentUserIdentityInDetails=Boolean(profileId),isCurrentUserConfirmedParticipant=false,isCurrentUserInWaitlist=false;
- const hasCurrentUserActiveSplitPayment=false,detailsHasFreeSlots=true,subscriptionUsageShadowEnabled=false,step='details';
+ const ownInvoiceHold=Boolean(props.ownInvoiceHold),hasCurrentUserActiveSplitPayment=false,detailsHasFreeSlots=true,subscriptionUsageShadowEnabled=false,step='details';
  const [detailsSplitSubscriptionsLoading,setDetailsSplitSubscriptionsLoading]=useState(false);
  const [detailsSplitSubscriptionsError,setDetailsSplitSubscriptionsError]=useState(null);
  const [detailsSplitSubscriptions,setDetailsSplitSubscriptions]=useState([]);
  const [detailsSplitSubscriptionNamesById,setDetailsSplitSubscriptionNamesById]=useState({});
  const detailsSplitSubscriptionRequestRef=useRef(0);
+ ${source.slice(periodStart,periodEnd)}
  ${source.slice(start,end)}
  return {options:detailsSplitSubscriptionOptions,loading:detailsSplitSubscriptionsLoading,error:detailsSplitSubscriptionsError,
  canJoin:canCurrentUserJoinSplitGameInDetails,preview:detailsJoinPricePreview,retry:loadDetailsSplitSubscriptions};
@@ -81,6 +89,12 @@ function harness() {
  };
  h.render();return h;
 }
+
+test('unpaid Viva seat blocks a new checkout before or after a roster refresh', async () => {
+ const h=harness();await h.resolve();h.props.ownInvoiceHold=true;h.render();
+ assert.equal(h.result.canJoin,false);
+ h.unmount();
+});
 
 test('new game/metadata object instances do not reload options or reset received prices',async()=>{
  const h=harness();await h.resolve();await h.advance(300);
@@ -130,9 +144,15 @@ test('failed availability waits for explicit retry rather than looping on record
  assert.equal(h.result.error,null);assert.equal(h.result.options.length,2);h.unmount();
 });
 
-test('manual price refresh keeps subscription list loaded and performs only one new quote',async()=>{
+test('refreshing the price hook for a fixed subscription list performs only one new quote',async()=>{
  const h=harness();await h.resolve();await h.advance(300);h.result.preview.refresh();h.render();await h.advance(300);
  assert.equal(h.subscriptions.length,1);assert.equal(h.names.length,2);assert.equal(h.previews.length,2);h.unmount();
+});
+
+test('both JOIN screens refresh eligibility before requesting a new price', () => {
+  const invite = fs.readFileSync('src/components/games/GameJoinPage.tsx', 'utf8');
+  assert.match(invite, /onRefresh=\{\(\) => \{ void loadSplitSubscriptionOptions\(\).then\(joinPricePreview.refresh\)/);
+  assert.match(source, /onRefresh=\{\(\) => \{ void loadDetailsSplitSubscriptions\(\).then\(detailsJoinPricePreview.refresh\)/);
 });
 
 test('pending subscription join is shown as a retryable status instead of a roster error',()=>{
@@ -162,4 +182,29 @@ test('pending retry stays bound to the game it was raised for',()=>{
  const gateStart=source.lastIndexOf('{detailsSplitJoinPending',renderStart);
  assert.ok(gateStart>0&&gateStart<renderStart);
  assert.match(source.slice(gateStart,renderStart),/detailsSplitJoinPending\.gameId === gameRecordId/);
+});
+
+test('Zavidovo clears stale subscription options while keeping the opening share payable', async () => {
+ const h = harness();
+ await h.resolve();
+ await h.advance(300);
+ assert.equal(h.result.options.length, 2);
+ const select = date => {
+  h.props.activeGameRecord.booking = { ...h.props.activeGameRecord.booking, date,
+   studioId: '35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9' };
+  h.render();
+ };
+ select('2026-12-25');
+ await h.advance(300);
+ assert.equal(h.result.options.length, 0);
+ assert.equal(h.result.canJoin, true);
+ assert.equal(h.subscriptions.length, 1);
+ assert.equal(h.previews.length, 1);
+ select('2026-12-19');
+ assert.equal(h.result.canJoin, false);
+ select('2026-12-26');
+ assert.equal(h.subscriptions.length, 2);
+ await h.resolve();
+ assert.equal(h.result.options.length, 2);
+ h.unmount();
 });

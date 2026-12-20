@@ -3,7 +3,7 @@ const lkDiagnosticFailure = (statusCode, code) => {
   try {
     if (statusCode !== 503 || msg.req?.method !== "POST" || msg.req.path !== "/lk/subscription-bookings") return;
     if (typeof global === "undefined" || typeof global.get !== "function") return;
-    global.get("lkDiagnostics")?.observe(msg, "roster_projection_build", { code, httpStatus: statusCode, sourceHash: "a55ba88590866f93e7ebc7b432a00435acf022f463a1c8b6bd007f374e0e13b0" });
+    global.get("lkDiagnostics")?.observe(msg, "roster_projection_build", { code, httpStatus: statusCode, sourceHash: "233f406ad9e2660064a23d37f1b5b84d4f37a06968533febab21c81d3a1437b6" });
   } catch { /* Observability cannot alter business execution. */ }
 };
 const isObj = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -139,6 +139,13 @@ const response = () => {
 };
 if (commandIds.includes(projection.commandId)) return [null, response(), null];
 
+const actorRevisions = isObj(bridgeMetadata.actorRevisions) ? { ...bridgeMetadata.actorRevisions } : {};
+if ((bridgeMetadata.canonicalGameId && bridgeMetadata.canonicalGameId !== projection.canonicalGameId)
+  || Number(actorRevisions[projection.player.userId]) > projection.aggregateRevision
+  || (projection.relation === "SEAT_RESERVED" && !(Date.parse(projection.expiresAt) > Date.now()))) {
+  return fail(409, "LEGACY_ROSTER_STALE", "Обновите состав игры");
+}
+actorRevisions[projection.player.userId] = projection.aggregateRevision;
 const phoneNorm = normPhone(projection.player.phoneE164);
 const samePlayer = (member) => {
   if (!isObj(member)) return false;
@@ -166,22 +173,33 @@ const player = {
 let participants = withoutPlayer(game.participants);
 let waitlist = withoutPlayer(game.waitlist);
 if (projection.relation === "PARTICIPANT") participants.push(player);
-else waitlist.push(player);
+else if (projection.relation === "WAITLISTED") waitlist.push(player);
 
 const nowIso = new Date().toISOString();
 const nextCommandIds = [...commandIds, projection.commandId].slice(-200);
 const reservations = isObj(bridgeMetadata.reservations) ? { ...bridgeMetadata.reservations } : {};
+const reservationDeadlines = isObj(bridgeMetadata.reservationDeadlines) ? { ...bridgeMetadata.reservationDeadlines } : {};
+for (const [id, until] of Object.entries(reservationDeadlines)) {
+  if (!(Date.parse(until) > Date.now())) {
+    delete reservations[id];
+    delete reservationDeadlines[id];
+  }
+}
 if (projection.relation === "SEAT_RESERVED" && projection.reservationId) {
+  reservationDeadlines[projection.player.userId] = projection.expiresAt;
   reservations[projection.player.userId] = projection.reservationId;
 } else {
   delete reservations[projection.player.userId];
+  delete reservationDeadlines[projection.player.userId];
 }
 metadata.canonicalRosterProjection = {
   version: 2,
   commandIds: nextCommandIds,
   lastCommandId: projection.commandId,
   canonicalGameId: projection.canonicalGameId,
-  aggregateRevision: projection.aggregateRevision,
+  aggregateRevision: Math.max(Number(bridgeMetadata.aggregateRevision) || 0, projection.aggregateRevision),
+  actorRevisions,
+  reservationDeadlines,
   relation: projection.relation,
   reservations,
   projectedAt: nowIso,

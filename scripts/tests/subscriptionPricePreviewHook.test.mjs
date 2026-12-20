@@ -206,3 +206,16 @@ test('join quotes invalidate on game, date, account and options changes and igno
   const timeout = harness(); timeout.render(); await timeout.advance(30001);
   assert.equal(timeout.requests[0].signal.reason, 'deadline');
 });
+
+test('JOIN starts immediately while CREATE keeps the slot selection debounce', async () => {
+  const h = harness();
+  await h.advance(299);
+  assert.equal(h.requests.length, 0);
+  h.props = { ...h.props, target: { targetKind: 'EXISTING_GAME', gameId: 'existing',
+    startsAt: target.startsAt, durationMinutes: 60 } };
+  h.render();
+  await h.advance(0);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].selection.targetKind, 'EXISTING_GAME');
+  h.unmount();
+});

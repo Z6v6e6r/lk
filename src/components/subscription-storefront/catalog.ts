@@ -20,6 +20,9 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
 
 export const RA_BOOST_PRICE_MINOR = 880000;
 export const RA_BOOST_SALE_ENABLED = import.meta.env?.VITE_SUB_HAB_RA_BOOST_SALE === 'true';
+export const SUB_HAB_RECOVERY_ENABLED = import.meta.env?.VITE_SUB_HAB_CHECKOUT_RECOVERY === 'true';
+export const SUB_HAB_CLOSURE_ENABLED = import.meta.env?.VITE_SUB_HAB_CHECKOUT_CLOSURE === 'true';
+export const SUB_HAB_CANCEL_ENABLED = SUB_HAB_CLOSURE_ENABLED && import.meta.env?.VITE_VIVA_SUBSCRIPTION_LINK_CANCEL === 'true';
 export const ORBIT_SALE_ENABLED = import.meta.env?.VITE_ORBIT_SALE === 'true';
 
 /** A catalogue price is informational until the checkout validates the product terms. */
@@ -50,6 +53,7 @@ export function subHabAdditionalPlans(
     {
       id: 'residency',
       label: 'Резидент',
+      tagTone: '#a574f7',
       artUrl: new URL('./assets/plan-art/resident.svg', import.meta.url).href,
       benefitGroups: [
         {
@@ -57,7 +61,7 @@ export function subHabAdditionalPlans(
           title: 'Скидки',
           items: [
             { id: 'game', badge: '30%', label: 'На создание открытой игры и участие в ней' },
-            { id: 'group', badge: '50%', label: 'На групповые тренировки в программе' },
+            { id: 'group', badge: '50%', label: 'Скидка на форматы: игра + тренер, групповые тренировки, Лига «Время на друзей», турниры ПадлхАБ' },
           ],
         },
         {
@@ -83,7 +87,12 @@ export function subHabAdditionalPlans(
       id: 'ra-boost',
       label: 'РАбуста',
       artUrl: new URL('./assets/plan-art/ra-boost.svg', import.meta.url).href,
-      benefitGroups: raBenefits,
+      benefitGroups: raBenefits.map(group => group.id === 'booking-limit' ? {
+        ...group,
+        items: group.items.map(item => item.id === 'active-bookings'
+          ? { ...item, label: 'До 4 активных записей' }
+          : item),
+      } : group),
       billingOptions: [{
         id: 'weekly',
         label: '7 дней',
@@ -95,6 +104,21 @@ export function subHabAdditionalPlans(
         statusMessage: 'Условия подписки «РА» на 7 дней',
       }],
     },
+  ];
+}
+
+export function subHabCataloguePlans(
+  prices: SubHabPrices,
+  raBenefits: SubscriptionPlanView['benefitGroups'],
+  counterPlans: readonly SubscriptionPlanView[],
+): SubscriptionPlanView[] {
+  return [
+    ...subHabAdditionalPlans(prices, raBenefits),
+    ...counterPlans.filter(plan => plan.id === 'ra'),
+    ...counterPlans.filter(plan => plan.id === 'energy5').map(plan => ({
+      ...plan, shortLabel: 'Энергия 5', tagTone: '#747178', ctaLabel: 'Оформить абонемент',
+    })),
+    ...counterPlans.filter(plan => plan.id === 'friendship'),
   ];
 }
 
@@ -304,6 +328,12 @@ export function scopedStorefrontStatuses<T extends StorefrontStatus>(statuses: T
     ? status.counterKey === counterKey
     : status.counterKey !== 'network_friendship' && status.counterKey !== 'friendship_two_hours');
 }
+
+// Open by link once product, merchant and paid-entitlement rules are verified.
+export const TRK_LETO_OFFER = {
+  key: 'trk-leto', label: 'Дружба.Лето', billingOptionId: 'monthly',
+  productId: '906e163f-52c3-442d-9054-6466fe2f4d34', priceMinor: 680000, saleEnabled: false,
+} as const;
 
 /** Exact monthly corporate product; annual VSK is intentionally unavailable. */
 export const VSK_PRODUCT_ID = '94e32355-1c69-462b-9f2a-77f2817cb24c';

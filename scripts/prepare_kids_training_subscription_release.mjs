@@ -1,3 +1,4 @@
+import { beforeNewYearTournament } from './lib/newYearTournamentOneTime.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,7 +42,7 @@ function replaceExact(source, before, after) {
 }
 
 function insertion(file, start, anchor) {
-  const source = read(file);
+  const source = beforeNewYearTournament(read(file), file);
   const first = source.indexOf(start);
   const last = source.indexOf(anchor, first + start.length);
   if (first === -1 || last === -1 || source.split(start).length !== 2 || source.split(anchor).length !== 2) {
@@ -51,6 +52,7 @@ function insertion(file, start, anchor) {
 }
 
 export function restoreSourceBeforeKidsTrainingGuard(source, relative) {
+  source = beforeNewYearTournament(source, relative);
   for (const [, file, start, anchor] of specs) {
     if (file === relative && source.includes(start)) {
       source = replaceExact(source, insertion(file, start, anchor) + anchor, anchor);

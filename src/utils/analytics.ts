@@ -560,6 +560,24 @@ export function identifyAnalyticsUser(payload: IdentifyAnalyticsUserPayload) {
   saveUserContext();
 }
 
+// Keep price timing independent of Firebase identity, userContext, URLs and the offline queue.
+export function trackBookingPriceTiming(
+  surface: "game_details" | "game_invite" | "training",
+  outcome: "ready" | "no_subscription" | "unavailable" | "error",
+  elapsed: number,
+) {
+  if (ANALYTICS_DISABLED || isLkIdleRequestPaused() || isAnalyticsTemporarilyDisabled()) return;
+  const [endpoint] = resolveAnalyticsEndpoints();
+  if (!endpoint || !Number.isFinite(elapsed)) return;
+  const duration_ms = Math.min(120000, Math.max(0, Math.round(elapsed)));
+  void fetch(endpoint, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    credentials: "omit", referrerPolicy: "no-referrer", keepalive: true,
+    body: JSON.stringify({ event: "booking_price_timing", timestamp: new Date().toISOString(),
+      payload: { surface, outcome, duration_ms } }),
+  }).catch(() => { /* Best effort only. Never retry a timing sample. */ });
+}
+
 export function trackAnalyticsEvent(
   event: string,
   payload: AnalyticsPayload = {},

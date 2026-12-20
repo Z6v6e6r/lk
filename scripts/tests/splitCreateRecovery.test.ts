@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { SplitCreateAttempts, confirmedSplitCreateResult, recoverSplitCreateResult,
-  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
+  hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal,
+  pendingSplitCreateResult, waitForSplitCreateResult } from '../../src/utils/splitCreateRecovery.ts';
 import { SplitPaymentAmbiguityGuard } from '../../src/utils/splitPaymentAmbiguityGuard.ts';
 import type { ApiResult } from '../../src/utils/apiClient.ts';
 import { moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
@@ -81,13 +82,13 @@ function harness(splitCreateAttempts = new SplitCreateAttempts()) {
     URLSearchParams, AbortController, readAuthToken: () => session, splitCreateAttempts,
     isRecord: (value: unknown) => !!value && typeof value === 'object',
     getSplitCreateAttempts: () => context.splitCreateAttempts,
-    isAmbiguousSplitCreate, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
+    isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal, recoverSplitCreateResult, pendingSplitCreateResult, moscowBookingEndIso,
     runWithAbortTimeout: async (_ms: number, run: (signal: AbortSignal) => unknown) => run(new AbortController().signal),
-    requestPadelSplitPayment: async (_request: unknown, _base: string, params: { paymentRef: string }) => {
+    requestPadelSplitPayment: async (_request: unknown, _base: string, params: { paymentRef: string }): Promise<ApiResult<unknown>> => {
       calls.push({ method: 'POST', ref: params.paymentRef });
       return { data: null, error: { status: null, message: 'timeout', raw: { code: 'REQUEST_TIMEOUT' } }, status: null };
     },
-    request: async (path: string, options: { method: string }) => {
+    request: async (path: string, options: { method: string }): Promise<ApiResult<unknown>> => {
       calls.push({ method: options.method, path }); reads++;
       return reads === 1 ? pending() : { data: success(), error: null, status: 200 };
     },
@@ -112,7 +113,7 @@ function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, str
     getBrowserPadelSplitAmbiguityGuard: () => guard,
     buildPadelSplitPaymentPayload: (params: Record<string, unknown>) => params,
     isRequestTimeoutError: () => false,
-    hasPadelSplitAmbiguousState,
+    hasPadelSplitAmbiguousState, isSplitCreatePreDispatchRefusal,
     request: async (path: string, options: { method: string; body?: string; retries: number }) => {
       assert.equal(options.retries, 0);
       h.calls.push({ method: options.method, path, ref: options.body ? JSON.parse(options.body).paymentRef : undefined });
@@ -128,6 +129,35 @@ function transportHarness(reply: ApiResult<unknown>, saved = new Map<string, str
 const tokenRefresh = { error: 'Авторизация Viva временно обновляется',
   details: { code: 'VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS', retryAfterSeconds: 1 } };
 const refusal = (status: number | null, raw: unknown) => ({ data: null, status, error: { status, message: 'refusal', raw } });
+
+test('a stale check without a journal can never send a create or card request', async () => {
+  const h = harness();
+  const staleClick = await h.run({ recoveryOnly: true });
+  assert.equal((staleClick.error as { raw?: { code?: string } }).raw?.code, 'SPLIT_CREATE_RESULT_RETRY_REQUIRED');
+  assert.equal((await h.run({ recoveryOnly: true }, { ...h.params, paymentMode: 'one_time' })).status, 409);
+  assert.deepEqual(h.calls, []);
+  await h.run({}, { ...h.params, paymentRef: 'new-ref' });
+  assert.equal(h.calls[0].method, 'POST');
+  assert.equal(h.calls[0].ref, 'new-ref');
+});
+
+test('a pre-dispatch refusal clears its own journal and keeps a newer reference', async () => {
+  const result = refusal(409, { details: {
+    code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', operationId: binding.operationId,
+  } });
+  const first = transportHarness(result);
+  assert.equal((await first.run()).status, 409);
+  assert.equal(first.context.splitCreateAttempts.has(binding.operationId), false);
+  assert.deepEqual(first.calls.map(call => call.method), ['POST']);
+
+  const h = harness();
+  h.context.requestPadelSplitPayment = async () => {
+    h.context.splitCreateAttempts.adopt(binding.operationId, 'newer-ref');
+    return result;
+  };
+  assert.equal((await h.run()).status, 202);
+  assert.equal(h.context.splitCreateAttempts.paymentRef(binding.operationId), 'newer-ref');
+});
 
 test('direct token-refresh refusal closes the attempt without GET and permits an explicit submission', async () => {
   const saved = new Map<string, string>();
@@ -264,4 +294,43 @@ test('attempt references remain bounded and are cleared only after LK persistenc
   store.complete('op'); assert.equal(store.begin('op', 'second').recoveryOnly, false);
   for (let i = 0; i < 63; i++) store.begin(`extra-${i}`, 'ref');
   assert.throws(() => store.begin('overflow', 'ref'), /LIMIT/);
+});
+
+test('CREATE extends only its own wait, leaving both JOIN deadlines intact', async () => {
+  for (const [path, product, expected] of [
+    ['/lk/games/split/create?operationId=fixture', undefined, 16000],
+    ['/lk/games/fixture/split/join?operationId=fixture', undefined, 10000],
+    ['/lk/games/fixture/split/join?operationId=fixture', 'residency', 35000],
+  ] as const) {
+    const h = transportHarness({ status: 200, error: null, data: success() });
+    let observed = 0;
+    Object.assign(h.context, { RESIDENCY_PRODUCT_ID: 'residency', PADEL_RESIDENCY_JOIN_TIMEOUT_MS: 35000 });
+    h.context.runWithAbortTimeout = async (ms, run) => {
+      observed = ms;
+      return run(new AbortController().signal);
+    };
+    const params = { ...h.params, joinQuoteProductId: product };
+    await h.context.requestPadelSplitPayment({ path, options: {}, operationId: binding.operationId }, '', params);
+    assert.equal(observed, expected);
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test('missing invoice keeps the attempt for support, but a delayed checkout still wins', async () => {
+  const missing = { ...pending(), data: { ...pending().data, operationId: binding.operationId,
+    code: 'SPLIT_CREATE_INVOICE_NOT_FOUND', paymentUrl: 'PRIVATE' } };
+  const options = { session: () => 'synthetic', wait: async () => {}, delaysMs: [0, 0] };
+  const review = await recoverSplitCreateResult(binding, async () => missing, options);
+  assert.deepEqual(review.data, { operationId: binding.operationId, state: 'PENDING_CONFIRMATION',
+    code: 'SPLIT_CREATE_INVOICE_REVIEW' });
+  let calls = 0;
+  const late = await recoverSplitCreateResult(binding, async () => ++calls === 1 ? missing : {
+    status: 200, error: null, data: { ...success(), toPayMinor: 30625, toPay: 306.25,
+      settlementState: 'PAYMENT_REQUIRED', transactionId: id(7), paymentUrl: 'https://pay.vivacrm.ru/fixture' },
+  }, options);
+  assert.equal(late.status, 200);
+  assert.equal(calls, 2);
+  missing.data.operationId = 'other';
+  assert.deepEqual(await recoverSplitCreateResult(binding, async () => missing, options),
+    pendingSplitCreateResult(binding.operationId));
 });

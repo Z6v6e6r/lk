@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { Recipients, recipientCallback } from './recipient.mjs';
 import { mapCupTicketMessage } from './cup-ticket-replies.mjs';
 import { CUP_HANDOFF_WINDOW_MS, cupHandoffStartKey, mapCupHandoff } from './cup-handoff.mjs';
 
@@ -43,6 +44,49 @@ const STATIONS = new Map([
 const stationPayloadPrefix = 'station:';
 export function stationButtons() {
   return Array.from(STATIONS, ([code, text]) => [{ type: 'callback', text, payload: stationPayloadPrefix + code }]);
+}
+
+function mapStationContact(raw, message, key, userId, chatId, token) {
+  const attachments = message.body.attachments ?? [];
+  if (!attachments.some(attachment => attachment.type === 'contact')) return undefined;
+  const contactReceipt = { update_type: 'message_created', eventDigest: sha(canonical(raw)) };
+  const payload = attachments.length === 1 ? attachments[0].payload : undefined;
+  const vcard = payload?.vcf_info;
+  const signature = payload?.hash;
+  const contactOwner = payload?.max_info?.user_id;
+  const expectedOwner = payload?.max_info == null || (
+    payload.max_info.is_bot === false && String(contactOwner) === userId &&
+    (typeof contactOwner === 'string' || Number.isSafeInteger(contactOwner))
+  );
+  const principal = /^[1-9]\d{0,18}$/;
+  if (message.link != null || !principal.test(userId) || !principal.test(chatId) ||
+      typeof vcard !== 'string' || vcard.length > 4096 ||
+      typeof signature !== 'string' || !/^[a-f0-9]{64}$/i.test(signature) || !expectedOwner) {
+    return { key, contactReceipt, ignored: 'UNVERIFIED_MAX_CONTACT' };
+  }
+  const card = vcard.replace(/\\r\\n/g, '\r\n');
+  const expected = crypto.createHmac('sha256', token).update(card).digest();
+  const lines = card.trimEnd().split(/\r?\n/);
+  const telephone = lines.filter(line => /^TEL[;:]/i.test(line));
+  const match = telephone.length === 1 && telephone[0].match(/^TEL(?:;[^:\r\n]*)?:(\+?[0-9][0-9 ()-]*)$/i);
+  if (!crypto.timingSafeEqual(Buffer.from(signature, 'hex'), expected) ||
+      lines[0] !== 'BEGIN:VCARD' || lines.at(-1) !== 'END:VCARD' || !match ||
+      lines.some(line => /^[ \t]/.test(line))) {
+    return { key, contactReceipt, ignored: 'UNVERIFIED_MAX_CONTACT' };
+  }
+  const digits = match[1].replace(/\D/g, '');
+  const phone = digits.length === 11 && digits.startsWith('8') ? '7' + digits.slice(1)
+    : digits.length === 10 ? '7' + digits : digits;
+  if (!/^[1-9]\d{10,14}$/.test(phone)) {
+    return { key, contactReceipt, ignored: 'UNVERIFIED_MAX_CONTACT' };
+  }
+  return {
+    key, contactReceipt,
+    stationContact: {
+      userId, chatId, externalUserId: userId, externalChatId: chatId,
+      externalMessageId: 'max-contact-' + key, phone,
+    },
+  };
 }
 
 function mapStationCallback(raw, botId) {
@@ -95,11 +139,16 @@ function mapBotStarted(raw, botId, cupHandoffEnabled) {
 }
 
 // Station selections use a separate, allowlisted callback path. Ordinary messages carry content only.
-export function mapUpdate(raw, botId, stationEnabled = false, cupHandoffEnabled = false, cupTicketsEnabled = false) {
+export function mapUpdate(raw, botId, stationEnabled = false, cupHandoffEnabled = false, cupTicketsEnabled = false,
+  stationContactToken) {
   if (object(raw) && raw.update_type === 'bot_started') return mapBotStarted(raw, botId, cupHandoffEnabled);
   if (cupHandoffEnabled) {
     const handoff = mapCupHandoff(raw, botId);
     if (handoff) return handoff;
+  }
+  if (cupTicketsEnabled && raw?.update_type === 'message_callback') {
+    const control = recipientCallback(raw, botId);
+    if (control) return { key: sha(`MAX_BOT\0message_callback\0${id(raw.callback.callback_id)}`), cupTicketMessage: control };
   }
   if (stationEnabled && raw?.update_type === 'message_callback') return mapStationCallback(raw, botId);
   need(object(raw) && raw.update_type === 'message_created', 'UNSUPPORTED_UPDATE');
@@ -131,8 +180,15 @@ export function mapUpdate(raw, botId, stationEnabled = false, cupHandoffEnabled 
   }
   let text = (m.body.text ?? '').trim();
   const key = sha(`MAX_BOT\0message_created\0${mid}`);
+  if (stationEnabled && stationContactToken) {
+    const contact = mapStationContact(raw, m, key, user, chat, stationContactToken);
+    if (contact) return contact;
+  }
   if (stationEnabled && text === '/station' && attachments.length === 0) {
     return { key, stationAction: { type: 'menu', userId: user, chatId: chat } };
+  }
+  if (cupTicketsEnabled && text === '/recipient' && !attachments.length) {
+    return { key, cupTicketMessage: { subject: user, chat, sentAt: timestamp, control: { action: 'command' } } };
   }
   const cupTicketMessage = cupTicketsEnabled
     ? mapCupTicketMessage(m, { user, chat, mid, timestamp, text, attachments })
@@ -161,13 +217,20 @@ function cupContactKey(subject, chat) {
 export class Inbox {
   constructor(dir, { maxRecords = 20_000, maxBytes = 1_073_741_824, minFreeBytes = 268_435_456 } = {}) {
     privateDirectory(dir); this.dir = dir; this.maxRecords = maxRecords; this.maxBytes = maxBytes; this.minFreeBytes = minFreeBytes;
-    this.index = new Map(); this.cupContacts = new Set(); this.bytes = 0;
+    this.preferences = new Map(); this.index = new Map(); this.cupContacts = new Set(); this.bytes = 0;
     for (const name of fs.readdirSync(dir)) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) { need(name.startsWith('.tmp-') || name === '.runtime.lock', 'UNKNOWN_INBOX_FILE'); if (name === '.runtime.lock') readPrivate(path.join(dir, name), 1024); continue; }
       const record = this.read(name.slice(0, 64)); this.index.set(record.key, this.summary(record)); this.trackCupContact(record); this.bytes += fs.statSync(path.join(dir, name)).size;
     }
   }
   trackCupContact(record) {
+    if (record.preference) {
+      const { subject, chat } = record.cupTicketMessage;
+      const key = subject + '/' + chat;
+      if ((this.preferences.get(key)?.version ?? 0) <= record.preference.version) {
+        this.preferences.set(key, record.preference);
+      }
+    }
     if (record.cupHandoffConfirmationDigest) {
       const { userId, chatId } = record.cupHandoffAction;
       this.cupContacts.add(cupContactKey(userId, chatId));
@@ -177,6 +240,7 @@ export class Inbox {
     return { phase: r.phase, acceptedAt: r.acceptedAt, cupHandoff: Boolean(r.cupHandoffAction),
       cupHandoffRetryAt: r.cupHandoffRetryAt,
       cupTicketPending: Boolean(r.cupTicketMessage) && r.cupTicketOutcome !== 'legacy',
+      ticketContact: r.cupTicketMessage && cupContactKey(r.cupTicketMessage.subject, r.cupTicketMessage.chat),
       cupTicketRetryAt: r.cupTicketRetryAt };
   }
   read(key) {
@@ -194,6 +258,14 @@ export class Inbox {
       need(r.stationAction && r.phase === 'REVIEW' && ['QUEUED', 'DISPATCH_INTENT', 'RECEIPT'].includes(r.stationPhase), 'INBOX_STATION_PHASE');
       r.phase = r.stationPhase;
       delete r.stationPhase;
+    }
+    if (r.stationContact !== undefined) {
+      need(!r.stationAction && r.dtos.length === 0 && r.phase === 'REVIEW' &&
+        r.stationContactHash === sha(canonical(r.stationContact)) &&
+        ['QUEUED', 'DISPATCH_INTENT', 'RECEIPT'].includes(r.stationContactPhase) &&
+        [undefined, 'menu', 'contact-conflict'].includes(r.stationReply), 'INBOX_STATION_CONTACT_CORRUPT');
+      r.phase = r.stationContactPhase;
+      delete r.stationContactPhase;
     }
     if (r.cupHandoffAction !== undefined) {
       need(!r.stationAction && object(r.cupHandoffAction) && r.dtos.length === 0
@@ -214,6 +286,15 @@ export class Inbox {
       need(object(r.cupTicketMessage) && !r.stationAction && !r.cupHandoffAction &&
         r.cupTicketHash === sha(canonical(r.cupTicketMessage)), 'INBOX_CUP_TICKET_CORRUPT');
     }
+    if (r.recipientHash !== undefined || r.target || r.preference || r.menu) {
+      need(r.recipientHash === this.recipientHash(r), 'INBOX_RECIPIENT_CORRUPT');
+    }
+    if (r.recipientPhase !== undefined) {
+      need(r.cupTicketMessage && r.phase === 'REVIEW' && ['QUEUED', 'DISPATCH_INTENT', 'WAITING'].includes(r.recipientPhase),
+        'INBOX_RECIPIENT_PHASE');
+      r.phase = r.recipientPhase;
+      delete r.recipientPhase;
+    }
     if (r.cupTicketPhase !== undefined) {
       need(r.cupTicketMessage && r.phase === 'REVIEW' && ['QUEUED', 'DISPATCH_INTENT'].includes(r.cupTicketPhase),
         'INBOX_CUP_TICKET_PHASE');
@@ -222,7 +303,11 @@ export class Inbox {
     }
     return r;
   }
+  recipientHash(r) {
+    return sha(canonical([r.cupTicketHash, r.target, r.previous, r.preference, r.menu, r.page, r.chosenAt]));
+  }
   write(record, exclusive = false) {
+    if (record.cupTicketMessage) record.recipientHash = this.recipientHash(record);
     privateDirectory(this.dir); const target = path.join(this.dir, record.key + '.json');
     const oldSize = exclusive ? 0 : readPrivate(target, 4_194_304).length;
     // A previous receiver understands REVIEW and leaves unfinished station actions in custody.
@@ -230,11 +315,24 @@ export class Inbox {
     if (record.stationAction && ['QUEUED', 'DISPATCH_INTENT', 'RECEIPT'].includes(record.phase)) {
       stored = { ...record, phase: 'REVIEW', stationPhase: record.phase };
     }
+    if (record.stationContact) {
+      if (['QUEUED', 'DISPATCH_INTENT', 'RECEIPT'].includes(record.phase)) {
+        stored = { ...record, phase: 'REVIEW', stationContactPhase: record.phase };
+      } else {
+        stored = { ...record };
+        delete stored.stationContact;
+        delete stored.stationContactHash;
+        delete stored.receipt;
+      }
+    }
     // A previous receiver must never deliver handoff records as ordinary messages.
     if (record.cupHandoffAction && ['QUEUED', 'DISPATCH_INTENT'].includes(record.phase)) {
       stored = { ...record, phase: 'REVIEW', cupHandoffPhase: record.phase };
     }
-    if (record.cupTicketMessage && record.cupTicketOutcome !== 'legacy' && ['QUEUED', 'DISPATCH_INTENT'].includes(record.phase)) {
+    if ((record.cupTicketMessage?.control || record.page !== undefined || record.target)
+      && record.cupTicketOutcome !== 'legacy' && ['QUEUED', 'DISPATCH_INTENT', 'WAITING'].includes(record.phase)) {
+      stored = { ...record, phase: 'REVIEW', recipientPhase: record.phase };
+    } else if (record.cupTicketMessage && record.cupTicketOutcome !== 'legacy' && ['QUEUED', 'DISPATCH_INTENT'].includes(record.phase)) {
       stored = { ...record, phase: 'REVIEW', cupTicketPhase: record.phase };
     }
     const body = Buffer.from(JSON.stringify(stored) + '\n'); need(body.length <= 4_194_304, 'RECORD_TOO_LARGE');
@@ -247,7 +345,7 @@ export class Inbox {
     this.bytes += body.length - oldSize; this.index.set(record.key, this.summary(record)); this.trackCupContact(record);
   }
   accept(raw, mapped) {
-    const storedRaw = mapped.botStartedReceipt ?? raw;
+    const storedRaw = mapped.botStartedReceipt ?? mapped.contactReceipt ?? raw;
     const hash = sha(canonical(storedRaw));
     if (this.index.has(mapped.key) || fs.existsSync(path.join(this.dir, mapped.key + '.json'))) {
       const prior = this.read(mapped.key);
@@ -276,6 +374,10 @@ export class Inbox {
       record.stationAction = mapped.stationAction;
       record.stationActionHash = sha(canonical(mapped.stationAction));
     }
+    if (mapped.stationContact) {
+      record.stationContact = mapped.stationContact;
+      record.stationContactHash = sha(canonical(mapped.stationContact));
+    }
     if (mapped.cupHandoffAction) {
       record.cupHandoffAction = mapped.cupHandoffAction;
       record.cupHandoffActionHash = sha(canonical(mapped.cupHandoffAction));
@@ -284,6 +386,10 @@ export class Inbox {
     if (candidate && this.cupContacts.has(cupContactKey(candidate.subject, candidate.chat))) {
       record.cupTicketMessage = candidate;
       record.cupTicketHash = sha(canonical(record.cupTicketMessage));
+    }
+    if (candidate?.control && !record.cupTicketMessage) {
+      record.phase = 'IGNORED';
+      record.ignored = 'UNBOUND_RECIPIENT_CONTROL';
     }
     this.write(record, true); return { duplicate: false, key: mapped.key };
   }
@@ -294,6 +400,7 @@ export class Inbox {
 export class Dispatcher {
   constructor(inbox, { ready, post, confirm, station, cupHandoff, cupTickets, paused = () => false }) {
     need(typeof paused === 'function', 'PAUSE_CONFIGURATION');
+    this.recipients = new Recipients(inbox, cupTickets, station, () => this.stopping || this.isPaused());
     Object.assign(this, { inbox, ready, post, confirm, station, cupHandoff, cupTickets, paused }); this.running = false; this.stopping = false;
   }
   isPaused() { try { return this.paused() !== false; } catch { return true; } }
@@ -303,6 +410,7 @@ export class Dispatcher {
     try {
       let handoffKey;
       let cupTicketKey;
+      const deferredContacts = new Set();
       for (const key of this.inbox.pending()) {
         if (this.stopping || this.isPaused()) break;
         const summary = this.inbox.index.get(key);
@@ -311,6 +419,9 @@ export class Dispatcher {
           continue;
         }
         if (summary.cupTicketPending) {
+          // A delayed selection must not be overtaken by a later message for the same recipient.
+          if (deferredContacts.has(summary.ticketContact)) continue;
+          deferredContacts.add(summary.ticketContact);
           if (this.cupTickets && (summary.cupTicketRetryAt ?? 0) <= Date.now()) cupTicketKey ??= key;
           continue;
         }
@@ -325,6 +436,10 @@ export class Dispatcher {
   async process(key) {
     if (this.isPaused()) return;
     const r = this.inbox.read(key);
+    if (r.stationContact) {
+      if (this.station?.contactEnabled) await this.processStationContact(r);
+      return;
+    }
     if (r.cupHandoffAction) {
       if (this.cupHandoff) await this.processCupHandoff(r);
       return;
@@ -379,8 +494,13 @@ export class Dispatcher {
     if (!r.cupTicketOutcome) {
       let outcome;
       try {
+        if (!r.cupTicketMessage.parentId) {
+          await this.recipients.route(r);
+          return;
+        }
         outcome = await this.cupTickets.receive(r.cupTicketMessage);
-      } catch {
+      } catch (error) {
+        if (r.phase !== 'QUEUED' || ['EIO', 'ENOSPC', 'EROFS', 'EACCES'].includes(error?.code)) throw error;
         r.cupTicketAttempts = (r.cupTicketAttempts ?? 0) + 1;
         if (r.cupTicketAttempts >= 10) {
           this.review(r, 'CUP_TICKET_RECEIVE_UNCONFIRMED');
@@ -499,6 +619,10 @@ export class Dispatcher {
       r.nextPart += 1;
       r.phase = r.nextPart < r.dtos.length ? 'QUEUED' : 'DELIVERED';
     }
+    if (r.phase === 'DELIVERED' && r.target?.station) {
+      await this.recipients.chosen(r);
+      return;
+    }
     this.inbox.write(r);
   }
   async sendStationReply(r) {
@@ -506,6 +630,43 @@ export class Dispatcher {
     try { await this.station.reply(r.stationAction, r.stationReply); }
     catch { this.review(r, 'UNKNOWN_STATION_REPLY'); return; }
     r.phase = 'DELIVERED'; this.inbox.write(r);
+  }
+  async processStationContact(r) {
+    if (r.phase === 'DISPATCH_INTENT') {
+      this.review(r, r.stationReply ? 'UNKNOWN_STATION_REPLY' : 'UNKNOWN_STATION_CONTACT');
+      return;
+    }
+    if (r.phase === 'RECEIPT') {
+      let confirmed = false;
+      try { confirmed = await this.station.confirmContact(r.stationContact, r.receipt); }
+      catch { /* An uncertain write is never repeated here. */ }
+      if (!confirmed) { this.review(r, 'STATION_CONTACT_UNCONFIRMED'); return; }
+      delete r.receipt;
+      r.stationReply = 'menu';
+      r.phase = 'QUEUED';
+      this.inbox.write(r);
+      return;
+    }
+    if (r.phase !== 'QUEUED' || this.stopping || this.isPaused()) return;
+    if (!r.stationReply) {
+      if (!await this.ready() || this.stopping || this.isPaused()) return;
+      r.phase = 'DISPATCH_INTENT';
+      this.inbox.write(r);
+      let receipt;
+      try { receipt = await this.station.saveContact(r.stationContact); }
+      catch { this.review(r, 'UNKNOWN_STATION_CONTACT'); return; }
+      r.phase = receipt === null ? 'QUEUED' : 'RECEIPT';
+      if (receipt === null) r.stationReply = 'contact-conflict';
+      else r.receipt = receipt;
+      this.inbox.write(r);
+      return;
+    }
+    r.phase = 'DISPATCH_INTENT';
+    this.inbox.write(r);
+    try { await this.station.reply({ type: 'menu', chatId: r.stationContact.chatId }, r.stationReply); }
+    catch { this.review(r, 'UNKNOWN_STATION_REPLY'); return; }
+    r.phase = 'DELIVERED';
+    this.inbox.write(r);
   }
   review(r, reason) {
     r.phase = 'REVIEW'; r.reason = reason; this.inbox.write(r);

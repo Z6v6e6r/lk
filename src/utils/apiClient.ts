@@ -1,5 +1,15 @@
+import { zavidovoCheckout } from "./zavidovoCheckout";
+import { zavidovoNoDiscount, zavidovoPeriod, zavidovoCourt, zavidovoOpeningAmount, ZAVIDOVO_CLOSED, ZAVIDOVO_UNCONFIRMED } from "./zavidovoBooking";
+import { rosterViewer, parseDispatched, type RosterViewer } from "./legacyRosterViewer";
 import { bookingEndIso, moscowBookingEndIso } from "./bookingEndTime";
+import { RA_BOOST_PRODUCT_ID } from "../consts/subscriptionProductIds";
 import { CUSTOM_FIELD_IDS } from "./customFields";
+import {
+  RETIRED_PROFILE_LEVEL_FIELD_IDS,
+  cupProfileLevelFromResponse,
+  withCupProfileLevel,
+  type CupProfileLevelResponse,
+} from "./profileLevel";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
 import { restorePartnerBookingBindings } from "./partnerRosterProjection";
@@ -24,6 +34,7 @@ import {
 import { invalidateSubscriptionSnapshot, readSubscriptionSnapshot, requestChangesSubscriptions } from "./subscriptionSessionCache";
 import { sanitizeSubscriptionSnapshot, sanitizeSubscriptionName } from "./subscriptionSnapshotData";
 import { readAuthToken } from "./authTokenStorage";
+import { RESIDENCY_PRODUCT_ID } from "../residency/residencyPurchase";
 import { trackClientError } from "./analytics";
 import { captureSplitLeaveInitiator } from "./splitLeaveDiagnostics";
 import { UUID } from "./errorDiagnosticsCore.mjs";
@@ -59,7 +70,7 @@ import { isRequestTimeoutError, runWithAbortTimeout } from "./requestTimeout.ts"
 import { SubscriptionRejoinTracker } from "./subscriptionRejoin.ts";
 import { nativeSubscriptionCancellationVerified, pollNativeSubscriptionCancellation, nativeCancellationRequestId } from "./nativeSubscriptionCancellation";
 import { SplitPaymentAmbiguityGuard } from "./splitPaymentAmbiguityGuard.ts";
-import { SplitCreateAttempts, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, recoverSplitCreateResult,
+import { SplitCreateAttempts, hasPadelSplitAmbiguousState, isAmbiguousSplitCreate, isSplitCreatePreDispatchRefusal, recoverSplitCreateResult,
   pendingSplitCreateResult, type SplitCreateResultBinding } from "./splitCreateRecovery.ts";
 import { createTournamentParticipantReader } from "./tournamentParticipantRead.ts";
 import {
@@ -79,7 +90,17 @@ const PROD_TOURNAMENT_HISTORY_CACHE_TTL_MS = 10_000;
 const DEV_CABINET_ADVERTISING_CACHE_TTL_MS = 30_000;
 const DEV_SPLIT_PAYMENT_PROMO_CACHE_TTL_MS = 30_000;
 
+export interface PlayerLevel {
+  status: "RATED" | "UNRATED" | "UNAVAILABLE" | "CONFLICT";
+  ratingNumeric: number | null;
+  rating: string | null;
+  source: "CUP_CANONICAL";
+  version?: string | null;
+}
+
 export interface UserProfileType {
+  level?: PlayerLevel;
+
   id: string;
   email: string | null;
   firstName: string;
@@ -2127,6 +2148,8 @@ function extractStudioGameModes(payload: unknown, studioId?: string | null): Stu
       const id = pickString(item, ["id", "subServiceId", "serviceId", "uuid"]);
       if (!id) return null;
 
+      if (studioId === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9"
+        && id !== "24e07dde-f232-4a5a-a030-24813b1b81f7" && id !== "2618226d-2478-4b4a-9018-631416c7c66e") return null;
       const name = pickString(item, ["name", "title", "description"]) || "";
       const exerciseDirection = isRecord(item.exerciseDirection) ? item.exerciseDirection : null;
       const durationRaw =
@@ -3181,6 +3204,7 @@ export interface PadelGameRecordPayload {
     vivaExerciseId?: string | null;
   };
   payment: {
+    transactionId?: string;
     amount: number | null;
     paymentUrl: string | null;
     paymentMethod: "WIDGET";
@@ -3208,6 +3232,7 @@ export interface PadelGameRecordPayload {
 }
 
 export interface PadelGameRecord {
+  [rosterViewer]?: RosterViewer;
   id: string;
   tenantKey?: string | null;
   revision?: number | null;
@@ -3694,9 +3719,12 @@ export interface UpdateProfileData {
 
 export interface SubscriptionName {
   sertName: string;
+  productId?: string;
 }
 
 export interface PaymentUrl {
+  resumedOpening?: boolean;
+  openingRef?: string;
   id?: string;
   transactionId?: string;
   toPay: number;
@@ -3794,6 +3822,7 @@ export interface TournamentSubscriptionConfirmResult {
   failed: boolean;
   paymentUrl: string | null;
   expiresAt: string | null;
+  toPayMinor?: number | null;
   checkoutReset?: unknown;
   updatedAt: string | null;
 }
@@ -3933,6 +3962,15 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  createCard?: {
+    version: 1;
+    isPrivate: boolean;
+    ratingGame: boolean;
+    minRating: string | null;
+    maxRating: string | null;
+    slotId: string;
+  } & Record<string, unknown>;
+  reservationId?: string;
   date: string;
   fromTime: string;
   toTime: string;
@@ -3949,6 +3987,8 @@ export interface PadelSplitPaymentParams {
   paymentRef?: string | null;
   paymentMode?: "subscription" | "one_time" | null;
   clientSubscriptionId?: string | null;
+  /** Browser wait for the confirmed JOIN quote only. This field is never sent. */
+  joinQuoteProductId?: string;
   subscriptionId?: string | null;
   baseRedirectUrl?: string | null;
   successUrl?: string | null;
@@ -3976,6 +4016,7 @@ export interface PadelSplitPaymentModeOption {
 }
 
 export interface PadelSplitPaymentResult {
+  serverCardId?: string | null;
   paymentRef: string | null;
   checkoutStored?: true;
   operationId?: string | null;
@@ -4069,6 +4110,14 @@ export interface PadelSelfRemovalCancellationSummary {
 }
 
 export interface PadelGameOrganizerCleanupItem {
+  mode?: string;
+  blockLocalMutation?: boolean;
+  refundMethod?: string | null;
+  gameSeatReceipt?: {
+    state: "RELEASED";
+    bookingId: string;
+    visitReturnVerified: false;
+  };
   gameId: string | null;
   reason?: string | null;
   dryRun?: boolean;
@@ -4119,6 +4168,7 @@ export interface ApiResult<T> {
 }
 
 export interface RequestOptions extends RequestInit {
+  sessionCurrent?: () => boolean;
   diagnosticContext?: { logicalOperation: string; attempt: number };
   auth?: boolean;
   retries?: number;
@@ -4205,6 +4255,7 @@ async function rawRequest<T>(
 ): Promise<ApiResult<T>> {
   const {
     auth = false,
+    sessionCurrent,
     diagnosticContext,
     baseUrl = API_BASE,
     retries: _retries,
@@ -4220,7 +4271,7 @@ async function rawRequest<T>(
 
   if (auth) {
     const token = readAuthToken();
-    if (!token) {
+    if (!token || (sessionCurrent && !sessionCurrent())) {
       return {
         data: null,
         error: { status: 401, message: "Не авторизован" },
@@ -4728,6 +4779,19 @@ async function withRetry<T>(
 
 const vivaProfilePath = `/end-user/api/v1/${TENANT_KEY}/profile`;
 
+async function attachCupProfileLevel(
+  result: ApiResult<UserProfileType>,
+  signal?: AbortSignal,
+): Promise<ApiResult<UserProfileType>> {
+  if (!result.data) return result;
+  const response = await request<CupProfileLevelResponse>("/lk/games/ratings/me", {
+    method: "GET", baseUrl: getServ2Origin() || "", auth: true, cache: "no-store", retries: 1, signal,
+  });
+  signal?.throwIfAborted();
+  const level = cupProfileLevelFromResponse(result.data.id, response.data, response.status);
+  return { ...result, data: withCupProfileLevel(result.data, level) };
+}
+
 export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true } = {}): Promise<ApiResult<UserProfileType>> {
   signal?.throwIfAborted();
   const token = CLUB_ON_SITE_BOOKING ? readAuthToken() : null;
@@ -4740,7 +4804,7 @@ export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true }
   const profile = await request<UserProfileType>(vivaProfilePath, {
     ...clubSession, method: "GET", auth: true, retries: 1, signal,
   });
-  if (!CLUB_ON_SITE_BOOKING) return profile;
+  if (!CLUB_ON_SITE_BOOKING) return attachCupProfileLevel(profile, signal);
   if (readAuthToken() !== token) return changedSession();
   if (!profile.data || profile.error || !clubLevel) return profile;
   const levels = await request<{ level: number | null; grade: string | null }>("/lk/onboarding/level", {
@@ -4759,12 +4823,37 @@ export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true }
   return { ...profile, data: { ...profile.data, customFields } };
 }
 
+export async function apiFetchAdmissionProfile(signal: AbortSignal) {
+  const result = await apiFetchProfile(signal, { clubLevel: false });
+  if (!result.data || result.error) return result;
+  if (!CLUB_ON_SITE_BOOKING) return result;
+  const response = await request<{ ok: boolean; items: Array<PlayerLevel & { clientId: string }> }>("/lk/games/ratings/me", {
+    method: "GET", baseUrl: getServ2Origin() || "", auth: true, cache: "no-store", retries: 0, signal,
+  });
+  signal?.throwIfAborted();
+  const row = response.data?.ok === true && response.data.items?.length === 1 ? response.data.items[0] : null;
+  const valid = row?.clientId === result.data.id && row.source === "CUP_CANONICAL"
+    && ((row.status === "UNRATED" && row.ratingNumeric === null && row.rating === null)
+      || (row.status === "RATED" && typeof row.ratingNumeric === "number" && Number.isFinite(row.ratingNumeric) && row.ratingNumeric >= 1 && row.ratingNumeric <= 7));
+  const level: PlayerLevel = valid ? row! : {
+    source: "CUP_CANONICAL", status: response.status === 409 ? "CONFLICT" : "UNAVAILABLE",
+    ratingNumeric: null, rating: null,
+  };
+  return { ...result, data: { ...result.data, level } };
+}
+
 export async function apiUpdateProfile(data: UpdateProfileData) {
+  const safeData: UpdateProfileData = { ...data };
+  if (data.customFields) {
+    const fields = data.customFields.filter((field) => !RETIRED_PROFILE_LEVEL_FIELD_IDS.has(field.id));
+    if (fields.length === 0) delete safeData.customFields;
+    else safeData.customFields = fields;
+  }
   return request<UserProfileType>(vivaProfilePath, {
     method: "PATCH",
     auth: true,
     retries: 1,
-    body: JSON.stringify(data),
+    body: JSON.stringify(safeData),
   });
 }
 
@@ -4821,7 +4910,7 @@ export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
     ? `${serv2Origin.replace(/\/+$/, "")}/lk/onboarding/level`
     : "/lk/onboarding/level";
 
-  const result = await request<{ ok?: boolean; success?: boolean; message?: string; error?: string; level?: number; grade?: string }>(onboardingUrl, {
+  const result = await request<{ ok?: boolean; success?: boolean; message?: string; error?: string; level?: number; grade?: string; items?: Array<PlayerLevel & { clientId: string }> }>(onboardingUrl, {
     method: "POST",
     auth: true,
     retries: payload.source === "tournament_start" ? 0 : 1,
@@ -4887,6 +4976,7 @@ export async function apiFetchBookings(
   options: {
     size?: number;
     fresh?: boolean;
+    sessionCurrent?: () => boolean;
     page?: number;
   } = {},
 ) {
@@ -4902,6 +4992,7 @@ export async function apiFetchBookings(
     method: "GET",
     auth: true,
     retries: 1,
+    sessionCurrent: options.sessionCurrent,
     ...(options.fresh ? { cache: "no-store" as RequestCache } : {}),
   });
 }
@@ -4967,6 +5058,7 @@ export async function apiVerifyBookingCancellation(
   options: {
     attempts?: number;
     delayMs?: number;
+    sessionCurrent?: () => boolean;
   } = {},
 ): Promise<ApiResult<BookingCancellationVerification>> {
   const bookingId = bookingIdRaw.trim();
@@ -4994,7 +5086,7 @@ export async function apiVerifyBookingCancellation(
   let lastError: ApiError | null = null;
 
   const readComplete = async (history: boolean): Promise<ApiResult<BookingsResponse>> => {
-    const first = await apiFetchBookings(history, { size: 1000, fresh: true });
+    const first = await apiFetchBookings(history, { size: 1000, sessionCurrent: options.sessionCurrent, fresh: true });
     if (first.error || !first.data) return first;
     const validRows = (v: Booking[]) => Array.isArray(v)
       && v.every(row => row && typeof row.id === "string" && row.id.trim());
@@ -5005,7 +5097,7 @@ export async function apiVerifyBookingCancellation(
     };
     const content = [...first.data.content];
     for (let page = 1; page < pages; page++) {
-      const next = await apiFetchBookings(history, { size: 1000, fresh: true, page });
+      const next = await apiFetchBookings(history, { size: 1000, sessionCurrent: options.sessionCurrent, fresh: true, page });
       if (next.error || !next.data) return next;
       if (next.data.totalPages !== pages || !validRows(next.data.content)
         || next.data.pageable?.pageNumber !== page) return { data: null, status: 409,
@@ -5134,6 +5226,7 @@ function buildSubscriptionBookingReleaseOperationId(bookingId: string) {
 
 export async function apiReleaseSubscriptionBookingClaim(
   bookingIdRaw: string,
+  sessionCurrent?: () => boolean,
 ): Promise<ApiResult<SubscriptionBookingReleaseResponse>> {
   const bookingId = bookingIdRaw.trim();
   const verifiedCancellation = nativeSubscriptionCancellationVerified(bookingId, readAuthToken());
@@ -5153,6 +5246,7 @@ export async function apiReleaseSubscriptionBookingClaim(
     {
       method: "POST",
       auth: true,
+      sessionCurrent,
       retries: 1,
       baseUrl,
       fallbackBaseUrls: baseUrlCandidates.slice(1),
@@ -5368,6 +5462,7 @@ export interface SubscriptionFetchOptions {
   size?: number;
   sort?: string[];
   fresh?: boolean;
+  snapshotOnly?: boolean;
 }
 
 export async function apiFetchSubscriptions(options: SubscriptionFetchOptions = {}) {
@@ -5387,6 +5482,7 @@ export async function apiFetchSubscriptions(options: SubscriptionFetchOptions = 
   }
   return readSubscriptionSnapshot<SubscriptionResponse>({
     key: JSON.stringify(["list", url, SERV2, SERV2_FALLBACK, IS_DEV_RELEASE_CHANNEL]),
+    snapshotOnly: options.snapshotOnly,
     token: readAuthToken(),
     currentToken: readAuthToken,
     sanitize: sanitizeSubscriptionSnapshot,
@@ -6142,7 +6238,7 @@ export async function apiCreateAmericanoTournament(payload: AmericanoTournamentP
   const base = getServ2Origin();
   return request<{ ok?: boolean; tournamentId?: string; params?: Record<string, unknown> }>(`${base}/lk/tournaments/americano`, {
     method: "POST",
-    auth: payload.tournamentType === "fpr_6x25",
+    auth: payload.tournamentType === "fpr_6x25" || payload.params?.pairedAmericanoMultipleCycles === true,
     retries: 1,
     body: JSON.stringify(payload),
   });
@@ -6150,9 +6246,11 @@ export async function apiCreateAmericanoTournament(payload: AmericanoTournamentP
 
 export async function apiUpdateAmericanoResults(payload: AmericanoResultsPayload) {
   const base = getServ2Origin();
+  const pairedCycles = payload.params?.pairedAmericanoCycleCommand != null || payload.params?.pairedAmericanoRevision != null;
   return request<AmericanoResultsResponse>(`${base}/lk/tournaments/americano/results`, {
     method: "POST",
-    retries: 1,
+    ...(pairedCycles ? { auth: true } : {}),
+    retries: pairedCycles ? 0 : 1,
     body: JSON.stringify(payload),
   });
 }
@@ -6579,6 +6677,7 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
 
     return {
       id: directId,
+      tenantKey: pickString(payload, ["tenantKey"]) ?? (dataPayload ? pickString(dataPayload, ["tenantKey"]) : null),
       revision: Number.isSafeInteger(revision) && Number(revision) > 0 ? Number(revision) : null,
       inviteUrl: inviteUrl ?? null,
       status: status ?? null,
@@ -7327,6 +7426,26 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
   };
 }
 
+// A stale frontend or an older flow must stop before any CREATE or payment.
+export async function hasSchedulePaymentSupport(signal: AbortSignal): Promise<boolean> {
+  // Match writePadelGameRecord exactly. A standby GET cannot vouch for the write host.
+  const result = await rawRequest<unknown>("/lk/games/checkout/capabilities", {
+    auth: true, redirect: "error",
+    method: "GET", baseUrl: getServ2Origin() || "", cache: "no-store", retries: 0, signal,
+  });
+  return !result.error && result.status === 200 && isRecord(result.data)
+    && result.data.schedulePaymentVersion === 1;
+}
+
+export async function hasZavidovoPaymentSupport(signal: AbortSignal): Promise<boolean> {
+  const result = await rawRequest<unknown>("/lk/games/checkout/zavidovo", {
+    auth: true, redirect: "error", method: "GET", baseUrl: getServ2Origin() || "",
+    cache: "no-store", retries: 0, signal,
+  });
+  return !result.error && result.status === 200 && isRecord(result.data)
+    && result.data.zavidovoPaymentVersion === 1;
+}
+
 export async function apiFetchPadelGameRecord(
   gameId: string,
   options: Pick<RequestOptions, "retries" | "cache"> = {},
@@ -7367,6 +7486,23 @@ export async function apiFetchPadelGameRecord(
 
     const parsed = normalizePadelGameRecord(response.data);
     if (parsed) {
+      const viewerToken = LEGACY_ROSTER_BRIDGE_ENABLED && readAuthToken();
+      if (viewerToken && parsed.id === normalizedGameId && isRecord(parsed.metadata?.canonicalRosterProjection)) {
+        const viewer = await request<unknown>(endpoint + "/roster-command", {
+          method: "POST", auth: true, cache: "no-store", retries: 0, baseUrl,
+          headers: { "Idempotency-Key": generateRosterCommandIdempotencyKey() },
+          body: JSON.stringify({ command: "MY_ROSTER" }),
+        });
+        const own = viewer.data;
+        if (!viewer.error && readAuthToken() === viewerToken && isRecord(own)
+          && own.legacyGameId === parsed.id && typeof own.userId === "string" && own.userId
+          && typeof own.clientId === "string" && own.clientId) {
+          const dispatched = parseDispatched(own.dispatched);
+          parsed[rosterViewer] = { userId: own.userId, clientId: own.clientId,
+            ...(typeof own.waiting === "boolean" ? { waiting: own.waiting } : {}),
+            ...(typeof own.full === "boolean" ? { full: own.full } : {}), ...(dispatched ? { dispatched } : {}) };
+        }
+      }
       return {
         data: parsed,
         error: null,
@@ -8261,6 +8397,16 @@ export async function apiCommandPadelGameRoster(
   return parsePadelGameRosterCommandResult(response, gameId);
 }
 
+export async function declineSplitOffer(gameId: string, reservationId: string) {
+  if (!LEGACY_ROSTER_BRIDGE_ENABLED) return false;
+  const response = await request<unknown>(`/lk/games/${encodeURIComponent(gameId)}/roster-command`, {
+    method: "POST", auth: true, cache: "no-store", retries: 0, baseUrl: getServ2Origin() || "",
+    headers: { "Idempotency-Key": generateRosterCommandIdempotencyKey() },
+    body: JSON.stringify({ command: "DECLINE_OFFER", reservationId }),
+  });
+  return !response.error && isRecord(response.data) && response.data.declined === true;
+}
+
 export async function apiConfirmPadelGameRosterPayment(
   gameIdRaw: string,
   input: {
@@ -8994,6 +9140,7 @@ function normalizePadelSplitPaymentResult(payload: unknown): PadelSplitPaymentRe
   return {
     paymentRef: pickString(data, ["paymentRef", "ref"]) ?? null,
     ...(data.checkoutStored === true ? { checkoutStored: true as const } : {}),
+    ...(data.serverCardId !== undefined ? { serverCardId: pickString(data, ["serverCardId"]) } : {}),
     operationId: pickString(data, ["operationId"]) ?? null,
     gameId: pickString(data, ["gameId"]) ?? null,
     settlementState: pickString(data, ["settlementState"]) ?? null,
@@ -9047,6 +9194,7 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
   const normalizedSubscriptionId = params.subscriptionId?.trim() || null;
 
   return {
+    ...(params.reservationId ? { reservationId: params.reservationId } : {}),
     date: params.date,
     fromTime: params.fromTime,
     toTime: params.toTime,
@@ -9081,6 +9229,7 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
     vivaDirectionId: params.vivaDirectionId ?? null,
     vivaExerciseTypeId: params.vivaExerciseTypeId ?? null,
     paymentDeadlineMinutes: params.paymentDeadlineMinutes ?? null,
+    ...(params.createCard && params.paymentMode === "subscription" ? { createCard: params.createCard } : {}),
     expectedPricingPolicy: params.expectedPricingPolicy ?? null,
   };
 }
@@ -9130,6 +9279,14 @@ function buildPadelSplitRequest(
   params: PadelSplitPaymentParams,
   gameId?: string | null,
 ) {
+  // The trusted checkout dispatcher uses the same operation across reloads.
+  if (scope === "join" && params.reservationId) {
+    const operationId = params.reservationId;
+    return {
+      path: params.paymentMode === "subscription" ? path + "?operationId=" + encodeURIComponent(operationId) : path,
+      options: { auth: true as const }, operationId,
+    };
+  }
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
       ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
@@ -9146,6 +9303,7 @@ function buildPadelSplitRequest(
 }
 
 const PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS = 10_000;
+const PADEL_RESIDENCY_JOIN_TIMEOUT_MS = 35_000;
 let browserPadelSplitAmbiguityGuard: SplitPaymentAmbiguityGuard | null = null;
 
 function getBrowserPadelSplitAmbiguityGuard(): SplitPaymentAmbiguityGuard | null {
@@ -9250,7 +9408,10 @@ async function requestPadelSplitPayment(
 
   try {
     const response = await runWithAbortTimeout(
-      PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
+      splitRequest.path.startsWith("/lk/games/split/create?")
+        ? 16_000
+        : splitRequest.path.includes("/split/join?") && params.joinQuoteProductId === RESIDENCY_PRODUCT_ID
+          ? PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS,
       (signal) => request<unknown>(splitRequest.path, { ...requestOptions, signal }),
       requestOptions.signal ?? undefined,
     );
@@ -9261,7 +9422,7 @@ async function requestPadelSplitPayment(
         || (response.error != null && ((response.status ?? 0) >= 500 || response.status === null));
     if (ambiguous || response.error == null) {
       ambiguityGuard?.markAmbiguous(ambiguityScope, ambiguityIntent);
-    } else {
+    } else if (!isSplitCreatePreDispatchRefusal(response.error, splitRequest.operationId)) {
       ambiguityGuard?.markSettled(ambiguityScope, ambiguityIntent);
     }
     return response;
@@ -9290,6 +9451,7 @@ interface PadelSplitPendingPollOptions {
   wait?: (delayMs: number) => Promise<void>;
   signal?: AbortSignal;
   onRecovery?: () => void;
+  recoveryOnly?: boolean;
 }
 
 async function requestPadelSplitJoinWithPendingPoll(
@@ -9306,7 +9468,7 @@ async function requestPadelSplitJoinWithPendingPoll(
     });
   });
   let response = await requestPadelSplitPayment(splitRequest, baseUrl, params);
-  if (params.paymentMode !== "subscription") return response;
+  if (params.reservationId || params.paymentMode !== "subscription") return response;
   for (const delayMs of delaysMs) {
     if (response.error || !resolvePadelSplitPendingError(response.data, response.status)) {
       return response;
@@ -9343,13 +9505,23 @@ async function requestPadelSplitCreateWithPendingPoll(
   params: PadelSplitPaymentParams,
   options: PadelSplitPendingPollOptions | null = null,
 ): Promise<ApiResult<unknown>> {
-  if (params.paymentMode !== "subscription") return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  const retryRequired = (): ApiResult<unknown> => ({ data: null, status: 409, error: {
+    status: 409, message: "Проверка этой попытки завершена. Нажмите кнопку создания игры ещё раз.",
+    raw: { code: "SPLIT_CREATE_RESULT_RETRY_REQUIRED" },
+  } });
+  if (params.paymentMode !== "subscription") {
+    if (options?.recoveryOnly) return retryRequired();
+    return requestPadelSplitPayment(splitRequest, baseUrl, params, options?.signal);
+  }
   const session = readAuthToken();
   const stopped = () => ({ data: null, status: 409, error: { status: 409,
     message: "Проверка остановлена. Откройте бронирования в личном кабинете.", raw: { code: "SPLIT_CREATE_RESULT_CANCELLED" } } });
   if (!session || options?.signal?.aborted) return stopped();
   const splitCreateAttempts = getSplitCreateAttempts();
-  const attempt = splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
+  const attempt = options?.recoveryOnly
+    ? { paymentRef: splitCreateAttempts.paymentRef(splitRequest.operationId), recoveryOnly: true }
+    : splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
+  if (!attempt.paymentRef) return retryRequired();
   params = { ...params, paymentRef: attempt.paymentRef };
   let response: ApiResult<unknown>;
   try {
@@ -9362,7 +9534,9 @@ async function requestPadelSplitCreateWithPendingPoll(
   }
   if (readAuthToken() !== session || options?.signal?.aborted) return stopped();
   if (!isAmbiguousSplitCreate(response)) {
-    if (response.error) splitCreateAttempts.complete(splitRequest.operationId);
+    if (response.error && !splitCreateAttempts.completeIfMatches(splitRequest.operationId, attempt.paymentRef)) {
+      return pendingSplitCreateResult(splitRequest.operationId);
+    }
     return response;
   }
   options?.onRecovery?.();
@@ -9868,6 +10042,8 @@ interface MasterServicePriceParams {
 }
 
 interface MasterServicePayParams extends MasterServicePriceParams {
+  openingSelection?: { paymentRef: string; signal: AbortSignal; available: () => Promise<boolean> };
+  scheduleCheckout?: { canSubmit: () => boolean; signal: AbortSignal };
   clientId?: string | null;
   clientPhone?: string | null;
   baseRedirectUrl?: string | null;
@@ -9900,6 +10076,10 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
     };
   }
 
+  const period = zavidovoPeriod(studioId, fromDate);
+  if (period === "closed") {
+    return { data: null as number | null, error: { status: 409, message: ZAVIDOVO_CLOSED }, status: 409 as ApiStatus };
+  }
   const explicitMasterServiceId = params.masterServiceId?.trim() || null;
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
@@ -9974,6 +10154,16 @@ export async function apiFetchMasterServicePrice(params: MasterServicePriceParam
     };
   }
 
+  if (period === "opening") {
+    const expected = zavidovoOpeningAmount(fromTime, toTime);
+    const service = zavidovoCourt(roomId);
+    const quote = service && isRecord(result.data) ? result.data[service] : null;
+    const actual = isRecord(quote) && (quote.to == null || quote.to === quote.from) ? quote.from : null;
+    if (masterServiceId !== "26c3e2b0-0269-4404-9a42-037d5d218a2b" || !service
+      || subServiceIds.length !== 1 || subServiceIds[0] !== service || expected === null || actual !== expected) {
+      return { data: null as number | null, error: { status: 409, message: ZAVIDOVO_UNCONFIRMED }, status: 409 as ApiStatus };
+    }
+  }
   const price =
     extractPriceAmountForSubServices(result.data, subServiceIds) ??
     extractPriceAmount(result.data);
@@ -10145,6 +10335,12 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     };
   }
 
+  const period = zavidovoPeriod(studioId, fromDate);
+  if (period === "closed" || (period === "opening" && promoCode)) {
+    const message = period === "closed" ? ZAVIDOVO_CLOSED : "При открытии Завидово промокоды не действуют.";
+    return { data: null as PaymentUrl | null, error: { status: 409, message }, status: 409 as ApiStatus };
+  }
+  const openingSession = period === "opening" ? readAuthToken() : null;
   const explicitMasterServiceId = params.masterServiceId?.trim() || null;
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
@@ -10216,6 +10412,9 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
   const toDateTimeLocal = toDateTimeWithOffset.slice(0, -6);
   const clientId = params.clientId?.trim() || null;
   let promoDiscountAmount: number | null = null;
+  if (period === "opening" && !clientId) {
+    return { data: null, error: { status: 409, message: ZAVIDOVO_UNCONFIRMED }, status: 409 as ApiStatus };
+  }
   if (clientId) {
     const discountsUrl =
       `${API_BASE}/end-user/api/v1/${TENANT_KEY}/promo/discounts`
@@ -10230,6 +10429,12 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
       discountsUrl,
       { method: "GET", auth: true, retries: 0 },
     );
+    if (period === "opening") {
+      const discounts = promoDiscountsResult.data;
+      if (promoDiscountsResult.error || !zavidovoNoDiscount(discounts)) {
+        return { data: null, error: { status: 409, message: ZAVIDOVO_UNCONFIRMED }, status: 409 as ApiStatus };
+      }
+    }
     if (!promoDiscountsResult.error && promoCode) {
       const promoSummary = extractPromoDiscountSummary(promoDiscountsResult.data);
       if (promoSummary) {
@@ -10238,6 +10443,49 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
     }
   }
 
+  const basePayUrl =
+    `${API_BASE}/end-user/api/v1/${TENANT_KEY}/products/master-services/${masterServiceId}/pay`;
+  const baseRedirectUrl =
+    params.baseRedirectUrl?.trim() ||
+    `${SUCCESS_URL}?PadlTerekhovo_date=${encodeURIComponent(fromDate)}&instanceName=PadlTerekhovo`;
+  const primaryPayPayload = {
+    subServiceIds,
+    studioId,
+    roomId,
+    trainers: { type: "NO_TRAINER" as const },
+    paymentMethod: "WIDGET",
+    baseRedirectUrl,
+    successUrl: baseRedirectUrl,
+    failUrl: baseRedirectUrl,
+    comment: null,
+    marketingAttribution: {},
+    timeFrom: fromDateTimeWithOffset,
+    timeTo: toDateTimeWithOffset,
+    ...(promoCode ? { promoCode } : {}),
+  };
+
+  if (params.scheduleCheckout && !params.scheduleCheckout.canSubmit()) {
+    return { data: null, error: { status: 409, message: "Условия оплаты изменились" }, status: 409 as ApiStatus };
+  }
+  if (period === "opening") {
+    const current = () => !!openingSession && readAuthToken() === openingSession
+      && !params.openingSelection?.signal.aborted && (params.scheduleCheckout?.canSubmit() ?? true);
+    return zavidovoCheckout({
+      paymentRef: params.openingSelection?.paymentRef ?? "",
+      studioId, roomId, clientId: clientId ?? "", from: fromDateTimeWithOffset, to: toDateTimeWithOffset,
+      rubles: latestPrice.data ?? 0, current,
+      available: params.openingSelection?.available ?? (async () => false),
+      lookup: preflight => rawRequest<unknown>("/lk/games/checkout/zavidovo/resolve", {
+        method: "POST", baseUrl: getServ2Origin() || "", auth: true, sessionCurrent: current,
+        cache: "no-store", retries: 0, redirect: "error", signal: AbortSignal.timeout(22000),
+        body: JSON.stringify({ studioId, roomId, clientId, preflight, from: fromDateTimeWithOffset, to: toDateTimeWithOffset }),
+      }),
+      submit: () => request<unknown>(basePayUrl, {
+        method: "POST", auth: true, sessionCurrent: current, retries: 0, redirect: "error", signal: AbortSignal.timeout(25000),
+        body: JSON.stringify(primaryPayPayload),
+      }),
+    });
+  }
   await request<unknown>(`${API_BASE}/end-user/api/v1/${TENANT_KEY}/messenger/bots`, {
     method: "GET",
     auth: true,
@@ -10262,39 +10510,20 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
         toDateTimeLocal,
       });
 
-  const basePayUrl =
-    `${API_BASE}/end-user/api/v1/${TENANT_KEY}/products/master-services/${masterServiceId}/pay`;
-  const baseRedirectUrl =
-    params.baseRedirectUrl?.trim() ||
-    `${SUCCESS_URL}?PadlTerekhovo_date=${encodeURIComponent(fromDate)}&instanceName=PadlTerekhovo`;
-  const primaryPayPayload = {
-    subServiceIds,
-    studioId,
-    roomId,
-    trainers: { type: "NO_TRAINER" as const },
-    paymentMethod: "WIDGET",
-    baseRedirectUrl,
-    successUrl: baseRedirectUrl,
-    failUrl: baseRedirectUrl,
-    comment: null,
-    marketingAttribution: {},
-    timeFrom: fromDateTimeWithOffset,
-    timeTo: toDateTimeWithOffset,
-    ...(promoCode ? { promoCode } : {}),
-  };
-
   const payResult = await request<unknown>(
     basePayUrl,
     {
       method: "POST",
       auth: true,
-      retries: 1,
+      retries: params.scheduleCheckout ? 0 : 1,
+      signal: params.scheduleCheckout?.signal,
       body: JSON.stringify(primaryPayPayload),
     },
   );
 
   if (payResult.error) {
-    if (oneTimeIds.length > 0) {
+    // A lost response is not proof that the booking failed.
+    if (period === "ordinary" && !params.scheduleCheckout && oneTimeIds.length > 0) {
       const primaryOneTimeId = oneTimeIds[0];
       const clientPhone = params.clientPhone?.trim() || null;
       const txPayloads: Record<string, unknown>[] = [
@@ -10420,6 +10649,11 @@ export async function apiPayMasterService(params: MasterServicePayParams) {
 
   return {
     data: {
+      // A master-service id is not a transaction id. Only use explicit transaction fields.
+      transactionId: isRecord(payResult.data)
+        ? pickString(payResult.data, ["transactionId", "transactionUuid"])
+          ?? pickSplitPaymentTransactionId(payResult.data.transaction) ?? undefined
+        : undefined,
       paymentUrl,
       toPay,
       bookingIds,
@@ -10447,6 +10681,9 @@ export async function apiFetchMasterServiceTimeslots(
   signal?.throwIfAborted();
   const explicitMasterServiceId = options.masterServiceId?.trim() || null;
   const studioId = options.studioId?.trim() || null;
+  if (zavidovoPeriod(studioId, date) === "closed") {
+    return { data: [] as GameTimeSlot[], error: { status: 409, message: ZAVIDOVO_CLOSED }, status: 409 as ApiStatus };
+  }
   const resolvedByStudio =
     ENABLE_MASTER_SERVICE_AUTO_DISCOVERY && !explicitMasterServiceId && studioId
       ? await resolveMasterServiceIdByStudio(studioId, signal)
@@ -10479,7 +10716,9 @@ export async function apiFetchMasterServiceTimeslots(
     isUuidLike(value),
   );
   const explicitPreferredSubServiceId = options.preferredSubServiceId?.trim() || null;
-  const cachedPreferredSubServiceId = studioId
+  const pinnedFormat = studioId === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9"
+    && (explicitPreferredIds.length > 0 || explicitPreferredSubServiceId);
+  const cachedPreferredSubServiceId = studioId && !pinnedFormat
     ? (masterServiceStudioPreferredSubServiceCache.get(cacheKey) ?? null)
     : null;
   const preferredSubServiceIds = uniqueIds([
@@ -10529,7 +10768,11 @@ export async function apiFetchMasterServiceTimeslots(
     };
   }
 
-  const items = extractMasterServiceTimeslotItems(result.data);
+  const items = extractMasterServiceTimeslotItems(result.data).filter(item => {
+    if (studioId !== "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9") return true;
+    return isRecord(item) && item.studioId === studioId && typeof item.timeFrom === "string"
+      && item.timeFrom.startsWith(date + "T") && (item.date == null || item.date === date);
+  });
   let parsed = items
     .map((item, index) => normalizeMasterServiceTimeslot(item, index))
     .filter((item): item is GameTimeSlot => item !== null);
@@ -10548,6 +10791,14 @@ export async function apiFetchMasterServiceTimeslots(
     parsed = parsed.filter((slot) => roomSet.has(slot.roomId));
   }
 
+  if (studioId === "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9") {
+    parsed = parsed.flatMap(slot => {
+      const service = zavidovoCourt(slot.roomId);
+      if (!service || !preferredSubServiceIds.includes(service)
+        || (slot.subServiceIds.length && !slot.subServiceIds.includes(service))) return [];
+      return [{ ...slot, subServiceIds: [service] }];
+    });
+  }
   const unique = new Map<string, GameTimeSlot>();
   parsed.forEach((slot) => {
     const key = `${slot.date ?? date}-${slot.roomId}-${slot.time}`;
@@ -10627,12 +10878,18 @@ export async function apiFetchSubscriptionPricePreview(
   return result;
 }
 
-export async function apiFetchSubscriptioName(subId: string, _phone: string): Promise<ApiResult<SubscriptionName>> {
+export async function apiFetchSubscriptioName(
+  subId: string, _phone: string, options: { requireProductId?: boolean } = {},
+): Promise<ApiResult<SubscriptionName>> {
   return readSubscriptionSnapshot<SubscriptionName>({
-    key: JSON.stringify(["name", subId, API_BASE, TENANT_KEY, SERV2, SERV2_FALLBACK, IS_DEV_RELEASE_CHANNEL]),
+    key: JSON.stringify([options.requireProductId ? "product-identity" : "name", subId, API_BASE, TENANT_KEY,
+      SERV2, SERV2_FALLBACK, IS_DEV_RELEASE_CHANNEL]),
     token: readAuthToken(),
     currentToken: readAuthToken,
-    sanitize: sanitizeSubscriptionName,
+    sanitize: value => {
+      const metadata = sanitizeSubscriptionName(value);
+      return options.requireProductId && !metadata?.productId ? null : metadata;
+    },
     load: () => fetchSubscriptionName(subId),
   });
 }
@@ -10726,11 +10983,28 @@ export async function apiBuySubscroption(
     /** Non-idempotent promo purchases must not retry an ambiguous create. */
     retries?: 0 | 1;
     promoCode?: string | null;
+    expectedAmountMinor?: number;
   } = {},
 ) {
   const successUrl = options.successUrl?.trim() || options.baseRedirectUrl?.trim() || SUCCESS_URL;
   const failUrl = options.failUrl?.trim() || options.baseRedirectUrl?.trim() || FAIL_URL;
   const baseRedirectUrl = options.baseRedirectUrl?.trim() || successUrl;
+
+  if (subscroptionId.trim().toLowerCase() === RA_BOOST_PRODUCT_ID) {
+    // The server derives the buyer and product and owns the only create
+    // request for this product in LK. A failed gate has no direct fallback.
+    return request<PaymentUrl>(`${new URL(SERV2).origin}/lk/subscriptions/ra-boost/purchase`, {
+      method: "POST",
+      auth: true,
+      retries: 0,
+      redirect: "error",
+      body: JSON.stringify({
+        amountMinor: options.expectedAmountMinor,
+        returnUrl: successUrl,
+        ...(options.promoCode?.trim() ? { promoCode: options.promoCode.trim() } : {}),
+      }),
+    });
+  }
 
   return request<PaymentUrl>(
     `${API_BASE}/end-user/api/v1/${TENANT_KEY}/transactions`,
@@ -10979,6 +11253,7 @@ function normalizeTournamentSubscriptionConfirmResult(
     failed: data.failed === true || normalizedStatus.includes("FAIL"),
     paymentUrl: extractPaymentUrl(data),
     expiresAt: pickString(data, ["expiresAt", "paymentExpiresAt", "paymentDueDate"]),
+    toPayMinor: pickNumeric(data, ["toPayMinor"]),
     checkoutReset: data.checkoutReset ?? null,
     updatedAt: pickString(data, ["updatedAt"]),
   };

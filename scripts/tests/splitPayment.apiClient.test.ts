@@ -323,6 +323,15 @@ test("subscription create recovers with GET while join retains its existing idem
   }
 });
 
+test("the confirmed Residency JOIN gets longer to wait without changing the payment payload", () => {
+  const payment = extractFunctionBlock("async function requestPadelSplitPayment");
+  const payload = extractFunctionBlock("function buildPadelSplitPaymentPayload");
+  assert.match(payment, /joinQuoteProductId === RESIDENCY_PRODUCT_ID/);
+  assert.match(payment, /\/split\/join\?/);
+  assert.match(payment, /PADEL_RESIDENCY_JOIN_TIMEOUT_MS : PADEL_SPLIT_SUBSCRIPTION_TIMEOUT_MS/);
+  assert.doesNotMatch(payload, /joinQuoteProductId/);
+});
+
 type SplitPollResult = {
   data: unknown;
   error: unknown;

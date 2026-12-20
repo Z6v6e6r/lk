@@ -1,7 +1,8 @@
 import { isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, PADEL_KIDS_PRODUCT_ID, resolvePadelKidsVisits } from "../../src/utils/kidsTrainingSubscriptions.ts";
-import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
+import { prefetchEventDiscount } from "../../src/lk-pilot/prefetchEventDiscount.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -15,6 +16,9 @@ import {
   normalizeGroupSchedulePromoCode,
 } from "../../src/utils/groupSchedulePromo.ts";
 import { isTrialGroupTraining, trialGroupCheckoutOperationId } from "../../src/utils/trialGroupTraining.ts";
+import {
+  beginGroupVisit, endGroupVisit, forgetGroupVisit, matchGroupVisit, pendingGroupVisit, rememberGroupVisit,
+} from "../../src/utils/groupVisitConfirmation.ts";
 import { getGroupScheduleOwnedSubscriptions } from "../../src/utils/groupScheduleOwnedPacks.ts";
 import { hasGroupTrainingSubscriptionEvidence } from "../../src/utils/groupScheduleSubscriptionOffer.ts";
 import { resolveSubscriptionUsageDisplay } from "../../src/utils/subscriptionValidity.ts";
@@ -63,7 +67,7 @@ const residentOffer = {
 const completeOwnedList = (content = []) => ({ content, last: true, totalElements: content.length, number: 0 });
 
 function checkoutReader(name, failed, extraExercise = {}, sellable = [product()], resolveTournamentCustomPricing = () => null,
-  ownership = { data: completeOwnedList(), error: null, status: 200 }) {
+  ownership = { data: completeOwnedList(), error: null, status: 200 }, overrides = {}) {
   const calls = [];
   const ownedReads = [];
   const exercise = { id: training.id, availableClientSubscriptions: [product("client-subscription", "owned-pack")],
@@ -83,7 +87,7 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     isRecord: value => Boolean(value && typeof value === "object"),
     pickNestedRecord: () => null,
     pickString: () => null,
-    resolveTournamentCustomPricing, isChildTournamentExercise, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
+    resolveTournamentCustomPricing, oneTimeTournamentDirection, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
     RESIDENCY_PRODUCT_ID, confirmsNoOwnedResidency, isResidentDayMembershipOffer,
     readAuthToken: () => "fixture-session",
     apiFetchSubscriptions: async options => { ownedReads.push(options); return ownership; },
@@ -94,12 +98,19 @@ function checkoutReader(name, failed, extraExercise = {}, sellable = [product()]
     extractItems: value => value,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     resolveClientSubscriptionProductNames: async items => items,
+    selectTournamentVivaOwnBooking: () => null, isSpanishTrainingExercise: () => false,
+    isTopokratyExercise: () => false, prefetchEventDiscount,
+    ...overrides,
   };
   const declarations = [
-    "readVivaTournamentSubscriptionProducts", "readResidentDayMembershipOffer", "canOfferNewResidentDayMembership", name,
+    "readVivaTournamentSubscriptionProducts", "readResidentDayMembershipOffer", "canOfferNewResidentDayMembership",
+    "startVivaCheckoutReads", "fetchTournamentVivaMyBooking", name,
   ].map(id => find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === id)
     .getText(api).replace(/^export /, "")).join("\n");
-  return { read: evaluate(`(() => { ${declarations}; return ${name}; })()`, dependencies), calls, ownedReads };
+  const methods = evaluate(`(() => { ${declarations}; return {
+    read: ${name}, start: startVivaCheckoutReads, booking: fetchTournamentVivaMyBooking,
+  }; })()`, dependencies);
+  return { ...methods, calls, ownedReads };
 }
 
 test("partial and total tariff failures remain visible without dropping owned visits or successful sources", async () => {
@@ -133,6 +144,24 @@ test("child tournament checkout preserves the paid tariff and omits subscription
     assert.deepEqual(result.data.subscriptions, []);
     assert.deepEqual(result.data.tariffErrors, []);
     assert.equal(calls.some(call => call.url.includes("/products/subscriptions?")), false);
+  }
+});
+
+test("New Year checkout offers only Viva one-time payment and never requests a discount", async () => {
+  for (const name of ["apiFetchTournamentVivaCheckout", "apiFetchTournamentVivaPublicCheckout"]) {
+    const { read, calls, ownedReads } = checkoutReader(name, [], { direction: { id: "7583" }, type: { id: 839 } },
+      [residentOffer], () => assert.fail("custom pricing must not override this direction"));
+    const result = await read(training.id, {
+      pilotDiscountPreview: { kind: "TOURNAMENT", signal: new AbortController().signal },
+    });
+    assert.equal(result.error, null);
+    assert.deepEqual(result.data.oneTimes, [product()]);
+    assert.deepEqual(result.data.purchasedProducts, []);
+    assert.deepEqual(result.data.clientSubscriptions, []);
+    assert.deepEqual(result.data.subscriptions, []);
+    assert.equal(result.data.discountPreview, undefined);
+    assert.equal(calls.some(call => call.url.includes("/products/subscriptions?")), false);
+    assert.deepEqual(ownedReads, []);
   }
 });
 
@@ -193,7 +222,7 @@ test("Resident Day purchase rechecks ownership, catalog, session and the provide
     let catalogReads = 0;
     const create = evaluate(node.getText(api).replace(/^export /, ""), {
       TRIAL_GROUP_CHECKOUT_ENABLED: false, isSpanishTrainingExercise: () => false, isTopokratyExercise: () => false,
-      isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isResidentDayMembershipOffer,
+      isKidsAcademyTraining, oneTimeTournamentDirection, isResidentDayTournament, isResidentDayMembershipOffer,
       readAuthToken: () => session,
       canOfferNewResidentDayMembership: async () => scenario !== "owned",
       readVivaTournamentSubscriptionProducts: async () => {
@@ -317,9 +346,9 @@ function paymentOptions(overrides = {}) {
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   return evaluate(expression.expression.getText(page), {
     subscriptionUsageShadowEnabled: false, registrationLoading: false, isRegistered: false,
-    trialBookingBlocked: false, checkout: current, selectedTraining: training,
+    trialBookingBlocked: false, awaitingVisit: false, detailLoading: false, checkout: current, selectedTraining: training,
     ownedOneTimes: evaluate(owned.initializer.getText(page), { checkout: current }),
-    ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
+    pricePanel: { current: null }, priceLoadFailed: false, ownedSubscriptions: [], purchasableProducts: current.oneTimes, discountPending: false, discountError: null,
     actionLoading: false, promoLoading: false, appliedPromo: null, currentDiscountQuotes: [],
     patriotsTournamentSelected: false, shouldShowSubscriptionPurchaseLink: false,
     shouldShowGroupSchedulePromoSection: true, isGroupSchedulePromoExpanded: true,
@@ -332,6 +361,10 @@ function paymentOptions(overrides = {}) {
     ...overrides,
   });
 }
+
+test("a ready quote cannot expose payment options before the full training detail", () => {
+  assert.equal(paymentOptions({ detailLoading: true }), false);
+});
 
 test("training purchase offers show RA Boost duration and Energy visits", () => {
   const raBoost = {
@@ -395,13 +428,20 @@ test("tariff error alert retries reads, and failed tariffs are not reported as a
     && node.expression.getText(page).startsWith("!subscriptionUsageShadowEnabled && !registrationLoading")
     && node.expression.getText(page).includes("checkoutLoadError"));
   for (const checkoutLoadError of [null, "Не удалось получить способы записи."]) {
+    const pricePanel = { current: null };
+    const flag = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "priceLoadFailed");
+    const priceLoadFailed = evaluate(flag.initializer.getText(page), {
+      checkoutLoadError, selectedId: current.exercise.id, checkout: checkoutLoadError ? null : current,
+    });
+    assert.equal(priceLoadFailed, true);
     const calls = [];
     const tree = evaluate(expression.expression.getText(page), {
-      subscriptionUsageShadowEnabled: false, registrationLoading: false, checkoutLoadError,
+      pricePanel, priceLoadFailed, subscriptionUsageShadowEnabled: false, registrationLoading: false, checkoutLoadError,
       checkout: current, selectedTraining: training, actionLoading: false,
       loadRegistrationState: value => calls.push(value),
     });
     assert.match(renderToStaticMarkup(tree), /role="alert"/);
+    assert.equal(tree.props.ref, pricePanel);
     elements(tree, "button")[0].props.onClick();
     assert.deepEqual(calls, [training]);
   }
@@ -411,7 +451,9 @@ test("booking callback forwards the promo unchanged and cannot bypass trial elig
   for (const blocked of [false, true]) {
     const calls = [];
     const complete = callback("completeRegistration", {
-      subscriptionUsageShadowEnabled: false, selectedId: training.id,
+      admissionRef: { current: { detail: training } }, checkLevel: async () => true,
+      subscriptionUsageShadowEnabled: false, selectedId: training.id, registrationRequestIdRef: { current: 1 },
+      pendingGroupVisit: () => null, beginGroupVisit, endGroupVisit,
       TRIAL_GROUP_CHECKOUT_ENABLED: true, isTrialGroupTraining: () => true,
       trialBookingBlocked: blocked, trialEligibilityKey: `${profile.id}:${training.id}`,
       currentTrialEligibility: { message: "fixture denial" },
@@ -434,7 +476,7 @@ test("actual trial transaction preserves the promo and owned visit source throug
   for (const source of ["one-time", "client-one-time"]) {
     const calls = [];
     const create = evaluate(node.getText(api).replace(/^export /, ""), {
-      isSpanishTrainingExercise: () => false, isKidsAcademyTraining, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: true,
+      isSpanishTrainingExercise: () => false, isKidsAcademyTraining, oneTimeTournamentDirection, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: true,
       createVivaPaymentWatcher: async () => ({ close() {} }),
       buildTournamentPaymentReturnUrls: () => ({ successUrl: null, failUrl: null }),
       buildTournamentVivaTransactionPayload: () => ({}),
@@ -472,7 +514,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
     "isRecord", "pickString", "pickNumber", "pickNestedRecord", "pickFirstArray", "extractItems",
     "normalizeCost", "normalizeVivaProduct", "normalizeVivaProducts", "collectComparableIds",
     "collectExerciseTypeIds", "isClientSubscriptionActive", "filterClientSubscriptionsForExercise",
-    "apiFetchTournamentVivaCheckout",
+    "startVivaCheckoutReads", "apiFetchTournamentVivaCheckout",
   ].map(name => find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === name)
     .getText(api).replace(/^export /, "")).join("\n");
   const read = evaluate(`(() => { ${declarations}; return apiFetchTournamentVivaCheckout; })()`, {
@@ -484,7 +526,7 @@ function subscriptionCheckoutReader(availableClientSubscriptions, exerciseOverri
       const data = url.endsWith("/profile") ? profile : url.includes("/exercises/") ? exercise : [];
       return { data, error: null, status: 200 };
     },
-    resolveTournamentCustomPricing: () => null, isChildTournamentExercise, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
+    resolveTournamentCustomPricing: () => null, oneTimeTournamentDirection, isResidentDayTournament, isKidsAcademyTraining, isPadelKidsProduct,
     needsPadelKidsIdentity, resolvePadelKidsVisits,
     resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     resolveClientSubscriptionProductNames: async items => items.map(item => ({
@@ -656,7 +698,7 @@ test("kids training transaction rejects stale adult discounts and keeps the orig
   const node = find(api, item => ts.isFunctionDeclaration(item) && item.name?.text === "apiCreateTournamentVivaTransaction");
   const writes = [];
   const create = evaluate(node.getText(api).replace(/^export /, ""), {
-    isKidsAcademyTraining, isPadelKidsProduct, isChildTournamentExercise,
+    isKidsAcademyTraining, isPadelKidsProduct, oneTimeTournamentDirection,
     isSpanishTrainingExercise: () => false, TRIAL_GROUP_CHECKOUT_ENABLED: false,
     API_BASE: "https://fixture.invalid", TENANT_KEY: "fixture",
     createVivaPaymentWatcher: async () => ({ close() {} }),
@@ -687,4 +729,289 @@ test("kids training transaction rejects stale adult discounts and keeps the orig
     { exerciseId: training.id, productId: product().id, source: "one-time", promoCode: "FIXTURE-PROMO" },
     { visit: "fixture-kids-visit" },
   ]);
+});
+
+test("New Year card ignores old subscription tags, discounts and skin prices", () => {
+  const signup = parse("src/components/tournament-signup/TournamentSignupPage.tsx");
+  const card = find(signup, item => ts.isFunctionDeclaration(item) && item.name?.text === "toCommunityTournamentCard");
+  const render = evaluate(card.getText(signup), {
+    oneTimeTournamentDirection, getTournamentStationLabel: () => "Клуб", formatClock: () => "",
+    resolveTournamentCardPriceLabel: () => assert.fail("stale skin price"),
+  });
+  const oldPrice = { triggerLabel: "Скидка 50%", rows: [] };
+  const oldOffer = { id: "summer", label: "Абонемент", value: "500 ₽" };
+  const model = render({ raw: { gameId: "7583", exerciseTypeId: "839" } }, oldPrice, true, true, oldOffer, null);
+  assert.equal(model.priceLabel, "Разовая оплата");
+  assert.equal(model.pricePopover, null);
+  assert.equal(model.pricePopoverLoading, false);
+  assert.equal(model.hasFriendlySubscriptionTag, false);
+  assert.equal(model.summerSubscriptionOffer, null);
+  const regular = render({ raw: { directionId: 2617 } }, oldPrice, false, true, oldOffer, null);
+  assert.equal(regular.pricePopover, oldPrice);
+  assert.equal(regular.summerSubscriptionOffer, oldOffer);
+});
+
+test("New Year promo preview does not contact Viva", async () => {
+  const preview = find(api, item => ts.isFunctionDeclaration(item) && item.name?.text === "apiPreviewTournamentVivaTransaction");
+  const read = evaluate(preview.getText(api).replace(/^export /, ""), {
+    oneTimeTournamentDirection, request: () => assert.fail("unexpected provider request"),
+  });
+  const result = await read({ product: product(), exercise: { directionId: "7583" }, promoCode: "FIXTURE-PROMO" });
+  assert.equal(result.status, 409);
+});
+
+const visit = { clientId: profile.id, exerciseId: training.id, subscriptionId: "trial-instance" };
+const weekly = { ...product("client-subscription", visit.subscriptionId), type: "SUBSCRIPTION",
+  name: "РА пробная неделя", raw: { clientSubscriptionId: visit.subscriptionId, visitsLeft: 3 } };
+const ownVisit = { id: "fixture-booking", exercise: { id: training.id }, client: profile,
+  clientSubscriptionId: weekly.id, paymentType: "SUBSCRIPTION", isCancelled: false };
+
+test("trial week gives one owned action, no upsell, no booking action when exhausted or pending", () => {
+  const ownedSubscriptions = getGroupScheduleOwnedSubscriptions([weekly], []);
+  assert.deepEqual(ownedSubscriptions, [weekly]);
+  const html = renderToStaticMarkup(paymentOptions({ ownedSubscriptions, proTrainingSelected: false,
+    resolveSubscriptionUsageDisplay, shouldShowSubscriptionPurchaseLink: !hasGroupTrainingSubscriptionEvidence([weekly], []) }));
+  assert.match(html, /РА пробная неделя/);
+  assert.doesNotMatch(html, /БЕСПЛАТНО по подписке/);
+  assert.deepEqual(getGroupScheduleOwnedSubscriptions([{ ...weekly, raw: { visitsLeft: 0 } }], []), []);
+  assert.equal(paymentOptions({ ownedSubscriptions, awaitingVisit: true }), false);
+});
+
+test("only one active booking for this exercise and subscription can confirm a visit", () => {
+  assert.equal(matchGroupVisit([ownVisit], visit), ownVisit);
+  assert.ok(matchGroupVisit([{ id: "direct", exerciseId: training.id, subscription: { id: weekly.id } }], visit));
+  for (const change of [{ client: { id: "other" } }, { clientId: "other" }, { exerciseId: "other" },
+    { clientSubscriptionId: "other" }, { clientSubscription: { id: "other" } }, { id: "" },
+    { bookingId: "other" }, { isCancelled: true }, { canceled: true }, { cancellationDate: "yesterday" },
+    { archived: true }, { status: "CANCELLED" }, { bookingStatus: "WAITLIST" }, { status: "PENDING" },
+    { paid: false }, { settled: false }, { paymentType: "CARD" }, { exercise: { id: training.id, cancelled: true } }]) {
+    assert.equal(matchGroupVisit([{ ...ownVisit, ...change }], visit), null, JSON.stringify(change));
+  }
+  assert.equal(matchGroupVisit([ownVisit, ownVisit], visit), null);
+  assert.equal(matchGroupVisit([], visit), null);
+});
+
+test("group visit issues one POST and binds the pending result to this attempt, excluding uncertain payment", async () => {
+  const fn = find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === "apiCreateTournamentVivaBookingFromSubscription");
+  for (const variant of ["valid", "other-exercise", "other-attempt", "payment", "charge", "denied"]) {
+    let calls = 0;
+    const book = evaluate(fn.getText(api), {
+      resolveSubscriptionCategoryDailyLimitDateFromEvent: () => null,
+      resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
+      pickSubscriptionLookupId: raw => raw.clientSubscriptionId,
+      getTournamentSubscriptionRejoinTracker: () => ({ resolve: id => id, rememberReleased() {} }),
+      getServ2Origin: () => "https://fixture.invalid",
+      pickString: (row, keys) => keys.map(k => row?.[k]).find(Boolean),
+      isRecord: value => value && typeof value === "object",
+      normalizeConfirmedSubscriptionBookingPayment: () => null,
+      request: async (url, options) => {
+        calls++;
+        assert.equal(options.method, "POST");
+        assert.equal(options.retries, 0);
+        assert.equal(JSON.parse(options.body).clientSubscriptionId, weekly.id);
+        if (variant === "denied") return { status: 409, error: { status: 409 } };
+        if (variant === "payment") return { status: 201, data: { state: "CONFIRMED", bookingId: "existing", toPayMinor: 100 } };
+        return { status: 202, data: { ok: true, state: "PENDING_CONFIRMATION",
+          ...(variant === "charge" ? { toPayMinor: 100 } : {}),
+          operationId: variant === "other-attempt" ? "other" : new URL(url, "https://fixture.invalid").searchParams.get("operationId"),
+          exerciseId: variant === "other-exercise" ? "other" : training.id } };
+      },
+    });
+    const result = await book({ clientId: profile.id, exerciseId: training.id, product: weekly, groupVisitReadback: true });
+    assert.equal(calls, 1);
+    assert.deepEqual(result.pendingVisit, variant === "valid" ? visit : undefined);
+    if (variant !== "valid") assert.ok(result.error);
+  }
+});
+
+test("readback uses fresh authenticated GETs and rejects changed identity or payment uncertainty", async () => {
+  const fn = find(api, node => ts.isFunctionDeclaration(node) && node.name?.text === "apiReadGroupVisit");
+  for (const variant of ["ok", "changed", "foreign", "failed", "unpaid", "link"]) {
+    const calls = [];
+    let session = "initial";
+    const read = evaluate(fn.getText(api).replace(/^export /, ""), {
+      TENANT_KEY: "fixture", readAuthToken: () => session, matchGroupVisit, extractItems: data => data.content,
+      readVivaPaymentPaidState: () => variant === "unpaid" ? false : null,
+      extractPaymentUrl: () => variant === "link" ? "https://fixture.invalid/pay" : null,
+      normalizeVivaOwnBookingRegistration: row => ({ status: "REGISTERED", bookingId: row.id }),
+      request: async (path, options) => {
+        calls.push(path);
+        assert.equal(options.method, "GET");
+        assert.equal(options.cache, "no-store");
+        assert.equal(options.auth, true);
+        if (path.endsWith("/profile")) return { status: 200, data: variant === "foreign" ? { id: "other" } : profile };
+        if (variant === "changed") session = "other";
+        return { status: variant === "failed" ? 503 : 200, data: { content: [ownVisit] } };
+      },
+    });
+    const result = await read(visit, new AbortController().signal);
+    assert.equal(result?.bookingId, variant === "ok" ? ownVisit.id : undefined);
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].endsWith("/bookings?size=1000"));
+  }
+});
+
+test("double click and reopening a pending group visit cannot submit a second booking", async () => {
+  let calls = 0;
+  let finish;
+  const submitted = new Promise(resolve => { finish = resolve; });
+  const complete = callback("completeRegistration", {
+    admissionRef: { current: { detail: training } }, checkLevel: async () => true,
+    subscriptionUsageShadowEnabled: false, selectedId: training.id, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+    registrationRequestIdRef: { current: 1 }, isGroupScheduleTournament: () => false,
+    beginGroupVisit, endGroupVisit, pendingGroupVisit, rememberGroupVisit,
+    setDetailError() {}, setActionLoading() {}, setActionMessage() {}, setPendingVisit() {},
+    buildPaymentReturnUrls: () => ({}), apiCreateTournamentVivaTransaction: async params => {
+      calls++;
+      assert.equal(params.groupVisitReadback, true);
+      return submitted;
+    },
+  });
+  const first = complete(training, checkout(), weekly);
+  await complete(training, checkout(), weekly);
+  await complete(training, checkout(), product("one-time"));
+  finish({ status: 202, pendingVisit: visit });
+  await first;
+  await complete(training, checkout(), product("one-time"));
+  await complete(training, checkout(), weekly);
+  assert.equal(calls, 1);
+  assert.equal(pendingGroupVisit("other", training.id), null);
+  assert.equal(pendingGroupVisit(profile.id, "other"), null);
+  forgetGroupVisit(visit);
+  assert.equal(pendingGroupVisit(profile.id, training.id), null);
+});
+
+test("group booking and checkout share one profile and exercise per opening, not across exercises", async () => {
+  const { start, booking, read, calls } = checkoutReader("apiFetchTournamentVivaCheckout", []);
+  const controller = new AbortController();
+  const reads = start(training.id, controller.signal);
+  await Promise.all([booking(training.id, { reads }), read(training.id, { reads })]);
+  assert.equal(calls.filter(call => call.url.endsWith("/profile")).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith("/exercises/" + training.id)).length, 1);
+  assert.equal(calls.length, 6);
+  assert.ok(calls.every(call => call.options.signal === controller.signal));
+  await read("another-training", { reads });
+  assert.equal(calls.filter(call => call.url.endsWith("/profile")).length, 2);
+  assert.ok(calls.some(call => call.url.endsWith("/exercises/another-training")));
+});
+
+test("group quote waits for cold product identity, overlaps tariffs and stops on close", async () => {
+  for (const close of [false, true]) {
+    const names = Promise.withResolvers();
+    const tariffs = Promise.withResolvers();
+    const controller = new AbortController();
+    const events = [];
+    const { read, start } = checkoutReader("apiFetchTournamentVivaCheckout", [], {}, [], undefined, undefined, {
+      request: async url => {
+        if (url.includes("/products/")) { events.push("tariff"); return tariffs.promise; }
+        return { data: url.endsWith("/profile") ? profile : { id: training.id }, status: 200 };
+      },
+      resolveClientSubscriptionProductNames: () => { events.push("names"); return names.promise; },
+      apiFetchGroupSubscriptionDiscounts: async () => { events.push("quote"); return { data: { quotes: [] } }; },
+    });
+    const checkout = read(training.id, { reads: start(training.id, controller.signal),
+      pilotDiscountPreview: { kind: "GROUP_TRAINING", signal: controller.signal } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ["names", "tariff", "tariff"]);
+    if (close) controller.abort();
+    names.resolve([]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(events.filter(item => item === "quote").length, close ? 0 : 1);
+    tariffs.resolve({ data: [], status: 200 });
+    const result = await checkout;
+    if (!close) {
+      const quote = await result.data.discountPreview.read(new AbortController().signal);
+      assert.deepEqual(quote.data.quotes, []);
+      assert.equal(events.filter(item => item === "quote").length, 1);
+    }
+  }
+});
+
+test("equivalent list and detail objects keep one registration context, material changes invalidate it", () => {
+  const variable = name => find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === name);
+  const key = detail => evaluate(variable("registrationKey").initializer.getText(page), {
+    selectedId: training.id, selectedDetail: detail, isKidsAcademyTraining,
+    spanishTrainingSelected: false, proTrainingSelected: false, topokratyTrainingSelected: false,
+    findTournamentSkinPriceLabel: raw => raw.skinPriceLabel,
+  });
+  const original = key(training);
+  assert.ok(original);
+  assert.equal(key({ ...training, raw: {}, clientsCount: 1 }), original);
+  for (const change of [{ directionId: 2 }, { timeFrom: "18:00" }, { inBooking: true },
+    { status: "FULL" }, { raw: { skinPriceLabel: "2500" } }]) {
+    assert.notEqual(key({ ...training, ...change }), original);
+  }
+  assert.equal(key({ ...training, id: "another" }), null);
+  const deps = variable("loadList").initializer.arguments[1].elements.map(item => item.getText(page));
+  assert.ok(!deps.includes("selectedId"), "opening a card must not refetch the schedule");
+  const effect = find(page, node => ts.isCallExpression(node) && node.expression.getText(page) === "useEffect"
+    && node.arguments[0].getText(page).includes("openRegistration()"));
+  const triggers = effect.arguments[1].elements.map(item => item.getText(page));
+  assert.ok(triggers.includes("registrationKey") && triggers.includes("phone") && !triggers.includes("selectedDetail"));
+});
+
+test("schedule drops a late tournament payment on B and can resume the acknowledged booking on A", async () => {
+  const event = { ...training, id: "event-A", directionId: 5280, typeId: 1013,
+    timeFrom: "2027-01-03T11:00:00Z", timeTo: "2027-01-03T13:00:00Z" };
+  const bookingId = "fixture-booking";
+  const quote = { actorClientId: profile.id, exerciseId: event.id, fprV5QuoteDigest: "sha256:" + "5".repeat(64) };
+  const registration = { status: "PAYMENT_PENDING", bookingId, paymentUrl: null };
+  const selected = checkout({ exercise: { id: event.id } });
+  const window = { location: { href: "fixture" } };
+  const registrationRequestIdRef = { current: 1 };
+  let finish;
+  const delayed = new Promise(resolve => { finish = resolve; });
+  let fprResume = null;
+  let session = "fixture-session";
+  const calls = [];
+  const noop = () => {};
+  const deps = {
+    registrationRequestIdRef, registrationControllerRef: { current: null }, admissionRef: { current: { detail: event } },
+    actionLoading: false, registrationLoading: false, selectedId: event.id, isAuthenticated: true, isRestoringSession: false,
+    subscriptionUsageShadowEnabled: false, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+    startVivaCheckoutReads: () => ({}), isGroupScheduleTournament: () => true, getLkPilotAssetBase: () => null,
+    isTrialGroupTraining: () => false, checkLevel: async () => true, beginGroupVisit, endGroupVisit, pendingGroupVisit: () => null,
+    readAuthToken: () => session, tournamentPaymentSessionIdentity: token => token,
+    canPayTournamentPending: () => false, setRegistration: noop, setActionLoading: noop, setCheckout: noop,
+    setPendingVisit: noop, setRegistrationLoading: noop, setCheckoutLoadError: noop, setDetailError: noop,
+    setActionMessage: noop, setFprResume: value => { fprResume = value; }, buildPaymentReturnUrls: () => ({}),
+    apiFetchTournamentVivaCheckout: async () => ({ data: selected }),
+    apiFetchTournamentVivaMyRegistration: async (id, opts) => {
+      assert.equal(id, event.id);
+      assert.equal(opts.checkTwoHourTournamentPayment, true);
+      return { data: registration };
+    },
+    apiCreateTournamentVivaTransaction: async () => { calls.push("start"); return delayed; },
+    apiFindTournamentFprContinuation: async (id, booking) => {
+      assert.deepEqual([id, booking], [event.id, bookingId]);
+      calls.push("status");
+      return quote;
+    },
+    apiContinueTournamentFprPayment: async (id, booking, original) => {
+      assert.deepEqual([id, booking, original], [event.id, bookingId, quote]);
+      calls.push("resume");
+      return { data: { bookingId, paymentUrl: "https://pay.vivacrm.ru/fixture" } };
+    },
+    checkout: selected, registration, window,
+  };
+  const loadRegistrationState = callback("loadRegistrationState", deps);
+  const start = callback("completeRegistration", { ...deps, loadRegistrationState });
+  const inflight = start(event, selected, { ...product("client-subscription"), tournamentDiscountQuote: quote });
+  await Promise.resolve();
+  assert.deepEqual(calls, ["start"]);
+  registrationRequestIdRef.current++;
+  finish({ data: { bookingId, paymentUrl: "https://pay.vivacrm.ru/stale" } });
+  await inflight;
+  assert.equal(window.location.href, "fixture");
+  await loadRegistrationState(event);
+  assert.equal(fprResume.bookingId, bookingId);
+  const resume = callback("resumeTournamentPayment", { ...deps, fprResume, loadRegistrationState });
+  await resume({ ...event, id: "event-B" });
+  session = "another-session";
+  await resume(event);
+  assert.deepEqual(calls, ["start", "status"]);
+  session = "fixture-session";
+  await resume(event);
+  assert.deepEqual(calls, ["start", "status", "resume"]);
+  assert.equal(window.location.href, "https://pay.vivacrm.ru/fixture");
 });

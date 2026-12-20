@@ -267,3 +267,71 @@ test('Orbit recovery accepts both issued prices only for a provider-confirmed ex
   }
  }
 });
+
+test('sub_hab proof uses exact product, owner and amount for each direct price, including coupons', () => {
+ const products = [
+  tools.DCR_PRODUCT, tools.DCR_RA_PRODUCT, '4037a3a3-e551-4f9a-a9db-1410e46b8635',
+  'aa5f492e-17d1-4f02-be28-16dad1660f84', 'dfa72adf-233b-4285-8d69-e5eab4234fbe',
+ ];
+ const settings = { LK1_SUB_HAB_CHECKOUT_RECOVERY: 'true', VIVA_SERVICE_USERNAME: 'fixture', VIVA_SERVICE_PASSWORD: 'fixture' };
+ const runners = Object.fromEntries(['prepare', 'resolve', 'router'].map(kind =>
+  [kind, new Function('msg', 'env', 'Buffer', 'context', liveOrbitRecoveryPrefix(kind, config))]));
+ const runStage = (kind, msg, env = settings) => runners[kind](msg, { get: key => env[key] }, Buffer,
+  { get: () => undefined, set: () => {} });
+ const acknowledge = new Function('msg', fs.readFileSync(new URL('../nodered_direct_checkout_recovery_nodes/orbit_archive_ack.js', import.meta.url), 'utf8'));
+ for (const productId of products) {
+  const request = incoming({ directCheckoutRecoveryVersion: 4, transactionId: id, productId, amountMinor: 75000, includeLink: true });
+  assert.equal(runStage('prepare', request, {})[1].statusCode, 400);
+  const prepared = runStage('prepare', request)[0];
+  const profile = runStage('resolve', {...prepared, payload: []})[0];
+  const token = runStage('router', reply(profile, { id: client, phone }))[0];
+  const read = runStage('router', reply(token, { access_token: 's'.repeat(32) }))[0];
+  assert.equal(read.method, 'GET');
+  const invoice = structuredClone(transaction);
+  invoice.products = [{ ...invoice.products[0], id: productId, cost: 79000, discount: 4000 }];
+  Object.assign(invoice, {
+   sum: 79000, discount: 4000, toPay: 75000, transactionFormat: 'SUBSCRIPTION',
+   createDate: new Date(Date.now() - 60000).toISOString(),
+   paymentDueDate: new Date(Date.now() + 60000).toISOString(),
+   paymentLegs: [{ source: 'CARD_ONLINE', amountKopecks: 75000 }],
+  });
+  const expired = structuredClone(invoice);
+  expired.paymentDueDate = new Date(Date.now() - 1000).toISOString();
+  Object.assign(invoice.cardPaymentInfo, { status: 'NEW', declineOutcome: null, declineReason: null });
+  const active = runStage('router', reply(read, invoice));
+  assert.equal(active[2].payload.directCheckoutActive.amountMinor, 75000);
+  assert.equal(active[2].payload.directCheckoutActive.paymentUrl, invoice.cardPaymentInfo.paymentUrl);
+  assert.equal(active[5], undefined);
+  const statusOnly = runStage('router', reply({ ...read, _directCheckoutRecovery: { ...read._directCheckoutRecovery, includeLink: false } }, invoice));
+  assert.equal(statusOnly[2].statusCode, 409);
+  assert.equal(statusOnly[2].payload.directCheckoutActive, undefined);
+  const terminal = runStage('router', reply(read, expired));
+  assert.equal(terminal[2], null);
+  const write = terminal[5];
+  assert.equal(write.payload[0].productId, productId);
+  assert.equal(write.payload[0].amountMinor, 75000);
+  assert.equal(acknowledge({ ...write, payload: { acknowledged: false } }).statusCode, 503);
+  const archived = acknowledge({ ...write, payload: { acknowledged: true, matchedCount: 0, modifiedCount: 0, upsertedCount: 1, upsertedId: id } });
+  assert.equal(archived.payload.directCheckoutClosure.version, 4);
+  assert.equal(archived.payload.directCheckoutClosure.amountMinor, 75000);
+  assert.equal(archived.payload.directCheckoutClosure.archived, true);
+  for (const unsafe of [
+   t => { t.client.id = operationId; },
+   t => { t.products[0].id = operationId; },
+   t => { t.products[0].discount++; t.discount++; t.toPay--; t.paymentLegs[0].amountKopecks--; },
+   t => { t.status = 'PAID'; },
+   t => { t.cardPaymentInfo.status = 'NEW'; t.cardPaymentInfo.declineOutcome = null; t.cardPaymentInfo.declineReason = null; },
+  ]) {
+   const changed = structuredClone(expired);
+   unsafe(changed);
+   const rejected = runStage('router', reply(read, changed));
+   assert.equal(rejected[2].statusCode, 409);
+   assert.equal(rejected[5], undefined);
+  }
+ }
+ for (const body of [
+  { productId: operationId, amountMinor: 75000 },
+  { productId: products[0], amountMinor: 0 },
+  { productId: products[0], amountMinor: 75000, action: 'cancel' },
+ ]) assert.equal(runStage('prepare', incoming({ directCheckoutRecoveryVersion: 4, transactionId: id, ...body }))[1].statusCode, 400);
+});

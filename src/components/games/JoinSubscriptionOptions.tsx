@@ -2,12 +2,13 @@ import { useId } from "react";
 import type { SubscriptionPricePreview } from "./subscriptionPricePreview";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
 
-export function JoinSubscriptionOptions({ options, preview, disabled, shareLabel, onJoin }: {
+export function JoinSubscriptionOptions({ options, preview, disabled, shareLabel, onJoin, onRefresh }: {
   options: { subscriptionId: string; name: string; balanceLabel: string }[];
   preview: SubscriptionPricePreview & { bySubscriptionId: Record<string, SubscriptionPricePreview>; refresh: () => void };
   disabled: boolean;
   shareLabel: string;
   onJoin: (subscriptionId: string) => void;
+  onRefresh: () => void;
 }) {
   const descriptionId = useId();
   return <div className="game-split-subscription-options">
@@ -24,7 +25,7 @@ export function JoinSubscriptionOptions({ options, preview, disabled, shareLabel
         <span className="game-split-subscription-option-validity">{option.balanceLabel}</span>
       </button>;
     })}
-    <button type="button" className="game-summary-edit-button" onClick={preview.refresh}
+    <button type="button" className="game-summary-edit-button" onClick={onRefresh}
       disabled={disabled || preview.state === "checking"}>Обновить стоимость по подпискам</button>
   </div>;
 }

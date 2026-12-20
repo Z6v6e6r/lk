@@ -11,6 +11,7 @@ import type {
   SubscriptionStorefrontView,
 } from './model.js';
 import './subscriptions.css';
+import './sub-hab.css';
 import './storefront-auth.css';
 import './storefront-auth-overlay.css';
 
@@ -63,6 +64,7 @@ export function SubscriptionStorefront(props: {
       className="subscription-storefront"
       style={themeStyle(props.view.theme)}
       data-storefront-id={props.view.id}
+      data-layout={props.view.layout}
     >
       <div className="subscription-storefront__canvas">
         <nav className="subscription-storefront__navigation" aria-label="Навигация по витрине">

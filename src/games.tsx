@@ -233,6 +233,7 @@ function GamesContent({ onClose, data }: { onClose?: () => void; data?: GamesMou
       <GamesPage
         onBack={handleBack}
         openGameId={openGameId}
+        inviteGameId={data?.joinGameId?.trim() || null}
         openChat={data?.openChat === true}
         createFromBooking={data?.createFromBooking ?? null}
         initialGameRecord={selfLeavePreviewGame ?? data?.initialGameRecord ?? null}

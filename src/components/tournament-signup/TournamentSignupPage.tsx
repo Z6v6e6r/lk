@@ -22,12 +22,12 @@ import {
   normalizeTournamentSignupSlug,
 } from "../../utils/tournamentSignupEntry";
 import {
-  apiFetchPadelLiveRatings,
   apiFetchTournamentParticipants,
-  type PadelLiveRatingItem,
 } from "../../utils/apiClient";
 import { getLetterGrade, normalizeLevelGradeLabel } from "../../utils/customFields";
 import {
+  apiContinueTournamentFprPayment,
+  apiFindTournamentFprContinuation,
   apiCancelTournamentVivaRegistration,
   apiCreateTournamentVivaTransaction,
   apiFetchTournamentMyRegistration,
@@ -46,7 +46,7 @@ import {
 } from "../../utils/tournamentSignupApi";
 import {
   buildTournamentSubscriptionDiscountProduct,
-  isChildTournamentExercise,
+  oneTimeTournamentDirection,
   isTournamentSubscriptionDiscountQuote,
   matchTournamentSubscriptionDiscount,
   type TournamentSubscriptionDiscountQuote,
@@ -756,37 +756,9 @@ function normalizeLevelLabel(value: string | null | undefined, numeric: number |
   return `${token[1]}${token[3] || ""}${token[2] ? formatSuperscript(token[2]) : ""}`;
 }
 
-function getLiveRatingKey(clientId: string | null | undefined, phone: string | null | undefined, name: string | null | undefined) {
-  const safeClientId = String(clientId || "").trim();
-  if (safeClientId) return `id:${safeClientId}`;
-  const phoneNorm = normalizePhone(phone);
-  if (phoneNorm) return `phone:${phoneNorm}`;
-  const safeName = String(name || "").trim().toLowerCase();
-  return safeName ? `name:${safeName}` : "";
-}
-
-function getPlayerLiveRating(
-  participant: TournamentSignupParticipant,
-  liveRatings: Map<string, PadelLiveRatingItem>,
-) {
-  const keys = [
-    getLiveRatingKey(participant.id, null, null),
-    getLiveRatingKey(null, participant.phone, null),
-    getLiveRatingKey(null, null, participant.name),
-  ].filter(Boolean);
-  for (const key of keys) {
-    const item = liveRatings.get(key);
-    if (item) return item;
-  }
-  return null;
-}
-
-function getPlayerLevelMeta(
-  participant: TournamentSignupParticipant,
-  liveRating: PadelLiveRatingItem | null,
-) {
-  const numeric = liveRating?.ratingNumeric ?? participant.ratingNumeric;
-  const rawLevel = liveRating?.rating || participant.level;
+function getPlayerLevelMeta(participant: TournamentSignupParticipant) {
+  const numeric = participant.ratingNumeric;
+  const rawLevel = participant.level;
   const label = normalizeLevelLabel(rawLevel, numeric);
   const numericGrade = numeric != null ? getLetterGrade(numeric) : null;
   const gradeKey = numericGrade && isLevelGrade(numericGrade)
@@ -908,6 +880,7 @@ function toCommunityTournamentCard(
   summerSubscriptionOffer: TournamentPricingPromoOnlyOffer | null,
   publicRoster: TournamentSignupPublicRoster | null,
 ): CommunityTournamentCardData {
+  const newYear = oneTimeTournamentDirection(null, tournament.raw) === 7583;
   const participants = publicRoster?.participantsCount ?? tournament.participantsCount ?? 0;
   const maxParticipants = tournament.maxParticipants ?? 0;
   const isFull = maxParticipants > 0 && participants >= maxParticipants;
@@ -942,15 +915,16 @@ function toCommunityTournamentCard(
     publicUrl: tournament.publicUrl || undefined,
     waitlistCount: publicRoster?.waitlistCount ?? tournament.waitlistCount ?? 0,
     spotsLeft,
-    priceLabel: pricingPreview?.triggerLabel || resolveTournamentCardPriceLabel(tournament),
-    pricePopover: pricingPreview,
-    pricePopoverLoading: pricingPreviewLoading,
-    hasFriendlySubscriptionTag,
-    summerSubscriptionOffer,
+    priceLabel: newYear ? "Разовая оплата" : pricingPreview?.triggerLabel || resolveTournamentCardPriceLabel(tournament),
+    pricePopover: newYear ? null : pricingPreview,
+    pricePopoverLoading: !newYear && pricingPreviewLoading,
+    hasFriendlySubscriptionTag: !newYear && hasFriendlySubscriptionTag,
+    summerSubscriptionOffer: newYear ? null : summerSubscriptionOffer,
   };
 }
 
 function shouldRequestTournamentPricingPreview(tournament: TournamentSignupSummary) {
+  if (oneTimeTournamentDirection(null, tournament.raw) === 7583) return false;
   return isResidentDayTournament(null, tournament.raw)
     || (!tournament.storedPricingPreview && !tournament.storedSummerSubscriptionOffer);
 }
@@ -962,7 +936,7 @@ function buildStoredTournamentPricingState(items: TournamentSignupSummary[]) {
 
   items.forEach((item) => {
     const exerciseId = String(item.exerciseId || "").trim();
-    if (!exerciseId || isResidentDayTournament(null, item.raw)) return;
+    if (!exerciseId || isResidentDayTournament(null, item.raw) || oneTimeTournamentDirection(null, item.raw) === 7583) return;
     if (item.storedPricingPreview) {
       pricingPreviewByExerciseId[exerciseId] = item.storedPricingPreview;
     }
@@ -1009,10 +983,15 @@ export default function TournamentSignupPage({
 
   const [dateIndex, setDateIndex] = useState(initialDateIndex >= 0 ? initialDateIndex : DAYS_BEFORE_TODAY);
   const [items, setItems] = useState<TournamentSignupSummary[]>([]);
+  // Detail reads use the last committed list only as a fallback. A late list
+  // refresh must not invalidate registration or abort an in-flight quote.
+  const itemsRef = useRef(items);
+  useEffect(() => { itemsRef.current = items; }, [items]);
   const [selectedId, setSelectedId] = useState<string | null>(targetTournamentId);
   const shouldLoadTournamentList = !IS_READ_ONLY_PILOT || !selectedId;
   const [detail, setDetail] = useState<TournamentSignupDetail | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
+  const [fprContinuation, setFprContinuation] = useState<{ key: string; quote: TournamentSubscriptionDiscountQuote } | null>(null);
   const [registrationSessionIdentity, setRegistrationSessionIdentity] = useState<string | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [deepLinkLookupPending, setDeepLinkLookupPending] = useState(false);
@@ -1034,7 +1013,6 @@ export default function TournamentSignupPage({
   const [activeDetailTab, setActiveDetailTab] = useState<TournamentDetailTab>("roster");
   const [typeFilter, setTypeFilter] = useState(ALL_FILTER_VALUE);
   const [stationFilter, setStationFilter] = useState(ALL_FILTER_VALUE);
-  const [liveRatings, setLiveRatings] = useState<Map<string, PadelLiveRatingItem>>(() => new Map());
   const [inviteSharing, setInviteSharing] = useState(false);
   const [inviteFeedback, setInviteFeedback] = useState<"shared" | "copied" | null>(null);
   const [confirmingSubscriptionProductKey, setConfirmingSubscriptionProductKey] = useState<string | null>(null);
@@ -1069,16 +1047,21 @@ export default function TournamentSignupPage({
   const selectedExerciseId = (detail?.id === selectedId ? detail?.exerciseId : null)
     ?? selectedListTournament?.exerciseId ?? selectedId;
   const checkoutContextKey = `${selectedId}:${selectedExerciseId}:${isAuthenticated ? `auth:${phone}` : "public"}:${isRestoringSession}`;
+  const pendingBookingId = registrationResolvedFor === `${selectedId}:${selectedExerciseId}`
+    && registration?.status === "PAYMENT_PENDING" && !registration.paymentUrl
+    ? registration.bookingId : null;
+  const continuationKey = `${checkoutContextKey}:${registrationSessionIdentity}:${pendingBookingId}`;
+  const continuationQuote = fprContinuation?.key === continuationKey ? fprContinuation.quote : null;
   const checkout = checkoutResolvedFor === checkoutContextKey ? checkoutSnapshot : null;
   const checkoutTournament = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
   const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
   const discountContextKey = `${checkoutContextKey}:${checkout?.profile?.id}`;
-  const childTournament = isChildTournamentExercise(checkout?.exercise);
-  const discountPending = Boolean(!childTournament && isAuthenticated && checkout?.profile && !checkout.customPricing
+  const oneTimeOnly = oneTimeTournamentDirection(checkout?.exercise, checkoutTournament);
+  const discountPending = Boolean(!oneTimeOnly && isAuthenticated && checkout?.profile && !checkout.customPricing
     && (discountLoading || discountResolvedFor !== discountContextKey));
   const currentDiscountQuotes = useMemo(
-    () => !childTournament && discountResolvedFor === discountContextKey ? discountQuotes : [],
-    [childTournament, discountResolvedFor, discountContextKey, discountQuotes],
+    () => !oneTimeOnly && discountResolvedFor === discountContextKey ? discountQuotes : [],
+    [oneTimeOnly, discountResolvedFor, discountContextKey, discountQuotes],
   );
 
   useEffect(() => {
@@ -1093,11 +1076,27 @@ export default function TournamentSignupPage({
   }, [checkoutContextKey]);
 
   useEffect(() => {
+    setFprContinuation(null);
+    if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
+      || !selectedExerciseId || !pendingBookingId || !registrationSessionIdentity
+      || registrationSessionIdentity !== tournamentPaymentSessionIdentity(readAuthToken())) return;
+    const controller = new AbortController();
+    void apiFindTournamentFprContinuation(selectedExerciseId, pendingBookingId, controller.signal).then(quote => {
+      if (quote && !controller.signal.aborted
+        && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken())) {
+        setFprContinuation({ key: continuationKey, quote });
+      }
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [continuationKey, isAuthenticated, isRestoringSession, pendingBookingId, registrationSessionIdentity,
+    selectedExerciseId, subscriptionUsageShadowEnabled]);
+
+  useEffect(() => {
     setDiscountQuotes([]);
     setDiscountResolvedFor(null);
     setDiscountError(null);
     setDiscountLoading(false);
-    if (childTournament || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
+    if (oneTimeOnly || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
       || !selectedExerciseId || !checkout?.profile?.id || checkout.customPricing) return;
     const controller = new AbortController();
     const actorId = checkout.profile.id;
@@ -1105,12 +1104,12 @@ export default function TournamentSignupPage({
     setDiscountLoading(true);
     const request = checkout.discountPreview?.kind === "TOURNAMENT"
       ? checkout.discountPreview.read(controller.signal)
-      : apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal);
+      : apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal, undefined, residentDay ? undefined : actorId);
     void request.then(result => {
       if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
-        setDiscountError("Не удалось проверить скидку по подписке. Обновите варианты записи.");
+        setDiscountError(result.error?.status === 202 ? result.error.message : "Не удалось проверить скидку по подписке. Обновите варианты записи.");
       } else {
         const available = quotes.filter(q => q?.status === "AVAILABLE");
         if (available.some(q => !isTournamentSubscriptionDiscountQuote(q, selectedExerciseId, actorId)
@@ -1130,7 +1129,7 @@ export default function TournamentSignupPage({
       setDiscountLoading(false);
     });
     return () => controller.abort();
-  }, [checkout, childTournament, discountContextKey, selectedExerciseId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
+  }, [checkout, oneTimeOnly, residentDay, discountContextKey, selectedExerciseId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
   const previewSubscriptionDiscount = useCallback(async (eventId: string) => {
     await subscriptionUsageShadowPreview({
       action: "BOOK_TOURNAMENT",
@@ -1293,7 +1292,7 @@ export default function TournamentSignupPage({
     setRegistrationResolvedFor(null);
     const detailResult = await apiFetchTournamentSignupDetail(tournamentId);
     if (!isCurrentDetail()) return;
-    const listedTournament = items.find((item) => item.id === tournamentId);
+    const listedTournament = itemsRef.current.find((item) => item.id === tournamentId);
     const tournament = detailResult.data ?? listedTournament;
     const exerciseId = detailResult.data?.exerciseId || listedTournament?.exerciseId || tournamentId;
     const startsAt = Date.parse(tournament?.startsAt || listedTournament?.startsAt || "");
@@ -1331,7 +1330,7 @@ export default function TournamentSignupPage({
     setRegistration(resolvedRegistration);
     setRegistrationResolvedFor(`${tournamentId}:${exerciseId}`);
     setLoadingDetail(false);
-  }, [isAuthenticated, items, loadPublicRoster, subscriptionUsageShadowEnabled]);
+  }, [isAuthenticated, loadPublicRoster, subscriptionUsageShadowEnabled]);
 
   const ensurePricingPreviewLoaded = useCallback(async (tournament: TournamentSignupSummary | null | undefined) => {
     if (subscriptionUsageShadowEnabled) return;
@@ -1585,6 +1584,7 @@ export default function TournamentSignupPage({
         if (result.status === 202 && subscriptionProductKey) {
           setError(null);
           setSubscriptionConfirmationNotice(
+            product.tournamentDiscountQuote?.fprV5QuoteDigest ? "Проверяем запись по Резидентству. Повторно бронировать место не нужно." :
             "Viva приняла запись. Подтверждение может занять до минуты — состав обновится автоматически.",
           );
           setCheckout(null);
@@ -1760,6 +1760,40 @@ export default function TournamentSignupPage({
     }
   };
 
+  const handleContinueFprPayment = async () => {
+    if (!selectedId || !selectedExerciseId || !pendingBookingId || !registration || !continuationQuote || actionLoading
+      || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled) return;
+    const token = readAuthToken();
+    const identity = tournamentPaymentSessionIdentity(token);
+    if (!identity || identity !== registrationSessionIdentity) return;
+    const requestId = checkoutRequestIdRef.current;
+    const isCurrent = () => checkoutRequestIdRef.current === requestId
+      && identity === tournamentPaymentSessionIdentity(readAuthToken());
+    setActionLoading(true);
+    setError(null);
+    try {
+      const { data, error: paymentError } = await apiContinueTournamentFprPayment(
+        selectedExerciseId, pendingBookingId, continuationQuote
+      );
+      if (!isCurrent()) return;
+      if (data?.bookingId !== pendingBookingId) {
+        await loadDetail(selectedId);
+        if (isCurrent()) setError(paymentError?.message || "Не удалось подтвердить оплату исходной записи. Обновите статус.");
+      } else if (data.paid) {
+        await loadDetail(selectedId);
+      } else if (data.paymentUrl) {
+        const nextRegistration = { ...registration, paymentUrl: data.paymentUrl, paymentExpiresAt: data.paymentExpiresAt };
+        setRegistration(nextRegistration);
+        void storeTournamentPendingPayment(token, selectedExerciseId, nextRegistration);
+        if (!navigateToExternalUrl(data.paymentUrl)) setError("Не удалось открыть страницу оплаты");
+      }
+    } catch {
+      if (isCurrent()) setError("Не удалось открыть оплату исходной записи. Обновите статус.");
+    } finally {
+      if (isCurrent()) setActionLoading(false);
+    }
+  };
+
   const handleInviteFriend = useCallback(async () => {
     if (!selectedTournament) return;
 
@@ -1837,6 +1871,20 @@ export default function TournamentSignupPage({
     () => detailPublicRoster?.participants ?? getTournamentParticipants(detail || selectedTournament),
     [detail, detailPublicRoster, selectedTournament],
   );
+  const purchasableSubscriptionProducts = checkout
+    ? [...checkout.oneTimes, ...checkout.subscriptions]
+      .filter((product) => !isPromoOnlyPurchasableProduct(product))
+    : [];
+
+  const reducedPrice = (product: TournamentVivaProduct) => {
+    const quote = matchTournamentSubscriptionDiscount(currentDiscountQuotes, product);
+    return quote && quote.amountMinor !== null && quote.amountMinor < quote.basePriceMinor;
+  };
+  const hasDiscount = purchasableSubscriptionProducts.some(reducedPrice);
+  const hasOtherOptions = purchasableSubscriptionProducts.some(product => !reducedPrice(product));
+  const detailPriceLabel = hasDiscount ? null : oneTimeOnly === 7583
+    ? (checkout?.oneTimes.length === 1 ? formatTournamentPaymentProductPrice(checkout.oneTimes[0]) : "Разовая оплата")
+    : selectedTournament?.priceLabel;
   const detailTournamentTypeLabel = selectedTournament?.format || "Турнир";
   const detailRulesInfographic = getTournamentRulesInfographic(selectedTournament);
   const detailMaxParticipants = selectedTournament?.maxParticipants ?? 0;
@@ -1852,11 +1900,6 @@ export default function TournamentSignupPage({
       : inviteFeedback === "copied"
         ? "Ссылка скопирована"
         : "Пригласи друга";
-  const purchasableSubscriptionProducts = checkout
-    ? [...checkout.oneTimes, ...checkout.subscriptions]
-      .filter((product) => !isPromoOnlyPurchasableProduct(product))
-    : [];
-
   useEffect(() => {
     if (!selectedId || !selectedExerciseId) {
       setCheckoutPreparedFor(null);
@@ -1929,48 +1972,6 @@ export default function TournamentSignupPage({
     residentDay,
     subscriptionUsageShadowEnabled,
   ]);
-
-  useEffect(() => {
-    if (subscriptionUsageShadowEnabled) {
-      setLiveRatings(new Map());
-      return;
-    }
-    if (!selectedId || detailParticipants.length === 0) {
-      setLiveRatings(new Map());
-      return;
-    }
-
-    let cancelled = false;
-    const players = detailParticipants.map((participant) => ({
-      clientId: participant.id,
-      phone: participant.phone,
-      name: participant.name,
-      rating: participant.level,
-      ratingNumeric: participant.ratingNumeric,
-    }));
-
-    void apiFetchPadelLiveRatings(players).then((result) => {
-      if (cancelled) return;
-      if (result.error || !result.data) {
-        setLiveRatings(new Map());
-        return;
-      }
-      const next = new Map<string, PadelLiveRatingItem>();
-      result.data.forEach((item) => {
-        const keys = [
-          getLiveRatingKey(item.clientId, null, null),
-          getLiveRatingKey(null, item.phoneNorm, null),
-          getLiveRatingKey(null, null, item.name),
-        ].filter(Boolean);
-        keys.forEach((key) => next.set(key, item));
-      });
-      setLiveRatings(next);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [detailParticipants, selectedId, subscriptionUsageShadowEnabled]);
 
   return (
     <div className="tournament-signup-page">
@@ -2247,8 +2248,7 @@ export default function TournamentSignupPage({
                         <div className="game-empty">Стань первым участником</div>
                       ) : (
                         detailParticipants.map((participant, index) => {
-                          const liveRating = getPlayerLiveRating(participant, liveRatings);
-                          const levelMeta = getPlayerLevelMeta(participant, liveRating);
+                          const levelMeta = getPlayerLevelMeta(participant);
 
                           return (
                             <div className="details-roster-row" key={`${participant.id}-${index}`}>
@@ -2315,7 +2315,7 @@ export default function TournamentSignupPage({
                         </button>
                       </div>
                     )}
-                    {subscriptionUsageShadowEnabled && isAuthenticated && selectedExerciseId && (
+                    {subscriptionUsageShadowEnabled && !oneTimeOnly && isAuthenticated && selectedExerciseId && (
                       <div className="tournament-signup-auth">
                         <div className="tournament-signup-auth-head">
                           <strong>
@@ -2395,19 +2395,20 @@ export default function TournamentSignupPage({
                             )}
                             {purchasableSubscriptionProducts.length > 0 && (
                               <div className="tournament-signup-payment-group">
-                                {!residentDay && (
+                                {!residentDay && hasOtherOptions && (
                                   <button
                                     type="button"
                                     className="tournament-signup-payment-purchase-toggle"
                                     onClick={() => setPurchasableListOpen((current) => !current)}
                                     disabled={actionLoading}
                                   >
-                                    {childTournament ? "Разовая оплата" : isPurchasableListOpen ? "Скрыть абонементы" : "Записаться разово или по абонементу"}
+                                    {oneTimeOnly ? "Разовая оплата" : isPurchasableListOpen ? "Скрыть абонементы" : hasDiscount ? "Другие варианты записи" : "Записаться разово или по абонементу"}
                                   </button>
                                 )}
-                                {(residentDay || isPurchasableListOpen) && (
+                                {(residentDay || hasDiscount || isPurchasableListOpen) && (
                                   <div className="tournament-signup-payment-purchase-list">
                                     {purchasableSubscriptionProducts.map((product) => {
+                                      if (!residentDay && !isPurchasableListOpen && !reducedPrice(product)) return null;
                                       const discount = matchTournamentSubscriptionDiscount(currentDiscountQuotes, product);
                                       const bookingProduct = discount ? buildTournamentSubscriptionDiscountProduct(discount) : product;
                                       return (
@@ -2421,10 +2422,11 @@ export default function TournamentSignupPage({
                                         <span>
                                           {product.name}
                                           {discount && <><br /><span className="tournament-signup-payment-option-note">
-                                            Скидка {discount.discountPercent}% по подписке «{discount.subscriptionName}».
+                                            Скидка {discount.discountPercent}% по подписке «{discount.subscriptionName}»
                                           </span></>}
                                         </span>
-                                        <div className="tournament-signup-payment-option-meta">
+                                        <div className="tournament-signup-payment-option-meta"
+                                          style={discount ? { whiteSpace: "nowrap", flexShrink: 0 } : undefined}>
                                           {discount ? <>
                                             <s className="tournament-signup-payment-option-note">{formatMoneyMinor(discount.basePriceMinor)}</s>
                                             <strong>{formatMoneyMinor(discount.amountMinor)}</strong>
@@ -2440,8 +2442,8 @@ export default function TournamentSignupPage({
                                 )}
                               </div>
                             )}
-                            {childTournament ? null : isAuthenticated ? (
-                              !residentDay && purchasableSubscriptionProducts.length > 0 && (
+                            {oneTimeOnly ? null : isAuthenticated ? (
+                              !residentDay && !hasDiscount && !discountPending && !discountError && purchasableSubscriptionProducts.length > 0 && (
                                 <div className="tournament-signup-payment-group">
                                   <button
                                     type="button"
@@ -2453,7 +2455,7 @@ export default function TournamentSignupPage({
                                     }}
                                     disabled={actionLoading}
                                   >
-                                    Записаться по подписке
+                                    Оформить подписку
                                   </button>
                                 </div>
                               )
@@ -2488,8 +2490,14 @@ export default function TournamentSignupPage({
                       </div>
                     )}
 
-                    {!subscriptionUsageShadowEnabled && (canPayPending || canCancel) && (
+                    {!subscriptionUsageShadowEnabled && (canPayPending || canCancel || continuationQuote) && (
                       <div className="tournament-signup-actions">
+                        {continuationQuote && (
+                          <button className="section-cta" type="button" disabled={actionLoading}
+                            onClick={() => void handleContinueFprPayment()}>
+                            Продолжить оплату · {formatMoneyMinor(continuationQuote.amountMinor)}
+                          </button>
+                        )}
                         {canPayPending && (
                           <button
                             className="section-cta"
@@ -2537,7 +2545,7 @@ export default function TournamentSignupPage({
                     {selectedTournament.address && <div><span>Адрес</span><strong>{selectedTournament.address}</strong></div>}
                     {selectedTournament.format && <div><span>Формат</span><strong>{selectedTournament.format}</strong></div>}
                     {selectedTournament.levelLabel && <div><span>Уровень</span><strong>{selectedTournament.levelLabel}</strong></div>}
-                    {selectedTournament.priceLabel && <div><span>Стоимость</span><strong>{selectedTournament.priceLabel}</strong></div>}
+                    {detailPriceLabel && <div><span>Стоимость</span><strong>{detailPriceLabel}</strong></div>}
                   </div>
                   {detail?.description && <p className="tournament-signup-copy">{detail.description}</p>}
                   {detail?.rules ? (

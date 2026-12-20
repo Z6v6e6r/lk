@@ -1,3 +1,4 @@
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RA_BOOST_PRODUCT_ID } from "../../src/consts/subscriptionProductIds.ts";
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { isSpanishTrainingExercise } from "../../src/utils/spanishTrainingExclusion.ts";
@@ -92,16 +93,18 @@ test("schedule one-time button keeps Ariadna full price and renders and dispatch
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
   const product = { id: "one-time", name: "Разовая🎾", cost: 550000, source: "one-time", visitsTotal: null };
-  for (const [directionId, discountPercent] of [[6538, 50], [1001, 50], [6306, 50], [6306, 0]]) {
+  for (const [directionId, discountPercent] of [[6538, 50], [1001, 50], [6306, 50], [6306, 0], [5280, 50], [5278, 50]]) {
+    const tournament = [6306, 5280, 5278].includes(directionId);
     const calls: unknown[][] = [];
     const dependencies = { RA_BOOST_PRODUCT_ID, isKidsAcademyTraining, React, matchGroupScheduleSubscriptionDiscount, buildGroupScheduleSubscriptionDiscountProduct, isPartialSubscriptionEventDiscountQuote,
-      currentDiscountQuotes: [{ ...quote, subscriptionName: "РА",
+      currentDiscountQuotes: [{ ...quote, subscriptionName: directionId === 5280 ? "Резидентство" : "РА",
+        ...(directionId === 5280 ? { fprV5QuoteDigest: "sha256:" + "5".repeat(64) } : {}),
         discountPercent, amountMinor: discountPercent === 0 ? quote.basePriceMinor : quote.amountMinor,
-        kind: directionId === 6306 ? "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1" : quote.kind }],
-      selectedTraining: { directionId }, patriotsTournamentSelected: directionId === 6306,
+        kind: tournament ? "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1" : quote.kind }],
+      selectedTraining: { directionId }, patriotsTournamentSelected: tournament,
       getAppliedGroupSchedulePromoPreview: () => null, appliedPromo: null, checkout: {},
       completeRegistration: (...args: unknown[]) => { calls.push(args); },
-      actionLoading: false, promoLoading: false, discountPending: false };
+      actionLoading: false, promoLoading: false, discountPending: false, discountCheckFailed: false };
     const render = new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
     const button = render(product);
     const html = renderToStaticMarkup(button).replace(/\s|&nbsp;/g, "");
@@ -115,8 +118,16 @@ test("schedule one-time button keeps Ariadna full price and renders and dispatch
       assert.match(html, /2750/);
       button.props.onClick();
       const booked = calls[0][2] as TournamentVivaProduct;
-      assert.equal((directionId === 6306 ? booked.tournamentDiscountQuote : booked.groupDiscountQuote)?.amountMinor, 275000);
-      assert.equal(directionId === 6306 ? booked.groupDiscountQuote : booked.tournamentDiscountQuote, undefined);
+      assert.equal((tournament ? booked.tournamentDiscountQuote : booked.groupDiscountQuote)?.amountMinor, 275000);
+      if (directionId === 5280) {
+        assert.match(html, /Резидентство/);
+        assert.equal(button.props.disabled, false);
+        dependencies.discountCheckFailed = true;
+        const failed = new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
+        assert.equal(failed(product).props.disabled, true);
+        assert.equal(booked.tournamentDiscountQuote?.fprV5QuoteDigest, "sha256:" + "5".repeat(64));
+      }
+      assert.equal(tournament ? booked.groupDiscountQuote : booked.tournamentDiscountQuote, undefined);
     }
   }
 });
@@ -149,7 +160,7 @@ test("discount requires exact actor, event, tariff, supported percentage and fre
     { id: "one-time", cost: 550000, source: "subscription" }]) assert.equal(matchGroupSubscriptionDiscount([quote], product), null);
 });
 function checkout(dependencies: Record<string, unknown>) {
-  dependencies = { isKidsAcademyTraining, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
+  dependencies = { oneTimeTournamentDirection, isKidsAcademyTraining, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("api.ts", fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const node = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "apiCreateTournamentVivaTransaction")!;
   const code = ts.transpileModule(node.getText(source).replace(/^export /, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

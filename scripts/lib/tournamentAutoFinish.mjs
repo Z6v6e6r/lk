@@ -19,6 +19,7 @@ export function tournamentRoundFacts(rounds) {
 export const TOURNAMENT_AUTO_FINISH_MS = 3 * 60 * 60 * 1000;
 export function planTournamentAutoFinish(tournament, nowTs, recalculateSource) {
   const skip = reason => ({ close: false, reason });
+  if (tournament.tournamentType === 'paired_americano' && tournament.params?.pairedAmericanoCycles?.version === 1) return skip('MANUAL_FINISH_ONLY');
   const lifecycle = tournament.params?.autoFinish;
   if (lifecycle?.version !== 1) return skip('NOT_MANAGED');
   const fpr = tournament.tournamentType === 'fpr_6x25';

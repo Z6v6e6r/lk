@@ -8,6 +8,7 @@ import ts from "typescript";
 import { isTrialGroupTraining } from "../../src/utils/trialGroupTraining.ts";
 import { isGroupSubscriptionDiscountQuote, matchGroupSubscriptionDiscount } from "../../src/utils/groupSubscriptionDiscount.ts";
 import {
+  oneTimeTournamentDirection,
   buildTournamentSubscriptionDiscountProduct,
   isTournamentSubscriptionDiscountQuote,
   matchTournamentSubscriptionDiscount,
@@ -42,7 +43,7 @@ const params = {
 };
 
 function loadFunction(name: string, dependencies: Record<string, unknown> = {}) {
-  dependencies = { isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
+  dependencies = { oneTimeTournamentDirection, isKidsAcademyTraining, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, LK1_FPR_V5_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("api.ts", fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert.ok(declaration, name);
@@ -152,7 +153,11 @@ test("group schedule accepts a valid zero-benefit preview without a validation e
         exercise: { timeFrom: quote.startsAt }, oneTimes: [product] },
       registrationLoading: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, patriotsTournamentSelected: true,
       AbortController, isGroupScheduleSubscriptionQuote,
-      apiFetchTournamentSubscriptionDiscounts: async () => ({ data: { quotes: [zero] }, error: null }),
+      apiFetchTournamentSubscriptionDiscounts: async (id: string, _signal: AbortSignal, subscriptionId?: string, actor?: string) => {
+        assert.deepEqual([id, subscriptionId, actor], [quote.exerciseId, undefined, quote.actorClientId]);
+        return { data: { quotes: [zero] }, error: null };
+      },
+      setDiscountCheckFailed: () => {},
       apiFetchGroupSubscriptionDiscounts: async () => { throw new Error("wrong preview route"); },
       setDiscountQuotes: (value: unknown) => { accepted = value; },
       setDiscountError: (value: string | null) => { errors.push(value); },
@@ -273,6 +278,140 @@ test("a tournament-contour refusal keeps the ordinary tariff bookable instead of
   assert.equal(result.error, null, "an out-of-contour refusal must not reach the payment gate");
   assert.deepEqual(result.data, { quotes: [] });
   assert.equal(result.status, 503);
+});
+
+test("residency is quoted alongside other plans without duplicating an instance or hiding pending payment", async () => {
+  const resident = { ...quote, subscriptionId: "resident", discountPercent: 50, amountMinor: 350001,
+    fprV5QuoteDigest: "sha256:" + "a".repeat(64), fprV5OperationId: "fixture-operation" };
+  const free = { ...quote, subscriptionId: "free", discountPercent: 100, amountMinor: 0 };
+  const preview = (rows: unknown[], secondary: unknown) => loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+    ...previewDependencies(async () => ({ data: { quotes: rows }, status: 200, error: null })),
+    LK1_FPR_V5_ENABLED: true, isTournamentSubscriptionDiscountQuote, fetchTournamentFprV5Quotes: async () => secondary,
+  })(quote.exerciseId, undefined, undefined, quote.actorClientId);
+  const success = { data: { quotes: [resident] }, status: 200, error: null };
+  for (const other of [free, quote]) {
+    const result = await preview([other, { ...resident, status: "UNAVAILABLE" }], success);
+    assert.deepEqual(result.data.quotes, [other, resident]);
+    assert.equal(result.data.quotes[1], resident);
+    assert.equal(matchTournamentSubscriptionDiscount(result.data.quotes, oneTime), other === free ? free : resident);
+  }
+  const full = { ...quote, subscriptionId: resident.subscriptionId, amountMinor: quote.basePriceMinor, discountPercent: 0 };
+  assert.deepEqual((await preview([free, full], success)).data.quotes, [free, resident]);
+  for (const row of [{ ...full, actorClientId: "other" }, { ...full, productId: "wrong" },
+    { ...full, amountMinor: 42 }, { ...free, subscriptionId: resident.subscriptionId }]) {
+    assert.equal((await preview([row], success)).data.quotes[0], row);
+  }
+  assert.deepEqual((await preview([resident], success)).data.quotes, [resident]);
+  assert.deepEqual((await preview([free], { ...success, data: { quotes: [] } })).data.quotes, [free]);
+  const pending = await preview([free], { status: 202, data: null, error: { status: 202, message: "pending" } });
+  assert.equal(pending.error.status, 202);
+  assert.equal(pending.data, null);
+});
+
+test("LK1 requests an FPR v5 quote only on the enabled route with a bound actor", async () => {
+  let calls = 0;
+  const fetchQuotes = loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+    ...previewDependencies(async () => ({ data: { quotes: [] }, error: null, status: 200 })),
+    LK1_FPR_V5_ENABLED: true,
+    fetchTournamentFprV5Quotes: async (exerciseId: string, actorClientId: string) => {
+      calls++;
+      assert.equal(exerciseId, quote.exerciseId);
+      assert.equal(actorClientId, quote.actorClientId);
+      return { data: { quotes: [] }, error: null, status: 200 };
+    },
+  });
+  await fetchQuotes(quote.exerciseId);
+  assert.equal(calls, 0);
+  await fetchQuotes(quote.exerciseId, undefined, undefined, quote.actorClientId);
+  assert.equal(calls, 1);
+});
+
+const residencyProductId = "4037a3a3-e551-4f9a-a9db-1410e46b8635";
+const residencyInstance = "93c5a63d-a14c-43ab-bd61-000000000001";
+
+function loadResidencyRightsDiscovery(
+  content: unknown[],
+  fetchProduct: (...args: unknown[]) => Promise<unknown>,
+  currentToken = () => "fixture-session",
+) {
+  const isRecord = (value: unknown) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  const pickString = (value: Record<string, unknown>, keys: string[]) =>
+    keys.map(key => value[key]).find(entry => typeof entry === "string" && entry.trim()) ?? null;
+  return loadFunction("readOwnedTournamentFprRights", {
+    apiFetchSubscriptions: async () => ({ data: { content }, error: null }),
+    apiFetchSubscriptioName: fetchProduct,
+    isRecord,
+    extractItems: loadFunction("extractItems", { isRecord }),
+    pickSubscriptionLookupId: loadFunction("pickSubscriptionLookupId", { isRecord, pickString }),
+    isSubscriptionNameLookupId: (value: unknown) => typeof value === "string"
+      && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value),
+    readAuthToken: currentToken,
+    RESIDENCY_PRODUCT_ID: residencyProductId,
+  });
+}
+
+test("LK1 requests a 2,750 ₽ FPR quote when Viva lists the active right without a product identity", async () => {
+  const discovery = loadResidencyRightsDiscovery([
+    { subscriptionId: residencyInstance, status: "ACTIVE" },
+    { subscriptionId: "93c5a63d-a14c-43ab-bd61-000000000002", status: "ACTIVE",
+      productId: residencyProductId, raw: { product: { id: "another-product" } } },
+    { subscriptionId: "93c5a63d-a14c-43ab-bd61-000000000003", status: "REFUNDED" },
+  ], async (...args) => {
+    assert.deepEqual(args, [residencyInstance, "", { requireProductId: true }]);
+    return { data: { productId: residencyProductId.toUpperCase() }, error: null };
+  });
+  const quoteActions: unknown[][] = [];
+  const fetchQuotes = loadFunction("fetchTournamentFprV5Quotes", {
+    readOwnedTournamentFprRights: discovery,
+    isRecord: (value: unknown) => Boolean(value) && typeof value === "object" && !Array.isArray(value),
+    isTournamentSubscriptionDiscountQuote,
+    requestTournamentFprV5: async (...args: unknown[]) => {
+      quoteActions.push(args);
+      return { data: { state: "QUOTED", actorClientId: quote.actorClientId, exerciseId: quote.exerciseId,
+        clientSubscriptionId: residencyInstance, tariffId: "fixture:service", baseMinor: 550000, priceMinor: 275000,
+        startsAt: quote.startsAt, durationMinutes: 120, evaluatedAt: now, expiresAt: now + 30_000,
+        quoteDigest: "sha256:" + "1".repeat(64) } };
+    },
+  });
+  const result = await fetchQuotes(quote.exerciseId, quote.actorClientId);
+  assert.deepEqual(quoteActions.map(args => args.slice(0, 4)),
+    [["quote", quote.exerciseId, quote.actorClientId, residencyInstance]]);
+  assert.equal(result.data.quotes[0].amountMinor, 275000);
+});
+
+test("LK1 discards the discovered residency right if the session changed during lookup", async () => {
+  let token = "fixture-session";
+  const discovery = loadResidencyRightsDiscovery([{ subscriptionId: residencyInstance, status: "ACTIVE" }],
+    async () => {
+      token = "another-session";
+      return { data: { productId: residencyProductId }, error: null };
+    }, () => token);
+  assert.deepEqual(await discovery(), []);
+});
+
+test("LK1 keeps regular pricing when the lookup cannot establish the owned residency product", async () => {
+  for (const fetchProduct of [
+    async () => ({ data: { productId: "different-product" }, error: null }),
+    async () => ({ data: { productId: 7 }, error: null }),
+    async () => { throw new Error("Identity service unavailable"); },
+  ]) {
+    const discovery = loadResidencyRightsDiscovery([{ subscriptionId: residencyInstance, status: "NEW" }], fetchProduct);
+    assert.deepEqual(await discovery(), []);
+  }
+});
+
+test("LK1 keeps an FPR v5 price on the proved writer route even without the legacy category heuristic", async () => {
+  const ordinary = { ...quote, discountPercent: 50, amountMinor: quote.basePriceMinor - Math.floor(quote.basePriceMinor / 2),
+    fprV5QuoteDigest: "sha256:" + "1".repeat(64) };
+  let v5 = 0;
+  const create = loadFunction("apiCreateTournamentVivaTransaction", { ...identityDependencies,
+    apiCreateTournamentVivaBookingFromSubscription: async () => assert.fail("legacy writer must not handle an FPR v5 quote"),
+    startTournamentFprV5: async () => { v5++; return { data: {}, error: null, status: 201 }; },
+  });
+  const result = await create({ ...params, exercise: { timeFrom: ordinary.startsAt },
+    product: buildTournamentSubscriptionDiscountProduct(ordinary) });
+  assert.equal(result.error, null);
+  assert.equal(v5, 1);
 });
 
 test("every other preview failure still fails closed for the tournament payment section", async () => {
@@ -469,4 +608,75 @@ test('Friends direction in the corporate schedule uses tournament quotes without
   for (const target of [null, { directionId: 5280, typeId: 839 }, { directionId: 5278, typeId: 2349 }, { directionId: 6975, typeId: 2349 }, { directionId: 6152, typeId: 2349 }]) {
     assert.equal(isGroupScheduleTournament(target), false);
   }
+});
+
+test("FPR recovers an acknowledged booking by its original key and rejects mismatched payment evidence", async () => {
+  const isRecord = (value: unknown) => !!value && typeof value === "object";
+  let token = "fixture-session";
+  const readAuthToken = () => token;
+  const actions: string[] = [];
+  const bookingId = "fixture-booking";
+  const operationId = "fixture-successor";
+  const digest = "sha256:" + "5".repeat(64);
+  const payment = { state: "PAYMENT_PENDING", bookingId, toPayMinor: 275000,
+    paymentUrl: "https://pay.vivacrm.ru/fixture", paymentExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+  let reply = payment;
+  let changeSession = false;
+  let disabled = false;
+  const request = async (path: string, options: { body?: string; retries: number; dedupe?: boolean }) => {
+    if (path.endsWith("/profile")) return { data: { id: quote.actorClientId } };
+    assert.equal(path, "/lk/subscription-bookings");
+    assert.equal(options.retries, 0);
+    assert.equal(options.dedupe, false);
+    const input = JSON.parse(options.body!);
+    actions.push(input.action);
+    assert.equal(input.exerciseId, quote.exerciseId);
+    assert.equal(input.clientSubscriptionId, residencyInstance);
+    if (input.action === "fpr-v5-quote") {
+      if (disabled) return { data: { state: "UNAVAILABLE" } };
+      return { data: { state: "QUOTED", exerciseId: quote.exerciseId, actorClientId: quote.actorClientId,
+        clientSubscriptionId: residencyInstance, tariffId: quote.productId, baseMinor: 550000, priceMinor: 275000,
+        startsAt: quote.startsAt, durationMinutes: 90, evaluatedAt: Date.now(), expiresAt: Date.now() + 30000,
+        quoteDigest: digest, operationId } };
+    }
+    assert.equal(input.operationId, operationId);
+    if (input.action !== "fpr-v5-status") assert.equal(input.quoteDigest, digest);
+    if (input.action === "fpr-v5-resume-payment") {
+      assert.equal(input.bookingId, bookingId);
+      if (changeSession) token = "other-fixture";
+      return { data: reply, status: 202 };
+    }
+    return { data: { state: "BOOKING_ACKNOWLEDGED", bookingId }, status: 202 };
+  };
+  const shared = { isRecord, request, TENANT_KEY: "fixture", getServ2Origin: () => "https://fixture.invalid",
+    isTournamentSubscriptionDiscountQuote, readAuthToken, LK1_FPR_V5_ENABLED: true, isResidentDayTournament: () => false };
+  const requestTournamentFprV5 = loadFunction("requestTournamentFprV5", shared);
+  const readTournamentFprPaymentReply = loadFunction("readTournamentFprPaymentReply",
+    { isRecord, pickString: loadFunction("pickString", { isRecord }) });
+  const deps = { ...shared, requestTournamentFprV5, readTournamentFprPaymentReply };
+  const fetchTournamentFprV5Quotes = loadFunction("fetchTournamentFprV5Quotes",
+    { ...deps, readOwnedTournamentFprRights: async () => [residencyInstance] });
+  const find = loadFunction("apiFindTournamentFprContinuation", { ...deps, fetchTournamentFprV5Quotes });
+  const start = loadFunction("startTournamentFprV5", deps);
+  const resume = loadFunction("apiContinueTournamentFprPayment", deps);
+  const first = (await fetchTournamentFprV5Quotes(quote.exerciseId, quote.actorClientId)).data.quotes[0];
+  assert.equal((await start(params, first)).status, 202);
+  const signal = new AbortController().signal;
+  const original = await find(quote.exerciseId, bookingId, signal);
+  assert.equal(original.fprV5QuoteDigest, digest);
+  assert.equal((await resume(quote.exerciseId, bookingId, original)).data.paymentUrl, payment.paymentUrl);
+  assert.deepEqual(actions, ["fpr-v5-quote", "fpr-v5-start", "fpr-v5-quote", "fpr-v5-status", "fpr-v5-resume-payment"]);
+  assert.equal(await find(quote.exerciseId, "another-booking", signal), null);
+  for (const patch of [{ bookingId: "another-booking" }, { toPayMinor: 550000 },
+    { paymentUrl: "https://pay.vivacrm.ru.invalid/fixture" }, { paymentExpiresAt: new Date(0).toISOString() }]) {
+    reply = { ...payment, ...patch };
+    assert.equal((await resume(quote.exerciseId, bookingId, original)).data, null);
+  }
+  reply = payment;
+  changeSession = true;
+  assert.equal((await resume(quote.exerciseId, bookingId, original)).data, null);
+  disabled = true;
+  actions.length = 0;
+  assert.deepEqual((await fetchTournamentFprV5Quotes(quote.exerciseId, quote.actorClientId)).data.quotes, []);
+  assert.deepEqual(actions, ["fpr-v5-quote"]);
 });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { checkoutSessionToken, checkoutTransportMatches, resolveCheckoutPhone } from './zeroCheckoutSession';
-import { hasCheckableSubHabAttempt, hasRecordedZeroAttempt, hasZeroAttempt, isSubHabDirectCheckout, resumeZeroPayment } from './zeroCheckoutPayment';
+import { hasCheckableSubHabAttempt, hasRecordedZeroAttempt, hasZeroAttempt, isSubHabDirectCheckout, isSubHabRecoveryOffer, resumeZeroPayment } from './zeroCheckoutPayment';
 import { isCheckoutOpen } from './zeroCheckoutMount';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 
@@ -14,10 +14,8 @@ const CHECK_DEADLINE_MS = 20_000;
 export function usePendingCheckoutReconciliation(offerKeys: readonly string[], enabled: boolean): readonly string[] {
   const auth = useAuth();
   const ready = enabled && auth.isAuthenticated && !auth.isRestoringSession && !auth.isLoading && !auth.needsPhoneVerification;
-  const keys = JSON.stringify([
-    ...RECOVERABLE_KEYS.filter(key => offerKeys.includes(key)),
-    ...offerKeys.filter(isSubHabDirectCheckout),
-  ]);
+  const keys = JSON.stringify([...new Set(offerKeys.filter(key =>
+    RECOVERABLE_KEYS.includes(key) || isSubHabRecoveryOffer(key)))]);
   const [checking, setChecking] = useState<readonly string[]>([]);
 
   useEffect(() => {

@@ -9,9 +9,12 @@ const router = '8f7bd5b482fe9763';
 const prepare = 'e92e68bf3f08a70c';
 const mongoTemplate = 'c47fed2ca27576f4';
 const accepted = {
-  [router]: '3eb2421d126f797f464429b2f0c92561d87e176b273172efc1ff1be56bfb9181',
-  [prepare]: '4ee34f6fcbb7735f21504bc601afe2ec9c3b7fb936b8ec2218e95205b6067e85',
-  [mongoTemplate]: 'a9fc44bb9dc0ddc16c9c8f47fca08cc64360069d7ff764e5fba1293b328f599f',
+  [router]: [
+    '3eb2421d126f797f464429b2f0c92561d87e176b273172efc1ff1be56bfb9181',
+    '6e4a843aeb4391bd0c13b1ff5523e7fbc2dd06df581bd0c93f839991a911e978',
+  ],
+  [prepare]: ['4ee34f6fcbb7735f21504bc601afe2ec9c3b7fb936b8ec2218e95205b6067e85'],
+  [mongoTemplate]: ['a9fc44bb9dc0ddc16c9c8f47fca08cc64360069d7ff764e5fba1293b328f599f'],
 };
 const dbDispatch = 'paid_split_join_db_dispatch_v1';
 const journal = 'paid_split_join_journal_v1';
@@ -29,9 +32,16 @@ function splice(body, anchor, replacement, expected = 1) {
 export function composePaidJoinRouter(body, dbOutput) {
   if (!Number.isInteger(dbOutput) || dbOutput < 5 || dbOutput > 8) throw Error('Unexpected router outputs');
   body = splice(body, 'const continueSplitAfterToken = (ctx) => {', `const continueSplitAfterToken = (ctx) => {
-  if (ctx.action === "join" && resolvePaymentMode(ctx.paymentMode) === "one_time"
-    && !ctx.paidJoinAuthComplete
-    && paidJoinEnabledForGame(ctx.gameId)) return paidJoinBegin(ctx);`);
+  if (ctx.action === "join" && resolvePaymentMode(ctx.paymentMode) === "one_time" && !ctx.paidJoinAuthComplete) {
+    const paidJoinScope = paidJoinScopeForGame(ctx.gameId);
+    if (paidJoinScope === "invalid") {
+      return fail(503, "Не настроена защита записи на игру", { code: "SPLIT_JOIN_SCOPE_INVALID" });
+    }
+    if (paidJoinScope) {
+      ctx.paidJoinScope = paidJoinScope;
+      return paidJoinBegin(ctx);
+    }
+  }`);
   body = splice(body, '\n  ctx.step = "create_booking";\n  return adminRequest(', `
   if (ctx.paidJoin) {
     if (bookingPaymentType !== "ON_PLACE" || !(ctx.shareAmount > 0)) return paidJoinPending();
@@ -59,12 +69,19 @@ export function composePaidJoinRouter(body, dbOutput) {
   msg.payload = responsePayload;
   return [null, msg, msg];`, 2);
   body = splice(body, 'const fail = (status, error, details) => {', `const fail = (status, error, details) => {
-  if (msg._splitCtx?.paidJoin || String(msg._splitCtx?.step ?? "").startsWith("paid_join_")) {
+  if (msg._splitCtx?.paidJoin || msg._splitCtx?.paidJoinScope || String(msg._splitCtx?.step ?? "").startsWith("paid_join_")) {
+    if (["quarter_profile", "quarter_rating"].includes(msg._splitCtx.step)
+      && ["GAME_LEVEL_ACTOR_MISMATCH", "GAME_LEVEL_UNAVAILABLE", "PLAYER_LEVEL_REQUIRED", "LEVEL_NOT_ALLOWED"].includes(details?.code)) {
+      msg.statusCode = status;
+      msg.headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
+      msg.payload = { error, details: { code: details.code } };
+      return [null, msg];
+    }
     const code = typeof details?.code === "string" && /^SPLIT_[A-Z0-9_]+$/.test(details.code)
       ? details.code : "SPLIT_JOIN_CHECKOUT_PENDING";
     msg.statusCode = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 409;
     msg.headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
-    msg.payload = { error: code === "SPLIT_JOIN_AUTH_REQUIRED" || code === "SPLIT_JOIN_ACTOR_MISMATCH"
+    msg.payload = { error: ["SPLIT_JOIN_AUTH_REQUIRED", "SPLIT_JOIN_ACTOR_MISMATCH", "SPLIT_JOIN_ACTIVE_BOOKING"].includes(code)
       ? error : "Проверяем предыдущую попытку оплаты. Обновите карточку игры чуть позже.", details: { code } };
     return [null, msg];
   }`);
@@ -98,8 +115,8 @@ export function buildPaidJoinRecoveryCandidate(flow) {
     || nodes.get(mongo.clientNode)?.type !== 'mongodb4-client' || ids.some(id => nodes.has(id))) {
     throw Error('Paid split JOIN graph contract drift');
   }
-  for (const [id, hash] of Object.entries(accepted)) {
-    if (sha(JSON.stringify(nodes.get(id))) !== hash) throw Error('Paid split JOIN node drift: ' + id);
+  for (const [id, hashes] of Object.entries(accepted)) {
+    if (!hashes.includes(sha(JSON.stringify(nodes.get(id))))) throw Error('Paid split JOIN node drift: ' + id);
   }
   const dbNode = (id, name, collection, y) => ({
     ...mongo, id, name, collection, operation: '', x: 950, y, maxTimeMS: '0', wires: [[router]],

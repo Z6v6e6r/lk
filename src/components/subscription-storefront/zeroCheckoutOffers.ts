@@ -2,7 +2,7 @@
 export const FAST_OFFER_KEYS = ['residency', 'ra-boost', 'orbit', 'friendship-two-hours', 'friendship', 'friendship-year', 'academy', 'ra', 'energy5', 'friendship-promo', 'academy-promo', 'ra-promo', 'atlanty', 'atlanty-year', 'topocraty', 'patriots', 'vsk'] as const;
 export const isFastOffer = (key: string) => (FAST_OFFER_KEYS as readonly string[]).includes(key);
 export function fastOfferKey(planId: string, billing: string): string | null {
-  if (planId === 'ra-boost') return billing === 'weekly' ? planId : null;
+  if (billing === 'weekly' && (planId === 'ra' || planId === 'ra-boost')) return 'ra-boost';
   const key = billing === 'promo' ? ['friendship-promo', 'academy-promo', 'ra-promo'].includes(planId) ? planId : '' : planId === 'friendship'
     ? billing === 'annual' ? 'friendship-year' : billing === 'monthly-two-hours' ? 'friendship-two-hours' : billing === 'monthly' ? 'friendship' : ''
     : planId === 'atlanty' && billing === 'annual' ? 'atlanty-year' : billing === 'monthly' && ['residency', 'ra', 'academy', 'energy5', 'atlanty', 'topocraty', 'patriots', 'vsk'].includes(planId) ? planId : '';

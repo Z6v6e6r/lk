@@ -50,3 +50,44 @@ Validation includes fixture provider faults and real compiled Node-RED functions
 separate from a production SERVICE mutation canary; synthetic tests must not create or cancel
 an actual customer's booking. A production cancellation is complete only with the provider
 readback and the persisted return proof, not merely an HTTP success or green build.
+
+## Self-service recovery for ECP 116
+
+The LK1 booking team owns this path for players cancelling a native free
+training or tournament booking. Only an explicit cancel-free request or its
+existing queued job can initiate SERVICE. The following cases have separate
+evidence requirements.
+
+- A previous Moscow day's local tournament PREPARED can be sealed as FAILED
+  with LK1_PAST_TOURNAMENT_NOT_DISPATCHED when its exact local-only shape,
+  age, owner, product, visit and daily guard match. This covers expired initial
+  leases and quote-only reclaims. A majority+j full-document compare-and-set
+  must win before the ledger is read again. It cannot release the old day,
+  settle CUP admission, cancel a manual booking or grant a replacement visit.
+  A concurrent admission, unknown field or other uncertain write blocks it.
+- A legacy FAILED token check before dispatch has an exact local failure
+  shape. The gateway wrote upstreamAttemptedAt at preaccept. Provider 503
+  responses after sending stay pending. Only the former may be ignored on
+  another day, without modifying that failure.
+- For an ACTIVE BY_VISITS subscription with more debits than listed bookings,
+  require two matching single-page reads before intent. Verify every visible
+  booking's payment type, ownership and exercise binding. Persist the existing
+  difference as gap. Verify the same gap afterwards, plus all normal checks
+  including exactly one returned visit and unchanged unrelated bindings.
+  Never restore historical debits. Auto-cancellation and legacy snapshot
+  readers still require an exact balance.
+
+The source-driven composer scripts/prepare_lk1_exhausted_prepared_cancel.mjs
+checks the matching protocol, router hash and output count for each supported
+preimage. Only the func field of lk_subscription_booking_router_20260804 on
+POST /lk/subscription-bookings changes. Keep exhausted-prepared-candidate.json
+and exhausted-prepared-contract.json in a verified private workspace. No
+tracked flow export is required. The paired worker must use the same protocol.
+Run scripts/tests/lk1FreeCancellation.test.mjs and the runtime suite with
+LK1_EXHAUSTED_PREPARED_LIVE_SOURCE pointing to the verified preimage.
+
+Monitor DECLINED reasons, aged QUEUED and CANCEL_INTENT jobs, local attempt
+closures and return proof mismatches. Stop rollout on graph or worker drift,
+a second dispatch, a changed unrelated consumption or missing return proof.
+Keep pending intents on read-only reconciliation. Never replay a declined
+request or use an older worker to resolve an in-flight gap proof.

@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
+import { residencyCreateVerificationMessage } from '../../src/components/games/subscriptionPricePreview.ts';
 import { bookingEndIso, moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
 import { isRequestTimeoutError, runWithAbortTimeout } from '../../src/utils/requestTimeout.ts';
-import { isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
+import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
 
 const source = fs.readFileSync('src/components/games/GamesPage.tsx', 'utf8');
 const file = ts.createSourceFile('GamesPage.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -32,9 +33,10 @@ function harness(stage) {
   const state = { error: null, profileReads: 0, slotReads: 0, writes: 0, profileUpdates: 0, slotUpdates: 0, signal: null,
     cardPayloads: [], completed: [], step: null };
   const context = {
+    opening: false, quoteReady: true,
     AbortController, Promise, Date, Math, Set, isRequestTimeoutError, runWithAbortTimeout,
     CLUB_ON_SITE_BOOKING: false, clubBookingOnly: false,
-    subscriptionUsageShadowEnabled: false, studioId: 'studio', selectedDate: new Date('2030-01-01'),
+    scheduleView: false, subscriptionUsageShadowEnabled: false, studioId: 'studio', selectedDate: new Date('2030-01-01'),
     courtId: 'court', time: '20:00', duration: 60, selectedSlotId: 'slot', studioMasterServiceId: 'master',
     studioName: 'Station', selectedCourtName: 'Court', resolvedSelectedSubServiceIds: ['service'],
     activeModePreferredSubServiceId: 'service', activeModeSubServiceIds: ['service'], activeModePreferredRoomIds: [],
@@ -52,6 +54,7 @@ function harness(stage) {
     gamePreparationRef: { current: null }, splitSubscriptionSubmitInFlightRef: { current: false },
     gameCreationRef: { current: null }, gameCreationPending: false,
     setGameCreationPending: value => { context.gameCreationPending = value; },
+    splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {} },
     hasPendingPadelSplitCreate: () => false,
     readAuthToken: () => 'synthetic-session',
     formatDateLocalIso: () => '2030-01-01', addMinutesToTime: () => '21:00', generatePaymentRef: () => 'ref',
@@ -62,11 +65,11 @@ function harness(stage) {
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     resolveSubscriptionCategoryDailyLimitErrorMessage: () => null,
-    isSplitCreateVivaTokenRefreshRefusal,
+    isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal, residencyCreateVerificationMessage,
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
-    subscriptionUsageShadow: { busy: false }, publicCreateNeedsSplitSubscriptionSelection: false,
+    subscriptionUsageShadow: { busy: false }, publicCreateNeedsSplitSubscriptionSelection: false, matrixQuoteMissing: false,
     splitPaymentSelected: true, splitCheckoutMode: 'subscription', splitHasSubscriptionPaymentOptions: true,
     publicCreateSurchargeMinor: null, selectedSplitSubscriptionId: 'subscription', formatPrice: String,
     participants: [], waitlistPlayers: [], profileName: 'Synthetic player', profileGrade: null, profileRatingNumeric: null,
@@ -86,7 +89,7 @@ function harness(stage) {
   };
   vm.createContext(context);
   for (const name of ['resolveCurrentClientProfile', 'revalidateSelectedSlotForPayment', 'prepareGamePayment',
-    'handleSplitGamePay', 'submitSplitGamePayment', 'handleMasterServicePay']) {
+    'handleSplitGamePay', 'submitSplitGamePayment', 'handleMasterServicePay', 'handleCreateSubmit']) {
     const callback = declarations.get(name).initializer.arguments[0].getText(file);
     vm.runInContext(emit(`globalThis.${name} = ${callback}`), context);
   }
@@ -225,6 +228,53 @@ test('token refresh restores the create button and displays a manual retry witho
   assert.equal(h.state.writes, 1);
 });
 
+test('CREATE shows the exact verification or term refusal from the pre-dispatch response', async () => {
+  for (const [reasonCode, message] of [
+    ['RESIDENCY_BOOKING_CONTEXT_TEMPORARY', 'Не удалось проверить скидку. Обновите стоимость.'],
+    ['SUBSCRIPTION_DATE_NOT_COVERED', 'Срок абонемента не покрывает время игры'],
+  ]) {
+    const h = harness('slot');
+    h.context.apiCreatePadelSplitGamePayment = async () => {
+      h.state.writes++;
+      return { data: null, status: 409, error: { status: 409, raw: { details: {
+        code: 'RESIDENCY_CREATE_REJECTED_BEFORE_DISPATCH', operationId: 'fixture-operation', reasonCode,
+      } } } };
+    };
+    const submit = h.submit();
+    await flush();
+    h.read.resolve({ data: [] });
+    await submit;
+    assert.equal(h.state.error, message);
+    assert.equal(h.state.writes, 1);
+    assert.equal(h.context.gameCreationPending, false);
+    assert.deepEqual(h.state.cardPayloads, []);
+  }
+});
+
+test('the check button keeps the original subscription even if the organiser selected whole-court payment', async () => {
+  const h = harness('slot');
+  h.context.gameCreationPending = true;
+  h.context.splitPaymentSelected = false;
+  h.context.hasPendingPadelSplitCreate = () => true;
+  h.context.apiPayMasterService = async () => assert.fail('the check button must not create another booking');
+  let checks = 0;
+  h.context.apiCreatePadelSplitGamePayment = async (params, options) => {
+    assert.equal(params.paymentMode, 'subscription');
+    assert.equal(options.recoveryOnly, true);
+    checks++;
+    return { data: null, status: 409, error: { status: 409, message: 'Нажмите кнопку создания игры ещё раз.', raw: {
+      code: 'SPLIT_CREATE_RESULT_RETRY_REQUIRED',
+    } } };
+  };
+  assert.equal(h.visual().label, 'Проверить создание игры');
+  h.context.handleCreateSubmit();
+  await flush();
+  assert.equal(checks, 1);
+  assert.equal(h.context.gameCreationPending, false);
+  assert.match(h.state.error, /создания игры ещё раз/);
+  assert.equal(h.state.cardPayloads.length, 0);
+});
+
 test('late confirmed result completes one LK card with original paymentRef and draft metadata', async () => {
   const h = harness('slot');
   h.context.apiCreatePadelSplitGamePayment = async (_params, options) => {
@@ -333,6 +383,7 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   const read = deferred();
   const signals = [];
   const context = vm.createContext({
+    zavidovoPeriod: () => 'ordinary',
     API_BASE: 'https://example.invalid', TENANT_KEY: 'synthetic', ENABLE_MASTER_SERVICE_AUTO_DISCOVERY: true,
     resolveMasterServiceIdByStudio: async (_studio, signal) => { signals.push(signal); return 'master'; },
     bootstrapMasterService: async (_master, _studio, signal) => { signals.push(signal); },
@@ -348,4 +399,59 @@ test('timeslot lookup passes the same signal through discovery, bootstrap and th
   owner.abort();
   read.resolve({ data: [] });
   await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('a stale schedule server stops checkout before the slot or any write', async () => {
+  const h = harness('slot');
+  h.context.scheduleView = true;
+  h.context.hasSchedulePaymentSupport = async () => false;
+  await h.submit();
+  assert.equal(h.state.slotReads, 0);
+  assert.equal(h.state.writes, 0);
+  assert.match(h.state.error, /Бронь не создана/);
+});
+
+test('server-owned card never posts a second card, including a stale or missing readback', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  for (const data of [{ id, status: 'PAID' }, null, { id, status: 'CANCELLED' },
+    { id, status: 'PAID', booking: { roomId: 'other' } }, { id: 'foreign', status: 'PAID' }]) {
+    const h = harness('slot');
+    let reads = 0;
+    h.context.apiCreatePadelSplitGamePayment = async params => {
+      assert.equal(params.createCard.version, 1);
+      assert.equal(params.createCard.gameTitle, 'Synthetic game');
+      return { data: { serverCardId: id, operationId: 'original', paymentRef: 'ref', toPay: 0,
+        bookingId: 'booking', exerciseId: 'exercise' } };
+    };
+    h.context.apiFetchPadelGameRecord = async key => {
+      reads++;
+      assert.equal(key, id);
+      return { data };
+    };
+    const pending = h.submit(); await flush(); h.read.resolve({ data: [] }); await pending;
+    assert.equal(reads, 1);
+    assert.equal(h.state.cardPayloads.length, 0);
+    const valid = data?.id === id && data.status === 'PAID' && !data.booking;
+    assert.deepEqual(h.state.completed, valid ? ['original'] : []);
+    assert.equal(h.state.step, valid ? 'details' : null);
+    assert.equal(h.context.gameCreationPending, !valid);
+  }
+});
+
+test('unverified surcharge keeps the same attempt, shows support and never saves a paid card', async () => {
+  const h = harness('slot');
+  h.context.apiCreatePadelSplitGamePayment = async (_params, options) => {
+    if (!options.recoveryOnly) h.state.writes++;
+    return { data: null, status: 202, error: { status: 202, raw: {
+      state: 'PENDING_CONFIRMATION', code: 'SPLIT_CREATE_INVOICE_REVIEW',
+    } } };
+  };
+  const submit = h.submit();
+  await flush(); h.read.resolve({ data: [] }); await submit;
+  assert.match(h.state.error, /Бронь сохранена.*поддержку.*Новую бронь создавать не нужно/);
+  assert.equal(h.visual().label, 'Проверить создание игры');
+  await h.submit();
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.cardPayloads.length, 0);
+  assert.equal(h.context.gameCreationPending, true);
 });

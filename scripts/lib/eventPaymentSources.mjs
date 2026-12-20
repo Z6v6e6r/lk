@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { patchGameExpiredCheckoutRejoin } from './gameExpiredCheckoutRejoinSource.mjs';
 export function eventPaymentRoutesSource() {
   return fs.readFileSync(new URL('../nodered_lk1_hub_nodes/event_payments.js', import.meta.url), 'utf8');
 }
@@ -61,7 +62,7 @@ export function hubGatewaySource() {
     throw new Error('Gateway must not redeclare the embedded Topokraty exclusion symbols');
   }
   return freeCancellationProtocolSource() + planRulesSource() + proTrainingExclusionSource() + topokratyExclusionSource() + spanishTrainingExclusionSource()
-    + source.replace(marker, () => eventPaymentRoutesSource());
+    + patchGameExpiredCheckoutRejoin(source.replace(marker, () => eventPaymentRoutesSource()));
 }
 
 export const bookingReadbackSource = () => fs.readFileSync(new URL("../nodered_lk1_hub_nodes/booking_readback.js", import.meta.url), "utf8");

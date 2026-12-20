@@ -151,3 +151,13 @@ test('provider payment predating original dispatch cannot settle a fresh purchas
   assert.equal(settled.operations[0].paidAt, later);
   assert.equal(c.countingRows([settled], scope)[0].paidAt, later);
 });
+
+test('the Node-RED VM validates the same persisted HTTPS payment links without a URL global', () => {
+  const kernel = vm.runInNewContext(monthlyFriendshipCustodyRuntimeSource() + 'monthlyFriendshipCustody');
+  assert.equal(kernel.lookup(pending(), 'fixture-payment').paymentUrl, 'https://bank.example.test/pay');
+  for (const url of ['https://0x7f000001/pay','https://bank.local./pay','https://bank.example.test:65536/pay',
+    'https://bank.example.test/pay#fragment','https://bank.example.test%40example.org/pay']) {
+    assert.equal(kernel.paymentUrl(url),false);
+  }
+  assert.equal(kernel.paymentUrl('https://pay.vivacrm.ru/invoice?mock=1'),true);
+});

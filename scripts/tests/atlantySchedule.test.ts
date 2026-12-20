@@ -71,6 +71,20 @@ const corporateExercise = {
   customFields: [],
 };
 
+test("strict studio requires an exact pair, even for the default corporate direction", () => {
+  const options = {
+    strictStudioId: corporateExercise.studio.id,
+    categories: [{ directionId: 6152, typeId: 1613 }, { directionId: 6152, typeId: 2349, label: "Team" }],
+  };
+  assert.equal(normalizeAtlantyEvent(corporateExercise, options)?.categoryKey, "6152:2349");
+  for (const change of [{ studio: undefined }, { studio: { id: "another" } },
+    { type: { id: 839 } }, { type: undefined }, { direction: { id: 6975 } }, { direction: undefined }]) {
+    assert.equal(normalizeAtlantyEvent({ ...corporateExercise, ...change }, options), null);
+  }
+  assert.equal(normalizeAtlantyEvent(corporateExercise, { ...options, categories: [] }), null);
+  assert.equal(normalizeAtlantyEvent(corporateExercise, { ...options, strictStudioId: "" }), null);
+});
+
 test("по умолчанию витрина берёт корпоративное направление 6152 и тип 2349", () => {
   assert.deepEqual([...ATLANTY_CORPORATE_TYPE_IDS], [2349]);
   assert.deepEqual([...ATLANTY_CORPORATE_DIRECTION_IDS], [6152]);
@@ -626,4 +640,9 @@ test('unverified booking categories stay visible and cannot open any booking mod
     assert.equal(resolveAtlantyEventBookingMode(mode, ['6975:1613', '6975:2349'], '5278:839'), mode);
     assert.equal(resolveAtlantyEventBookingMode(mode, undefined, '6180:2349'), mode);
   }
+});
+
+test("the schedule IIFE exposes the strict studio capability after assigning its exports", () => {
+  const entry = fs.readFileSync(new URL("../../src/atlanty-schedule.tsx", import.meta.url), "utf8");
+  assert.match(entry, /export const strictStudioVersion = 1;/);
 });

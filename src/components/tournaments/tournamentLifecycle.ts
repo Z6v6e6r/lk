@@ -2,13 +2,34 @@ import type { TournamentHistoryRecord } from "../../utils/apiClient";
 
 export type TournamentProgressState = "not_started" | "in_progress" | "completed";
 
+interface PairedAmericanoCycles {
+  version: 1;
+  number: number;
+  revision: number;
+  roundsPerCycle: number;
+  completedCycles: number;
+  phase: "playing" | "between_cycles" | "finished";
+}
+
+export function readPairedAmericanoCycles(params: Record<string, unknown> | null | undefined): PairedAmericanoCycles | null {
+  const value = params?.pairedAmericanoCycles as PairedAmericanoCycles | undefined;
+  if (value?.version !== 1 || !Number.isSafeInteger(value.number) || value.number < 1
+      || !Number.isSafeInteger(value.revision) || value.revision < 0
+      || !Number.isSafeInteger(value.roundsPerCycle) || value.roundsPerCycle < 1
+      || !Number.isSafeInteger(value.completedCycles) || value.completedCycles < 0 || value.completedCycles > value.number
+      || !["playing", "between_cycles", "finished"].includes(value.phase)) return null;
+  return value;
+}
+
 export function resolveTournamentLifecycleParams(
   data: { tournamentId: string; params?: Record<string, unknown> | null } | null,
   serverLifecycle: { tournamentId: string; params: Record<string, unknown> } | null,
 ): Record<string, unknown> | null | undefined {
-  return serverLifecycle && serverLifecycle.tournamentId === data?.tournamentId
-    ? serverLifecycle.params
-    : data?.params;
+  if (!serverLifecycle || serverLifecycle.tournamentId !== data?.tournamentId) return data?.params;
+  const localCycle = readPairedAmericanoCycles(data.params);
+  const remoteCycle = readPairedAmericanoCycles(serverLifecycle.params);
+  if (localCycle && localCycle.revision >= (remoteCycle?.revision ?? -1)) return data.params;
+  return serverLifecycle.params;
 }
 
 export interface TournamentFinishConfirmationCopy {

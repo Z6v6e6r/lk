@@ -120,6 +120,7 @@ export type AtlantyScheduleEvent = {
 };
 
 export type AtlantyNormalizeOptions = {
+  strictStudioId?: string;
   timeZone?: string;
   now?: number;
   categories?: readonly AtlantyCategory[];
@@ -539,8 +540,18 @@ export function normalizeAtlantyEvent(
   options: AtlantyNormalizeOptions = {},
 ): AtlantyScheduleEvent | null {
   if (!isRecord(value)) return null;
-  const categories = resolveAtlantyCategories(options.categories);
-  const category = findAtlantyCategory(value, categories);
+  let category: AtlantyCategory | null | undefined;
+  if (options.strictStudioId !== undefined) {
+    if (typeof options.strictStudioId !== "string" || !options.strictStudioId.trim()
+      || !isRecord(value.studio) || value.studio.id !== options.strictStudioId
+      || !isRecord(value.direction) || !isRecord(value.type)) return null;
+    const directionId = value.direction.id;
+    const typeId = value.type.id;
+    if (!Number.isSafeInteger(directionId) || !Number.isSafeInteger(typeId)) return null;
+    category = options.categories?.find(c => c.directionId === directionId && c.typeId === typeId);
+  } else {
+    category = findAtlantyCategory(value, resolveAtlantyCategories(options.categories));
+  }
   if (!category) return null;
 
   const id = pickString(value, ["id", "exerciseId", "uuid"]);

@@ -56,7 +56,7 @@ export const GAP_REASONS = Object.freeze({
  * `exercise` and `rosterBooking` are Viva Admin payloads; `services` comes from an existing
  * game on the same court.
  */
-export function classifyMissingGame({ exercise, rosterBooking, services, shareAmountMinor }) {
+export function classifyMissingGame({ operation, exercise, rosterBooking, services, shareAmountMinor }) {
   const reasons = [];
   if (!exercise || exercise.canceled === true) reasons.push("exercise_cancelled");
   const bookingCancelled = rosterBooking?.isCancelled === true || rosterBooking?.cancelled === true;
@@ -73,6 +73,12 @@ export function classifyMissingGame({ exercise, rosterBooking, services, shareAm
   const clientSubscriptionId = toStr(rosterBooking?.clientSubscriptionId);
   if (paymentType !== "SUBSCRIPTION" || !clientSubscriptionId) {
     return { kind: GAP_REASONS.MANUAL_PAYMENT, reasons: [...reasons, "payment_not_subscription"] };
+  }
+  // SUBSCRIPTION proves a visit, not that extra minutes were free.
+  const quote = operation?.lk1;
+  if (quote?.decision?.benefit?.finalPriceMinor !== 0 || quote.transactionAttemptedAt
+    || quote.transactionId || quote.transactionIntent || quote.checkout) {
+    return { kind: GAP_REASONS.MANUAL_PAYMENT, reasons: [...reasons, "payment_not_proven_free"] };
   }
   if (reasons.length > 0) return { kind: GAP_REASONS.UNRESOLVED, reasons };
   return { kind: GAP_REASONS.RESTORABLE, reasons };
@@ -276,7 +282,7 @@ const main = async () => {
       }
       : null;
     const shareAmountMinor = Number(op?.lk1?.target?.basePriceMinor) || null;
-    const classification = classifyMissingGame({ exercise, rosterBooking, services, shareAmountMinor });
+    const classification = classifyMissingGame({ operation: op, exercise, rosterBooking, services, shareAmountMinor });
 
     const record = {
       operationKey: op._id, exerciseId, bookingId, actorClientId: op.actorClientId,

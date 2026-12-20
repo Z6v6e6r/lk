@@ -251,8 +251,21 @@ test('current referral metadata admission accepts only exact observed identities
   }
 });
 test('guarded source application rejects drift/ambiguous identity without modifying supplied flow', () => {
-  const path = Object.keys(hooks)[0], func = execFileSync('git', ['show', `91b016eb84be8269abc2b21d05a791dbfb87f4c3:${path}`], { encoding: 'utf8' }), flow = [{ id: 'synthetic', type: 'function', z: 'tab', func, wires: [['unchanged']] }, { id: 'route', type: 'http in', z: 'tab', url: '/lk/games/split/create', wires: [['synthetic']] }];
+  const path = 'scripts/nodered_games_nodes/fn_split_join_prepare.js';
+  const source = read(path);
+  const func = source.slice(source.indexOf('const TOKEN_URL_DEFAULT'))
+    .replace('  lkDiagnostic({ code: details?.code, httpStatus: status, outcome: "refused" });\n', '');
+  assert.equal(sha(func), 'a305fa05fd1c3c9e6c68cb10605611a276146ebabe0bee1e2bab40ad23e73a4a');
+  const flow = [
+    { id: 'synthetic', type: 'function', z: 'tab', func, wires: [['unchanged']] },
+    { id: 'route', type: 'http in', z: 'tab', url: '/lk/games/:gameId/split/join', wires: [['synthetic']] },
+  ];
   const attestation = { id: 'synthetic', path, preimageHash: sha(func), candidateHash: sha(read(path)), routeId: 'route', routeHash: sha(JSON.stringify(flow[1])) };
+  // A diagnostic-only patch must never add quarter admission to an older game flow.
+  const previous = execFileSync('git', ['show', `91b016eb84be8269abc2b21d05a791dbfb87f4c3:${path}`], { encoding: 'utf8' });
+  assert.throws(() => applySourceHooks([{ ...flow[0], func: previous }, flow[1]], [
+    { ...attestation, preimageHash: sha(previous) },
+  ]), /DIAGNOSTIC_SOURCE_DRIFT/);
   const candidate = applySourceHooks(flow, [attestation]);
   assert.equal(flow[0].func, func); assert.deepEqual(candidate[0].wires, flow[0].wires);
   assert.throws(() => applySourceHooks(flow, [{ ...attestation, preimageHash: 'wrong' }]), /DRIFT/);

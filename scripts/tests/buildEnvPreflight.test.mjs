@@ -149,3 +149,19 @@ test("CLI accepts an explicit complete environment", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Build environment verified/);
 });
+
+test("the built tournament widget includes the Residency quote and payment recovery paths", async () => {
+  const { build } = await import("vite");
+  const result = await build({
+    configFile: resolve(repoRoot, "vite.config.tournament-signup.ts"),
+    mode: "production",
+    logLevel: "error",
+    build: { write: false },
+  });
+  const entry = [result].flat().flatMap(bundle => bundle.output)
+    .find(file => file.fileName === "tournament-signup.js");
+  assert.ok(entry && entry.type === "chunk");
+  for (const marker of ["fpr-v5-", "fprV5QuoteDigest", "resume-payment", "Резидентство"]) {
+    assert.ok(entry.code.includes(marker), "Missing tournament payment path in main build: " + marker);
+  }
+});

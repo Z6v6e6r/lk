@@ -1,3 +1,4 @@
+import { buildGameQuarterDevCandidate } from "../lib/gameQuarterDevSource.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -372,9 +373,17 @@ test("DEV builder patches only frozen function bodies and emits a separate diges
     /PROD: "https:\/\/padlhub\.su\/api"/);
 });
 
+test("unbound quarter sources and non-fixture origins cannot enter the DEV graph", () => {
+  const { sourceText, binding } = fixture();
+  assert.throws(() => buildDevCandidate(sourceText, binding, fs.readFileSync, trustedBindings()),
+    /production.shared endpoint/);
+  assert.throws(() => buildGameQuarterDevCandidate(sourceText, binding, { DEV_ENDPOINTS: { serv2Base: "https://example.invalid" } }),
+    /isolated SERV2 fixture/);
+});
+
 test("actual reachable sources bind only to the approved DEV fixture origins", () => {
   const { sourceText, binding } = fixture();
-  const result = buildDevCandidate(sourceText, binding, fs.readFileSync, trustedBindings());
+  const result = buildGameQuarterDevCandidate(sourceText, binding, trustedBindings());
   const functions = result.candidate.filter((node) => node.type === "function");
   const combined = functions.map((node) => String(node.func || "")).join("\n");
   assert.doesNotMatch(combined, /https:\/\/(?:api|kc)\.vivacrm\.ru/);
@@ -390,13 +399,20 @@ test("actual reachable sources bind only to the approved DEV fixture origins", (
   assert.match(combined, /https:\/\/127\.0\.0\.1:3037\/api/);
   assert.match(combined, /https:\/\/127\.0\.0\.1:3038/);
   assert.match(combined, /https:\/\/127\.0\.0\.1:3039/);
+  const ratings = functions.filter(node => node.func.includes("/lk/games/ratings/me"));
+  assert.equal(ratings.length, 2);
+  for (const { func } of ratings) {
+    assert.ok(func.includes('const origin = "https://127.0.0.1:3038/serv2";'));
+    assert.ok(!func.includes("LK_GAME_RATINGS_ORIGIN"));
+    assert.ok(!func.includes("lk-reserve."));
+  }
   assert.match(combined, /const transportAllowed = parsed\.protocol === "https:"/);
   assert.doesNotMatch(combined, /parsed\.protocol === "http:"/);
 });
 
 test("install evidence binds every changed source node to the frozen preimage", () => {
   const { sourceText, binding } = fixture();
-  const result = buildDevCandidate(sourceText, binding, fs.readFileSync, trustedBindings());
+  const result = buildGameQuarterDevCandidate(sourceText, binding, trustedBindings());
   assert.equal(verifyChangedNodeEvidence(result.manifest, result.candidate, binding), true);
   const tampered = structuredClone(result.manifest);
   tampered.changedNodes[0].sourceNodeSha256 = "f".repeat(64);

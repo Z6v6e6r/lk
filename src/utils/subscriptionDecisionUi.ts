@@ -296,7 +296,9 @@ export function resolveSubscriptionDecisionPresentation({
       };
     }
     const splitGameFull = action === "JOIN_GAME" && error.status === 409 && codes.includes("SPLIT_GAME_FULL");
-    if (splitGameFull || includesCode(codes, ACTION_UNAVAILABLE_CODES)) {
+    const splitCreateCancelled = action === "CREATE_GAME" && error.status === 409
+      && codes.includes("LK1_CREATE_REPLAY_BOOKING_CANCELLED");
+    if (splitGameFull || splitCreateCancelled || includesCode(codes, ACTION_UNAVAILABLE_CODES)) {
       const alreadyJoined = codes.some((code) => code.includes("ALREADY_JOINED"));
       const full = splitGameFull || codes.some((code) => code === "GAME_FULL" || code === "CAPACITY_FULL");
       const gameFullMessage = splitGameFull && !alreadyJoined ? errorMessage(error) : null;
@@ -340,6 +342,18 @@ export function resolveSubscriptionDecisionPresentation({
         message: "Для новой записи нажмите «Присоединиться снова» или выберите абонемент ещё раз. Стоимость будет проверена заново.",
         reasonCode: "SUBSCRIPTION_BOOKING_RELEASED",
         retryable: true,
+        subscriptionApplied: false,
+        continueWithoutSubscription: false,
+      };
+    }
+    const invoiceIssue = codes.find(code => code === "JOIN_INVOICE_NOT_FOUND" || code === "JOIN_INVOICE_REVIEW");
+    if (action === "JOIN_GAME" && invoiceIssue && codes.includes("PENDING_CONFIRMATION")) {
+      return {
+        kind: "PENDING_CONFIRMATION",
+        title: "Участие пока не подтверждено",
+        message: "Не удалось получить ссылку на оплату. Напишите в поддержку и укажите дату и время игры. Повторно записываться не нужно.",
+        reasonCode: invoiceIssue,
+        retryable: false,
         subscriptionApplied: false,
         continueWithoutSubscription: false,
       };

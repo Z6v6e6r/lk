@@ -784,6 +784,7 @@ function runExerciseHook(options = {}) {
     isTopokratyExercise,
     isTopokratyClubPack,
     resolveCategory: () => options.category ?? 'open_game',
+    isNewYearTournament: value => Number(value.direction?.id) === 7583,
     exerciseDirectionId: value => Number(value.direction?.id),
     findOwnedSubscriptions: () => options.selectedOwned ?? [],
     lk1Config: () => options.rule ?? { matched: false },

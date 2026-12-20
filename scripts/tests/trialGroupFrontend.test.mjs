@@ -1,5 +1,5 @@
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
-import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { isSpanishTrainingExercise } from "../lib/spanishTrainingExclusion.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,7 +19,7 @@ const compiled = ts.transpileModule(entry.getText(source).replace(/^export /, ''
 }).outputText;
 async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 }, enabled = true) {
   const calls = []; let closed = false;
-  const dependencies = { ...helpers, isSpanishTrainingExercise, isChildTournamentExercise, isKidsAcademyTraining,
+  const dependencies = { ...helpers, isSpanishTrainingExercise, oneTimeTournamentDirection, isKidsAcademyTraining,
     TRIAL_GROUP_CHECKOUT_ENABLED: enabled,
     API_BASE: 'https://viva.example.test', TENANT_KEY: 'fixture',
     getServ2Origin: () => 'https://lk.example.test',
@@ -159,4 +159,24 @@ test('child tournament rejects stale subscription purchases and forwards a one-t
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /\/transactions$/);
   assert.deepEqual(JSON.parse(calls[0].options.body), { fixtureTransaction: true, promoCode: 'FIXTURE-PROMO' });
+});
+
+test('New Year direction rejects visits, stale prices and promo codes before checkout', async () => {
+  const target = params(false);
+  target.exercise = { direction: { id: 7583 }, type: { id: 839 } };
+  for (const override of [{ source: 'subscription' }, { source: 'client-subscription' }, { source: 'client-one-time' },
+    { type: 'SUBSCRIPTION' }, { isCustomTournamentEnergy: true }, { discountAmount: 500 },
+    { tournamentDiscountQuote: {}, lk1MoneyDiscountCandidate: true }, { groupDiscountQuote: {} }]) {
+    const { calls, result } = await invoke({ ...target, product: { ...target.product, ...override } });
+    assert.equal(result.status, 409);
+    assert.match(result.error.message, /разовая оплата/);
+    assert.deepEqual(calls, []);
+  }
+  const promo = await invoke({ ...target, promoCode: 'FIXTURE-PROMO' });
+  assert.equal(promo.result.status, 409);
+  assert.deepEqual(promo.calls, []);
+  const { calls } = await invoke(target, { error: { status: 400, message: 'Fixture validation' }, status: 400 });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/transactions$/);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { fixtureTransaction: true });
 });

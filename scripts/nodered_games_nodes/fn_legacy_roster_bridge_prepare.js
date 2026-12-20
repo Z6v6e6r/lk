@@ -60,15 +60,20 @@ if (
   return respond(400, "IDEMPOTENCY_KEY_INVALID", "Некорректный Idempotency-Key");
 }
 const body = isObj(msg.payload) ? msg.payload : null;
-const allowedKeys = new Set(["command", "invitationId"]);
+const decline = body?.command === "DECLINE_OFFER";
+const allowedKeys = new Set(decline ? ["command", "reservationId"] : ["command", "invitationId"]);
+if (decline && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.reservationId)) {
+  return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректный резерв");
+}
 if (!body || Object.keys(body).some((key) => !allowedKeys.has(key))) {
   return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда записи");
 }
 const command = toStr(body.command)?.toUpperCase();
-if (!command || !["JOIN_GAME", "JOIN_WAITLIST"].includes(command)) {
+if (!command || !decline && !["JOIN_GAME", "JOIN_WAITLIST", "MY_ROSTER"].includes(command)) {
   return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда записи");
 }
 const invitationId = toStr(body.invitationId);
+if (command === "MY_ROSTER" && invitationId) return respond(400, "LEGACY_GAME_COMMAND_INVALID", "Некорректная команда");
 if (invitationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(invitationId)) {
   return respond(400, "LEGACY_INVITATION_ID_INVALID", "Некорректное персональное приглашение");
 }
@@ -83,5 +88,5 @@ msg.headers = {
   "X-Phub-Legacy-Roster-Token": integrationToken,
   "X-Correlation-ID": toStr(msg.req?.headers?.["x-correlation-id"]) || idempotencyKey,
 };
-msg.payload = { command, ...(invitationId ? { invitationId } : {}) };
+msg.payload = { command, ...(decline ? { reservationId: body.reservationId } : {}), ...(invitationId ? { invitationId } : {}) };
 return [msg, null];

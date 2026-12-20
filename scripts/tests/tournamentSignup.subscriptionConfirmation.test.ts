@@ -1,5 +1,5 @@
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
-import { isChildTournamentExercise } from "../../src/utils/tournamentSubscriptionDiscount.ts";
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { isSpanishTrainingExercise } from "../../src/utils/spanishTrainingExclusion.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -19,7 +19,7 @@ type GatewayResult = {
 };
 
 function loadCheckoutFunction(name: string, dependencies: Record<string, unknown>) {
-  dependencies = { isKidsAcademyTraining, isChildTournamentExercise, isResidentDayTournament, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
+  dependencies = { isKidsAcademyTraining, oneTimeTournamentDirection, isResidentDayTournament, isSpanishTrainingExercise, isTrialGroupTraining, TRIAL_GROUP_CHECKOUT_ENABLED: false, ...dependencies };
   const source = ts.createSourceFile("tournamentSignupApi.ts",
     fs.readFileSync("src/utils/tournamentSignupApi.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
@@ -27,7 +27,9 @@ function loadCheckoutFunction(name: string, dependencies: Record<string, unknown
     && node.declarationList.declarations.some((item) => item.name.getText(source) === "LK1_MONEY_DISCOUNT_CHECKOUT_ENABLED"));
   assert.ok(declaration);
   assert.ok(interlock);
-  const compiled = ts.transpileModule(`${interlock.getText(source)}\n${declaration.getText(source).replace(/^export\s+/, "")}`, {
+  const reads = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "startVivaCheckoutReads");
+  assert.ok(reads);
+  const compiled = ts.transpileModule(`${reads.getText(source).replace(/^export /, "")}\n${interlock.getText(source)}\n${declaration.getText(source).replace(/^export\s+/, "")}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
   return new Function(...Object.keys(dependencies), `${compiled}; return ${name};`)(...Object.values(dependencies));

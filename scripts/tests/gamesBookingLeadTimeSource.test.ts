@@ -25,12 +25,20 @@ test("self payment revalidates the selected slot before calling Viva pay", () =>
   const handlerStart = gamesSource.indexOf("const handleMasterServicePay = useCallback");
   const handlerEnd = gamesSource.indexOf("const handleCreateSubmit = useCallback", handlerStart);
   const handlerSource = gamesSource.slice(handlerStart, handlerEnd);
-  const revalidateIndex = handlerSource.indexOf("await prepareGamePayment()");
+  const revalidateIndex = handlerSource.indexOf("await prepareGamePayment(undefined, opening)");
   const payIndex = handlerSource.indexOf("await apiPayMasterService(");
 
   assert.ok(handlerStart >= 0 && handlerEnd > handlerStart, "self-payment handler must exist");
   assert.ok(revalidateIndex >= 0, "self-payment must revalidate the selected slot");
-  assert.ok(payIndex > revalidateIndex, "self-payment revalidation must run before Viva pay");
+  assert.ok(payIndex > revalidateIndex, "ordinary self-payment must prepare before entering the payment API");
+  assert.match(handlerSource, /openingSelection: selection [\s\S]*runWithAbortTimeout\(20_000, revalidateSelectedSlotForPayment, selection.signal\)/);
+  const api = fs.readFileSync("src/utils/apiClient.ts", "utf8");
+  const checkout = fs.readFileSync("src/utils/zavidovoCheckout.ts", "utf8");
+  assert.match(api, /available: params.openingSelection\?\.available \?\? \(async \(\) => false\)/);
+  const availability = checkout.indexOf("if (!await c.available() || !c.current()) return refused(");
+  const dispatch = checkout.indexOf("await c.submit()");
+  assert.ok(availability >= 0 && availability < dispatch, "a new opening reservation also requires a fresh slot check");
+  assert.equal(checkout.match(/c\.submit\(\)/g)?.length, 1);
 });
 
 test("split payment prepares the slot before CREATE and permits only an existing-attempt recovery exception", () => {

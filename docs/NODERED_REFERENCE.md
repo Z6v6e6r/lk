@@ -436,8 +436,12 @@ npm run nodered:modular:build
 ### Атомарная запись по абонементу
 
 - `POST /lk/subscription-bookings` — единая серверная точка дневного claim. Для `action=book` обязательны Bearer, стабильный non-secret `operationId`, `exerciseId` и точный `clientSubscriptionId`; для `action=release` — Bearer, отдельный стабильный `operationId` и точный `bookingId` подтверждённо отменённой записи.
+- Кандидат для подтверждения групповых тренировок в `lk_subscription_booking_router_20260804` собирает `scripts/patch_nodered_group_training_readback.mjs` из проверенного графа 147 и `scripts/nodered_group_training_readback_nodes/readback.js`. После принятого запроса с correlationId без bookingId и полного списка без целевого занятия предусмотрен один дополнительный GET через 1500 мс с тайм-аутом 3000 мс. Если HTTP-узел не возвращает сообщение, через 3500 мс после отправки повторного GET клиент получает 202. Поздний ответ отбрасывается до обновления операции. Подтверждение требует единственной активной записи и изменения исходной ожидающей операции. При неоднозначности сохраняется 202. Повторного создания, обработки старых заявок и изменения турнирного допуска нет.
+- Для локальной проверки передать путь к приватному `input/source.flow.json` в `LK_GROUP_TRAINING_READBACK_FLOW` и выполнить `node --test scripts/tests/groupTrainingReadback.test.mjs`. Функция `composeGroupTrainingReadback` возвращает байты кандидата и контракт полного графа. Хранить их вне Git. Отдельный импорт вкладки не предусмотрен. Для установки требуется профиль воркера `--group-training-147`. Перед заменой обработчика в обе стороны дождаться завершения запросов, включая ожидание повторного чтения. Старый граф не принимает шаг `group_confirmation_retry`.
 - `OPTIONS /lk/subscription-bookings` — CORS preflight для `Authorization` и `Content-Type`. Browser-клиенты передают `operationId` query-параметром, потому что текущий nginx CORS allowlist не пропускает отдельный idempotency header.
 - Split create/join сохраняют прежние публичные маршруты `/lk/games/split/create` и `/lk/games/:gameId/split/join`, но subscription-ветка внутри `Route Viva split payment` уходит в тот же атомарный контур.
+- Повторная запись по абонементу после просроченной доплаты за игру проходит через `Route atomic subscription booking` (`lk_subscription_booking_router_20260804`). После выхода игрока ЛК1 сначала читает связанную завершённую операцию в `lk_game_leave_operations` по точному ключу. Затем ЛК1 сверяет просроченную неоплаченную транзакцию и отменённую бронь в Viva, повторно читает транзакцию и сохраняет подтверждение в исходной операции. Ответ `SUBSCRIPTION_BOOKING_RELEASED` разрешает явный повтор с новым `operationId`. Цена и вместимость проверяются на новой попытке. При платеже, неполной сверке или конфликте сохранения сервер оставляет попытку в `PENDING_CONFIRMATION`.
+- Исходник сверки находится в `scripts/nodered_lk1_hub_nodes/game_expired_checkout_rejoin.js`. `scripts/prepare_lk1_game_expired_checkout_rejoin.mjs` собирает кандидат и контракт на проверенном исходнике. Если общий маршрутизатор уже использует свой восьмой выход для чтения продукта, кандидат добавляет отдельные узлы чтения журнала выхода и обработки ошибки. Перед установкой требуется проверить актуальный граф, обновить привязки зависимых воркеров к SHA шлюза при необходимости и подтвердить повторную запись после обновления. Сигнал остановки — неверная цена, невозможность повторной записи после успешной сверки или неподтверждённое состояние платежа. Откат использует проверенный исходный граф и его привязки.
 - Split create всегда получает pricing policy из CUP по точным дате/станции/корту до provider mutation, включая оплату организатора абонементом. Для subscription-created игры join повторяет exact CUP lookup вместо доверия сохранённой/browser-сумме; legacy запись без snapshot получает промо только при совпадении её сохранённых location/date с текущим выбранным CUP campaign.
 - Если legacy split-запись потеряла и `selectedPaymentMode`, и snapshot тарифа, zero-amount организатора сам по себе не даёт промо. Join сначала подтверждает exact organizer booking у Viva: тот же exercise, `paymentType=SUBSCRIPTION`, точный `clientSubscriptionId`, `isCancelled=false` и `cancelled=false`; только затем перечитывает CUP campaign. Неоднозначность или provider outage завершаются fail-closed до создания новой транзакции.
 - Точечно восстановленная one-time игра без snapshot тарифа входит в recovery только с exact маркером `missing_lk_record_after_successful_split_create/direct_guarded_mongo_upsert`, совпадающими paid-amount в game/organizer payment, одним organizer booking и точным organizer client. Затем server read-only подтверждает у Viva активный `ON_PLACE` booking и ровно одну `PAID` transaction с теми же booking/client/date/amount; только после этого перечитывается текущая exact CUP policy. Любое отсутствие или несовпадение evidence блокирует join до новой provider mutation.
@@ -502,6 +506,26 @@ npm run nodered:modular:build
 `lk_subscription_price_preview_20260908_router` и проверяет точный
 предыдущий граф и тело функции. Для установки нужны согласованные пины
 загрузчика и worker отмен, а также штатный обратный переход по контракту графа.
+
+### Оплаченное резидентство NEW при записи на групповую тренировку
+
+Владелец — ЛК1, обработчик `POST /lk/subscription-bookings`. Для групповой
+тренировки с оплаченным резидентством Viva может ещё не вернуть даты активации
+и окончания. Обработчик сверяет владельца и экземпляр при расчёте и перед
+созданием брони. Срок из ЦУП должен покрывать всю тренировку. При тарифе
+5 500 ₽ ожидаемая цена со скидкой составляет 2 750 ₽ без списания посещения.
+Несовпадение цены, смена права, возврат или заморозка блокируют отправку.
+
+`scripts/patch_nodered_residency_paid_group.mjs --workspace <workspace> --output-dir <new-dir>`
+проверяет исходный граф и меняет только `func` узла
+`lk_subscription_booking_router_20260804`. Файлы `candidate.json` и `contract.json`
+остаются вне Git. Импортов и экспорта модулей нет. Для локальной проверки
+задать `RESIDENCY_PAID_GROUP_FIXTURE` равным пути к исходному `input/source.flow.json`
+и запустить `node --test scripts/tests/residencyBooking.test.mjs`.
+Тест перехватывает запрос создания брони до отправки. При расхождении графа,
+цены или проверок отложить установку. Для выпуска потребуются согласованные
+версии загрузчика и воркера отмен, для отката — обратный переход по контракту
+полного графа. Откат не отменяет созданные брони и платежи.
 
 Подготовка кандидата: `scripts/patch_live_friendship_special_residency_preview.mjs`
 принимает свежий приватный verified workspace и меняет только `func` узлов
@@ -693,3 +717,24 @@ outbox and exact tenant/result/revision contracts.
 `node --test scripts/tests/vskTournamentVisit.test.mjs`. Тест подставляет
 ответы MongoDB и Viva и не отправляет запросы. Подготовка кандидата не импортирует
 поток и не изменяет ранее созданные счета и брони.
+
+## LK1 subscription preview usage reads (#117)
+
+The LK1 team owns the read-only POST /lk/subscriptions/game-price-preview
+router change in lk_subscription_price_preview_20260908_router. An entire
+ordinary group batch with no managed rules, or an existing game batch with
+zero visits on every subscription, can go directly from verified catalog
+to the existing tariff lookup. This saves the active and history reads and
+the operations lookup. Mixed batches, Residency, missing metadata, PRO,
+club training 6233, tournaments and game creation retain usage reads.
+A later managed match without usage evidence stops the preview.
+No cross-request reuse, checkout approval or writes are introduced.
+
+Run node --test scripts/tests/previewUsageReads.test.mjs. For release preparation
+use a fresh verified external workspace and an empty private output directory.
+Run node scripts/prepare_preview_usage_release.mjs WORKSPACE OUTPUT HEAD_SHA FLOW_SHA256.
+The script prepares candidate.flow.json, contract.json and report.json.
+It refuses a different router generation. Check the exact graph delta, runtime,
+editor and dependent worker pins separately before an authorized activation.
+Stop on missing proof, changed price, duplicate debit or failed reads. Preserve
+the prior graph for guarded restoration. This command never imports a flow.

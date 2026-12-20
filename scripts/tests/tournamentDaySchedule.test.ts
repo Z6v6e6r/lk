@@ -60,6 +60,25 @@ test("the mechanics list includes Padel Day and retains it after it starts", asy
   assert.deepEqual(mergeTournamentDaySchedule([{ ...padelDay, cancelled: true }], [padelDay], date, now), []);
 });
 
+test("New Year tournaments appear once in mechanics and stay visible until cancelled", async () => {
+  const holiday = exercise("new-year", "20:00", {
+    direction: { id: 7583, name: "Новогодний турнир" },
+    type: { id: 839, name: "Падел Турнир", color: "#1F1F1F", format: "GROUP" },
+  });
+  const result = await load({
+    loadExercises: async () => ok([holiday, exercise("other", "20:00", {
+      direction: { id: 9999, name: holiday.direction.name }, type: holiday.type,
+    })]),
+    loadSource: async () => ok([holiday]),
+  });
+  assert.deepEqual(result.items.filter(isTournamentMechanicsExerciseCategory).map(item => item.id), [holiday.id]);
+  assert.equal(isTournamentMechanicsExerciseCategory({ direction: { id: "7583" }, type: { id: "839" } }), true);
+  assert.equal(isTournamentMechanicsExerciseCategory({ direction: holiday.direction, type: { id: 605 } }), false);
+  assert.equal(isTournamentMechanicsExerciseCategory({ type: { id: 7583 } }), false);
+  assert.deepEqual(mergeTournamentDaySchedule([], result.items, date, now).map(item => item.id), [holiday.id]);
+  assert.deepEqual(mergeTournamentDaySchedule([{ ...holiday, cancelled: true }], [holiday], date, now), []);
+});
+
 test("the mechanics list includes only the exact Resident Day direction and type", async () => {
   const residentDay = exercise("resident-day", "20:00", {
     direction: { id: 7291, name: "Турнир Резидент" },

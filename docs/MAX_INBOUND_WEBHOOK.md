@@ -54,8 +54,8 @@ retry is a separate explicit per-record decision, not a queue reset.
   service never fetches attachments. Other attachments remain in raw metadata and
   have a visible text placeholder. They are not falsely advertised as rendered
   file/audio/video transports.
-- Contacts are content, represented as TEXT with raw metadata. This service does
-  not bind/verify a phone or impersonate the existing CONTACT identity workflow.
+- The legacy path represents contact attachments as TEXT. The optional
+  station confirmation path handles native MAX contact sharing separately.
 - A valid bodyless event is durably REVIEW rather than discarded or assigned a
   fabricated provider MID. It needs separate supported mapping before delivery.
 
@@ -125,6 +125,37 @@ fingerprint and preserve the service drop-in preimage for rollback.
 Provider contracts: [callback event](https://dev.max.ru/docs-api/objects/Update/),
 [keyboard](https://dev.max.ru/docs-api/use-cases/sending-messages/keyboard/),
 [callback answer](https://dev.max.ru/docs-api/methods/POST/answers/).
+
+### Phone confirmation before station selection
+
+The receiver flag `stationContactEnabled` defaults to false. With the flag
+enabled, `/station` in an unverified private chat offers **Поделиться номером**.
+The receiver verifies the MAX signature over the direct contact card and checks
+the contact owner against the sender when MAX includes that field. Typed
+numbers, unsigned contacts and forwarded attachments cannot authorize station
+selection. CUP attaches a supported number to the exact MAX identity. A number
+associated with another profile requires confirmation through support in the
+personal account.
+
+CUP exposes the dedicated `POST /api/support/max/station-contact` integration
+route with `SUPPORT_MAX_STATION_CONTACT_TOKEN`. Provision a separate credential
+in CUP first and as `stationContactIngressToken` in the receiver. Keep the
+receiver flag false until the compatible CUP endpoint and token are ready.
+If CUP uses a general support integration token, keep the receiver’s existing
+`ingressToken` for the legacy support requests. The station-contact route uses
+its dedicated credential in both configurations.
+Use the existing subscription with `message_created` and `message_callback`.
+The receiver opens the station menu after confirming the matching contact
+message, dialog and verified profile in Mongo. It queues the number in its
+private inbox until dispatch ends and retains an event digest in its place.
+
+On an authorized test account, exercise the native button, confirm the
+resulting binding and choose a station. Confirm that a forwarded contact leaves
+the profile unverified. If a CUP write has an uncertain outcome, reconcile it
+before asking the user to share the number again. For rollback, disable
+receiver admission and dispatch of station contacts first. The previous binary
+leaves unfinished records in REVIEW. Keep the inbox for reconciliation before
+restarting the new flow.
 
 ## CUP Support STAGING handoff
 
@@ -282,17 +313,38 @@ receiver. The CUP credential only reaches the pinned private service on
 `receive` routes. The existing webhook endpoint and webhook secret serve all
 events as before.
 
-Only private text from a chat with a retained accepted CUP confirmation can
-enter the ticket bridge. A quote can address a delivered Staff reply in the
-same verified chat. Plain text goes to the only matching open ticket. CUP
-returns a hint if it cannot pick a ticket in an already bound chat. Chats
-without a CUP confirmation and existing slash commands or attachment paths use
-legacy dispatch. Definitive no-binding results from CUP also use legacy
-dispatch. Uncertain CUP results retry against the same provider message ID
-before going to REVIEW. A successful ticket response and an uncertain provider
-send are never replayed into the legacy system.
+Only private messages from a chat with a retained accepted CUP confirmation
+enter recipient selection. An explicit reply to a delivered Staff message
+keeps its existing ticket binding. Commands such as `/station` keep their
+own handlers. Plain messages without open tickets follow station dispatch.
 
-For activation, confirm the migration and private endpoints on the CUP side
+With one or more open MAX tickets, the bot holds the original message in
+the private inbox and asks which recipient to use. It displays up to five
+tickets per page, their numbers, short subjects and statuses. The customer
+can pick a station or ticket, cancel, or open the existing intake form.
+The intake link does not submit the held text. Use `/station` if no station
+is configured, then return to the same menu. Photos, oversized text and
+malformed replies cannot be posted to tickets. When a ticket is selected
+or a choice is required, the bot holds these for explicit station choice
+or cancellation. The ticket API accepts plain text up to 4,000 characters.
+
+A button references an inbox item, random prompt token and option, never
+a ticket UUID. The bot checks the conversation, user and bot-authored prompt
+before consuming a choice. The `WAITING` item is stored as `REVIEW` for older
+receivers. Each prompt is valid for 30 minutes. Successful selection sets a
+preference for the exact MAX user and chat. Ordinary messages renew its
+30-minute idle timeout. «Сменить получателя» or `/recipient` clears the
+preference and opens a menu for future messages without replaying text.
+Closing a selected ticket requires a fresh choice, even for the last ticket.
+The latest version of the preference is recovered from the private inbox.
+
+CUP revalidates the ticket on each write. Uncertain API results retry with
+the same recipient and provider message ID before going to `REVIEW`.
+Provider sends with uncertain outcomes are never repeated automatically.
+Monitor `WAITING`, `REVIEW`, and the age of queued messages. Pause dispatch
+on misrouting or duplicates and reconcile unresolved inbox records.
+
+For activation, confirm CUP Support migration `0014` and updated `receive` on the CUP side
 first. Test one synthetic ticket through both directions, ordinary text with
 one or several open tickets, a closed ticket, and a separate MAX chat on the
 legacy path. Before reverting the receiver or disabling its key, pause

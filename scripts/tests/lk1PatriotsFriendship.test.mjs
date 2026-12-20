@@ -162,6 +162,7 @@ test('the exercise hook sends Patriots money events to fresh ownership readback 
       findOwnedSubscriptions: () => selectedOwned,
       isProTrainingExercise: () => false,
       isSpanishTrainingExercise,
+      isNewYearTournament: value => Number(value.direction?.id) === 7583,
       exerciseDirectionId: exercise => exercise.direction.id,
       kidsTrainingExcludesSubscription: () => false,
       isProTrainingEnergyPack: () => false,

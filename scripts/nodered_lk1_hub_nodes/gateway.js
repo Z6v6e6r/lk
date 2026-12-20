@@ -121,8 +121,12 @@ const exerciseDirectionId = (exercise) => {
   const numeric = Number(value ?? exercise?.directionId ?? exercise?.exerciseDirectionId);
   return Number.isInteger(numeric) ? numeric : null;
 };
+const isNewYearTournament = (exercise) => exerciseDirectionId(exercise) === 7583
+  || Number(exercise?.vivaDirectionId) === 7583
+  || managedExternalEventTypeId(exercise) === "viva:direction:7583:type:839";
 const lk1Quote = (ctx, exercise, owned) => {
   if (isSpanishTrainingExercise(exercise)) return { code: "SPANISH_TRAINING_SUBSCRIPTION_UNAVAILABLE" };
+  if (isNewYearTournament(exercise)) return { code: "NEW_YEAR_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE" };
   if (exerciseDirectionId(exercise) === 7108) return { code: "CHILD_TOURNAMENT_SUBSCRIPTION_UNAVAILABLE" };
   if ([2468, 2975, 3163].includes(exerciseDirectionId(exercise))) return { code: "KIDS_TRAINING_SUBSCRIPTION_UNAVAILABLE" };
   // The station of the resolved booking target is part of the contour decision: an

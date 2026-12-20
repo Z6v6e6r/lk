@@ -147,7 +147,7 @@ test('client promo, one-time filter and pay use a positive next-day interval wit
     calls.push({ url, options });
     return { status: 503, data: null, error: { message: 'synthetic refusal; no real request' } };
   };
-  const deps = { moscowBookingEndIso: endIso, bookingEndIso: endIsoWithOffset, GAME_BOOKING_UTC_OFFSET: '+03:00', API_BASE: 'https://provider.invalid', TENANT_KEY: 'synthetic-tenant',
+  const deps = { zavidovoPeriod: () => 'ordinary', moscowBookingEndIso: endIso, bookingEndIso: endIsoWithOffset, GAME_BOOKING_UTC_OFFSET: '+03:00', API_BASE: 'https://provider.invalid', TENANT_KEY: 'synthetic-tenant',
     SUCCESS_URL: 'https://return.invalid', ENABLE_MASTER_SERVICE_AUTO_DISCOVERY: false,
     masterServiceStudioPreferredSubServiceCache: new Map(), masterServiceStudioSubServicesCache: new Map(),
     bootstrapMasterService: async () => {}, uniqueIds: x => [...new Set(x)], request,

@@ -46,3 +46,16 @@ test("a validated weekly RA quote hides the training offer only when available",
   assert.equal(hasGroupTrainingSubscriptionEvidence([], [quote]), true);
   assert.equal(hasGroupTrainingSubscriptionEvidence([], [{ ...quote, status: "UNAVAILABLE" }]), false);
 });
+
+test("trial RA is recognized for display only, including the resolved catalog identity", () => {
+  const name = "РА пробная неделя";
+  const productId = "d91d1ddb-6837-4c21-b28f-57da9dae6c26";
+  assert.ok(hasGroupTrainingSubscription([{ name, status: "ACTIVE" }]));
+  assert.ok(hasGroupTrainingSubscription([{ name: "  RA  ПРОБНАЯ НЕДЕЛЯ ", status: "ACTIVE" }]));
+  assert.ok(hasGroupTrainingSubscription([{ name: null, productId, status: "ACTIVE" }]));
+  assert.equal(hasGroupTrainingSubscription([{ name, status: "FINISHED" }]), false);
+  assert.equal(hasGroupTrainingSubscription([{ name: "Игра пробная неделя", status: "ACTIVE" }]), false);
+  const owned = { name: "", raw: { product: { id: productId } }, source: "client-subscription" } as TournamentVivaProduct;
+  assert.ok(hasGroupTrainingSubscriptionEvidence([owned], []));
+  assert.equal(hasGroupTrainingSubscriptionEvidence([{ ...owned, name, source: "subscription" }], []), false);
+});
