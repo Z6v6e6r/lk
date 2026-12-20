@@ -9,7 +9,9 @@ import {
   type LevelDisplay,
   type LevelRangeDisplay,
 } from "./levelRange";
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { Children, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { GameDiscountPrice } from "../GameDiscountPrice";
+import { hasScheduleDiscount } from "./priceLabels";
 import type { SubscriptionPricePreview } from "../subscriptionPricePreview";
 import type { GamePlayFormat, Studio } from "../../../utils/apiClient";
 import { EventCalendarIcon, TrainingPeopleIcon } from "./ScheduleIcons";
@@ -74,7 +76,7 @@ export function ScheduleHeader({
     heading.current?.closest(".game-schedule-wizard")?.scrollIntoView({ block: "start" });
   }, [title]);
   return (
-    <div className="game-schedule-top">
+    <>
       <header className="game-schedule-header">
         <button
           type="button"
@@ -91,61 +93,63 @@ export function ScheduleHeader({
         </h1>
       </header>
       {summary && (
-        <section className="game-schedule-card game-schedule-summary" aria-label="Выбранная игра">
-          <strong title={summary.court}>
-            {summary.station}
-            {summary.court && " · " + summary.court}
-          </strong>
-          <button type="button" onClick={back} disabled={busy}>
-            Изменить
-          </button>
-          <span>
-            <EventCalendarIcon />
-            {summary.when}
-          </span>
-          <span
-            role={summary.level ? "group" : undefined}
-            aria-label={summary.level ? "Уровень игроков" : undefined}
-          >
-            {summary.level && (
-              <>
-                <svg viewBox="0 0 16 12" className="game-schedule-level-icon" aria-hidden="true">
-                  {[0, 1, 2, 3].map((i) => (
-                    <rect
-                      key={i}
-                      x={i * 4.25}
-                      y="1.5"
-                      width="3.2"
-                      height="9"
-                      rx=".65"
-                      fill="currentColor"
-                      opacity={1 - i * 0.25}
-                    />
-                  ))}
-                </svg>
-                {summary.level}
-              </>
-            )}
-          </span>
-          <span>
-            <TrainingPeopleIcon />
-            {summary.format}
-          </span>
-          <span>
-            {summary.visibility && (
-              <>
-                <svg aria-hidden="true" viewBox="0 0 16 16" stroke="currentColor" fill="none">
-                  <circle cx="8" cy="8" r="6.5" />
-                  <ellipse cx="8" cy="8" rx="3" ry="6.5" />
-                  <path d="M1.5 8h13" />
-                </svg>
-                {summary.visibility}
-              </>
-            )}
-          </span>
-        </section>
+        <div className="game-schedule-top">
+          <section className="game-schedule-card game-schedule-summary" aria-label="Выбранная игра">
+            <strong title={summary.court}>
+              {summary.station}
+              {summary.court && " · " + summary.court}
+            </strong>
+            <button type="button" onClick={back} disabled={busy}>
+              Изменить
+            </button>
+            <span>
+              <EventCalendarIcon />
+              {summary.when}
+            </span>
+            <span
+              role={summary.level ? "group" : undefined}
+              aria-label={summary.level ? "Уровень игроков" : undefined}
+            >
+              {summary.level && (
+                <>
+                  <svg viewBox="0 0 16 12" className="game-schedule-level-icon" aria-hidden="true">
+                    {[0, 1, 2, 3].map((i) => (
+                      <rect
+                        key={i}
+                        x={i * 4.25}
+                        y="1.5"
+                        width="3.2"
+                        height="9"
+                        rx=".65"
+                        fill="currentColor"
+                        opacity={1 - i * 0.25}
+                      />
+                    ))}
+                  </svg>
+                  {summary.level}
+                </>
+              )}
+            </span>
+            <span>
+              <TrainingPeopleIcon />
+              {summary.format}
+            </span>
+            <span>
+              {summary.visibility && (
+                <>
+                  <svg aria-hidden="true" viewBox="0 0 16 16" stroke="currentColor" fill="none">
+                    <circle cx="8" cy="8" r="6.5" />
+                    <ellipse cx="8" cy="8" rx="3" ry="6.5" />
+                    <path d="M1.5 8h13" />
+                  </svg>
+                  {summary.visibility}
+                </>
+              )}
+            </span>
+          </section>
+        </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -496,13 +500,28 @@ export function GameLevels({
   disable: () => void;
 }) {
   const levelRange = quarterRangeDisplay(quarterRange);
-  const single =
-    Math.floor(quarterRange.from / QUARTERS_PER_LEVEL) === Math.floor(quarterRange.to / QUARTERS_PER_LEVEL);
   return (
     <section className="game-schedule-card game-schedule-stack">
       <div className="game-schedule-settings-row">
         <h2 className="game-schedule-settings-heading">Уровень игроков</h2>
-        <span aria-live="polite">{active ? <LevelRange range={levelRange} /> : "Без уровня"}</span>
+        <span className="schedule-level-selection" aria-live="polite">
+          {active ? (
+            <>
+              <LevelRange range={levelRange} />
+              <button
+                type="button"
+                className="schedule-unrated"
+                onClick={disable}
+                aria-label="Без уровня"
+                title="Без уровня"
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            </>
+          ) : "Без уровня"}
+        </span>
       </div>
       <div
         className="game-schedule-levels game-schedule-levels--quarters"
@@ -554,19 +573,47 @@ export function GameLevels({
           );
         })}
       </div>
-      <small className="game-schedule-review-note">
-        {!active
-          ? "Результаты игры не влияют на уровень. Выберите уровень, чтобы включить рейтинг."
-          : single
-            ? "Нажимайте на выбранный уровень, чтобы перебрать диапазоны по ступеням."
-            : "Нажимайте на край диапазона, чтобы менять его по ступеням."}
-        {active && (
-          <button className="schedule-unrated" type="button" onClick={disable}>
-            Без уровня
-          </button>
-        )}
-      </small>
     </section>
+  );
+}
+
+const VISIBLE_PUBLICATION_ROWS = 3;
+
+export function CommunityPublicationList({ collapsible, children }: { collapsible: boolean; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const groupId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const wasExpanded = useRef(false);
+  useLayoutEffect(() => {
+    // A long list can shrink past the top of the viewport when it closes.
+    if (wasExpanded.current && !expanded) toggle.current?.scrollIntoView({ block: "nearest" });
+    wasExpanded.current = expanded;
+  }, [expanded]);
+
+  // Count the general list and the station in the same order as the other destinations.
+  const rows = Children.toArray(children);
+  const extra = collapsible ? rows.length - VISIBLE_PUBLICATION_ROWS : 0;
+  return (
+    <>
+      <div id={groupId} className="game-autopublish-row" role="group" aria-label="Выбор сообществ для публикации">
+        {extra > 0 && !expanded ? rows.slice(0, VISIBLE_PUBLICATION_ROWS) : rows}
+      </div>
+      {extra > 0 && (
+        <button
+          type="button"
+          ref={toggle}
+          className="schedule-community-toggle"
+          aria-controls={groupId}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {expanded ? "Свернуть" : `Ещё ${extra}`}
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="m4 7 5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
+    </>
   );
 }
 
@@ -588,6 +635,41 @@ export function ScheduleQuote({ name, preview }: { name: string; preview?: Subsc
           {new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(amount / 100)} ₽
         </span>
       )}
+    </span>
+  );
+}
+
+export function ScheduleShare({ share, duration, loading, options, previews, joiners }: {
+  duration: number;
+  share: number | null;
+  loading: boolean;
+  options: { subscriptionId: string; name: string }[];
+  previews: Record<string, SubscriptionPricePreview>;
+  joiners: string;
+}) {
+  const price = share == null ? "…" : share.toLocaleString("ru-RU") + " ₽";
+  const discounted = !loading && hasScheduleDiscount(share, options, previews);
+  return (
+    <span className="game-schedule-payer-copy">
+      <span className="game-schedule-payer-line">
+        <strong>Каждый за себя</strong>
+        {!discounted && <strong className="game-schedule-payer-price">{price}</strong>}
+      </span>
+      <small>Вы оплачиваете только своё участие</small>
+      {loading ? (
+        <small role="status">Проверяем подписки…</small>
+      ) : options.length > 0 && (
+        <small className="game-schedule-payer-benefits" aria-live="polite">
+          {options.map(option => {
+            const { subscriptionId, name } = option;
+            const preview = previews[subscriptionId];
+            return share != null && hasScheduleDiscount(share, [option], previews)
+              ? <GameDiscountPrice key={subscriptionId} name={name} quote={preview} duration={duration} ordinaryMinor={Math.round(share * 100)} />
+              : <ScheduleQuote key={subscriptionId} name={name} preview={preview} />;
+          })}
+        </small>
+      )}
+      <span className="game-schedule-payer-note"><TrainingPeopleIcon />{joiners}</span>
     </span>
   );
 }

@@ -29,14 +29,37 @@ export function localInventory() {
     hashes: Object.fromEntries(files.map(name => [name, hash(readFileSync(name.startsWith('fonts/') ? `src/${name}` : `dist/${name}`))])) };
 }
 
+// A release can be composed of independently published overlays. Verifying
+// just its top-level SHA would let a full build overwrite unmerged modules.
+export function assertIntegratedWidgets(manifest, installed, source) {
+  const sources = manifest.assetSources;
+  if (!sources && !manifest.inheritedRelease) return;
+  const verified = new Set();
+  for (const name of releaseArtifactNames('release.json')) {
+    const entry = sources?.[name];
+    if (!entry || entry.sha256 !== installed.hashes[name] || !/^[a-f0-9]{40}$/.test(entry.sourceCommit)) {
+      throw new Error('Unverified installed widget: ' + name);
+    }
+    if (!verified.has(entry.sourceCommit)) {
+      try { run('git', ['merge-base', '--is-ancestor', entry.sourceCommit, source]); }
+      catch { throw new Error('Manual integration required for installed widget: ' + name); }
+      verified.add(entry.sourceCommit);
+    }
+  }
+}
+
 export async function publicReadback(base, expected) {
+  let manifest;
   const url = new URL(base);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('Public HTTPS asset base required');
   for (const name of files) {
     const response = await fetch(`${base.replace(/\/$/, '')}/${name}?v=${encodeURIComponent(expected.version)}`, { signal: AbortSignal.timeout(20000), cache: 'no-store', redirect: 'error' });
-    if (!response.ok || hash(Buffer.from(await response.arrayBuffer())) !== expected.hashes[name]) throw new Error(`Public artifact mismatch: ${name}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!response.ok || hash(bytes) !== expected.hashes[name]) throw new Error(`Public artifact mismatch: ${name}`);
+    if (name === 'release.json') manifest = JSON.parse(bytes.toString('utf8'));
     if (name === 'release.json' && !/no-store|no-cache/.test(response.headers.get('cache-control') || '')) throw new Error('Release manifest must bypass Safari cache');
   }
+  return manifest;
 }
 
 export async function deploy({ remote, upload, smoke, previous, expected, token }) {
@@ -78,7 +101,8 @@ async function main() {
   const remote = request => JSON.parse(run('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', 'lk-primary-147', `python3 -c ${quote(remoteCode)}`], { input: JSON.stringify(request) }));
   const previous = remote({ op: 'inspect' });
   const range = assertStandardRange(previous, repository.sourceCommit, process.env.LK_FRONTEND_POLICY_SHA);
-  await publicReadback(process.env.LK_FRONTEND_ASSET_BASE, previous);
+  const installed = await publicReadback(process.env.LK_FRONTEND_ASSET_BASE, previous);
+  assertIntegratedWidgets(installed, previous, repository.sourceCommit);
   run('npm', ['run', 'build:prod'], { stdio: 'inherit' });
   run('npm', ['run', 'release:preflight:prod'], { stdio: 'inherit' });
   run('npm', ['run', 'package:upload:prod'], { stdio: 'inherit' });

@@ -1,3 +1,4 @@
+import { releaseFeatures } from "../lib/build-env.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -69,7 +70,7 @@ function prepareArtifacts() {
     const payload = fileName.startsWith("release")
       ? JSON.stringify({ version: "fixture", sourceCommit, sourceDirty: false })
       : `${fileName}\nlk-runtime-config-v1:prod lk-runtime-config-v1:dev\n`
-        + "communitiesBundleUrl levelsInfoBundleUrl onboardingBundleUrl pushRegistrationUrl keycloakBase serv2Fallback\n";
+        + "communitiesBundleUrl levelsInfoBundleUrl onboardingBundleUrl pushRegistrationUrl keycloakBase serv2Fallback\n" + releaseFeatures(fileName).join("\n");
     fs.writeFileSync(path.join(distDir, fileName), payload, "utf8");
   });
   FONT_FILES.forEach((fileName) => {

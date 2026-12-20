@@ -1,4 +1,4 @@
-import { isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, resolvePadelKidsVisits } from "./kidsTrainingSubscriptions";
+import { isKidsAcademyTraining, isKidsTrainingProduct, isPiterKidsAcademyTraining, needsKidsTrainingIdentity, withKidsTrainingIdentity, needsPadelKidsIdentity, resolvePadelKidsVisits } from "./kidsTrainingSubscriptions";
 import { isSpanishTrainingExercise } from "./spanishTrainingExclusion";
 import { isTopokratyExercise } from "./topokratyExclusion";
 import { prefetchEventDiscount } from "../lk-pilot/prefetchEventDiscount";
@@ -60,6 +60,13 @@ import {
   type TournamentPricingPromoOnlyOffer,
 } from "./tournamentPricingPreview";
 import { isTournamentSignupPayloadCancelled } from "./tournamentSignupCancellation";
+import {
+  hasExactResidentDayProduct,
+  isExactResidentDayTournament,
+  matchesResidentDayConfirmation,
+  normalizeResidentDayQuote,
+  type ResidentDayQuote,
+} from "./tournamentResidentDay";
 import {
   createAvailableTournamentVivaRegistrationState,
   isTournamentVivaBookingForExercise,
@@ -154,9 +161,12 @@ export interface TournamentRegistrationState {
   canRegister: boolean;
   canCancel: boolean;
   message: string | null;
+  levelDenialReason?: string;
   paymentUrl?: string | null;
   paymentExpiresAt?: string | null;
   paymentStatusVerified?: boolean;
+  residentDayPayment?: "paid-candidate" | "unverified";
+  residentDayCheckout?: true;
 }
 
 export type TournamentVivaProductType =
@@ -180,6 +190,7 @@ export interface TournamentVivaProduct {
   lk1MoneyDiscountCandidate?: boolean;
   groupDiscountQuote?: GroupSubscriptionQuote;
   tournamentDiscountQuote?: TournamentSubscriptionDiscountQuote;
+  residentDayQuote?: ResidentDayQuote;
   priceLabel?: TournamentCustomPricingProductFields["priceLabel"];
   baseAmount?: TournamentCustomPricingProductFields["baseAmount"];
   discountAmount?: TournamentCustomPricingProductFields["discountAmount"];
@@ -188,6 +199,11 @@ export interface TournamentVivaProduct {
 }
 
 export interface TournamentVivaCheckout {
+  /** Only a successful exercise read can bind a category-specific offer. */
+  verifiedExerciseId?: string;
+  /** True for complete ordinary tariffs, false for partial catalog reads.
+   * Absent for other products and public fallback. */
+  privateCatalogVerified?: boolean;
   profile: UserProfileType | null;
   exercise: Record<string, unknown>;
   studioId: string | null;
@@ -639,8 +655,10 @@ function normalizeRegistration(value: unknown): TournamentRegistrationState | nu
     canRegister: value.canRegister !== false && status !== "PAYMENT_PENDING",
     canCancel: value.canCancel !== false && status !== "NONE",
     message: status === "PAYMENT_PENDING"
-      ? "Запись создана в Viva, ожидается оплата."
+      ? "Ожидается оплата."
       : pickString(value, ["message", "reason", "note"]),
+    ...(status === "PAYMENT_PENDING" && value.residentDayCheckout === true
+      ? { residentDayCheckout: true as const } : {}),
     paymentUrl,
     paymentExpiresAt: pickString(value, ["paymentExpiresAt", "paymentDeadline", "paymentDeadlineAt", "expiresAt"]),
   };
@@ -1587,7 +1605,7 @@ async function fetchTournamentVivaMyBooking(
     placeNumber?: number | null;
     reads?: VivaCheckoutReads;
   } = {},
-): Promise<ApiResult<unknown>> {
+): Promise<ApiResult<unknown> & { residentDay?: boolean; residentDayPaid?: boolean }> {
   const reads = options.reads?.exerciseId === exerciseId ? options.reads : startVivaCheckoutReads(exerciseId);
   const [profileResult, exerciseResult, bookingsResult, ownBookingsResult] = await Promise.all([
     reads.profile,
@@ -1616,10 +1634,17 @@ async function fetchTournamentVivaMyBooking(
   }
 
   if (!ownBookingsResult.error) {
+    const booking = selectTournamentVivaOwnBooking(extractItems(ownBookingsResult.data), exerciseId);
+    const residentDay = !exerciseResult.error && isRecord(exerciseResult.data)
+      && pickString(exerciseResult.data, ["id"]) === exerciseId && isExactResidentDayTournament(exerciseResult.data);
+    const transaction = pickNestedRecord(booking, ["transactionStatus", "transaction"]);
+    const paymentStatus = pickString(booking, ["transactionStatus", "paymentStatus"])
+      || pickString(transaction, ["transactionStatus", "paymentStatus", "status"]);
     return {
-      data: selectTournamentVivaOwnBooking(extractItems(ownBookingsResult.data), exerciseId),
+      data: booking,
       error: null,
       status: ownBookingsResult.status,
+      ...(residentDay && { residentDay, residentDayPaid: paymentStatus === "PAID" && !hasPendingPaymentStatus(booking) }),
     };
   }
 
@@ -1712,26 +1737,29 @@ function pickSubscriptionLookupId(value: unknown) {
 async function resolveClientSubscriptionProductNames(
   products: TournamentVivaProduct[],
   clientPhone: string | null | undefined,
+  kidsOnly = false,
+  allowPiterKids = false,
 ) {
   const phone = String(clientPhone || "").trim();
-  if (!phone || products.length === 0) return products;
 
   const resolved = await Promise.all(products.map(async (product) => {
-    if (product.source !== "client-subscription") return product;
+    if (product.source !== "client-subscription" || !phone) return product;
+    if (kidsOnly && !isKidsTrainingProduct(product, allowPiterKids) && !needsKidsTrainingIdentity(product)) return product;
     const lookupId = pickSubscriptionLookupId(product.raw);
     if (!lookupId) return product;
 
-    const nameResult = await apiFetchSubscriptioName(lookupId, phone);
-    const resolvedName = nameResult.data?.sertName?.trim();
-    if (!resolvedName) return product;
-
-    return {
-      ...product,
-      name: resolvedName,
-    };
+    const nameResult = await apiFetchSubscriptioName(lookupId, phone, {
+      requireProductId: kidsOnly && needsKidsTrainingIdentity(product),
+    });
+    if (nameResult.error || !nameResult.data) return product;
+    const identified = kidsOnly && lookupId === product.id
+      ? withKidsTrainingIdentity(product, nameResult.data.productId, allowPiterKids)
+      : product;
+    const name = typeof nameResult.data.sertName === "string" ? nameResult.data.sertName.trim() : "";
+    return name ? { ...identified, name } : identified;
   }));
 
-  return resolved;
+  return kidsOnly ? resolved.filter(product => isKidsTrainingProduct(product, allowPiterKids)) : resolved;
 }
 
 function collectComparableIds(value: unknown, keys: string[], seen = new Set<unknown>()): Set<string> {
@@ -2158,6 +2186,24 @@ function buildTournamentApiRequestOptions(
       };
 }
 
+export async function apiFetchResidentDayQuote(
+  exerciseId: string,
+  clientSubscriptionId: string,
+): Promise<ResidentDayQuote> {
+  const session = readAuthToken();
+  if (!session) return { state: "PENDING_CONFIRMATION" };
+  const result = await request<unknown>(`/tournaments/${encodeURIComponent(exerciseId)}/residency-7291/quote`, {
+    ...buildTournamentApiRequestOptions({ allowFallback: false }),
+    method: "POST",
+    auth: true,
+    headers: phabHeaders(),
+    body: JSON.stringify({ clientSubscriptionId }),
+    retries: 0,
+    cache: "no-store",
+  });
+  return normalizeResidentDayQuote(result.error || session !== readAuthToken() ? null : result.data);
+}
+
 export async function apiFetchTournamentSignupList(params: {
   date?: string | null;
   from?: string | null;
@@ -2352,13 +2398,17 @@ export async function apiFetchTournamentMyRegistration(
       cache: "no-store",
     },
   );
-  return {
-    ...result,
-    data: normalizeRegistration(result.data),
-  };
+  const registration = normalizeRegistration(result.data);
+  const decision = isRecord(result.data) ? result.data.levelDecision : null;
+  if (registration?.status === "NONE" && isRecord(decision)
+    && decision.enforced === true && decision.allowed === false) {
+    registration.levelDenialReason = pickString(decision, ["message"])
+      ?? registration.message ?? "Запись недоступна по условиям допуска к турниру.";
+  }
+  return { ...result, data: registration };
 }
 
-async function readTournamentPaymentStatus(
+export async function apiReadTournamentPaymentStatus(
   exerciseId: string,
   registration: TournamentRegistrationState,
 ): Promise<TournamentRegistrationState> {
@@ -2421,9 +2471,50 @@ export async function apiFetchTournamentVivaMyRegistration(
     ?? createAvailableTournamentVivaRegistrationState();
 
   return {
-    data: options.checkTwoHourTournamentPayment ? await readTournamentPaymentStatus(exerciseId, registration) : registration,
+    data: bookingResult.residentDay ? {
+      ...registration,
+      residentDayPayment: bookingResult.residentDayPaid ? "paid-candidate" : "unverified",
+    } : options.checkTwoHourTournamentPayment ? await apiReadTournamentPaymentStatus(exerciseId, registration) : registration,
     error: null,
     status: bookingResult.status,
+  };
+}
+
+export async function apiReconcileResidentDayPayment(
+  exerciseId: string,
+  owner: TournamentRegistrationState | null | undefined,
+  viva: TournamentRegistrationState | null | undefined,
+): Promise<TournamentRegistrationState | null> {
+  if (!viva?.residentDayPayment || !viva.bookingId
+    || owner?.status === "REGISTERED" || owner?.status === "WAITLIST"
+    || (owner?.bookingId && viva.bookingId !== owner.bookingId)) return null;
+  const knownOwner = owner?.status === "PAYMENT_PENDING" ? owner : null;
+  if (viva.residentDayPayment !== "paid-candidate" || viva.status !== "REGISTERED") return knownOwner;
+
+  const pendingOwner: TournamentRegistrationState = {
+    ...(knownOwner ?? viva), status: "PAYMENT_PENDING", canRegister: false,
+    residentDayPayment: "paid-candidate", paymentUrl: null, paymentExpiresAt: null,
+  };
+  const session = readAuthToken();
+  if (!session) return pendingOwner;
+  const result = await request<unknown>(`/tournaments/${encodeURIComponent(exerciseId)}/checkout/reconcile`, {
+    ...buildTournamentApiRequestOptions({ allowFallback: false }),
+    method: "POST",
+    auth: true,
+    headers: phabHeaders(),
+    body: JSON.stringify({ residency7291BookingId: viva.bookingId }),
+    retries: 0,
+    cache: "no-store",
+  });
+  if (result.error || session !== readAuthToken() || !isRecord(result.data)) return pendingOwner;
+  // Only an explicit non-owner response may use the ordinary Viva return.
+  if (result.data.state === "NOT_TRACKED") return null;
+  if (result.data.residency7291 !== true || result.data.bookingId !== viva.bookingId) return pendingOwner;
+  if (result.data.state !== "COMPLETED" || !pickString(result.data, ["transactionId"])
+    || !pickString(result.data, ["requestOperationId"])) return pendingOwner;
+  return {
+    ...viva, status: "REGISTERED", canRegister: false, message: null,
+    paymentStatusVerified: true, paymentUrl: null, paymentExpiresAt: null,
   };
 }
 
@@ -2470,6 +2561,7 @@ export async function apiCancelTournamentVivaRegistration(
   options: {
     placeNumber?: number | null;
     refundMethod?: BookingCancellationRefundMethod | null;
+    cupTournament?: boolean;
   } = {},
 ): Promise<ApiResult<TournamentRegistrationState>> {
   const resolvedBookingIdResult = await apiResolveTournamentVivaRegistrationBookingId(
@@ -2567,6 +2659,13 @@ export async function apiCancelTournamentVivaRegistration(
     }
   }
 
+  if (options.cupTournament) {
+    const reconciled = await apiReconcileTournamentOwner(exerciseId, resolvedBookingId);
+    const reply = reconciled.data;
+    if (reply?.state === "CANCELLED" && reply.actorClientId && reply.requestKey) {
+      rememberTournamentCheckoutSuccessor(`tournament:${exerciseId}:${reply.actorClientId}`, reply.requestKey, reply.operationId);
+    }
+  }
   clearTrialGroupCheckoutOperations(exerciseId);
 
   return {
@@ -2586,6 +2685,20 @@ export async function apiCancelTournamentVivaRegistration(
   };
 }
 
+export function apiReconcileTournamentOwner(exerciseId: string, cancelledBookingId?: string) {
+  const id = encodeURIComponent(exerciseId);
+  // LK invalidates the public roster before returning CUP's confirmed payment.
+  const url = cancelledBookingId
+    ? `${PHAB_API_BASE}/tournaments/${id}/checkout/reconcile`
+    : `${getServ2Origin()}/lk/tournaments/participants/reconcile-payment?exerciseId=${id}`;
+  return request<{ state?: string; actorClientId?: string; requestKey?: string; operationId?: string }>(
+    url,
+    { method: "POST", auth: true, retries: 0, ...(cancelledBookingId && {
+      body: JSON.stringify({ cancelledBookingId }),
+    }) },
+  );
+}
+
 export async function apiRegisterForTournament(
   tournamentId: string,
 ): Promise<ApiResult<TournamentRegistrationState>> {
@@ -2597,7 +2710,7 @@ export async function apiRegisterForTournament(
       auth: true,
       headers: phabHeaders(),
       body: JSON.stringify({ authProvider: "lk-keycloak", tenantKey: TENANT_KEY }),
-      retries: 1,
+      retries: 0,
     },
   );
   return {
@@ -2698,20 +2811,33 @@ export async function apiFetchTournamentVivaCheckout(
   const studio = pickNestedRecord(exercise, ["studio"]);
   const oneTimeOnly = oneTimeTournamentDirection(exercise, options.tournament);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
+  const allowPiterKids = kidsAcademyTraining && isPiterKidsAcademyTraining(exercise);
   const residentDay = isResidentDayTournament(exercise, options.tournament);
+  const exactResidentDay = isExactResidentDayTournament(exercise);
   const customPricing = oneTimeOnly || kidsAcademyTraining || residentDay
     ? null
     : resolveTournamentCustomPricing([exercise, options.tournament], options.skinPriceLabel);
 
+  const eligibleSubscriptions = oneTimeOnly ? [] : filterClientSubscriptionsForExercise(
+    normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
+    exerciseId,
+    exercise,
+  );
   if (customPricing) {
+    // The override prices the Energy purchase. Only the authenticated exercise
+    // can supply existing visits, which still use the normal booking gateway.
+    const visits = exerciseResult.status === 200 && exercise.id === exerciseId && profileResult.data.id
+      && resolveSubscriptionCategoryDailyLimitCategoryFromEvent(exercise) === "tournament"
+      ? await resolveClientSubscriptionProductNames(eligibleSubscriptions, profileResult.data.phone)
+      : [];
     return {
       data: {
         profile: profileResult.data,
         exercise,
         studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
         customPricing,
-        purchasedProducts: [],
-        clientSubscriptions: [],
+        purchasedProducts: visits,
+        clientSubscriptions: visits,
         oneTimes: [],
         subscriptions: [buildTournamentCustomEnergyProduct(customPricing)],
       },
@@ -2720,11 +2846,6 @@ export async function apiFetchTournamentVivaCheckout(
     };
   }
 
-  const eligibleSubscriptions = oneTimeOnly ? [] : filterClientSubscriptionsForExercise(
-    normalizeVivaProducts(pickFirstArray(exercise, ["availableClientSubscriptions"]), "client-subscription"),
-    exerciseId,
-    exercise,
-  );
   // The product lookup can populate the server's instance mapping on first use.
   // Overlap it with tariffs, but never let the early group quote overtake it.
   const earlyNames = options.pilotDiscountPreview?.kind === "GROUP_TRAINING"
@@ -2767,11 +2888,11 @@ export async function apiFetchTournamentVivaCheckout(
     earlyNames,
   ]);
 
-  const ownership = kidsAcademyTraining && needsPadelKidsIdentity(eligibleSubscriptions)
+  const ownership = exactResidentDay || (kidsAcademyTraining && needsPadelKidsIdentity(eligibleSubscriptions))
     ? await apiFetchSubscriptions({ includeFinished: true, size: 1000 })
     : null;
   const clientSubscriptions = kidsAcademyTraining
-    ? resolvePadelKidsVisits(eligibleSubscriptions, ownership?.error ? [] : extractItems(ownership?.data))
+    ? resolvePadelKidsVisits(eligibleSubscriptions, ownership?.error ? [] : extractItems(ownership?.data), allowPiterKids, true)
     : eligibleSubscriptions;
   const clientOneTimes = oneTimeOnly === 7583 ? [] : normalizeVivaProducts(
     pickFirstArray(exercise, ["availableClientOneTimes"]),
@@ -2781,7 +2902,7 @@ export async function apiFetchTournamentVivaCheckout(
   const residencyOffer = residentDay && subscriptionsResult ? readResidentDayMembershipOffer(subscriptionsResult) : null;
   const catalogSubscriptions = !residentDay && subscriptionsResult && !subscriptionsResult.error
     ? normalizeVivaProducts(extractItems(subscriptionsResult.data), "subscription")
-      .filter(product => !kidsAcademyTraining || isPadelKidsProduct(product)) : [];
+      .filter(product => !kidsAcademyTraining || isKidsTrainingProduct(product, allowPiterKids)) : [];
   const subscriptions = residentDay
     ? (residencyOffer && await canOfferNewResidentDayMembership() ? [residencyOffer] : [])
     : catalogSubscriptions;
@@ -2790,7 +2911,7 @@ export async function apiFetchTournamentVivaCheckout(
     // A display candidate only: the gateway re-reads the same actor-owned
     // source and active rule before any discount or payment. Do not mutate the
     // provider's availableClientSubscriptions or offer a subscription visit.
-    const owned = await apiFetchSubscriptions({ includeFinished: true, size: 1000 });
+    const owned = ownership ?? await apiFetchSubscriptions({ includeFinished: true, size: 1000 });
     if (!owned.error) {
       const candidates = collectLk1MoneyDiscountCandidates(owned.data, profileResult.data.id, exercise);
       for (const candidate of candidates) {
@@ -2800,15 +2921,34 @@ export async function apiFetchTournamentVivaCheckout(
       }
     }
   }
-  const resolvedClientSubscriptions = earlyResolvedNames ?? await resolveClientSubscriptionProductNames(
+  const namedClientSubscriptions = earlyResolvedNames ?? await resolveClientSubscriptionProductNames(
     clientSubscriptions,
     profileResult.data.phone,
+    kidsAcademyTraining,
+    allowPiterKids,
   );
+  const resolvedClientSubscriptions = exactResidentDay
+    ? await quoteResidentDaySubscriptions(exerciseId, namedClientSubscriptions, ownership?.error ? null : ownership?.data)
+    : namedClientSubscriptions;
+
+  // The native normalizer also accepts paged containers. Even a page
+  // with no offers cannot prove that the service list is unambiguous.
+  const completeCatalog = !oneTimesResult.error && oneTimesResult.status === 200
+    && subscriptionsResult?.status === 200 && !subscriptionsResult.error
+    && Array.isArray(oneTimesResult.data) && oneTimes.length === oneTimesResult.data.length
+    && Array.isArray(subscriptionsResult.data) && subscriptions.length === subscriptionsResult.data.length;
+  const ordinaryRights = Array.isArray(exercise.availableClientSubscriptions)
+    && resolvedClientSubscriptions.length === exercise.availableClientSubscriptions.length
+    && Array.isArray(exercise.availableClientOneTimes) && !exercise.availableClientOneTimes.length;
 
   return {
     data: {
       profile: profileResult.data,
       exercise,
+      ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
+        && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
+      ...(!oneTimeOnly && !residentDay && !kidsAcademyTraining && ordinaryRights
+        ? { privateCatalogVerified: completeCatalog } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [...resolvedClientSubscriptions, ...clientOneTimes],
@@ -2824,6 +2964,44 @@ export async function apiFetchTournamentVivaCheckout(
     error: null,
     status: exerciseResult.status || profileResult.status,
   };
+}
+
+async function quoteResidentDaySubscriptions(
+  exerciseId: string,
+  offered: TournamentVivaProduct[],
+  ownership: unknown,
+): Promise<TournamentVivaProduct[]> {
+  const owned = new Map<string, TournamentVivaProduct>();
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const row of extractItems(ownership)) {
+    const id = pickSubscriptionLookupId(row);
+    if (!id) continue;
+    if (seen.has(id)) ambiguous.add(id);
+    seen.add(id);
+    const product = normalizeVivaProduct(row, "client-subscription");
+    if (product && hasExactResidentDayProduct(row)
+      && pickString(row, ["status", "state", "subscriptionStatus"]) === "ACTIVE"
+      && isClientSubscriptionActive(product)) {
+      owned.set(id, product);
+    }
+  }
+  for (const id of ambiguous) owned.delete(id);
+
+  const offeredIds = new Set(offered.map(product => product.id));
+  const candidates = [...offered, ...[...owned.values()].filter(product => !offeredIds.has(product.id))];
+  return Promise.all(candidates.map(async (product): Promise<TournamentVivaProduct> => {
+    const found = owned.has(product.id) || hasExactResidentDayProduct(product.raw);
+    const possible = /^(резидентство|резидентство\s+падлхаб)$/iu.test(product.name.trim());
+    if (!found && !possible) return product;
+    const id = pickSubscriptionLookupId(product.raw);
+    return {
+      ...product,
+      residentDayQuote: found && id === product.id && !ambiguous.has(id)
+        ? await apiFetchResidentDayQuote(exerciseId, id)
+        : { state: "PENDING_CONFIRMATION" },
+    };
+  }));
 }
 
 function collectLk1MoneyDiscountCandidates(
@@ -2909,6 +3087,7 @@ export async function apiFetchTournamentVivaPublicCheckout(
   const studio = pickNestedRecord(exercise, ["studio"]);
   const oneTimeOnly = oneTimeTournamentDirection(exercise, options.tournament);
   const kidsAcademyTraining = isKidsAcademyTraining(exercise) || isKidsAcademyTraining(options.tournament);
+  const allowPiterKids = kidsAcademyTraining && isPiterKidsAcademyTraining(exercise);
   const residentDay = isResidentDayTournament(exercise, options.tournament);
   const customPricing = oneTimeOnly || kidsAcademyTraining || residentDay
     ? null
@@ -2945,7 +3124,7 @@ export async function apiFetchTournamentVivaPublicCheckout(
   const oneTimes = oneTimesResult.error ? [] : normalizeVivaProducts(extractItems(oneTimesResult.data), "one-time");
   const subscriptions = subscriptionsResult && !subscriptionsResult.error
     ? normalizeVivaProducts(extractItems(subscriptionsResult.data), "subscription")
-      .filter(product => !kidsAcademyTraining || isPadelKidsProduct(product)) : [];
+      .filter(product => !kidsAcademyTraining || isKidsTrainingProduct(product, allowPiterKids)) : [];
 
   if (exerciseResult.error && oneTimes.length === 0 && subscriptions.length === 0) {
     return {
@@ -2959,6 +3138,8 @@ export async function apiFetchTournamentVivaPublicCheckout(
     data: {
       profile: null,
       exercise,
+      ...(!exerciseResult.error && exerciseResult.status === 200 && exerciseResult.data === exercise
+        && exercise.id === exerciseId ? { verifiedExerciseId: exerciseId } : {}),
       studioId: pickString(studio, ["id"]) || pickString(exercise, ["studioId"]),
       customPricing: null,
       purchasedProducts: [],
@@ -2979,6 +3160,7 @@ type TournamentTransactionResponse = ApiResult<TournamentVivaTransactionResult> 
 
 type CreateTournamentVivaTransactionParams = {
   groupVisitReadback?: boolean;
+  checkoutContext?: "tournament";
   preservePendingTournamentPayment?: boolean;
   exerciseId: string;
   studioId: string | null;
@@ -3140,7 +3322,7 @@ async function apiCreateTournamentCustomEnergyTransaction(
       method: "POST",
       auth: true,
       headers: phabHeaders(),
-      retries: 1,
+      retries: 0,
       body: JSON.stringify(buildTournamentCustomEnergyCheckoutPayload(params, pricing, successUrl, failUrl)),
     },
   );
@@ -3171,7 +3353,10 @@ async function apiCreateTournamentCustomEnergyTransaction(
   };
 }
 
-function normalizeConfirmedSubscriptionBookingPayment(payload: unknown): TournamentVivaTransactionResult | null {
+function normalizeConfirmedSubscriptionBookingPayment(
+  payload: unknown,
+  residentDaySettled = false,
+): TournamentVivaTransactionResult | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const value = payload as Record<string, unknown>;
   if (value.state !== "CONFIRMED" || typeof value.bookingId !== "string" || !value.bookingId.trim()) return null;
@@ -3184,10 +3369,16 @@ function normalizeConfirmedSubscriptionBookingPayment(payload: unknown): Tournam
   const minor = value.toPayMinor;
   if (typeof minor !== "number" || !Number.isSafeInteger(minor) || minor < 0
     || (value.toPay !== undefined && value.toPay !== minor / 100)) return null;
+  if (residentDaySettled) return { bookingId: value.bookingId, paymentUrl: null,
+    toPay: minor, paid: true, paymentExpiresAt: null, raw: payload };
   let paymentUrl: string | null = null;
   if (minor > 0) {
-    if (value.paid !== false || typeof value.transactionId !== "string" || !value.transactionId.trim()
-      || typeof value.paymentUrl !== "string") return null;
+    if (typeof value.transactionId !== "string" || !value.transactionId.trim()) return null;
+    if (value.paid === true && value.paymentUrl === null) {
+      return { bookingId: value.bookingId, paymentUrl: null, toPay: minor,
+        paid: true, paymentExpiresAt: null, raw: payload };
+    }
+    if (value.paid !== false || typeof value.paymentUrl !== "string") return null;
     try {
       const url = new URL(value.paymentUrl);
       if (url.protocol !== "https:" || url.username || url.password) return null;
@@ -3211,6 +3402,13 @@ function getTournamentSubscriptionRejoinTracker(): SubscriptionRejoinTracker {
 async function apiCreateTournamentVivaBookingFromSubscription(
   params: CreateTournamentVivaTransactionParams,
 ): Promise<TournamentTransactionResponse> {
+  const residentDayQuote = params.product.residentDayQuote;
+  const clientSubscriptionId = pickSubscriptionLookupId(params.product.raw) || params.product.id;
+  if ((residentDayQuote || (isExactResidentDayTournament(params.exercise) && hasExactResidentDayProduct(params.product.raw)))
+    && (!isExactResidentDayTournament(params.exercise) || residentDayQuote?.state !== "READY"
+      || clientSubscriptionId !== params.product.id)) {
+    return { data: null, error: { status: 409, message: "Подтвердите стоимость записи по резидентству." }, status: 409 };
+  }
   const targetDate =
     resolveSubscriptionCategoryDailyLimitDateFromEvent(params.exercise)
     || resolveSubscriptionCategoryDailyLimitDateFromEvent(params.tournament);
@@ -3221,6 +3419,7 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     targetDate
     && targetCategory
     && params.product.lk1MoneyDiscountCandidate !== true
+    && !residentDayQuote
     && subscriptionPlanAllowsDailyLimitCategory(params.product, targetCategory)
   ) {
     const bookingsResult = await apiFetchSubscriptionDailyLimitBookings({ size: 1000 });
@@ -3255,7 +3454,6 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     }
   }
 
-  const clientSubscriptionId = pickSubscriptionLookupId(params.product.raw) || params.product.id;
   const idempotencySeed = [
     params.clientId,
     clientSubscriptionId,
@@ -3281,6 +3479,7 @@ async function apiCreateTournamentVivaBookingFromSubscription(
       body: JSON.stringify({
         exerciseId: params.exerciseId,
         clientSubscriptionId,
+        ...(residentDayQuote?.state === "READY" ? { expectedResidency7291AmountMinor: residentDayQuote.amountMinor } : {}),
         ...(params.product.groupDiscountQuote ? { expectedGroupDiscount: {
           basePriceMinor: params.product.groupDiscountQuote.basePriceMinor,
           amountMinor: params.product.groupDiscountQuote.amountMinor,
@@ -3301,7 +3500,7 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     },
   );
   // A repeated POST can create a booking. The group schedule resolves pending visits via GET.
-  const response = params.groupVisitReadback
+  const response = params.groupVisitReadback || residentDayQuote
     ? await bookingRequest()
     : await pollSubscriptionBookingConfirmation(bookingRequest);
   if (response.error) {
@@ -3333,7 +3532,12 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     };
   }
 
-  const payment = normalizeConfirmedSubscriptionBookingPayment(response.data);
+  const quoteMatches = residentDayQuote?.state === "READY" && matchesResidentDayConfirmation(response.data, {
+    exerciseId: params.exerciseId, clientSubscriptionId, operationId: idempotencyKey, amountMinor: residentDayQuote.amountMinor,
+  });
+  const payment = !residentDayQuote ? normalizeConfirmedSubscriptionBookingPayment(response.data)
+    : quoteMatches ? normalizeConfirmedSubscriptionBookingPayment(response.data, isRecord(response.data) && response.data.paid === true)
+      : null;
   const expectedDiscount = params.product.tournamentDiscountQuote || params.product.groupDiscountQuote;
   if (!payment || (expectedDiscount && (!isRecord(response.data)
     || response.data.toPayMinor !== expectedDiscount.amountMinor || payment.toPay !== expectedDiscount.amountMinor))) {
@@ -3347,6 +3551,9 @@ async function apiCreateTournamentVivaBookingFromSubscription(
     return { data: null, error: { status: 202,
       message: "Запись создана; доплата требует подтверждения. Не создавайте повторную запись.",
       raw: response.data }, status: 202 };
+  }
+  if (params.product.tournamentDiscountQuote && payment.paid) {
+    await apiReconcileTournamentOwner(params.exerciseId);
   }
   return {
     data: payment,
@@ -3630,7 +3837,7 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   signal?: AbortSignal,
   subscriptionId?: string,
   actorClientId?: string,
-): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }>> {
+): Promise<ApiResult<{ quotes: TournamentSubscriptionDiscountQuote[] }> & { emptyTournamentPreview: boolean }> {
   const result = await request<{ quotes: TournamentSubscriptionDiscountQuote[] }>("/lk/subscriptions/game-price-preview", {
     method: "POST", baseUrl: getServ2Origin(), auth: true, retries: 0, signal,
     body: JSON.stringify({ target: { targetKind: "TOURNAMENT", exerciseId },
@@ -3647,15 +3854,18 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   const errorBody = isRecord(errorRaw) && isRecord(errorRaw.error) ? errorRaw.error : null;
   const legacy = errorBody?.code === "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"
     ? { data: { quotes: [] }, error: null, status: result.status } : result;
+  // Preserve the original event decision even if the secondary FPR lookup returns an empty 200.
+  const emptyTournamentPreview = !result.error && result.status === 200
+    && Array.isArray(result.data?.quotes) && result.data.quotes.length === 0;
   const rows = legacy.data?.quotes;
   if (!LK1_FPR_V5_ENABLED || !actorClientId || signal?.aborted || legacy.error || !Array.isArray(rows)
-    || new Set(rows.map(row => row?.subscriptionId)).size !== rows.length) return legacy;
+    || new Set(rows.map(row => row?.subscriptionId)).size !== rows.length) return { ...legacy, emptyTournamentPreview };
 
   // A different plan can be free or discounted without consuming the residency right.
   // Keep the original quote objects so each choice uses its own booking route.
   const fpr = await fetchTournamentFprV5Quotes(exerciseId, actorClientId, signal, subscriptionId);
-  if (fpr.error || !fpr.data || signal?.aborted) return fpr;
-  if (!rows.some(row => row.status === "AVAILABLE")) return fpr;
+  if (fpr.error || !fpr.data || signal?.aborted) return { ...fpr, emptyTournamentPreview };
+  if (!rows.some(row => row.status === "AVAILABLE")) return { ...fpr, emptyTournamentPreview };
   const quotes = new Map(rows.map(row => [row.subscriptionId, row]));
   for (const resident of fpr.data.quotes) {
     const current = quotes.get(resident.subscriptionId);
@@ -3669,7 +3879,30 @@ export async function apiFetchTournamentSubscriptionDiscounts(
       quotes.set(resident.subscriptionId, resident);
     }
   }
-  return { ...legacy, data: { quotes: [...quotes.values()] } };
+  return { ...legacy, data: { quotes: [...quotes.values()] }, emptyTournamentPreview };
+}
+
+const tournamentCheckoutRetryKeys = new Map<string, string>();
+const tournamentCheckoutRefusalMessages: Record<string, string> = {
+  LEVEL_NOT_ALLOWED: "Ваш игровой уровень не подходит для этого турнира.",
+  PLAYER_LEVEL_REQUIRED: "Укажите игровой уровень, чтобы записаться на турнир.",
+  PLAYER_LEVEL_UNKNOWN: "Не удалось подтвердить ваш игровой уровень.",
+  ACTIVITY_LEVEL_INVALID: "Не удалось проверить ограничения по уровню для этого турнира.",
+  GENDER_NOT_ALLOWED: "Условия участия в этом турнире не позволяют записаться.",
+  PLAYER_GENDER_REQUIRED: "Укажите пол в профиле, чтобы записаться на турнир.",
+};
+
+function rememberTournamentCheckoutSuccessor(initialKey: string, previousKey: string | null, operationId?: string | null) {
+  let saved: string | null | undefined;
+  try { saved = globalThis.sessionStorage?.getItem(`lk-tournament-checkout:${initialKey}`); }
+  catch { /* Embedded storage may be unavailable. */ }
+  const remembered = saved && /^tournament-retry:tournament-owner:[0-9a-f-]{36}$/i.test(saved)
+    ? saved : tournamentCheckoutRetryKeys.get(initialKey);
+  if ((remembered ?? initialKey) !== previousKey || !operationId || !/^tournament-owner:[0-9a-f-]{36}$/i.test(operationId)) return;
+  const successor = `tournament-retry:${operationId}`;
+  tournamentCheckoutRetryKeys.set(initialKey, successor);
+  try { globalThis.sessionStorage?.setItem(`lk-tournament-checkout:${initialKey}`, successor); }
+  catch { /* Embedded storage may be unavailable. */ }
 }
 
 export async function apiCreateTournamentVivaTransaction(
@@ -3692,11 +3925,12 @@ export async function apiCreateTournamentVivaTransaction(
   if ((isKidsAcademyTraining(params.exercise) || isKidsAcademyTraining(params.tournament))
     && (params.product.groupDiscountQuote || params.product.tournamentDiscountQuote
       || params.product.lk1MoneyDiscountCandidate || params.product.isCustomTournamentEnergy
-      || (["subscription", "client-subscription"].includes(params.product.source) && !isPadelKidsProduct(params.product)))) {
+      || (["subscription", "client-subscription"].includes(params.product.source) && !isKidsTrainingProduct(params.product, isPiterKidsAcademyTraining(params.exercise))))) {
     return { data: null, error: { status: 409,
-      message: "На детские тренировки действуют разовая оплата и абонемент «Падел.Дети»." }, status: 409 };
+      message: "На эту детскую тренировку можно записаться разово или по подходящему детскому абонементу." }, status: 409 };
   }
-  const trialGroupTarget = TRIAL_GROUP_CHECKOUT_ENABLED
+  const tournamentCheckout = params.checkoutContext === "tournament";
+  const trialGroupTarget = !tournamentCheckout && TRIAL_GROUP_CHECKOUT_ENABLED
     && (isTrialGroupTraining(params.exercise) || isTrialGroupTraining(params.tournament));
   if (trialGroupTarget && !["client-subscription", "one-time", "client-one-time"].includes(params.product.source)) {
     return { data: null, error: { status: 409,
@@ -3720,7 +3954,7 @@ export async function apiCreateTournamentVivaTransaction(
       return { data: null, error: { status: 409, message: "Условия скидки изменились. Обновите варианты записи." }, status: 409 };
     }
     // Freshness is checked when shown; the gateway recomputes before a first write
-    // and replays the same operation after a pending booking even when its quote expires.
+    // and recognizes a later explicit submission of the same operation after the quote expires.
     if (!isTournamentSubscriptionDiscountQuote(displayed, params.exerciseId, actorId, displayed.evaluatedAt)) {
       return { data: null, error: { status: 409, message: "Не удалось подтвердить скидку. Обновите варианты записи." }, status: 409 };
     }
@@ -3786,17 +4020,28 @@ export async function apiCreateTournamentVivaTransaction(
     if (!offer || purchaseSession !== readAuthToken()) return residentDayMembershipUnavailable();
     purchaseProduct = offer;
   }
-
-  const paymentWatcher = residentDayPurchase ? null : await createVivaPaymentWatcher(params.clientId);
-  if (purchaseSession && purchaseSession !== readAuthToken()) {
-    paymentWatcher?.close();
-    return residentDayMembershipUnavailable();
-  }
+  const tournamentOwnerTarget = tournamentCheckout || residentDayPurchase || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.exercise)
+    === "tournament" || resolveSubscriptionCategoryDailyLimitCategoryFromEvent(params.tournament) === "tournament";
+  const paymentWatcher = tournamentOwnerTarget ? null : await createVivaPaymentWatcher(params.clientId);
+  if (purchaseSession && purchaseSession !== readAuthToken()) return residentDayMembershipUnavailable();
   const transactionStartedAtMs = Date.now();
   const returnUrls = buildTournamentPaymentReturnUrls(params.exerciseId);
   const successUrl = params.successUrl?.trim() || returnUrls.successUrl;
   const failUrl = params.failUrl?.trim() || returnUrls.failUrl;
   const payload = buildTournamentVivaTransactionPayload({ ...params, product: purchaseProduct }, successUrl, failUrl);
+
+  const initialTournamentKey = tournamentOwnerTarget
+    ? `tournament:${params.exerciseId}:${params.clientId || params.profile?.id || "self"}` : null;
+  let tournamentOperationId = initialTournamentKey;
+  if (initialTournamentKey) {
+    let saved: string | null | undefined;
+    try { saved = globalThis.sessionStorage?.getItem(`lk-tournament-checkout:${initialTournamentKey}`); }
+    catch { /* Embedded storage may be unavailable. */ }
+    if (saved && /^tournament-retry:tournament-owner:[0-9a-f-]{36}$/i.test(saved)) {
+      tournamentCheckoutRetryKeys.set(initialTournamentKey, saved);
+    }
+    tournamentOperationId = tournamentCheckoutRetryKeys.get(initialTournamentKey) ?? initialTournamentKey;
+  }
   const trialOperationId = trialGroupTarget
     ? trialGroupCheckoutOperationId(params.exerciseId, params.clientId || params.profile?.id || "", params.product.id, params.promoCode ?? null, params.product.source)
     : null;
@@ -3804,20 +4049,42 @@ export async function apiCreateTournamentVivaTransaction(
   const result = await request<unknown>(
     trialOperationId
       ? `/lk/trial-group-bookings?operationId=${encodeURIComponent(trialOperationId)}`
-      : `${API_BASE}/end-user/api/v2/${TENANT_KEY}/transactions`,
+      : tournamentOperationId
+        ? `${PHAB_API_BASE}/tournaments/${encodeURIComponent(params.exerciseId)}/checkout`
+        : `${API_BASE}/end-user/api/v2/${TENANT_KEY}/transactions`,
     {
       ...(trialOperationId ? { baseUrl: getServ2Origin() } : {}),
-      ...(purchaseSession ? { headers: { Authorization: `Bearer ${purchaseSession}` } } : {}),
+      ...(tournamentOperationId || purchaseSession ? { headers: {
+        ...(tournamentOperationId ? { "Idempotency-Key": tournamentOperationId } : {}),
+        ...(purchaseSession ? { Authorization: `Bearer ${purchaseSession}` } : {}),
+      } } : {}),
       method: "POST",
       auth: true,
       retries: 0,
       body: JSON.stringify(trialOperationId ? {
         exerciseId: params.exerciseId, productId: params.product.id,
         source: params.product.source, promoCode: params.promoCode ?? null,
+      } : tournamentOperationId ? {
+        productId: purchaseProduct.id, source: purchaseProduct.source, promoCode: params.promoCode ?? null, successUrl, failUrl,
       } : payload),
     },
   );
-  if (trialOperationId && (result.error || pickString(result.data, ["state"]) === "PENDING_CONFIRMATION")) {
+  const ownerState = initialTournamentKey ? pickString(result.data, ["state"]) : null;
+  if (initialTournamentKey && (ownerState === "REJECTED" || ownerState === "CANCELLED")) {
+    const code = pickString(result.data, ["code"]);
+    const refusedOperation = pickString(result.data, ["operationId"]);
+    const message = code && Object.hasOwn(tournamentCheckoutRefusalMessages, code)
+      ? tournamentCheckoutRefusalMessages[code] : null;
+    if (message || (ownerState === "CANCELLED" && code === "TOURNAMENT_BOOKING_CANCELLED")) {
+      rememberTournamentCheckoutSuccessor(initialTournamentKey, tournamentOperationId, refusedOperation);
+    }
+    if (ownerState === "CANCELLED") {
+      return { data: null, error: { status: 409, message: "Предыдущая запись отменена. Выберите способ записи снова.", raw: result.data }, status: 409 };
+    }
+    return { data: null, error: { status: 403,
+      message: message ?? "Запись не соответствует правилам турнира.", raw: result.data }, status: 403 };
+  }
+  if ((trialOperationId || tournamentOperationId) && (result.error || pickString(result.data, ["state"]) === "PENDING_CONFIRMATION")) {
     paymentWatcher?.close();
     return { data: null, error: result.error || { status: 202,
       message: "Запись ожидает подтверждения. Повторите проверку; повторная оплата не создаётся.", raw: result.data }, status: result.status };
@@ -3893,8 +4160,8 @@ export async function apiCreateTournamentVivaTransaction(
   const bookingWatcher = transactionId && !residentDayPurchase
     ? await createVivaBookingWatcher(params.clientId, transactionId)
     : null;
-  const responseBookingId = extractBookingId(result.data);
-  const responseToPay = extractToPay(result.data);
+  const responseBookingId = residentDayPurchase ? pickString(result.data, ["bookingId"]) : extractBookingId(result.data);
+  const responseToPay = residentDayPurchase ? pickNumber(result.data, ["toPayMinor"]) : extractToPay(result.data);
   const directPaymentUrl = extractPaymentUrl(result.data);
   const watcherResolution = paymentWatcher?.wait.then((event) => {
     if (!event) return null;
@@ -3909,7 +4176,7 @@ export async function apiCreateTournamentVivaTransaction(
   }) ?? Promise.resolve<TournamentVivaPaymentResolution | null>(null);
   const paymentResolutionPromises: Array<Promise<TournamentVivaPaymentResolution | null>> = residentDayPurchase ? [] : [
     watcherResolution,
-    pollTournamentVivaPaymentResolution(params.exerciseId, transactionId),
+    ...(tournamentOwnerTarget ? [] : [pollTournamentVivaPaymentResolution(params.exerciseId, transactionId)]),
   ];
   if (transactionId) {
     // The operation status is Viva's own checkout-link source; the websocket event alone
@@ -3923,9 +4190,11 @@ export async function apiCreateTournamentVivaTransaction(
     ? null
     : await withTournamentPaymentBudget(paymentResolutionPromises);
   const paymentUrl = directPaymentUrl || resolvedPayment?.paymentUrl || null;
-  const bookingId = resolvedPayment?.bookingId ?? responseBookingId;
+  const bookingId = residentDayPurchase ? responseBookingId : resolvedPayment?.bookingId ?? responseBookingId;
   const toPay = resolvedPayment?.toPay ?? responseToPay;
-  const paymentExpiresAt = resolvedPayment?.paymentExpiresAt ?? (paymentUrl ? buildPaymentExpiresAt(transactionStartedAtMs) : null);
+  const paymentExpiresAt = residentDayPurchase
+    ? readVivaPaymentDueDate(result.data)
+    : resolvedPayment?.paymentExpiresAt ?? (paymentUrl ? buildPaymentExpiresAt(transactionStartedAtMs) : null);
   const paid = resolvedPayment?.paid === true || (!paymentUrl && toPay != null && toPay <= 0);
   const bookingEvent = !paymentUrl && !paid && bookingWatcher
     ? await Promise.race([
@@ -3940,7 +4209,16 @@ export async function apiCreateTournamentVivaTransaction(
     const amountKeys = ["toPayKopecks", "toPayMinor", "toPay"];
     const amounts = [result.data, resolvedPayment?.raw].flatMap(value =>
       amountKeys.map(key => pickNumber(value, [key])).filter(amount => amount !== null));
-    if (amounts.length === 0 || amounts.some(amount => amount !== purchaseProduct.cost)) {
+    const resolution = resolvedPayment?.raw;
+    const echoes = [resolution, pickNestedRecord(resolution, ["data", "result", "transaction"])];
+    const conflicts = echoes.some(value => {
+      const transactionEcho = pickString(value, ["transactionId", "transaction_id"]);
+      const bookingEcho = pickString(value, ["bookingId"]);
+      return (transactionEcho && transactionEcho !== transactionId) || (bookingEcho && bookingEcho !== bookingId);
+    });
+    if (!transactionId || !bookingId || bookingId === transactionId || conflicts || responseToPay !== purchaseProduct.cost
+      || !paymentExpiresAt || Date.parse(paymentExpiresAt) <= Date.now()
+      || amounts.some(amount => amount !== purchaseProduct.cost)) {
       return residentDayMembershipPaymentUnverified();
     }
   }
@@ -3971,6 +4249,10 @@ export async function apiCreateTournamentVivaTransaction(
       },
       status: result.status,
     };
+  }
+
+  if (tournamentOperationId && paid) {
+    await apiReconcileTournamentOwner(params.exerciseId);
   }
 
   return {

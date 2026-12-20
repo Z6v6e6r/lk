@@ -266,7 +266,7 @@
     "test:residency-gateway": "node --test scripts/tests/residencyPassGateway.nodered.test.mjs && node scripts/build_nodered_residency_pass_import.mjs --check",
     "nodered:residency-pass:build": "node scripts/build_nodered_residency_pass_import.mjs",
     "preview": "vite preview",
-    "test:delivery": "node --experimental-strip-types --test scripts/tests/lk1SubscriptionEnforcementWorkflow.test.mjs scripts/tests/deliveryPolicy.test.mjs scripts/tests/frontendRelease.test.mjs scripts/tests/lk1DevFrontendRelease.test.mjs scripts/tests/lk1HubPolicyTransition.test.ts scripts/tests/frontendBootstrapRuntime.test.mjs",
+    "test:delivery": "node --experimental-strip-types --test scripts/tests/lk1SubscriptionEnforcementWorkflow.test.mjs scripts/tests/deliveryPolicy.test.mjs scripts/tests/frontendRelease.test.mjs scripts/tests/lk1DevFrontendRelease.test.mjs scripts/tests/lk1HubPolicyTransition.test.ts scripts/tests/frontendBootstrapRuntime.test.mjs scripts/tests/bookingMatrix.test.ts scripts/tests/eventDiscountOffer.test.ts scripts/tests/fprFinalTable.test.ts scripts/tests/tournamentResidentDay.test.ts scripts/tests/gamePaymentMatrix.test.mjs scripts/tests/gameCreateScheduleView.test.mjs scripts/tests/levelOnboardingGate.test.mjs scripts/tests/tournamentSignup.subscriptionConfirmation.test.ts scripts/tests/tournamentSignup.metadata.test.ts scripts/tests/tournamentSignup.publicRoster.test.ts scripts/tests/tournamentSignupAuthUi.test.ts",
     "release:frontend:standard": "node scripts/frontend-release.mjs",
     "ci:delivery:route": "node scripts/delivery-policy.mjs",
     "test:frontend-static-nginx": "node --test scripts/tests/frontendStaticNginx.test.mjs",

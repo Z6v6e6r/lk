@@ -104,7 +104,7 @@ test("schedule one-time button keeps Ariadna full price and renders and dispatch
       selectedTraining: { directionId }, patriotsTournamentSelected: tournament,
       getAppliedGroupSchedulePromoPreview: () => null, appliedPromo: null, checkout: {},
       completeRegistration: (...args: unknown[]) => { calls.push(args); },
-      actionLoading: false, promoLoading: false, discountPending: false, discountCheckFailed: false };
+      hasDiscount: directionId !== 6538 && discountPercent > 0, actionLoading: false, promoLoading: false, discountPending: false, discountCheckFailed: false };
     const render = new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
     const button = render(product);
     const html = renderToStaticMarkup(button).replace(/\s|&nbsp;/g, "");
@@ -114,7 +114,7 @@ test("schedule one-time button keeps Ariadna full price and renders and dispatch
       button.props.onClick();
       assert.equal(calls[0][2], product, "full-price signup must not become a subscription booking");
     } else {
-      assert.match(html, /Скидка50%/);
+      assert.match(html, /Вашаскидка50%/);
       assert.match(html, /2750/);
       button.props.onClick();
       const booked = calls[0][2] as TournamentVivaProduct;

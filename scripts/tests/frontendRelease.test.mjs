@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { load } from 'js-yaml';
-import { deploy, files } from '../frontend-release.mjs';
+import { RELEASE_FEATURES } from '../lib/build-env.mjs';
+import { assertIntegratedWidgets, deploy, files } from '../frontend-release.mjs';
 import { expectedEntryResource } from '../lib/frontend-smoke-resource.mjs';
 
 test('DEV smoke accepts only the two reviewed HTTPS reserve origins and exact path/version', () => {
@@ -35,6 +36,11 @@ test('DEV smoke accepts only the two reviewed HTTPS reserve origins and exact pa
   const smoke = readFileSync('scripts/frontend-smoke.mjs', 'utf8');
   assert.match(smoke, /expectedEntryResource\(value, channel, process\.env\.LK_SMOKE_VERSION\)/);
   assert.match(smoke, /engine: browserType\.name\(\), status: 'PASS', resource/);
+});
+
+test('standalone publisher enforces the same compiled features as Vite preflight', () => {
+  const script = readFileSync('scripts/frontend-release-remote.py', 'utf8');
+  assert.deepEqual(JSON.parse(script.split('FEATURES = ')[1].split('\n\ndef feature_floor')[0]), RELEASE_FEATURES);
 });
 
 const old = { source: '1'.repeat(40), version: 'old', hashes: {} };
@@ -74,13 +80,19 @@ a = releases / ('1'*40 + '-' + 'a'*16); a.mkdir()
 def fill(path, sha):
     (path/'fonts').mkdir()
     for name in m.FILES:
-        (path/name).write_text('synthetic ' + name)
-    (path/'release.json').write_text(json.dumps({'sourceCommit':sha,'sourceDirty':False,'version':sha}))
+        (path/name).write_text('synthetic ' + name + ' '.join(m.feature_floor(name)))
+    sources={f.name:{'sha256':m.hashlib.sha256(f.read_bytes()).hexdigest(),'sourceCommit':sha,'requiredMarkers':['synthetic']+m.feature_floor(f.name)} for f in path.glob('*.js')}
+    (path/'release.json').write_text(json.dumps({'sourceCommit':sha,'sourceDirty':False,'version':sha,'assetSources':sources}))
 legacy=root/'lk'; legacy.mkdir()
 for name in ['index.html','ffc-academy-lk.js','ffc-academy-lk-dev.js','release-dev.json']:
     (legacy/name).write_text('legacy ' + name)
 legacy_before={p.name:p.read_bytes() for p in legacy.iterdir()}
-fill(a, '1'*40); (root/'lk-frontend-current').symlink_to(a)
+fill(a, '1'*40)
+# Exact legacy shape with source metadata but no feature declarations.
+legacy_manifest=json.loads((a/'release.json').read_text())
+for item in legacy_manifest['assetSources'].values(): del item['requiredMarkers']
+(a/'release.json').write_text(json.dumps(legacy_manifest))
+(root/'lk-frontend-current').symlink_to(a)
 old = m.run({'op':'inspect'}, root); token='b'*32
 for extra in ['bundle-dev.js', 'release-dev.json', 'index.html', 'ffc-academy-lk.js']:
     (a/extra).write_text('unrelated')
@@ -94,13 +106,28 @@ except ValueError: pass
 fill(destination, '2'*40); expected=m.inventory(destination)
 try: m.run({'op':'publish','token':token,'expected':old}, root); raise AssertionError('bad hash allowed')
 except ValueError: pass
+manifest = destination/'release.json'
+original = manifest.read_bytes()
+for loss in ('digest','missing','removed','absent','foreign'):
+    data=json.loads(original)
+    asset=data['assetSources']['games.js']
+    if loss=='foreign': asset['sourceCommit']='1'*40
+    if loss=='digest': asset['sha256']='0'*64
+    if loss=='missing': del data['assetSources']['games.js']
+    if loss=='removed': asset['requiredMarkers']=[]
+    if loss=='absent': asset['requiredMarkers'].append('missing-feature')
+    manifest.write_text(json.dumps(data))
+    try: m.run({'op':'publish','token':token,'expected':m.inventory(destination)}, root); raise AssertionError('unsafe change allowed: '+loss)
+    except ValueError: pass
+    assert (root/'lk-frontend-current').resolve() == a
+manifest.write_bytes(original)
 m.run({'op':'publish','token':token,'expected':expected}, root)
 assert (root/'lk-frontend-current').resolve() == destination
 (destination/'bundle.js').write_text('drift')
 try: m.run({'op':'rollback','token':token}, root); raise AssertionError('unknown bytes overwritten')
 except ValueError: pass
 assert (releases/'.lease.json').exists()
-(destination/'bundle.js').write_text('synthetic bundle.js')
+(destination/'bundle.js').write_text((a/'bundle.js').read_text())
 m.run({'op':'rollback','token':token}, root)
 m.run({'op':'finish','token':token,'rolledBack':True}, root)
 assert m.run({'op':'inspect'}, root) == old
@@ -175,8 +202,9 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 root = pathlib.Path(sys.argv[1]).resolve()
 def fill(path, sha, dev):
     if not dev: (path/'fonts').mkdir()
-    for name in (m.DEV_FILES if dev else m.FILES): (path/name).write_text('fixture ' + name)
-    (path/('release-dev.json' if dev else 'release.json')).write_text(json.dumps({'sourceCommit':sha,'sourceDirty':False,'version':sha}))
+    for name in (m.DEV_FILES if dev else m.FILES): (path/name).write_text('fixture ' + name + ' '.join(m.feature_floor(name)))
+    sources={f.name:{'sha256':m.hashlib.sha256(f.read_bytes()).hexdigest(),'sourceCommit':sha,'requiredMarkers':['fixture']+m.feature_floor(f.name)} for f in path.glob('*.js')}
+    (path/('release-dev.json' if dev else 'release.json')).write_text(json.dumps({'sourceCommit':sha,'sourceDirty':False,'version':sha,'assetSources':sources}))
 for prefix, dev in [('lk-frontend', False), ('lk-frontend-dev', True)]:
     releases=root/(prefix+'-releases'); releases.mkdir()
     old=releases/('1'*40+'-'+'a'*16); old.mkdir(); fill(old, '1'*40, dev)
@@ -184,6 +212,7 @@ for prefix, dev in [('lk-frontend', False), ('lk-frontend-dev', True)]:
 prod=m.run({'op':'inspect'}, root)
 legacy=root/'lk'; legacy.mkdir(); (legacy/'bundle.js').write_text('legacy unchanged')
 before={str(p.relative_to(root)):p.read_bytes() for p in root.rglob('*') if p.is_file()}
+old_path=(root/'lk-frontend-dev-current').resolve()
 old=m.run({'op':'inspect'},root,'dev'); token='b'*32
 destination=pathlib.Path(m.run({'op':'acquire','token':token,'previous':old,'candidate':'2'*40+'-'+'b'*16},root,'dev')['destination'])
 fill(destination,'2'*40,True)
@@ -204,7 +233,7 @@ assert m.run({'op':'inspect'},root) == prod
 (destination/'bundle-dev.js').write_text('foreign drift')
 try: m.run({'op':'rollback','token':token},root,'dev'); raise AssertionError('drift overwritten')
 except ValueError: pass
-(destination/'bundle-dev.js').write_text('fixture bundle-dev.js')
+(destination/'bundle-dev.js').write_text((old_path/'bundle-dev.js').read_text())
 m.run({'op':'rollback','token':token},root,'dev')
 m.run({'op':'finish','token':token,'rolledBack':True},root,'dev')
 assert m.run({'op':'inspect'},root,'dev') == old
@@ -289,4 +318,89 @@ test('static bootstrap runtime, guard and real nginx rehearsals are mandatory re
   assert.match(gate.run, /npm run test:frontend-bootstrap-guard/);
   assert.match(gate.run, /npm run test:frontend-static-nginx/);
   assert.match(gate.run, /docker pull nginx@sha256:[a-f0-9]{64}/);
+});
+
+test('partial publication binds the exact predecessor and retains ten widget sources through rollback', t => {
+  const root = mkdtempSync(join(tmpdir(), 'lk-composite-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, 'repo');
+  mkdirSync(cwd);
+  execFileSync('git', ['init', '-q'], { cwd });
+  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture'], { cwd });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+  const script = `
+import importlib.util, json, pathlib, sys, subprocess
+spec = importlib.util.spec_from_file_location('release', 'scripts/frontend-release-remote.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+root=pathlib.Path(sys.argv[1]).resolve()
+sha=sys.argv[2]
+releases=root/'lk-frontend-releases'
+previous=releases/('1'*40+'-'+'a'*16)
+(previous/'fonts').mkdir(parents=True)
+sources={}
+for name in m.FILES:
+    p=previous/name
+    p.write_text(name+' '.join(m.feature_floor(name))+' lk-runtime-config-v1:prod communitiesBundleUrl levelsInfoBundleUrl onboardingBundleUrl pushRegistrationUrl keycloakBase serv2Fallback')
+    if name.endswith('.js'):
+        sources[name]={'sha256': m.hashlib.sha256(p.read_bytes()).hexdigest(), 'sourceCommit':'3'*40}
+        if name=='games.js': sources[name]['requiredMarkers']=['games.js']
+manifest=previous/'release.json'
+manifest.write_text(json.dumps({'version':'legacy','sourceCommit':'1'*40,'sourceDirty':False,'assetSources':sources}))
+(root/'lk-frontend-current').symlink_to(previous)
+old=m.run({'op':'inspect'},root)
+token='b'*32
+out=pathlib.Path(m.run({'op':'acquire','token':token,'previous':old,'candidate':sha+'-'+token[:16]},root)['destination'])
+(out/'fonts').mkdir()
+for name in m.FILES:
+    if name.startswith('fonts/'): (out/name).write_bytes((previous/name).read_bytes())
+(out/'group-schedule.js').write_bytes((previous/'group-schedule.js').read_bytes()+b' change')
+def build(digest,changed='group-schedule.js'):
+    return subprocess.run([sys.argv[3],str(pathlib.Path('scripts/write-release.mjs').resolve()),str(out),'release.json',
+        '--inherit',str(previous),digest,changed],cwd=root/'repo',capture_output=True)
+assert build('0'*64).returncode
+digest=m.hashlib.sha256(manifest.read_bytes()).hexdigest()
+assert build(digest,'foreign.js').returncode
+assert build(digest,','.join(sources)).returncode
+(out/'games.js').write_bytes((previous/'games.js').read_bytes()+b' unlisted change')
+assert build(digest).returncode
+(out/'games.js').write_bytes((previous/'games.js').read_bytes())
+result=build(digest)
+assert not result.returncode,result.stderr
+release=out/'release.json'
+original=release.read_bytes()
+data=json.loads(original)
+assert data['assetSources']['group-schedule.js']['sourceCommit']==sha
+for name in sources:
+    if name!='group-schedule.js':
+        assert data['assetSources'][name]['sourceCommit']=='3'*40 and (out/name).read_bytes()==(previous/name).read_bytes()
+for loss in ['source','marker','drift']:
+    broken=json.loads(original)
+    if loss=='source': broken['assetSources']['games.js']['sourceCommit']=sha
+    if loss=='marker': broken['assetSources']['games.js']['requiredMarkers'].remove('games.js')
+    if loss=='drift': broken['inheritedManifestSha256']='0'*64
+    release.write_text(json.dumps(broken))
+    try: m.run({'op':'publish','token':token,'expected':m.inventory(out)},root); raise AssertionError(loss)
+    except ValueError: pass
+release.write_bytes(original)
+expected=m.inventory(out)
+assert m.run({'op':'publish','token':token,'expected':expected},root)==expected
+assert m.run({'op':'rollback','token':token},root)==old
+m.run({'op':'finish','token':token,'rolledBack':True},root)
+assert m.run({'op':'inspect'},root)==old
+`;
+  const result = spawnSync('python3', ['-B', '-c', script, root, sha, process.execPath], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('standard builds check each installed source, even if the top-level commit is current', () => {
+  const source = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const hashes = Object.fromEntries(files.filter(name => name.endsWith('.js')).map(name => [name, 'a'.repeat(64)]));
+  const assetSources = Object.fromEntries(Object.entries(hashes).map(([name, sha256]) => [name, { sourceCommit: source, sha256 }]));
+  const manifest = { sourceCommit: source, assetSources };
+  assertIntegratedWidgets(manifest, { hashes }, source);
+  assert.throws(() => assertIntegratedWidgets({ inheritedRelease: 'old' }, { hashes }, source), /Unverified/);
+  assetSources['games.js'].sourceCommit = '0'.repeat(40);
+  assert.throws(() => assertIntegratedWidgets(manifest, { hashes }, source), /integration required.*games/);
+  assetSources['games.js'].sha256 = 'b'.repeat(64);
+  assert.throws(() => assertIntegratedWidgets(manifest, { hashes }, source), /Unverified.*games/);
 });

@@ -45,7 +45,9 @@ test("screen keeps one-time tariffs and hides all subscriptions, cached quotes a
     hasGroupTrainingSubscriptionEvidence: () => false };
   assert.deepEqual(expression("purchasableProducts", deps), checkout.oneTimes);
   assert.deepEqual(expression("ownedSubscriptions", deps), []);
-  assert.deepEqual(expression("currentDiscountQuotes", deps), []);
+  const currentQuotes = expression("currentQuotes", deps);
+  assert.deepEqual(currentQuotes, []);
+  assert.deepEqual(expression("currentDiscountQuotes", { ...deps, currentQuotes }), []);
   assert.equal(expression("shouldShowSubscriptionPurchaseLink", deps), false);
   assert.equal(expression("shouldShowSubscriptionPurchaseLink", { ...deps, spanishTrainingSelected: false }), true);
 });

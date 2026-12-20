@@ -69,7 +69,7 @@ function harness(stage) {
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
-    subscriptionUsageShadow: { busy: false }, publicCreateNeedsSplitSubscriptionSelection: false, matrixQuoteMissing: false,
+    subscriptionUsageShadow: { busy: false }, publicCreateNeedsSplitSubscriptionSelection: false, hiddenOneTimeSelection: false, matrixQuoteMissing: false,
     splitPaymentSelected: true, splitCheckoutMode: 'subscription', splitHasSubscriptionPaymentOptions: true,
     publicCreateSurchargeMinor: null, selectedSplitSubscriptionId: 'subscription', formatPrice: String,
     participants: [], waitlistPlayers: [], profileName: 'Synthetic player', profileGrade: null, profileRatingNumeric: null,

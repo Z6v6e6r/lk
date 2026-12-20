@@ -20,7 +20,10 @@ export function isGroupSchedulePromoProduct(product: TournamentVivaProduct): boo
 
 export function isGroupSchedulePromoPreviewApplicable(
   preview: TournamentVivaTransactionPreview,
+  tariffMinor?: number | null,
 ): boolean {
+  if (tariffMinor !== undefined && (preview.sumMinor !== tariffMinor || !Number.isSafeInteger(preview.toPayMinor)
+    || preview.toPayMinor < 0 || preview.discountMinor !== preview.sumMinor - preview.toPayMinor)) return false;
   return preview.discountMinor > 0 && preview.toPayMinor < preview.sumMinor;
 }
 

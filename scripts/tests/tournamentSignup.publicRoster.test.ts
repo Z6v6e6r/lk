@@ -238,6 +238,8 @@ test("public tournament detail performs one abortable no-retry roster request", 
   const loadDetailSource = pageSource.slice(loadDetailStart, pricingStart);
   assert.match(loadDetailSource, /publicRosterDetailAbortRef\.current\?\.abort\(\)/);
   assert.match(loadDetailSource, /new AbortController\(\)/);
-  assert.match(loadDetailSource, /loadPublicRoster\(exerciseId,\s*\{\s*signal:\s*rosterAbortController\.signal\s*\}\)/);
-  assert.doesNotMatch(loadDetailSource, /force:\s*true/);
+  assert.match(loadDetailSource, /const rosterOptions = \{ signal: rosterAbortController.signal \}/);
+  assert.match(loadDetailSource, /checkOnly \? null : loadPublicRoster\(exerciseId, rosterOptions\)/);
+  assert.match(loadDetailSource, /!rosterOptions.signal.aborted && \(checkOnly \|\| ownerRosterChanged \|\| residentDayRegistration\?\.paymentStatusVerified\)[\s\S]*?loadPublicRoster\(exerciseId, \{ ...rosterOptions, force: true \}\)/);
+  assert.equal(loadDetailSource.match(/loadPublicRoster\(/g)?.length, 2);
 });

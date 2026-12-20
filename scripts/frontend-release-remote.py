@@ -64,6 +64,95 @@ def inventory(path, channel='prod'):
         raise ValueError('Invalid release version')
     return {'source': manifest['sourceCommit'], 'version': manifest['version'], 'hashes': hashes}
 
+# The helper is sent as standalone Python. Do not trust a candidate to
+# declare its own minimum or rely on metadata from pre-upgrade releases.
+FEATURES = {
+  "bundle.js": [
+    "/support/dialogs/photo-events",
+    "includePhotos"
+  ],
+  "games.js": [
+    "Плачу за всех",
+    "Варианты стоимости личной доли",
+    "Каждый за себя",
+    "GAME_JOIN"
+  ],
+  "tournaments.js": [
+    "fprFinalTableAudit",
+    "roundsPlayed"
+  ],
+  "tournament-signup.js": [
+    "fpr-v5-",
+    "fprV5QuoteDigest",
+    "resume-payment",
+    "Резидентство",
+    "/residency-7291/quote",
+    "expectedResidency7291AmountMinor",
+    "/checkout`",
+    "Idempotency-Key",
+    "PLAYER_LEVEL_REQUIRED",
+    "Выбрать подписку РА",
+    "lk-booking-attempt"
+  ],
+  "group-schedule.js": [
+    "fpr-v5-",
+    "fprV5QuoteDigest",
+    "resume-payment",
+    "data-training-id",
+    "lk-booking-attempt",
+    "707b5c25-86e3-4ce7-a509-03fee3d193f1",
+    "Выбрать подписку РА"
+  ]
+}
+
+def feature_floor(name):
+    return FEATURES.get(name.replace('-dev.js', '.js'), [])
+
+def verify_features(previous, candidate, state, channel):
+    # Only a new publication is subject to this gate. Inspect and rollback must
+    # keep working for the immutable pre-upgrade release.
+    files, manifest, _ = namespace(channel)
+    before = json.loads((previous / manifest).read_text()).get('assetSources', {})
+    release = json.loads((candidate / manifest).read_text())
+    after = release.get('assetSources')
+    inherited_release = release.get('inheritedRelease')
+    prior = json.loads((previous / manifest).read_text())
+    if inherited_release is not None and (inherited_release != prior['version']
+            or release.get('inheritedManifestSha256') != hashlib.sha256((previous / manifest).read_bytes()).hexdigest()):
+        raise ValueError('Inherited preimage drift')
+    assets = {name for name in files if name.endswith('.js')}
+    if not isinstance(after, dict) or set(after) != assets or not isinstance(before, dict) or set(before) - assets:
+        raise ValueError('Missing or unknown widget provenance')
+    changed = release.get('changedAssets', [])
+    if inherited_release is not None and (not isinstance(changed, list) or not set(changed) < assets or not changed):
+        raise ValueError('Invalid changed widget list')
+    for name in assets:
+        entry = after[name]
+        old = before.get(name, {})
+        if not isinstance(entry, dict) or not isinstance(old, dict):
+            raise ValueError('Invalid widget provenance')
+        if name in before and (old.get('sha256') != hashlib.sha256((previous / name).read_bytes()).hexdigest()
+                or not re.fullmatch('[a-f0-9]{40}', str(old.get('sourceCommit', '')))):
+            raise ValueError('Previous widget provenance mismatch: ' + name)
+        if (entry.get('sha256') != state['hashes'][name]
+                or not re.fullmatch('[a-f0-9]{40}', str(entry.get('sourceCommit', '')))):
+            raise ValueError('Widget source or digest mismatch: ' + name)
+        if inherited_release is not None and name not in changed:
+            if (entry['sourceCommit'] != old.get('sourceCommit', prior['sourceCommit'])
+                    or entry['sha256'] != hashlib.sha256((previous / name).read_bytes()).hexdigest()):
+                raise ValueError('Unverified inherited asset: ' + name)
+        elif entry['sourceCommit'] != state['source']:
+            raise ValueError('Wrong widget source: ' + name)
+        required = entry.get('requiredMarkers')
+        inherited = before.get(name, {}).get('requiredMarkers', [])
+        if (not isinstance(required, list) or not isinstance(inherited, list)
+                or not all(isinstance(item, str) and item for item in required + inherited)
+                or not set(inherited + feature_floor(name)).issubset(required)):
+            raise ValueError('Widget dropped a protected feature: ' + name)
+        code = (candidate / name).read_text()
+        if any(marker not in code for marker in required):
+            raise ValueError('Missing compiled feature: ' + name)
+
 def run(request, parent=Path('/var/www/html'), channel='prod'):
     # parent injection is for local synthetic tests; CLI never accepts a remote root.
     parent = parent.resolve(strict=True)
@@ -115,6 +204,7 @@ def run(request, parent=Path('/var/www/html'), channel='prod'):
             candidate_state = inventory(candidate, channel)
             if candidate_state != request['expected'] or candidate_state['source'] != candidate.name[:40]:
                 raise ValueError('Uploaded artifact mismatch')
+            verify_features(previous, candidate, candidate_state, channel)
             # Freeze the exact candidate BEFORE the switch; interrupted publication is recoverable.
             lease.update({'expected': candidate_state, 'phase': 'publishing'})
             write_json(lease_path, lease)
