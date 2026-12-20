@@ -135,7 +135,7 @@ configuration outside the sites-enabled glob. Verify nginx -t, a graceful reload
 204 for trusted preflight, 403 for foreign preflight and 409 with
 providerAttempted false on the closed route. The reserve host stays unchanged.
 
-## Special tournament 5550
+## Historical Piter-only tournament 5550
 
 For a paid Leto subscription the server-resolved tournament with direction 5550,
 type 1013 and studio Piter receives a 50% discount against its Viva one-time tariff.
@@ -150,3 +150,30 @@ TRK_LETO_SPECIAL_SELECTOR to those two input paths for scripts/tests/trkLetoSpec
 Only the func fields of the three evaluators above change. Both HTTP routes, the
 checkout and the booking gateway digest stay unchanged. Rebind the worker to the
 new file digest and preserve the matching rollback pair before deployment.
+
+## Network discounts
+
+The LK team owns the policy for active, paid Дружба.Лето subscriptions with
+visits remaining. The shared game (4588/1613) keeps the first free hour and a
+30% discount on paid minutes. Corporate directions 7608–7610 and Resident Day
+7291 keep their existing station, visit and eligibility rules.
+
+Ordinary network tournaments and group training receive 50% off the verified
+one-time Viva tariff without spending a visit. The exact direction/type list
+is in networkDiscount in scripts/prepare_trk_leto_network.mjs. It includes
+5550/1013 across stations. Check new pairs against the Viva catalog before
+adding them. A type alone can include children’s activities and unrelated events.
+The paid-instance, receipt, refund, lifecycle and station checks still apply.
+
+Run scripts/prepare_trk_leto_network.mjs with the verified live flow, installed
+launcher selector and an unused private directory. The outputs are
+candidate.flow.json, contract.json and selector.next. This replaces the earlier
+5550-only step on the pinned source. Only the three evaluator functions listed
+above change for POST /lk/subscriptions/game-price-preview and
+POST /lk/subscription-bookings. Run scripts/tests/trkLetoNetwork.test.mjs with
+TRK_LETO_NETWORK_SOURCE and TRK_LETO_NETWORK_SELECTOR pointing to the two inputs.
+
+Before any authorized release, rebind the verified installed cancellation bundle
+with scripts/prepare_trk_leto_worker.mjs. Stop on source drift, any quote/booking
+mismatch or an unhealthy guard. Keep the prior graph, selector and worker together
+for guarded recovery. No provider catalog edit or visit migration is required.
