@@ -326,7 +326,7 @@ test('partial publication binds the exact predecessor and retains ten widget sou
   const cwd = join(root, 'repo');
   mkdirSync(cwd);
   execFileSync('git', ['init', '-q'], { cwd });
-  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture'], { cwd });
+  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture', 'commit', '--allow-empty', '-qm', 'fixture'], { cwd });
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
   const script = `
 import importlib.util, json, pathlib, sys, subprocess
