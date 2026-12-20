@@ -10216,7 +10216,7 @@ export default function GamesPage({
 
   const prepareGamePayment = useCallback(async (hasPendingCreate?: (profile: {
     clientId: string | null; clientPhone: string | null;
-  }) => boolean, deferOpeningSlot = false) => {
+  }) => boolean, checkout: "schedule" | "zavidovo" | "included" = "schedule") => {
     const controller = new AbortController();
     gamePreparationRef.current = controller;
     try {
@@ -10228,16 +10228,16 @@ export default function GamesPage({
         signal.throwIfAborted();
         // A previous CREATE may already own this slot. This branch is permitted
         // only when its next request is a GET of that exact pending operation.
-        if (hasPendingCreate?.(profile)) return profile;
-        if (deferOpeningSlot ? !await hasZavidovoPaymentSupport(signal)
-          : scheduleView && !await hasSchedulePaymentSupport(signal)) {
+        if (hasPendingCreate?.(profile)) return { ...profile, recovering: true };
+        if (checkout === "zavidovo" ? !await hasZavidovoPaymentSupport(signal)
+          : checkout === "schedule" && scheduleView && !await hasSchedulePaymentSupport(signal)) {
           signal.throwIfAborted();
           setPayError("Сервис оплаты обновляется. Повторите попытку позже. Бронь не создана.");
           return null;
         }
         signal.throwIfAborted();
         // Opening checkout checks existing reservations before looking for a free court.
-        if (deferOpeningSlot) return profile;
+        if (checkout === "zavidovo") return profile;
         setGamePreparationStage("slot");
         const available = await revalidateSelectedSlotForPayment(signal);
         signal.throwIfAborted();
@@ -11194,10 +11194,16 @@ export default function GamesPage({
       splitPayment: "organizer",
     });
 
+    // A fully covered split uses the subscription CREATE contract, without a paid schedule draft.
+    const quote = preferredPaymentMode === "subscription" && preferredClientSubscriptionId
+      ? publicSplitPricePreview.bySubscriptionId[preferredClientSubscriptionId] : undefined;
+    const included = scheduleView && quote?.state === "available"
+      && quote.confirmedSubscriptionId === preferredClientSubscriptionId
+      && quote.amountMinor === 0 && quote.paidMinutes === 0;
     const profile = await prepareGamePayment((actor) => preferredPaymentMode === "subscription"
       && hasPendingPadelSplitCreate({ date: fromDate, fromTime, toTime, roomId: courtId,
         clientId: actor.clientId, clientPhone: actor.clientPhone,
-        clientSubscriptionId: preferredClientSubscriptionId, spot: 1 }));
+        clientSubscriptionId: preferredClientSubscriptionId, spot: 1 }), included ? "included" : "schedule");
     if (!profile) {
       setLoadingPay(false);
       return;
@@ -11301,7 +11307,7 @@ export default function GamesPage({
             : activeSplitPaymentPromoConfig.shareAmounts.fourPlayers,
         }
         : null,
-    }, { signal: creationController.signal, recoveryOnly: gameCreationPending, onRecovery: () => {
+    }, { signal: creationController.signal, recoveryOnly: gameCreationPending || "recovering" in profile, onRecovery: () => {
       if (isCurrentCreation()) {
         setGamePreparationStage("confirmation");
       }
@@ -11348,6 +11354,19 @@ export default function GamesPage({
       }
       setLoadingPay(false);
       return;
+    }
+    // CREATE re-prices independently. Recovery can also return an invoice after the quote changed.
+    const needsPayment = paymentResult.data.paymentUrl || (paymentResult.data.toPay ?? 0) > 0
+      || (paymentResult.data.toPayMinor ?? 0) > 0;
+    if (scheduleView && needsPayment && (included || "recovering" in profile)) {
+      const supported = !included && await hasSchedulePaymentSupport(creationController.signal).catch(() => false);
+      if (!isCurrentCreation()) { setLoadingPay(false); return; }
+      if (!supported) {
+        setGameCreationPending(true);
+        setPayError("Требуется доплата. Бронь могла быть создана. Не создавайте игру повторно, обратитесь в поддержку.");
+        setLoadingPay(false);
+        return;
+      }
     }
     setGameCreationPending(false);
     paymentRef = paymentResult.data.paymentRef || paymentRef;
@@ -11755,7 +11774,7 @@ export default function GamesPage({
     });
 
     const openingSession = opening ? readAuthToken() : null;
-    const profile = await prepareGamePayment(undefined, opening);
+    const profile = await prepareGamePayment(undefined, opening ? "zavidovo" : "schedule");
     if (opening && (!openingSession || readAuthToken() !== openingSession)) {
       discardPendingPaymentWindow();
       setPayError("Сеанс изменился. Обновите страницу.");
