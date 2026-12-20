@@ -6,13 +6,18 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUNDLE_FILES, verifyBundle } from './lk1_unpaid_cancel_service/verify_bundle.mjs';
 import { sha256 } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
+import { before as paidSource, preparePaid } from './prepare_trk_leto_paid.mjs';
+import { prepareNetwork, networkSource } from './prepare_trk_leto_network.mjs';
+import { prepareSpecial, specialSource } from './prepare_trk_leto_special.mjs';
 import { booking, prepare } from './prepare_trk_leto.mjs';
 
 export function rebind(before, manifestSha, live, sourceSha, candidate, commit, output) {
   assert.match(manifestSha, /^[a-f0-9]{64}$/);
   assert.match(commit, /^[a-f0-9]{40}$/);
   verifyBundle(before, { expectedManifestSha: manifestSha });
-  const expected = prepare(live, sourceSha);
+  const expected = sourceSha === networkSource ? prepareNetwork(live)
+    : sourceSha === specialSource ? prepareSpecial(live)
+    : sourceSha === paidSource ? preparePaid(live) : prepare(live, sourceSha);
   assert(candidate.equals(expected.candidateBytes), 'Graph mismatch');
   const manifest = JSON.parse(fs.readFileSync(join(before, 'manifest.json')));
   const guard = 'lib/lk1LiveGatewayGuard.mjs';

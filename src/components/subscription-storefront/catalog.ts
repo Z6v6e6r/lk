@@ -329,10 +329,10 @@ export function scopedStorefrontStatuses<T extends StorefrontStatus>(statuses: T
     : status.counterKey !== 'network_friendship' && status.counterKey !== 'friendship_two_hours');
 }
 
-// Open by link once product, merchant and paid-entitlement rules are verified.
+// Available only on the dedicated corporate page. No general catalogue or fast purchase.
 export const TRK_LETO_OFFER = {
   key: 'trk-leto', label: 'Дружба.Лето', billingOptionId: 'monthly',
-  productId: '906e163f-52c3-442d-9054-6466fe2f4d34', priceMinor: 680000, saleEnabled: false,
+  productId: '906e163f-52c3-442d-9054-6466fe2f4d34', priceMinor: 680000, saleEnabled: true,
 } as const;
 
 /** Exact monthly corporate product; annual VSK is intentionally unavailable. */
