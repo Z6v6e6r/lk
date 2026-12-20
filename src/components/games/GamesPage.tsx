@@ -10239,6 +10239,8 @@ export default function GamesPage({
         // Opening checkout checks existing reservations before looking for a free court.
         if (checkout === "zavidovo") return profile;
         setGamePreparationStage("slot");
+        // Full-court checkout checks for an existing invoice before testing a now-occupied slot.
+        if (scheduleView && !hasPendingCreate) return profile;
         const available = await revalidateSelectedSlotForPayment(signal);
         signal.throwIfAborted();
         return available ? profile : null;
@@ -11768,14 +11770,15 @@ export default function GamesPage({
     const fromTime = time;
     const toTime = addMinutesToTime(fromTime, duration);
     const subServiceIds = resolvedSelectedSubServiceIds;
-    let paymentRef = (opening ? "zav1-" : "") + generatePaymentRef();
+    let paymentRef = (opening ? "zav1-" : scheduleView ? "court1-" : "") + generatePaymentRef();
     let baseRedirectUrl = buildBaseRedirectUrl(fromDate, {
       [PAYMENT_REF_QUERY_KEY]: paymentRef,
     });
 
-    const openingSession = opening ? readAuthToken() : null;
+    const guardedCourt = opening || scheduleView;
+    const openingSession = guardedCourt ? readAuthToken() : null;
     const profile = await prepareGamePayment(undefined, opening ? "zavidovo" : "schedule");
-    if (opening && (!openingSession || readAuthToken() !== openingSession)) {
+    if (guardedCourt && (!openingSession || readAuthToken() !== openingSession)) {
       discardPendingPaymentWindow();
       setPayError("Сеанс изменился. Обновите страницу.");
       setLoadingPay(false);
@@ -11839,7 +11842,7 @@ export default function GamesPage({
     if (scheduleView) gameCreationRef.current = selfController;
     const staleSelfCheckout = () => scheduleView && (gameCreationRef.current !== selfController
       || selfController.signal.aborted || readAuthToken() !== selfSession);
-    const selection = opening ? new AbortController() : null;
+    const selection = guardedCourt ? new AbortController() : null;
     if (selection) gamePreparationRef.current = selection;
     try {
     const paymentResult = await apiPayMasterService({
@@ -11862,9 +11865,9 @@ export default function GamesPage({
       promoCode: promoCodeApplied,
     });
 
-    if (staleSelfCheckout() || (opening && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
+    if (staleSelfCheckout() || (guardedCourt && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
     if (selection && gamePreparationRef.current === selection) gamePreparationRef.current = null;
-    if (selection?.signal.aborted || (opening && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
+    if (selection?.signal.aborted || (guardedCourt && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
     if (opening && scheduleView && !paymentResult.data) gameCreationRef.current = null;
     const setVerifiedLink = (saved: PadelGameRecord, url: string) => {
       const expires = Date.parse(String(saved.metadata?.zavidovoPaymentDueDate || ""));
@@ -11881,7 +11884,7 @@ export default function GamesPage({
       setCheckoutLink({ key: promoSelectionKey, owner: clientId, validSession: () => readAuthToken() === openingSession, url, expires });
       return true;
     };
-    if (opening && paymentResult.data?.openingRef) {
+    if (guardedCourt && paymentResult.data?.openingRef) {
       paymentRef = paymentResult.data.openingRef;
       baseRedirectUrl = buildBaseRedirectUrl(fromDate, { [PAYMENT_REF_QUERY_KEY]: paymentRef });
     }
@@ -11889,21 +11892,22 @@ export default function GamesPage({
       const prior = paymentResult.data;
       const original = findOpeningPaymentDraft(clientId, prior.bookingIds?.[0], prior.exerciseId,
         paymentResult.data.paymentUrl, prior.toPay);
-      if (!original || (prior.openingRef && original !== paymentRef) || !original.startsWith("zav1-")) {
+      if (!original || (prior.openingRef && original !== paymentRef) || !original.startsWith(opening ? "zav1-" : "court1-")) {
         setPayError("Бронь уже существует. Для проверки оплаты обратитесь в поддержку. Новая бронь не создана.");
         setLoadingPay(false);
         return;
       }
       if (opening || scheduleView) {
         const lookup = await apiFetchPadelGameByPaymentRef(original, prior.bookingIds, { mode: "combined" });
-        let saved = lookup.data;
+        // Revalidate the immutable transaction before resuming an ordinary checkout.
+        let saved = opening ? lookup.data : null;
         const previous = getPendingPaidGameDraft(original)?.payload;
         if (!saved && (!lookup.error || lookup.status === 404) && previous?.payment.transactionId === prior.transactionId
           && previous && prior.transactionId && !staleSelfCheckout() && readAuthToken() === openingSession) {
           // Recheck the same immutable draft. Never resend Viva /pay.
           saved = (await persistServerGameDraftBeforeRedirect(original, previous, prior.bookingIds)).record;
         }
-        if (staleSelfCheckout() || (opening && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
+        if (staleSelfCheckout() || (guardedCourt && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
         if (!saved || saved.metadata?.paymentRef !== original || saved.metadata.scheduleTransactionBound !== true
           || saved.metadata.schedulePaymentVersion !== 1 || saved.status !== "PAYMENT_PENDING"
           || saved.organizer?.id !== clientId || saved.booking?.exerciseId !== prior.exerciseId
@@ -11913,7 +11917,7 @@ export default function GamesPage({
           setLoadingPay(false);
           return;
         }
-        if (!setVerifiedLink(saved, paymentResult.data.paymentUrl)) return;
+        if (opening && !setVerifiedLink(saved, paymentResult.data.paymentUrl)) return;
       }
       enqueuePendingPaymentSync(original, prior.bookingIds ?? [], "pay_click");
       if (!navigateToExternalUrlForOpeningPayment(paymentResult.data.paymentUrl)) {
@@ -12188,7 +12192,7 @@ export default function GamesPage({
       };
 
       savePendingPaidGameDraft(paymentRef, draftPayload, resolvedBookingIds);
-      if (opening && findOpeningPaymentDraft(clientId, resolvedBookingIds[0], resolvedExerciseId,
+      if (guardedCourt && findOpeningPaymentDraft(clientId, resolvedBookingIds[0], resolvedExerciseId,
         paymentResult.data.paymentUrl, resolvedPaymentAmount) !== paymentRef) {
         setPayError("Не удалось сохранить данные оплаты. Обратитесь в поддержку, не создавая новую бронь.");
         setLoadingPay(false);
@@ -12202,7 +12206,7 @@ export default function GamesPage({
           return;
         }
         const saved = await persistServerGameDraftBeforeRedirect(paymentRef, draftPayload, resolvedBookingIds);
-        if (staleSelfCheckout() || (opening && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
+        if (staleSelfCheckout() || (guardedCourt && readAuthToken() !== openingSession)) { setLoadingPay(false); return; }
         if (!saved.record) {
           if (opening) gameCreationRef.current = null;
           setPayError("Не удалось подтвердить сохранение игры. Проверьте бронь в личном кабинете перед повторной попыткой.");
@@ -12224,7 +12228,7 @@ export default function GamesPage({
     setPayError(paymentResult.error?.message ?? "Не удалось сформировать ссылку на оплату");
     setLoadingPay(false);
     } catch (error) {
-      if (!opening) throw error;
+      if (!guardedCourt) throw error;
       if (!staleSelfCheckout()) {
         setPayError("Не удалось проверить счёт. Повторное нажатие проверит статус без новой оплаты.");
         setLoadingPay(false);
@@ -12232,7 +12236,7 @@ export default function GamesPage({
     } finally {
       discardPendingPaymentWindow();
       if (selection && gamePreparationRef.current === selection) gamePreparationRef.current = null;
-      if (opening && gameCreationRef.current === selfController) gameCreationRef.current = null;
+      if (guardedCourt && gameCreationRef.current === selfController) gameCreationRef.current = null;
     }
   }, [
     promoSelectionKey,
