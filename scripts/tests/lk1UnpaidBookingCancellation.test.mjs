@@ -707,6 +707,92 @@ test('restart holds a missing or substituted original before any provider read o
   }
 });
 
+test('a late payment during the second booking or options read prevents the cancellation PUT', async () => {
+  for (const method of ['readBooking', 'readCancelOptions']) {
+    const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);
+    const read = provider[method];
+    let calls = 0;
+    provider[method] = async () => {
+      if (++calls === 2) provider.state.transaction.status = 'PAID';
+      return read();
+    };
+    assert.deepEqual(await run(seed.op, store, provider), { state: 'REVIEW', reason: 'PAID' });
+    assert.equal(provider.calls.includes('cancel'), false);
+    assert.equal(store.row.state, 'CONFIRMED');
+  }
+});
+
+test('missing identity and contradictory paid evidence cannot authorize a release', async () => {
+  for (const value of [null, '', undefined]) {
+    const { op, booking } = fixture();
+    for (const change of [{ id: value }, { clientId: value }, { isPaid: true }]) {
+      assert.notEqual(classifyLk1Booking(op, { ...booking, isCancelled: true, ...change }).reason, 'CANCELLED');
+    }
+  }
+  for (const change of [{ id: null }, { id: '' }, { transactionId: 'other' }, { paid: true }, { isPaid: true }]) {
+    const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);
+    const read = provider.readBooking;
+    provider.readBooking = async () => {
+      if (provider.state.booking.isCancelled) Object.assign(provider.state.transaction, change);
+      return read();
+    };
+    assert.equal((await run(seed.op, store, provider)).state, 'REVIEW');
+    assert.equal(store.row.state, 'CONFIRMED');
+    assert.equal(store.row.lk1.cancelledAllowanceRelease, undefined);
+  }
+});
+
+test('first pass rechecks the original payment after observing a concurrent cancellation', async () => {
+  for (const outcome of ['PAID', 'WAITING', 'FOREIGN', 'READ_FAILED', 'CAS_LOST', 'DUE']) {
+    const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);
+    const { readBooking, readTransaction } = provider;
+    let reads = 0;
+    provider.readBooking = async () => {
+      if (++reads === 2) {
+        provider.state.booking.isCancelled = true;
+        if (['PAID', 'WAITING'].includes(outcome)) provider.state.transaction.status = outcome;
+        if (outcome === 'FOREIGN') provider.state.transaction.id = 'another-transaction';
+        if (outcome === 'CAS_LOST') store.row.lk1.unpaidCancellation.transactionId = 'changed-after-read';
+      }
+      return readBooking();
+    };
+    provider.readTransaction = async () => {
+      if (reads === 2 && outcome === 'READ_FAILED') throw new Error('transaction unavailable');
+      return readTransaction();
+    };
+    if (outcome === 'READ_FAILED') {
+      await assert.rejects(run(seed.op, store, provider), /transaction unavailable/);
+      assert.equal(store.row.lk1.unpaidCancellation.phase, 'INTENT');
+    } else {
+      const result = await run(seed.op, store, provider);
+      assert.equal(result.state, outcome === 'DUE' ? 'CANCELLED' : outcome === 'CAS_LOST' ? 'RETRY_STORE' : 'REVIEW', outcome);
+      assert.deepEqual(provider.calls.slice(-2), ['booking', 'transaction']);
+    }
+    assert.equal(provider.calls.includes('cancel'), false);
+    assert.equal(store.row.state, outcome === 'DUE' ? 'RELEASED' : 'CONFIRMED');
+    if (outcome !== 'DUE') assert.equal(store.row.lk1.cancelledAllowanceRelease, undefined);
+  }
+});
+
+test('already cancelled allowance keeps the reservation if payment arrives during the final booking read', async () => {
+  const seed = fixture();
+  seed.op.serviceDate = '2099-01-01';
+  seed.booking.isCancelled = true;
+  const provider = fakeProvider(seed);
+  const readBooking = provider.readBooking;
+  let reads = 0;
+  provider.readBooking = async () => {
+    if (++reads === 2) provider.state.transaction.status = 'PAID';
+    return readBooking();
+  };
+  const result = await releaseAlreadyCancelledLk1Allowance({
+    op: seed.op, operations: { async updateOne() { assert.fail('must retain paid reservation'); } },
+    provider, cohortFrom: cohort, mode: 'ENFORCE_NEW', now: () => instant
+  });
+  assert.deepEqual(result, { state: 'SKIPPED', reason: 'PAID' });
+  assert.equal(provider.calls.includes('cancel'), false);
+});
+
 test('a recovered intent retains booking custody after unknown cancellation or a late payment', async () => {
   for (const outcome of ['ACTIVE', 'READ_FAILED', 'WAITING', 'PAID', 'CAS_LOST']) {
     const seed = fixture(), store = fakeStore(seed.op), provider = fakeProvider(seed);

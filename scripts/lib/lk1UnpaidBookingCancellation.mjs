@@ -5,8 +5,10 @@ import { lk1FreeBinding, lk1FreeBooking, lk1FreeLockKey, lk1FreeServiceDate, lk1
 // checkout can make one eligible for automatic unpaid cancellation.
 const text = value => typeof value === 'string' ? value.trim() : '';
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
-const same = (values, expected) => values.filter(value => value !== undefined && value !== null && value !== '')
-  .every(value => text(record(value) ? value.id : value) === expected);
+const same = (values, expected) => {
+  const present = values.filter(value => value !== undefined && value !== null && value !== '');
+  return present.length > 0 && present.every(value => text(record(value) ? value.id : value) === expected);
+};
 const iso = value => {
   if (typeof value !== 'string') return null;
   const match = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.exec(value);
@@ -152,11 +154,11 @@ export function classifyLk1Transaction(op, transaction, now = nowIso(), graceMs 
       product.paymentBookingIds, product.clientBookingId, ...(Array.isArray(product.pricingDetails)
         ? product.pricingDetails.flatMap(detail => [detail.bookingId, detail.clientBookingId]) : [])]) : [])]
     .flatMap(collectIds);
-  if (!ids.length || !same(ids, expectedId) || !amounts.length
+  if (!same(ids, expectedId) || !amounts.length
     || amounts.some(value => !Number.isSafeInteger(value) || value !== intent.chargeMinor)
     || statuses.length === 0 || new Set(statuses).size !== 1
-    || !same(clientIds, op.actorClientId) || !same(bookingIds, op.bookingId)
-    || !same(exerciseIds, op.exerciseId)
+    || (clientIds.length && !same(clientIds, op.actorClientId)) || (bookingIds.length && !same(bookingIds, op.bookingId))
+    || (exerciseIds.length && !same(exerciseIds, op.exerciseId))
     || (transaction.currency !== undefined && transaction.currency !== 'RUB')
     || (transaction.products !== undefined && (!Array.isArray(transaction.products) || transaction.products.length !== 1
       || (transaction.products[0].id !== undefined && transaction.products[0].id !== intent.productId)
@@ -181,7 +183,8 @@ export function classifyLk1Transaction(op, transaction, now = nowIso(), graceMs 
   }
   for (const source of [transaction, transaction.cardPaymentInfo, transaction.cardPaymentStatus]) {
     if (!record(source)) continue;
-    if ([source.paymentDate, source.paidAt, source.refundDate, source.refundedAt, source.refund]
+    if (source.paid === true || source.isPaid === true
+      || [source.paymentDate, source.paidAt, source.refundDate, source.refundedAt, source.refund]
       .some(value => value !== undefined && value !== null && value !== '')
       || [source.paidAmountMinor, source.paidAmount, source.refundedAmountMinor]
         .some(value => value !== undefined && value !== null && value !== 0)) {
@@ -202,12 +205,12 @@ export function classifyLk1Transaction(op, transaction, now = nowIso(), graceMs 
 export function classifyLk1Booking(op, booking) {
   if (!record(booking)) return { reason: 'BOOKING_UNAVAILABLE' };
   const ids = [booking.id, booking.bookingId].filter(value => value !== undefined);
-  const owners = [booking.clientId, booking.client?.id, booking.client?.clientId].filter(value => value !== undefined);
+  const owners = [booking.clientId, booking.client?.id, booking.client?.clientId, booking.client?.uuid].filter(value => value !== undefined);
   const exercises = [booking.exerciseId, booking.exercise?.id].filter(value => value !== undefined);
   // Viva's exercise-scoped bookings list omits exerciseId on each row. The
   // adapter adds this proof only after finding one exact row in that list.
   const scopedExercise = booking.__lk1ScopedExerciseId;
-  if (!ids.length || !same(ids, op.bookingId) || !owners.length || !same(owners, op.actorClientId)
+  if (!same(ids, op.bookingId) || !same(owners, op.actorClientId)
     || (exercises.length ? !same(exercises, op.exerciseId) : scopedExercise !== op.exerciseId)
     || booking.isSubscriptionBooking === true || booking.clientSubscriptionId
     || (booking.paymentType !== 'ON_PLACE' && booking.paymentMethod !== 'ON_PLACE')
@@ -217,7 +220,7 @@ export function classifyLk1Booking(op, booking) {
     || (booking.paymentStatus !== undefined && booking.paymentStatus !== null)
     || (booking.pendingPayments !== undefined && (!Array.isArray(booking.pendingPayments)
       || booking.pendingPayments.length !== 0))
-    || booking.paid === true || booking.paymentDate || booking.paidAt) {
+    || booking.paid === true || booking.isPaid === true || booking.paymentDate || booking.paidAt) {
     return { reason: 'BOOKING_PAYMENT_STATE_UNSAFE' };
   }
   const flags = [booking.isCancelled, booking.cancelled, booking.canceled]
@@ -259,8 +262,13 @@ function cancelledAllowanceProof(op, at) {
     transactionState: 'UNPAID_EXPIRED', verifiedAt: at };
 }
 
-async function releaseConfirmed(op, operations, attemptedAt, now, shouldStop) {
+// A payment can settle while the booking read is in flight. All INTENT paths
+// must recheck the original transaction after confirming the cancellation.
+async function releaseConfirmed(op, operations, provider, attemptedAt, now, shouldStop) {
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  const finalTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  if (finalTx.reason !== 'DUE') return markReview(op, operations, attemptedAt, finalTx.reason, now, shouldStop);
   const at = now();
   const ack = await operations.updateOne({ ...intentQuery(op, attemptedAt),
     tenantKey: op.tenantKey, actorClientId: op.actorClientId, clientSubscriptionId: op.clientSubscriptionId,
@@ -519,11 +527,7 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
     const booking = classifyLk1Booking(op, await provider.readBooking(op));
     if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
     if (booking.reason === 'CANCELLED') {
-      const finalTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
-      if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
-      return finalTx.reason === 'DUE'
-        ? releaseConfirmed(op, operations, prior.attemptedAt, now, shouldStop)
-        : markReview(op, operations, prior.attemptedAt, finalTx.reason, now, shouldStop);
+      return releaseConfirmed(op, operations, provider, prior.attemptedAt, now, shouldStop);
     }
     if (booking.reason === 'ACTIVE') return markReview(op, operations, prior.attemptedAt, 'CANCEL_OUTCOME_UNKNOWN', now, shouldStop);
     return { state: 'PRECHECK_REQUIRED', reason: booking.reason };
@@ -560,7 +564,7 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   if (freshTx.reason !== 'DUE') return markReview(op, operations, attemptedAt, freshTx.reason, now, shouldStop);
   const freshBooking = classifyLk1Booking(op, await provider.readBooking(op));
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
-  if (freshBooking.reason === 'CANCELLED') return releaseConfirmed(op, operations, attemptedAt, now, shouldStop);
+  if (freshBooking.reason === 'CANCELLED') return releaseConfirmed(op, operations, provider, attemptedAt, now, shouldStop);
   if (freshBooking.reason !== 'ACTIVE') return markReview(op, operations, attemptedAt, freshBooking.reason, now, shouldStop);
   const freshOptions = await provider.readCancelOptions(op);
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
@@ -568,6 +572,10 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
     || freshOptions?.cancellationOptions?.cancellationOnly?.available !== true) {
     return markReview(op, operations, attemptedAt, 'CANCELLATION_ONLY_UNAVAILABLE', now, shouldStop);
   }
+  // The invoice may settle while the booking and cancellation options are read.
+  const beforeCancel = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
+  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
+  if (beforeCancel.reason !== 'DUE') return markReview(op, operations, attemptedAt, beforeCancel.reason, now, shouldStop);
   if (iso(op.lk1.target.startsAt) <= iso(now())) {
     return markReview(op, operations, attemptedAt, 'SERVICE_STARTED', now, shouldStop);
   }
@@ -580,10 +588,7 @@ export async function reconcileLk1UnpaidBooking({ op, operations, provider, coho
   const after = classifyLk1Booking(op, await provider.readBooking(op));
   if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
   if (after.reason !== 'CANCELLED') return markReview(op, operations, attemptedAt, 'CANCEL_OUTCOME_UNKNOWN', now, shouldStop);
-  const finalTx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
-  if (shouldStop()) return { state: 'STOPPED_AFTER_INTENT' };
-  if (finalTx.reason !== 'DUE') return markReview(op, operations, attemptedAt, finalTx.reason, now, shouldStop);
-  return releaseConfirmed(op, operations, attemptedAt, now, shouldStop);
+  return releaseConfirmed(op, operations, provider, attemptedAt, now, shouldStop);
 }
 
 // Reconcile an already cancelled zero-visit booking without another provider
@@ -598,10 +603,10 @@ export async function releaseAlreadyCancelledLk1Allowance({ op, operations, prov
     || op.serviceDate !== op.lk1.target.startsAt.slice(0, 10)
     || iso(op.updatedAt) === null) return { state: 'SKIPPED', reason: 'CANCELLED_RELEASE_BINDING_INVALID' };
   const verify = async () => {
-    const tx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
-    if (tx.reason !== 'DUE') return tx.reason;
     const booking = classifyLk1Booking(op, await provider.readBooking(op));
-    return booking.reason === 'CANCELLED' ? null : booking.reason;
+    if (booking.reason !== 'CANCELLED') return booking.reason;
+    const tx = classifyCancellableLk1Transaction(op, await provider.readTransaction(op), now());
+    return tx.reason === 'DUE' ? null : tx.reason;
   };
   const first = await verify();
   if (first) return { state: 'SKIPPED', reason: first };
