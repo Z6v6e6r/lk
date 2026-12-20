@@ -1439,8 +1439,17 @@ export default function TournamentSignupPage({
             || vivaRegistrationResult?.data?.status !== "NONE" || registrationResult?.data?.status !== "NONE"));
       }
       setRegistration(resolvedRegistration);
-      if (checkoutRequestIdRef.current === checkoutRequestId && resolvedRegistration?.bookingId
-        && (resolvedRegistration.status === "REGISTERED" || resolvedRegistration.status === "PAYMENT_PENDING")) {
+      // Only a private read for the same actor and event can retire an
+      // uncertain attempt. A summary, failed read or empty roster cannot.
+      const verifiedBooking = resolvedRegistration?.bookingId && [registrationResult, vivaRegistrationResult].some(read =>
+        read?.status === 200 && !read.error && read.data && read.data.bookingId === resolvedRegistration.bookingId
+        && (read.data.status === "REGISTERED" || read.data.status === "PAYMENT_PENDING"));
+      if (checkoutRequestIdRef.current === checkoutRequestId && sessionIdentity && verifiedBooking
+        && (resolvedRegistration?.status === "REGISTERED" || resolvedRegistration?.status === "PAYMENT_PENDING")) {
+        if (MATRIX_TOURNAMENT && vivaRegistrationResult?.status === 200 && !vivaRegistrationResult.error
+          && vivaRegistrationResult.actorClientId && !registrationResult?.error) {
+          markBooking(vivaRegistrationResult.actorClientId, exerciseId, false);
+        }
         setSubscriptionConfirmationNotice(null);
       }
       setRegistrationResolvedFor(`${tournamentId}:${exerciseId}`);

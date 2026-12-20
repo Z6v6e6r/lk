@@ -1605,7 +1605,7 @@ async function fetchTournamentVivaMyBooking(
     placeNumber?: number | null;
     reads?: VivaCheckoutReads;
   } = {},
-): Promise<ApiResult<unknown> & { residentDay?: boolean; residentDayPaid?: boolean }> {
+): Promise<ApiResult<unknown> & { actorClientId?: string; residentDay?: boolean; residentDayPaid?: boolean }> {
   const reads = options.reads?.exerciseId === exerciseId ? options.reads : startVivaCheckoutReads(exerciseId);
   const [profileResult, exerciseResult, bookingsResult, ownBookingsResult] = await Promise.all([
     reads.profile,
@@ -1644,6 +1644,7 @@ async function fetchTournamentVivaMyBooking(
       data: booking,
       error: null,
       status: ownBookingsResult.status,
+      actorClientId: profileResult.status === 200 ? profileResult.data.id : undefined,
       ...(residentDay && { residentDay, residentDayPaid: paymentStatus === "PAID" && !hasPendingPaymentStatus(booking) }),
     };
   }
@@ -2457,7 +2458,7 @@ export async function apiReadGroupVisit(visit: GroupVisit, signal: AbortSignal) 
 export async function apiFetchTournamentVivaMyRegistration(
   exerciseId: string,
   options: { checkTwoHourTournamentPayment?: boolean; reads?: VivaCheckoutReads } = {},
-): Promise<ApiResult<TournamentRegistrationState>> {
+): Promise<ApiResult<TournamentRegistrationState> & { actorClientId?: string }> {
   const bookingResult = await fetchTournamentVivaMyBooking(exerciseId, { reads: options.reads });
   if (bookingResult.error) {
     return {
@@ -2471,6 +2472,7 @@ export async function apiFetchTournamentVivaMyRegistration(
     ?? createAvailableTournamentVivaRegistrationState();
 
   return {
+    actorClientId: bookingResult.actorClientId,
     data: bookingResult.residentDay ? {
       ...registration,
       residentDayPayment: bookingResult.residentDayPaid ? "paid-candidate" : "unverified",

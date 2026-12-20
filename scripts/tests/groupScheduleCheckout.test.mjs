@@ -653,7 +653,8 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
     },
     apiFetchTournamentVivaMyRegistration: async () => {
       calls.push("GET Viva registration");
-      return { data: confirmed ? { status: "REGISTERED", bookingId: "fixture-booking" } : { status: "NONE" } };
+      return { status: 200, actorClientId: profile.id,
+        data: confirmed ? { status: "REGISTERED", bookingId: "fixture-booking" } : { status: "NONE" } };
     },
     loadPublicRoster: async () => { calls.push("GET roster"); },
     preserveTournamentLevelDenial,
@@ -692,6 +693,9 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   calls.length = 0;
   confirmed = false;
   const markers = [];
+  const checkMatrix = callback("loadDetail", { ...deps, isAuthenticated: true, MATRIX_TOURNAMENT: true,
+    registrationReadFailed: () => false, setRegistrationFailed: noOp,
+    markBooking: (...args) => markers.push(args) }, source);
   const matrix = callback("completeVivaRegistration", {
     ...deps, isAuthenticated: true, MATRIX_TOURNAMENT: true, oneTimeOnly: null, residentDay: false,
     registrationSessionIdentity: token(), unresolvedBooking: () => false, uncertainBooking,
@@ -701,12 +705,21 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   assert.equal(notice, "pending-check");
   assert.deepEqual(markers.at(-1), [profile.id, exerciseId, true]);
   assert.deepEqual(calls, ["POST booking"]);
-  await loadDetail(tournamentId, { checkOnly: true });
+  await checkMatrix(tournamentId, { checkOnly: true });
   assert.equal(notice, "pending-check");
+  assert.ok(markers.every(([, , blocked]) => blocked));
+  const failedRead = callback("loadDetail", { ...deps, isAuthenticated: true, MATRIX_TOURNAMENT: true,
+    registrationReadFailed: () => true, setRegistrationFailed: noOp,
+    apiFetchTournamentVivaMyRegistration: async () => ({ status: 503, error: {}, data: null }),
+    markBooking: (...args) => markers.push(args) }, source);
+  await failedRead(tournamentId, { checkOnly: true });
+  assert.equal(notice, "pending-check");
+  assert.ok(markers.every(([, , blocked]) => blocked));
   confirmed = true;
-  await loadDetail(tournamentId, { checkOnly: true });
+  await checkMatrix(tournamentId, { checkOnly: true });
+  assert.deepEqual(markers.at(-1), [profile.id, exerciseId, false]);
   assert.equal(notice, null);
-  assert.deepEqual(calls, ["POST booking", ...reads, ...reads]);
+  assert.deepEqual(calls, ["POST booking", ...reads, "GET detail", "GET CUP registration", "GET roster", ...reads]);
 
   const submit = [];
   function visit(node) {
