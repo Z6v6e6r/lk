@@ -12,7 +12,7 @@ import {
   replayPlayerRatingEvents,
 } from "../../src/services/player-rating/ledger.ts";
 import { extractCommunityRatingFacts } from "../../src/services/community-rating/facts.ts";
-import { processTournamentLedger } from "../rating_worker.mjs";
+import { processProjectionOutbox, processTournamentLedger } from "../rating_worker.mjs";
 
 const finishedAt = "2026-10-01T17:32:55.219Z";
 const recordedAt = "2026-10-26T14:30:00.000Z";
@@ -133,7 +133,10 @@ function memoryDb(seed) {
     const actual = path(row, key);
     if (value && typeof value === "object") {
       if ("$gte" in value) return actual >= value.$gte;
+      if ("$lte" in value) return actual <= value.$lte;
+      if ("$lt" in value) return actual < value.$lt;
       if ("$ne" in value) return actual !== value.$ne;
+      if ("$in" in value) return value.$in.includes(actual);
     }
     return Array.isArray(actual) ? actual.includes(value) : actual === value;
   });
@@ -147,12 +150,16 @@ function memoryDb(seed) {
       }
       assert.ok(row, `Unexpected update without target in ${name}`);
       Object.assign(row, structuredClone(update.$set || {}));
-      return { matchedCount: 1 };
+      for (const [field, value] of Object.entries(update.$inc || {})) row[field] += value;
+      return { matchedCount: 1, modifiedCount: 1 };
     };
     return {
-      find: (query) => ({ limit() { return this; }, toArray: async () => structuredClone(rows[name].filter((r) => matches(r, query))) }),
+      find: (query) => ({ sort() { return this; }, limit() { return this; }, toArray: async () => structuredClone(rows[name].filter((r) => matches(r, query))) }),
       findOne: async (query) => structuredClone(rows[name].find((r) => matches(r, query)) || null),
       updateOne,
+      updateMany: async (query, update) => {
+        rows[name].filter((r) => matches(r, query)).forEach(row => Object.assign(row, structuredClone(update.$set || {})));
+      },
       bulkWrite: async (ops) => {
         for (const { updateOne: op } of ops) await updateOne(op.filter, op.update, { upsert: op.upsert });
       },
@@ -204,6 +211,82 @@ test("worker recovers a crash after event insert and before state/outbox project
   assert.equal(recovered.statesChanged, 1);
   assert.equal(db.rows.player_rating_state.find((s) => s.clientId === "p1").ratingNumeric, 3.11827);
   assert.equal(db.rows.rating_projection_outbox.length, 1);
+});
+
+test("paired reopen compensates the ledger and supersedes only unsent projections before and after refinalizing", async () => {
+  const db = workerFixture();
+  const paired = db.rows.tournaments[0];
+  paired.tournamentType = "paired_americano";
+  paired.ratingExclusions = [];
+  paired.params = { pairedAmericanoCycles: { version: 1, phase: "playing" } };
+  const outbox = (event, status, tournamentId = "t1") => ({
+    _id: "rating_projection:" + event.id, ratingEventId: event.id, clientId: event.player.clientId, status,
+    attempts: 1, nextAttemptAt: recordedAt,
+    payload: { tournamentId, source: "tournament_rating_worker", eventId: event.id },
+  });
+  const [, prior, , active, , sent] = db.rows.rating_events;
+  const stale = outbox(active, "FAILED_RETRYABLE");
+  const alreadySent = outbox(sent, "SYNCED");
+  const unrelated = outbox(prior, "PENDING", "t2");
+  db.rows.rating_projection_outbox = [stale, alreadySent, unrelated];
+
+  const extract = () => extractCommunityRatingFacts({
+    community: { id: "c1", members: standings.map(s => ({ id: s.id, name: s.name })) },
+    feedPosts: [{ id: "post", kind: "TOURNAMENT", relatedTournamentId: "t1", createdAt: finishedAt }],
+    tournaments: [paired], collectedAt: recordedAt,
+  });
+  assert.equal(extract().length, 0);
+  const initial = structuredClone(db.rows);
+  assert.equal((await processTournamentLedger(db, { ...workerOptions, dryRun: true })).reopened, 2);
+  assert.deepEqual(db.rows, initial);
+  assert.equal((await processTournamentLedger(db, { ...workerOptions, dryRun: false })).reopened, 2);
+  const reversed = db.rows.rating_projection_outbox.find(row => row.clientId === "p1" && row.payload.levelNumeric === "3.11827");
+  assert.equal(reversed.status, "PENDING");
+  assert.equal(stale.status, "SUPERSEDED");
+  assert.equal(stale.supersededBy, reversed._id);
+  assert.equal(stale.supersededAt, recordedAt);
+  assert.equal(alreadySent.status, "SYNCED");
+  assert.equal(unrelated.status, "PENDING");
+  assert.equal((await processTournamentLedger(db, { ...workerOptions, dryRun: false })).reopened, 0);
+
+  paired.updatedAt = "2026-10-26T14:40:00.000Z";
+  paired.params = { status: "completed", finishedAt: paired.updatedAt, pairedAmericanoCycles: { version: 1, phase: "finished" } };
+  assert.equal(extract().length, 2);
+  assert.equal((await processTournamentLedger(db, { ...workerOptions, nowIso: paired.updatedAt, dryRun: false })).finalized, 2);
+  assert.equal(reversed.status, "SUPERSEDED");
+  assert.equal(db.rows.player_rating_state.find(row => row.clientId === "p1").ratingNumeric, 3.19979);
+});
+
+test("outbox suppresses stale finalization even when reopen occurs after the ledger pass", async t => {
+  const db = workerFixture();
+  const paired = db.rows.tournaments[0];
+  paired.tournamentType = "paired_americano";
+  paired.params = { pairedAmericanoCycles: { version: 1, phase: "playing" } };
+  const active = db.rows.rating_events[3];
+  const row = {
+    _id: "rating_projection:" + active.id, ratingEventId: active.id, clientId: active.player.clientId,
+    status: "FAILED_RETRYABLE", attempts: 1, nextAttemptAt: recordedAt,
+    payload: { tournamentId: "t1", source: "tournament_rating_worker", eventId: active.id },
+  };
+  db.rows.rating_projection_outbox = [row];
+  const dispatch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  const result = await processProjectionOutbox(db, "http://127.0.0.1:9", recordedAt, false);
+  assert.equal(result.superseded, 1);
+  assert.equal(row.status, "SUPERSEDED");
+  assert.equal(dispatch.mock.callCount(), 0);
+
+  // The same old final result remains stale if the tournament was already closed again.
+  paired.params = { status: "completed", finishedAt: recordedAt, pairedAmericanoCycles: { version: 1, phase: "finished" } };
+  row.status = "PENDING";
+  await processProjectionOutbox(db, "http://127.0.0.1:9", recordedAt, false);
+  assert.equal(row.status, "SUPERSEDED");
+  assert.equal(dispatch.mock.callCount(), 0);
+
+  paired.params.finishedAt = finishedAt;
+  row.status = "PENDING";
+  await processProjectionOutbox(db, "http://127.0.0.1:9", recordedAt, false);
+  assert.equal(row.status, "SYNCED");
+  assert.equal(dispatch.mock.callCount(), 1);
 });
 
 test("public tournament save cannot submit rating exclusions", () => {
