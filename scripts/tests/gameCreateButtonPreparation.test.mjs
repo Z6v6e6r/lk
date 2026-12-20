@@ -455,3 +455,98 @@ test('unverified surcharge keeps the same attempt, shows support and never saves
   assert.equal(h.state.cardPayloads.length, 0);
   assert.equal(h.context.gameCreationPending, true);
 });
+
+const covered = { state: 'available', amountMinor: 0, paidMinutes: 0, confirmedSubscriptionId: 'subscription' };
+
+test('schedule: each fully covered hour revalidates its slot and creates one subscription game without paid checkout', async () => {
+  for (const [id, time, end] of [['first', '21:30', '22:30'], ['second', '22:30', '23:30']]) {
+    const h = harness('slot');
+    Object.assign(h.context, {
+      scheduleView: true, isPrivate: true, time, addMinutesToTime: () => end,
+      hasSchedulePaymentSupport: assert.fail, hasZavidovoPaymentSupport: assert.fail,
+      publicSplitPricePreview: { bySubscriptionId: { [id]: { ...covered, confirmedSubscriptionId: id } } },
+      apiCreatePadelSplitGamePayment: async params => {
+        h.state.writes++;
+        assert.equal(params.clientSubscriptionId, id);
+        assert.equal(params.paymentMode, 'subscription');
+        assert.equal(params.fromTime, time);
+        assert.equal(params.toTime, end);
+        return { data: { operationId: id, exerciseId: 'exercise', bookingId: 'booking', toPay: 0 } };
+      },
+    });
+    const first = h.context.submitSplitGamePayment('subscription', id);
+    await flush();
+    await h.context.submitSplitGamePayment('subscription', id);
+    assert.equal(h.state.slotReads, 1);
+    assert.equal(h.state.writes, 0);
+    h.read.resolve({ data: [] });
+    await first;
+    assert.equal(h.state.writes, 1);
+    assert.equal(h.state.cardPayloads.length, 1);
+    assert.equal(h.state.cardPayloads[0].metadata.schedulePaymentVersion, undefined);
+    assert.deepEqual(h.state.completed, [id]);
+    assert.equal(h.state.step, 'details');
+  }
+});
+
+test('schedule: payment support is still required for surcharges, mismatches and ordinary checkout', async () => {
+  for (const variant of [{ amountMinor: 100 }, { paidMinutes: 30 }, { state: 'checking' },
+    { confirmedSubscriptionId: 'other' }, 'one_time', 'self']) {
+    const h = harness('slot');
+    h.context.scheduleView = true;
+    h.context.publicSplitPricePreview.bySubscriptionId.subscription = { ...covered, ...variant };
+    let checks = 0;
+    h.context.hasSchedulePaymentSupport = async () => { checks++; return false; };
+    if (variant === 'self') await h.context.handleMasterServicePay();
+    else if (variant === 'one_time') await h.context.submitSplitGamePayment('one_time', 'subscription');
+    else await h.submit();
+    assert.equal(checks, 1);
+    assert.equal(h.state.slotReads, 0);
+    assert.equal(h.state.writes, 0);
+    assert.match(h.state.error, /Бронь не создана/);
+  }
+});
+
+test('a changed server price cannot save a free card or redirect without a verified paid checkout', async () => {
+  const h = harness('slot');
+  h.context.scheduleView = true;
+  h.context.publicSplitPricePreview.bySubscriptionId.subscription = covered;
+  let checks = 0;
+  h.context.hasSchedulePaymentSupport = async () => { checks++; return false; };
+  h.context.apiCreatePadelSplitGamePayment = async (_, options) => {
+    if (!options.recoveryOnly) h.state.writes++;
+    return { data: { operationId: 'original', toPay: 50, paymentUrl: 'https://example.invalid/pay' } };
+  };
+  const first = h.submit();
+  await flush();
+  h.read.resolve({ data: [] });
+  await first;
+  assert.equal(h.context.gameCreationPending, true);
+  assert.match(h.state.error, /Не создавайте игру повторно/);
+  assert.equal(checks, 0);
+  h.context.gameCreationPending = false; // Reloaded widget still has the persisted attempt.
+  h.context.hasPendingPadelSplitCreate = () => true;
+  h.context.publicSplitPricePreview.bySubscriptionId.subscription = { ...covered, amountMinor: 5000 };
+  await h.submit();
+  assert.equal(checks, 1);
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.slotReads, 1);
+  assert.equal(h.context.gameCreationPending, true);
+  assert.equal(h.state.cardPayloads.length, 0);
+  assert.deepEqual(h.state.completed, []);
+});
+
+test('Zavidovo still checks its own capability and closes the payment window on refusal', async () => {
+  const h = harness('slot');
+  let checks = 0, closed = 0;
+  Object.assign(h.context, {
+    opening: true, scheduleView: true, openPendingPaymentWindow: () => ({}),
+    closePendingPaymentWindow: () => { closed++; }, hasSchedulePaymentSupport: assert.fail,
+    hasZavidovoPaymentSupport: async () => { checks++; return false; },
+  });
+  await h.context.handleMasterServicePay();
+  assert.equal(checks, 1);
+  assert.equal(closed, 1);
+  assert.equal(h.state.writes, 0);
+  assert.match(h.state.error, /Бронь не создана/);
+});
