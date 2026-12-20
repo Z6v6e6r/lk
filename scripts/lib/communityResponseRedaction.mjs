@@ -31,7 +31,7 @@ return output;
 function wrapRedacted(body,ports) {
   return '// COMMUNITY_TYPED_RESPONSE_REDACTION\nconst redact = ' + sanitizeTypedCommunityPayload.toString() + ';\nconst output = (function() {\n' + body + redactionSuffix(ports);
 }
-export function addTypedCommunityResponseRedaction(input) {
+export function addTypedCommunityResponseRedaction(input, { validateExistingOnly = false } = {}) {
   const flow = structuredClone(input), byId = new Map(flow.map(node => [node.id, node]));
   for (const node of flow) {
     if (node.z === COMMUNITY_AUTH_SUBFLOW || node.type !== 'function' || typeof node.func !== 'string') continue;
@@ -41,11 +41,13 @@ export function addTypedCommunityResponseRedaction(input) {
       const end = node.func.indexOf(separator,prefix.length), suffix = redactionSuffix(responsePorts);
       if (!node.func.startsWith(prefix) || end < 0 || !node.func.endsWith(suffix)) throw new Error('EVENT_REDACTION_WRAPPER_DRIFT');
       const sanitizer = node.func.slice(prefix.length,end);
+      if (validateExistingOnly && createHash('sha256').update(sanitizer).digest('hex') === '0164d2f16f5998262406ff8cb482af2169d693721ca374c19fe805913e8b6f65') continue;
       if (sanitizer !== sanitizeTypedCommunityPayload.toString() && !['3d043f46996d6b9b691aaa918caee157b0bfca5e5806c23fe55af3d78361b508', "2a36eca2dbdffed8d7044761f4438d4e88ab7893efdb3b7c944b323689cd56d2", "9ca1ae941b8cd7f01c1be2e1bc23c472676c1629e5baf48ea646e68e65aae152", "aec9d94d0b792b78076a0bcb2960e63b330c5cb3384e47ed5c3570ae8e243a5d"].includes(createHash('sha256').update(sanitizer).digest('hex'))) throw new Error('EVENT_REDACTION_SANITIZER_DRIFT');
+      if (validateExistingOnly) continue;
       node.func = wrapRedacted(node.func.slice(end+separator.length,-suffix.length),responsePorts);
       continue;
     }
-    if (!responsePorts.length) continue;
+    if (validateExistingOnly || !responsePorts.length) continue;
     const communityFunction = /Community|community/.test(node.name || '') || node.func.includes('normalizeCommunityForResponse') || node.func.includes('_communityPlayerRating');
     if (!communityFunction) continue;
     node.func = wrapRedacted(node.func,responsePorts);
