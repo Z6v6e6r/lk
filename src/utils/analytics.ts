@@ -562,10 +562,11 @@ export function identifyAnalyticsUser(payload: IdentifyAnalyticsUserPayload) {
 }
 
 // Only enable after the collector gate has been installed. No offline queue or identity envelope.
-export function trackCustomerStep(input: Record<string, unknown>, channel: "LK1" | "WIDGET") {
+export function trackCustomerStep(input: Record<string, unknown>) {
   try {
     if (import.meta.env.VITE_CUSTOMER_STEPS !== "1" || ANALYTICS_DISABLED ||
         isLkIdleRequestPaused() || isAnalyticsTemporarilyDisabled()) return;
+    const channel = import.meta.env.VITE_CUSTOMER_SURFACE === "WIDGET" ? "WIDGET" : "LK1";
     const payload = customerStep({ ...input, channel });
     if (!payload || !stepBudget.admit(performance.now(), "stage")) return;
     const [endpoint] = resolveAnalyticsEndpoints();

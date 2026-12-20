@@ -4309,8 +4309,7 @@ async function rawRequest<T>(
       trackCustomerStep({ requestId: diagnosticRequestId, operationId: diagnosticContext?.logicalOperation,
         attempt: diagnosticAttempt, step, route: diagnosticRoute, serverRequestId:
           reply && /(?:^|,)\s*no-store(?:,|$)/i.test(reply.headers.get("Cache-Control") ?? "")
-            ? reply.headers.get("X-LK-Request-ID") : null },
-        import.meta.env.VITE_CUSTOMER_SURFACE === "WIDGET" ? "WIDGET" : "LK1");
+            ? reply.headers.get("X-LK-Request-ID") : null });
     } catch { /* A missing observer must never retry a purchase. */ }
   };
   const requestDiagnostic = () => ({ requestId: diagnosticRequestId, logicalOperation: diagnosticContext?.logicalOperation,
