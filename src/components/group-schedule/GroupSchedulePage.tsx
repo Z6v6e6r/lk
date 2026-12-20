@@ -1,3 +1,6 @@
+import { readAuthToken } from "../../utils/authTokenStorage";
+import { canPayTournamentPending, tournamentPaymentSessionIdentity } from "../../utils/tournamentPendingPayment";
+import type { TournamentSubscriptionDiscountQuote } from "../../utils/tournamentSubscriptionDiscount";
 import { useBookingPriceTiming } from "../../utils/useBookingPriceTiming";
 import { getLkPilotAssetBase } from "../../utils/lkPilotAssetBase";
 import { useLevelOnboardingGate } from "../onboarding/useLevelOnboardingGate";
@@ -41,6 +44,8 @@ import {
   apiFetchSubscriptions,
 } from "../../utils/apiClient";
 import {
+  apiContinueTournamentFprPayment,
+  apiFindTournamentFprContinuation,
   apiFetchGroupSubscriptionDiscounts,
   apiFetchTournamentSubscriptionDiscounts,
   apiCancelTournamentVivaRegistration,
@@ -403,6 +408,9 @@ export default function GroupSchedulePage({
   const registrationRequestIdRef = useRef(0);
   const registrationControllerRef = useRef<AbortController | null>(null);
   const [registration, setRegistration] = useState<TournamentRegistrationState | null>(null);
+  const [fprResume, setFprResume] = useState<{
+    exerciseId: string; bookingId: string; session: string; quote: TournamentSubscriptionDiscountQuote;
+  } | null>(null);
   const [registrationLoading, setRegistrationLoading] = useState(false);
   const [pendingVisit, setPendingVisit] = useState<GroupVisit | null>(null);
   const [checkingVisit, setCheckingVisit] = useState(false);
@@ -564,6 +572,8 @@ export default function GroupSchedulePage({
     registrationControllerRef.current = controller;
     const reads = startVivaCheckoutReads(training.id, controller.signal);
     const tournament = isGroupScheduleTournament(training);
+    const session = tournament ? tournamentPaymentSessionIdentity(readAuthToken()) : null;
+    setFprResume(null);
     const prefetch = (!tournament || getLkPilotAssetBase()) && training.status === "AVAILABLE"
       && !training.inBooking && !training.inWaitlist && !isSpanishTrainingExercise(training)
       && !isKidsAcademyTraining(training) && !isTopokratyExercise(training)
@@ -573,7 +583,9 @@ export default function GroupSchedulePage({
     setRegistrationLoading(true);
     setDetailError(null);
     const [registrationResult, checkoutResult] = await Promise.all([
-      apiFetchTournamentVivaMyRegistration(training.id, { reads }).catch((error) => ({
+      apiFetchTournamentVivaMyRegistration(training.id, { reads,
+        checkTwoHourTournamentPayment: tournament && Date.parse(training.timeTo) - Date.parse(training.timeFrom) === 120 * 60_000,
+      }).catch((error) => ({
         data: null,
         error: { status: null, message: error instanceof Error ? error.message : "Не удалось проверить запись" },
         status: null,
@@ -594,6 +606,16 @@ export default function GroupSchedulePage({
 
     if (registrationRequestIdRef.current !== requestId) return;
     const clientId = checkoutResult.data?.profile?.id;
+    const existing = registrationResult.data;
+    const bookingId = existing?.bookingId;
+    if (tournament && session && clientId && bookingId && existing.status === "PAYMENT_PENDING"
+      && !canPayTournamentPending(existing)) {
+      const quote = await apiFindTournamentFprContinuation(training.id, bookingId, controller.signal).catch(() => null);
+      if (registrationRequestIdRef.current !== requestId || controller.signal.aborted) return;
+      if (quote && quote.actorClientId === clientId && session === tournamentPaymentSessionIdentity(readAuthToken())) {
+        setFprResume({ exerciseId: training.id, bookingId, session, quote });
+      }
+    }
     const pending = clientId ? pendingGroupVisit(clientId, training.id) : null;
     setPendingVisit(pending);
     setRegistration(pending ? null : registrationResult.data ?? null);
@@ -605,6 +627,33 @@ export default function GroupSchedulePage({
     }
     setRegistrationLoading(false);
   }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
+
+  const resumeTournamentPayment = useCallback(async (training: GroupTrainingSummary) => {
+    if (!fprResume || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
+      || actionLoading || registrationLoading || training.id !== selectedId || training.id !== fprResume.exerciseId
+      || registration?.status !== "PAYMENT_PENDING" || registration.bookingId !== fprResume.bookingId
+      || checkout?.profile?.id !== fprResume.quote.actorClientId) return;
+    const requestId = registrationRequestIdRef.current;
+    const current = () => registrationRequestIdRef.current === requestId
+      && tournamentPaymentSessionIdentity(readAuthToken()) === fprResume.session;
+    if (!current()) return;
+    setActionLoading(true);
+    setDetailError(null);
+    try {
+      const result = await apiContinueTournamentFprPayment(training.id, fprResume.bookingId, fprResume.quote);
+      if (!current()) return;
+      if (result.data?.bookingId === fprResume.bookingId && result.data.paymentUrl) {
+        window.location.href = result.data.paymentUrl;
+        return;
+      }
+      await loadRegistrationState(training);
+    } catch {
+      if (current()) setDetailError("Обновите статус исходной записи. Повторно записываться не нужно.");
+    } finally {
+      setActionLoading(false);
+    }
+  }, [actionLoading, checkout, fprResume, isAuthenticated, isRestoringSession, loadRegistrationState,
+    registration, registrationLoading, selectedId, subscriptionUsageShadowEnabled]);
 
   // List and detail responses replace the same training object. Only changes to the
   // booking context should restart the authenticated reads and invalidate the quote.
@@ -1051,6 +1100,10 @@ export default function GroupSchedulePage({
       setActionLoading(false);
     }
     if ((groupVisitReadback || product.tournamentDiscountQuote?.fprV5QuoteDigest) && registrationRequestIdRef.current !== requestId) return;
+    if (result.status === 202 && product.tournamentDiscountQuote?.fprV5QuoteDigest && !result.data) {
+      await loadRegistrationState(training);
+      return;
+    }
     if (result.error || !result.data) {
       setDetailError(getErrorMessage(result.error, "Не удалось создать запись."));
       return;
@@ -1485,6 +1538,7 @@ export default function GroupSchedulePage({
                     )}
                     {!subscriptionUsageShadowEnabled
                       && registration?.status === "PAYMENT_PENDING"
+                      && (!patriotsTournamentSelected || (!registrationLoading && canPayTournamentPending(registration)))
                       && registration.paymentUrl && (
                       <div className="tournament-signup-payment-hold">
                         <span>Ожидает оплаты</span>
@@ -1498,6 +1552,21 @@ export default function GroupSchedulePage({
                         >
                           Продолжить оплату
                         </button>
+                      </div>
+                    )}
+                    {!subscriptionUsageShadowEnabled && !registrationLoading && patriotsTournamentSelected
+                      && registration?.status === "PAYMENT_PENDING" && !canPayTournamentPending(registration) && (
+                      <div className="tournament-signup-payment-hold" role="status">
+                        <span>Запись ожидает оплаты</span>
+                        {fprResume && fprResume.exerciseId === selectedTraining.id && fprResume.bookingId === registration.bookingId ? (
+                          <button type="button" className="section-cta" disabled={actionLoading}
+                            onClick={() => void resumeTournamentPayment(selectedTraining)}>
+                            Продолжить оплату · {formatMoneyMinor(fprResume.quote.amountMinor)}
+                          </button>
+                        ) : (
+                          <button type="button" className="section-cta" disabled={actionLoading}
+                            onClick={() => void loadRegistrationState(selectedTraining)}>Проверить запись</button>
+                        )}
                       </div>
                     )}
                     {!subscriptionUsageShadowEnabled
