@@ -398,6 +398,7 @@ test('standard builds check each installed source, even if the top-level commit 
   const assetSources = Object.fromEntries(Object.entries(hashes).map(([name, sha256]) => [name, { sourceCommit: source, sha256 }]));
   const manifest = { sourceCommit: source, assetSources };
   assertIntegratedWidgets(manifest, { hashes }, source);
+  assert.throws(() => assertIntegratedWidgets({ sourceCommit: source }, { hashes }, source), /Unverified/);
   assert.throws(() => assertIntegratedWidgets({ inheritedRelease: 'old' }, { hashes }, source), /Unverified/);
   assetSources['games.js'].sourceCommit = '0'.repeat(40);
   assert.throws(() => assertIntegratedWidgets(manifest, { hashes }, source), /integration required.*games/);

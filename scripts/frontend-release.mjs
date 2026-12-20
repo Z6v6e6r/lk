@@ -33,7 +33,7 @@ export function localInventory() {
 // just its top-level SHA would let a full build overwrite unmerged modules.
 export function assertIntegratedWidgets(manifest, installed, source) {
   const sources = manifest.assetSources;
-  if (!sources && !manifest.inheritedRelease) return;
+  if (!sources) throw new Error("Unverified installed widget sources");
   const verified = new Set();
   for (const name of releaseArtifactNames('release.json')) {
     const entry = sources?.[name];

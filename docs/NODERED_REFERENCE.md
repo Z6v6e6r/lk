@@ -738,3 +738,17 @@ It refuses a different router generation. Check the exact graph delta, runtime,
 editor and dependent worker pins separately before an authorized activation.
 Stop on missing proof, changed price, duplicate debit or failed reads. Preserve
 the prior graph for guarded restoration. This command never imports a flow.
+
+### Детские абонементы в расписании ЛК1
+
+В `POST /lk/subscription-bookings` проверка `kidsTrainingExcludesSubscription`
+в `fn_subscription_booking_router.js` применяется при выборе и повторной
+проверке занятия, в том числе через `gateway_hooks.js` в контуре HUB.
+Для направлений 2468, 2975 и 3163 «Питер.Дети» разрешён только на станции
+«Питер» при совпадении всех представленных идентификаторов станции
+и единственном подходящем абонементе. «Падел.Дети» сохраняет сетевую
+доступность по правилам Viva. Для направления 7260 действуют прежние
+правила ПРО. При расхождении источников доступ не предоставляется.
+Узел `lk_subscription_booking_router_20260804` проверяется на актуальном
+графе перед отдельным согласованным выпуском. Файлы импорта и экспорта
+этим изменением не создаются.
