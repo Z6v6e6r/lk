@@ -398,6 +398,7 @@ export default function GroupSchedulePage({
   const [discountQuotes, setDiscountQuotes] = useState<GroupScheduleSubscriptionQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
+  const [discountCheckFailed, setDiscountCheckFailed] = useState(false);
   const [discountError, setDiscountError] = useState<string | null>(null);
   const registrationRequestIdRef = useRef(0);
   const registrationControllerRef = useRef<AbortController | null>(null);
@@ -637,6 +638,7 @@ export default function GroupSchedulePage({
     setDiscountQuotes([]);
     setDiscountResolvedFor(null);
     setDiscountError(null);
+    setDiscountCheckFailed(false);
     setDiscountLoading(false);
     if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
       || !selectedId || !checkout?.profile?.id || registrationLoading) return;
@@ -654,12 +656,16 @@ export default function GroupSchedulePage({
       ? apiFetchTournamentSubscriptionDiscounts : apiFetchGroupSubscriptionDiscounts;
     const expectedKind = patriotsTournamentSelected ? "TOURNAMENT" : "GROUP_TRAINING";
     const request = checkout.discountPreview?.kind === expectedKind
-      ? checkout.discountPreview.read(controller.signal) : fetchDiscounts(selectedId, controller.signal);
+      ? checkout.discountPreview.read(controller.signal)
+      : patriotsTournamentSelected
+        ? fetchDiscounts(selectedId, controller.signal, undefined, actorId)
+        : fetchDiscounts(selectedId, controller.signal);
     void request.then(result => {
       if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
-        setDiscountError("Не удалось проверить скидку по подписке.");
+        setDiscountCheckFailed(true);
+        setDiscountError(result.error?.status === 202 ? result.error.message : "Не удалось проверить скидку по подписке.");
       } else {
         const available = quotes.filter(q => q?.status === "AVAILABLE");
         if (available.some(q => !isGroupScheduleSubscriptionQuote(q, patriotsTournamentSelected, selectedId, actorId)
@@ -668,6 +674,7 @@ export default function GroupSchedulePage({
             || !checkout.oneTimes.some(product => product.source === "one-time"
               && product.id === q.productId && product.cost === q.basePriceMinor)
           )))) {
+          setDiscountCheckFailed(true);
           setDiscountError("Не удалось подтвердить стоимость по подписке.");
         } else {
           setDiscountQuotes(available);
@@ -678,6 +685,7 @@ export default function GroupSchedulePage({
       setDiscountLoading(false);
     }).catch(() => {
       if (controller.signal.aborted) return;
+      setDiscountCheckFailed(true);
       setDiscountError("Не удалось проверить скидку по подписке.");
       setDiscountResolvedFor(resolvedFor);
       setDiscountLoading(false);
@@ -1042,7 +1050,7 @@ export default function GroupSchedulePage({
       endGroupVisit(clientId, training.id);
       setActionLoading(false);
     }
-    if (groupVisitReadback && registrationRequestIdRef.current !== requestId) return;
+    if ((groupVisitReadback || product.tournamentDiscountQuote?.fprV5QuoteDigest) && registrationRequestIdRef.current !== requestId) return;
     if (result.error || !result.data) {
       setDetailError(getErrorMessage(result.error, "Не удалось создать запись."));
       return;
@@ -1558,7 +1566,15 @@ export default function GroupSchedulePage({
                           </div>
                         )}
                         {discountPending && <div className="tournament-signup-muted" role="status">Проверяем скидку по подписке…</div>}
-                        {discountError && <div className="tournament-signup-muted" role="status">{discountError}</div>}
+                        {discountError && <div className="tournament-signup-muted" role="status">
+                          {discountError}
+                          {patriotsTournamentSelected && discountCheckFailed && (
+                            <button type="button" className="tournament-signup-payment-purchase-toggle"
+                              disabled={actionLoading} onClick={() => void loadRegistrationState(selectedTraining)}>
+                              Обновить варианты записи
+                            </button>
+                          )}
+                        </div>}
                         {purchasableProducts.length > 0 && (
                           <div className="tournament-signup-payment-group">
                             <div className="tournament-signup-payment-purchase-list">
@@ -1582,7 +1598,8 @@ export default function GroupSchedulePage({
                                       bookingProduct,
                                       promoPreview ? appliedPromo?.code : null,
                                     )}
-                                    disabled={actionLoading || promoLoading || (!promoPreview && discountPending)}
+                                    disabled={actionLoading || promoLoading || (!promoPreview && discountPending)
+                                      || (patriotsTournamentSelected && (discountCheckFailed || discountPending) && product.source === "one-time")}
                                   >
                                     <span className="group-schedule-discount-label">
                                       <span>{product.name}</span>

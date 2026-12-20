@@ -153,7 +153,11 @@ test("group schedule accepts a valid zero-benefit preview without a validation e
         exercise: { timeFrom: quote.startsAt }, oneTimes: [product] },
       registrationLoading: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, patriotsTournamentSelected: true,
       AbortController, isGroupScheduleSubscriptionQuote,
-      apiFetchTournamentSubscriptionDiscounts: async () => ({ data: { quotes: [zero] }, error: null }),
+      apiFetchTournamentSubscriptionDiscounts: async (id: string, _signal: AbortSignal, subscriptionId?: string, actor?: string) => {
+        assert.deepEqual([id, subscriptionId, actor], [quote.exerciseId, undefined, quote.actorClientId]);
+        return { data: { quotes: [zero] }, error: null };
+      },
+      setDiscountCheckFailed: () => {},
       apiFetchGroupSubscriptionDiscounts: async () => { throw new Error("wrong preview route"); },
       setDiscountQuotes: (value: unknown) => { accepted = value; },
       setDiscountError: (value: string | null) => { errors.push(value); },
