@@ -25,7 +25,7 @@ test("self payment revalidates the selected slot before calling Viva pay", () =>
   const handlerStart = gamesSource.indexOf("const handleMasterServicePay = useCallback");
   const handlerEnd = gamesSource.indexOf("const handleCreateSubmit = useCallback", handlerStart);
   const handlerSource = gamesSource.slice(handlerStart, handlerEnd);
-  const revalidateIndex = handlerSource.indexOf("await prepareGamePayment(undefined, opening)");
+  const revalidateIndex = handlerSource.indexOf('await prepareGamePayment(undefined, opening ? "zavidovo" : "schedule")');
   const payIndex = handlerSource.indexOf("await apiPayMasterService(");
 
   assert.ok(handlerStart >= 0 && handlerEnd > handlerStart, "self-payment handler must exist");
