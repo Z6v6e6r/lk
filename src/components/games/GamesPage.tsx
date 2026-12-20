@@ -8982,6 +8982,7 @@ export default function GamesPage({
     enabled: step === "details" && canCurrentUserCheckSplitSubscriptionsInDetails && !subscriptionUsageShadowEnabled && !detailsSplitSubscriptionsError,
     availabilityLoading: detailsSplitSubscriptionsLoading,
   });
+  const canStartDetailsJoin = detailsJoinPricePreview.canStartJoin;
   const shouldShowCurrentUserLeaveActionInDetails = !isCurrentUserOrganizerOfActiveGame
     && !isCurrentUserOrganizerByDetails;
   const pricePanel = useBookingPriceTiming(
@@ -14969,6 +14970,10 @@ export default function GamesPage({
     }
     if (!canCurrentUserJoinSplitGameInDetails || !gameRecordId || !activeGameRecord) return;
     if (joiningSplitPayment || (openingJoin && preferredPaymentMode !== "one_time")) return;
+    if (!canStartDetailsJoin()) {
+      setGameRosterError(detailsJoinPricePreview.gameConflict || "Проверяем условия игры. Подождите немного.");
+      return;
+    }
     if (preferredPaymentMode === "subscription"
       && detailsJoinPricePreview.bySubscriptionId[String(preferredClientSubscriptionId || "")]?.state !== "available") {
       setGameRosterError("Сначала проверьте стоимость и лимиты по выбранной подписке");
@@ -15077,6 +15082,7 @@ export default function GamesPage({
             normalizePhoneForGame(clientPhone),
           )
         : null;
+      if (!canStartDetailsJoin()) { setGameRosterError("Условия игры изменились. Проверьте стоимость ещё раз."); return; }
       if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
         const reservation = await apiCommandPadelGameRoster(gameRecordId, "JOIN_GAME");
         canonicalReservationId = reservation.data?.reservationId ?? null;
@@ -15109,6 +15115,7 @@ export default function GamesPage({
         resolvedClientSubscriptionId = requestedClientSubscriptionId;
       }
 
+      if (!canStartDetailsJoin()) { setGameRosterError("Условия игры изменились. Проверьте стоимость ещё раз."); return; }
       const paymentResult = await apiCreatePadelSplitParticipantPayment(gameRecordId, {
         ...(canonicalReservationId ? { reservationId: canonicalReservationId } : {}),
         date: bookingDate,
@@ -15595,6 +15602,8 @@ export default function GamesPage({
   }, [
     openingJoin,
     detailsJoinPricePreview.bySubscriptionId,
+    detailsJoinPricePreview.gameConflict,
+    canStartDetailsJoin,
     canCurrentUserJoinSplitGameInDetails,
     gameRecordId,
     activeGameRecord,
@@ -18209,6 +18218,12 @@ export default function GamesPage({
                       {detailsSplitJoinOneTimeLabel}
                     </button>
                   </div>
+                ) : detailsJoinPricePreview.gameConflict ? (
+                  <div className="game-join-split-pay-actions">
+                    <p role="alert" className="game-pay-error">{detailsJoinPricePreview.gameConflict}</p>
+                    <button type="button" className="game-summary-edit-button" disabled={detailsJoinPricePreview.state === "checking"}
+                      onClick={() => { if (detailsSplitSubscriptionsError || !detailsSplitSubscriptionOptions.length) void loadDetailsSplitSubscriptions(); else detailsJoinPricePreview.refresh(); }}>Проверить снова</button>
+                  </div>
                 ) : matrixJoin ? (
                   <div ref={pricePanel}>
                     <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
@@ -18216,7 +18231,7 @@ export default function GamesPage({
                       options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
                       count={detailsSplitShareCount} share={detailsSplitShareAmount}
                       loading={detailsSplitSubscriptionsLoading} error={detailsSplitSubscriptionsError}
-                      disabled={!canCurrentUserJoinSplitGameInDetails} busy={joiningSplitPayment}
+                      disabled={!canCurrentUserJoinSplitGameInDetails || detailsJoinPricePreview.joinChecking} busy={joiningSplitPayment}
                       full={!detailsHasFreeSlots}
                       onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
                       onJoin={(mode, id) => { void handleSplitJoinCurrentUserFromDetails(mode, id); }} />
@@ -18264,7 +18279,7 @@ export default function GamesPage({
                       data-lk-leave-action="GAME_JOIN"
                       className="game-join-split-pay-option game-join-split-pay-option-primary"
                       type="button"
-                      disabled={!canCurrentUserJoinSplitGameInDetails}
+                      disabled={!canCurrentUserJoinSplitGameInDetails || detailsJoinPricePreview.joinChecking}
                       onClick={() => {
                         void handleSplitJoinCurrentUserFromDetails("one_time");
                       }}

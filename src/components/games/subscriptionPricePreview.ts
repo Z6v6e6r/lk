@@ -98,7 +98,7 @@ type PreviewInput = {
   now: number;
 };
 
-function validatedQuotes(input: PreviewInput): SubscriptionPriceQuote[] | null {
+export function validatedQuotes(input: PreviewInput): SubscriptionPriceQuote[] | null {
   const ids = [...new Set(input.subscriptionIds)];
   const quotes = input.quotes;
   if (!Array.isArray(quotes) || quotes.some(q => !q || typeof q !== "object")
