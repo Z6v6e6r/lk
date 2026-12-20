@@ -1,0 +1,20 @@
+[Unit]
+Description=Reconcile cancelled Zavidovo court games with Viva
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/lk1-zavidovo-sync/current
+EnvironmentFile=/etc/padlhub/lk1-unpaid-cancel.env
+EnvironmentFile=/opt/lk1-zavidovo-sync/current/source.env
+ExecStart=/usr/bin/flock -n /var/lib/lk1-zavidovo-sync/run.lock /usr/local/bin/node --experimental-strip-types scripts/zavidovo_sync/run.mjs --sync
+StateDirectory=lk1-zavidovo-sync
+StateDirectoryMode=0700
+TimeoutStartSec=180
+Restart=no
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+LimitCORE=0
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
