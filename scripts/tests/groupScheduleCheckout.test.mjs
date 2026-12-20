@@ -949,3 +949,69 @@ test("equivalent list and detail objects keep one registration context, material
   const triggers = effect.arguments[1].elements.map(item => item.getText(page));
   assert.ok(triggers.includes("registrationKey") && triggers.includes("phone") && !triggers.includes("selectedDetail"));
 });
+
+test("schedule drops a late tournament payment on B and can resume the acknowledged booking on A", async () => {
+  const event = { ...training, id: "event-A", directionId: 5280, typeId: 1013,
+    timeFrom: "2027-01-03T11:00:00Z", timeTo: "2027-01-03T13:00:00Z" };
+  const bookingId = "fixture-booking";
+  const quote = { actorClientId: profile.id, exerciseId: event.id, fprV5QuoteDigest: "sha256:" + "5".repeat(64) };
+  const registration = { status: "PAYMENT_PENDING", bookingId, paymentUrl: null };
+  const selected = checkout({ exercise: { id: event.id } });
+  const window = { location: { href: "fixture" } };
+  const registrationRequestIdRef = { current: 1 };
+  let finish;
+  const delayed = new Promise(resolve => { finish = resolve; });
+  let fprResume = null;
+  let session = "fixture-session";
+  const calls = [];
+  const noop = () => {};
+  const deps = {
+    registrationRequestIdRef, registrationControllerRef: { current: null }, admissionRef: { current: { detail: event } },
+    actionLoading: false, registrationLoading: false, selectedId: event.id, isAuthenticated: true, isRestoringSession: false,
+    subscriptionUsageShadowEnabled: false, TRIAL_GROUP_CHECKOUT_ENABLED: false,
+    startVivaCheckoutReads: () => ({}), isGroupScheduleTournament: () => true, getLkPilotAssetBase: () => null,
+    isTrialGroupTraining: () => false, checkLevel: async () => true, beginGroupVisit, endGroupVisit, pendingGroupVisit: () => null,
+    readAuthToken: () => session, tournamentPaymentSessionIdentity: token => token,
+    canPayTournamentPending: () => false, setRegistration: noop, setActionLoading: noop, setCheckout: noop,
+    setPendingVisit: noop, setRegistrationLoading: noop, setCheckoutLoadError: noop, setDetailError: noop,
+    setActionMessage: noop, setFprResume: value => { fprResume = value; }, buildPaymentReturnUrls: () => ({}),
+    apiFetchTournamentVivaCheckout: async () => ({ data: selected }),
+    apiFetchTournamentVivaMyRegistration: async (id, opts) => {
+      assert.equal(id, event.id);
+      assert.equal(opts.checkTwoHourTournamentPayment, true);
+      return { data: registration };
+    },
+    apiCreateTournamentVivaTransaction: async () => { calls.push("start"); return delayed; },
+    apiFindTournamentFprContinuation: async (id, booking) => {
+      assert.deepEqual([id, booking], [event.id, bookingId]);
+      calls.push("status");
+      return quote;
+    },
+    apiContinueTournamentFprPayment: async (id, booking, original) => {
+      assert.deepEqual([id, booking, original], [event.id, bookingId, quote]);
+      calls.push("resume");
+      return { data: { bookingId, paymentUrl: "https://pay.vivacrm.ru/fixture" } };
+    },
+    checkout: selected, registration, window,
+  };
+  const loadRegistrationState = callback("loadRegistrationState", deps);
+  const start = callback("completeRegistration", { ...deps, loadRegistrationState });
+  const inflight = start(event, selected, { ...product("client-subscription"), tournamentDiscountQuote: quote });
+  await Promise.resolve();
+  assert.deepEqual(calls, ["start"]);
+  registrationRequestIdRef.current++;
+  finish({ data: { bookingId, paymentUrl: "https://pay.vivacrm.ru/stale" } });
+  await inflight;
+  assert.equal(window.location.href, "fixture");
+  await loadRegistrationState(event);
+  assert.equal(fprResume.bookingId, bookingId);
+  const resume = callback("resumeTournamentPayment", { ...deps, fprResume, loadRegistrationState });
+  await resume({ ...event, id: "event-B" });
+  session = "another-session";
+  await resume(event);
+  assert.deepEqual(calls, ["start", "status"]);
+  session = "fixture-session";
+  await resume(event);
+  assert.deepEqual(calls, ["start", "status", "resume"]);
+  assert.equal(window.location.href, "https://pay.vivacrm.ru/fixture");
+});
