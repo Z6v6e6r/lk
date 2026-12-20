@@ -4,6 +4,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+User=root
 WorkingDirectory=/opt/lk1-zavidovo-sync/current
 EnvironmentFile=/etc/padlhub/lk1-unpaid-cancel.env
 EnvironmentFile=/opt/lk1-zavidovo-sync/current/source.env
