@@ -219,3 +219,50 @@ test('JOIN starts immediately while CREATE keeps the slot selection debounce', a
   assert.equal(h.requests[0].selection.targetKind, 'EXISTING_GAME');
   h.unmount();
 });
+
+test('only an exact game conflict disables a new join, through refresh until verified recovery', async () => {
+  for (const code of ['PRICE_PREVIEW_GAME_CHANGED', 'PRICE_PREVIEW_GAME_CANCELLED']) {
+    const h = harness();
+    h.props.target = { targetKind: 'EXISTING_GAME', gameId: 'fixture-game', startsAt: target.startsAt, durationMinutes: 60 };
+    h.render(); await h.advance(1);
+    const reject = async (status, errorCode) => {
+      h.requests.at(-1).resolve({ status, error: { raw: { error: { code: errorCode } } } });
+      await tick(); h.render();
+    };
+    await reject(409, code);
+    assert.match(h.result.gameConflict, code.endsWith('CANCELLED') ? /отменена/ : /изменились/);
+    assert.equal(h.result.state, 'unavailable');
+    h.result.refresh(); h.render(); await h.advance(1);
+    assert.ok(h.result.gameConflict);
+    await reject(503, 'PRICE_PREVIEW_GAME_UNRESOLVED');
+    assert.ok(h.result.gameConflict);
+    h.result.refresh(); h.render(); await h.advance(1); await h.resolve();
+    assert.equal(h.result.gameConflict, null);
+    h.result.refresh(); h.render(); await h.advance(1); await reject(409, code);
+    h.props.actorId = 'other'; h.render();
+    assert.equal(h.result.gameConflict, null);
+    h.props.actorId = 'actor-a'; h.props.target = { ...h.props.target, gameId: 'next' }; h.render();
+    assert.equal(h.result.gameConflict, null);
+    await h.advance(1); await reject(409, 'unrelated');
+    assert.equal(h.result.gameConflict, null);
+  }
+});
+
+test('in-flight JOIN rechecks the current selection before a new reservation or charge', async () => {
+  const h = harness();
+  h.props.target = { targetKind: 'EXISTING_GAME', gameId: 'fixture-game', startsAt: target.startsAt, durationMinutes: 60 };
+  h.render(); await h.advance(1);
+  const allow = h.result.canStartJoin;
+  assert.equal(allow(), false);
+  await h.resolve(); assert.equal(allow(), true);
+  h.result.refresh(); h.render(); assert.equal(allow(), false);
+  await h.advance(1);
+  h.requests.at(-1).resolve({ status: 409, error: { raw: { error: { code: 'PRICE_PREVIEW_GAME_CHANGED' } } } });
+  await tick(); h.render(); assert.equal(allow(), false);
+  h.props.target = { ...h.props.target, gameId: 'next' };
+  h.props.subscriptionIds = []; h.render();
+  assert.equal(allow(), false);
+  assert.equal(h.result.canStartJoin(), true);
+  const next = h.result.canStartJoin;
+  h.unmount(); assert.equal(next(), false);
+});

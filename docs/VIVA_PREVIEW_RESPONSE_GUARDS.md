@@ -77,3 +77,22 @@ exercise helpers; no business API, provider or database access is required:
 ```sh
 node --experimental-strip-types --test scripts/tests/onboardingLevelProjection.nodered.test.ts scripts/tests/correlatedErrorDiagnostics.test.mjs scripts/tests/subscriptionPricePreviewBackend.test.mjs
 ```
+
+## Existing split game conflicts
+
+For `EXISTING_GAME` only, the exercise step now distinguishes two known conflicts
+from the unresolved response described above. After verifying identity, category
+and studio, an explicit cancellation returns HTTP 409 with
+`error.code = PRICE_PREVIEW_GAME_CANCELLED`. A different valid court ID or a
+different complete Moscow interval with the same start and consistent duration
+returns 409 with `PRICE_PREVIEW_GAME_CHANGED`. Neither response contains prices
+or provider details. The join screen and game details show the conflict and block
+a new payment while it persists. Retry only reads the preview. Existing invoice
+recovery and the booking and charge paths are unchanged. Never recalculate from
+the other court or interval without reconciling the game first.
+
+The release adapter `scripts/lib/previewGameConflictRelease.mjs` changes only
+`lk_subscription_price_preview_20260908_router.func` in the pinned 147 snapshot.
+The input, candidate and exact graph contract remain outside Git. Pair the graph
+with its matching unpaid worker and launch selector. Recovery requires the
+matching prior pair and prior frontend release.

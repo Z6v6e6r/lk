@@ -1161,6 +1161,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     enabled: Boolean(period === "ordinary" && game && isSplitPaymentGame(game) && myDecision !== "JOINED" && !submitting
       && !subscriptionUsageShadowEnabled && !splitSubscriptionsError), availabilityLoading: splitSubscriptionsLoading,
   });
+  const canStartSplitJoin = joinPricePreview.canStartJoin;
 
   const confirmSplitJoinPayment = useCallback(
     async (paymentRef: string) => {
@@ -1354,6 +1355,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return;
       }
 
+      if (target === "join" && explicitSplitPaymentMode && !canStartSplitJoin()) {
+        setDecisionError(joinPricePreview.gameConflict || "Проверяем условия игры. Подождите немного.");
+        return;
+      }
       if (target === "join" && explicitSplitPaymentMode === "subscription"
         && joinPricePreview.bySubscriptionId[String(explicitClientSubscriptionId || "")]?.state !== "available") {
         setDecisionError("Сначала проверьте стоимость и лимиты по выбранной подписке");
@@ -1366,6 +1371,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return;
       }
 
+      const priorPayment = target === "join" && !explicitSplitPaymentMode && isSplitPaymentGame(game)
+        ? findMySplitPayment(game, profile) : null;
+      const resumeOnly = target === "join" && !explicitSplitPaymentMode && isSplitPaymentGame(game)
+        && (!canStartSplitJoin() || (priorPayment && !isSplitPaymentInactiveStatus(priorPayment.status)));
       setSubmitting(target === "waitlist" ? "join" : target);
       setDecisionError(null);
 
@@ -1428,6 +1437,12 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           return;
         }
         window.location.href = buildCabinetGameUrl(cabinetUrl, actualGame.id);
+        return;
+      }
+
+      if (resumeOnly) {
+        setSubmitting(null);
+        setDecisionError("Не удалось подтвердить прежний счёт. Обновите игру.");
         return;
       }
 
@@ -1512,6 +1527,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           setSubmitting(null);
           return;
         }
+        if (!canStartSplitJoin()) { setDecisionError("Условия игры изменились. Проверьте стоимость ещё раз."); return; }
         if (LEGACY_ROSTER_BRIDGE_ENABLED && !canonicalReservationId) {
           const reservation = await apiCommandPadelGameRoster(actualGame.id, "JOIN_GAME");
           canonicalReservationId = reservation.data?.reservationId ?? null;
@@ -1640,6 +1656,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           }
           resolvedClientSubscriptionId = requestedClientSubscriptionId;
         }
+        if (!canStartSplitJoin()) { setDecisionError("Условия игры изменились. Проверьте стоимость ещё раз."); return; }
         const paymentResult = await apiCreatePadelSplitParticipantPayment(actualGame.id, {
           ...(canonicalReservationId ? { reservationId: canonicalReservationId } : {}),
           date: bookingDate,
@@ -2015,6 +2032,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       period,
       opening,
       joinPricePreview.bySubscriptionId,
+      joinPricePreview.gameConflict,
+      canStartSplitJoin,
       invoiceHolds,
       ownInvoiceHold,
       cabinetUrl,
@@ -2247,6 +2266,12 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               {splitJoinOneTimeLabel}
             </button>
           </div>
+        ) : splitPaymentGame && !alreadyJoined && (!currentPayment || isSplitPaymentInactiveStatus(currentPayment.status)) && joinPricePreview.gameConflict ? (
+          <div className="game-join-split-pay-actions">
+            <p role="alert" className="game-pay-error">{joinPricePreview.gameConflict}</p>
+            <button type="button" className="game-summary-edit-button" disabled={joinPricePreview.state === "checking"}
+              onClick={() => { if (splitSubscriptionsError || !splitSubscriptionOptions.length) void loadSplitSubscriptionOptions(); else joinPricePreview.refresh(); }}>Проверить снова</button>
+          </div>
         ) : matrixJoin && splitPaymentGame && !alreadyJoined ? (
           currentPayment && !isSplitPaymentInactiveStatus(currentPayment.status) ? (
             <button type="button" className="section-cta" disabled={!canPrimaryAction}
@@ -2259,7 +2284,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               options={splitSubscriptionOptions} preview={joinPricePreview}
               count={splitShareCount} share={splitShareAmount}
               loading={splitSubscriptionsLoading} error={splitSubscriptionsError}
-              disabled={!canPrimaryAction} busy={submitting === "join"}
+              disabled={!canPrimaryAction || joinPricePreview.joinChecking} busy={submitting === "join"}
               full={fullForViewer}
               onRefresh={() => { void loadSplitSubscriptionOptions().then(joinPricePreview.refresh); }}
               onJoin={(mode, id) => { void submitDecision("join", mode, id); }} />
@@ -2306,7 +2331,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             <button
               className="game-join-split-pay-option game-join-split-pay-option-primary"
               type="button"
-              disabled={!canPrimaryAction}
+              disabled={!canPrimaryAction || joinPricePreview.joinChecking}
               onClick={() => {
                 void submitDecision("join", "one_time");
               }}
