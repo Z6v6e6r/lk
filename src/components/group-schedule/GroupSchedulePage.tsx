@@ -1,3 +1,13 @@
+import { resolveNonRaNames } from "../../utils/raOfferNames";
+import { canCompareRa, remainingPlanIds, unresolvedPlanIds } from "../../utils/eventDiscountOffer";
+import { markBooking, uncertainBooking, unresolvedBooking } from "../booking-matrix/bookingAttempt";
+import { useGuestTrainingCost, useTrainingSchedulePrices } from "../booking-matrix/useTrainingSchedulePrices";
+import { MatrixScheduleState } from "../booking-matrix/MatrixScheduleState";
+import { scheduleReadState } from "../booking-matrix/scheduleState";
+import { eventSubscriptionUrl } from "../booking-matrix/subscriptionOffers";
+import { BookingSkin } from "../booking-matrix/BookingSkin";
+import { registrationReadFailed, registeredEvent, rejectEventCheckout, fullEvent, fullEventPrice } from "../booking-matrix/nativeQuote";
+import { FullBooking, GuestBooking, RegisteredBooking, groupEventPanel } from "../booking-matrix/NativeBooking";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { canPayTournamentPending, tournamentPaymentSessionIdentity } from "../../utils/tournamentPendingPayment";
 import type { TournamentSubscriptionDiscountQuote } from "../../utils/tournamentSubscriptionDiscount";
@@ -103,7 +113,7 @@ interface GroupSchedulePageProps {
 const ALL_FILTER_VALUE = "__all__";
 const TYPE_FILTER_ALL_LABEL = "Все типы";
 const LINK_DIRECTION_FILTER_FALLBACK_LABEL = "Направление из ссылки";
-const GROUP_SCHEDULE_SUBSCRIPTION_URL = "https://padlhub.ru/sub_hab?plans=ra,academy";
+const GROUP_RESIDENCY_URL = "https://padlhub.ru/lk_new?buyResidency=1";
 const GROUP_SCHEDULE_PROMO_TRIGGER_TEXT = "у меня есть промокод";
 const GAME_PLUS_TRAINER_DEFAULT_DESCRIPTION = {
   heading: "Игровая тренировка с тренером",
@@ -288,7 +298,30 @@ function getTrainingCtaLabel(training: GroupTrainingSummary) {
   return "Записаться";
 }
 
-function toTrainingCard(training: GroupTrainingSummary): CommunityTournamentCardData {
+function hasPublicTrainingPrice(training: GroupTrainingSummary) {
+  return training.status !== "CANCELLED" && training.directionId !== 6538
+    && !isTrialGroupTraining(training) && !isKidsAcademyTraining(training) && !isProTraining(training)
+    && !isTopokratyExercise(training) && !isSpanishTrainingExercise(training) && !isGroupScheduleTournament(training)
+    && !findTournamentSkinPriceLabel(training.raw);
+}
+
+function TrainingLogin() {
+  return <div className="tournament-signup-auth">
+    <div className="tournament-signup-auth-head"><strong>Вход для записи</strong></div>
+    <AuthForm onLogin={() => {}} />
+  </div>;
+}
+
+function GuestTraining({ training, onSchedule }: { training: GroupTrainingSummary; onSchedule: () => void }) {
+  const amount = useGuestTrainingCost(training.id);
+  if (amount === undefined) return <MatrixScheduleState state="loading" onSchedule={onSchedule} onRetry={onSchedule} />;
+  if (amount === null) return <TrainingLogin />;
+  return <GuestBooking service="training" eventKey={training.id} eventName={training.title}
+    durationMinutes={(Date.parse(training.timeTo) - Date.parse(training.timeFrom)) / 60000}
+    amountMinor={amount} onSchedule={onSchedule} />;
+}
+
+function toTrainingCard(training: GroupTrainingSummary, schedulePrice?: string): CommunityTournamentCardData {
   const spotsLeft = training.spotsLeft;
   const stationLabel = training.studioName || "Станция уточняется";
   const startTime = formatClock(training.timeFrom);
@@ -325,11 +358,11 @@ function toTrainingCard(training: GroupTrainingSummary): CommunityTournamentCard
     profileHandle: training.studioName || undefined,
     waitlistCount: training.inWaitlist ? 1 : 0,
     spotsLeft,
-    priceLabel: training.status === "FULL"
+    priceLabel: schedulePrice ?? (training.status === "FULL"
       ? "мест нет"
       : spotsLeft == null
         ? "запись"
-        : `осталось ${spotsLeft}`,
+        : `осталось ${spotsLeft}`),
   };
 }
 
@@ -378,7 +411,10 @@ export default function GroupSchedulePage({
   const [dateIndex, setDateIndex] = useState(0);
   const selectedDate = formatDate(dates[dateIndex] ?? dates[0] ?? new Date());
   const [items, setItems] = useState<GroupTrainingSummary[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
+  const MATRIX_GROUP = import.meta.env.VITE_LK1_MATRIX_GROUP === "1" && !scope;
+  const [loadingList, setLoadingList] = useState(MATRIX_GROUP);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const scheduleRequest = useRef(0);
   const [listError, setListError] = useState<string | null>(null);
   const [selectedTypeFilters, setSelectedTypeFilters] = useState<string[]>([]);
   const [typeFilterOptions, setTypeFilterOptions] = useState<string[]>([]);
@@ -391,6 +427,8 @@ export default function GroupSchedulePage({
   const [selectedDetail, setSelectedDetail] = useState<GroupTrainingSummary | null>(null);
   const admissionRef = useRef<{ detail: GroupTrainingSummary; summary: GroupTrainingSummary | null } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailRetry, setDetailRetry] = useState(0);
+  const [detailReadState, setDetailReadState] = useState<ReturnType<typeof scheduleReadState>>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailRoster, setDetailRoster] = useState<TournamentSignupPublicRoster | null>(null);
   const [detailRosterLoading, setDetailRosterLoading] = useState(false);
@@ -399,7 +437,9 @@ export default function GroupSchedulePage({
   const [checkoutLoadError, setCheckoutLoadError] = useState<string | null>(null);
   const [trialEligibility, setTrialEligibility] = useState<(TrialGroupEligibilityDecision & { key: string }) | null>(null);
   const [trialEligibilityRetry, setTrialEligibilityRetry] = useState(0);
-  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean } | null>(null);
+  const [subscriptionOffer, setSubscriptionOffer] = useState<{ owner: string | null; show: boolean; noPlans: boolean; unresolved: string[] | null; eventId: string } | null>(null);
+  const checkoutSession = useRef<ReturnType<typeof readAuthToken>>(null);
+  const [confirmedRegistration, setConfirmedRegistration] = useState<TournamentRegistrationState | null>(null);
   const [discountQuotes, setDiscountQuotes] = useState<GroupScheduleSubscriptionQuote[]>([]);
   const [discountResolvedFor, setDiscountResolvedFor] = useState<string | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
@@ -448,10 +488,14 @@ export default function GroupSchedulePage({
   const topokratyExcluded = topokratyTrainingSelected && !topokratyClubOwned;
   const patriotsTournamentSelected = isGroupScheduleTournament(selectedDetail);
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (openCalendar = false) => {
+    const requestId = ++scheduleRequest.current;
+    setScheduleOpen(openCalendar);
     setLoadingList(true);
     setListError(null);
     const result = await apiFetchGroupTrainingsByDate(selectedDate, trainingScope);
+    // Opening the calendar may supersede an unfinished schedule read.
+    if (MATRIX_GROUP && requestId !== scheduleRequest.current) return;
     if (result.error || !result.data) {
       setItems([]);
       setListError(getErrorMessage(result.error, "Не удалось загрузить расписание."));
@@ -460,7 +504,7 @@ export default function GroupSchedulePage({
     }
     setItems(result.data);
     setLoadingList(false);
-  }, [selectedDate, trainingScope]);
+  }, [selectedDate, trainingScope, MATRIX_GROUP]);
 
   useEffect(() => {
     void loadList();
@@ -498,6 +542,7 @@ export default function GroupSchedulePage({
 
   useEffect(() => {
     if (!selectedId) {
+      setDetailReadState(null);
       setSelectedDetail(null);
       setDetailError(null);
       return;
@@ -510,10 +555,12 @@ export default function GroupSchedulePage({
 
     let cancelled = false;
     setDetailLoading(true);
+    setDetailReadState(null);
     setDetailError(null);
     void apiFetchGroupTrainingDetail(selectedId, trainingScope).then((result) => {
       if (cancelled) return;
       setDetailLoading(false);
+      if (MATRIX_GROUP) setDetailReadState(scheduleReadState(result));
       if (result.error || !result.data) {
         setSelectedDetail(null);
         setDetailError(getErrorMessage(result.error, "Не удалось открыть тренировку."));
@@ -527,7 +574,7 @@ export default function GroupSchedulePage({
       cancelled = true;
       admissionRef.current = null;
     };
-  }, [items, selectedId, trainingScope]);
+  }, [items, selectedId, trainingScope, detailRetry, MATRIX_GROUP]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -567,6 +614,7 @@ export default function GroupSchedulePage({
   const loadRegistrationState = useCallback(async (training: GroupTrainingSummary) => {
     if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled) return;
     const requestId = ++registrationRequestIdRef.current;
+    const openingToken = readAuthToken();
     registrationControllerRef.current?.abort();
     const controller = new AbortController();
     registrationControllerRef.current = controller;
@@ -605,6 +653,12 @@ export default function GroupSchedulePage({
     ]);
 
     if (registrationRequestIdRef.current !== requestId) return;
+    if (MATRIX_GROUP && openingToken !== readAuthToken()) {
+      setCheckoutLoadError("Профиль изменился. Обновите варианты записи.");
+      setRegistrationLoading(false);
+      return;
+    }
+    checkoutSession.current = openingToken;
     const clientId = checkoutResult.data?.profile?.id;
     const existing = registrationResult.data;
     const bookingId = existing?.bookingId;
@@ -619,14 +673,27 @@ export default function GroupSchedulePage({
     const pending = clientId ? pendingGroupVisit(clientId, training.id) : null;
     setPendingVisit(pending);
     setRegistration(pending ? null : registrationResult.data ?? null);
-    if (checkoutResult.error || !checkoutResult.data) {
+    if (MATRIX_GROUP) setConfirmedRegistration(!pending && registrationResult.status === 200 && !registrationResult.error
+      && registrationResult.data?.status === "REGISTERED" ? registrationResult.data : null);
+    if (MATRIX_GROUP && clientId && registrationResult.status === 200 && !registrationResult.error
+      && registrationResult.data?.status === "REGISTERED" && registrationResult.data.bookingId) {
+      markBooking(clientId, training.id, false);
+    }
+    if (MATRIX_GROUP && clientId && unresolvedBooking(clientId, training.id) && !pending
+      && registrationResult.data?.status !== "PAYMENT_PENDING") {
+      setCheckout(null);
+      setCheckoutLoadError("Запись проверяется. Не оплачивайте повторно. Проверьте запись или обратитесь в клуб.");
+    } else if (MATRIX_GROUP && !pending && registrationReadFailed(registrationResult)) {
+      setCheckout(null);
+      setCheckoutLoadError("Не удалось проверить запись.");
+    } else if (checkoutResult.error || !checkoutResult.data || (MATRIX_GROUP && rejectEventCheckout(checkoutResult.data))) {
       setCheckout(null);
       setCheckoutLoadError(getErrorMessage(checkoutResult.error, "Не удалось получить способы записи."));
     } else {
       setCheckout(checkoutResult.data);
     }
     setRegistrationLoading(false);
-  }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
+  }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, MATRIX_GROUP]);
 
   const resumeTournamentPayment = useCallback(async (training: GroupTrainingSummary) => {
     if (!fprResume || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
@@ -712,7 +779,7 @@ export default function GroupSchedulePage({
     void request.then(result => {
       if (!result || controller.signal.aborted) return;
       const quotes = result.data?.quotes;
-      if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
+      if (result.error || !Array.isArray(quotes) || quotes.some(q => !q || !["AVAILABLE", "LIMIT_USED", "UNAVAILABLE"].includes(q.status)) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
         setDiscountCheckFailed(true);
         setDiscountError(result.error?.status === 202 ? result.error.message : "Не удалось проверить скидку по подписке.");
       } else {
@@ -726,7 +793,7 @@ export default function GroupSchedulePage({
           setDiscountCheckFailed(true);
           setDiscountError("Не удалось подтвердить стоимость по подписке.");
         } else {
-          setDiscountQuotes(available);
+          setDiscountQuotes(quotes);
           if (!available.length && quotes.some(q => q.status === "LIMIT_USED")) setDiscountError("Лимит записей по подписке исчерпан.");
         }
       }
@@ -760,13 +827,18 @@ export default function GroupSchedulePage({
     if (!isAuthenticated || isRestoringSession || !selectedId || subscriptionUsageShadowEnabled) return;
     let cancelled = false;
     // Read the owned subscription list, independently of exercise availability or daily usage.
-    void apiFetchSubscriptions({ size: 1000 }).then(result => {
-      if (cancelled || result.error || !Array.isArray(result.data?.content)) return;
+    const session = readAuthToken();
+    void apiFetchSubscriptions({ size: 1000, fresh: true }).then(result => {
+      if (cancelled || !session || session !== readAuthToken() || result.status !== 200 || result.error || !Array.isArray(result.data?.content)) return;
       const subscriptions = result.data;
-      setSubscriptionOffer({
-        owner: phone,
+      const unresolved = unresolvedPlanIds(subscriptions);
+      const offer = {
+        owner: phone, eventId: selectedId, unresolved,
+        noPlans: unresolved?.length === 0 && subscriptions.content.every(item =>
+          ["EXPIRED", "FINISHED", "INACTIVE", "RETURNED", "CANCELLED", "CANCELED"].includes(item.status)),
         show: subscriptions.last === true && !hasGroupTrainingSubscription(subscriptions.content),
-      });
+      };
+      setSubscriptionOffer(offer);
     }).catch(() => { /* Keep this optional offer hidden when ownership cannot be checked. */ });
     return () => { cancelled = true; };
   }, [isAuthenticated, isRestoringSession, phone, selectedId, subscriptionUsageShadowEnabled]);
@@ -831,11 +903,33 @@ export default function GroupSchedulePage({
     [isLinkDirectionFilterActive, items, linkDirectionIdSet, selectedTypeFilterSet, stationFilter],
   );
 
+  const priceIds = useMemo(() => MATRIX_GROUP && !scope
+    ? filteredItems.filter(hasPublicTrainingPrice).map(training => training.id) : [], [MATRIX_GROUP, scope, filteredItems]);
+  const { listRef, prices } = useTrainingSchedulePrices(priceIds,
+    MATRIX_GROUP && !scope && !subscriptionUsageShadowEnabled && !selectedId && !loadingList && !listError);
   const selectedTraining = selectedDetail;
   const discountContextKey = `${selectedId}:${checkout?.profile?.id}:${patriotsTournamentSelected}`;
   const discountPending = Boolean(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyExcluded
     && (discountLoading || discountResolvedFor !== discountContextKey));
-  const currentDiscountQuotes = !spanishTrainingSelected && !kidsAcademyTrainingSelected && discountResolvedFor === discountContextKey ? discountQuotes : [];
+  const currentQuotes = !spanishTrainingSelected && !kidsAcademyTrainingSelected && discountResolvedFor === discountContextKey ? discountQuotes : [];
+  const currentDiscountQuotes = currentQuotes.filter(row => row.status === "AVAILABLE");
+  useEffect(() => {
+    if (!subscriptionOffer?.unresolved?.length || subscriptionOffer.eventId !== selectedId
+      || subscriptionOffer.owner !== phone || discountPending || discountError || !checkout
+      || checkout.exercise.id !== selectedId || discountResolvedFor !== discountContextKey
+      || !canCompareRa(checkout, discountQuotes)) return;
+    const ids = remainingPlanIds(subscriptionOffer.unresolved, discountQuotes.filter(q => q.status === "AVAILABLE"));
+    if (!ids?.length) return;
+    let cancelled = false;
+    const current = () => !cancelled && checkoutSession.current === readAuthToken();
+    void resolveNonRaNames(ids, current).then(resolved => {
+      if (resolved && current()) setSubscriptionOffer(previous => previous === subscriptionOffer
+        ? { ...previous, unresolved: previous.unresolved?.filter(id => !ids.includes(id)) ?? null } : previous);
+    }).catch(() => { /* Never assume an unknown plan is unrelated. */ });
+    return () => { cancelled = true; };
+  }, [subscriptionOffer, selectedId, phone, discountPending, discountError, checkout, discountResolvedFor, discountContextKey, discountQuotes]);
+  const unavailableIds = new Set(currentQuotes.filter(row => row.status !== "AVAILABLE")
+    .map(row => row.subscriptionId));
   const awaitingVisit = pendingVisit?.exerciseId === selectedId && pendingVisit?.clientId === checkout?.profile?.id
     && isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading;
   useEffect(() => {
@@ -853,6 +947,7 @@ export default function GroupSchedulePage({
       if (controller.signal.aborted || registrationRequestIdRef.current !== requestId) return;
       if (confirmed) {
         forgetGroupVisit(pendingVisit);
+        if (MATRIX_GROUP) markBooking(pendingVisit.clientId, pendingVisit.exerciseId, false);
         setRegistration(confirmed);
         setPendingVisit(null);
         setCheckingVisit(false);
@@ -871,7 +966,7 @@ export default function GroupSchedulePage({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [awaitingVisit, pendingVisit, visitRetry, phone]);
+  }, [awaitingVisit, pendingVisit, visitRetry, phone, MATRIX_GROUP]);
 
   const isRegistered = Boolean(registration && registration.status !== "NONE");
   const canCancel = Boolean(registration?.canCancel && registration.status !== "NONE");
@@ -907,6 +1002,10 @@ export default function GroupSchedulePage({
       ? getGroupScheduleOwnedPacks(checkout.clientSubscriptions)
       : topokratyExcluded ? []
       : getGroupScheduleOwnedSubscriptions(checkout.clientSubscriptions, discountPending ? null : currentDiscountQuotes)
+        .filter(item => !MATRIX_GROUP || patriotsTournamentSelected || (
+          !unavailableIds.has(item.id) && !currentDiscountQuotes.some(row =>
+            row.subscriptionId === item.id && isPartialSubscriptionEventDiscountQuote(row))
+        ))
     : [];
   const isGamePlusTrainerDetail = selectedTraining ? isGamePlusTrainerSummary(selectedTraining) : false;
   const detailDescription = selectedTraining
@@ -919,6 +1018,24 @@ export default function GroupSchedulePage({
     && subscriptionOffer?.owner === phone
     && subscriptionOffer?.show && !discountPending
     && !hasGroupTrainingSubscriptionEvidence(checkout.clientSubscriptions, currentDiscountQuotes));
+  const showRaOffer = Boolean(subscriptionOffer && subscriptionOffer.owner === phone
+    && remainingPlanIds(subscriptionOffer.unresolved, currentDiscountQuotes)?.length === 0
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected && !topokratyExcluded
+    && selectedTraining?.directionId !== 6538 && !discountPending
+    && subscriptionOffer.eventId === selectedId && checkout?.exercise.id === selectedId
+    && registration?.status === "NONE" && registration.canRegister === true
+    && selectedTraining?.status === "AVAILABLE" && selectedTraining.id === selectedId
+    && !isTrialGroupTraining(selectedTraining) && !topokratyTrainingSelected && !selectedTraining.inReserve
+    && !discountError && !appliedPromo && canCompareRa(checkout, currentQuotes));
+  const hasDiscount = checkout && selectedTraining && purchasableProducts.some(product => {
+    const promo = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
+      exerciseId: selectedTraining.id, clientId: checkout.profile?.id,
+    });
+    const quote = matchGroupScheduleSubscriptionDiscount(
+      currentDiscountQuotes, product, patriotsTournamentSelected, selectedTraining.directionId,
+    );
+    return promo || (quote && quote.amountMinor !== null && quote.amountMinor < quote.basePriceMinor);
+  });
   const shouldShowGroupSchedulePromoSection = Boolean(checkout && checkout.oneTimes.some(isGroupSchedulePromoProduct));
   const priceLoadFailed = Boolean(checkoutLoadError || (checkout && checkout.exercise.id === selectedId
     && (checkout.tariffErrors?.length ?? 0) > 0));
@@ -953,6 +1070,7 @@ export default function GroupSchedulePage({
   const applyPromoCode = useCallback(async (
     training: GroupTrainingSummary,
     activeCheckout: TournamentVivaCheckout,
+    inMatrix = false,
   ) => {
     if (subscriptionUsageShadowEnabled) {
       subscriptionUsageShadowReject("DEV-shadow не вызывает проверку промокода или Viva");
@@ -1004,7 +1122,7 @@ export default function GroupSchedulePage({
     if (promoRequestIdRef.current !== requestId) return;
 
     const previewsByProductId = Object.fromEntries(previewResults.flatMap(({ product, result }) => (
-      result.data && isGroupSchedulePromoPreviewApplicable(result.data)
+      result.data && !result.error && isGroupSchedulePromoPreviewApplicable(result.data, inMatrix ? product.cost : undefined)
         ? [[product.id, result.data] as const]
         : []
     )));
@@ -1057,17 +1175,32 @@ export default function GroupSchedulePage({
     const admission = admissionRef.current;
     if (!admission || admission.detail !== training) return;
     const event = { details: training, raw: admission.summary, exercise: activeCheckout.exercise };
-    if (!await checkLevel(event, activeCheckout.profile.id)) return;
+    const session = readAuthToken();
+    if (MATRIX_GROUP && checkoutSession.current !== session) {
+      setCheckout(null);
+      setCheckoutLoadError("Профиль изменился. Обновите варианты записи.");
+      return;
+    }
+    if (!await checkLevel(event, activeCheckout.profile.id) || (MATRIX_GROUP && session !== readAuthToken())) return;
     if (admissionRef.current !== admission || registrationRequestIdRef.current !== requestId) return;
 
     const clientId = activeCheckout.profile.id;
+    if (MATRIX_GROUP && unresolvedBooking(clientId, training.id)) {
+      setCheckout(null);
+      setCheckoutLoadError("Проверьте предыдущую запись. Не оплачивайте повторно.");
+      return;
+    }
     const existing = pendingGroupVisit(clientId, training.id);
     if (existing) {
       setPendingVisit(existing);
       return;
     }
     const groupVisitReadback = product.source === "client-subscription" && !isGroupScheduleTournament(training)
-      && !product.lk1MoneyDiscountCandidate && !product.groupDiscountQuote && !product.tournamentDiscountQuote;
+      && !product.tournamentDiscountQuote && (
+        (!product.lk1MoneyDiscountCandidate && !product.groupDiscountQuote)
+        || (MATRIX_GROUP && product.groupDiscountQuote?.kind === "GROUP_TRAINING_SUBSCRIPTION_DISCOUNT_V1"
+          && product.groupDiscountQuote.discountPercent === 100 && product.groupDiscountQuote.amountMinor === 0)
+      );
     // A remounted card may offer a different payment method while the first request is in flight.
     if (!beginGroupVisit(clientId, training.id)) return;
     setActionLoading(true);
@@ -1076,6 +1209,7 @@ export default function GroupSchedulePage({
     let result;
     try {
       const returnUrls = buildPaymentReturnUrls(training);
+      if (MATRIX_GROUP) markBooking(clientId, training.id, true);
       result = await apiCreateTournamentVivaTransaction({
         groupVisitReadback,
         exerciseId: training.id,
@@ -1090,6 +1224,20 @@ export default function GroupSchedulePage({
         successUrl: returnUrls.successUrl,
         failUrl: returnUrls.failUrl,
       });
+      if (MATRIX_GROUP) {
+        const unknown = uncertainBooking(result);
+        // A confirmed free booking can precede Viva's registration list. Keep
+        // all methods locked until the authenticated read sees the visit.
+        const awaitingFreeRead = groupVisitReadback && product.groupDiscountQuote != null
+          && Boolean(result.data?.bookingId || result.pendingVisit);
+        markBooking(clientId, training.id, unknown || awaitingFreeRead);
+        if (registrationRequestIdRef.current !== requestId || session !== readAuthToken()) return;
+        if (unknown) {
+          setCheckout(null);
+          setCheckoutLoadError("Запись проверяется. Не оплачивайте повторно. Проверьте запись или обратитесь в клуб.");
+          return;
+        }
+      }
       if (result.pendingVisit) {
         rememberGroupVisit(result.pendingVisit);
         setPendingVisit(result.pendingVisit);
@@ -1128,6 +1276,7 @@ export default function GroupSchedulePage({
     await loadRegistrationState(training);
     await loadList();
   }, [
+    MATRIX_GROUP,
     checkLevel,
     loadList,
     loadRegistrationState,
@@ -1207,8 +1356,168 @@ export default function GroupSchedulePage({
     subscriptionUsageShadowEnabled,
   ]);
 
+  if (MATRIX_GROUP && !scope && !subscriptionUsageShadowEnabled && !actionLoading && !actionMessage
+    && !cancelDialogOpen && !pendingVisit) {
+    if (!selectedId && !scheduleOpen && !items.length) {
+      return <MatrixScheduleState state={loadingList ? "loading" : listError ? "error" : "empty"}
+        onSchedule={() => void loadList(true)} onRetry={() => void loadList()} />;
+    }
+    if (selectedId && !selectedTraining && !registrationLoading && !registration) {
+      const state = detailLoading ? "loading" : detailReadState;
+      if (state) return <MatrixScheduleState state={state} onSchedule={() => {
+        if (!shouldExitInitialDetail) void loadList(true);
+        handleBackClick();
+      }} onRetry={() => setDetailRetry(value => value + 1)} />;
+    }
+  }
+  const guestTraining = MATRIX_GROUP && !scope && !isAuthenticated && !isRestoringSession
+    && !subscriptionUsageShadowEnabled && !pendingVisit
+    && !registration && !registrationLoading && !actionLoading && !cancelDialogOpen && !detailLoading
+    && selectedTraining && selectedTraining.id === selectedId && selectedTraining.status === "AVAILABLE"
+    && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve
+    && hasPublicTrainingPrice(selectedTraining) && Date.parse(selectedTraining.timeTo) > Date.parse(selectedTraining.timeFrom)
+    ? selectedTraining : null;
+  const matrixFull = MATRIX_GROUP && selectedTraining && selectedTraining.id === selectedId
+    && fullEvent(selectedTraining.status, selectedTraining.clientsCount, selectedTraining.maxClientsCount, registration)
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected && !patriotsTournamentSelected
+    && !proTrainingSelected && !isTrialGroupTraining(selectedTraining) && selectedTraining.directionId !== 6538
+    && selectedTraining.spotsLeft === 0 && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve
+    && isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
+    && !trialBookingBlocked && !awaitingVisit && !actionLoading && !promoLoading
+    && checkout?.exercise.id === selectedTraining.id && !!checkout.profile?.id;
+  const matrixRegistered = MATRIX_GROUP && selectedTraining && selectedTraining.id === selectedId
+    && !scope && !subscriptionUsageShadowEnabled && isAuthenticated && !isRestoringSession
+    && !registrationLoading && !detailLoading && !awaitingVisit && !pendingVisit
+    && !selectedTraining.inWaitlist && !selectedTraining.inReserve
+    && checkout?.exercise.id === selectedId && !!checkout.profile?.id && !checkout.tariffErrors?.length
+    && registeredEvent(registration, confirmedRegistration) && canCancel
+    && Date.parse(selectedTraining.timeTo) > Date.parse(selectedTraining.timeFrom);
+  const renderPromoSection = (inMatrix: boolean) => selectedTraining && checkout && shouldShowGroupSchedulePromoSection && (
+    <>
+      <button
+        type="button"
+        className="group-schedule-promo-trigger"
+        onClick={() => setGroupSchedulePromoExpanded((current) => !current)}
+        aria-expanded={isGroupSchedulePromoExpanded}
+        aria-controls={groupSchedulePromoSectionId}
+      >
+        {GROUP_SCHEDULE_PROMO_TRIGGER_TEXT}
+      </button>
+      <div
+        className="group-schedule-promo-section"
+        id={groupSchedulePromoSectionId}
+        hidden={!isGroupSchedulePromoExpanded}
+        aria-hidden={!isGroupSchedulePromoExpanded}
+      >
+        <div className="group-schedule-promo" aria-label="Промокод">
+          <label className="group-schedule-promo-label" htmlFor="group-schedule-promo-code">
+            Промокод
+          </label>
+          <div className="group-schedule-promo-controls">
+            <input
+              id="group-schedule-promo-code"
+              className="group-schedule-promo-input"
+              type="text"
+              inputMode="text"
+              autoComplete="off"
+              value={promoInput}
+              placeholder="Введите промокод"
+              onChange={(event) => {
+                setPromoInput(event.target.value);
+                setPromoError(null);
+                setAppliedPromo(null);
+              }}
+              disabled={promoLoading || actionLoading}
+            />
+            <button
+              className="group-schedule-promo-apply"
+              type="button"
+              onClick={() => void applyPromoCode(selectedTraining, checkout, inMatrix)}
+              disabled={promoLoading || actionLoading || !promoInput.trim()}
+            >
+              {promoLoading ? "Проверяем..." : "Применить"}
+            </button>
+          </div>
+          {promoError && <div className="group-schedule-promo-error" role="alert">{promoError}</div>}
+          {appliedPromo && (
+            <div className="group-schedule-promo-success" role="status">
+              {inMatrix ? "Viva подтвердила цену по промокоду. Выберите способ записи выше." : "Промокод применён. Viva подтвердила специальную цену."}
+              {!inMatrix && checkout.oneTimes.map(product => {
+                const preview = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
+                  exerciseId: selectedTraining.id,
+                  clientId: checkout.profile?.id,
+                });
+                if (!preview) return null;
+                return (
+                  <button
+                    key={product.id}
+                    type="button"
+                    className="tournament-signup-payment-option"
+                    onClick={() => void completeRegistration(selectedTraining, checkout, product, appliedPromo.code)}
+                    disabled={actionLoading || promoLoading}
+                  >
+                    <span>{product.name}</span>
+                    <strong>{preview.toPayMinor === 0
+                      ? "Записаться бесплатно"
+                      : `Записаться за ${formatMoneyMinor(preview.toPayMinor)}`}</strong>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+
+  const matrixPanel = matrixRegistered ? (
+    <RegisteredBooking service="training" eventKey={selectedTraining.id} eventName={selectedTraining.title}
+      durationMinutes={(Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000}
+      disabled={actionLoading || cancelDialogOpen} onCancel={() => void openCancelDialog()} onSchedule={handleBackClick} />
+  ) : matrixFull ? (
+    <FullBooking service="training" eventKey={selectedTraining.id}
+      durationMinutes={(Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000}
+      amountMinor={fullEventPrice(checkout, selectedTraining.id)} onSchedule={() => {
+        if (!shouldExitInitialDetail) void loadList(true);
+        handleBackClick();
+      }} />
+  ) : MATRIX_GROUP && selectedTraining && checkout?.profile?.id && isAuthenticated
+    && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
+    && registration?.status === "NONE" && registration.canRegister === true && !trialBookingBlocked && !awaitingVisit
+    && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve && selectedTraining.directionId !== 6538
+    && !priceLoadFailed && !discountPending && !discountError
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected
+    && !patriotsTournamentSelected && !proTrainingSelected && !isTrialGroupTraining(selectedTraining)
+    && !ownedOneTimes.length && !checkout.customPricing
+    && selectedTraining.status === "AVAILABLE" && selectedTraining.id === selectedId
+    && checkout.exercise.id === selectedId
+    ? groupEventPanel({
+      eventName: selectedTraining.title, promoForm: renderPromoSection(true),
+      payment: {
+        checkout, eventKey: selectedTraining.id, directionId: selectedTraining.directionId, startsAt: selectedTraining.timeFrom,
+        durationMinutes: (Date.parse(selectedTraining.timeTo) - Date.parse(selectedTraining.timeFrom)) / 60000,
+        products: purchasableProducts, owned: ownedSubscriptions, discounts: currentDiscountQuotes, unavailableIds, promo: appliedPromo,
+        compareRa: showRaOffer,
+        openOffer: showRaOffer || (shouldShowSubscriptionPurchaseLink && subscriptionOffer?.noPlans)
+          ? kind => {
+            if (checkoutSession.current !== readAuthToken()) {
+              setDetailError("Обновите страницу для проверки подписок.");
+              return;
+            }
+            if (!navigateToExternalUrl(kind === "residency" ? GROUP_RESIDENCY_URL : eventSubscriptionUrl(checkout, selectedTraining.id))) {
+              setDetailError("Не удалось открыть страницу оформления. Попробуйте снова.");
+            }
+          } : undefined,
+        register: (product, code) => completeRegistration(selectedTraining, checkout, product, code),
+      },
+      eventDetails: { date: selectedTraining.date, time: selectedTraining.timeLabel, station: selectedTraining.studioName,
+        court: selectedTraining.roomName, location: [selectedTraining.studioName, selectedTraining.studioAddress, selectedTraining.roomName].filter(Boolean).join(" · ") },
+      disabled: actionLoading || promoLoading, onSchedule: handleBackClick,
+    }) : null;
+
   return (
-    <div className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
+    <div data-matrix-route={MATRIX_GROUP ? "GROUP" : undefined} className={`group-schedule-page tournament-signup-page${selectedId ? " group-schedule-page--detail" : ""}`}>
+      {MATRIX_GROUP && <BookingSkin />}
       {levelOnboardingDialog}
       <header className="tournament-signup-header">
         <button
@@ -1378,11 +1687,12 @@ export default function GroupSchedulePage({
             <div className="tournament-signup-muted">По выбранным фильтрам тренировок нет</div>
           )}
 
-          <div className="tournament-signup-list group-schedule-list">
+          <div ref={listRef} className="tournament-signup-list group-schedule-list">
             {filteredItems.map((training) => (
               <CommunityTournamentCard
                 key={training.id}
-                card={toTrainingCard(training)}
+                card={toTrainingCard(training, prices?.get(training.id))}
+                trainingId={MATRIX_GROUP && !scope ? training.id : undefined}
                 variant="groupSchedule"
                 onOpen={() => {
                   setDetailLoading(true);
@@ -1407,7 +1717,7 @@ export default function GroupSchedulePage({
           {selectedTraining && (
             <>
               <div className="details-card group-schedule-details-card group-schedule-details-card--trainer">
-                <GroupTrainingInfo training={selectedTraining} />
+                <GroupTrainingInfo training={selectedTraining} matrix={MATRIX_GROUP && !scope} />
 
                 {detailDescription && (
                   <div className="group-schedule-trainer-description">
@@ -1452,7 +1762,7 @@ export default function GroupSchedulePage({
 
               </div>
 
-              <div className="tournament-signup-registration group-schedule-registration group-schedule-registration--trainer">
+              <div className={matrixPanel || guestTraining ? undefined : "tournament-signup-registration group-schedule-registration group-schedule-registration--trainer"}>
                 {TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(selectedTraining) && (
                   <p className="tournament-signup-muted">
                     Условие пробной тренировки: не более двух подтверждённых посещений занятий в сети за 6 месяцев до записи.
@@ -1460,23 +1770,20 @@ export default function GroupSchedulePage({
                 )}
                 {isRestoringSession && <div className="tournament-signup-muted">Проверяем сессию...</div>}
                 {!isRestoringSession && !isAuthenticated && (
-                  <div className="tournament-signup-auth">
-                    <div className="tournament-signup-auth-head">
-                      <strong>Вход для записи</strong>
-                    </div>
-                    <AuthForm onLogin={() => {}} />
-                  </div>
+                  guestTraining
+                    ? <GuestTraining key={guestTraining.id} training={guestTraining} onSchedule={handleBackClick} />
+                    : <TrainingLogin />
                 )}
 
                 {!isRestoringSession && isAuthenticated && (
                   <>
-                    <div className="tournament-signup-auth-head">
+                    {!matrixPanel && !(MATRIX_GROUP && registration?.status === "PAYMENT_PENDING") && <div className="tournament-signup-auth-head">
                       <strong>
                         <span className="tournament-signup-auth-title">
                           Записаться
                         </span>
                       </strong>
-                    </div>
+                    </div>}
                     {subscriptionUsageShadowEnabled && !spanishTrainingSelected && !proTrainingSelected && (
                       <div className="tournament-signup-payment-options">
                         <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
@@ -1539,10 +1846,10 @@ export default function GroupSchedulePage({
                     {!subscriptionUsageShadowEnabled
                       && registration?.status === "PAYMENT_PENDING"
                       && (!patriotsTournamentSelected || (!registrationLoading && canPayTournamentPending(registration)))
-                      && registration.paymentUrl && (
+                      && (registration.paymentUrl || MATRIX_GROUP) && (
                       <div className="tournament-signup-payment-hold">
                         <span>Ожидает оплаты</span>
-                        <button
+                        {registration.paymentUrl && <button
                           type="button"
                           className="section-cta"
                           onClick={() => {
@@ -1551,7 +1858,7 @@ export default function GroupSchedulePage({
                           disabled={actionLoading}
                         >
                           Продолжить оплату
-                        </button>
+                        </button>}
                       </div>
                     )}
                     {!subscriptionUsageShadowEnabled && !registrationLoading && patriotsTournamentSelected
@@ -1571,7 +1878,7 @@ export default function GroupSchedulePage({
                     )}
                     {!subscriptionUsageShadowEnabled
                       && isRegistered
-                      && registration?.status !== "PAYMENT_PENDING" && (
+                      && registration?.status !== "PAYMENT_PENDING" && (matrixRegistered ? matrixPanel :
                       <div className="group-schedule-registered">
                         <strong>{registration?.status === "WAITLIST" ? "Вы в листе ожидания" : "Вы записаны"}</strong>
                         {canCancel && (
@@ -1595,6 +1902,7 @@ export default function GroupSchedulePage({
                       && !detailLoading
                       && checkout && (
                       <div ref={priceLoadFailed ? undefined : pricePanel} className="tournament-signup-payment-options">
+                        {matrixPanel ?? <>
                         {ownedOneTimes.length > 0 && (
                           <div className="tournament-signup-payment-group" aria-label="Ваши разовые посещения">
                             {ownedOneTimes.map(product => (
@@ -1655,11 +1963,14 @@ export default function GroupSchedulePage({
                                 const discount = !promoPreview ? matchGroupScheduleSubscriptionDiscount(
                                   currentDiscountQuotes, product, patriotsTournamentSelected, selectedTraining.directionId,
                                 ) : null;
+                                const reduced = discount && discount.amountMinor !== null && discount.amountMinor < discount.basePriceMinor;
+                                const showCard = reduced || promoPreview || discount?.kind === "GROUP_TRAINING_COURT_COPAY_V1";
+                                if (hasDiscount && !showCard && product.source === "one-time") return null;
                                 const bookingProduct = discount ? buildGroupScheduleSubscriptionDiscountProduct(discount) : product;
                                 return (
                                   <button
                                     key={`${product.source}-${product.id}`}
-                                    className="tournament-signup-payment-option"
+                                    className={`tournament-signup-payment-option${showCard ? " event-discount-card" : ""}`}
                                     type="button"
                                     onClick={() => void completeRegistration(
                                       selectedTraining,
@@ -1670,38 +1981,28 @@ export default function GroupSchedulePage({
                                     disabled={actionLoading || promoLoading || (!promoPreview && discountPending)
                                       || (patriotsTournamentSelected && (discountCheckFailed || discountPending) && product.source === "one-time")}
                                   >
-                                    <span className="group-schedule-discount-label">
-                                      <span>{product.name}</span>
-                                      {discount && (
-                                        <span className="group-schedule-discount-description">
-                                          {discount.kind === "GROUP_TRAINING_COURT_COPAY_V1"
-                                            ? `Доплата ${formatMoneyMinor(discount.amountMinor)} за ${discount.chargeableHours} ч по подписке «${discount.subscriptionName}»`
-                                            : isPartialSubscriptionEventDiscountQuote(discount)
-                                              ? `Доплата за ${discount.paidMinutes} мин по подписке «${discount.subscriptionName}»`
-                                              : `Скидка ${discount.discountPercent}% по подписке «${discount.subscriptionName}»`}
+                                    {showCard ? (
+                                      <>
+                                        <span className="event-discount-copy">
+                                          <span>{promoPreview ? `Ваша скидка ${(100 * promoPreview.discountMinor / promoPreview.sumMinor).toLocaleString("ru-RU", { maximumFractionDigits: 2 })}%`
+                                            : discount?.kind === "GROUP_TRAINING_COURT_COPAY_V1" ? `Доплата за ${discount.chargeableHours} ч`
+                                            : discount && isPartialSubscriptionEventDiscountQuote(discount) ? `Доплата за ${discount.paidMinutes} мин`
+                                            : `Ваша скидка ${discount?.discountPercent}%`}</span>
+                                          <small>{promoPreview ? "Промокод" : discount?.subscriptionName || product.name}</small>
                                         </span>
-                                      )}
-                                    </span>
-                                    <strong className={discount ? "group-schedule-promo-price group-schedule-discount-price" : promoPreview ? "group-schedule-promo-price" : undefined}>
-                                      {discount ? (
-                                        <>
-                                          <s className="group-schedule-promo-price-old">{formatMoneyMinor(discount.basePriceMinor)}</s>
-                                          <span>{formatMoneyMinor(discount.amountMinor)}</span>
-                                        </>
-                                      ) : promoPreview ? (
-                                        <>
-                                          <span className="group-schedule-promo-price-old">
-                                            {formatMoneyMinor(promoPreview.sumMinor)}
-                                          </span>
-                                          <span>{formatMoneyMinor(promoPreview.toPayMinor)}</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          {formatProductPrice(product)}
-                                          {formatProductPurchaseSuffix(product)}
-                                        </>
-                                      )}
-                                    </strong>
+                                        <span className="event-discount-prices">
+                                          <strong>{promoPreview ? formatMoneyMinor(promoPreview.toPayMinor)
+                                            : discount && formatMoneyMinor(discount.amountMinor)}</strong>
+                                          {promoPreview ? <del>{formatMoneyMinor(promoPreview.sumMinor)}</del>
+                                            : reduced && <del>{formatMoneyMinor(discount.basePriceMinor)}</del>}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span>{product.name}</span>
+                                        <strong>{formatProductPrice(product)}{formatProductPurchaseSuffix(product)}</strong>
+                                      </>
+                                    )}
                                   </button>
                                 );
                               })}
@@ -1709,100 +2010,36 @@ export default function GroupSchedulePage({
                           </div>
                         )}
 
-                        {shouldShowSubscriptionPurchaseLink && (
+                        {(showRaOffer || (shouldShowSubscriptionPurchaseLink && !currentQuotes.length && !discountError)) && (
                           <div className="tournament-signup-payment-group">
                             <button
                               type="button"
-                              className="tournament-signup-payment-subscription-link"
+                              aria-label={showRaOffer ? "Выбрать подписку РА. После оформления запись за 0 ₽ при доступном дневном лимите" : undefined}
+                              className={showRaOffer ? "tournament-signup-payment-option event-discount-card event-ra-offer" : "tournament-signup-payment-subscription-link"}
                               onClick={() => {
-                                if (!navigateToExternalUrl(GROUP_SCHEDULE_SUBSCRIPTION_URL)) {
+                                if (showRaOffer && checkoutSession.current !== readAuthToken()) {
+                                  setDetailError("Обновите страницу для проверки подписок.");
+                                  return;
+                                }
+                                if (!navigateToExternalUrl(eventSubscriptionUrl(checkout, selectedTraining.id))) {
                                   setDetailError("Не удалось открыть страницу подписки. Попробуйте снова.");
                                 }
                               }}
                               disabled={actionLoading}
                             >
-                              БЕСПЛАТНО по подписке
+                              {showRaOffer ? <>
+                                <span className="event-discount-copy">
+                                  <span>По подписке РА</span>
+                                  <small>После оформления, если доступен дневной лимит</small>
+                                </span>
+                                <strong>0 ₽</strong>
+                              </> : "БЕСПЛАТНО по подписке"}
                             </button>
                           </div>
                         )}
 
-                        {shouldShowGroupSchedulePromoSection && (
-                          <>
-                            <button
-                              type="button"
-                              className="group-schedule-promo-trigger"
-                              onClick={() => setGroupSchedulePromoExpanded((current) => !current)}
-                              aria-expanded={isGroupSchedulePromoExpanded}
-                              aria-controls={groupSchedulePromoSectionId}
-                            >
-                              {GROUP_SCHEDULE_PROMO_TRIGGER_TEXT}
-                            </button>
-                            <div
-                              className="group-schedule-promo-section"
-                              id={groupSchedulePromoSectionId}
-                              hidden={!isGroupSchedulePromoExpanded}
-                              aria-hidden={!isGroupSchedulePromoExpanded}
-                            >
-                              <div className="group-schedule-promo" aria-label="Промокод">
-                                <label className="group-schedule-promo-label" htmlFor="group-schedule-promo-code">
-                                  Промокод
-                                </label>
-                                <div className="group-schedule-promo-controls">
-                                  <input
-                                    id="group-schedule-promo-code"
-                                    className="group-schedule-promo-input"
-                                    type="text"
-                                    inputMode="text"
-                                    autoComplete="off"
-                                    value={promoInput}
-                                    placeholder="Введите промокод"
-                                    onChange={(event) => {
-                                      setPromoInput(event.target.value);
-                                      setPromoError(null);
-                                      setAppliedPromo(null);
-                                    }}
-                                    disabled={promoLoading || actionLoading}
-                                  />
-                                  <button
-                                    className="group-schedule-promo-apply"
-                                    type="button"
-                                    onClick={() => void applyPromoCode(selectedTraining, checkout)}
-                                    disabled={promoLoading || actionLoading || !promoInput.trim()}
-                                  >
-                                    {promoLoading ? "Проверяем..." : "Применить"}
-                                  </button>
-                                </div>
-                                {promoError && <div className="group-schedule-promo-error">{promoError}</div>}
-                                {appliedPromo && (
-                                  <div className="group-schedule-promo-success" role="status">
-                                    Промокод применён. Viva подтвердила специальную цену.
-                                    {checkout.oneTimes.map(product => {
-                                      const preview = getAppliedGroupSchedulePromoPreview(appliedPromo, product, {
-                                        exerciseId: selectedTraining.id,
-                                        clientId: checkout.profile?.id,
-                                      });
-                                      if (!preview) return null;
-                                      return (
-                                        <button
-                                          key={product.id}
-                                          type="button"
-                                          className="tournament-signup-payment-option"
-                                          onClick={() => void completeRegistration(selectedTraining, checkout, product, appliedPromo.code)}
-                                          disabled={actionLoading || promoLoading}
-                                        >
-                                          <span>{product.name}</span>
-                                          <strong>{preview.toPayMinor === 0
-                                            ? "Записаться бесплатно"
-                                            : `Записаться за ${formatMoneyMinor(preview.toPayMinor)}`}</strong>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          </>
-                        )}
+                        </>}
+                        {!matrixFull && !matrixPanel && renderPromoSection(false)}
 
                         {ownedSubscriptions.length === 0 && ownedOneTimes.length === 0 && purchasableProducts.length === 0
                           && !checkout.tariffErrors?.length && (

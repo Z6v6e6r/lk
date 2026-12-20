@@ -11,6 +11,7 @@ import {
   type CupProfileLevelResponse,
 } from "./profileLevel";
 import { readFprLevelResults, fprLevelExcludedPlayerIds, type FprLevelResults } from "../services/player-rating/fprLevelResults";
+import { readFprFinalTable, type FprFinalTable } from "../components/tournaments/fprFinalTable";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
 import { restorePartnerBookingBindings } from "./partnerRosterProjection";
 import type { SubscriptionPriceQuote, SubscriptionPriceTarget } from "../components/games/subscriptionPricePreview.ts";
@@ -21,6 +22,7 @@ import {
   SERV2,
   SERV2_FALLBACK,
   SUPPORT_API_BASE,
+  SUPPORT_WEB_CONNECTOR,
   SUCCESS_URL,
   FAIL_URL,
   GAMES_MASTER_SERVICE_ID,
@@ -2931,6 +2933,7 @@ export interface TournamentPublishedCommunity {
 }
 
 export interface TournamentHistoryRecord {
+  fprFinalTable?: FprFinalTable | null;
   fprLevelResults?: FprLevelResults | null;
   fprLevelExcludedPlayerIds?: string[] | null;
   id: string;
@@ -5972,7 +5975,8 @@ function normalizeTournamentGenderLabel(value: string | null): string | null {
 function normalizeTournamentHistoryRecord(value: unknown): TournamentHistoryRecord | null {
   if (!isRecord(value)) return null;
 
-  const tournamentId = pickString(value, ["tournamentId", "exerciseId", "id"]);
+  const fprFinalTable = readFprFinalTable(value);
+  const tournamentId = fprFinalTable?.sourceExerciseId ?? pickString(value, ["tournamentId", "exerciseId", "id"]);
   if (!tournamentId) return null;
 
   const paramsPayload = isRecord(value.params) ? value.params : null;
@@ -6079,6 +6083,7 @@ function normalizeTournamentHistoryRecord(value: unknown): TournamentHistoryReco
     mixed,
     organizer: organizerPayload ? normalizeTournamentHistoryParticipant(organizerPayload, 0) : null,
     params: paramsPayload,
+    fprFinalTable,
     fprLevelResults: value.tournamentType === "fpr_6x25" ? readFprLevelResults(paramsPayload?.fpr6x25, value.fprLevelResults, fprLevelExcludedPlayerIds(paramsPayload?.fpr6x25, value.ratingExclusions), paramsPayload?.sourceExerciseId) : null,
     fprLevelExcludedPlayerIds: value.tournamentType === "fpr_6x25" ? fprLevelExcludedPlayerIds(paramsPayload?.fpr6x25, value.ratingExclusions) : [],
     rounds: Array.isArray(value.rounds) ? value.rounds : [],
@@ -8033,6 +8038,7 @@ export async function apiFetchSupportDialogMessages(params: {
   dialogId: string;
   limit?: number;
   beforeTs?: number;
+  includePhotos?: boolean;
 }) {
   const dialogId = params.dialogId.trim();
   if (!dialogId) {
@@ -8058,13 +8064,16 @@ export async function apiFetchSupportDialogMessages(params: {
     beforeTs: String(beforeTs),
   });
 
-  const response = await requestSupportWithFallback<unknown>(
-    `/support/dialogs/${encodeURIComponent(dialogId)}/messages?${query.toString()}`,
-    {
-      method: "GET",
-      retries: 1,
-    },
-  );
+  const suffix = `/support/dialogs/${encodeURIComponent(dialogId)}/messages?${query.toString()}`;
+  const photoApiBase = trimTrailingSlashes(SUPPORT_API_BASE);
+  const photoHistory = params.includePhotos && photoApiBase && readAuthToken()
+    ? await request<unknown>(`${photoApiBase}${suffix}`, {
+        method: "GET", auth: true, retries: 0, redirect: "error", cache: "no-store",
+      })
+    : null;
+  const response = photoHistory && !photoHistory.error
+    ? photoHistory
+    : await requestSupportWithFallback<unknown>(suffix, { method: "GET", retries: 1 });
 
   if (response.error) {
     return {
@@ -8135,6 +8144,14 @@ export async function apiCreateSupportDialogEvent(payload: SupportDialogEventPay
     || payload.clientName?.trim()
     || `Клиент ${phone}`;
 
+  const photoApiBase = trimTrailingSlashes(SUPPORT_API_BASE);
+  if (attachments.length && (connector !== SUPPORT_WEB_CONNECTOR || !photoApiBase || !stationId)) {
+    return {
+      data: null as SupportDialogEventResponse | null,
+      error: { status: 400, message: "Выберите станцию для отправки фото" },
+      status: 400 as ApiStatus,
+    };
+  }
   const body = SUPPORT_API_BASE
     ? {
         connector,
@@ -8143,8 +8160,8 @@ export async function apiCreateSupportDialogEvent(payload: SupportDialogEventPay
         displayName,
         phone,
         text,
-        kind: attachments.length ? "MEDIA" : "TEXT",
-        attachments,
+        kind: "TEXT",
+        attachments: [],
         ...(stationId ? { stationId, selectedStationId: stationId } : {}),
         ...(stationName ? { stationName, selectedStationName: stationName } : {}),
         meta: {
@@ -8162,30 +8179,33 @@ export async function apiCreateSupportDialogEvent(payload: SupportDialogEventPay
         phone,
         primaryPhone: phone,
         text,
-        kind: attachments.length ? "MEDIA" : "TEXT",
-        attachments,
+        kind: "TEXT",
+        attachments: [],
         connector,
         channel: (payload.channel || "WEB").trim().toUpperCase(),
         ...(stationId ? { stationId, selectedStationId: stationId } : {}),
         ...(stationName ? { stationName, selectedStationName: stationName } : {}),
       };
 
-  const response = await requestSupportWithFallback<unknown>(`/support/dialogs/events`, {
-    method: "POST",
-    retries: 0,
-    body: JSON.stringify(body),
-  });
+  const response = attachments.length
+    ? await request<unknown>(`${photoApiBase}/support/dialogs/photo-events`, {
+        method: "POST", auth: true, retries: 0, redirect: "error",
+        body: JSON.stringify({ stationId, text, attachments, expectedClientId: externalUserId }),
+      })
+    : await requestSupportWithFallback<unknown>(`/support/dialogs/events`, {
+        method: "POST", retries: 0, body: JSON.stringify(body),
+      });
 
   if (response.error) {
     return {
       data: null as SupportDialogEventResponse | null,
-      error: response.error,
+      error: attachments.length ? messageSendError(response.error, response.status) : response.error,
       status: response.status,
     };
   }
 
   const parsed = extractSupportDialogEventResponse(response.data);
-  if (!parsed) {
+  if (!parsed || (attachments.length > 0 && (!parsed.ok || !parsed.message))) {
     return {
       data: null as SupportDialogEventResponse | null,
       error: {
