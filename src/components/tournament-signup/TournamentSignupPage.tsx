@@ -1439,7 +1439,8 @@ export default function TournamentSignupPage({
             || vivaRegistrationResult?.data?.status !== "NONE" || registrationResult?.data?.status !== "NONE"));
       }
       setRegistration(resolvedRegistration);
-      if (checkoutRequestIdRef.current === checkoutRequestId && resolvedRegistration?.status === "REGISTERED" && resolvedRegistration.bookingId) {
+      if (checkoutRequestIdRef.current === checkoutRequestId && resolvedRegistration?.bookingId
+        && (resolvedRegistration.status === "REGISTERED" || resolvedRegistration.status === "PAYMENT_PENDING")) {
         setSubscriptionConfirmationNotice(null);
       }
       setRegistrationResolvedFor(`${tournamentId}:${exerciseId}`);
@@ -1702,7 +1703,7 @@ export default function TournamentSignupPage({
     if (MATRIX_TOURNAMENT && (registrationSessionIdentity !== tournamentPaymentSessionIdentity(paymentToken)
       || unresolvedBooking(profile.id, selectedExerciseId))) {
       setCheckout(null);
-      setError(CHECK_BOOKING);
+      setSubscriptionConfirmationNotice(CHECK_BOOKING);
       return;
     }
     const subscriptionProductKey = product.source === "client-subscription"
@@ -1732,7 +1733,7 @@ export default function TournamentSignupPage({
       if (checkoutRequestIdRef.current !== requestId || tournamentPaymentSessionIdentity(paymentToken) !== tournamentPaymentSessionIdentity(readAuthToken())) return;
       if (unknown && !(result.status === 202 && subscriptionProductKey)) {
         setCheckout(null);
-        setError(CHECK_BOOKING);
+        setSubscriptionConfirmationNotice(CHECK_BOOKING);
         return;
       }
       if (result.error || !result.data) {
@@ -1899,7 +1900,7 @@ export default function TournamentSignupPage({
 
     if (MATRIX_TOURNAMENT && mode === "auth" && result.data) {
       if (result.data.profile?.id && unresolvedBooking(result.data.profile.id, selectedExerciseId)) {
-        setError(CHECK_BOOKING);
+        setSubscriptionConfirmationNotice(CHECK_BOOKING);
         return;
       }
       if (rejectEventCheckout(result.data)) {

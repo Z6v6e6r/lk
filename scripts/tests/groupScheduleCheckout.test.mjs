@@ -1,3 +1,4 @@
+import { uncertainBooking } from "../../src/components/booking-matrix/bookingAttempt.ts";
 import { GROUP_SCHEDULE_PITER_STUDIO_ID } from "../../src/utils/groupScheduleModel.ts";
 import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
 import { isKidsTrainingProduct, isPiterKidsAcademyTraining, needsKidsTrainingIdentity, PITER_KIDS_PRODUCT_ID, withKidsTrainingIdentity, isKidsAcademyTraining, isPadelKidsProduct, needsPadelKidsIdentity, PADEL_KIDS_PRODUCT_ID, resolvePadelKidsVisits } from "../../src/utils/kidsTrainingSubscriptions.ts";
@@ -685,6 +686,27 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   assert.equal(renderConfirmation({ status: "REGISTERED", bookingId: null }), "");
   assert.equal(renderConfirmation({ status: "REGISTERED", bookingId: "fixture-booking" }, "previous-session"), "");
   assert.match(renderConfirmation({ status: "REGISTERED", bookingId: "fixture-booking" }), /Запись подтверждена\./u);
+
+  // An ordinary checkout can also lose its response. The status button
+  // must re-read the registration, not reload tariffs or post another order.
+  calls.length = 0;
+  confirmed = false;
+  const markers = [];
+  const matrix = callback("completeVivaRegistration", {
+    ...deps, isAuthenticated: true, MATRIX_TOURNAMENT: true, oneTimeOnly: null, residentDay: false,
+    registrationSessionIdentity: token(), unresolvedBooking: () => false, uncertainBooking,
+    markBooking: (...args) => markers.push(args), CHECK_BOOKING: "pending-check", loadDetail,
+  }, source);
+  await matrix(currentCheckout, product("one-time"));
+  assert.equal(notice, "pending-check");
+  assert.deepEqual(markers.at(-1), [profile.id, exerciseId, true]);
+  assert.deepEqual(calls, ["POST booking"]);
+  await loadDetail(tournamentId, { checkOnly: true });
+  assert.equal(notice, "pending-check");
+  confirmed = true;
+  await loadDetail(tournamentId, { checkOnly: true });
+  assert.equal(notice, null);
+  assert.deepEqual(calls, ["POST booking", ...reads, ...reads]);
 
   const submit = [];
   function visit(node) {
