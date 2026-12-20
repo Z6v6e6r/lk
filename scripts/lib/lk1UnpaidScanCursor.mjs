@@ -2,19 +2,53 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const validCursor = value => value === null
   || (typeof value === 'string' && value.startsWith('lk1-product:') && value.length <= 2048);
 const validFreeCursor = value => value === null
   || (typeof value === 'string' && value.startsWith('lk1-free-cancel-job:') && value.length <= 2048);
 
-export async function openLk1UnpaidScanCursor({ file, tenantKey, cohortFrom }) {
-  if (!path.isAbsolute(file) || !tenantKey || !cohortFrom) throw new Error('SCAN_CURSOR_CONFIG_INVALID');
+async function cursorDirectory(file) {
+  if (!path.isAbsolute(file)) throw new Error('SCAN_CURSOR_CONFIG_INVALID');
   const dir = path.dirname(file), dirStat = await fs.lstat(dir);
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || (dirStat.mode & 0o077) !== 0
     || dirStat.uid !== process.getuid() || await fs.realpath(dir) !== dir) {
     throw new Error('SCAN_CURSOR_DIRECTORY_UNSAFE');
   }
+  return dir;
+}
+
+export async function acquireLk1UnpaidScanLock(file, stateDirectory) {
+  const dir = await cursorDirectory(file);
+  const lockFile = path.join(dir, 'scan-worker.lock');
+  if ((stateDirectory && dir !== stateDirectory) || file === lockFile) {
+    throw new Error('SCAN_LOCK_CONFIG_INVALID');
+  }
+  const handle = await fs.open(lockFile, constants.O_RDWR | constants.O_CREAT
+    | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || (stat.mode & 0o077n) !== 0n
+      || stat.uid !== BigInt(process.getuid())) throw new Error('SCAN_LOCK_FILE_UNSAFE');
+    // The child locks the inherited open file description. The parent keeps
+    // that description until the worker has drained or the process exits.
+    const lock = spawnSync('/usr/bin/flock', ['-x', '-n', '-E', '73', '3'],
+      { stdio: ['ignore', 'ignore', 'ignore', handle.fd], timeout: 5000 });
+    if (lock.status === 73) throw new Error('SCAN_LOCK_HELD');
+    if (lock.status !== 0) throw new Error('SCAN_LOCK_UNAVAILABLE');
+    const current = await fs.lstat(lockFile, { bigint: true });
+    if (current.dev !== stat.dev || current.ino !== stat.ino) throw new Error('SCAN_LOCK_FILE_REPLACED');
+    return { close: () => handle.close(), device: String(stat.dev), inode: String(stat.ino) };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+export async function openLk1UnpaidScanCursor({ file, tenantKey, cohortFrom }) {
+  if (!tenantKey || !cohortFrom) throw new Error('SCAN_CURSOR_CONFIG_INVALID');
+  const dir = await cursorDirectory(file);
   const blank = () => ({ schema: 1, tenantKey, cohortFrom, intentAfterId: null, unclaimedAfterId: null });
   let state = blank();
   try {
