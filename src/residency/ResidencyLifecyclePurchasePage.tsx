@@ -21,6 +21,7 @@ import {
 import { readResidencyLifecycleRoute, residencyLifecycleLegacyUrl } from "./residencyLifecycleRoute.ts";
 import { useResidencyPilotAccess } from "./useResidencyPilotAccess";
 import {
+  describeActiveResidency,
   formatResidencyDate,
   formatResidencyMoney,
   resolveResidencyLifecycleDecision,
@@ -314,6 +315,7 @@ function ResidencyLifecycleSession() {
   }
 
   const totalMinor = catalog?.product.priceMinor ?? 79000;
+  const activePreview = phase === "ready" && !canCreate ? describeActiveResidency(status) : null;
   const modeLabel = decision?.kind === "READY" && decision.mode === "RENEWAL" ? "Продлить резидентство" : "Стать резидентом";
   const paymentUrl = safePaymentUrl(order?.payment.paymentUrl ?? null);
 
@@ -344,7 +346,9 @@ function ResidencyLifecycleSession() {
         <a className="ph-residency-pilot-link" href={residencyLifecycleLegacyUrl()}>Открыть прежнее оформление</a>
       </>}
 
-      {phase === "ready" && decision?.kind === "BLOCKED" && <>
+      {activePreview && <p role="status" className="ph-residency-pilot-order"><strong>{activePreview}</strong></p>}
+
+      {phase === "ready" && !activePreview && decision?.kind === "BLOCKED" && <>
         <p role="status">{decision.message}</p>
         {(decision.code === "LEGACY_CHECKOUT_PENDING" || decision.code === "EXTERNAL_CHECKOUT_PENDING")
           && <a className="ph-residency-pilot-link" href={residencyLifecycleLegacyUrl()}>Проверить прежнее оформление</a>}
