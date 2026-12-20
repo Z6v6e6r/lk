@@ -28,7 +28,7 @@ const matches = (o, query) => Object.entries(query).every(([k, v]) => {
 class Collection {
   constructor(rows = []) { this.rows = structuredClone(rows); }
   async findOne(q) { return structuredClone(this.rows.find(o => matches(o, q)) || null); }
-  find(q) { return { limit: () => ({ toArray: async () => structuredClone(this.rows.filter(o => matches(o, q))) }) }; }
+  find(q) { return { limit: n => ({ toArray: async () => structuredClone(this.rows.filter(o => matches(o, q)).slice(0,n)) }) }; }
   async insertOne(o) {
     if (this.rows.some(row => row._id === o._id)) throw Object.assign(new Error('duplicate'), { code: 11000 });
     this.rows.push(structuredClone(o)); return { acknowledged: true, insertedId: o._id };
@@ -205,6 +205,22 @@ test('physical Mongo CAS plus loopback HTTP complete debit/cancel/return/release
     await run();assert.equal((await operations.findOne({_id:'fixture-op-a'})).state,'RELEASED');
     assert.deepEqual([dto.visitsTotal,dto.visitsLeft],[365,364]);
     assert.equal(await locks.countDocuments(),0);
+
+    const next=operation('next'), later=operation('later');
+    await operations.insertMany([next,later]);
+    dto.visitsLeft=1;
+    const balance={read:job=>provider.read(job),adjust:intent=>provider.adjust(intent)};
+    const execute=key=>runSubscriptionVisitJob({operations,locks,provider:balance,operationKey:key});
+    assert.equal((await execute(next._id)).state,'DEBIT_CONFIRMED');
+    await cancel({operations},next._id);
+    assert.equal((await execute(later._id)).state,'PRECHECK_REQUIRED');
+    assert.equal((await operations.findOne({_id:later._id})).lk1.visitJob.revision,1);
+    assert.equal(await locks.countDocuments(),0);
+    assert.equal((await execute(next._id)).state,'RETURN_CONFIRMED');
+    await Promise.all(Array.from({length:8},()=>execute(later._id)));
+    assert.deepEqual(deltas,[-1,1,-1,1,-1]);
+    assert.equal(await locks.countDocuments(),0);
+    assert.equal(dto.visitsLeft,0);
   });
 
 const externalProof = job => ({source:'VIVA_BOOKING_READBACK',operationId:`viva-cancel:${job.bookingId}`,
@@ -261,4 +277,113 @@ test('cancellation winning during subscription precheck prevents stale debit cla
   const f=fixture();f.provider.read=async()=>{await cancel(f);return snapshot();};
   assert.equal((await f.run()).state,'RETRY_STORE');assert.equal(f.writes.length,0);
   assert.equal((await f.run()).state,'RELEASED');
+});
+for (const order of ['return first','debit first','overlap']) {
+  test('last visit, ' + order + ' allows exactly one return before the next debit', async () => {
+    const a=operation(), b=operation('b');
+    b.serviceDate=b.lk1.decision.gameMinutes.localDate='2026-09-24';
+    b.exerciseId=b.lk1.target.eventId='fixture-next-day';
+    delete b.lk1.visitJob;
+    b.lk1.visitJob=lifecycle.createSubscriptionVisitJob(b,now());
+    const f=fixture([a,b]);
+    f.dto.visitsLeft=1; f.dto.visitsTotal=10;
+    assert.equal((await f.run()).state,'DEBIT_CONFIRMED');
+    await cancel(f);
+    if (order !== 'return first') {
+      const read=f.provider.read;
+      if (order==='overlap') f.provider.read=async () => {
+        assert.equal((await f.run()).state,'BUSY');
+        return read();
+      };
+      assert.equal((await f.run(b._id)).state,'PRECHECK_REQUIRED');
+      f.provider.read=read;
+      assert.equal(f.locks.rows.length,0);
+      assert.equal(f.operations.rows[1].lk1.visitJob.revision,1);
+      assert.ok(f.operations.rows[1].lk1.visitNextCheckAt);
+    }
+    assert.equal((await f.run()).state,'RETURN_CONFIRMED');
+    assert.equal((await f.run(b._id)).state,'DEBIT_CONFIRMED');
+    assert.deepEqual(f.writes.map(w=>w.body.value),[-1,1,-1]);
+    assert.equal(f.dto.visitsLeft,0);
+  });
+}
+
+test('failed precheck fences a stale reader and cleanup recovers a lost unlock', async () => {
+  const f=fixture(), read=f.provider.read;
+  const remove=f.locks.deleteOne.bind(f.locks);
+  f.provider.read=async () => {
+    const stale=await read();
+    f.provider.read=async () => { throw Error('unavailable'); };
+    f.locks.deleteOne=async () => { throw Error('crash'); };
+    await assert.rejects(f.run(),/crash/);
+    f.locks.deleteOne=remove;
+    assert.equal(f.locks.rows.length,1);
+    await cleanupConfirmedVisitLocks(f);
+    assert.equal(f.locks.rows.length,0);
+    return stale;
+  };
+  assert.equal((await f.run()).state,'RETRY_STORE');
+  assert.equal(f.writes.length,0);
+  f.provider.read=read;
+  assert.equal((await f.run()).state,'DEBIT_CONFIRMED');
+  assert.equal(f.writes.length,1);
+});
+
+test('precheck loser cannot unlock a concurrent uncertain PUT',async()=>{
+  const f=fixture([operation(),operation('b')]), read=f.provider.read;
+  f.provider.read=async()=>{
+    f.provider.read=read;
+    f.provider.adjust=async intent=>{f.writes.push(intent);throw Error('timeout');};
+    assert.equal((await f.run()).state,'MANUAL_REVIEW');
+    throw Error('stale failed read');
+  };
+  assert.equal((await f.run()).state,'RETRY_STORE');
+  await cleanupConfirmedVisitLocks(f);
+  assert.equal((await f.run('fixture-op-b')).state,'BUSY');
+  assert.equal(f.writes.length,1);
+});
+
+test('a stale debit behind 100 unresolved rows can yield to another operation on collision',async()=>{
+  const f=fixture([operation(),operation('b')]);
+  const read=f.provider.read, remove=f.locks.deleteOne.bind(f.locks);
+  f.provider.read=async()=>{throw Error('offline');};
+  f.locks.deleteOne=async()=>{throw Error('crash');};
+  await assert.rejects(f.run(),/crash/);
+  f.provider.read=read;
+  f.locks.deleteOne=remove;
+  for(let i=0;i<100;i++) f.locks.rows.unshift({_id:'other-'+i,operationKey:'unknown-'+i});
+  await cleanupConfirmedVisitLocks(f);
+  assert.equal(f.locks.rows.length,101);
+  assert.equal((await f.run('fixture-op-b')).state,'BUSY');
+  assert.equal(f.locks.rows.length,100);
+  assert.equal((await f.run('fixture-op-b')).state,'DEBIT_CONFIRMED');
+  assert.equal(f.writes.length,1);
+});
+
+test('legacy pending lock upgrades only for its owner and never hides a sent mutation',async()=>{
+  const f=fixture([operation(),operation('b')]);
+  f.locks.rows.push({_id:'subscription-visit-lock:["fixture","fixture-actor","fixture-sub"]',
+    operationKey:'fixture-op-a',jobId:'subscription-visit:fixture-op-a',leg:'DEBIT'});
+  f.dto.visitsLeft=0;
+  assert.equal((await f.run('fixture-op-b')).state,'BUSY');
+  assert.equal(f.locks.rows.length,1);
+  assert.equal((await f.run()).state,'PRECHECK_REQUIRED');
+  assert.equal(f.locks.rows.length,0);
+  assert.equal(f.writes.length,0);
+});
+
+test('late unlock cannot release a newer debit generation',async()=>{
+  const f=fixture(), read=f.provider.read, remove=f.locks.deleteOne.bind(f.locks);
+  f.provider.read=async()=>{throw Error('timeout');};
+  f.locks.deleteOne=async q=>{
+    f.locks.deleteOne=remove;
+    await cleanupConfirmedVisitLocks(f);
+    f.provider.read=read;
+    f.provider.adjust=async()=>{throw Error('unknown');};
+    assert.equal((await f.run()).state,'MANUAL_REVIEW');
+    return remove(q);
+  };
+  assert.equal((await f.run()).state,'PRECHECK_REQUIRED');
+  assert.equal(f.locks.rows.length,1);
+  assert.equal(f.locks.rows[0].debitRevision,1);
 });
