@@ -123,6 +123,14 @@ initialization can supersede a pending row between sends. New players may still
 briefly wait for an actual personal-rating write/send; they no longer wait for
 community table recalculation. Existing canonical rosters never wait for either.
 
+The incremental worker also checks settled FPR results before acquiring the
+personal-rating lock. It reuses that read-only result only if the preview found
+no writes, the FPR sources still match, the legacy tournament pass made no
+player projections, and no canonical player state was updated during the
+preview. A changed input, a timed-out preview, or any planned write uses the
+regular locked pass. Full safety runs always use the locked pass. The incremental
+job scans the FPR player histories again on its next run.
+
 Release this change as a coordinated worker + helper update from clean, pushed
 source. Keep scheduled jobs quiescent during the guarded worker `current` switch;
 verify the original data lock and schedule lock are both free before switching.

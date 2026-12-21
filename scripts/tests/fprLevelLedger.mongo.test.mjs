@@ -8,10 +8,70 @@ import { loadFprLevelContext, buildFprPlayerPlan, applyFprPlayerPlan, processFpr
 import { readFprLevelIdentityHistory } from '../lib/fprLevelIdentity.mjs';
 import { loadIdentityEvents } from '../game_result_rating_worker.mjs';
 import { replayPlayerRatingEvents } from '../../src/services/player-rating/ledger.ts';
-import { loadEventsForIdentity, projectIdentityState, processTournamentLedger } from '../rating_worker.mjs';
+import { loadEventsForIdentity, projectIdentityState, processTournamentLedger, processTournamentRatingLedgers } from '../rating_worker.mjs';
 const uri = process.env.FPR_LEVEL_TEST_MONGO_URI;
 const now = '2026-11-05T10:00:00.000Z';
 const config = { enabled: true, unratedStartLevel: 1 };
+
+test('incremental FPR applies actual writes under lock and reuses a settled read-only scan',
+  { skip: uri ? false : 'Run scripts/run_fpr_level_mongo_tests.mjs', timeout: 60000 }, async () => {
+    assert.match(uri, /^mongodb:\/\/127\.0\.0\.1:\d+\//);
+    const client = new MongoClient(uri);
+    const db = client.db(`test_fpr_noop_${crypto.randomBytes(8).toString('hex')}`);
+    const state = ratingFixture(8, 7);
+    let locked = false;
+    const phases = [];
+    const writes = [];
+    const observed = { collection(name) {
+      return new Proxy(db.collection(name), { get(target, property) {
+        const method = target[property];
+        if (property === 'find') return (query, options) => {
+          if (options?.projection?.['player.clientId']) phases.push(locked);
+          return method.call(target, query, options);
+        };
+        if (['bulkWrite', 'insertOne', 'updateOne', 'updateMany'].includes(property)) return (...args) => {
+          assert.ok(locked, `Write outside the worker lock: ${name}.${property}`);
+          writes.push(name);
+          return method.apply(target, args);
+        };
+        return typeof method === 'function' ? method.bind(target) : method;
+      } });
+    } };
+    const withDataLock = async operation => {
+      assert.equal(locked, false);
+      locked = true;
+      try { return await operation(); } finally { locked = false; }
+    };
+    const options = { config, mode: 'incremental', dryRun: false, nowIso: now, sinceIso: now, notBeforeIso: '2026-10-01T00:00:00.000Z' };
+    try {
+      await client.connect();
+      await db.collection('player_rating_state').createIndex({ playerKey: 1 }, { unique: true });
+      await db.collection('rating_events').createIndex({ idempotencyKey: 1 }, { unique: true });
+      await db.collection('tournaments').insertOne({
+        _id: 'synthetic-noop', tournamentId: state.tournamentId, tournamentType: 'fpr_6x25',
+        participants: state.players, updatedAt: now,
+        ...fprProjection(state, { sourceExerciseId: state.communityRating.sourceExerciseId }),
+      });
+
+      const applied = await processTournamentRatingLedgers(observed, client, options, withDataLock);
+      assert.deepEqual(phases, [false, true]);
+      assert.ok(applied.fprLedger.events > 0);
+      const events = await db.collection('rating_events').countDocuments();
+      assert.equal(applied.fprLedger.events, events);
+      assert.ok(writes.includes('player_rating_state'));
+
+      phases.length = 0;
+      writes.length = 0;
+      const settled = await processTournamentRatingLedgers(observed, client, options, withDataLock);
+      assert.deepEqual(phases, [false]);
+      assert.deepEqual(writes, []);
+      assert.equal(settled.fprLedger.events, 0);
+      assert.equal(settled.fprLedger.resultsProjection.updated, 0);
+      assert.equal(await db.collection('rating_events').countDocuments(), events);
+    } finally {
+      try { await db.dropDatabase(); } finally { await client.close(); }
+    }
+  });
 
 test('isolated replica-set: atomic apply, retry, CAS drift, rollback, later game and fresh provider frontier',
   { skip: uri ? false : 'Run scripts/run_fpr_level_mongo_tests.mjs', timeout: 60000 }, async () => {
