@@ -27,7 +27,8 @@ export async function read(
   productId: string,
   token: string,
   resume: boolean,
-  current: () => boolean
+  current: () => boolean,
+  allowArchiveLookup = false
 ): Promise<Result> {
   if (!current() || IS_DEV_RELEASE_CHANNEL) return retry;
   const controller = new AbortController();
@@ -44,6 +45,28 @@ export async function read(
     });
     if (!current() || response.status !== 200) return retry;
     const r = await response.json();
+    // A manually reconciled attempt has no Viva ID. Only its archived owner receipt
+    // can release the exact pending pair. Never infer closure from an HTTP failure.
+    if (allowArchiveLookup && current() && r?.state === 'unavailable' && Object.keys(r).length === 1
+      && input.offer === 'friendship' && input.transactionId === undefined
+      && input.paymentRef?.startsWith('zero-') && uuid(input.paymentRef.slice(5))
+      && input.amountMinor !== undefined && Number.isSafeInteger(input.amountMinor) && input.amountMinor > 0) {
+      const result = await apiConfirmTournamentSubscriptionPurchase(input.paymentRef, {
+        counterKey: 'friendship', planType: 'friendship',
+      });
+      const sale = result.data;
+      const proof = sale?.checkoutReset as Record<string, unknown> | undefined;
+      if (current() && !result.error && sale?.paymentRef === input.paymentRef && sale.counterKey === 'friendship'
+        && sale.status === 'FAILED' && sale.failed === true && sale.paid === false
+        && sale.paymentUrl === null && sale.transactionId === null
+        && proof?.version === 1 && proof.state === 'VERIFIED_NO_INVOICE'
+        && proof.paymentRef === input.paymentRef && proof.productId === productId
+        && proof.amountMinor === input.amountMinor && typeof proof.verifiedAt === 'string'
+        && Date.parse(proof.verifiedAt) <= Date.now()) {
+        return { status: 'restart', message: 'Счёт не был создан. Введите промокод и подтвердите покупку заново.' };
+      }
+      return retry;
+    }
     if (
       !current() ||
       r?.version !== 1 ||

@@ -223,7 +223,11 @@ export async function recoverInvoice(
           ...(key === 'friendship' ? { paymentRef: shared.paymentRef } : {}),
         };
       }
-      const result = await read(input, productId, token, resume && rows.length <= 1, current);
+      const allowArchiveLookup = key === 'friendship' && !rows.length && attempt?.state === 'pending'
+        && attempt.ownerBinding === own && Object.keys(attempt).length === 5 && attempt.transactionId === undefined
+        && shared?.kind === 'ordinary' && shared.paymentRef === attempt.paymentRef && shared.annual === false
+        && shared.counterKey === 'friendship' && Object.keys(shared).length === 4;
+      const result = await read(input, productId, token, resume && rows.length <= 1, current, allowArchiveLookup);
       if (!current()) return retry;
       if (legacyRaPair && result.status === 'active') {
         return { status: 'pending', message: 'Предыдущий счёт РА ещё действует. Проверьте статус позже или обратитесь в поддержку.' };
