@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { letoPayment } from '../lib/trkLetoPayment.mjs';
 import { preparePaid, preview } from '../prepare_trk_leto_paid.mjs';
-import { booking, product } from '../prepare_trk_leto.mjs';
+import { preparePiter } from '../prepare_trk_leto_piter_visit.mjs';
+import { booking, evaluators, product } from '../prepare_trk_leto.mjs';
 
 const api = letoPayment();
 const fixtureId = n => '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
@@ -266,6 +267,17 @@ function purchase(changes={},enabled=true,body={}) {
   assert.fail('Unexpected retry');
 }
 
+test('Leto checkout accepts the complete Piter extension and rejects either half alone', () => {
+  const availableDirections = [{id:5550}, ...terms.availableDirections];
+  const availableTypes = [{id:1013}, ...terms.availableTypes];
+  const extended = {availableDirections, availableTypes};
+  assert.equal(purchase({product:extended, adminProduct:extended}).calls.length, 1);
+  for (const product of [{availableTypes}, {availableDirections},
+    {...extended, availableDirections:[{id:5551}, ...terms.availableDirections]}]) {
+    assert.equal(purchase({product}).calls.length, 0);
+  }
+});
+
 test('Closed checkout does no work. Only an authenticated network WIDGET order can release the exact bank URL',()=>{
   const closed=purchase({},false);
   assert.equal(closed.response.payload.providerAttempted,false);
@@ -390,3 +402,94 @@ test('Recovery binds one unpaid order without a second create. A status check ne
   const result=purchase({...changes,detail:expiredBill},true,{action:'status'});
   assert.equal(result.calls.length,0);assert.equal(result.response.payload.state,'INVOICE_EXPIRED');
 });
+
+test('Piter preview, daily lock, Viva method and confirmed booking agree on one visit or 50%',
+  { skip: !process.env.TRK_LETO_PITER_SOURCE }, () => {
+    const { candidateBytes } = preparePiter(fs.readFileSync(process.env.TRK_LETO_PITER_SOURCE));
+    const nodes = new Map(JSON.parse(candidateBytes).map(n => [n.id, n]));
+    const rules = JSON.parse(nodes.get(booking[0]).initialize.split('const lk1DesiredPlanRules = ')[1].split(';')[0]);
+    const globals = new Map([['subscriptions_lk1_plan_rules', rules], ['vivacrm_access_token', 'synthetic'],
+      ['vivacrm_token_expires_at', now + 60000], ['TOURNAMENT_OWNER_API_BASE', 'https://fixture.invalid/api'],
+      ['TOURNAMENT_OWNER_INTEGRATION_TOKEN', 'synthetic']]);
+    class Clock extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+      static now() { return now; }
+    }
+    const run = (name, msg) => new Function('msg', 'node', 'global', 'env', 'flow', 'context', 'Date',
+      'tournamentOwnerUrl', nodes.get(name).func)(msg, { warn() {}, status() {}, error() {} },
+      globals, globals, globals, globals, Clock, { URL });
+    const proof = api.confirm(identity, id, api.instance(identity, id, page, now), tx, now);
+    const live = { ...right, productId: product, purchaseDate: '2030-01-02', hasTypeLimitation: true,
+      hasDirectionLimitation: true, availableDirections: ['5550', '4588', '7291', '7608', '7610'].map(id => ({ id })),
+      availableTypes: ['839', '1013', '1613', '2349'].map(id => ({ id })) };
+    const exercise = { id: fixtureId(30), studio: { id: fixtureId(80) }, room: { id: fixtureId(31) },
+      timeFrom: '2030-01-08T19:30:00+03:00', timeTo: '2030-01-08T21:00:00+03:00',
+      type: { id: 1013 }, direction: { id: 5550 }, availableClientSubscriptions: [] };
+    const price = { id: fixtureId(32), cost: 200000, type: 'SERVICE', exerciseId: exercise.id };
+    for (const mode of ['visit', 'used', 'lost', 'stale']) {
+      const prior = mode === 'used' || mode === 'stale' ? [{ id: fixtureId(42), clientSubscriptionId: id,
+        paymentType: 'SUBSCRIPTION', exercise: { ...exercise, id: fixtureId(43), direction: { id: 7610 },
+          type: { id: 2349 }, timeFrom: '2030-01-08T10:00:00+03:00', timeTo: '2030-01-08T11:00:00+03:00' } }] : [];
+      const ctx = { tenantKey, actorClientId: actor, startedAt: now, step: 'next', eventCategory: 'TOURNAMENT',
+        target: { startsAt: exercise.timeFrom, durationMinutes: 90, stationId: exercise.studio.id, roomId: exercise.room.id },
+        exerciseId: exercise.id, exercise, metadata: { [id]: identity }, catalog: { [product]: 'fixture' },
+        requestedIds: [id], pending: [id], quotes: [], letoProofs: { [id]: proof }, basePriceMinor: price.cost,
+        priceProductId: price.id, operations: [], activeBookings: [], bookings: prior,
+        ruleProductIds: [product], subscriptions: { [id]: live } };
+      const request = { _subscriptionPricePreview: ctx, _msgid: 'synthetic' };
+      run(preview, request);
+      run(evaluators[2], request);
+      run(preview, request);
+      const [quote] = ctx.quotes;
+      assert.deepEqual([quote.status, quote.amountMinor, quote.discountPercent],
+        prior.length ? ['AVAILABLE', 100000, 50] : ['AVAILABLE', 0, 100]);
+      for (const [index, route] of booking.entries()) {
+        const c = { actorClientId: actor, tenantKey, clientSubscriptionId: id, startedAt: now, caller: 'http',
+          action: 'book', step: 'exercise', lk1ProductIdentity: { ...identity }, letoProof: proof, exerciseId: exercise.id,
+          operationId: fixtureId(34), authHeader: 'Bearer synthetic', expectedTournamentDiscount: {
+            basePriceMinor: price.cost, amountMinor: mode === 'stale' ? 0 : quote.amountMinor, productId: price.id,
+            startsAt: exercise.timeFrom, durationMinutes: 90, discountPercent: mode === 'stale' ? 100 : quote.discountPercent } };
+        const msg = { _subscriptionBooking: c, _msgid: 'synthetic', req: { headers: {}, method: 'POST', body: {} } };
+        const update = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null };
+        const booked = { id: fixtureId(50), clientId: actor, exerciseId: exercise.id, exercise,
+          ...(prior.length ? { paymentType: 'ON_PLACE' } : { paymentType: 'SUBSCRIPTION', clientSubscriptionId: id }) };
+        let guard, accepted = false, writes = 0;
+        for (let i = 0; i < 45; i++) {
+          const selected = mode === 'lost' && accepted ? { ...live, availableDirections: live.availableDirections.slice(1) } : live;
+          const responses = { exercise, lk1_money_owned_subscriptions: { ...page, content: [selected] }, lk1_event_tariff: [price],
+            lk1_operation_find: [], active_bookings: empty, history_bookings: prior.length ? { ...page, content: prior } : empty,
+            lk1_usage_operations: [], lk1_policy_decision: null, operation_insert: { acknowledged: true, insertedId: c.operationKey },
+            lk1_free_cancel_booking_gate: [], lk1_daily_visit_claim: update, lk1_daily_visit_read: [guard],
+            tournament_admission: { schemaVersion: 1, state: 'ADMITTED', actorClientId: actor, exerciseId: exercise.id,
+              requestOperationId: c.operationId, clientSubscriptionId: id, operationId: fixtureId(38) },
+            operation_preaccept: update, exercise_recheck: exercise, product_owned_recheck: { ...page, content: [selected] },
+            leto_instances: page, leto_transaction: tx, tournament_dispatch_saved: update, booking_create: booked,
+            operation_accept: update, confirmation_bookings: { ...page, content: [booked] }, operation_confirm: update,
+            tournament_completion: { state: 'COMPLETED', requestOperationId: c.operationId, bookingId: booked.id } };
+          const step = c.step;
+          assert(Object.hasOwn(responses, step), step);
+          if (step === 'operation_preaccept') accepted = true;
+          if (step === 'lk1_daily_visit_claim') guard = { ...msg.payload[0], ...msg.payload[1].$setOnInsert };
+          if (step === 'booking_create') {
+            writes++;
+            assert.equal(msg.payload.paymentType, booked.paymentType);
+            assert.equal(msg.payload.clientSubscriptionId, booked.clientSubscriptionId);
+          }
+          Object.assign(msg, { statusCode: 200, payload: responses[step], responseUrl: msg.url });
+          if (step === 'lk1_policy_decision') run(evaluators[index], msg);
+          run(route, msg);
+          if (c.step === step || ['tournament_abort_saved', 'lk1_tournament_payment_products'].includes(c.step)) break;
+        }
+        assert.equal(writes, ['stale', 'lost'].includes(mode) ? 0 : 1);
+        assert.equal(!!guard, !prior.length);
+        if (mode === 'visit') {
+          assert.deepEqual([msg.payload.state, msg.payload.toPayMinor, msg.payload.subscriptionVisitCount], ['CONFIRMED', 0, 1]);
+        } else if (mode === 'used') {
+          assert.equal(c.step, 'lk1_tournament_payment_products');
+          assert.equal(c.lk1.decision.subscriptionVisitCount, 0);
+        } else if (mode === 'stale') assert.equal(msg.statusCode, 409);
+        else if (index === 0) assert.equal(c.step, 'tournament_abort_saved');
+        else assert.equal(msg.statusCode, 202);
+      }
+    }
+  });

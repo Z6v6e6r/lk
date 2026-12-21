@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { BUNDLE_FILES, verifyBundle } from './lk1_unpaid_cancel_service/verify_bundle.mjs';
 import { sha256 } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
 import { before as paidSource, preparePaid } from './prepare_trk_leto_paid.mjs';
+import { preparePiter, piterSource } from './prepare_trk_leto_piter_visit.mjs';
 import { prepareNetwork, networkSource } from './prepare_trk_leto_network.mjs';
 import { prepareSpecial, specialSource } from './prepare_trk_leto_special.mjs';
 import { booking, prepare } from './prepare_trk_leto.mjs';
@@ -15,7 +16,8 @@ export function rebind(before, manifestSha, live, sourceSha, candidate, commit, 
   assert.match(manifestSha, /^[a-f0-9]{64}$/);
   assert.match(commit, /^[a-f0-9]{40}$/);
   verifyBundle(before, { expectedManifestSha: manifestSha });
-  const expected = sourceSha === networkSource ? prepareNetwork(live)
+  const expected = sourceSha === piterSource ? preparePiter(live)
+    : sourceSha === networkSource ? prepareNetwork(live)
     : sourceSha === specialSource ? prepareSpecial(live)
     : sourceSha === paidSource ? preparePaid(live) : prepare(live, sourceSha);
   assert(candidate.equals(expected.candidateBytes), 'Graph mismatch');

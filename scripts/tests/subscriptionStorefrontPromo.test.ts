@@ -1022,6 +1022,12 @@ test('TRK Leto synthetic activation uses the exact network product and refuses f
   assert.equal(f.adapter.resolveZeroOffer(offer.key)?.liveProductId, offer.productId);
   assert.equal(f.adapter.resolveZeroOffer('trk-leto-year'), null);
   assert.equal(f.adapter.parseZeroLiveProductQuote(product, offer.key).priceMinor, 680000);
+  const availableDirections = [4588, 5550, 7291, 7608, 7610].map(id => ({ id }));
+  const availableTypes = [839, 1013, 1613, 2349].map(id => ({ id }));
+  const extended = { ...product, availableDirections, availableTypes };
+  assert.equal(f.adapter.parseZeroLiveProductQuote(extended, offer.key).priceMinor, 680000);
+  assert.throws(() => f.adapter.parseZeroLiveProductQuote({ ...product, availableDirections }, offer.key));
+  assert.throws(() => f.adapter.parseZeroLiveProductQuote({ ...product, availableTypes }, offer.key));
   for (const change of [{ currency: 'USD' }, { id: storefrontCatalog.VSK_PRODUCT_ID }, { showToUser: false }, { cost: 6800 },
     { discountPrice: 1 }, { hasStudioLimitation: true }, { activationDays: 1 }, { visits: 29 },
     { availableTypes: [{ id: 2349 }] }, ...[6975, 6977, 7609, 4588].map(direction =>

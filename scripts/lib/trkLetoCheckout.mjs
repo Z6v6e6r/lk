@@ -207,14 +207,17 @@ export function letoCheckout(msg, global, nodeCrypto, nodeUrl, api, enabled) {
     case 'product': {
       const scope = (rows,ids) => Array.isArray(rows) && rows.length === ids.length
         && ids.every(id=>rows.some(row=>row?.id===id));
+      const originalScope = scope(data.availableDirections,[4588,7291,7608,7610])
+        && scope(data.availableTypes,[839,1613,2349]);
+      const piterScope = scope(data.availableDirections,[4588,5550,7291,7608,7610])
+        && scope(data.availableTypes,[839,1013,1613,2349]);
       if (data.onlyInternalSale===true || data.showToUser===false || exact([data.id,data.uuid,data.productId])!==product || data.cost!==amount
         || !same(amount,data.discountPrice) || !same('RUB',data.currency) || data.visits!==30
         || data.activationDays!==0 || data.validityDays!==30 || data.validityMonths!==null || data.freezingDays!==0
         || data.renewalAvailable!==false || data.variant!=='BY_VISITS' || data.appliesTo!=='BOOKING'
         || data.hasStudioLimitation!==false || data.hasDirectionLimitation!==true || data.hasTypeLimitation!==true
         || data.hasDayLimitation!==false || data.hasDayTimeLimitation!==false || data.hasTimeRangeLimitation!==false
-        || data.timeLimitation!=='NONE' || !scope(data.availableDirections,[4588,7291,7608,7610])
-        || !scope(data.availableTypes,[839,1613,2349])) return refuse();
+        || data.timeLimitation!=='NONE' || !(originalScope || piterScope)) return refuse();
       return send(state,'adminProduct','/api/v1/products/subscriptions/'+product);
     }
     case 'adminProduct': {
