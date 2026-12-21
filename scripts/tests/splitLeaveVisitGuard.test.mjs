@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { beginVisitCheck, checkLeaveVisits, leaveEvidence, routeVisitLookup } from '../lib/splitLeaveVisitGuard.mjs';
+import { beginVisitCheck, checkLeaveVisits, fullVisitReturn, leaveEvidence, routeVisitLookup } from '../lib/splitLeaveVisitGuard.mjs';
 import { composeSplitLeaveVisitGuard } from '../lib/splitLeaveVisitRelease.mjs';
 
 const context = extra => ({
@@ -149,6 +149,10 @@ test('the exact live graph keeps refund priority, excludes concurrent claims and
     assert.equal(provider(msg, globals)[0].method, 'GET');
     const reply = payload => provider({ ...msg, statusCode: 200, payload }, globals);
     assert.equal(reply([{ ...active, count: 2 }])[0].method, 'GET');
+    const changed = structuredClone(msg);
+    changed.payload = { cancellationOptions: { ...service.cancellationOptions, money: { available: true } } };
+    changed.statusCode = 200;
+    assert.equal(provider(changed, globals)[1].statusCode, 409);
     assert.equal(reply(service)[0].method, 'GET');
     for (const backgroundStartedRecovery of [true, false]) {
       const snapshot = structuredClone(msg);
@@ -159,3 +163,20 @@ test('the exact live graph keeps refund priority, excludes concurrent claims and
     }
     assert.equal(reply([owner])[0].method, 'DELETE');
   });
+
+test('two cancellations require two returns even if both saw the same balance', () => {
+  const ctx = context({ initialBookingIds: ['one', 'two'], clientSubscriptionId: 'pass',
+    requestedRefundMethod: 'SERVICE', step: 'verify_subscription_return' });
+  const checks = ctx.initialBookingIds.map(bookingId => ({
+    bookingId, visitsLeftBefore: 8, clientSubscriptionId: 'pass', expectedReturnCount: 1,
+  }));
+  for (const [proof, visitsLeft, expected] of [[checks, 9, false], [checks, 10, true],
+    [checks.slice(1), 10, false], [[checks[0], checks[0]], 10, false]]) {
+    assert.equal(fullVisitReturn(ctx, proof, visitsLeft), expected);
+    if (graph) {
+      const current = { ...ctx, subscriptionReturnChecks: proof };
+      provider({ _splitLeaveCtx: current, statusCode: 200, payload: [{ ...owner, bookings: [], visitsLeft }] }, globals);
+      assert.equal(current.subscriptionReturnState, expected ? 'RETURN_VERIFIED' : 'RETURN_PENDING');
+    }
+  }
+});

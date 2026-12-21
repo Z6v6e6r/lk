@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { buildExactGraphContract, validateReviewedFlowContract } from '../nodered_reviewed_flow_deploy/runtime_contract.mjs';
-import { beginVisitCheck, routeVisitLookup, leaveEvidence, checkLeaveVisits } from './splitLeaveVisitGuard.mjs';
+import { beginVisitCheck, routeVisitLookup, fullVisitReturn, leaveEvidence, checkLeaveVisits } from './splitLeaveVisitGuard.mjs';
 
 export function composeSplitLeaveVisitGuard(liveBytes) {
   if (createHash('sha256').update(liveBytes).digest('hex') !== 'e7dce48be2be9f54ac99666623323d7668fa1bf1090da0d1dfce33a3db2fb809') {
@@ -47,6 +47,7 @@ if (admission === 'reject') {
   before(route, 'ctx.clientSubscriptionId = operation.clientSubscriptionId', `
 if (['SELF', 'STAFF_TARGET'].includes(ctx.mode) && operation.claimToken !== ctx.claimToken) {
   // A concurrent upsert or replay must hydrate from the winning record only.
+  delete ctx.autoVisitMethods;
   ctx.clientSubscriptionId = null;
   ctx.subscriptionVisitCount = null;
 }`);
@@ -66,6 +67,26 @@ if (ctx?.visitLookup === true) {
   if (ctx.mode !== 'ORGANIZER_TARGET' && !evidence.validSubscription(msg.payload,
     ctx.currentBookingId, expectedReturnCount, clientSubscriptionId)) {
     return fail(ctx, 409, 'CONFLICT', 'Не подтверждены данные списания по абонементу');
+  }`);
+  before(provider, '  ctx.currentRefundMethod = selected.refundMethod;', `
+  if (ctx.autoVisitMethods && usesEndUser(ctx)) {
+    const expected = ctx.autoVisitMethods.find(item => item.id === bookingId);
+    if (!expected || expected.method !== resolveOptions(msg.payload, null)?.refundMethod
+      || expected.method !== selected.refundMethod) {
+      return fail(ctx, 409, 'CONFLICT', 'Изменился способ возврата по записи');
+    }
+  }`);
+  before(provider, '  if (asArray(ctx.subscriptionReturnChecks).length > 0) {', `
+  if (ctx.mode !== 'ORGANIZER_TARGET' && ctx.requestedRefundMethod === 'SERVICE'
+    && asArray(ctx.initialBookingIds).length > 1 && !asArray(ctx.subscriptionReturnChecks).length) {
+    return markReturnPendingAndApply(ctx, 'subscription_return_baseline_missing');
+  }`);
+  before(provider, '  const verified = checks.every((check) => {', `
+  if (ctx.mode !== 'ORGANIZER_TARGET' && ctx.requestedRefundMethod === 'SERVICE'
+    && asArray(ctx.initialBookingIds).length > 1
+    && !(${fullVisitReturn})(ctx, checks,
+      subscriptionVisitsLeft(exactSubscriptionRow(msg.payload, ctx.clientSubscriptionId)))) {
+    return markReturnPendingAndApply(ctx, 'subscription_return_not_observed');
   }`);
   insert(provider, 6, start, 'if (ctx.localReconciliation && !["start_verify_active"', `
 const evidence = (${leaveEvidence})(ctx, {

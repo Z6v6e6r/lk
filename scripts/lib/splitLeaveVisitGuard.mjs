@@ -110,6 +110,7 @@ export function checkLeaveVisits(ctx, msg, api) {
       return get('options', optionsUrl(state.seats[state.index].id), ctx.upstreamAuthHeader);
     }
     clean();
+    if (!state.requested) ctx.autoVisitMethods = state.seats.map(s => ({ id: s.id, method: s.method }));
     delete ctx.visitCheck;
     ctx.visitAdmission = { key: ctx.operationKey, version: ctx.membershipVersion,
       target: ctx.targetClientId, exercise: ctx.exerciseId, ids: [...ids] };
@@ -146,6 +147,9 @@ export function checkLeaveVisits(ctx, msg, api) {
     if (ids.length === 1) ctx.requestedRefundMethod = seat.method;
     if (state.index && (seat.method === 'SERVICE') !== (state.seats[0].method === 'SERVICE')) return stop(true);
     if (selected.refundMethod !== 'SERVICE') {
+      if (ctx.subscriptionVisitCount && (!seat.eligible
+        || (seat.visits != null && seat.visits !== ctx.subscriptionVisitCount))) return stop();
+      if (ctx.clientSubscriptionId && !consistent(ctx.clientSubscriptionId, seat.subscription)) return stop();
       state.index++;
       return next();
     }
@@ -167,4 +171,23 @@ export function checkLeaveVisits(ctx, msg, api) {
   ctx.clientSubscriptionId = instance;
   state.index++;
   return next();
+}
+
+// A delayed balance update can make consecutive snapshots identical. One
+// increase cannot prove two returns, even if both bookings disappeared.
+export function fullVisitReturn(ctx, checks, visitsLeft) {
+  const ids = ctx.initialBookingIds;
+  if (checks.length !== ids.length || new Set(ids).size !== ids.length || !ctx.clientSubscriptionId) return false;
+  const before = checks[0]?.visitsLeftBefore;
+  if (!Number.isSafeInteger(before) || before < 0 || !Number.isSafeInteger(visitsLeft)) return false;
+  let required = before;
+  for (const id of ids) {
+    const matches = checks.filter(check => check?.bookingId === id);
+    if (matches.length !== 1) return false;
+    const check = matches[0];
+    if (check.clientSubscriptionId !== ctx.clientSubscriptionId
+      || !Number.isSafeInteger(check.expectedReturnCount) || check.expectedReturnCount < 1) return false;
+    required += check.expectedReturnCount;
+  }
+  return Number.isSafeInteger(required) && visitsLeft >= required;
 }
