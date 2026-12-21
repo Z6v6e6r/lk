@@ -30,6 +30,7 @@ import {
   type UserProfileType,
 } from "../../utils/apiClient";
 import { CABINET_URL, CLUB_ON_SITE_BOOKING, LEGACY_ROSTER_BRIDGE_ENABLED } from "../../consts/api_config";
+import { JOIN_CHANGED, newSplitJoinError } from "./splitJoinPayment";
 import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
@@ -1463,6 +1464,11 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return;
       }
 
+      if (target === "join" && (actualGame.id !== game.id || (isSplitPaymentGame(game) && (freshRecordResult.error || !freshRecordResult.data)))) {
+        setSubmitting(null);
+        setDecisionError("Условия игры изменились. Обновите карточку.");
+        return;
+      }
       const existingSplitPayment = isSplitPaymentGame(actualGame)
         ? findMySplitPayment(actualGame, profile)
         : null;
@@ -1497,6 +1503,15 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         setSubmitting(null);
         window.location.href = buildCabinetGameUrl(cabinetUrl, actualGame.id);
         return;
+      }
+
+      if (target === "join" && (isSplitPaymentGame(game) || isSplitPaymentGame(actualGame))) {
+        const joinError = newSplitJoinError(game, freshRecordResult.error ? null : freshRecordResult.data);
+        if (joinError || !isSplitPaymentGame(game) || !isSplitPaymentGame(actualGame)) {
+          setSubmitting(null);
+          setDecisionError(joinError || JOIN_CHANGED);
+          return;
+        }
       }
 
       if (!await checkLevel(actualGame, profile.id)) { setSubmitting(null); return; }
@@ -1561,6 +1576,11 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           return;
         }
 
+        if (!session || session !== readAuthToken() || !loadedSessionCurrent.current()) {
+          setDecisionError("Сеанс изменился. Обновите страницу.");
+          setSubmitting(null);
+          return;
+        }
         const currentPeriod = zavidovoPeriod(actualGame.booking?.studioId, actualGame.booking?.date);
         if (currentPeriod !== period || currentPeriod === "closed" || (opening
           && (explicitSplitPaymentMode !== "one_time" || !resolvedSplitOrdinaryShareAmount))) {
@@ -1581,12 +1601,24 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             setDecisionError(reservation.error?.message || "Не удалось зарезервировать место перед оплатой");
             return;
           }
-          const reservedRecord = await apiFetchPadelGameRecord(actualGame.id);
-          if (reservedRecord.data) {
-            actualGame = reservedRecord.data;
+          const reservedRecord = await apiFetchPadelGameRecord(actualGame.id, { retries: 0, cache: "no-store" });
+          if (!reservedRecord.error && reservedRecord.data?.id === actualGame.id
+            && loadedSessionCurrent.current() && session === readAuthToken() && findMySplitPayment(reservedRecord.data, profile)) {
             setGame(reservedRecord.data);
-            notifyGameRecordUpdated(reservedRecord.data, "game_join_split_reserved_canonical");
+            setDecisionError("Заявка на участие уже есть. Проверьте её в карточке игры.");
+            setSubmitting(null);
+            return;
           }
+          const reservedError = newSplitJoinError(actualGame, reservedRecord.error ? null : reservedRecord.data, true);
+          if (reservedError || !reservedRecord.data || !loadedSessionCurrent.current() || session !== readAuthToken()
+            || resolveCanonicalReservationId(reservedRecord.data, profile) !== canonicalReservationId) {
+            setSubmitting(null);
+            setDecisionError(reservedError || JOIN_CHANGED);
+            return;
+          }
+          actualGame = reservedRecord.data;
+          setGame(actualGame);
+          notifyGameRecordUpdated(actualGame, "game_join_split_reserved_canonical");
         }
 
         const booking = actualGame.booking;
