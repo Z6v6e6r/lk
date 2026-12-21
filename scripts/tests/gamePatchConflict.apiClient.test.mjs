@@ -8,6 +8,7 @@ import ts from "typescript";
 import { randomUUID } from "node:crypto";
 import { UUID } from "../../src/utils/errorDiagnosticsCore.mjs";
 import { gamePatchDiagnosticUrl } from "../../src/utils/gamePatchDiagnostics.mjs";
+import { backgroundRosterWriteKey, splitRosterBookings, reconcileRosterWithViva } from "../../src/components/games/rosterSyncReconcile.ts";
 
 const parse = (file) => ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, file.endsWith("tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 const apiSource = parse("src/utils/apiClient.ts");
@@ -174,7 +175,9 @@ for (const [index, source] of pages.entries()) {
       const api = client();
       const records = [];
       let current = stale;
+      const rosterConflictRef = { current: null };
       const invoke = background(source, {
+        rosterConflictRef, writeKey: "fixture-version",
         alive, game: stale, activeGameRecord: stale, exerciseId: "fixture-exercise", syncStartedAt: Date.now(),
         detailsSourceParticipants: [], mergedParticipants: [], vivaPlayers: [], detailsLeaveEvents: [],
         reconciliation: { filteredSourcePlayersCount: 0 },
@@ -183,6 +186,7 @@ for (const [index, source] of pages.entries()) {
         apiFetchPadelGameRecord: () => { throw new Error("409 readback must not be repeated by the page"); },
       });
       await invoke(await api.update(stale.id, payload()));
+      assert.equal(rosterConflictRef.current, alive ? "fixture-version" : null);
       if (index === 0) {
         assert.deepEqual(clone(records), alive ? [{ record: fresh, options: { communityMode: "if_exists", recordMode: "replace" } }] : []);
       } else {
@@ -289,3 +293,59 @@ test("provided logical operation survives two physical attempts with increasing 
   assert.equal(result.status, 503); assert.equal(api.calls.length, 2);
   assert.deepEqual(api.diagnostics.map(event => [event.logicalOperation, event.attempt]), [[logicalOperation, 1], [logicalOperation, 2]]);
 });
+
+
+for (const page of ["card", "invite", "phones"]) {
+  test(page + " waits for schedule payment and stops a same-version conflict loop", async () => {
+    const source = pages[page === "invite" ? 1 : 0];
+    const marker = page === "phones" ? "const splitPhones = extractSplitPaymentPhones" : "setInvoiceSnapshot({ record:";
+    const effects = matches(source, node => ts.isCallExpression(node) && node.expression.getText(source) === "useEffect"
+      && node.arguments[0].getText(source).includes(marker));
+    assert.equal(effects.length, 1, marker);
+    const rosterConflictRef = { current: null }, phonesConflictRef = { current: null }, splitRelatedPhonesRepairAttemptRef = { current: null };
+    const dedupe = rows => rows;
+    const patches = [], snapshots = [], refreshes = [];
+    const pending = { id: "fixture", revision: 1, status: "PAYMENT_PENDING", metadata: { schedulePaymentVersion: 1 } };
+    async function render(game) {
+      const cleanup = runnable(effects[0].arguments[0], source, {
+        step: "details", activeGameRecord: game, game, profile: {}, subscriptionUsageShadowEnabled: false,
+        isReadOnlySyntheticGame: false, detailsNeedsVivaRosterSync: true, updatingGameRoster: false,
+        isDetailsSplitPaymentGame: true, isSplitPaymentGame: () => true, shouldSkipRecentSplitGameRosterSync: () => false,
+        resolveGameVivaExerciseId: () => "exercise", resolveGameExerciseId: () => "exercise",
+        detailsSourceParticipants: [], detailsParticipants: [], detailsWaitlist: [], detailsLeaveEvents: [],
+        detailsMaxPlayers: 4, resolveMaxPlayers: () => 4, resolveGameLeaveEvents: () => [],
+        detailsOrganizerPlayer: null, resolveGameOrganizerPlayer: () => null, trackRosterSyncEvent: () => {},
+        detailsSplitPaymentMetadata: {}, extractSplitPaymentPhones: () => ["fixture-phone"], detailsMetadata: game.metadata,
+        detailsOrganizerPayload: {}, normalizePhoneForGame: value => value, splitRelatedPhonesRepairAttemptRef,
+        backgroundRosterWriteKey, rosterConflictRef, phonesConflictRef, splitRosterBookings, reconcileRosterWithViva,
+        apiFetchTournamentParticipants: async () => ({ data: [
+          { id: "booking", seatReserved: true, clientId: "holder" }, { id: "joined", status: "CONFIRMED" },
+        ] }),
+        extractExerciseBookingRows: rows => rows, normalizeVivaBookingParticipant: row => row,
+        setInvoiceSnapshot: snapshot => snapshots.push(snapshot), dedupePlayers: dedupe, dedupePlayersByIdentity: dedupe,
+        excludePlayersAlreadyInRoster: rows => rows, arePlayersEqualByIdentity: (a, b) => a.length === b.length,
+        apiUpdatePadelGameRecord: async (_, patch) => {
+          patches.push(patch);
+          return { status: 409, data: null, conflictRecord: { ...game, refreshed: true } };
+        },
+        upsertGameRecordInStores: record => refreshes.push(record), setGame: update => refreshes.push(update(game)),
+      })();
+      await new Promise(resolve => setImmediate(resolve));
+      cleanup?.();
+    }
+    await render(pending);
+    assert.equal(patches.length, 0);
+    if (page !== "phones") assert.deepEqual(snapshots[0].holds, [{ id: "holder", bookingId: "booking" }]);
+    const paid = { ...pending, status: "PAID" };
+    await render(paid);
+    assert.equal(patches.length, 1);
+    assert.equal((page === "phones" ? rosterConflictRef : phonesConflictRef).current, null);
+    assert.deepEqual(refreshes, [{ ...paid, refreshed: true }]);
+    await render(refreshes[0]);
+    assert.equal(patches.length, 1);
+    await render({ ...paid, revision: 2 });
+    assert.equal(patches.length, 2);
+    await render({ ...pending, metadata: {} });
+    assert.equal(patches.length, 3, "legacy game remains writable");
+  });
+}

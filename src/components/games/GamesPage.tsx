@@ -186,6 +186,7 @@ import { SummerSubscriptionGallery } from "../UI/SummerSubscriptionGallery";
 import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
+  backgroundRosterWriteKey,
   reconcileRosterWithViva,
   splitRosterBookings,
   hasUnpaidRosterEntry,
@@ -5108,6 +5109,8 @@ export default function GamesPage({
   const selectedCommunityAutopublishIdsRef = useRef<string[]>([]);
   const communityAutopublishSyncInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const communityAutopublishRepairAttemptRef = useRef<string | null>(null);
+  const rosterConflictRef = useRef<string | null>(null);
+  const phonesConflictRef = useRef<string | null>(null);
   const splitRelatedPhonesRepairAttemptRef = useRef<string | null>(null);
   const splitTimeoutCleanupInFlightRef = useRef(false);
   const splitTimeoutCleanupAttemptAtRef = useRef<Record<string, number>>({});
@@ -8889,6 +8892,16 @@ export default function GamesPage({
         const snapshot = splitRosterBookings(extractExerciseBookingRows(result.data),
           isDetailsSplitPaymentGame, detailsSourceParticipants);
         setInvoiceSnapshot({ record: activeGameRecord, holds: snapshot.holds });
+        const writeKey = backgroundRosterWriteKey(activeGameRecord);
+        if (!writeKey || rosterConflictRef.current === writeKey) {
+          trackRosterSyncEvent("skipped", {
+            gameId: activeGameRecord.id,
+            exerciseId,
+            reason: writeKey ? "unchanged_after_conflict" : "payment_pending",
+            durationMs: Date.now() - syncStartedAt,
+          });
+          return;
+        }
         const vivaPlayers = snapshot.rows
           .map((item) => normalizeVivaBookingParticipant(item))
           .filter((item): item is PadelGamePlayer => item !== null)
@@ -8971,6 +8984,7 @@ export default function GamesPage({
             });
             return;
           }
+          if (patchResult.status === 409) rosterConflictRef.current = writeKey;
           const authoritative = patchResult.status === 409
             ? { data: patchResult.conflictRecord ?? null, status: 409 }
             : await apiFetchPadelGameRecord(activeGameRecord.id);
@@ -9053,6 +9067,9 @@ export default function GamesPage({
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
     if (!isDetailsSplitPaymentGame || !detailsSplitPaymentMetadata) return;
 
+    const writeKey = backgroundRosterWriteKey(activeGameRecord);
+    if (!writeKey || phonesConflictRef.current === writeKey) return;
+
     const splitPhones = extractSplitPaymentPhones(detailsSplitPaymentMetadata);
     if (splitPhones.length === 0) return;
 
@@ -9088,6 +9105,7 @@ export default function GamesPage({
       },
     }).then((result) => {
       if (!alive) return;
+      if (result.status === 409) phonesConflictRef.current = writeKey;
       if (result.conflictRecord) {
         upsertGameRecordInStores(result.conflictRecord, { communityMode: "if_exists", recordMode: "replace", activeMode: "if_exists" });
       }
@@ -9106,8 +9124,7 @@ export default function GamesPage({
     };
   }, [
     step,
-    activeGameRecord?.id,
-    activeGameRecord?.updatedAt,
+    activeGameRecord,
     isDetailsSplitPaymentGame,
     detailsSplitPaymentMetadata,
     detailsMetadata,
