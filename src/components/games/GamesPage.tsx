@@ -10274,6 +10274,7 @@ export default function GamesPage({
     const normalizedPhone = normalizePhoneForGame(clientPhone);
     const response = await apiFetchCommunities({
       clientId,
+      includePlayerLevels: false,
       phone: normalizedPhone,
       forceFresh: true,
     });
@@ -10375,6 +10376,7 @@ export default function GamesPage({
 
     const response = await apiFetchCommunities({
       clientId,
+      includePlayerLevels: false,
       phone: normalizedPhone,
       forceFresh: true,
     });

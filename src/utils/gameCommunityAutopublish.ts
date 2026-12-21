@@ -463,6 +463,7 @@ export async function syncGamesCommunityAutopublish(
       actor.id || normalizedPhone
         ? await apiFetchCommunities({
             clientId: actor.id ?? null,
+            includePlayerLevels: false,
             phone: normalizedPhone,
             forceFresh: true,
           })

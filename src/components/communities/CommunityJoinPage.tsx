@@ -219,7 +219,7 @@ export default function CommunityJoinPage({
       if (!valid()) return;
       if (profileResult.status === 401) { requireLogin(); return; }
       if (profileResult.error || !profileResult.data) throw new Error("PROFILE_UNAVAILABLE");
-      const communitiesResult = await apiFetchCommunities({ phone: profileResult.data.phone, clientId: profileResult.data.id, forceFresh: fresh });
+      const communitiesResult = await apiFetchCommunities({ phone: profileResult.data.phone, clientId: profileResult.data.id, includePlayerLevels: false, forceFresh: fresh });
       if (!valid()) return;
       if (communitiesResult.status === 401) { requireLogin(); return; }
       if (communitiesResult.error) throw new Error("COMMUNITIES_UNAVAILABLE");
