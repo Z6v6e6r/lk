@@ -8096,9 +8096,9 @@ export default function GamesPage({
     step === "details" ? activeGameRecord?.id : null,
     [detailsOrganizerPlayer, ...detailsParticipants, ...detailsWaitlist],
   );
-  const displayGrade = (player: PadelGamePlayer) => {
+  const displayGrade = (player: PadelGamePlayer | null | undefined) => {
     const level = rosterLevel(player);
-    return level.rating ?? mapNumericToRatingGrade(level.ratingNumeric);
+    return normalizePlayerRatingLabel(level.rating, level.ratingNumeric);
   };
   const chatSenderPhotoByIdentity = useMemo(() => {
     const map = new Map<string, string>();
@@ -16673,10 +16673,7 @@ export default function GamesPage({
                 <div className="details-team-pair-slots">
                   {slotIndexes.map((slotIndex) => {
                     const slotPlayer = detailsTeamSlots[slotIndex];
-                    const slotLevelLabel = normalizePlayerRatingLabel(
-                      rosterLevel(slotPlayer).rating,
-                      normalizeRatingNumeric(rosterLevel(slotPlayer).ratingNumeric),
-                    );
+                    const slotLevelLabel = displayGrade(slotPlayer);
                     const slotLevelProgress = getPlayerRatingProgress(slotLevelLabel);
                     const slotRingProgressDeg = slotLevelProgress != null
                       ? `${Math.max(0, Math.min(360, Math.round(slotLevelProgress * 360)))}deg`
@@ -17573,10 +17570,7 @@ export default function GamesPage({
                   ) => {
                     const player = setPairingSlotsForDisplay?.[slotIndex] ?? null;
                     if (!player && !isEditableStartPairing) return null;
-                    const playerLevelLabel = normalizePlayerRatingLabel(
-                      rosterLevel(player).rating,
-                      normalizeRatingNumeric(rosterLevel(player).ratingNumeric),
-                    );
+                    const playerLevelLabel = displayGrade(player);
                     const playerLevelProgress = getPlayerRatingProgress(playerLevelLabel);
                     const playerRingProgressDeg = playerLevelProgress != null
                       ? `${Math.max(0, Math.min(360, Math.round(playerLevelProgress * 360)))}deg`
