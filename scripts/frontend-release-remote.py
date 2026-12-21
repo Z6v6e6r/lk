@@ -69,17 +69,33 @@ def inventory(path, channel='prod'):
 FEATURES = {
   "bundle.js": [
     "/support/dialogs/photo-events",
-    "includePhotos"
+    "includePhotos",
+    "cabinetResidency",
+    "buyResidency",
+    "Цена недоступна",
+    "/lk/subscriptions/trk-leto/purchase",
+    "CUP_CANONICAL",
+    "lkLevelBuild",
+    "lkLevelRead",
+    "Знаю свой уровень",
+    "/lk/onboarding/level",
+    "Идёт пересчёт уровней"
   ],
   "games.js": [
     "Плачу за всех",
     "Варианты стоимости личной доли",
     "Каждый за себя",
-    "GAME_JOIN"
+    "GAME_JOIN",
+    "CUP_CANONICAL",
+    "lkLevelBuild",
+    "lkLevelRead"
   ],
   "tournaments.js": [
     "fprFinalTableAudit",
-    "roundsPlayed"
+    "roundsPlayed",
+    "CUP_CANONICAL",
+    "lkLevelBuild",
+    "lkLevelRead"
   ],
   "tournament-signup.js": [
     "fpr-v5-",
@@ -92,7 +108,8 @@ FEATURES = {
     "Idempotency-Key",
     "PLAYER_LEVEL_REQUIRED",
     "Выбрать подписку РА",
-    "lk-booking-attempt"
+    "lk-booking-attempt",
+    "После активации вернитесь к турниру и проверьте цену."
   ],
   "group-schedule.js": [
     "fpr-v5-",
@@ -102,6 +119,17 @@ FEATURES = {
     "lk-booking-attempt",
     "707b5c25-86e3-4ce7-a509-03fee3d193f1",
     "Выбрать подписку РА"
+  ],
+  "onboarding.js": [
+    "CUP_CANONICAL",
+    "Знаю свой уровень",
+    "/lk/onboarding/level",
+    "Идёт пересчёт уровней"
+  ],
+  "communities.js": [
+    "CUP_CANONICAL",
+    "lkLevelBuild",
+    "lkLevelRead"
   ]
 }
 

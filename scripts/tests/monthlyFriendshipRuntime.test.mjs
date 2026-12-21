@@ -273,6 +273,14 @@ test('monthly owner frees an expired provider-terminal reserve through the aggre
       declineOutcome:'EXPIRED',declineReason:'OTHER',declineMessage:null},
   };
   const confirmation=()=>start({step:'monthly_confirm_start',monthlyScope:scope,clientId:request.clientId,productId:request.productId});
+  // The earlier SMS response may have contained only a UUID and amount.
+  const unknown=c.result(dispatched,request,{statusCode:201,transactionId:id,amountMinor:980000},createdAt).next;
+  const partial=harness({closureEnabled:true,rows:[unknown]});
+  const readOnly=()=>({statusCode:200,body:{...transaction,paymentMethod:'WIDGET'}});
+  const expired=partial.advance(confirmation(),{provider:readOnly});
+  assert.equal(expired.msg.payload.checkoutReset?.transactionId,id);
+  assert.equal(partial.posts.length,0);
+  assert.equal(c.countingRows(partial.store,scope).length,0);
   assert.equal(c.countingRows(h.store,scope).length,1);
   const stale=h.advance(confirmation(),{provider:()=>({statusCode:200,body:{...transaction,processingStatus:'PROCESSING'}})});
   assert.equal(stale.msg.payload.checkoutReset,undefined);
@@ -310,6 +318,10 @@ test('public polling keeps durable admission for the expired monthly owner while
     assert.ok(selected[4]);
     return poll(selected[4],h.globals,env,node);
   };
+  const noLink={...record,expiresAt:null,paymentUrl:null};
+  assert.equal(admit(noLink)[0]._paymentPollingClaim.dispatch,true);
+  const early=admit({...noLink,createdAt:'2026-11-02T11:50:00.000Z'})[0];
+  assert.equal(early?.payload[1]?.$set?.paymentPolling?.nextMonthlyCheckAt,undefined);
   const claimed = admit(record)[0];
   assert.ok(claimed._paymentPollingClaim.dispatch);
   assert.equal(claimed.payload[0].transactionId,record.transactionId);
@@ -442,4 +454,46 @@ test('promo shares the ordinary monthly quota and a claim cannot dispatch after 
   assert.equal(f.reserve(1, true)[1].payload[1].$set.operations[0].state, 'DISPATCHING');
   f.rows.pop();
   assert.equal(f.reserve(1, true)[3].statusCode, 503);
+});
+
+test('monthly SMS partial create recovers only the claimed invoice by GET, never by another POST', () => {
+  const id = '00000000-0000-4000-8000-000000000055';
+  const clientId = '00000000-0000-4000-8000-000000000033';
+  const productId = 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b';
+  const url = 'https://pay.vivacrm.ru/fixture';
+  const request = {clientId,productId,transactionPayload:{...fixtureContext().transactionPayload,
+    paymentMethod:'SMS', products:[{id:productId,type:'SUBSCRIPTION',count:1,customAmount:null,discount:0}]}};
+  const tx = {id,client:{id:clientId,phone},status:'WAITING',transactionFormat:'SUBSCRIPTION',
+    paymentMethod:'SMS',products:[{id:productId,type:'SUBSCRIPTION',count:1,cost:980000,discount:0}],
+    processingStatus:null,possibleDoublePayment:false,receiptPending:false,createDate:at,
+    paymentDueDate:'2026-11-02T15:20:00.123456+03:00',deposit:0,sum:980000,toPay:980000,discount:0,
+    transactionRefunds:[],purchasedServices:[],receipts:[],executedSurcharges:[],paidByOtherSaleBookingIds:[],
+    paymentLegs:[{source:'CARD_ONLINE',amountKopecks:980000}],
+    cardPaymentInfo:{status:'NEW',paymentId:'fixture',paymentUrl:url}};
+  for (const patch of [null,{status:'PAID'},{clientId:id},{refundSum:1},{toPay:1},{id:clientId},
+    {state:'UNPAID'},{paymentMethod:'WIDGET'},{paymentUrl:'https://pay.vivacrm.ru/other'},
+    {paymentLegs:[]},{processingStatus:'BUSY'},{cardPaymentInfo:{...tx.cardPaymentInfo,status:'REJECTED'}}]) {
+    const h = harness({closureEnabled:true});
+    let gets = 0;
+    const edge = h.advance(start(request),{provider:m=>{
+      if (m.method==='POST') return {statusCode:201,body:{id,toPay:980000}};
+      assert.equal(m.url,'https://api.vivacrm.ru/api/v1/transactions/'+id);
+      gets++;
+      return {statusCode:200,body:{...tx,...patch}};
+    }});
+    assert.equal(h.posts.length,1); assert.equal(gets,1);
+    const saved=h.store.find(r=>r.documentType===c.kind).operations[0];
+    assert.equal(saved.transactionId,id);
+    if (patch) {
+      assert.equal(saved.state,'PROVIDER_UNKNOWN'); assert.ok(!edge.msg.payload.paymentUrl);
+    } else {
+      assert.equal(saved.state,'PAYMENT_PENDING');
+      assert.equal(saved.expiresAt,'2026-11-02T12:20:00.123Z');
+      const replay = h.advance(start(request));
+      assert.equal(replay.msg.payload.transactionId,id);
+      assert.equal(replay.msg.payload.paymentUrl,url);
+      assert.equal(h.posts.length,1);
+      assert.equal(edge.msg.payload.paymentUrl,url);
+    }
+  }
 });

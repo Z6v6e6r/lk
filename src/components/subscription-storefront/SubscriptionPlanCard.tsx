@@ -171,18 +171,19 @@ function PlanCardBody(props: {
   readonly onChoose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly checkoutAddon?: ReactNode;
 }): React.JSX.Element {
+  const badge = props.selectedOption.badge ?? props.plan;
   const displayedPriceMinor = props.selectedOption.priceMinor ?? props.selectedOption.informationalPriceMinor ?? null;
   return (
     <div className="subscription-card__panel">
       <div className="subscription-card__header">
         {props.plan.labelKind === 'plain' ? (
-          <div className="subscription-card__tag subscription-card__tag--plain" aria-label={props.plan.label}>
-            <span>{props.plan.label}</span>
+          <div className="subscription-card__tag subscription-card__tag--plain" aria-label={badge.label}>
+            <span>{badge.label}</span>
           </div>
         ) : (
           <div
             className={`subscription-card__tag${
-              props.plan.artUrl
+              badge.artUrl
                 ? ' subscription-card__tag--art'
                 : ' subscription-card__tag--label'
             }`}
@@ -191,12 +192,12 @@ function PlanCardBody(props: {
                 ? { '--subscription-tag-tone': props.plan.tagTone } as TagCssProperties
                 : undefined
             }
-            aria-label={props.plan.label}
+            aria-label={badge.label}
           >
-            {props.plan.artUrl ? (
-              <img className="subscription-card__art" src={props.plan.artUrl} alt="" aria-hidden />
+            {badge.artUrl ? (
+              <img className="subscription-card__art" src={badge.artUrl} alt={badge.label} />
             ) : (
-              <PlanTagBadge label={props.plan.label} />
+              <PlanTagBadge label={badge.label} />
             )}
           </div>
         )}

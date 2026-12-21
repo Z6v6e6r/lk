@@ -120,6 +120,31 @@ function dcrCloseRequest(ctx) {
     && (ctx.productId === DCR_MONTHLY_FRIENDSHIP ? dcrCloseRef(ctx.paymentRef) : ctx.paymentRef === undefined)
     && ['status','resume','cancel'].includes(ctx.action);
 }
+function dcrMonthlyOwnerLedgerId(binding) {
+  if (binding?.version !== 1 || typeof binding.tenantId !== 'string' || !binding.tenantId
+    || typeof binding.inventoryId !== 'string' || !binding.inventoryId) return null;
+  return 'monthly-friendship:' + encodeURIComponent(binding.tenantId) + ':' + encodeURIComponent(binding.inventoryId);
+}
+function dcrMonthlyOwnerOperation(ledger, ctx) {
+  if (ledger?._id !== ctx.monthlyOwnerLedgerId || ledger.documentType !== 'MONTHLY_FRIENDSHIP_CUSTODY_V1'
+    || ledger.schemaVersion !== 1 || ledger.counterKey !== 'friendship'
+    || dcrMonthlyOwnerLedgerId({version:ledger.schemaVersion,tenantId:ledger.tenant_id,inventoryId:ledger.inventoryId}) !== ledger._id
+    || !Array.isArray(ledger.operations) || ledger.operations.length > 2000) return null;
+  const matches = ledger.operations.filter(op => op?.request?.paymentRef === ctx.paymentRef || op?.transactionId === ctx.transactionId);
+  if (matches.length !== 1) return null;
+  const op = matches[0], row = op.request;
+  if (op.state !== 'PAYMENT_PENDING' || op.generation !== 1 || op.transactionId !== ctx.transactionId
+    || op.paidAt !== null || op.confirmedAt !== null || op.subscriptionId !== null || Object.hasOwn(op,'checkoutReset')
+    || !dcrDate(op.expiresAt) || typeof op.paymentUrl !== 'string'
+    || row?.paymentRef !== ctx.paymentRef || row.productId !== ctx.productId || row.amountMinor !== ctx.amountMinor
+    || row.tenant_id !== ledger.tenant_id || row.inventoryId !== ledger.inventoryId || row.counterKey !== 'friendship'
+    || !dcrUUID(row.clientId) || !dcrPhone(row.clientPhone) || !dcrAmount(row.providerProductCostMinor)
+    || !['SMS','CARD','WIDGET'].includes(row.providerPayload?.paymentMethod)
+    || !Number.isSafeInteger(row.discountMinor) || row.discountMinor < 0
+    || row.amountMinor + row.discountMinor !== row.providerProductCostMinor) return null;
+  return {clientId:row.clientId,phone:dcrPhone(row.clientPhone),sum:row.providerProductCostMinor,method:row.providerPayload.paymentMethod,
+    discount:row.discountMinor,expiresAt:op.expiresAt,paymentUrl:op.paymentUrl};
+}
 function dcrMonthlyRow(row, ctx) {
   return dcrObject(row) && row.counterKey === 'friendship' && row.paymentRef === ctx.paymentRef
     && row.productId === ctx.productId && row.transactionId === ctx.transactionId && row.toPayMinor === ctx.amountMinor

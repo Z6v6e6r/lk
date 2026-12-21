@@ -5,7 +5,7 @@ import { Modal } from '../UI/Modal';
 import { AuthForm } from '../auth/AuthForm';
 import { useAuth } from '../../context/AuthContext';
 import { formatRubles, type Applicability, type GamePaymentScope, type PaymentKind, type PaymentContext, type PaymentOption, type Privileges, type ServiceKind } from './paymentMatrix';
-import { bookingButtonText, orderSummary, defaultPaymentOption, isSelectableMethod, trainingCount, type OrderSummary } from './bookingCheckout';
+import { bookingButtonText, offerNotice, orderSummary, defaultPaymentOption, isSelectableMethod, trainingCount, type OrderSummary } from './bookingCheckout';
 import { paymentOptionKey, type PurchaseChoice } from './purchaseChoices';
 import { SUBSCRIPTION_PLANS, dailyAllowanceSummary } from './privilegeRules';
 import { PurchaseOfferLayout } from './PurchaseOfferLayout';
@@ -141,11 +141,12 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
     if (option.benefit === 'free-hour') return `По подписке · ${option.subscriptionPlan === 'friendship-2' ? '2 часа' : '1 час'} в день`;
     return 'Подписка';
   };
+  const eventNoun = service === 'tournament' ? 'турнир' : 'занятие';
   const detail = (option: PaymentOption) => {
     if (option.mode === 'offer' && option.subscriptionPlan === 'ra') return 'После оформления, если доступен дневной лимит';
     if (option.mode === 'offer') return option.kind === 'residency'
-      ? 'Скидка 50%, если занятие входит в Резидентство' : 'Если занятие входит в тариф и остался дневной лимит';
-    if (option.subscriptionName && option.benefit === 'free-event') return 'Занятие входит в подписку · без доплаты за участие';
+      ? `Скидка 50%, если ${eventNoun} входит в Резидентство` : `Если ${eventNoun} входит в тариф и остался дневной лимит`;
+    if (option.subscriptionName && option.benefit === 'free-event') return service === 'tournament' ? 'Турнир входит в подписку · без доплаты за участие' : 'Занятие входит в подписку · без доплаты за участие';
     if (option.subscriptionName) return option.subscriptionName;
     if (option.reason === 'excluded-group') return option.kind === 'residency' ? 'Резидентство не действует на эту категорию групповых' : 'Подписка не действует на эту категорию групповых';
     if (option.reason === 'training-only') return 'Бесплатная тренировка ещё доступна. Скидки на другие услуги — после использования дневного лимита';
@@ -270,12 +271,12 @@ function PaymentPanel({ service, eventName, gamePaymentScope, quote,
         {!profile.subscription && (settings.dailyQuota === 'used' || settings.activeLimitExceeded) && <li>Покупка подписки не обнуляет заданные ограничения профиля.</li>}
         {profile.subscription && !(paymentContext.subscriptionPlan === 'ra' ? settings.raFits : settings.applicability.subscription) && <li>Подписка не подходит к событию. Предложение РАбуста скрыто до подтверждения применимости связки.</li>}
         {options.some(option => option.mode === 'offer')
-          ? <li>Указана цена занятия. Резидентство и подписка оплачиваются отдельно. Скидки не суммируются.</li>
+          ? <li>Указана цена {service === 'tournament' ? 'участия в турнире' : 'занятия'}. Резидентство и подписка оплачиваются отдельно. Скидки не суммируются.</li>
           : <li>Доступные способы и итоговая стоимость показаны выше. Покупка Энергии 5 в этом потоке не предлагается.</li>}
       </ul></details>}
       {options.some(option => option.benefit === 'partial-hour' && option.mode === 'quote') && <p className="matrix-copay-note" role="status">Стоимость доплаты пока не определена. Запись с использованием бесплатного часа станет доступна после расчёта.</p>}
       <div className="matrix-booking-footer">
-        {choice?.mode === 'offer' && <p className="matrix-notice" role="status">{choice.kind === 'residency' ? 'Резидентство оплачивается' : 'Подписка оплачивается'} отдельно. Место не бронируется. После активации вернитесь к тренировке и проверьте цену.</p>}
+        {choice?.mode === 'offer' && <p className="matrix-notice" role="status">{offerNotice(service, choice.kind)}</p>}
         <button className="matrix-confirm" type="button" disabled={locked || !!pendingAllowance || !choice || (isAuthenticated && choice.mode === 'book' && !actions[paymentOptionKey(choice)])} onClick={() => void confirm()}>{busy ? 'Подтверждаем запись…' : full ? 'Мест нет' : !isAuthenticated ? 'Войти для записи' : confirmText}</button>
         <p className="matrix-payment-footnote matrix-current-only">{paymentFootnote}</p>
         <details className="matrix-lk2-only matrix-booking-terms"><summary>Условия записи<span aria-hidden="true">⌄</span></summary><p>{paymentFootnote}</p></details>

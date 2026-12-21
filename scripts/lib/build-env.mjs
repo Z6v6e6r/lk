@@ -84,17 +84,34 @@ export function validateBuildEnv(env) {
 // Check emitted code, including branches that Vite can remove at build time.
 // The manifest carries these requirements forward to the next static switch.
 export const RELEASE_FEATURES = {
-  "bundle.js": ["/support/dialogs/photo-events", "includePhotos"],
-  "games.js": ["Плачу за всех", "Варианты стоимости личной доли", "Каждый за себя", "GAME_JOIN"],
-  "tournaments.js": ["fprFinalTableAudit", "roundsPlayed"],
+  "onboarding.js": ["CUP_CANONICAL", "Знаю свой уровень", "/lk/onboarding/level", "Идёт пересчёт уровней"],
+  "communities.js": ["CUP_CANONICAL", "lkLevelBuild", "lkLevelRead"],
+  "bundle.js": [
+    "/support/dialogs/photo-events", "includePhotos", "cabinetResidency",
+    "buyResidency", "Цена недоступна", "/lk/subscriptions/trk-leto/purchase",
+    "CUP_CANONICAL", "lkLevelBuild", "lkLevelRead",
+    "Знаю свой уровень", "/lk/onboarding/level", "Идёт пересчёт уровней",
+  ],
+  "games.js": [
+    "Плачу за всех", "Варианты стоимости личной доли", "Каждый за себя",
+    "GAME_JOIN", "CUP_CANONICAL", "lkLevelBuild",
+    "lkLevelRead",
+  ],
+  "tournaments.js": [
+    "fprFinalTableAudit", "roundsPlayed", "CUP_CANONICAL",
+    "lkLevelBuild", "lkLevelRead",
+  ],
   "tournament-signup.js": [
-    "fpr-v5-", "fprV5QuoteDigest", "resume-payment", "Резидентство",
-    "/residency-7291/quote", "expectedResidency7291AmountMinor", "/checkout`",
-    "Idempotency-Key", "PLAYER_LEVEL_REQUIRED", "Выбрать подписку РА", "lk-booking-attempt",
+    "fpr-v5-", "fprV5QuoteDigest", "resume-payment",
+    "Резидентство", "/residency-7291/quote", "expectedResidency7291AmountMinor",
+    "/checkout`", "Idempotency-Key", "PLAYER_LEVEL_REQUIRED",
+    "Выбрать подписку РА", "lk-booking-attempt",
+    "После активации вернитесь к турниру и проверьте цену.",
   ],
   "group-schedule.js": [
-    "fpr-v5-", "fprV5QuoteDigest", "resume-payment", "data-training-id", "lk-booking-attempt",
-    "707b5c25-86e3-4ce7-a509-03fee3d193f1", "Выбрать подписку РА",
+    "fpr-v5-", "fprV5QuoteDigest", "resume-payment",
+    "data-training-id", "lk-booking-attempt", "707b5c25-86e3-4ce7-a509-03fee3d193f1",
+    "Выбрать подписку РА",
   ],
 };
 
