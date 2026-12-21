@@ -215,3 +215,17 @@ Retain the actual prior graph, launcher, worker and storefront for recovery.
 The old storefront and purchase router require the original Viva scope.
 Coordinate any provider recovery separately before restoring those versions.
 Never replay a pending booking or modify existing visit records during recovery.
+
+### One approved zero-cost issue
+
+An optional private file passed last to both the Piter builder and worker
+builder pins a single original issue. Without the file the graph stays
+paid-only. Never commit that file, the generated flow, or client identifiers.
+The digest binds the tenant, authenticated owner, instance, SKU, original
+transaction and original validity interval in the order used by piterGrant.
+Reconcile the same active subscription and transaction using Viva GETs.
+Require the extended scope, a positive balance, NO_PAYMENT, the original
+fully discounted SKU and no refunds. This grant only applies to the
+server-resolved tournament pair 5550/1013. It cannot settle an invoice.
+To withdraw it, rebuild the reviewed pair without the pin against the
+matching original input and review the inverse against the current graph.
