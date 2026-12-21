@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { scheduleBooking, scheduleInvoice, scheduleOperation } from '../lib/scheduleCheckout.mjs';
+import { hasDeterministicSubscriptionDecision, splitCreateDraftMode } from '../../src/utils/subscriptionDecisionContract.ts';
+import { courtVerify, scheduleBooking, scheduleInvoice, scheduleOperation } from '../lib/scheduleCheckout.mjs';
 import { composeScheduleCheckout, courtLookupSource } from '../lib/scheduleCheckoutRelease.mjs';
 import { zavidovoCheckout } from '../../src/utils/zavidovoCheckout.ts';
 
@@ -11,9 +12,9 @@ const organizer = { id: 'player', name: 'Test', phone: '7' + '1'.repeat(10) };
 const from = '2099-12-21T21:30:00+03:00', to = '2099-12-21T22:30:00+03:00';
 const env = { get: k => k === 'LK1_BOOKED_OPERATION_OWNER_TENANT_KEY' ? 'iSkq6G' : 'fixture' };
 const cache = new Map([['vivacrm_access_token', 'test'], ['vivacrm_token_expires_at', Date.now() + 300000]]);
-function fixture(mode) {
+function fixture(mode, splitAmount = 787.5) {
   const self = mode === 'self';
-  const amount = self ? 6000 : 787.5;
+  const amount = self ? 6000 : splitAmount;
   const cents = amount * 100;
   const payment = { paymentRef: ref, amount, paid: false, paymentMethod: 'WIDGET', paymentUrl: url, bookingIds: ['seat'] };
   const metadata = { paymentRef: ref, bookingIds: ['seat'], schedulePaymentVersion: 1, source: self ? 'games_widget' : 'games_split_widget' };
@@ -177,4 +178,52 @@ test('combined installed graph protects both paid modes and routes through the e
     assert.equal(plan.payload.$set.status, 'PAID');
     assert.equal(plan._confirmReceiptPlan.targetId, saved.id);
   }
+});
+
+test('a separate one_time surcharge on a subscription seat requires the original visit before draft insertion', () => {
+  const { row, tx, booking, op } = fixture('subscription', 1137.5);
+  row.tenantKey = op.tenantKey;
+  row.booking.durationMinutes = op.lk1.target.durationMinutes = 120;
+  row.booking.timeTo = '23:30';
+  row.booking.timeToIso = from.replace('21:30', '23:30');
+  booking.exerciseDuration = 'PT2H';
+  const raw = { ...op.lk1.checkout, operationId: op.operationId, exerciseId: op.exerciseId,
+    clientSubscriptionId: op.clientSubscriptionId, bookingId: op.bookingId, paymentRef: ref,
+    subscriptionVisitCount: 1, state: 'CONFIRMED', mode: 'create', selectedPaymentMode: 'one_time',
+    settlementState: 'PAYMENT_REQUIRED', toPay: 1137.5 };
+  const result = { ...raw, raw };
+  assert.ok(hasDeterministicSubscriptionDecision(result, 'subscription', {
+    action: 'create', paymentRef: ref, operationId: op.operationId,
+  }));
+  function draft(mode, operation = op) {
+    const record = structuredClone(row);
+    record.metadata.splitPayment.selectedPaymentMode = mode;
+    const ctx = { step: 'actor', ordinary: true, record, pending: [{}, { $setOnInsert: record }] };
+    const step = payload => courtVerify({ _gamePaymentConfirmCtx: ctx, statusCode: 200, payload },
+      () => 'verified', () => 'denied');
+    const lookup = step(organizer);
+    if (Array.isArray(lookup) && lookup[7]) {
+      assert.equal(lookup[7].payload.clientSubscriptionId, op.clientSubscriptionId);
+      if (step([operation]) !== 'verified') return 'denied';
+    }
+    ctx.step = 'transaction_lookup';
+    if (!Array.isArray(step(tx))) return 'denied';
+    return step({ number: 0, content: [booking] });
+  }
+  assert.equal(draft(raw.selectedPaymentMode), 'denied');
+  const mode = splitCreateDraftMode(result, 'subscription', 'sub');
+  assert.equal(mode, 'subscription');
+  assert.equal(draft(mode)[6].payload[1].$setOnInsert.payment.amount, 1137.5);
+  assert.equal(draft(mode, { ...op, clientSubscriptionId: 'foreign' }), 'denied');
+  assert.equal(draft(mode, { ...op, state: 'RELEASED' }), 'denied');
+  assert.equal(splitCreateDraftMode({ ...result, raw: { data: raw } }, 'subscription', 'sub'), mode);
+  for (const change of [{ subscriptionVisitCount: 0 }, { subscriptionVisitCount: undefined },
+    { mode: 'join' }, { state: 'FULL_PRICE_WITHOUT_SUBSCRIPTION' }, { state: 'PENDING_CONFIRMATION' }]) {
+    assert.equal(splitCreateDraftMode({ ...result, raw: { ...raw, ...change } }, 'subscription', 'sub'), 'one_time');
+  }
+  assert.equal(splitCreateDraftMode(result, 'one_time', 'sub'), 'one_time');
+  assert.equal(splitCreateDraftMode(result, 'subscription', null), 'one_time');
+  assert.equal(splitCreateDraftMode(result, 'subscription', 'other'), 'one_time');
+  assert.equal(splitCreateDraftMode({ ...result, toPayMinor: 0 }, 'subscription', 'sub'), 'one_time');
+  assert.equal(splitCreateDraftMode({ ...result, selectedPaymentMode: 'subscription' }, 'subscription', 'sub'), mode);
 });

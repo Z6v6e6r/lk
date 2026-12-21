@@ -6780,7 +6780,10 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
         : null,
       payment: paymentPayload
         ? {
-            amount: pickNumber(paymentPayload, ["amount", "toPay", "price", "sum"]),
+            // A schedule draft is verified against the exact ruble amount, including kopecks.
+            amount: metadataPayload?.schedulePaymentVersion === 1
+              ? pickNumeric(paymentPayload, ["amount", "toPay", "price", "sum"])
+              : pickNumber(paymentPayload, ["amount", "toPay", "price", "sum"]),
             paymentUrl: pickString(paymentPayload, [
               "paymentUrl",
               "paymentLink",

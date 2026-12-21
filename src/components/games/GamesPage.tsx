@@ -16,6 +16,7 @@ import { SplitSeatRecovery, SplitOffer } from "./SplitSeatRecovery";
 import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat, seatOffer, viewerQueue } from "../../utils/legacyRosterViewer";
 import { mergeRosterMetadata } from "./rosterMetadata";
 import { bookingEndIso, moscowBookingEndIso } from "../../utils/bookingEndTime";
+import { splitCreateDraftMode } from "../../utils/subscriptionDecisionContract";
 import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from "../../utils/splitCreateRecovery";
 import { readAuthToken } from "../../utils/authTokenStorage";
 import { isRequestTimeoutError, runWithAbortTimeout } from "../../utils/requestTimeout";
@@ -11447,7 +11448,9 @@ export default function GamesPage({
       exerciseTypeId: resolvedExerciseTypeId,
       totalAmount: resolvedSplitTotalAmount,
       oneTimeBaseAmount: resolvedOneTimeBaseAmount,
-      selectedPaymentMode: paymentResult.data.selectedPaymentMode ?? resolvedPaymentMode,
+      selectedPaymentMode: splitCreateDraftMode(
+        paymentResult.data, resolvedPaymentMode, scheduleView ? resolvedClientSubscriptionId : null,
+      ),
       paymentModes: paymentResult.data.paymentModes,
       clientSubscriptionId: resolvedClientSubscriptionId,
       subscriptionProductId: paymentResult.data.subscriptionProductId,

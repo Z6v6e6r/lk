@@ -15,3 +15,23 @@ test("payment lookup envelopes preserve every distinct game for collision detect
   assert.ok(singleFallback > collision);
   assert.doesNotMatch(lookup, /const records = single \? \[single\]/);
 });
+
+test("schedule draft lookup preserves kopecks for the exact payment comparison", async () => {
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    configFile: false, logLevel: "silent", optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  try {
+    const { extractPadelGameRecordList } = await server.ssrLoadModule("/src/utils/apiClient.ts");
+    for (const [amount, expected] of [[1137.5, 1137.5], ["918,75", 918.75], [250, 250], [0, 0], ["invalid", null]]) {
+      const [draft] = extractPadelGameRecordList({ games: [{
+        id: "fixture", status: "PAYMENT_PENDING", metadata: { schedulePaymentVersion: 1 },
+        payment: { amount, paid: false },
+      }] });
+      assert.equal(draft.payment.amount, expected);
+    }
+  } finally {
+    await server.close();
+  }
+});
