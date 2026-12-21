@@ -1,3 +1,4 @@
+import type { ResidencyDisplay } from "./residencyDisplay";
 import type { SubscriptionResponse, Subscription } from "../../utils/apiClient";
 import { SubscroptionCard } from "./SubscroptionCard";
 
@@ -5,6 +6,7 @@ interface SubscriptionsContainerProps {
   UserSubscriptions: SubscriptionResponse | null;
   listState: "loading" | "ready" | "error";
   onRetry: () => void;
+  residencyDisplay: (sub: Subscription) => ResidencyDisplay | undefined;
   namesById: Record<string, string>;
   openSubInfo: (sub: Subscription, subName: string) => void;
 }
@@ -16,6 +18,7 @@ export function SubscriptionsContainer({
   listState,
   onRetry,
   namesById,
+  residencyDisplay,
   openSubInfo,
 }: SubscriptionsContainerProps) {
   return (
@@ -28,6 +31,7 @@ export function SubscriptionsContainer({
         <SubscroptionCard
           key={sub.subscriptionId}
           subscription={sub}
+          display={residencyDisplay(sub)}
           resolvedName={namesById[sub.subscriptionId]}
           openSubInfo={openSubInfo}
         />
