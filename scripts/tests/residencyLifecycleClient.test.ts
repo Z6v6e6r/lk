@@ -19,6 +19,7 @@ import {
   saveResidencyLifecycleAttempt,
 } from "../../src/residency/residencyLifecycleAttempt.ts";
 import {
+  describeActiveResidency,
   formatResidencyMoney,
   resolveResidencyLifecycleDecision,
 } from "../../src/residency/residencyLifecyclePurchase.ts";
@@ -103,6 +104,10 @@ test("the decision is derived from server status and never invents a renewal", (
     unresolved: null, oldCheckoutPending: false }), { kind: "READY", mode: "NEW" });
 
   const active = parseLifecycleStatus({ ...statusNone, state: "ACTIVE", validFrom: "2026-11-18T09:05:00.000Z", validUntil: "2026-12-18T09:05:00.000Z" })!;
+  assert.equal(describeActiveResidency(null), null);
+  assert.equal(describeActiveResidency(active), "Действует до 18 декабря");
+  assert.equal(describeActiveResidency({ ...active, validUntil: "2026-12-18T22:00:00Z" }), "Действует до 19 декабря");
+  assert.equal(describeActiveResidency({ ...active, validUntil: null }), "Резидентство активно");
   const early = resolveResidencyLifecycleDecision({ catalog: parseLifecycleCatalog({ ...catalog,
     renewal: { eligible: false, reason: "REMAINING_DAYS_NOT_TRANSFERABLE", eligibleAt: "2026-12-18T09:05:00.000Z", currentValidUntil: "2026-12-18T09:05:00.000Z" } })!,
     status: active, unresolved: null, oldCheckoutPending: false });

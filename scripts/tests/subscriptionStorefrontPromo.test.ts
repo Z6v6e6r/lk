@@ -299,7 +299,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
     ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
-    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
+    hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, isResidencyPurchaseRoute, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
     ...regularPayment, ...promo, ...f.adapter,
@@ -697,7 +697,111 @@ test('new live products preserve residency-only and two-hour coverage and exact 
   }
 });
 
-test('only sub_hab checkout accepts the exact Residency plus resident-tournament coverage', async () => {
+function cabinetResidencyFixture(path = '/lk_new?buyResidency=1') {
+  const f = zeroFixture();
+  f.globals.window.location.href = 'https://padlhub.ru' + path;
+  f.setLiveProduct('residency', {
+    hasDirectionLimitation: true, availableDirections: [{ id: 7291 }],
+    availableTypes: [{ id: 839 }, { id: 2572 }], validityMonths: null, freezingDays: 0,
+  });
+  return f;
+}
+
+test('cabinet Residency accepts current Viva terms and opens one verified invoice', async () => {
+  for (const path of ['/lk_new?buyResidency=1', '/lk_new/?authMode=viva&buyResidency=1']) {
+    const f = cabinetResidencyFixture(path);
+    const quote = await f.adapter.loadZeroOfferQuote('residency');
+    assert.equal(quote.priceMinor, 79000);
+    assert.equal(f.writes.length, 0);
+    f.setLiveProduct('residency', { availableTypes: [{ id: 2572 }, { id: 839 }] });
+    const paymentUrl = 'https://pay.vivacrm.ru/fixture';
+    f.setResult({ data: { id: 'fixture-invoice', toPay: 79000, paymentUrl } });
+    const create = () => f.adapter.createZeroPayment('residency', fixturePhone, 79000, () => true, quote);
+    const result = await create();
+    assert.equal(result.status, 'redirect');
+    if (result.status === 'redirect') assert.equal(result.paymentUrl, paymentUrl);
+    await assert.rejects(create);
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.writes[0][0], RESIDENCY_PRODUCT_ID);
+    assert.equal(f.writes[0][2].retries, 0);
+    assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'residency');
+  }
+});
+
+test('cabinet Residency refuses changed coverage before create and leaves other entry points isolated', async () => {
+  for (const path of ['/spb2', '/lk_new?residency=1', '/lk_new?buyResidency=lifecycle',
+    '/lk_new?buyResidency=1&buyResidency=1', '/lk_new?phCheckoutReturn=residency']) {
+    const f = cabinetResidencyFixture(path);
+    await assert.rejects(f.adapter.loadZeroOfferQuote('residency'));
+  }
+  for (const change of [{ availableDirections: [{ id: 7291 }, { id: 5278 }] }, { availableDirections: [{ id: 5278 }] },
+    { availableTypes: [{ id: 839 }, { id: 839 }] }, { availableTypes: [{ id: 2572 }] }, { onlyInternalSale: true },
+    { hasStudioLimitation: true }, { validityMonths: 1 }, { freezingDays: 1 }, { hasDayLimitation: true },
+    { hasTimeRangeLimitation: true }, { hasDayTimeLimitation: true }, { cost: 80000 }, { discountPrice: 1 },
+    { hasDirectionLimitation: false, availableDirections: [], availableTypes: [{ id: 2572 }] }]) {
+    const f = cabinetResidencyFixture();
+    const quote = await f.adapter.loadZeroOfferQuote('residency');
+    f.setLiveProduct('residency', change);
+    await assert.rejects(f.adapter.createZeroPayment('residency', fixturePhone, 79000, () => true, quote));
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.stored.size, 0);
+  }
+});
+
+test('cabinet Residency only resumes the existing account invoice on the payment host', async () => {
+  let link = 'https://other.invalid/payment';
+  let flags: Record<string, unknown> = {};
+  const f = zeroFixture({ request: async (path: string) => path.includes('/transactions/')
+    ? { data: { transactionStatus: 'UNPAID' } } : { data: { result: { paymentUrl: link, ...flags } } } });
+  f.globals.window.location.href = 'https://padlhub.ru/lk_new?buyResidency=1';
+  f.stored.set('padlhub_zero_checkout_attempt_v1:residency', JSON.stringify({
+    key: 'residency', paymentRef: 'zero-' + 'a'.repeat(36), transactionId: 'fixture-invoice',
+    state: 'pending', ownerBinding: 'a'.repeat(64),
+  }));
+  const resume = (phone: string) => f.adapter.resumeZeroPayment('residency', phone, () => true);
+  assert.equal((await resume(fixturePhone)).status, 'pending');
+  link = 'https://pay.vivacrm.ru/fixture';
+  for (const flag of ['paid', 'failed']) {
+    for (const value of ['true', 1, {}, null]) {
+      flags = { [flag]: value };
+      assert.equal((await resume(fixturePhone)).status, 'pending');
+    }
+  }
+  for (const conflict of [{ toPay: 1 }, { amountMinor: 1 }, { currency: 'USD' }, { transactionId: 'other' },
+    { productId: 'other' }, { state: 'REJECTED' }, { status: 'INVOICE_EXPIRED' }]) {
+    flags = conflict;
+    assert.equal((await resume(fixturePhone)).status, 'pending');
+  }
+  flags = { paid: false, failed: false };
+  assert.equal((await resume('other-account')).status, 'pending');
+  assert.equal((await resume(fixturePhone)).status, 'redirect');
+  const storageKey = 'padlhub_zero_checkout_attempt_v1:residency';
+  const original = JSON.parse(f.stored.get(storageKey)!);
+  for (const change of [{ amountMinor: 1 }, { ownerBinding: undefined }]) {
+    f.stored.set(storageKey, JSON.stringify({ ...original, ...change }));
+    assert.equal((await resume(fixturePhone)).status, 'pending');
+  }
+  assert.equal(f.writes.length, 0);
+});
+
+test('cabinet Residency quarantines ambiguous invoices without redirect, resume or another create', async () => {
+  const invoice = { transactionId: 'fixture-invoice', toPay: 79000, paymentUrl: 'https://pay.vivacrm.ru/fixture' };
+  for (const change of [{ transactionId: undefined }, { paid: true }, { toPay: 1 }, { id: 'different' },
+    { productId: 'other' }, { state: 'REJECTED' }, { status: 'INVOICE_EXPIRED' }, { currency: 'USD' },
+    { paid: 'true' }, { paid: 1 }, { paid: {} }, { failed: 'false' }, { status: 'EXPIRED' },
+    { paymentUrl: 'https://pay.vivacrm.ru.example.org/fixture' }, { paymentUrl: 'http://pay.vivacrm.ru/fixture' }]) {
+    const f = cabinetResidencyFixture();
+    const quote = await f.adapter.loadZeroOfferQuote('residency');
+    f.setResult({ data: { ...invoice, ...change } });
+    const create = () => f.adapter.createZeroPayment('residency', fixturePhone, 79000, () => true, quote);
+    await assert.rejects(create);
+    assert.equal((await f.adapter.resumeZeroPayment('residency', fixturePhone, () => true)).status, 'pending');
+    await assert.rejects(create);
+    assert.equal(f.writes.length, 1);
+  }
+});
+
+test('storefront accepts the exact Residency plus resident-tournament coverage only on sub_hab', async () => {
   const f = zeroFixture();
   const scope = {
     hasDirectionLimitation: true,

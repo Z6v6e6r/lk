@@ -4908,6 +4908,8 @@ export interface OnboardingLevelPayload {
 }
 
 export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
+  const session = readAuthToken();
+  const sessionCurrent = () => !!session && session === readAuthToken();
   const serv2Origin = (getServ2Origin() || "").trim();
   const onboardingUrl = serv2Origin
     ? `${serv2Origin.replace(/\/+$/, "")}/lk/onboarding/level`
@@ -4916,10 +4918,14 @@ export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
   const result = await request<{ ok?: boolean; success?: boolean; message?: string; error?: string; level?: number; grade?: string; items?: Array<PlayerLevel & { clientId: string }> }>(onboardingUrl, {
     method: "POST",
     auth: true,
+    sessionCurrent,
     retries: payload.source === "tournament_start" ? 0 : 1,
     body: JSON.stringify(payload),
   });
 
+  if (!sessionCurrent()) {
+    return { data: null, error: { status: 401, message: "Сеанс изменился" }, status: 401 as ApiStatus };
+  }
   if (
     !result.error
     && isRecord(result.data)
@@ -4934,7 +4940,7 @@ export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
         status: result.status,
         message:
           pickString(result.data, ["message", "error", "error_description"])
-          || "Не удалось обновить данные в Viva",
+          || (CLUB_ON_SITE_BOOKING ? "Не удалось обновить данные в Viva" : "Не удалось сохранить уровень в ЦУП"),
         raw: result.data,
       },
       status: result.status,
@@ -7231,6 +7237,25 @@ function extractSupportClientResolveResult(payload: unknown): SupportClientResol
   };
 }
 
+export async function canonicalPlayerLevels(ids: Array<string | null | undefined>, session: string | null) {
+  if (!session || session !== readAuthToken()) return new Map<string, PadelLiveRatingItem>();
+  const { data } = await apiFetchPadelLiveRatings(ids.map(clientId => ({ clientId: clientId ?? null })));
+  return new Map(data.map(row => [row.clientId, row]));
+}
+
+async function hydratePadelGameLevels(games: PadelGameRecord[], session: string | null): Promise<PadelGameRecord[]> {
+  if (CLUB_ON_SITE_BOOKING) return games;
+  const levels = await canonicalPlayerLevels(games.flatMap(game => [
+    game.organizer?.id, ...(game.participants || []).map(p => p.id), ...(game.waitlist || []).map(p => p.id),
+  ]), session);
+  const apply = <T extends { id?: string | null }>(player: T): T & { rating: string | null; ratingNumeric: number | null } => {
+    const level = player.id ? levels.get(player.id) : null;
+    return { ...player, rating: level?.rating ?? null, ratingNumeric: level?.ratingNumeric ?? null };
+  };
+  return games.map(game => ({ ...game, organizer: game.organizer ? apply(game.organizer) : game.organizer,
+    participants: game.participants?.map(apply), waitlist: game.waitlist?.map(apply) }));
+}
+
 export async function apiFetchPadelGamesByPhone(
   phone: string,
   clientId?: string | null,
@@ -7242,6 +7267,7 @@ export async function apiFetchPadelGamesByPhone(
     needsResult?: boolean;
   } = {},
 ) {
+  const levelSession = CLUB_ON_SITE_BOOKING ? null : readAuthToken();
   const normalizedPhone = phone.replace(/\D/g, "");
   if (!normalizedPhone && !CLUB_ON_SITE_BOOKING) {
     return {
@@ -7370,7 +7396,7 @@ export async function apiFetchPadelGamesByPhone(
     ));
     const filteredOutCount = sorted.length - relevantRecords.length;
     const total = Math.max(Math.max(0, reportedTotal - filteredOutCount), relevantRecords.length);
-    const games = limit ? relevantRecords.slice(0, limit) : relevantRecords;
+    const games = await hydratePadelGameLevels(limit ? relevantRecords.slice(0, limit) : relevantRecords, levelSession);
 
     return {
       data: { games, total },
@@ -7395,6 +7421,7 @@ export async function apiFetchPadelGamesByPhone(
 }
 
 export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQueryOptions = {}) {
+  const levelSession = CLUB_ON_SITE_BOOKING ? null : readAuthToken();
   const baseUrl = getServ2Origin() || "";
   const { query, limit, offset } = buildPadelAvailableGamesQuery(options, {
     isDevReleaseChannel: IS_DEV_RELEASE_CHANNEL,
@@ -7415,7 +7442,7 @@ export async function apiFetchPadelAvailableGames(options: PadelAvailableGamesQu
         }),
   });
 
-  const games = extractPadelGameRecordList(response.data);
+  const games = await hydratePadelGameLevels(extractPadelGameRecordList(response.data), levelSession);
   const consumedCount = extractPadelGameRecordPageItemCount(response.data);
   const total = extractPadelGameRecordListTotal(response.data) ?? games.length + offset;
   const hasMore = extractPadelGameRecordListHasMore(response.data) ?? (offset + games.length < total);
@@ -7458,6 +7485,7 @@ export async function apiFetchPadelGameRecord(
   gameId: string,
   options: Pick<RequestOptions, "retries" | "cache"> = {},
 ) {
+  const levelSession = CLUB_ON_SITE_BOOKING ? null : readAuthToken();
   const normalizedGameId = gameId.trim();
   if (!normalizedGameId) {
     return {
@@ -7512,7 +7540,7 @@ export async function apiFetchPadelGameRecord(
         }
       }
       return {
-        data: parsed,
+        data: (await hydratePadelGameLevels([parsed], levelSession))[0],
         error: null,
         status: response.status,
       };
@@ -9935,32 +9963,6 @@ export async function apiCleanupPadelGameByOrganizer(
   });
 }
 
-function normalizePadelLiveRatingItem(item: unknown): PadelLiveRatingItem | null {
-  if (!isRecord(item)) return null;
-  const clientId = pickString(item, ["clientId", "id", "playerId"]);
-  const phoneNorm = pickString(item, ["phoneNorm", "phone", "phoneNumber"]);
-  const name = pickString(item, ["name", "playerName", "fullName"]);
-  const ratingRaw = pickString(item, ["rating", "level", "grade", "levelLetter"]);
-  const ratingNumericRaw = pickNumeric(item, [
-    "ratingNumeric",
-    "numericRating",
-    "levelNumeric",
-    "levelScore",
-    "value",
-  ]);
-  const normalizedRating = normalizePadelRating(ratingRaw, ratingNumericRaw);
-  const source = pickString(item, ["source", "ratingSource"]);
-
-  return {
-    clientId: clientId ?? null,
-    phoneNorm: phoneNorm ?? null,
-    name: name ?? null,
-    rating: normalizedRating.rating,
-    ratingNumeric: normalizedRating.ratingNumeric,
-    source: source ?? null,
-  };
-}
-
 /** Staff-host-only canonical read. No Viva level fallback or bootstrap. */
 export async function apiFetchFprStartRatings(clientIds: string[]) {
   return request<unknown>(`${getServ2Origin()}/lk/tournaments/fpr/start-ratings`, {
@@ -9970,88 +9972,48 @@ export async function apiFetchFprStartRatings(clientIds: string[]) {
 }
 
 export async function apiFetchPadelLiveRatings(players: PadelLiveRatingRequestPlayer[]) {
-  const body = {
-    players: (Array.isArray(players) ? players : [])
-      .map((player) => ({
-        clientId: (player?.clientId || "").trim() || null,
-        phone: (player?.phone || "").trim() || null,
-        name: (player?.name || "").trim() || null,
-        rating: (player?.rating || "").trim() || null,
-        ratingNumeric:
-          typeof player?.ratingNumeric === "number" && Number.isFinite(player.ratingNumeric)
-            ? player.ratingNumeric
-            : null,
-      }))
-      .filter((player) => player.clientId || player.phone),
-  };
-
-  if (body.players.length === 0) {
-    return {
-      data: [] as PadelLiveRatingItem[],
-      error: null,
-      status: 200 as ApiStatus,
-    };
-  }
-
-  const endpoints = [
-    { url: "/lk/games/ratings/live", method: "POST" as const },
-  ];
-  const baseUrl = getServ2Origin() || "";
-
-  let firstError: ApiError | null = null;
-  let firstStatus: ApiStatus = null;
-
-  for (const endpoint of endpoints) {
-    const response = await request<unknown>(endpoint.url, {
-      method: endpoint.method,
-      baseUrl,
-      retries: 1,
-      body: JSON.stringify(body),
+  const ids = [...new Set(players.map(player => player.clientId?.trim())
+    .filter((id): id is string => !!id && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(id)))];
+  const data: PadelLiveRatingItem[] = [];
+  const session = readAuthToken();
+  const sessionCurrent = () => !!session && session === readAuthToken();
+  const failure = (status: ApiStatus, message: string) => ({
+    data: [] as PadelLiveRatingItem[], error: { status, message }, status,
+  });
+  // Optional enrichment also runs between reserving a place and opening payment.
+  const signal = AbortSignal.timeout(3000);
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    if (signal.aborted) return failure(504, "Не удалось получить уровни вовремя");
+    if (!sessionCurrent()) return failure(401, "Нужно войти в личный кабинет");
+    const batch = new Set(ids.slice(offset, offset + 100));
+    const response = await request<unknown>("/lk/games/ratings/live", {
+      method: "POST", baseUrl: getServ2Origin() || "", auth: true, sessionCurrent,
+      retries: 0, signal, redirect: "error", cache: "no-store",
+      body: JSON.stringify({ players: Array.from(batch, clientId => ({ clientId })) }),
     });
-
-    if (response.error) {
-      if (!firstError) {
-        firstError = response.error;
-        firstStatus = response.status;
-      }
-      continue;
-    }
-
+    if (!sessionCurrent()) return failure(401, "Сеанс изменился");
+    if (response.error) return { ...response, data: [] as PadelLiveRatingItem[] };
     const payload = response.data;
-    const rawItems = Array.isArray(payload)
-      ? payload
-      : (
-          isRecord(payload)
-            ? (
-                Array.isArray(payload.items)
-                  ? payload.items
-                  : (
-                      Array.isArray(payload.data)
-                        ? payload.data
-                        : (
-                            Array.isArray(payload.result) ? payload.result : []
-                          )
-                    )
-              )
-            : []
-        );
-
-    const items = rawItems
-      .map((item) => normalizePadelLiveRatingItem(item))
-      .filter((item): item is PadelLiveRatingItem => item !== null);
-
-    return {
-      data: items,
-      error: null,
-      status: response.status,
-    };
+    if (response.status !== 200 || !isRecord(payload) || payload.ok !== true || !Array.isArray(payload.items)) {
+      return failure(502, "Не удалось подтвердить уровни игроков");
+    }
+    const seen = new Set<string>();
+    for (const row of payload.items) {
+      if (!isRecord(row) || typeof row.clientId !== "string" || !batch.has(row.clientId)) continue;
+      if (seen.has(row.clientId)) return failure(409, "Требуется сверка уровня");
+      seen.add(row.clientId);
+      if (row.source !== "CUP_CANONICAL") continue;
+      if (row.status === "UNRATED" && row.rating === null && row.ratingNumeric === null) {
+        data.push({ clientId: row.clientId, source: row.source, phoneNorm: null, name: null, rating: null, ratingNumeric: null });
+        continue;
+      }
+      if (row.status !== "RATED"
+        || typeof row.ratingNumeric !== "number" || !(row.ratingNumeric >= 1 && row.ratingNumeric <= 7)) continue;
+      data.push({ clientId: row.clientId, source: row.source, phoneNorm: null, name: null,
+        rating: typeof row.rating === "string" ? row.rating.trim() || null : null, ratingNumeric: row.ratingNumeric });
+    }
   }
-
-  return {
-    data: [] as PadelLiveRatingItem[],
-    error: firstError,
-    status: firstStatus,
-  };
+  return { data, error: null, status: 200 as ApiStatus };
 }
 
 interface MasterServicePriceParams {

@@ -32,6 +32,7 @@ function client({ patchStatus = 409, readStatus = 200, readBody = fresh, throwRe
   const context = vm.createContext({
     LEGACY_ROSTER_BRIDGE_ENABLED: true,
     CLUB_ON_SITE_BOOKING: false,
+    hydratePadelGameLevels: async games => games,
     Headers, Response, FormData, URL, performance,
     API_BASE: "https://fixture.invalid", SERV2: "https://fixture.invalid", SERV2_FALLBACK: "https://fixture.invalid",
     getServ2Origin: () => "https://fixture.invalid", resolveLkApiBaseUrlCandidates: () => ["https://fixture.invalid"],

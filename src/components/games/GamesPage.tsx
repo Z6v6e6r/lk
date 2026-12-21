@@ -2898,7 +2898,7 @@ function mergePadelPlayerFreshData(
   const nextRating =
     (fresh.rating || "").trim()
     || (freshRatingNumeric != null ? mapNumericToRatingGrade(freshRatingNumeric) : "")
-    || player.rating
+    || (CLUB_ON_SITE_BOOKING && player.rating)
     || null;
   const nextPlayer: PadelGamePlayer = {
     ...player,
@@ -2907,7 +2907,7 @@ function mergePadelPlayerFreshData(
     name: fresh.name?.trim() || player.name,
     photo: fresh.photo ?? player.photo ?? null,
     rating: nextRating,
-    ratingNumeric: freshRatingNumeric ?? player.ratingNumeric ?? null,
+    ratingNumeric: freshRatingNumeric ?? (CLUB_ON_SITE_BOOKING ? player.ratingNumeric ?? null : null),
   };
   return (
     nextPlayer.id === player.id
@@ -2928,7 +2928,7 @@ function mergePadelOrganizerFreshData(
   const nextRating =
     (fresh.rating || "").trim()
     || (freshRatingNumeric != null ? mapNumericToRatingGrade(freshRatingNumeric) : "")
-    || organizer.rating
+    || (CLUB_ON_SITE_BOOKING && organizer.rating)
     || null;
   const nextOrganizer = {
     ...organizer,
@@ -2938,7 +2938,7 @@ function mergePadelOrganizerFreshData(
     name: organizer.name || fresh.name?.trim() || null,
     photo: organizer.photo ?? fresh.photo ?? null,
     rating: nextRating,
-    ratingNumeric: freshRatingNumeric ?? organizer.ratingNumeric ?? null,
+    ratingNumeric: freshRatingNumeric ?? (CLUB_ON_SITE_BOOKING ? organizer.ratingNumeric ?? null : null),
   };
   return (
     nextOrganizer.id === organizer.id
@@ -3367,7 +3367,10 @@ function normalizePhoneForGame(value: string | null | undefined): string | null 
 function getCommunityActorLevelScore(
   numericRating: number | null,
   letterGrade: string | null | undefined,
-): number {
+): number | null {
+  if (!CLUB_ON_SITE_BOOKING) {
+    return typeof numericRating === "number" && numericRating >= 1 && numericRating <= 7 ? numericRating : null;
+  }
   if (typeof numericRating === "number" && Number.isFinite(numericRating)) {
     return Math.max(1.5, Math.min(6, numericRating));
   }
@@ -5094,7 +5097,7 @@ export default function GamesPage({
   }, [profileId]);
   const [profilePhone, setProfilePhone] = useState<string | null>(null);
   const [profileName, setProfileName] = useState("Организатор");
-  const [profileGrade, setProfileGrade] = useState("D+");
+  const [profileGrade, setProfileGrade] = useState<string | null>(CLUB_ON_SITE_BOOKING ? "D+" : null);
   const [profileRatingNumeric, setProfileRatingNumeric] = useState<number | null>(null);
   const [profilePhoto, setProfilePhoto] = useState<string | null>(null);
   const [communityAutopublishStationTarget, setCommunityAutopublishStationTarget] =
@@ -5461,6 +5464,8 @@ export default function GamesPage({
         setProfileGrade(explicitGrade);
       } else if (numeric !== null) {
         setProfileGrade(getLetterGrade(numeric));
+      } else if (!CLUB_ON_SITE_BOOKING) {
+        setProfileGrade(null);
       }
 
       setParticipants([
@@ -8239,13 +8244,7 @@ export default function GamesPage({
     let cancelled = false;
     void (async () => {
       const liveRatingsResult = await apiFetchPadelLiveRatings(
-        players.map((player) => ({
-          clientId: (player.id || "").trim() || null,
-          phone: (player.id || "").trim() ? null : normalizePhoneForGame(player.phone),
-          name: player.name || null,
-          rating: player.rating ?? null,
-          ratingNumeric: normalizeRatingNumeric(player.ratingNumeric),
-        })),
+        players.map(player => ({ clientId: player.id })),
       );
 
       const enrichedByKey = new Map<string, EnrichedPadelPlayerData>();
@@ -8269,8 +8268,8 @@ export default function GamesPage({
           phone: normalizePhoneForGame(player.phone),
           name: player.name,
           photo: player.photo ?? null,
-          rating: player.rating ?? null,
-          ratingNumeric: normalizeRatingNumeric(player.ratingNumeric),
+          rating: CLUB_ON_SITE_BOOKING ? player.rating ?? null : null,
+          ratingNumeric: CLUB_ON_SITE_BOOKING ? normalizeRatingNumeric(player.ratingNumeric) : null,
         });
       });
 
@@ -10328,7 +10327,7 @@ export default function GamesPage({
       setProfilePhone(profileData.phone ?? null);
       setProfileName(fullName || "Организатор");
       setProfilePhoto(profileData.photo ?? null);
-      setProfileGrade(explicitGrade ?? getLetterGrade(levelScore));
+      setProfileGrade(levelScore === null ? null : explicitGrade ?? getLetterGrade(levelScore));
       setProfileRatingNumeric(numericValue);
 
       return {
@@ -10338,7 +10337,7 @@ export default function GamesPage({
         avatar: profileData.photo ?? null,
         role: "MEMBER" as const,
         levelScore,
-        levelLabel: explicitGrade ?? getLetterGrade(levelScore),
+        levelLabel: levelScore === null ? null : explicitGrade ?? getLetterGrade(levelScore),
       };
     }
 
@@ -10351,7 +10350,7 @@ export default function GamesPage({
       avatar: profilePhoto ?? null,
       role: "MEMBER" as const,
       levelScore: fallbackLevelScore,
-      levelLabel: profileGrade || getLetterGrade(fallbackLevelScore),
+      levelLabel: fallbackLevelScore === null ? null : profileGrade || getLetterGrade(fallbackLevelScore),
     };
   }, [
     profileGrade,
@@ -18744,7 +18743,7 @@ export default function GamesPage({
                       {initials || "Вы"}
                     </div>
                   )}
-                  <div className="team-avatar-badge">{profileGrade}</div>
+                  <div className="team-avatar-badge">{profileGrade || "—"}</div>
               </div>
               <div className="team-name">{profileName}</div>
               <span className="team-badge">Вы</span>
