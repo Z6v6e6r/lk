@@ -1,3 +1,4 @@
+import { readAuthToken } from "../../utils/authTokenStorage";
 import { tournamentIdentityKeys } from "../../utils/tournamentEventIdentity";
 import { canCreateGameAfterLookup } from "./bookingGameCreationGuard";
 import { AvatarImage } from "../UI/AvatarImage";
@@ -45,6 +46,7 @@ import { ButtonModule } from "./ButtonModele";
 import { ProfileEditForm } from "./ProfileEditForm";
 import { BookingsContainer } from "./BookingsContainer";
 import { BookingHistory } from "./BookingHistory";
+import { useResidencyDisplay } from "./useResidencyDisplay";
 import { SubscriptionsContainer } from "./SubscriptionsContainer";
 import { ResidencySection } from "../../residency/ResidencySection";
 import { SubscriptionInformation } from "./SubscriptionInformation";
@@ -1715,20 +1717,39 @@ export function Cabinet({
     return Array.from(ids).sort();
   }, [activeBookings?.content]);
 
+  const subscriptionSession = useRef<string | null>(null);
+  const isSubscriptionSessionCurrent = useCallback(() => (
+    Boolean(subscriptionSession.current) && subscriptionSession.current === readAuthToken()
+  ), []);
   const loadUserSubscriptions = useCallback(async () => {
     const requests = subscriptionRequestsRef.current;
     const requestId = ++requests.list;
+    const clearStaleSession = () => {
+      setUserSubscriptions(null);
+      setSubscriptionNamesById({});
+      SetSubscriptionInfoOpen(false);
+      setSubscriptionListState("error");
+      if (readAuthToken()) setReloadKey(key => key + 1);
+    };
+    if (!isSubscriptionSessionCurrent()) {
+      clearStaleSession();
+      return null;
+    }
     setSubscriptionListState("loading");
-    const data = await apiFetchSubscriptions().then(
+    const data = await apiFetchSubscriptions({ fresh: true }).then(
       (result) => !result.error && Array.isArray(result.data?.content) ? result.data : null,
       () => null,
     );
     if (requestId === requests.list) {
+      if (!isSubscriptionSessionCurrent()) {
+        clearStaleSession();
+        return null;
+      }
       if (data) setUserSubscriptions(data);
       setSubscriptionListState(data ? "ready" : "error");
     }
     return data;
-  }, []);
+  }, [isSubscriptionSessionCurrent]);
 
   const loadReferralSubscriptions = useCallback(async () => {
     const requests = subscriptionRequestsRef.current;
@@ -1760,6 +1781,7 @@ export function Cabinet({
       nameRequests.attempted.clear();
       historyBookingsRequestRef.current = null;
       try {
+        subscriptionSession.current = readAuthToken();
         const subscriptions = loadUserSubscriptions();
         const referralSubscriptions = loadReferralSubscriptions();
         const [profileRes, activeRes] = await Promise.all([
@@ -1854,6 +1876,32 @@ export function Cabinet({
     }
     return names;
   }, [referralSubscriptionSource, subscriptionNamesById, userSubscriptions?.content]);
+
+  const residencyDisplay = useResidencyDisplay(
+    !CLUB_ON_SITE_BOOKING && subscriptionListState === "ready" ? profile?.id : undefined,
+    userSubscriptions?.content, subscriptionDisplayNames, isSubscriptionSessionCurrent, subscriptionListState === "loading",
+  );
+  const selectedSubscription = userSubscriptions?.content.find(row => row.subscriptionId === currenSub?.subscriptionId);
+
+  useEffect(() => {
+    if (CLUB_ON_SITE_BOOKING || !profile?.id) return;
+    let timer: number;
+    const refresh = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void loadUserSubscriptions(); }, 300);
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    const onReturn = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
+    window.addEventListener("padlhub:checkout-notice", refresh);
+    window.addEventListener("pageshow", onReturn);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("padlhub:checkout-notice", refresh);
+      window.removeEventListener("pageshow", onReturn);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loadUserSubscriptions, profile?.id]);
 
   useEffect(() => {
     if (loading || loadError || !profile?.id || subscriptionListState === "loading") return;
@@ -4081,6 +4129,7 @@ export function Cabinet({
           listState={subscriptionListState}
           onRetry={() => { void loadUserSubscriptions(); }}
           namesById={subscriptionDisplayNames}
+          residencyDisplay={residencyDisplay}
           openSubInfo={openSubInfo}
         />
       )}
@@ -4190,8 +4239,10 @@ export function Cabinet({
       <SubscriptionInformation
         isOpen={isSubscriptionInfoOpen}
         onClose={() => SetSubscriptionInfoOpen(false)}
-        sub={currenSub}
-        subName={currenSubName}
+        sub={selectedSubscription ?? null}
+        display={selectedSubscription && residencyDisplay(selectedSubscription)}
+        retryPaymentCheck={() => { void loadUserSubscriptions(); }}
+        subName={selectedSubscription && subscriptionDisplayNames[selectedSubscription.subscriptionId] || currenSubName}
       />
       {!CLUB_ON_SITE_BOOKING && <SupportChatWidget profile={profile} />}
     </div>

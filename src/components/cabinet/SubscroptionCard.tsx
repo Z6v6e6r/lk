@@ -1,3 +1,4 @@
+import { subscriptionView, type ResidencyDisplay } from "./residencyDisplay";
 import type { Subscription } from "../../utils/apiClient";
 import {
   resolveSubscriptionStatusTone,
@@ -6,24 +7,24 @@ import {
 
 interface SubscroptionCardProps {
   subscription: Subscription;
+  display?: ResidencyDisplay;
   resolvedName?: string;
   openSubInfo: (sub: Subscription, subName: string) => void;
 }
 
-export function SubscroptionCard({ subscription, resolvedName, openSubInfo }: SubscroptionCardProps) {
+export function SubscroptionCard({ subscription, display, resolvedName, openSubInfo }: SubscroptionCardProps) {
   const name = subscription.name?.trim() || resolvedName || "Абонемент";
-  const isActive = subscription.status === "ACTIVE";
-  const statusLabel = isActive ? "Активен" : subscription.activationDate == null ? "Не активирован" : "Истёк";
+  const view = subscriptionView(subscription, display);
   const statusTone = resolveSubscriptionStatusTone(name);
   const statusClassName = [
     "sub-status-badge",
-    isActive ? "active" : "inactive",
+    view.active ? "active" : display ? "" : "inactive",
     statusTone ? `sub-status-badge--${statusTone}` : "",
   ].filter(Boolean).join(" ");
 
   const usageDisplay = resolveSubscriptionUsageDisplay({
     subscriptionName: name,
-    validityDate: subscription.expirationDate,
+    validityDate: view.expiration,
     visitsLeft: subscription.visitsLeft,
     showTennisVisits: true,
   });
@@ -37,8 +38,8 @@ export function SubscroptionCard({ subscription, resolvedName, openSubInfo }: Su
         )}
       </div>
 
-      <span className={statusClassName}>
-        {statusLabel}
+      <span className={statusClassName} aria-live="polite">
+        {view.label}
       </span>
     </div>
   );

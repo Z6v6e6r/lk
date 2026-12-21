@@ -1,3 +1,4 @@
+import { subscriptionView, type ResidencyDisplay } from "./residencyDisplay";
 import React from "react";
 import { Modal } from "../UI/Modal";
 import type {
@@ -11,17 +12,20 @@ interface SubscriptionInformationProps {
   isOpen: boolean;
   onClose: () => void;
   sub: Subscription | null;
+  display?: ResidencyDisplay;
+  retryPaymentCheck?: () => void;
   subName: string;
 }
 
 export const SubscriptionInformation: React.FC<
   SubscriptionInformationProps
-> = ({ isOpen, onClose, sub, subName }) => {
-  const formatDate = (dateString: string | null): string | null => {
+> = ({ isOpen, onClose, sub, display, retryPaymentCheck, subName }) => {
+  const formatDate = (dateString: string | null, timeZone?: string): string | null => {
     if (!dateString) return null;
     try {
       const date = new Date(dateString);
       return date.toLocaleDateString("ru-RU", {
+        timeZone,
         day: "2-digit",
         month: "2-digit",
         year: "numeric",
@@ -33,16 +37,6 @@ export const SubscriptionInformation: React.FC<
     }
   };
 
-  const getUsageInfo = () => {
-    if (!sub) return null;
-    return resolveSubscriptionUsageDisplay({
-      subscriptionName: subName || sub.name,
-      validityDate: sub.expirationDate,
-      visitsLeft: sub.visitsLeft,
-      showTennisVisits: true,
-    });
-  };
-
   if (!sub) {
     return (
       <Modal isOpen={isOpen} onClose={onClose} title={subName}>
@@ -51,29 +45,40 @@ export const SubscriptionInformation: React.FC<
     );
   }
 
+  const view = subscriptionView(sub, display);
+  const usage = resolveSubscriptionUsageDisplay({
+    subscriptionName: subName || sub.name,
+    validityDate: view.expiration,
+    visitsLeft: sub.visitsLeft,
+    showTennisVisits: true,
+  });
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={subName}>
       <div className="modalContent">
         <div className="infoCard">
           <div className="infoRow">
-            <span className="label">Статус:</span>
+            <span className="label">Статус: </span>
             <span
               style={{
-                color: sub.status === "ACTIVE" ? "#28a745" : "#dc3545",
+                color: view.active ? "#28a745" : display ? "var(--text-secondary)" : "#dc3545",
               }}
               className="status"
             >
-              {sub.status === "ACTIVE" ? "Активен" : sub.activationDate == null ? "Не активирован" : "Истек"}
+              {display?.state === "unknown" ? "Не подтверждён" : view.label}
             </span>
           </div>
 
-          {getUsageInfo() && (
+          {display?.state === "unknown" && retryPaymentCheck && (
+            <button type="button" className="section-cta" onClick={retryPaymentCheck}>Проверить ещё раз</button>
+          )}
+          {usage && (
             <div className="infoRow">
               <span className="label">
-                {getUsageInfo()?.kind === "visits" ? "Осталось:" : "Срок действия:"}
+                {usage.kind === "visits" ? "Осталось:" : "Срок действия: "}
               </span>
               <span className="expirationInfo">
-                {getUsageInfo()?.label}
+                {usage.label}
               </span>
             </div>
           )}
@@ -88,9 +93,9 @@ export const SubscriptionInformation: React.FC<
           </div>
 
           <div className="dateCard">
-            <div className='dateLabel'>Дата активации</div>
+            <div className='dateLabel'>{display ? "Действует с" : "Дата активации"}</div>
             <div className="dateValue">
-              {formatDate(sub.activationDate) || "Не активирован"}
+              {formatDate(view.activation, display ? "Europe/Moscow" : undefined) || (display ? "—" : "Не активирован")}
             </div>
           </div>
         </div>
