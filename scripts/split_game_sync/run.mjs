@@ -40,9 +40,11 @@ function savePreimage(game) {
 
 async function run() {
   const [mode = '--shadow', ...approved] = process.argv.slice(2);
-  check(['--shadow', '--batch', '--sync'].includes(mode));
+  const closure = mode === '--review-attended' || mode === '--close-attended';
+  check(closure || ['--shadow', '--batch', '--sync'].includes(mode));
   check(mode === '--batch' ? approved.length === 2 && approved.every(key => /^[a-f0-9]{64}$/.test(key))
-    && approved[0] !== approved[1] : !approved.length);
+    && approved[0] !== approved[1] : mode === '--close-attended'
+    ? approved.length === 1 && /^[a-f0-9]{64}$/.test(approved[0]) : !approved.length);
   const apply = mode !== '--shadow';
   const scope = targets(), initial = bindings();
   const token = createLk1VivaServiceToken({ readConfig: () => initial.config, timeoutMs: 8000 });
@@ -52,6 +54,31 @@ async function run() {
     await client.connect();
     const db = client.db('games'), games = db.collection('lk_games');
     const opts = { maxTimeMS: 5000 };
+    async function read(path) {
+      check((closure && /^\/api\/v1\/transactions\/[a-f0-9-]{36}$/.test(path))
+        || /^\/api\/v1\/exercises\/[a-f0-9-]{36}(?:\/bookings\?showCancelled=true&size=200&page=0)?$/.test(path));
+      const response = await fetch('https://api.vivacrm.ru' + path, { method: 'GET', redirect: 'error',
+        signal: AbortSignal.timeout(6000), headers: { Authorization: 'Bearer ' + await token(), Accept: 'application/json' } });
+      if (response.status === 401) token.invalidate();
+      check(response.status === 200);
+      return response.json();
+    }
+    if (closure) {
+      check(scope[0].leaveDigest === null && scope[1].leaveDigest);
+      const { closeAttendedLeave } = await import('../lib/closeAttendedLeave.mjs');
+      const result = await closeAttendedLeave(scope[1], {
+        db, client, read, approved: approved[0],
+        prepare: bytes => {
+          check(mode === '--close-attended' && bindings().pid === initial.pid);
+          targets();
+          const file = '/var/lib/lk1-split-game-sync/leave-' + digest(bytes) + '.backup';
+          fs.writeFileSync(file, bytes, { flag: 'wx', mode: 0o600, flush: true });
+          check(fs.readFileSync(file).equals(bytes));
+        },
+      });
+      console.log(JSON.stringify(result));
+      return;
+    }
     const rows = await games.find({ id: { $in: scope.map(t => t.gameId) } }, opts).limit(3).toArray();
     check(rows.length === scope.length && scope.every(t => rows.some(g => g.id === t.gameId)));
     const results = [], plans = [];
@@ -61,14 +88,7 @@ async function run() {
       try {
         return await syncSplitGame(game, t, {
           apply: write, now: Date.now, approved: approved[index], preview: plan => plans.push(plan),
-          read: async path => {
-            check(/^\/api\/v1\/exercises\/[a-f0-9-]{36}(?:\/bookings\?showCancelled=true&size=200&page=0)?$/.test(path));
-            const response = await fetch('https://api.vivacrm.ru' + path, { method: 'GET', redirect: 'error',
-              signal: AbortSignal.timeout(6000), headers: { Authorization: 'Bearer ' + await token(), Accept: 'application/json' } });
-            if (response.status === 401) token.invalidate();
-            check(response.status === 200);
-            return response.json();
-          },
+          read,
           findLeave: _id => db.collection('lk_game_leave_operations').findOne({ _id }, opts),
           prepare: () => {
             check(write && bindings().pid === initial.pid);

@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { BSON } from 'mongodb';
+import { closeAttendedLeave } from '../lib/closeAttendedLeave.mjs';
 import assert from 'node:assert/strict';
 import { digest, parseTargets, syncSplitGame } from '../lib/splitGameSync.mjs';
 
@@ -36,7 +38,7 @@ function fixture(cancelled = false, offset = 0) {
   const op = { _id: 'leave', gameId, exerciseId, targetClientId: id(40), state: 'STARTED',
     updatedAt: old, claimLeaseUntil: old, recoveryAttempts: 20 };
   const lock = () => {
-    g.membershipMutation = { operationKey: op._id, kind: 'LEAVE', targetId: id(40), startedAt: old };
+    g.membershipMutation = { operationKey: op._id, kind: 'LEAVE', targetId: op.targetClientId, startedAt: old };
     t.leaveDigest = digest(JSON.stringify([g.membershipMutation, op]));
   };
   const after = structuredClone(g);
@@ -154,5 +156,154 @@ test('scope is a pinned pair of unique game and exercise IDs in one studio', () 
   assert.throws(() => parseTargets(JSON.stringify(pair), 'bad'));
   for (const value of [[pair[0]], [...pair, pair[0]], [pair[0], pair[0]], [pair[0], { ...pair[1], studioId: id(9) }]]) {
     assert.throws(() => check(value));
+  }
+});
+
+function attended() {
+  const f = fixture();
+  f.x.room = { id: id(1), name: 'Корт №1' };
+  const seat = f.page.content[1];
+  Object.assign(seat, { visitConfirmed: true, paymentType: 'SUBSCRIPTION', detailedPaymentType: 'SUBSCRIPTION',
+    clientSubscriptionId: id(55), transactionId: id(56), createdAt: old });
+  const tx = { id: seat.transactionId, client: seat.client, status: 'PAID', paymentDate: old, receiptPending: false,
+    refundSum: null, refundedAt: null, transactionRefunds: [], possibleDoublePayment: false };
+  const pay = f.g.metadata.splitPayment.payments[1];
+  Object.assign(pay, { amount: 0, amountMinor: 0, bookingIds: [pay.bookingId], paymentRef: 'share' });
+  f.g.participants = [{ id: pay.clientId, status: 'CONFIRMED' }];
+  f.g.waitlist = [];
+  f.g.organizer = { id: id(40) };
+  f.g.resultRosterSnapshot.activeRoster = [{ id: pay.clientId }];
+  const operationId = 'self-leave:' + f.g.id + ':' + pay.clientId + ':ecg8z21jei7k0';
+  Object.assign(f.op, { operationId, _id: f.g.id + ':' + operationId, actorClientId: pay.clientId, targetClientId: pay.clientId,
+    membershipVersion: 'ecg8z21jei7k0', bookingIds: [pay.bookingId], localApplyAttempts: 0, mode: 'SELF',
+    reason: 'PLAYER_LEFT', source: 'LK', vivaTargetMode: 'BOOKINGS', subscriptionReturnChecks: [],
+    claimToken: 'expired', createdAt: old, transitions: [{ state: 'STARTED', at: old }],
+    lastSeenAt: old, lastAttemptAt: old });
+  f.lock();
+  const data = { lk_games: f.g, lk_game_leave_operations: f.op };
+  const log = [];
+  let work, backup;
+  const session = {
+    startTransaction(opts) {
+      assert.equal(opts.readConcern.level, 'snapshot');
+      assert.deepEqual(opts.writeConcern, { w: 'majority', j: true });
+      work = structuredClone(data);
+    },
+    inTransaction: () => Boolean(work),
+    abortTransaction() { log.push('abort'); work = null; },
+    commitTransaction() { log.push('commit'); Object.assign(data, work); work = null; },
+    endSession() {},
+  };
+  const io = { now: f.io.now, client: { startSession: () => session },
+    prepare(bytes) { backup = BSON.deserialize(bytes); },
+    read: path => path === '/api/v1/transactions/' + tx.id ? tx : f.io.read(path),
+    db: { collection: name => ({
+      find: (query, opts) => ({ limit: () => ({ toArray: () => [structuredClone((opts.session ? work : data)[name])] }) }),
+      updateOne(filter, change, opts) {
+        log.push(name);
+        assert.equal(opts.session, session);
+        assert.equal(opts.upsert, false);
+        assert.deepEqual(filter, { _id: work[name]._id, $expr: { $eq: ['$$ROOT', { $literal: work[name] }] } });
+        Object.assign(work[name], change.$set);
+        for (const key of Object.keys(change.$unset)) delete work[name][key];
+        if (change.$push) work[name].transitions.push(change.$push.transitions);
+        return { modifiedCount: io.conflict === name ? 0 : 1 };
+      },
+    }) },
+  };
+  const run = approved => closeAttendedLeave(f.t, { ...io, approved });
+  return { f, tx, seat, io, run, log, data, session, backup: () => backup };
+}
+
+test('attended SELF ends without a leave receipt, preserving roster, history and both payments', async () => {
+  const a = attended();
+  const { plan } = await a.run();
+  assert.equal(a.backup(), undefined);
+  assert.deepEqual(a.log, []);
+  assert.equal((await a.run(plan)).action, 'closed_without_removal');
+  assert.deepEqual(a.log, ['lk_game_leave_operations', 'lk_games', 'commit']);
+  assert.deepEqual(a.backup(), { game: a.f.g, operation: a.f.op });
+  const { lk_games: g, lk_game_leave_operations: op } = a.data;
+  assert.equal(op.state, 'CLOSED_NOT_APPLIED');
+  assert.equal(op.closureReason, 'ATTENDANCE_CONFIRMED');
+  assert.equal(op.transitions.length, 2);
+  assert.equal(op.operationId, a.f.op.operationId);
+  for (const key of ['doneAt', 'claimLeaseUntil', 'lkAppliedAt', 'outcome']) assert.equal(Object.hasOwn(op, key), false);
+  assert.equal(Object.hasOwn(g, 'membershipMutation'), false);
+  const expected = structuredClone(a.f.g);
+  delete expected.membershipMutation;
+  assert.deepEqual(g, { ...expected, updatedAt: op.closedAt });
+  await assert.rejects(a.run(plan));
+  assert.equal(a.log.length, 3);
+});
+
+test('missing attendance, changed generation, new claim, refund or wrong booking cannot unlock a card', async () => {
+  for (const change of [
+    a => { a.seat.visitConfirmed = false; }, a => { a.seat.canceled = true; }, a => { a.tx.status = 'REFUND'; },
+    a => { a.tx.refundFailedBookingCancelled = true; },
+    a => { a.tx.transactionRefunds.push({}); }, a => { a.tx.refundedAmountMinor = 1; },
+    a => { a.tx.client = { id: id(91) }; }, a => { a.f.op.actorClientId = id(52); },
+    a => { a.f.op.mode = 'ORGANIZER_TARGET'; }, a => { a.f.op.bookingIds = [id(80)]; },
+    a => { a.f.op.lastSeenAt = end; }, a => { a.f.op.operationId = 'old'; },
+    a => { a.f.op.state = 'RETURN_PENDING'; }, a => { a.f.op.managedSelfLeaveOwner = true; },
+    a => { a.f.g.metadata.splitPayment.payments[1].paymentRef = 'new'; },
+  ]) {
+    const a = attended();
+    change(a);
+    a.f.lock();
+    await assert.rejects(a.run());
+    assert.deepEqual(a.log, []);
+  }
+});
+
+test('document drift or changed provider proof after approval prevents writes', async () => {
+  for (const change of [
+    a => { a.f.g.updatedAt = end; },
+    a => { a.io.prepare = () => { a.seat.clientSubscriptionId = id(73); }; },
+    a => { a.io.prepare = () => { a.f.op.lastSeenAt = end; }; },
+  ]) {
+    const a = attended(), { plan } = await a.run();
+    change(a);
+    await assert.rejects(a.run(plan));
+    assert.deepEqual(a.log.filter(x => x !== 'abort'), []);
+  }
+});
+
+test('second CAS conflict rolls back both records, lost commit acknowledgement uses readback', async () => {
+  const a = attended();
+  a.io.conflict = 'lk_games';
+  await assert.rejects(a.run((await a.run()).plan));
+  assert.equal(a.log.at(-1), 'abort');
+  assert.equal(a.data.lk_game_leave_operations.state, 'STARTED');
+  assert.ok(a.data.lk_games.membershipMutation);
+  const b = attended(), commit = b.session.commitTransaction;
+  b.session.commitTransaction = () => { commit(); throw Error('lost'); };
+  assert.equal((await b.run((await b.run()).plan)).action, 'closed_without_removal');
+  assert.equal(b.log.filter(s => s === 'commit').length, 1);
+});
+
+test('after verified closure an unpinned lock permits duration, court and full cancellation, never a new lock', async () => {
+  for (const kind of ['duration', 'court', 'archive', 'relocked']) {
+    const a = attended();
+    await a.run((await a.run()).plan);
+    const { f } = a;
+    Object.assign(f.g, a.data.lk_games);
+    delete f.g.membershipMutation;
+    if (kind === 'duration') {
+      f.x.timeTo = '2099-01-02T20:00:00+03:00';
+      for (const s of f.page.content) Object.assign(s, { exerciseDateTo: f.x.timeTo, exerciseDuration: 'PT1H30M' });
+    } else if (kind === 'archive') {
+      Object.assign(f.x, { canceled: true, clientsCount: 0, confirmedCount: 0 });
+      for (const s of f.page.content) Object.assign(s, { isCancelled: true, cancellationDate: old });
+    } else f.x.room = { id: id(2), name: 'Корт №2' };
+    await assert.rejects(f.run);
+    f.t.leaveDigest = null;
+    if (kind === 'relocked') {
+      f.g.membershipMutation = { kind: 'LEAVE' };
+      await assert.rejects(f.run);
+      continue;
+    }
+    assert.equal(await f.run(), 'synced_' + kind);
+    assert.deepEqual(f.after.metadata.splitPayment, f.g.metadata.splitPayment);
   }
 });

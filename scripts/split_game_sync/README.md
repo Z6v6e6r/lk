@@ -1,6 +1,6 @@
 # Selected split games on LK1
 
-Independent oneshot worker for a pinned pair of legacy Piter games. It does not import, regenerate or deploy Node-RED flows. No public endpoint changes. The worker reads Viva via GET /api/v1/exercises/{id} and GET /api/v1/exercises/{id}/bookings?showCancelled=true&size=200&page=0 using the existing service identity. It reads games.lk_game_leave_operations and may update only games.lk_games. No payment, refund, subscription, roster or LEAVE operations.
+Independent oneshot worker for a pinned pair of legacy Piter games. It does not import, regenerate or deploy Node-RED flows. No public endpoint changes. The worker reads Viva via GET /api/v1/exercises/{id} and GET /api/v1/exercises/{id}/bookings?showCancelled=true&size=200&page=0 using the existing service identity. The scheduled worker reads games.lk_game_leave_operations and may update only games.lk_games. It never submits payment, refund, subscription, roster or LEAVE operations.
 
 Use a clean merged release with the existing MongoDB driver and verified LK1 service binding. Keep targets.json and source.env root-only in the release directory, outside Git. Pin SPLIT_GAME_MONGO_SHA256 to the reviewed games URI and SPLIT_GAME_TARGETS_SHA256 to the exact target file. The file is an ordered JSON array of two objects containing gameId, exerciseId, studioId, startTs in milliseconds and leaveDigest. Use null for an unlocked card. For the inspected exhausted LEAVE use the SHA-256 of JSON.stringify([membershipMutation, operation]) from the primary. Only a court change after the game ended is allowed under this lock.
 
@@ -10,3 +10,12 @@ Use a clean merged release with the existing MongoDB driver and verified LK1 ser
 4. Monitor the unit exit status and journal summaries. On conflict, incomplete evidence or drift, compare with current provider data. To suspend, disable and stop the timer and let the current oneshot finish. Retain the release and restricted preimages. Restoration requires separate approval and a conditional update against the exact postimage. Never replace a card containing newer changes.
 
 Run node --test scripts/tests/splitGameSync.test.mjs before release.
+
+## Manual closure after a confirmed visit
+
+Only the second pinned target with the reviewed dormant SELF lock is eligible. The CLI additionally reads GET /api/v1/transactions/{id} for the subscription purchase. Check that the exact original player, generation, booking, visit and paid transaction agree. Keep the two-card allowlist, existing release, proof and restricted backups outside Git.
+
+1. With the original target manifest, run --review-attended under the service lock. Compare the plan independently against both original BSON documents and the exact Viva evidence. Rehearse on isolated data. Require explicit permission to close this operation without removing the participant.
+2. Pause only the split timer and let its job finish. Hold the same flock. Run --close-attended with the single reviewed plan hash. This manual mode alone writes games.lk_game_leave_operations and games.lk_games in a MongoDB transaction. CLOSED_NOT_APPLIED records a confirmed visit with no successful leave. Preserve the operation key to block a duplicate attempt. Never issue a refund or adjust visits.
+3. Compare both primary documents to the exclusive 0600 backup. On any failure or lost acknowledgement stop and read both documents independently. A pre-existing backup prevents a second submission. Preserve it and require a fresh review before retrying. Never revert to STARTED automatically.
+4. Only after confirmed closure publish a new release with identical target identities and both leaveDigest fields null, pin the new file and verify neither card has a lock. Check --shadow and a scheduled run. The old release still expects a lock and cannot serve as a post-closure configuration. Verify subsequent court, duration and cancellation handling on fixtures without touching live bookings.
