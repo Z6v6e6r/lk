@@ -12,11 +12,11 @@ import { prepareNetwork, networkSource } from './prepare_trk_leto_network.mjs';
 import { prepareSpecial, specialSource } from './prepare_trk_leto_special.mjs';
 import { booking, prepare } from './prepare_trk_leto.mjs';
 
-export function rebind(before, manifestSha, live, sourceSha, candidate, commit, output) {
+export function rebind(before, manifestSha, live, sourceSha, candidate, commit, output, grantPin) {
   assert.match(manifestSha, /^[a-f0-9]{64}$/);
   assert.match(commit, /^[a-f0-9]{40}$/);
   verifyBundle(before, { expectedManifestSha: manifestSha });
-  const expected = sourceSha === piterSource ? preparePiter(live)
+  const expected = sourceSha === piterSource ? preparePiter(live, grantPin)
     : sourceSha === networkSource ? prepareNetwork(live)
     : sourceSha === specialSource ? prepareSpecial(live)
     : sourceSha === paidSource ? preparePaid(live) : prepare(live, sourceSha);
@@ -45,11 +45,11 @@ export function rebind(before, manifestSha, live, sourceSha, candidate, commit, 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [before, manifestSha, live, sourceSha, candidate, commit, output] = process.argv.slice(2);
+  const [before, manifestSha, live, sourceSha, candidate, commit, output, pinFile] = process.argv.slice(2);
   const git = (...args) => execFileSync('git', args, { cwd: new URL('../', import.meta.url), encoding: 'utf8' }).trim();
   assert.equal(git('status', '--porcelain'), '', 'Dirty builder');
   assert.equal(git('rev-parse', 'HEAD'), commit, 'Wrong builder commit');
   assert(git('branch', '-r', '--contains', commit), 'Unpublished builder commit');
   console.log(JSON.stringify(rebind(before, manifestSha, fs.readFileSync(live), sourceSha,
-    fs.readFileSync(candidate), commit, output)));
+    fs.readFileSync(candidate), commit, output, pinFile === undefined ? undefined : fs.readFileSync(pinFile, 'utf8').trim())));
 }

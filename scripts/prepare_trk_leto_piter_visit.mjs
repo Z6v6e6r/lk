@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { booking, evaluators } from './prepare_trk_leto.mjs';
 import { preview } from './prepare_trk_leto_paid.mjs';
+import { grantTarget, piterGrant } from './lib/trkLetoPiterGrant.mjs';
 import { letoCheckout } from './lib/trkLetoCheckout.mjs';
 import { buildExactGraphContract, sha256, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
@@ -76,7 +77,34 @@ function patchRouter(text, isPreview) {
   return next;
 }
 
-export function preparePiter(liveBytes) {
+function bindGrant(text, isPreview, pin) {
+  assert.match(pin, /^[a-f0-9]{64}$/);
+  const crypto = isPreview ? 'preview350Crypto' : 'splitCreateTimingCrypto';
+  let next = once(text, 'const leto = (function letoPayment()', 'const paidLeto = (function letoPayment()');
+  next = once(next, 'const letoRead = function readProof', `const grantTarget = ${grantTarget.toString()};
+const leto = (${piterGrant.toString()})(paidLeto, ${crypto}, "${pin}", ${piterCoverage.toString()});
+const letoRead = function readProof`);
+  const binding = 'trkLetoPaid:letoReady(ctx,ctx.clientSubscriptionId)';
+  next = once(next, binding, binding + ' && (!ctx.letoProof?.piterGrant || grantTarget(ctx.lk1.target))');
+  if (isPreview) {
+    const accept = 'if (check.proof && letoBenefitsEnabled) ctx.letoProofs[id] = check.proof;';
+    return once(next, accept, `if (check.proof && letoBenefitsEnabled && (!check.proof.piterGrant
+      || (eventCategory === "TOURNAMENT" && ctx.exercise
+        && canonical.managedExternalEventTypeId(ctx.exercise) === "viva:direction:5550:type:1013"))) ctx.letoProofs[id] = check.proof;`);
+  }
+  // The same server-owned direction guard runs on first read, quote
+  // and recheck. Keep each gateway's original refusal / cleanup path.
+  const gate = '[7608, 7609, 7610].includes(exerciseDirectionId(exercise)) && !letoReady(ctx,ctx.clientSubscriptionId)';
+  assert.equal(next.split(gate).length, 4);
+  next = next.replaceAll(gate, `(${gate})
+    || (ctx.letoProof?.piterGrant && (resolveCategory(exercise) !== "tournament"
+      || managedExternalEventTypeId(exercise) !== "viva:direction:5550:type:1013"))`);
+  const dispatch = '|| ctx.lk1.letoTransaction!==ctx.letoProof.transaction';
+  return once(next, dispatch, `${dispatch}
+      || (ctx.letoProof.piterGrant && !grantTarget(ctx.lk1.target))`);
+}
+
+export function preparePiter(liveBytes, grantPin) {
   assert.equal(sha256(liveBytes), piterSource, 'Unexpected live graph');
   const flow = JSON.parse(liveBytes);
   const ids = [...evaluators, ...booking, preview, checkout];
@@ -92,6 +120,7 @@ export function preparePiter(liveBytes) {
       node.func = once(node.func, node.func.slice(start, end), letoCheckout.toString());
     } else {
       node.func = patchRouter(node.func, id === preview);
+      if (grantPin !== undefined) node.func = bindGrant(node.func, id === preview, grantPin);
     }
     new Function('msg', 'node', 'global', 'env', node.func);
   }
@@ -102,17 +131,18 @@ export function preparePiter(liveBytes) {
   return { candidateBytes, contract };
 }
 
-export function preparePiterPair(liveBytes, selector) {
+export function preparePiterPair(liveBytes, selector, grantPin) {
   assert.equal(sha256(selector), selectorSource, 'Unexpected launcher');
-  const candidate = preparePiter(liveBytes);
+  const candidate = preparePiter(liveBytes, grantPin);
   const anchor = 'digest === "' + piterSource + '"';
   const selectorNext = once(selector.toString(), anchor, anchor + ' || digest === "' + candidate.contract.candidateSha256 + '"');
   return { ...candidate, selectorNext };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [file, selectorPath, out] = process.argv.slice(2);
-  const { candidateBytes, contract, selectorNext } = preparePiterPair(fs.readFileSync(file), fs.readFileSync(selectorPath));
+  const [file, selectorPath, out, pinFile] = process.argv.slice(2);
+  const { candidateBytes, contract, selectorNext } = preparePiterPair(fs.readFileSync(file), fs.readFileSync(selectorPath),
+    pinFile === undefined ? undefined : fs.readFileSync(pinFile, 'utf8').trim());
   fs.mkdirSync(out, { mode: 0o700 });
   const write = (name, data) => fs.writeFileSync(out + '/' + name, data, { mode: 0o600, flag: 'wx' });
   write('candidate.flow.json', candidateBytes);
