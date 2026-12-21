@@ -1,3 +1,4 @@
+import { JOIN_CHANGED, newSplitJoinError } from '../../src/components/games/splitJoinPayment.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -426,4 +427,85 @@ test('card display follows client IDs and session, never overwrites a roster or 
   requests[3].resolve(new Map());
   await requests[3].promise;
   assert.equal(render('second', [other])(other).rating, null);
+});
+
+const paidSchedule = {
+  id: 'game', status: 'PAID', payment: { paid: true }, metadata: { schedulePaymentVersion: 1 },
+  booking: { date: '2099-12-01', timeFrom: '10:00', timeTo: '11:00', studioId: 'studio', roomId: 'room' },
+};
+const pendingSchedule = { ...paidSchedule, status: 'PAYMENT_PENDING', payment: { paid: false } };
+
+test('new split seats require confirmed schedule payment, keeping legacy games compatible', () => {
+  for (const current of [null, pendingSchedule, { ...paidSchedule, payment: null }, { ...paidSchedule, archived: true },
+    { ...paidSchedule, id: 'other' }, { ...paidSchedule, metadata: {} }, { ...paidSchedule, status: 'CANCELLED' }]) {
+    assert.ok(newSplitJoinError(paidSchedule, current));
+  }
+  assert.equal(newSplitJoinError(pendingSchedule, paidSchedule), null);
+  const reserved = { ...paidSchedule, revision: 2 };
+  assert.equal(newSplitJoinError(paidSchedule, reserved), JOIN_CHANGED);
+  assert.equal(newSplitJoinError(paidSchedule, reserved, true), null);
+  assert.ok(newSplitJoinError(paidSchedule, pendingSchedule, true));
+  assert.equal(newSplitJoinError(paidSchedule, { ...reserved, settings: { payMode: "self" } }, true), JOIN_CHANGED);
+  assert.equal(newSplitJoinError(paidSchedule, { ...paidSchedule, booking: { roomId: "other" } }), JOIN_CHANGED);
+  const legacy = { ...pendingSchedule, metadata: {} };
+  assert.equal(newSplitJoinError(legacy, legacy), null);
+  assert.ok(newSplitJoinError(legacy, pendingSchedule));
+});
+
+for (const mode of ['subscription', 'one_time']) {
+  test('card rechecks payment before reserving a seat or charging ' + mode, async () => {
+    const invoice = { ...pendingSchedule, metadata: { ...pendingSchedule.metadata, splitPayment: { payments: [{ clientId: 'viewer' }] } } };
+    for (const current of [pendingSchedule, null, paidSchedule, invoice]) {
+      const calls = [], errors = [];
+      const busy = { current: false };
+      let reads = 0;
+      const join = callback('components/games/GamesPage.tsx', 'handleSplitJoinCurrentUserFromDetails', {
+        JOIN_CHANGED, canonicalViewerId: () => null, normalizePhoneForGame: String, newSplitJoinError, subscriptionUsageShadowEnabled: false, canCurrentUserJoinSplitGameInDetails: true,
+        gameRecordId: 'game', activeGameRecord: paidSchedule, joiningSplitPayment: false, openingJoin: false,
+        canStartDetailsJoin: () => true, detailsJoinPricePreview: { bySubscriptionId: { pass: { state: 'available' } } },
+        profileId: 'viewer', profilePhoneNorm: 'fixture', normalizeComparableId: String, detailsSplitPaymentMetadata: {},
+        splitPendingNowTs: 0, isSplitPaymentPendingExpired: () => false, checkLevel: async () => true, levelProfileRef: {},
+        resolveGameVivaExerciseId: () => 'exercise', detailsSplitShareAmount: 100, detailsSplitShareCount: 4,
+        generatePaymentRef: () => 'attempt', toFiniteNumber: () => null, detailsJoinSubmitInFlightRef: busy,
+        setJoiningSplitPayment() {}, setGameRosterError: e => errors.push(e), setDetailsSplitJoinPending() {},
+        resolveCurrentClientProfile: async () => ({ clientPhone: 'fixture' }),
+        apiFetchPadelGameRecord: async (id, opts) => {
+          calls.push([id, opts]);
+          return { data: reads++ === 0 ? current : pendingSchedule };
+        },
+        isRecordObject: x => !!x, LEGACY_ROSTER_BRIDGE_ENABLED: true, resolveCanonicalReservationIdForPlayer: () => null,
+        findActiveSplitPaymentForLeave: (payments, actor) => payments.find(row => row.clientId === actor.id),
+        upsertGameRecordInStores: record => calls.push(record),
+        apiCommandPadelGameRoster: async (_, action) => {
+          calls.push(action);
+          return { data: { relation: 'SEAT_RESERVED', reservationId: 'seat' } };
+        },
+        apiCreatePadelSplitParticipantPayment: () => calls.push('charge'),
+      });
+      await join(mode, 'pass');
+      const readGame = ['game', { retries: 0, cache: 'no-store' }];
+      assert.deepEqual(calls, current === paidSchedule ? [readGame, 'JOIN_GAME', readGame] : current === invoice ? [readGame, invoice] : [readGame]);
+      assert.equal(busy.current, false);
+      if (current) assert.match(errors.at(-1), current === invoice ? /уже есть/ : /оплаты игры организатором/);
+    }
+  });
+}
+
+test('invite keeps a pending personal invoice reachable without a new reservation', async () => {
+  for (const invoice of [null, { status: 'PAYMENT_PENDING', paymentUrl: 'https://example.invalid/invoice' }]) {
+    const errors = [], writes = [], location = {};
+    const decide = callback('components/games/GameJoinPage.tsx', 'applyDecision', {
+      JOIN_CHANGED, newSplitJoinError, game: paidSchedule, profile: { ...rated, phone: 'fixture' }, subscriptionUsageShadowEnabled: false,
+      window: { location }, loadedSessionCurrent: { current: () => true }, normalizePhone: String,
+      canStartSplitJoin: () => true, setSubmitting() {}, setDecisionError: e => errors.push(e),
+      apiFetchPadelGameRecord: async () => ({ data: pendingSchedule }), findMySplitPayment: () => invoice,
+      isSplitPaymentGame: () => true, isSplitPaymentInactiveStatus: () => false, LEGACY_ROSTER_BRIDGE_ENABLED: false,
+      resolveMyDecision: () => 'NONE', apiCreatePadelSplitParticipantPayment: () => writes.push('charge'),
+      apiCommandPadelGameRoster: () => writes.push('reserve'),
+    });
+    await decide('join', 'one_time');
+    assert.deepEqual(writes, []);
+    if (invoice) assert.equal(location.href, invoice.paymentUrl);
+    else assert.match(errors.at(-1), /оплаты игры организатором/);
+  }
 });
