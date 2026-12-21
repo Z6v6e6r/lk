@@ -1145,7 +1145,16 @@ h6,
   height: 100%;
 }
 
-.cab-header .cab-avatar-level-status { display: block; max-width: 96px; margin-top: 6px; font-size: 11px; line-height: 1.3; color: #6b7280; text-align: center; }
+.cab-header .cab-user-info .cab-avatar-level-status {
+  display: block;
+  max-width: none;
+  text-align: left;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: #555d6b;
+  overflow-wrap: anywhere;
+}
 
 .cab-avatar-badge {
   position: absolute;

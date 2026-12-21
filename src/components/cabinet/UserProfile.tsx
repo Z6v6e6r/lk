@@ -255,10 +255,7 @@ export function UserProfile({ profile, openEditForm, onAvatarClick, shareOffer, 
                 </div>
               </div>
             </button>
-            {levelMessage && <span className="cab-avatar-level-status" role="status">{levelMessage}</span>}
-
           </div>
-
         </div>
         <div className="cab-user-info">
           <div className="cab-user-topline">
@@ -289,6 +286,7 @@ export function UserProfile({ profile, openEditForm, onAvatarClick, shareOffer, 
               </span>
             </div>
           </div>
+          {levelMessage && <span className="cab-avatar-level-status" role="status">{levelMessage}</span>}
         </div>
       </div>
 
