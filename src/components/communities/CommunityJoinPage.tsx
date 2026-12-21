@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CABINET_URL } from "../../consts/api_config";
+import { CABINET_URL, CLUB_ON_SITE_BOOKING } from "../../consts/api_config";
 import {
   apiFetchCommunities,
   apiJoinCommunityByInvite,
@@ -39,7 +39,13 @@ function normalizePhone(value: string | null | undefined): string | null {
   return digits;
 }
 
-function getLevelScoreFromProfile(profile: UserProfileType): number {
+function getLevelScoreFromProfile(profile: UserProfileType): number | null {
+  if (!CLUB_ON_SITE_BOOKING) {
+    const level = profile.level;
+    return level?.source === "CUP_CANONICAL" && level.status === "RATED"
+      && typeof level.ratingNumeric === "number" && level.ratingNumeric >= 1 && level.ratingNumeric <= 7
+      ? level.ratingNumeric : null;
+  }
   const numericLevel = parseNumericLevel(
     getCustomFieldValue(profile, CUSTOM_FIELD_IDS.lkPadelLevelNumeric),
   );
@@ -71,7 +77,7 @@ function buildCommunityActor(profile: UserProfileType) {
     avatar: profile.photo,
     role: "MEMBER" as const,
     levelScore,
-    levelLabel: getLetterGrade(levelScore),
+    levelLabel: levelScore === null ? null : getLetterGrade(levelScore),
   };
 }
 

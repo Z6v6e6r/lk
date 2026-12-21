@@ -30,6 +30,7 @@ function client({ statuses = [404], networkError = false, fallback = false } = {
   const context = vm.createContext({
     LEGACY_ROSTER_BRIDGE_ENABLED: true,
     CLUB_ON_SITE_BOOKING: false,
+    hydratePadelGameLevels: async games => games,
     Headers, Response, FormData, URL, URLSearchParams, performance,
     API_BASE:'https://fixture.invalid',SERV2:'https://fixture.invalid',SERV2_FALLBACK:'https://fallback.invalid',
     getServ2Origin:()=>'https://fixture.invalid',

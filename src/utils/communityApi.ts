@@ -3,6 +3,7 @@ import { eventGameCommandBody } from '../services/eventJumpContract';
 import { readAuthToken } from "./authTokenStorage";
 import { parseEventRegistrationPolicy, type EventRegistrationPolicy, communityType, type CommunityType, type CommunityTypeSettings } from "../services/community-policy";
 import {
+  canonicalPlayerLevels,
   getServ2Origin,
   request,
   type ApiError,
@@ -315,8 +316,8 @@ export interface CommunityActorPayload {
   name: string;
   avatar?: string | null;
   role?: CommunityRole;
-  levelScore: number;
-  levelLabel: string;
+  levelScore: number | null;
+  levelLabel: string | null;
 }
 
 export interface CreateCommunityPayload {
@@ -703,7 +704,7 @@ function normalizeCommunityMember(value: unknown): CommunityMember | null {
   const phone = normalizePhone(value.phone ?? value.phoneNorm ?? value.phoneNumber ?? value.mobile);
   if (!name && !id && !phone) return null;
 
-  const levelScore = toNumeric(value.levelScore ?? value.ratingNumeric ?? value.levelNumeric) ?? 3.2;
+  const levelScore = toNumeric(value.levelScore ?? value.ratingNumeric ?? value.levelNumeric) ?? 0;
 
   return {
     id: id ?? null,
@@ -713,7 +714,7 @@ function normalizeCommunityMember(value: unknown): CommunityMember | null {
     role: normalizeRole(value.role),
     status: normalizeMembershipStatus(value.status),
     levelScore,
-    levelLabel: pickString(value, ["levelLabel", "rating", "level"]) ?? "C",
+    levelLabel: levelScore >= 1 ? pickString(value, ["levelLabel", "rating", "level"]) ?? "—" : "—",
     joinedAt: pickString(value, ["joinedAt", "createdAt"]) ?? new Date(0).toISOString(),
   };
 }
@@ -867,7 +868,7 @@ function normalizeCommunityPost(value: unknown): CommunityPost | null {
 
       const levelScore = toNumeric(
         memberPreview.levelScore ?? memberPreview.ratingNumeric ?? memberPreview.levelNumeric,
-      ) ?? 3.2;
+      ) ?? 0;
 
       return {
         id: pickString(memberPreview, ["id", "clientId", "userId", "uuid"]),
@@ -877,7 +878,7 @@ function normalizeCommunityPost(value: unknown): CommunityPost | null {
         name,
         avatar: pickString(memberPreview, ["avatar", "photo", "imageUrl"]),
         levelScore,
-        levelLabel: pickString(memberPreview, ["levelLabel", "rating", "level"]) ?? "C",
+        levelLabel: levelScore >= 1 ? pickString(memberPreview, ["levelLabel", "rating", "level"]) ?? "—" : "—",
         stats: {
           matchesPlayed: pickNumber(memberPreview, ["matchesPlayed", "gamesPlayed", "played"]) ?? 0,
           wins: pickNumber(memberPreview, ["wins"]) ?? 0,
@@ -1366,7 +1367,7 @@ function buildMemberPayload(member: CommunityActorPayload) {
     avatar: member.avatar?.trim() || null,
     role: member.role ?? "MEMBER",
     levelScore: member.levelScore,
-    levelLabel: member.levelLabel.trim(),
+    levelLabel: member.levelLabel?.trim() || null,
   };
 }
 
@@ -1433,7 +1434,19 @@ function buildForceFreshCommunityGetOptions(): Pick<RequestOptions, "baseUrl" | 
   };
 }
 
+async function hydrateCommunityLevels(communities: CommunityRecord[], session: string | null) {
+  if (CLUB_ON_SITE_BOOKING) return communities;
+  const levels = await canonicalPlayerLevels(
+    communities.flatMap(community => community.members.map(member => member.id)), session,
+  );
+  return communities.map(community => ({ ...community, members: community.members.map(member => {
+    const level = member.id ? levels.get(member.id) : null;
+    return { ...member, levelScore: level?.ratingNumeric ?? 0, levelLabel: level?.rating ?? "—" };
+  }) }));
+}
+
 export async function apiFetchCommunities(params: {
+  includePlayerLevels?: boolean;
   phone?: string | null;
   clientId?: string | null;
   forceFresh?: boolean;
@@ -1474,7 +1487,12 @@ export async function apiFetchCommunities(params: {
   // by the supplied phone and client ID cannot establish that identity.
   if (CLUB_ON_SITE_BOOKING) return load();
   const cacheKey = [buildBaseUrl(), phone ?? "", clientId ?? "", "summary"].join("\u0000");
-  return communityListReads.run(cacheKey, load, { forceFresh: params.forceFresh });
+  const session = readAuthToken();
+  const result = await communityListReads.run(cacheKey, load, { forceFresh: params.forceFresh });
+  if (params.includePlayerLevels === false || result.error || !result.data) return result;
+  // Only the public summary belongs in the shared cache.
+  const communities = await hydrateCommunityLevels(result.data.communities, session);
+  return { ...result, data: { ...result.data, communities } };
 }
 
 export async function apiFetchCommunity(
@@ -1485,6 +1503,7 @@ export async function apiFetchCommunity(
     forceFresh?: boolean;
   },
 ) {
+  const levelSession = CLUB_ON_SITE_BOOKING ? null : readAuthToken();
   const normalizedCommunityId = communityId.trim();
   if (!normalizedCommunityId) {
     return errorResult<CommunityRecord>(400, "Не указан communityId", null);
@@ -1519,7 +1538,7 @@ export async function apiFetchCommunity(
   }
 
   return {
-    data: parsed,
+    data: (await hydrateCommunityLevels([parsed], levelSession))[0],
     error: null,
     status: response.status,
   };
@@ -2228,12 +2247,14 @@ export async function apiCreateCommunityChatMessage(
 export async function apiFetchCommunityRanking(
   communityId: string,
   params: {
+    includePlayerLevels?: boolean;
     phone?: string | null;
     clientId?: string | null;
     tab?: CommunityRatingTabInput | null;
     period?: CommunityRatingPeriod | null;
   },
 ) {
+  const levelSession = CLUB_ON_SITE_BOOKING ? null : readAuthToken();
   const normalizedCommunityId = communityId.trim();
   if (!normalizedCommunityId) {
     return errorResult<CommunityRankingResponse>(400, "Не указан communityId", null);
@@ -2292,6 +2313,15 @@ export async function apiFetchCommunityRanking(
     return errorResult<CommunityRankingResponse>(409, "Рейтинг обновляется. Попробуйте ещё раз через минуту.", null);
   }
 
+  if (!CLUB_ON_SITE_BOOKING && params.includePlayerLevels !== false) {
+    const rows = [...parsed.items, ...parsed.rows, ...(parsed.leagueTables ?? []).flatMap(table => table.rows)];
+    const levels = await canonicalPlayerLevels(rows.map(row => row.playerId), levelSession);
+    const apply = (row: CommunityRatingItem) => ({
+      ...row, currentLevel: (row.playerId ? levels.get(row.playerId)?.ratingNumeric : null) ?? 0,
+    });
+    parsed = { ...parsed, items: parsed.items.map(apply), rows: parsed.rows.map(apply),
+      leagueTables: parsed.leagueTables?.map(table => ({ ...table, rows: table.rows.map(apply) })) };
+  }
   return {
     data: parsed,
     error: null,

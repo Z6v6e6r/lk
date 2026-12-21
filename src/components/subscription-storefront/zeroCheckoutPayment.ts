@@ -1,3 +1,4 @@
+import { isResidencyPurchaseRoute } from '../../residency/residencyPurchase';
 import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState, readStorefrontCheckoutClosure } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
@@ -76,7 +77,14 @@ const liveProductIds: Record<string, string> = {
   'friendship-two-hours': '6b98e7e3-5bd3-4e94-9dc3-7723ea52513e',
 };
 
-export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
+export interface ZeroOfferQuote { priceMinor: number; activationDays?: number; cabinetResidency?: true }
+
+export function isCabinetResidency(key: string): boolean {
+  if (key !== 'residency') return false;
+  const url = new URL(window.location.href);
+  return ['https://padlhub.ru', 'https://www.padlhub.ru'].includes(url.origin)
+    && (url.pathname === '/lk_new' || url.pathname === '/lk_new/') && isResidencyPurchaseRoute(url.search);
+}
 
 const RA_BOOST_DIRECTIONS = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
   5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291];
@@ -91,7 +99,7 @@ function exactVivaScope(rows: unknown, expected: readonly number[]): boolean {
 /** Public subscription resources omit admin-only productType/showToUser fields.
  * This proves exact product terms, not catalogue visibility or resident benefits.
  */
-export function parseZeroLiveProductQuote(payload: unknown, key: string, catalogue?: 'sub_hab'): ZeroOfferQuote {
+export function parseZeroLiveProductQuote(payload: unknown, key: string, catalogue?: 'sub_hab' | 'cabinet'): ZeroOfferQuote {
   if (typeof key !== 'string') throw new Error('Invalid offer key');
   if (key === ORBIT_OFFER_KEY) return parseOrbitProductQuote(payload);
   if (!Object.prototype.hasOwnProperty.call(liveProductIds, key)
@@ -145,12 +153,20 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
   } else {
     const types = Array.isArray(product.availableTypes) ? product.availableTypes.map(row => row?.id) : [];
     const legacyScope = product.hasDirectionLimitation === false && types.length === 1 && types[0] === 2572;
-    const tournamentScope = catalogue === 'sub_hab' && product.hasDirectionLimitation === true
+    const tournamentScope = (catalogue === 'sub_hab' || catalogue === 'cabinet') && product.hasDirectionLimitation === true
       && Array.isArray(product.availableDirections) && product.availableDirections.length === 1
       && product.availableDirections[0]?.id === 7291
       && types.length === 2 && types.includes(839) && types.includes(2572)
       && product.validityMonths === null && product.freezingDays === 0
       && product.hasDayLimitation === false && product.hasTimeRangeLimitation === false && product.hasDayTimeLimitation === false;
+    if (catalogue === 'cabinet') {
+      if (!tournamentScope || ('currency' in product && product.currency !== 'RUB') || product.cost !== 79000 || priceMinor !== 79000 || product.activationDays !== 0
+        || product.hasStudioLimitation !== false || product.hasTypeLimitation !== true
+        || ('onlyInternalSale' in product && product.onlyInternalSale !== false)) {
+        throw new Error('Cabinet Residency product coverage mismatch');
+      }
+      return { priceMinor, activationDays: 0, cabinetResidency: true };
+    }
     if (product.activationDays !== 0 || product.hasStudioLimitation !== false
       || product.hasTypeLimitation !== true || (!legacyScope && !tournamentScope)) {
       throw new Error('Residency product coverage mismatch');
@@ -271,7 +287,8 @@ export async function loadZeroOfferQuote(key: string, signal?: AbortSignal): Pro
   );
   try {
     if (product.error) throw new Error('Product unavailable');
-    const catalogue = isSubHabDirectCheckout(key) ? 'sub_hab' : undefined;
+    const cabinet = isCabinetResidency(key) && new URL(window.location.href).searchParams.get('buyResidency') === '1';
+    const catalogue = cabinet ? 'cabinet' : isSubHabDirectCheckout(key) ? 'sub_hab' : undefined;
     const quote = parseZeroLiveProductQuote(product.data, key, catalogue);
     if (key === 'friendship-two-hours') {
       const status = await request<unknown>('/lk/tournaments/summer-subscription/status?counterKey=friendship_two_hours',
@@ -395,7 +412,7 @@ function bankUrl(value: string): string {
 /** All creates follow an explicit trusted card gesture or authenticated dialog confirmation.
  * Durable markers contain no phone, access token or bank URL and never expire on ambiguity.
  */
-function letoBankLink(value: unknown): value is string {
+function vivaBankLink(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 4096 && /^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]+$/.test(value);
 }
 function letoResultMatches(data: Record<string, unknown>): data is Record<string, unknown> & { transactionId: string } {
@@ -432,13 +449,13 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
     if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
     if (price !== expectedPrice) throw new StorefrontPaymentError('Цена изменилась. Обновите данные и подтвердите новую цену.');
     if (offer.liveProductId && (!expectedQuote || expectedQuote.priceMinor !== quote.priceMinor
-      || expectedQuote.activationDays !== quote.activationDays)) {
+      || expectedQuote.cabinetResidency !== quote.cabinetResidency || expectedQuote.activationDays !== quote.activationDays)) {
       throw new StorefrontPaymentError('Условия активации изменились. Обновите данные перед оплатой.');
     }
     const ownerBinding = (await subscriptionPromoAttemptKey(sharedProductId || key, phone)).split(':').pop()!;
     if (!canProceed()) throw new StorefrontPaymentError('Оформление закрыто.');
     const attempt: Attempt = { key, paymentRef: `zero-${window.crypto.randomUUID()}`, state: 'pending', ownerBinding,
-      ...(isSubHabRecoveryOffer(key) || key === TRK_LETO_OFFER.key ? { amountMinor: price } : {}) };
+      ...(quote.cabinetResidency || isSubHabRecoveryOffer(key) || key === TRK_LETO_OFFER.key ? { amountMinor: price } : {}) };
     const returnUrl = buildZeroReturnUrl(key);
     try { saveAttempt(attempt); }
     catch { throw new StorefrontPaymentError('Разрешите сохранение данных сайта, чтобы продолжить оформление.'); }
@@ -496,7 +513,7 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
         const transactionId = ids[0];
         // The read-only product check precedes the write; the transaction response
         // must still confirm the amount before the visitor is sent to the bank.
-        const verifyInvoice = subHabDirect || isSubHabRecoveryOffer(key);
+        const verifyInvoice = quote.cabinetResidency || subHabDirect || isSubHabRecoveryOffer(key);
         const letoData = result.data as unknown as Record<string, unknown>;
         if (key === TRK_LETO_OFFER.key && letoResultMatches(letoData) && paymentUrl === undefined && paid === undefined
           && (letoData.state === 'ACTIVE' || letoEnded(letoData.state))) {
@@ -515,12 +532,14 @@ export async function createZeroPayment(key: string, phone: string, expectedPric
           return { status: 'settled' as const, message: 'У вас уже есть действующая подписка «Дружба.Лето». Новый счёт не создан.' };
         }
         const letoInvoiceInvalid = key === TRK_LETO_OFFER.key && (
-          !letoResultMatches(letoData) || letoData.state !== 'UNPAID' || paid !== false || !letoBankLink(paymentUrl)
+          !letoResultMatches(letoData) || letoData.state !== 'UNPAID' || paid !== false || !vivaBankLink(paymentUrl)
           || price !== TRK_LETO_OFFER.priceMinor
         );
         const legacySettled = !promoQuote && key !== TRK_LETO_OFFER.key && key !== ORBIT_OFFER_KEY && paid === true && toPay === 0;
         const priceMismatch = toPay !== price && !legacySettled;
-        const unverifiedInvoice = letoInvoiceInvalid || priceMismatch || (verifyInvoice && (!transactionId || (paid === true && Boolean(paymentUrl))))
+        const cabinetInvalid = quote.cabinetResidency && (paid === true || toPay !== 79000 || !vivaBankLink(paymentUrl)
+          || !transactionId || !parseZeroOperationLink(result.data, Date.now(), { transactionId, productId: directProductId, amountMinor: 79000 }));
+        const unverifiedInvoice = cabinetInvalid || letoInvoiceInvalid || priceMismatch || (verifyInvoice && (!transactionId || (paid === true && Boolean(paymentUrl))))
           || Boolean(promoQuote && price === 0 && paymentUrl);
         if (transactionId) {
           // Keep custody of an unverified invoice and block subsequent attempts to resume its link.
@@ -664,12 +683,12 @@ async function resumeLeto(phone: string, current: () => boolean, mode: 'resume' 
       if (!current() || window.localStorage.getItem(localKey) !== local || window.localStorage.getItem(accountKey) !== sharedRaw
         || result.error || !data || !letoResultMatches(data) || transactionId && data.transactionId !== transactionId) return pending;
       if (data.state === 'UNPAID') {
-        if (data.paid !== false || (mode === 'resume' ? !letoBankLink(data.paymentUrl) : data.paymentUrl !== undefined)) return pending;
+        if (data.paid !== false || (mode === 'resume' ? !vivaBankLink(data.paymentUrl) : data.paymentUrl !== undefined)) return pending;
         const paymentRef = attempt?.paymentRef ?? shared?.paymentRef ?? 'zero-' + window.crypto.randomUUID();
         saveAttempt({ key, paymentRef, transactionId: data.transactionId, state: 'pending',
           ownerBinding: accountKey.split(':').pop(), amountMinor: priceMinor });
         window.localStorage.setItem(accountKey, JSON.stringify({ kind: 'ordinary', paymentRef, transactionId: data.transactionId }));
-        if (mode === 'resume' && letoBankLink(data.paymentUrl)) return { status: 'redirect' as const, paymentUrl: bankUrl(data.paymentUrl) };
+        if (mode === 'resume' && vivaBankLink(data.paymentUrl)) return { status: 'redirect' as const, paymentUrl: bankUrl(data.paymentUrl) };
         return { status: 'pending' as const, message: 'Счёт ещё не оплачен. Можно продолжить оплату по прежнему счёту.' };
       }
       if (data.paymentUrl !== undefined || data.paid !== undefined) return pending;
@@ -700,6 +719,7 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const productId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
     const accountKey = await subscriptionPromoAttemptKey(productId || key, phone);
     if (!current()) return pending;
+    const cabinet = isCabinetResidency(key);
     if (attempt.ownerBinding && attempt.ownerBinding !== accountKey.split(':').pop()) return pending;
     const usesClosure = SUB_HAB_CLOSURE_ENABLED && isSubHabRecoveryOffer(key) && attempt.amountMinor !== undefined
       && attempt.amountMinor > 0 && Boolean(attempt.transactionId) && (key === 'friendship' || isSubHabDirectRecoveryProduct(productId));
@@ -844,7 +864,10 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
         method: 'GET', auth: true, retries: 0, cache: 'no-store',
       });
       if (!current()) return pending;
-      const paymentUrl = operation.error ? null : parseZeroOperationLink(operation.data);
+      if (cabinet && (!productId || (attempt.amountMinor !== undefined && attempt.amountMinor !== 79000))) return pending;
+      const paymentUrl = operation.error ? null : parseZeroOperationLink(operation.data, Date.now(),
+        cabinet ? { transactionId: attempt.transactionId, productId: productId!, amountMinor: 79000 } : undefined);
+      if (cabinet && !vivaBankLink(paymentUrl)) return pending;
       if (paymentUrl) return { status: 'redirect' as const, paymentUrl };
     }
     if (!usesArchiveProof || !transactionId) return pending;

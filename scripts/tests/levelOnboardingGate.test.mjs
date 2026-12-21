@@ -115,16 +115,16 @@ test('slow checks cannot continue a changed event/session; repeated clicks share
     d.resolve({ data: rated }); assert.equal(await pending, false); assert.equal(g.render().levelOnboardingDialog, null);
   }
 });
-function onboarding(save) {
+function onboarding(save, returnToEvent = true, club = false) {
   const h = hooks(); const calls = []; const events = [];
   const { OnboardingModal } = load('components/cabinet/OnboardingModal.tsx', {
-    react: h.react, '../../utils/levelAdmission': helpers,
+    react: h.react, '../../utils/levelAdmission': helpers, '../../consts/api_config': { CLUB_ON_SITE_BOOKING: club },
     '../UI/Modal': { Modal: 'modal' }, '../../utils/apiClient': { apiSaveOnboardingLevel: async payload => { calls.push(payload); return save(payload); } },
     '../../utils/customFields': load('utils/customFields.ts', { '../services/player-rating/ledger.ts': load('services/player-rating/ledger.ts') }), '../../utils/lkAssetBaseUrls': { resolvePreferredLkAssetUrl: x => x },
     '../../utils/analytics': { identifyAnalyticsUser() {}, trackAnalyticsEvent() {}, trackClientError() {} },
     '../../utils/hashActions': { resolveHashActionTarget: () => null, retriggerHashAction() {} },
   });
-  const render = () => h.render(() => OnboardingModal({ isOpen: true, profile: unrated, onClose() {}, gamesLink: '#', trainingLink: '#', tournamentsLink: '#', returnToEvent: true, onProfileUpdated: value => events.push(value) }));
+  const render = () => h.render(() => OnboardingModal({ isOpen: true, profile: unrated, onClose() {}, gamesLink: '#', trainingLink: '#', tournamentsLink: '#', returnToEvent, onProfileUpdated: value => events.push(value) }));
   return { render, calls, events };
 }
 test('known-level path saves through existing onboarding contract and shows success only after canonical acknowledgement', async () => {
@@ -138,6 +138,31 @@ test('known-level path saves through existing onboarding contract and shows succ
   assert.match(text(form.render()), /Готово!/); assert.equal(form.events.length, 1);
   assert.equal(button(form.render(), 'Вернуться к записи').disabled, undefined);
 });
+test('ordinary cabinet accepts only one confirmed level for the current player, preserving club and event flows', async () => {
+  const row = { clientId: unrated.id, ...rated.level };
+  const submit = async result => {
+    const form = onboarding(() => result, false);
+    button(form.render(), 'Знаю свой уровень').onClick();
+    nodes(form.render()).find(n => n.type === 'input').props.onChange({ target: { value: '3.25' } });
+    await button(form.render(), 'Сохранить уровень').onClick();
+    return form;
+  };
+  for (const result of [{ status: 204 }, { status: 200 }, { status: 409, data: { items: [row] } },
+    ...[[row, row], [{ ...row, clientId: 'other' }], [{ ...row, status: 'CONFLICT' }],
+      [{ ...row, ratingNumeric: '3.25' }], [{ ...row, rating: ' ' }], [{ ...row, source: 'other' }]]
+      .map(items => ({ status: 200, data: { items } }))]) {
+    const form = await submit(result);
+    assert.deepEqual(form.events, []);
+    assert.match(text(form.render()), /Не удалось сохранить/);
+  }
+  const ok = await submit({ status: 200, data: { items: [row] } });
+  assert.equal(ok.events.length, 1);
+  assert.match(text(ok.render()), /Готово!/);
+  const club = onboarding(() => ({ status: 204 }), false, true);
+  assert.doesNotMatch(text(club.render()), /Знаю свой уровень/);
+  assert.match(text(club.render()), /Меньше месяца/);
+});
+
 test('failed first assignment stays editable without a false completion', async () => {
   const form = onboarding(() => ({ status: 503, error: { message: 'unavailable' } }));
   button(form.render(), 'Знаю свой уровень').onClick();
@@ -322,5 +347,24 @@ test('waitlist intent never turns into a payment after a refresh, reservation or
     });
     await decide('waitlist');
     assert.deepEqual(commands, change === 'same' ? ['JOIN_WAITLIST'] : []);
+  }
+});
+
+test('profile shows actionable CUP status by the avatar only for conflict and unavailability', () => {
+  const h = hooks();
+  const { UserProfile } = load('components/cabinet/UserProfile.tsx', {
+    react: h.react, '../../hooks/useDeadlineCountdown': { useDeadlineCountdown: () => 0 },
+    '../../utils/referralSubscription': { formatReferralCountdownLabel: () => null },
+    '../../utils/customFields': { CUSTOM_FIELD_IDS: {}, getCustomFieldValue: () => undefined, parseNumericLevel: () => null },
+  });
+  for (const [status, message] of [['CONFLICT', 'Требуется сверка уровня'], ['UNAVAILABLE', 'Уровень недоступен'], ['UNRATED', null]]) {
+    const profile = { ...unrated, deposit: 0, level: { ...unrated.level, status } };
+    const tree = h.render(() => UserProfile({ profile }));
+    const hint = nodes(tree).find(n => n.props?.className === 'cab-avatar-level-status');
+    if (!message) assert.equal(hint, undefined);
+    else {
+      assert.equal(hint.props.role, 'status');
+      assert.equal(text(hint), message);
+    }
   }
 });

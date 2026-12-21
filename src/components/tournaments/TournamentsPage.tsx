@@ -2859,13 +2859,7 @@ function TournamentDetailsModal({
     }
 
     const liveRatingsResult = await apiFetchPadelLiveRatings(
-      participantEntries.map((participant) => ({
-        clientId: participant.clientId,
-        phone: null,
-        name: participant.name,
-        rating: participant.rating ?? null,
-        ratingNumeric: null,
-      })),
+      participantEntries.map(({ clientId }) => ({ clientId })),
     );
 
     if (liveRatingsResult.error) {
