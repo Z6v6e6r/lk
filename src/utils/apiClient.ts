@@ -4919,7 +4919,10 @@ export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
     method: "POST",
     auth: true,
     sessionCurrent,
+    // A busy worker holds the same lock for much longer than the retry delay.
+    // Keep retries for transient transport errors, never replay a rejected form.
     retries: payload.source === "tournament_start" ? 0 : 1,
+    nonRetryableStatuses: !CLUB_ON_SITE_BOOKING && !payload.source ? [400, 401, 403, 409, 422, 503] : [],
     body: JSON.stringify(payload),
   });
 
@@ -7237,10 +7240,34 @@ function extractSupportClientResolveResult(payload: unknown): SupportClientResol
   };
 }
 
+// Share only concurrent display reads. Never reuse a completed result, an
+// organizer refresh, an admission decision or a request from another session.
+const pendingLevelLists = new Map<string, {
+  current: () => boolean;
+  request: ReturnType<typeof apiFetchPadelLiveRatings>;
+}>();
+
 export async function canonicalPlayerLevels(ids: Array<string | null | undefined>, session: string | null) {
-  if (!session || session !== readAuthToken()) return new Map<string, PadelLiveRatingItem>();
-  const { data } = await apiFetchPadelLiveRatings(ids.map(clientId => ({ clientId: clientId ?? null })));
-  return new Map(data.map(row => [row.clientId, row]));
+  const empty = new Map<string, PadelLiveRatingItem>();
+  if (!session || session !== readAuthToken()) return empty;
+  const unique = [...new Set(ids.map(id => id?.trim()).filter((id): id is string => !!id))];
+  if (!unique.length) return empty;
+  const key = JSON.stringify([...unique].sort());
+  let pending = pendingLevelLists.get(key);
+  if (!pending?.current()) {
+    pending = {
+      current: () => session === readAuthToken(),
+      request: apiFetchPadelLiveRatings(unique.map(clientId => ({ clientId }))),
+    };
+    pendingLevelLists.set(key, pending);
+  }
+  try {
+    const { data } = await pending.request;
+    if (!pending.current()) return empty;
+    return new Map(data.map(row => [row.clientId, row]));
+  } finally {
+    if (pendingLevelLists.get(key) === pending) pendingLevelLists.delete(key);
+  }
 }
 
 async function hydratePadelGameLevels(games: PadelGameRecord[], session: string | null): Promise<PadelGameRecord[]> {

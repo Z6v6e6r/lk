@@ -155,6 +155,12 @@ test('ordinary cabinet accepts only one confirmed level for the current player, 
     assert.deepEqual(form.events, []);
     assert.match(text(form.render()), /Не удалось сохранить/);
   }
+  const busy = await submit({ status: 503, error: { raw: { error: 'LEVEL_ONBOARDING_BUSY' } } });
+  assert.match(text(busy.render()), /Идёт пересчёт уровней/);
+  assert.deepEqual(busy.events, []);
+  assert.equal(nodes(busy.render()).find(n => n.type === 'input').props.value, '3.25');
+  const unknown = await submit({ status: 503, error: { raw: { error: 'LEVEL_UNAVAILABLE' } } });
+  assert.match(text(unknown.render()), /Не удалось сохранить/);
   const ok = await submit({ status: 200, data: { items: [row] } });
   assert.equal(ok.events.length, 1);
   assert.match(text(ok.render()), /Готово!/);
