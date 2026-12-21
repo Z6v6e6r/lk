@@ -91,30 +91,31 @@ test('apiFetchProfile attaches the CUP level for ordinary profile reads and upda
 });
 
 // Run the actual request and enrichment functions without opening a network connection.
-function levelClient(request, readAuthToken = () => 'session', club = false) {
+function levelClient(request, readAuthToken = () => 'session', club = false, runtime = {}) {
   function functions(path, names) {
     const file = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true);
     return file.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
       .map(node => node.getText(file).replace(/^export /, '')).join('\n');
   }
   const source = [
-    'const pendingLevelLists = new Map();',
+    'const pendingLevelLists = new Set();',
     functions('utils/apiClient.ts', ['apiSaveOnboardingLevel', 'apiFetchPadelLiveRatings', 'canonicalPlayerLevels', 'hydratePadelGameLevels', 'isRecord']),
     functions('utils/communityApi.ts', ['hydrateCommunityLevels', 'normalizeCommunityMember', 'normalizeRole',
       'normalizeMembershipStatus', 'normalizePhone', 'pickString', 'toTrimmedString', 'toNumeric']),
     functions('components/cabinet/CommunitiesSection.tsx', ['getLevelScoreFromProfile']),
   ].join('\n');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function('request', 'readAuthToken', 'CLUB_ON_SITE_BOOKING', 'getServ2Origin', js +
+  return new Function('request', 'readAuthToken', 'CLUB_ON_SITE_BOOKING', 'getServ2Origin', 'callerBuild', 'performance', 'AbortSignal', js +
     '\nreturn {apiSaveOnboardingLevel, canonicalPlayerLevels, apiFetchPadelLiveRatings, hydratePadelGameLevels, hydrateCommunityLevels, normalizeCommunityMember, getLevelScoreFromProfile};'
-  )(request, readAuthToken, club, () => 'https://fixture.invalid');
+  )(request, readAuthToken, club, () => 'https://fixture.invalid', runtime.callerBuild ?? (() => 'UNKNOWN'),
+    runtime.performance ?? performance, runtime.AbortSignal ?? AbortSignal);
 }
 const response = items => ({ status: 200, data: { ok: true, items } });
 
 test('ratings use authenticated batches of up to 100 unique IDs without profile data', async () => {
   const calls = [];
   const client = levelClient(async (path, options) => {
-    assert.equal(path, '/lk/games/ratings/live');
+    assert.equal(path, '/lk/games/ratings/live?lkLevelBuild=unknown&lkLevelRead=refresh');
     assert.equal(options.auth, true);
     assert.equal(options.retries, 0);
     assert.equal(options.sessionCurrent(), true);
@@ -176,7 +177,7 @@ test('levels fail closed on missing or changed session, 401, duplicate, conflict
   }
 });
 
-test('only identical concurrent display lists share a request, never completed responses or a different session', async () => {
+test('concurrent display subsets share work, never completed responses or a different session', async () => {
   let session = 'one';
   const calls = [];
   const client = levelClient((_, options) => new Promise(resolve => {
@@ -187,15 +188,17 @@ test('only identical concurrent display lists share a request, never completed r
   const first = read(['a', 'b', 'a']);
   const same = read([' b ', 'a']);
   const other = read(['b']);
+  const disjoint = read(['c']);
   assert.equal(calls.length, 2);
   calls[1]();
-  assert.equal((await other).size, 1);
+  assert.deepEqual([...(await disjoint).keys()], ['c']);
   session = 'two';
   const next = read(['a', 'b']);
   assert.equal(calls.length, 3);
   calls[0]();
   assert.equal((await first).size, 0);
   assert.equal((await same).size, 0);
+  assert.equal((await other).size, 0);
   const shared = read(['b', 'a']);
   assert.equal(calls.length, 3);
   calls[2]();
@@ -220,6 +223,75 @@ test('a failed display request is removed, and manual refresh never joins the pe
   assert.equal(a.size, 1);
   assert.equal(b.size, 1);
   assert.equal(manual.data.length, 1);
+});
+
+test('a concurrent subset sees only its players and a payment record does not join a slow list', async () => {
+  const calls = [];
+  const client = levelClient((_, options) => new Promise(resolve => {
+    const { players } = JSON.parse(options.body);
+    calls.push(() => resolve(response(players.map(p => ({ ...rated, ...p })))));
+  }));
+  const full = client.canonicalPlayerLevels(['a', 'b'], 'session');
+  const subset = client.canonicalPlayerLevels(['b'], 'session');
+  const record = client.canonicalPlayerLevels(['b'], 'session', 'record');
+  assert.equal(calls.length, 2);
+  calls[1]();
+  assert.equal((await record).size, 1);
+  calls[0]();
+  assert.deepEqual([...(await subset).keys()], ['b']);
+  assert.equal((await full).size, 2);
+});
+
+test('reject malformed credentials before dispatch and stop a multi-batch read on HTTP 401', async () => {
+  let session = 'Bearer already-prefixed';
+  let calls = 0;
+  const client = levelClient(async () => {
+    calls++;
+    return { status: 401, error: { status: 401, message: 'expired' } };
+  }, () => session);
+  for (const token of ['Bearer already-prefixed', 'a b', 'a\nb', 'a\tb', 'a\u007fb']) {
+    session = token;
+    assert.equal((await client.apiFetchPadelLiveRatings([rated])).status, 401);
+  }
+  assert.equal(calls, 0);
+  session = 'valid.session';
+  const players = Array.from({ length: 101 }, (_, i) => ({ clientId: 'player-' + i }));
+  assert.equal((await client.apiFetchPadelLiveRatings(players)).status, 401);
+  assert.equal(calls, 1);
+});
+
+test('list and refresh survive a four-second reader, record stays bounded, no nearly expired tail request', async () => {
+  const budgets = [], paths = [];
+  let now = 0, elapsed = 4100;
+  const build = 'd'.repeat(40);
+  const client = levelClient(async (path, options) => {
+    paths.push(path);
+    now += elapsed;
+    return response(JSON.parse(options.body).players.map(p => ({ ...rated, ...p })));
+  }, undefined, false, {
+    callerBuild: () => build,
+    performance: { now: () => now },
+    AbortSignal: { timeout(ms) { budgets.push(ms); return { aborted: false }; } },
+  });
+  assert.equal((await client.canonicalPlayerLevels([rated.clientId], 'session')).size, 1);
+  assert.equal((await client.apiFetchPadelLiveRatings([rated])).status, 200);
+  assert.equal((await client.apiFetchPadelLiveRatings([rated], 'record')).status, 504);
+  elapsed = 5450;
+  const players = Array.from({ length: 101 }, (_, i) => ({ clientId: 'player-' + i }));
+  const result = await client.apiFetchPadelLiveRatings(players);
+  assert.equal(result.status, 504);
+  assert.deepEqual(result.data, []);
+  assert.deepEqual(budgets, [6000, 6000, 3000, 6000]);
+  assert.deepEqual(paths, ['list', 'refresh', 'record', 'refresh'].map(mode =>
+    '/lk/games/ratings/live?lkLevelBuild=' + build + '&lkLevelRead=' + mode));
+});
+
+test('diagnostic query never includes arbitrary runtime input or credentials', async () => {
+  const client = levelClient(async path => {
+    assert.equal(path, '/lk/games/ratings/live?lkLevelBuild=unknown&lkLevelRead=refresh');
+    return response([rated]);
+  }, () => 'synthetic', false, { callerBuild: () => 'unknown&extra=value' });
+  assert.equal((await client.apiFetchPadelLiveRatings([rated], 'list&extra=value')).status, 200);
 });
 
 test('ordinary first assignment never retries a 503, club and tournament policies stay separate', async () => {

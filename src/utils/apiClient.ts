@@ -7240,41 +7240,50 @@ function extractSupportClientResolveResult(payload: unknown): SupportClientResol
   };
 }
 
-// Share only concurrent display reads. Never reuse a completed result, an
-// organizer refresh, an admission decision or a request from another session.
-const pendingLevelLists = new Map<string, {
+// A single record can be on the reservation-to-payment path. Never make
+// it wait for a slower list read or reuse a completed/organizer response.
+type LevelDisplayRead = "list" | "record";
+const pendingLevelLists = new Set<{
+  ids: Set<string>;
+  mode: LevelDisplayRead;
   current: () => boolean;
   request: ReturnType<typeof apiFetchPadelLiveRatings>;
 }>();
 
-export async function canonicalPlayerLevels(ids: Array<string | null | undefined>, session: string | null) {
+export async function canonicalPlayerLevels(
+  ids: Array<string | null | undefined>, session: string | null, mode: LevelDisplayRead = "list",
+) {
   const empty = new Map<string, PadelLiveRatingItem>();
   if (!session || session !== readAuthToken()) return empty;
-  const unique = [...new Set(ids.map(id => id?.trim()).filter((id): id is string => !!id))];
-  if (!unique.length) return empty;
-  const key = JSON.stringify([...unique].sort());
-  let pending = pendingLevelLists.get(key);
-  if (!pending?.current()) {
+  const unique = new Set(ids.map(id => id?.trim()).filter((id): id is string => !!id));
+  if (!unique.size) return empty;
+  const requested = [...unique];
+  let pending = [...pendingLevelLists].find(entry => entry.mode === mode && entry.current()
+    && (entry.ids.size === unique.size || entry.ids.size <= 100) && requested.every(id => entry.ids.has(id)));
+  if (!pending) {
     pending = {
+      ids: unique, mode,
       current: () => session === readAuthToken(),
-      request: apiFetchPadelLiveRatings(unique.map(clientId => ({ clientId }))),
+      request: apiFetchPadelLiveRatings(requested.map(clientId => ({ clientId })), mode),
     };
-    pendingLevelLists.set(key, pending);
+    pendingLevelLists.add(pending);
   }
   try {
     const { data } = await pending.request;
     if (!pending.current()) return empty;
-    return new Map(data.map(row => [row.clientId, row]));
+    return new Map(data.filter(row => row.clientId !== null && unique.has(row.clientId)).map(row => [row.clientId, row]));
   } finally {
-    if (pendingLevelLists.get(key) === pending) pendingLevelLists.delete(key);
+    pendingLevelLists.delete(pending);
   }
 }
 
-async function hydratePadelGameLevels(games: PadelGameRecord[], session: string | null): Promise<PadelGameRecord[]> {
+async function hydratePadelGameLevels(
+  games: PadelGameRecord[], session: string | null, mode: LevelDisplayRead = "list",
+): Promise<PadelGameRecord[]> {
   if (CLUB_ON_SITE_BOOKING) return games;
   const levels = await canonicalPlayerLevels(games.flatMap(game => [
     game.organizer?.id, ...(game.participants || []).map(p => p.id), ...(game.waitlist || []).map(p => p.id),
-  ]), session);
+  ]), session, mode);
   const apply = <T extends { id?: string | null }>(player: T): T & { rating: string | null; ratingNumeric: number | null } => {
     const level = player.id ? levels.get(player.id) : null;
     return { ...player, rating: level?.rating ?? null, ratingNumeric: level?.ratingNumeric ?? null };
@@ -7567,7 +7576,7 @@ export async function apiFetchPadelGameRecord(
         }
       }
       return {
-        data: (await hydratePadelGameLevels([parsed], levelSession))[0],
+        data: (await hydratePadelGameLevels([parsed], levelSession, "record"))[0],
         error: null,
         status: response.status,
       };
@@ -9998,7 +10007,9 @@ export async function apiFetchFprStartRatings(clientIds: string[]) {
   });
 }
 
-export async function apiFetchPadelLiveRatings(players: PadelLiveRatingRequestPlayer[]) {
+export async function apiFetchPadelLiveRatings(
+  players: PadelLiveRatingRequestPlayer[], mode: LevelDisplayRead | "refresh" = "refresh",
+) {
   const ids = [...new Set(players.map(player => player.clientId?.trim())
     .filter((id): id is string => !!id && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(id)))];
   const data: PadelLiveRatingItem[] = [];
@@ -10007,18 +10018,32 @@ export async function apiFetchPadelLiveRatings(players: PadelLiveRatingRequestPl
   const failure = (status: ApiStatus, message: string) => ({
     data: [] as PadelLiveRatingItem[], error: { status, message }, status,
   });
-  // Optional enrichment also runs between reserving a place and opening payment.
-  const signal = AbortSignal.timeout(3000);
+  if (!ids.length) return { data, error: null, status: 200 as ApiStatus };
+  // Match the server's single Bearer credential. Never try another account
+  // or forward a stored "Bearer ..." prefix as part of the credential.
+  if (!session || !/^[!-~]+$/.test(session)) return failure(401, "Нужно войти в личный кабинет");
+  const budgetMs = mode === "record" ? 3000 : 6000;
+  const deadline = performance.now() + budgetMs;
+  const signal = AbortSignal.timeout(budgetMs);
+  const timeout = () => failure(504, "Не удалось получить уровни вовремя");
+  // Only public build metadata and a fixed read kind reach the access log.
+  const build = callerBuild();
+  const source = /^[a-f0-9]{40}$/.test(build) ? build : "unknown";
+  const kind = mode === "list" || mode === "record" ? mode : "refresh";
+  const path = `/lk/games/ratings/live?lkLevelBuild=${source}&lkLevelRead=${kind}`;
   for (let offset = 0; offset < ids.length; offset += 100) {
-    if (signal.aborted) return failure(504, "Не удалось получить уровни вовремя");
     if (!sessionCurrent()) return failure(401, "Нужно войти в личный кабинет");
+    // A cold reader alone takes ~600 ms. Avoid dispatching a doomed tail
+    // batch, and keep the all-or-nothing contract for roster refreshes.
+    if (signal.aborted || (offset > 0 && deadline - performance.now() < 750)) return timeout();
     const batch = new Set(ids.slice(offset, offset + 100));
-    const response = await request<unknown>("/lk/games/ratings/live", {
+    const response = await request<unknown>(path, {
       method: "POST", baseUrl: getServ2Origin() || "", auth: true, sessionCurrent,
       retries: 0, signal, redirect: "error", cache: "no-store",
       body: JSON.stringify({ players: Array.from(batch, clientId => ({ clientId })) }),
     });
     if (!sessionCurrent()) return failure(401, "Сеанс изменился");
+    if (signal.aborted || performance.now() >= deadline) return timeout();
     if (response.error) return { ...response, data: [] as PadelLiveRatingItem[] };
     const payload = response.data;
     if (response.status !== 200 || !isRecord(payload) || payload.ok !== true || !Array.isArray(payload.items)) {
