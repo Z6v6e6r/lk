@@ -1,3 +1,4 @@
+import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -28,12 +29,12 @@ const { buildTournamentLevelLabel, buildTournamentGenderLabel } = new Function(`
 };
 
 const toCard = new Function(
-  "resolveTournamentCardPriceLabel",
+  "resolveTournamentCardPriceLabel", "oneTimeTournamentDirection",
   `const TOURNAMENT_SIGNUP_STATION_LABEL_BY_ID = {};
   ${["getTournamentStationLabel", "formatClock", "toCommunityTournamentCard"]
     .map((name) => extractFunction(pageSource, name)).join("\n")}
   return toCommunityTournamentCard;`,
-)(() => null) as (summary: Partial<TournamentSignupSummary>) => {
+)(() => null, oneTimeTournamentDirection) as (summary: Partial<TournamentSignupSummary>) => {
   level?: string;
   ratingLabel?: string;
   genderLabel?: string;

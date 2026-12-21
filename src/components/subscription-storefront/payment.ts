@@ -200,31 +200,33 @@ export function readPendingPaymentEntries(now = Date.now()): PendingPaymentEntry
   }
 }
 
-function writePendingPaymentEntries(entries: PendingPaymentEntry[]): void {
+// The display reader filters by age and normalizes keys. Never serialize its
+// result over another product's unresolved attempts in this shared array.
+function changePendingEntry(paymentRef: string, entry?: PendingPaymentEntry): void {
   if (typeof window === 'undefined') return;
   try {
-    if (entries.length === 0) {
-      window.localStorage.removeItem(PENDING_PAYMENT_STORAGE_KEY);
-      return;
-    }
-    window.localStorage.setItem(PENDING_PAYMENT_STORAGE_KEY, JSON.stringify(entries));
+    const raw = window.localStorage.getItem(PENDING_PAYMENT_STORAGE_KEY);
+    const parsed: unknown = JSON.parse(raw ?? '[]');
+    if (!Array.isArray(parsed)) return;
+    const retained = parsed.filter(item => item?.paymentRef !== paymentRef);
+    if (parsed.length - retained.length > 1) return;
+    if (!entry && retained.length === parsed.length) return;
+    if (entry) retained.unshift(entry);
+    if (window.localStorage.getItem(PENDING_PAYMENT_STORAGE_KEY) !== raw) return;
+    if (retained.length) window.localStorage.setItem(PENDING_PAYMENT_STORAGE_KEY, JSON.stringify(retained));
+    else window.localStorage.removeItem(PENDING_PAYMENT_STORAGE_KEY);
   } catch {
-    // Ignore storage write failures: they must not block the payment.
+    // A broken or inaccessible store cannot prove a sibling is safe to remove.
   }
 }
 
 export function upsertPendingPaymentEntry(entry: PendingPaymentEntry): void {
-  const current = readPendingPaymentEntries().filter((item) => item.paymentRef !== entry.paymentRef);
-  current.unshift(entry);
-  writePendingPaymentEntries(current.slice(0, 12));
+  changePendingEntry(entry.paymentRef, entry);
 }
 
 export function removePendingPaymentEntry(paymentRef: string | null | undefined): void {
   const normalized = String(paymentRef || '').trim();
-  if (!normalized) return;
-  writePendingPaymentEntries(
-    readPendingPaymentEntries().filter((item) => item.paymentRef !== normalized),
-  );
+  if (normalized) changePendingEntry(normalized);
 }
 
 export async function resolvePaymentPhone(fallbackPhone = ''): Promise<string> {

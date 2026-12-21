@@ -5,7 +5,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readRepositoryProvenance } from '../lib/release-provenance.mjs';
-import { writeStorefrontRelease } from '../write-storefront-release.mjs';
+import { writeStorefrontRelease, storefrontFeatures, storefrontFlags, verifyStorefrontProfile } from '../write-storefront-release.mjs';
+
+const compiledProfile = [
+  ...Object.entries(storefrontFlags).map(([key, value]) => `${key}:"${value}"`),
+  ...storefrontFeatures,
+].join(',');
+
+test('a checkout regression or missing build setting stops publication even with the correct channel', () => {
+  for (const key of Object.keys(storefrontFlags)) {
+    assert.throws(() => verifyStorefrontProfile(compiledProfile.replace(key, 'removed')), /flag/);
+    const wrong = storefrontFlags[key] === 'true' ? 'false' : 'true';
+    assert.throws(() => verifyStorefrontProfile(compiledProfile + `,${key}:"${wrong}"`), /flag/);
+  }
+  for (const marker of storefrontFeatures) {
+    assert.throws(() => verifyStorefrontProfile(compiledProfile.replace(marker, '')), /feature/);
+  }
+});
 
 test('storefront manifest binds each channel to exact bytes and keeps real Git provenance', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'storefront-release-'));
@@ -14,7 +30,7 @@ test('storefront manifest binds each channel to exact bytes and keeps real Git p
     for (const channel of ['prod', 'dev']) {
       const suffix = channel === 'dev' ? '-dev' : '';
       const fileName = `subscription-storefront${suffix}.js`;
-      const bytes = Buffer.from(`window.LKWidgetSubscriptionStorefront={checkoutVersion:1,checkoutIsolationVersion:1,checkoutChannel:"${channel}"}; // ${channel}`);
+      const bytes = Buffer.from(`window.LKWidgetSubscriptionStorefront={checkoutVersion:1,checkoutIsolationVersion:1,checkoutChannel:"${channel}"}; // ${channel} ${channel === 'prod' ? compiledProfile : ''}`);
       await writeFile(join(directory, fileName), bytes);
       const { targetFile, payload } = await writeStorefrontRelease(directory, channel, { now: new Date('2026-10-16T12:34:56Z'), version: 'fixture-v1' });
       assert.equal(targetFile, join(directory, `release${suffix}.json`));

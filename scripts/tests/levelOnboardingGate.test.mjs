@@ -115,16 +115,16 @@ test('slow checks cannot continue a changed event/session; repeated clicks share
     d.resolve({ data: rated }); assert.equal(await pending, false); assert.equal(g.render().levelOnboardingDialog, null);
   }
 });
-function onboarding(save) {
+function onboarding(save, returnToEvent = true, club = false) {
   const h = hooks(); const calls = []; const events = [];
   const { OnboardingModal } = load('components/cabinet/OnboardingModal.tsx', {
-    react: h.react, '../../utils/levelAdmission': helpers,
+    react: h.react, '../../utils/levelAdmission': helpers, '../../consts/api_config': { CLUB_ON_SITE_BOOKING: club },
     '../UI/Modal': { Modal: 'modal' }, '../../utils/apiClient': { apiSaveOnboardingLevel: async payload => { calls.push(payload); return save(payload); } },
     '../../utils/customFields': load('utils/customFields.ts', { '../services/player-rating/ledger.ts': load('services/player-rating/ledger.ts') }), '../../utils/lkAssetBaseUrls': { resolvePreferredLkAssetUrl: x => x },
     '../../utils/analytics': { identifyAnalyticsUser() {}, trackAnalyticsEvent() {}, trackClientError() {} },
     '../../utils/hashActions': { resolveHashActionTarget: () => null, retriggerHashAction() {} },
   });
-  const render = () => h.render(() => OnboardingModal({ isOpen: true, profile: unrated, onClose() {}, gamesLink: '#', trainingLink: '#', tournamentsLink: '#', returnToEvent: true, onProfileUpdated: value => events.push(value) }));
+  const render = () => h.render(() => OnboardingModal({ isOpen: true, profile: unrated, onClose() {}, gamesLink: '#', trainingLink: '#', tournamentsLink: '#', returnToEvent, onProfileUpdated: value => events.push(value) }));
   return { render, calls, events };
 }
 test('known-level path saves through existing onboarding contract and shows success only after canonical acknowledgement', async () => {
@@ -138,6 +138,37 @@ test('known-level path saves through existing onboarding contract and shows succ
   assert.match(text(form.render()), /Готово!/); assert.equal(form.events.length, 1);
   assert.equal(button(form.render(), 'Вернуться к записи').disabled, undefined);
 });
+test('ordinary cabinet accepts only one confirmed level for the current player, preserving club and event flows', async () => {
+  const row = { clientId: unrated.id, ...rated.level };
+  const submit = async result => {
+    const form = onboarding(() => result, false);
+    button(form.render(), 'Знаю свой уровень').onClick();
+    nodes(form.render()).find(n => n.type === 'input').props.onChange({ target: { value: '3.25' } });
+    await button(form.render(), 'Сохранить уровень').onClick();
+    return form;
+  };
+  for (const result of [{ status: 204 }, { status: 200 }, { status: 409, data: { items: [row] } },
+    ...[[row, row], [{ ...row, clientId: 'other' }], [{ ...row, status: 'CONFLICT' }],
+      [{ ...row, ratingNumeric: '3.25' }], [{ ...row, rating: ' ' }], [{ ...row, source: 'other' }]]
+      .map(items => ({ status: 200, data: { items } }))]) {
+    const form = await submit(result);
+    assert.deepEqual(form.events, []);
+    assert.match(text(form.render()), /Не удалось сохранить/);
+  }
+  const busy = await submit({ status: 503, error: { raw: { error: 'LEVEL_ONBOARDING_BUSY' } } });
+  assert.match(text(busy.render()), /Идёт пересчёт уровней/);
+  assert.deepEqual(busy.events, []);
+  assert.equal(nodes(busy.render()).find(n => n.type === 'input').props.value, '3.25');
+  const unknown = await submit({ status: 503, error: { raw: { error: 'LEVEL_UNAVAILABLE' } } });
+  assert.match(text(unknown.render()), /Не удалось сохранить/);
+  const ok = await submit({ status: 200, data: { items: [row] } });
+  assert.equal(ok.events.length, 1);
+  assert.match(text(ok.render()), /Готово!/);
+  const club = onboarding(() => ({ status: 204 }), false, true);
+  assert.doesNotMatch(text(club.render()), /Знаю свой уровень/);
+  assert.match(text(club.render()), /Меньше месяца/);
+});
+
 test('failed first assignment stays editable without a false completion', async () => {
   const form = onboarding(() => ({ status: 503, error: { message: 'unavailable' } }));
   button(form.render(), 'Знаю свой уровень').onClick();
@@ -161,6 +192,8 @@ test('existing questionnaire still calculates and saves the same first branch', 
 });
 
 function callback(path, name, dependencies) {
+  dependencies = { MATRIX_GROUP: false, MATRIX_TOURNAMENT: false, ownInvoiceHold: false,
+    readAuthToken: () => 'fixture-session', ...dependencies };
   const source = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let arrow;
   function visit(node) {
@@ -255,7 +288,7 @@ test('both game pages verify the level before a new join and keep payment recove
   const games = read('components/games/GamesPage.tsx');
   const join = read('components/games/GameJoinPage.tsx');
   assert.equal(games.match(/if \(!await checkLevel\(activeGameRecord, profileId\)\) return;/g)?.length, 2);
-  assert.match(join.slice(join.indexOf('const applyDecision =')), /await checkLevel\(actualGame, profile.id\)[\s\S]*buildMyPlayer\(levelProfileRef.current \?\? profile\)/);
+  assert.match(join.slice(join.indexOf('const applyDecision =')), /await checkLevel\(actualGame, profile.id\)[\s\S]*const joiningProfile = levelProfileRef.current \?\? profile;[\s\S]*buildMyPlayer\(joiningProfile, actualGame\)/);
   assert.doesNotMatch(join.slice(join.indexOf('const confirmSplitJoinPayment ='), join.indexOf('const applyDecision =')), /levelProfileRef|checkLevel/);
   for (const page of [games, join]) assert.match(page, /\{levelOnboardingDialog\}/);
 });
@@ -306,6 +339,7 @@ test('waitlist intent never turns into a payment after a refresh, reservation or
     const game = { id: 'full', participants: [] };
     const decide = callback('components/games/GameJoinPage.tsx', 'applyDecision', {
       game, profile: { ...rated, phone: 'fixture' }, subscriptionUsageShadowEnabled: false,
+      loadedSessionCurrent: { current: () => true },
       LEGACY_ROSTER_BRIDGE_ENABLED: true, normalizePhone: String,
       setSubmitting() {}, setDecisionError() {}, setGame() {},
       apiFetchPadelGameRecord: async () => change === 'read error' ? { error: {} } : { data: game },
@@ -321,4 +355,75 @@ test('waitlist intent never turns into a payment after a refresh, reservation or
     await decide('waitlist');
     assert.deepEqual(commands, change === 'same' ? ['JOIN_WAITLIST'] : []);
   }
+});
+
+test('profile shows actionable CUP status by the avatar only for conflict and unavailability', () => {
+  const h = hooks();
+  const { UserProfile } = load('components/cabinet/UserProfile.tsx', {
+    react: h.react, '../../hooks/useDeadlineCountdown': { useDeadlineCountdown: () => 0 },
+    '../../utils/referralSubscription': { formatReferralCountdownLabel: () => null },
+    '../../utils/customFields': { CUSTOM_FIELD_IDS: {}, getCustomFieldValue: () => undefined, parseNumericLevel: () => null },
+  });
+  for (const [status, message] of [['CONFLICT', 'Требуется сверка уровня'], ['UNAVAILABLE', 'Уровень недоступен'], ['UNRATED', null]]) {
+    const profile = { ...unrated, deposit: 0, level: { ...unrated.level, status } };
+    const tree = h.render(() => UserProfile({ profile }));
+    const hint = nodes(tree).find(n => n.props?.className === 'cab-avatar-level-status');
+    if (!message) assert.equal(hint, undefined);
+    else {
+      assert.equal(hint.props.role, 'status');
+      assert.equal(text(hint), message);
+    }
+  }
+});
+
+test('card display follows client IDs and session, never overwrites a roster or reuses late data', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = hooks(), requests = [];
+  let session = 'one';
+  const player = Object.freeze({ id: 'a', rating: 'A', ratingNumeric: 6, phone: 'shared' });
+  const other = { ...player, id: 'b' };
+  const { useGameRosterLevels } = load('components/games/useGameRosterLevels.ts', {
+    react: h.react, '../../consts/api_config': { CLUB_ON_SITE_BOOKING: false },
+    '../../utils/authTokenStorage': { readAuthToken: () => session },
+    '../../utils/apiClient': { canonicalPlayerLevels(ids, token, mode) {
+      const job = deferred();
+      requests.push({ ...job, ids, token, mode });
+      return job.promise;
+    } },
+  });
+  const render = (id, players = [player]) => h.render(() => useGameRosterLevels(id, players));
+  const tick = () => t.mock.timers.tick(200);
+  assert.equal(render('first')(player).rating, null);
+  render(null);
+  tick();
+  assert.equal(requests.length, 0);
+  render('first', [player, other, player]);
+  tick();
+  render('first', [other, { ...player, status: 'CONFIRMED' }]);
+  tick();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].ids, ['a', 'b']);
+  assert.equal(requests[0].mode, 'refresh');
+  render('second');
+  tick();
+  requests[0].resolve(new Map([['a', { rating: 'C' }]]));
+  await requests[0].promise;
+  assert.equal(render('second')(player).rating, null);
+  requests[1].resolve(new Map([['a', { rating: 'B', ratingNumeric: 4.1 }]]));
+  await requests[1].promise;
+  const display = render('second');
+  assert.equal(display(player).rating, 'B');
+  assert.equal(display(other).rating, null);
+  assert.equal(player.rating, 'A');
+  session = 'two';
+  assert.equal(display(player).rating, null);
+  assert.equal(render('second')(player).rating, null);
+  tick();
+  assert.equal(requests[2].token, 'two');
+  render('second', [other]);
+  tick();
+  requests[2].resolve(new Map([['a', { rating: 'B' }]]));
+  requests[3].resolve(new Map());
+  await requests[3].promise;
+  assert.equal(render('second', [other])(other).rating, null);
 });

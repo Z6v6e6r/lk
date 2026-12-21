@@ -346,6 +346,21 @@ export function savePendingPaidGameDraft(
   }
 }
 
+// Never redirect an orphaned reservation using a freshly generated callback.
+export function findOpeningPaymentDraft(clientId: string | null, bookingId: string | undefined,
+  exerciseId: string | null | undefined, paymentUrl: string, amount: number): string | null {
+  if (!clientId || !bookingId || !exerciseId) return null;
+  const matches = Object.entries(readDraftStore()).filter(([key, draft]) => {
+    const payload = draft?.payload;
+    return key && key === draft?.paymentRef && payload?.paymentRef === key
+      && draft.bookingIds?.length === 1 && draft.bookingIds[0] === bookingId
+      && payload.organizer?.id === clientId && payload.booking?.exerciseId === exerciseId
+      && payload.payment?.paid === false && payload.payment.amount === amount
+      && payload.payment.paymentUrl === paymentUrl && payload.payment.paymentRef === key;
+  });
+  return matches.length === 1 ? matches[0][0] : null;
+}
+
 export function getPendingPaidGameDraft(paymentRefRaw: string): PendingPaidGameDraft | null {
   const paymentRef = paymentRefRaw.trim();
   if (!paymentRef) return null;

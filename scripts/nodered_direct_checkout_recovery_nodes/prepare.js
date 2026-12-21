@@ -20,13 +20,17 @@ if (Object.prototype.hasOwnProperty.call(msg.payload || {}, 'directCheckoutRecov
       context.set('storefrontClosureIngress',{second,count:count+1});
     } catch { return dcrResponse(msg,503,{ok:false,code:'CHECKOUT_RECOVERY_UNAVAILABLE'},1,3); }
   }
+  const monthlyOwnerLedgerId = closure && body.paymentRef && body.action === 'resume' && !dcrCancelEnabled()
+    ? dcrMonthlyOwnerLedgerId(global.get('monthly_friendship_custody_binding')) : null;
   const query = closure ? {$or:[
     {_id:dcrClaimId(body.transactionId), documentType:'VIVA_SUBSCRIPTION_LINK_CLOSE_V1'},
     ...(body.paymentRef ? [{counterKey:'friendship',paymentRef:body.paymentRef,transactionId:body.transactionId}] : []),
+    ...(monthlyOwnerLedgerId ? [{_id:monthlyOwnerLedgerId,documentType:'MONTHLY_FRIENDSHIP_CUSTODY_V1',
+      operations:{$elemMatch:{$or:[{'request.paymentRef':body.paymentRef},{transactionId:body.transactionId}]}}}] : []),
   ]} : {_id:{$in:[]}};
   return [{_msgid:msg._msgid,req:msg.req,res:msg.res,
     _directCheckoutRecovery:{version:body.directCheckoutRecoveryVersion,stage:'PREPARED',transactionId:body.transactionId,token:authorization.slice(7),startedAt:Date.now(),
       ...(subHab ? { productId: body.productId, amountMinor: body.amountMinor, includeLink: body.includeLink } : {}),
-      ...(closure ? { productId: body.productId, amountMinor: body.amountMinor, action: body.action, paymentRef: body.paymentRef } : {})},
+      ...(closure ? { productId: body.productId, amountMinor: body.amountMinor, action: body.action, paymentRef: body.paymentRef, monthlyOwnerLedgerId } : {})},
     query,payload:[query]},null,null];
 }

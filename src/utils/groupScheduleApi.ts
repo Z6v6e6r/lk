@@ -76,11 +76,9 @@ export async function apiFetchGroupTrainingsByDate(
   date: string,
   scope: GroupTrainingScope = {},
 ): Promise<ApiResult<GroupTrainingSummary[]>> {
-  const [baseQuery, piterQuery] = buildGroupScheduleSourceQueries(date);
-  const [baseResult, piterResult] = await Promise.all([
-    requestGroupTrainingsByDateRaw(baseQuery),
-    requestGroupTrainingsByDateRaw(piterQuery),
-  ]);
+  const [baseResult, ...supplements] = await Promise.all(
+    buildGroupScheduleSourceQueries(date).map(requestGroupTrainingsByDateRaw),
+  );
 
   if (baseResult.error) {
     return {
@@ -92,18 +90,12 @@ export async function apiFetchGroupTrainingsByDate(
 
   const baseTrainings = normalizeGroupTrainingList(baseResult.data, scope);
 
-  if (piterResult.error) {
-    return {
-      data: baseTrainings,
-      error: null,
-      status: baseResult.status,
-    };
-  }
-
-  const piterTrainings = normalizeGroupTrainingList(piterResult.data, scope);
+  const extraTrainings = supplements.flatMap((result) =>
+    result.error ? [] : normalizeGroupTrainingList(result.data, scope),
+  );
 
   return {
-    data: mergeGroupTrainingLists(baseTrainings, piterTrainings),
+    data: mergeGroupTrainingLists(baseTrainings, extraTrainings),
     error: null,
     status: baseResult.status,
   };

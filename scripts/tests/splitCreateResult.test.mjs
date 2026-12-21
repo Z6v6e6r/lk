@@ -1,3 +1,5 @@
+import { friendshipInvoiceFixture } from './helpers/friendshipInvoice.mjs';
+import { reportCreateInvoiceFailure, prepareFriendshipInvoice, composeFriendshipInvoice } from '../prepare_friendship_create_invoice.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -211,3 +213,146 @@ test('legacy free rows keep no invented payment deadline; legacy paid rows remai
   const paid = fixture(10000); delete paid.op.createReceipt;
   assert.equal(run(paid).status, 202);
 });
+
+const friendship = () => friendshipInvoiceFixture(fixture(30625), id, now);
+
+function readFriendship(f, mutate = () => {}) {
+  return run(f, (stage, event) => {
+    if (stage === 'invoices') event.body = { number: 0, last: true, totalElements: 1, totalPages: 1, content: [structuredClone(f.tx)] };
+    if (stage === 'invoice') event.body = structuredClone(f.tx);
+    mutate(stage, event);
+  });
+}
+
+test('90 minute Friendship CREATE uses the single current SERVICE bill with or without a lost acknowledgement', () => {
+  for (const stored of [false, true]) {
+    const f = friendship();
+    if (stored) Object.assign(f.op.lk1, { transactionId: f.tx.id, checkout: {
+      transactionId: f.tx.id, paymentUrl: f.tx.cardPaymentInfo.paymentUrl, toPayMinor: 30625 } });
+    const before = structuredClone(f);
+    const r = readFriendship(f);
+    assert.equal(r.status, 200, r.body.code);
+    assert.equal(r.body.toPay, 306.25);
+    assert.equal(r.body.shareAmountMinor, 131250);
+    assert.equal(r.body.subscriptionVisitCount, 1);
+    assert.equal(r.body.settlementState, 'PAYMENT_REQUIRED');
+    assert.equal(r.body.transactionId, f.tx.id);
+    assert.equal(r.body.paymentUrl, f.tx.cardPaymentInfo.paymentUrl);
+    assert.equal(r.body.paymentRef, f.binding.paymentRef);
+    assert.deepEqual(f, before);
+    assert.deepEqual(r.effects.map(x => x.method ?? x.kind), ['GET','find','GET','GET','GET','GET','find','reply']);
+    assert.ok(r.effects[4].path.includes('clientIds=' + id(1)));
+    assert.equal(r.effects[5].path, '/api/v1/transactions/' + id(7));
+  }
+});
+
+test('confirmed subscription without a bill stays reserved for support without a second write', () => {
+  const f = friendship();
+  const r = readFriendship(f, (stage, e) => {
+    if (stage === 'invoices') e.body = { content: [], number: 0, last: true, totalPages: 0, totalElements: 0 };
+  });
+  assert.equal(r.status, 202);
+  assert.equal(r.body.code, 'SPLIT_CREATE_INVOICE_NOT_FOUND');
+  assert.equal(r.body.paymentUrl, undefined);
+  assert.equal(f.op.state, 'CONFIRMED');
+  const failed = readFriendship(f, (stage, e) => { if (stage === 'invoices') e.error = true; });
+  assert.equal(failed.body.code, 'SPLIT_CREATE_INVOICE_REVIEW');
+  assert.ok(r.effects.every(e => e.method === 'GET' || ['find', 'reply'].includes(e.kind)));
+});
+
+test('copay never offers a stale, foreign, ambiguous, settled or altered bill', () => {
+  for (const change of [
+    f => { f.op.lk1.decision.gameMinutes.paidOverageMinutes--; },
+    f => { f.op.lk1.transactionIntent.discountMinor++; },
+    f => { f.op.lk1.transactionId = id(9); },
+    f => { f.op.lk1.unpaidCancellation = {}; },
+    f => { f.op.createReceipt.deadlineAt = new Date(now - 1).toISOString(); },
+    f => { f.booking.clientSubscriptionId = id(9); },
+    f => { f.booking.paymentType = 'ON_PLACE'; },
+    f => { f.booking.isCancelled = true; },
+    f => { f.booking.cancellationDate = new Date(now).toISOString(); },
+    f => { f.booking.amountDue.paidKopecks = 30625; },
+    f => { f.booking.amountDue.transactionIds = [id(9)]; },
+    f => { f.booking.receipts = [{}]; },
+    f => { f.booking.visitConfirmed = true; },
+    f => { f.tx.isPaid = true; },
+    f => { f.tx.cardPaymentInfo.isPaid = true; },
+    f => { f.tx.receiptPending = true; },
+    f => { f.tx.paymentStudio.id = id(9); },
+    f => { f.tx.client.id = id(9); },
+    f => { f.tx.toPay++; },
+    f => { f.tx.products[0].paymentBookingIds = [id(9)]; },
+    f => { f.tx.products[0].id = id(9); },
+    f => { f.tx.cardPaymentInfo.paymentUrl = 'https://pay.vivacrm.ru.example.org/fixture'; },
+    f => { f.tx.cardPaymentInfo.status = 'REJECTED'; },
+    f => { f.tx.paymentDueDate = new Date(now).toISOString(); },
+    f => { f.tx.status = 'PAID'; },
+    f => { f.tx.refundSum = 1; },
+    f => { f.tx.possibleDoublePayment = true; },
+  ]) {
+    const f = friendship(); change(f);
+    const r = readFriendship(f);
+    assert.equal(r.status, 202, String(change));
+    assert.equal(r.body.paymentUrl, undefined);
+  }
+  for (const [at, mutate] of [
+    ['bookings', e => { e.body.content.push(null); e.body.totalElements++; }],
+    ['invoices', e => { e.body.last = false; }],
+    ['invoices', e => { e.body.content.push({ ...e.body.content[0], id: id(9) }); e.body.totalElements++; }],
+    ['invoice', e => { e.body.id = id(9); }],
+    ['invoice', e => { e.error = true; }],
+    ['operation_recheck', e => { e.body[0].state = 'RELEASED'; }],
+    ['operation_recheck', e => { e.body[0].lk1.transactionId = id(9); }],
+  ]) {
+    const r = readFriendship(friendship(), (stage, e) => { if (stage === at) mutate(e); });
+    assert.equal(r.status, 202, String(mutate));
+    assert.equal(r.body.transactionId, undefined);
+  }
+});
+
+test('expired deadline keeps support available after verifying the active seat', () => {
+  const f = friendship();
+  f.op.createReceipt.deadlineAt = new Date(now).toISOString();
+  const r = readFriendship(f);
+  assert.equal(r.status, 202);
+  assert.equal(r.body.code, 'SPLIT_CREATE_INVOICE_REVIEW');
+  assert.equal(r.effects.filter(e => e.path?.includes('transactions')).length, 0);
+});
+
+test('CREATE failure logs only allowlisted HTTP evidence, never personal or payment data', () => {
+  const warnings = [], node = { warn: line => warnings.push(JSON.parse(line)) };
+  const ctx = { caller: 'split', managedAction: 'CREATE_GAME', lk1: friendship().op.lk1 };
+  const message = { statusCode: 409, _splitCreateTiming: { trace: 'PRIVATE' } };
+  reportCreateInvoiceFailure(ctx, message, node, { code: 'CONFLICT', message: 'PRIVATE' }, []);
+  reportCreateInvoiceFailure(ctx, { statusCode: 201 }, node, { code: 'PRIVATE' }, ['PRIVATE', 'PRIVATE']);
+  reportCreateInvoiceFailure({ ...ctx, managedAction: 'JOIN_GAME' }, message, node, {}, []);
+  assert.deepEqual(warnings, [
+    { event: 'CREATE_INVOICE_UNVERIFIED', reason: 'HTTP', status: 409, code: 'CONFLICT', trace: null },
+    { event: 'CREATE_INVOICE_UNVERIFIED', reason: 'CONFLICTING_IDS', status: 201, code: 'UNKNOWN', trace: null },
+  ]);
+});
+
+const workspace = process.env.FRIENDSHIP_INVOICE_WORKSPACE;
+test('installed CREATE keeps the fourth output, rejects drift and stops after one uncertain POST',
+  { skip: !workspace }, () => {
+    const { candidateBytes, contract } = prepareFriendshipInvoice(workspace);
+    assert.equal(contract.allowedChanges.length, 2);
+    assert.throws(() => composeFriendshipInvoice(candidateBytes), /preimage drift/);
+    const graph = JSON.parse(candidateBytes);
+    const reader = graph.find(n => n.id === SPLIT_CREATE_RESULT_IDS.handler);
+    assert.equal(reader.outputs, 4);
+    assert.ok(reader.func.includes(createSplitCreateResultProtocol.toString()));
+    const fn = graph.find(n => n.id === 'lk_subscription_booking_router_20260804');
+    const run = new Function('msg', 'global', 'node', 'env', 'splitCreateTimingCrypto', fn.func);
+    const f = friendship(), warnings = [];
+    const ctx = { ...f.op, caller: 'split', action: 'book', managedAction: 'CREATE_GAME',
+      step: 'lk1_transaction_create', operationKey: f.op._id, confirmedBookingId: f.op.bookingId };
+    const msg = { _subscriptionBooking: ctx, _splitCtx: { action: 'create' }, statusCode: 409,
+      payload: { code: 'CONFLICT', message: 'PRIVATE' }, method: 'POST' };
+    const out = run(msg, { get() {} }, { warn: line => warnings.push(line) }, { get() {} }, {});
+    assert.equal(out[4]?.payload.state, 'PENDING_CONFIRMATION');
+    assert.equal(out[4]?.payload.details.code, 'LK1_TRANSACTION_OUTCOME_UNKNOWN');
+    assert.equal(out.filter(Boolean).length, 1);
+    assert.ok(warnings.some(x => x.includes('CREATE_INVOICE_UNVERIFIED')));
+    assert.doesNotMatch(warnings.join(''), /PRIVATE/);
+  });

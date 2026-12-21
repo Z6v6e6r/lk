@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import * as url from 'node:url';
-import { composeRaBoostCheckout, RA_BOOST_PURCHASE_PATH, raBoostCheckoutSource } from '../patch_nodered_ra_boost_checkout.mjs';
+import { composeRaBoostCheckout, upgradeRaBoostCheckout, RA_BOOST_PURCHASE_PATH, raBoostCheckoutSource } from '../patch_nodered_ra_boost_checkout.mjs';
 
 const sku = 'aa5f492e-17d1-4f02-be28-16dad1660f84';
 const actor = '00000000-0000-4000-8000-000000000001';
@@ -69,8 +69,8 @@ function stand(options = {}) {
   const create = () => calls.filter(({url:address,method}) => method === 'POST' && address.endsWith('/transactions'));
   const env = { get:() => enabled ? 'true' : 'false' };
   const global = { get:key => key === 'vivacrm_access_token' ? 'synthetic-service-auth-token' : Date.now() + 600000 };
-  const request = async ({ body = {}, headers = {}, query = {} } = {}) => {
-    let msg = { payload:{ amountMinor:basePrice, returnUrl:site + '/sub_hab?phCheckoutReturn=ra-boost', ...body },
+  const request = async ({ body = {}, headers = {}, query = {}, lookup = false } = {}) => {
+    let msg = { payload:lookup ? { action:'lookup', ...body } : { amountMinor:basePrice, returnUrl:site + '/sub_hab?phCheckoutReturn=ra-boost', ...body },
       req:{ method:'POST', query, headers:{ origin:site, authorization:'Bearer ' + testCredential, ...headers } } };
     for (let hop = 0; hop < 70; hop++) {
       const output = run(msg,env,global,crypto,url);
@@ -88,15 +88,14 @@ function stand(options = {}) {
         const index = Number(address.searchParams.get('page'));
         const amount = msg._raBoostPurchase.amountMinor;
         const cardPaid = amount === 0;
-        if (phase === 'profile') msg.payload = { id:actor, phone:'+' + testPhone };
+        if (phase === 'profile') msg.payload = { id:options.actor ?? actor, phone:'+' + testPhone };
         else if (phase === 'rights') {
           assert.equal(address.pathname,`/api/v1/clients/${actor}/subscriptions`);
           assert.equal(address.searchParams.get('includeFinished'),'true');
           msg.payload = options.badPage ?? page(options.rights ?? [],index,options.emptyPageCount);
         } else if (phase === 'history') {
-          assert.equal(address.pathname,'/api/v1/transactions');
-          assert.equal(address.searchParams.get('clientIds'),actor);
-          assert.equal(address.searchParams.get('productIds'),sku);
+          assert.equal(address.pathname,`/api/v1/clients/${actor}/transactions`);
+          assert.equal(address.searchParams.get('sort'),'createDate,desc');
           msg.payload = page(options.history ?? [],index,options.emptyPageCount);
         } else if (phase === 'product') msg.payload = options.catalog ?? catalog;
         else if (phase === 'promo') msg.payload = { sum:basePrice, discount:basePrice - amount, toPay:amount, ...options.preview };
@@ -106,7 +105,7 @@ function stand(options = {}) {
           assert.deepEqual(msg.payload.products,[productLine]);
           assert.equal(msg.payload.successUrl,site + '/sub_hab?phCheckoutReturn=ra-boost');
           if (options.loseAck) msg.error = {message:'synthetic lost ACK'};
-          msg.payload = { transactionId:orderId, paid:cardPaid, toPay:amount, paymentUrl:cardPaid ? null : bank };
+          msg.payload = { transactionId:orderId, paid:cardPaid, toPay:amount, paymentUrl:cardPaid ? null : bank, ...options.created };
         } else if (phase === 'verify') {
           assert.equal(address.pathname,`/api/v1/transactions/${orderId}`);
           msg.payload = { id:orderId, clientId:actor, products:[productLine], sum:basePrice, discount:basePrice - amount || null,
@@ -181,6 +180,22 @@ test('valid empty pagination opens first purchase, but incomplete rights or fore
   assert.equal(lateActive.create().length,0);
 });
 
+test('client history may contain a pending unrelated transaction, but ambiguous RA Boost evidence denies',async () => {
+  const otherOrder = { ...paidHistory, id:orderId, status:'UNPAID', products:[{ ...productLine, id:actor }] };
+  const fixture = stand({rights:[right('EXPIRED',0)],history:[otherOrder,paidHistory]});
+  assert.equal((await fixture.request()).status,200);
+  assert.equal(fixture.create().length,1);
+  for (const row of [{ ...otherOrder, productId:sku.toUpperCase() }, { ...otherOrder, products:[] },
+    { ...otherOrder, subscriptionProductId:sku }, { ...otherOrder, clientId:priorOrder },
+    { ...otherOrder, products:[{ ...productLine,id:sku + ' ' }] },
+    { ...otherOrder, products:[productLine], product:{id:actor} },
+    { ...otherOrder, products:[{ ...productLine,id:sku.toUpperCase() }] }]) {
+    const contradiction = stand({history:[row]});
+    assert.equal((await contradiction.request()).providerAttempted,false);
+    assert.equal(contradiction.create().length,0);
+  }
+});
+
 test('known terminal unpaid invoice opens checkout, ambiguous and refunded history holds it',async () => {
   assert.equal((await stand({history:[expiredUnpaid]}).request()).status,200);
   for (const row of [{...expiredUnpaid,receiptPending:true}, {...expiredUnpaid,refundedAt:elapsed()}, paidHistory]) {
@@ -202,6 +217,103 @@ test('rejects spoofed buyer or return data and catalog/quote drift before create
     assert.equal((await fixture.request({body:{amountMinor:750000,promoCode:'FIXTURE'}})).providerAttempted,false);
     assert.equal(fixture.create().length,0);
   }
+});
+
+test('bind only the expected email campaign to a newly created order', async () => {
+  const url = site + '/sub_hab?phCheckoutReturn=ra-boost&utm_source=unisender&utm_medium=email&utm_content=ra_boost&utm_campaign=ph_202612_gifts';
+  for (const returnUrl of [url,url.replace('email','other'),url.replace('gifts','bad%40data'),url.replace('ra_boost','gift_cup')]) {
+    const f = stand();
+    const result = await f.request({body:{returnUrl}});
+    assert.equal(result.status,200);
+    assert.deepEqual(f.store.current()['mailOrders.'+orderId],returnUrl===url ? {campaign:'ph_202612_gifts',amount:basePrice} : undefined);
+    assert.ok(!JSON.stringify(result).includes('gifts'));
+  }
+});
+
+function waiting(amount = basePrice) {
+  return {
+    status:'WAITING', createDate:elapsed(), paymentMethod:'WIDGET', possibleDoublePayment:false, receiptPending:false,
+    cardPaymentInfo:{status:'NEW',paymentId:'fixture-payment',paymentUrl:bank},
+    paymentLegs:[{source:'CARD_ONLINE',amountKopecks:amount}], deposit:0,
+    products:[{...productLine,cost:basePrice,discount:basePrice-amount}], discount:basePrice-amount,
+    receipts:[], purchasedServices:[], executedSurcharges:[], paidByOtherSaleBookingIds:[], transactionRefunds:[],
+  };
+}
+
+test('a fresh WAITING WIDGET invoice returns the verified bank link once, including a quoted discount', async () => {
+  for (const amount of [basePrice,750000]) {
+    const body = amount === basePrice ? {} : {amountMinor:amount,promoCode:'FIXTURE'};
+    const f = stand({readback:waiting(amount), created:amount === basePrice ? {} :
+      {paymentUrl:undefined,cardPaymentInfo:{paymentUrl:bank}}});
+    assert.deepEqual(await f.request({body}),{status:200,transactionId:orderId,toPay:amount,paid:false,paymentUrl:bank});
+    assert.equal(f.create().length,1);
+    assert.equal(f.store.current().state,'ORDER');
+  }
+});
+
+test('WAITING never releases a previous order or overrides conflicting card, money or owner evidence',async () => {
+  for (const change of [{clientId:priorOrder},{paymentMethod:'SMS'},{paymentDate:elapsed()},
+    {state:'PAID'},{paid:true},{receiptPending:true},{acquiringRrnCode:'present'},{transactionRefunds:[{}]},
+    {paymentLegs:[{source:'CARD_ONLINE',amountKopecks:1}]},{possibleDoublePayment:true},{paymentDueDate:elapsed()},
+    {createDate:future()},{createDate:'2026-01-01T10:00:00'},{paymentAttempts:[]},{paymentInfo:{}},
+    {paymentLegs:[{...waiting().paymentLegs[0],paid:true}]},{transactionUuid:actor},{productId:actor},
+    {products:[{...waiting().products[0],status:'REFUNDED'}]},
+    {products:[{...waiting().products[0],processingStatus:'CANCELLATION_PENDING'}]},
+    {cardPaymentInfo:{...waiting().cardPaymentInfo,status:'CONFIRMED'}},
+    {paymentUrl:bank+'x'},
+    {cardPaymentInfo:{...waiting().cardPaymentInfo,paymentUrl:bank+'x'}},
+    {cardPaymentInfo:{...waiting().cardPaymentInfo,paymentId:undefined}},
+    {cardPaymentInfo:{...waiting().cardPaymentInfo,alternate:true}},
+    {cardPaymentInfo:{...waiting().cardPaymentInfo,declineOutcome:'EXPIRED'}}]) {
+    const f = stand({readback:{...waiting(),...change}});
+    assert.deepEqual(await f.request(),{status:503,code:'RA_BOOST_PROVIDER_UNKNOWN'});
+    assert.equal(f.store.current().orderId,orderId);
+  }
+  const conflict = stand({created:{cardPaymentInfo:{paymentUrl:bank+'x'}},readback:waiting()});
+  assert.equal((await conflict.request()).status,503);
+  const pending = stand({history:[{...expiredUnpaid,status:'WAITING'}]});
+  assert.equal((await pending.request()).status,409);
+  assert.equal(pending.create().length,0);
+});
+
+test('lookup is scoped to the authenticated buyer and cannot create, claim or return a bank URL',async () => {
+  const store = memoryStore();
+  const initial = stand({store,readback:{paymentDueDate:elapsed()}});
+  assert.equal((await initial.request()).status,503);
+  const before = {...store.current()};
+  const readOnly = { find:store.find };
+  const f = stand({store:readOnly});
+  assert.deepEqual(await f.request({lookup:true}),{status:200,action:'lookup',productId:sku,transactionId:orderId});
+  assert.deepEqual(f.calls.map(c=>c.method),['GET']);
+  assert.deepEqual(store.current(),before);
+  assert.equal((await stand({store:readOnly,actor:priorOrder}).request({lookup:true})).status,503);
+  assert.equal((await stand().request({lookup:true})).status,503);
+  for (const patch of [{state:'CHECKING'},{state:'DISPATCHING'},{state:'IDLE'},{kind:'other'},{orderId:'invalid'},{orderId:[orderId]}]) {
+    const g = stand({store:{find:()=>[{...before,...patch}]}});
+    assert.equal((await g.request({lookup:true})).status,503);
+    assert.equal(g.create().length,0);
+  }
+  for (const body of [{action:'other'},{orderId},{clientId:actor},{returnUrl:site},{amountMinor:basePrice}]) {
+    assert.equal((await f.request({lookup:true,body})).status,400);
+  }
+  assert.equal((await f.request({lookup:true,headers:{authorization:''}})).status,401);
+  assert.equal(f.calls.length,1);
+  const stopped = stand({store:readOnly,enabled:false});
+  assert.equal((await stopped.request()).status,503);
+  assert.equal((await stopped.request({lookup:true})).transactionId,orderId);
+  assert.deepEqual(stopped.calls.map(c=>c.method),['GET']);
+});
+
+test('lost Viva create acknowledgement stays DISPATCHING and cannot be resolved from a stale order',async () => {
+  const store = memoryStore();
+  await stand({store}).request();
+  const f = stand({store,loseAck:true,history:[{...expiredUnpaid,id:orderId}]});
+  assert.equal((await f.request()).status,503);
+  assert.equal(store.current().state,'DISPATCHING');
+  assert.equal(store.current().orderId,undefined);
+  assert.deepEqual(await f.request({lookup:true}),{status:503,code:'RA_BOOST_PROVIDER_UNKNOWN'});
+  assert.equal((await f.request()).status,409);
+  assert.equal(f.create().length,1);
 });
 
 test('lost create and failed readback retain custody and do not dispatch a second create',async () => {
@@ -233,6 +345,7 @@ const baseline = [
 const bytes = rows => Buffer.from(JSON.stringify(rows));
 test('composes exact purchase ingress and only adds isolated nodes using the existing Mongo client',() => {
   const {candidate} = composeRaBoostCheckout(bytes(baseline),'rb05-fixture');
+  assert.throws(()=>upgradeRaBoostCheckout(bytes(candidate),'rb05-upgrade'),/PREIMAGE_DRIFT/);
   assert.deepEqual(candidate.slice(0,baseline.length),baseline);
   assert.deepEqual(candidate.filter(n=>n.url===RA_BOOST_PURCHASE_PATH).map(n=>n.method),['post','options']);
   const mongo = candidate.filter(n=>n.collection==='lk_ra_boost_checkout_ops');

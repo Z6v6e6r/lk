@@ -27,6 +27,8 @@ export function oneTimeTournamentDirection(exercise: unknown, tournament?: unkno
 
 export interface TournamentSubscriptionDiscountQuote extends SubscriptionEventDiscountQuote {
   kind: "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1";
+  fprV5QuoteDigest?: string;
+  fprV5OperationId?: string;
 }
 
 export function isTournamentSubscriptionDiscountQuote(
@@ -35,7 +37,12 @@ export function isTournamentSubscriptionDiscountQuote(
   actorClientId: string,
   now = Date.now(),
 ): value is TournamentSubscriptionDiscountQuote {
-  return isSubscriptionEventDiscountQuote(value, "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1", exerciseId, actorClientId, now);
+  if (!isSubscriptionEventDiscountQuote(value, "TOURNAMENT_SUBSCRIPTION_DISCOUNT_V1", exerciseId, actorClientId, now)) return false;
+  const quote = value as TournamentSubscriptionDiscountQuote;
+  if (quote.fprV5OperationId !== undefined && (typeof quote.fprV5OperationId !== "string"
+    || !/^[A-Za-z0-9._:-]{1,200}$/.test(quote.fprV5OperationId) || !quote.fprV5QuoteDigest)) return false;
+  return quote.fprV5QuoteDigest === undefined || (quote.discountPercent === 50
+    && typeof quote.fprV5QuoteDigest === "string" && /^sha256:[a-f0-9]{64}$/.test(quote.fprV5QuoteDigest));
 }
 
 export function matchTournamentSubscriptionDiscount(

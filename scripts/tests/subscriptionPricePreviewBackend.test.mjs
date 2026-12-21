@@ -325,13 +325,13 @@ test('preview source never calls CREATE or a product cache miss resolver',()=>{
   assert.doesNotMatch(router,/\/split\/create|\/seliger|insertOne|updateOne|global\.set/);
 });
 
-function exerciseDiagnostic(payload, overrides = {}, observer, logger) {
+function exerciseDiagnostic(payload, overrides = {}, observer, logger, existingGame = false) {
   const booking = fs.readFileSync(new URL('../nodered_subscription_booking_nodes/fn_subscription_booking_router.js', import.meta.url), 'utf8');
   const roots = ['unwrapRecord', 'resolveCategory', 'eventStartsAt', 'eventDurationMinutes', 'exerciseRoomId'];
   const helpers = extractSubscriptionPricePreviewSource({ source: booking, roots }).source;
   const canonical = new Function(`${helpers}; return {${roots.join(',')}};`)();
   const ctx = { step: 'exercise', startedAt: Date.now(), tenantKey: 'fixture', exerciseId,
-    auth: 'fixture-sensitive', target: { startsAt: target.startsAt, durationMinutes: 90, stationId: studio, roomId: room } };
+    auth: 'fixture-sensitive', existingGame, target: { targetKind: 'EXISTING_GAME', startsAt: target.startsAt, durationMinutes: 90, stationId: studio, roomId: room } };
   const events = [];
   const diagnostics = observer === undefined ? createDiagnostics({ sink: event => events.push(event) }) : observer;
   const globals = { get: () => diagnostics };
@@ -1553,4 +1553,28 @@ test('server names a proven date mismatch separately and keeps missing expiry ge
     assert.equal(ctx.quotes[0].status, 'UNAVAILABLE'); assert.equal(ctx.quotes[0].amountMinor, null);
     assert.equal(ctx.quotes[0].reasonCode, expirationDate ? 'SUBSCRIPTION_DATE_NOT_COVERED' : 'SUBSCRIPTION_NOT_OWNED_OR_UNAVAILABLE');
   }
+});
+
+test('existing split game refuses stale Viva terms without quoting or dispatching a request', () => {
+  const longer = { timeTo: '2099-09-21T09:00:00+03:00' };
+  const cancel = 'PRICE_PREVIEW_GAME_CANCELLED', changed = 'PRICE_PREVIEW_GAME_CHANGED';
+  for (const [patch, code] of [
+    [{ ...longer, canceled: true }, cancel], [longer, changed], [{ roomId: uuid(99) }, changed],
+    [{ isCancelled: true }, cancel], [{ isCanceled: true }, cancel], [{ cancelled: true }, cancel],
+    [{ status: 'CANCELLED' }, cancel], [{ roomId: uuid(99), status: 'canceled' }, cancel],
+  ]) {
+    const { msg, outputs } = exerciseDiagnostic({ ...previewExercise(), ...patch }, {}, null, null, true);
+    assert.deepEqual(outputs.map(Boolean), [false, false, false, false, true, false]);
+    assert.equal(msg.statusCode, 409);
+    assert.deepEqual(msg.payload, { error: { code } });
+  }
+  for (const patch of [{ roomId: null }, { roomId: 'invalid' }, { durationMinutes: 60 },
+    { timeTo: null }, { timeTo: '09:00' }, { id: uuid(99), canceled: true }, { studioId: uuid(99), ...longer }]) {
+    const { msg } = exerciseDiagnostic({ ...previewExercise(), ...patch }, {}, null, null, true);
+    assert.equal(msg.statusCode, 503);
+    assert.deepEqual(msg.payload, { error: { code: 'PRICE_PREVIEW_GAME_UNRESOLVED' } });
+  }
+  const ok = exerciseDiagnostic({ ...previewExercise(), canceled: false }, {}, null, null, true);
+  assert.equal(ok.outputs[0].method, 'GET');
+  assert.equal(ok.ctx.step, 'subscriptions');
 });

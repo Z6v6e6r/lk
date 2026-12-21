@@ -88,6 +88,64 @@ test("public tournament roster keeps confirmed participants and waitlist separat
   assert.equal(roster.participants[0]?.avatarUrl, "https://example.com/anna.png");
 });
 
+test("public tournament roster uses canonical CUP level instead of Viva live ratings", () => {
+  const roster = normalizeTournamentSignupPublicRoster({
+    participants: [
+      {
+        id: "owner:tournament-owner:11111111-1111-4111-8111-111111111111",
+        client: {
+          id: "owner:tournament-owner:11111111-1111-4111-8111-111111111111",
+          firstName: "Анна",
+          lastName: "Шпилевская",
+        },
+        rating: "3.25000",
+        ratingSource: "cup",
+      },
+      {
+        id: "client-2",
+        client: {
+          id: "client-2",
+          firstName: "Иван",
+          lastName: "Новожилов",
+        },
+        rating: null,
+        ratingSource: "cup_unrated",
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    roster.participants.map((participant) => ({
+      id: participant.id,
+      level: participant.level,
+      ratingNumeric: participant.ratingNumeric,
+    })),
+    [
+      {
+        id: "owner:tournament-owner:11111111-1111-4111-8111-111111111111",
+        level: "3.25000",
+        ratingNumeric: 3.25,
+      },
+      {
+        id: "client-2",
+        level: null,
+        ratingNumeric: null,
+      },
+    ],
+  );
+
+  const pageSource = fs.readFileSync("src/components/tournament-signup/TournamentSignupPage.tsx", "utf8");
+  assert.doesNotMatch(pageSource, /apiFetchPadelLiveRatings|PadelLiveRatingItem|liveRatings/);
+  const detailsModalSource = fs.readFileSync("src/components/cabinet/TournamentDetailsModal.tsx", "utf8");
+  assert.doesNotMatch(detailsModalSource, /apiFetchPadelLiveRatings|PadelLiveRatingItem|liveRatingsMap/);
+  assert.match(pageSource, /function getPlayerLevelMeta\(participant: TournamentSignupParticipant\)/);
+  assert.match(pageSource, /const levelMeta = getPlayerLevelMeta\(participant\);/);
+  assert.match(
+    pageSource,
+    /\{levelMeta\.label \? `Уровень \$\{levelMeta\.label\}` : "Уровень уточняется"\}/,
+  );
+});
+
 test("public tournament page loads roster through anonymous participants endpoint", () => {
   const pageSource = fs.readFileSync("src/components/tournament-signup/TournamentSignupPage.tsx", "utf8");
   const apiClientSource = fs.readFileSync("src/utils/apiClient.ts", "utf8");
@@ -180,6 +238,8 @@ test("public tournament detail performs one abortable no-retry roster request", 
   const loadDetailSource = pageSource.slice(loadDetailStart, pricingStart);
   assert.match(loadDetailSource, /publicRosterDetailAbortRef\.current\?\.abort\(\)/);
   assert.match(loadDetailSource, /new AbortController\(\)/);
-  assert.match(loadDetailSource, /loadPublicRoster\(exerciseId,\s*\{\s*signal:\s*rosterAbortController\.signal\s*\}\)/);
-  assert.doesNotMatch(loadDetailSource, /force:\s*true/);
+  assert.match(loadDetailSource, /const rosterOptions = \{ signal: rosterAbortController.signal \}/);
+  assert.match(loadDetailSource, /checkOnly \? null : loadPublicRoster\(exerciseId, rosterOptions\)/);
+  assert.match(loadDetailSource, /!rosterOptions.signal.aborted && \(checkOnly \|\| ownerRosterChanged \|\| residentDayRegistration\?\.paymentStatusVerified\)[\s\S]*?loadPublicRoster\(exerciseId, \{ ...rosterOptions, force: true \}\)/);
+  assert.equal(loadDetailSource.match(/loadPublicRoster\(/g)?.length, 2);
 });

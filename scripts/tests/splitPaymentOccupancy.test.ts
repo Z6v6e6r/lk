@@ -280,7 +280,10 @@ test("Games details use shared occupancy for the counter and both join CTAs", ()
   const eligibilityGuardIndex = source.indexOf("const canCurrentUserCheckSplitSubscriptionsInDetails", freeSlotsIndex);
   const waitlistGuardIndex = source.indexOf("&& !isCurrentUserInWaitlist", eligibilityGuardIndex);
   const firstCtaIndex = source.indexOf("disabled={!canCurrentUserJoinSplitGameInDetails}", joinGuardIndex);
-  const secondCtaIndex = source.indexOf("disabled={!canCurrentUserJoinSplitGameInDetails}", firstCtaIndex + 1);
+  const secondCtaIndex = source.indexOf(
+    "disabled={!canCurrentUserJoinSplitGameInDetails || detailsJoinPricePreview.joinChecking}",
+    firstCtaIndex + 1,
+  );
 
   assert.ok(resolverIndex >= 0, "split details must resolve occupancy once");
   assert.ok(occupiedIndex > resolverIndex, "details counter must use resolved occupancy");

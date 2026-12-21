@@ -1,0 +1,20 @@
+<script>
+(() => {
+  const page = new URL(location.href);
+  if (!['https://padlhub.ru','https://www.padlhub.ru'].includes(page.origin)
+      || !/^\/giftcard\/?$/.test(page.pathname)) return;
+  const tags = page.searchParams;
+  const campaign = tags.get('utm_campaign') || '';
+  const content = tags.get('utm_content');
+  if (tags.get('utm_source') !== 'unisender' || tags.get('utm_medium') !== 'email'
+      || !/^ph_20[0-9]{2}(0[1-9]|1[0-2])_[a-z]{2,20}$/.test(campaign)
+      || content !== 'gift_cup') return;
+  const mail = new URLSearchParams();
+  for (const key of ['utm_source','utm_medium','utm_campaign','utm_content']) {
+    if (tags.getAll(key).length !== 1) return;
+    mail.set(key, tags.get(key));
+  }
+  // Only the CUP email link uses this route. Ordinary visits remain on the existing page.
+  location.replace('https://padlhub.su/giftcard/#' + mail);
+})();
+</script>

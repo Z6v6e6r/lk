@@ -109,6 +109,7 @@ export async function recoverSplitCreateResult(
     message: 'Проверка остановлена. Откройте бронирования в личном кабинете.', raw: { code: 'SPLIT_CREATE_RESULT_CANCELLED' } } });
   const now = options.now ?? Date.now;
   const deadline = now() + 60000;
+  let invoiceReview = false;
   for (const delay of options.delaysMs ?? SPLIT_CREATE_RECOVERY_DELAYS_MS) {
     if (!current()) return stopped();
     if (now() + delay >= deadline) break;
@@ -124,9 +125,19 @@ export async function recoverSplitCreateResult(
       const data = result.data as Record<string, unknown>;
       return { ...result, data: { ...data, paymentRef: data.referenceSource === 'STORED_RECEIPT' ? data.paymentRef : binding.paymentRef } };
     }
+    if (result.status === 202 && record(result.data)
+      && result.data.schemaVersion === 1 && result.data.recovery === 'SPLIT_CREATE_RESULT_V1'
+      && result.data.state === 'PENDING_CONFIRMATION' && result.data.operationId === binding.operationId
+      && (result.data.code === 'SPLIT_CREATE_INVOICE_NOT_FOUND' || result.data.code === 'SPLIT_CREATE_INVOICE_REVIEW')) {
+      // Keep polling for a delayed invoice. Never pass provider text or links through.
+      invoiceReview = true;
+    }
     // A missing/newer backend never falls through to POST. Keep the attempt unresolved.
     if (result.status === 404 || result.status === 405) break;
   }
+  if (invoiceReview) return { status: 202, error: null, data: {
+    state: 'PENDING_CONFIRMATION', operationId: binding.operationId, code: 'SPLIT_CREATE_INVOICE_REVIEW',
+  } };
   return pendingSplitCreateResult(binding.operationId);
 }
 

@@ -691,7 +691,13 @@ function getNodePalette(seed: string) {
   };
 }
 
-function getLevelScoreFromProfile(profile: UserProfileType) {
+function getLevelScoreFromProfile(profile: UserProfileType): number | null {
+  if (!CLUB_ON_SITE_BOOKING) {
+    const level = profile.level;
+    return level?.source === "CUP_CANONICAL" && level.status === "RATED"
+      && typeof level.ratingNumeric === "number" && level.ratingNumeric >= 1 && level.ratingNumeric <= 7
+      ? level.ratingNumeric : null;
+  }
   const numeric = parseNumericLevel(getCustomFieldValue(profile, CUSTOM_FIELD_IDS.lkPadelLevelNumeric));
   if (numeric !== null) {
     return clamp(1.5, numeric, 6);
@@ -716,7 +722,7 @@ function buildCommunityActor(profile: UserProfileType, role: CommunityRole = "ME
     avatar: profile.photo,
     role,
     levelScore,
-    levelLabel: getLetterGrade(levelScore),
+    levelLabel: levelScore === null ? null : getLetterGrade(levelScore),
   };
 }
 
@@ -791,6 +797,7 @@ function buildConnectionsFromMembers(communities: CommunityRecord[]): CommunityC
 }
 
 function normalizeRankingLevelLabel(value: string | null | undefined, levelScore: number) {
+  if (!CLUB_ON_SITE_BOOKING) return levelScore >= 1 && levelScore <= 7 ? getLetterGrade(levelScore) : "—";
   if (Number.isFinite(levelScore)) {
     return getLetterGrade(clamp(1, levelScore, 6));
   }
@@ -6189,7 +6196,7 @@ export function CommunitiesSection({
                               {isCurrentUser && <span className="community-ranking-you">Вы</span>}
                             </div>
                             <div className="community-member-meta">
-                              {member.levelLabel} • {formatScoreDisplay(member.levelScore)} • {getCommunityRoleLabel(member.role)}
+                              {member.levelScore >= 1 ? `${member.levelLabel} • ${formatScoreDisplay(member.levelScore)}` : "—"} • {getCommunityRoleLabel(member.role)}
                             </div>
                           </div>
                         </div>

@@ -177,7 +177,10 @@ test("cancellation close refreshes bookings, subscriptions and game records", ()
     "const openBookingHistory",
   );
   assert.match(refreshSource, /apiFetchBookings\(false\)/);
-  assert.match(refreshSource, /apiFetchSubscriptions\(\)/);
+  assert.match(refreshSource, /const subscriptions = loadUserSubscriptions\(\)/);
+  const loadSubscriptions = sourceSlice(cabinetSource, "const loadUserSubscriptions =", "const loadReferralSubscriptions =");
+  assert.match(loadSubscriptions, /await apiFetchSubscriptions\(\)/);
+  assert.match(loadSubscriptions, /if \(requestId === requests\.list\)[\s\S]*setUserSubscriptions\(data\)/);
   assert.match(refreshSource, /fetchCabinetGameLists\(phone,/);
   const gameListsSource = sourceSlice(cabinetSource, "function fetchCabinetGameLists(", "export function Cabinet(");
   assert.match(gameListsSource, /const active = apiFetchPadelGamesByPhone\(/);

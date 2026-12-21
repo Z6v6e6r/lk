@@ -1934,7 +1934,7 @@ export function Cabinet({
     const data = await apiFetchProfile();
     if (!data?.data) return;
 
-    if (fallbackDetail?.levelLetter || fallbackDetail?.levelNumeric) {
+    if (CLUB_ON_SITE_BOOKING && (fallbackDetail?.levelLetter || fallbackDetail?.levelNumeric)) {
       setProfile(applyOnboardingLevels(data.data, fallbackDetail));
       return;
     }
@@ -1945,7 +1945,7 @@ export function Cabinet({
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<ProfileUpdatedEventDetail>).detail;
-      if (detail?.levelLetter || detail?.levelNumeric) {
+      if (CLUB_ON_SITE_BOOKING && (detail?.levelLetter || detail?.levelNumeric)) {
         setProfile((prev) => (prev ? applyOnboardingLevels(prev, detail) : prev));
         void loadProfile(detail);
         return;

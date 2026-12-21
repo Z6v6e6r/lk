@@ -6,6 +6,11 @@ export const GROUP_SCHEDULE_GAME_PLUS_TRAINER_TYPE_ID = 847;
 export const GROUP_SCHEDULE_ALLOWED_TYPE_IDS = EXERCISE_CATEGORY_GROUP_TRAINING_TYPE_IDS;
 export const GROUP_SCHEDULE_PITER_STUDIO_ID =
   "1ea77cbf-bc36-49a1-96d6-f35c216a409b";
+// Viva omits these stations from the unfiltered daily schedule.
+const SUPPLEMENTAL_STUDIO_IDS = [
+  GROUP_SCHEDULE_PITER_STUDIO_ID,
+  "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9", // Завидово
+] as const;
 export const GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS = [
   "6b2d7e60-caff-4b22-89f6-6f19d7d311ab",
   "42c6d4df-833d-480a-bdc8-986716569884",
@@ -13,7 +18,7 @@ export const GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS = [
   "0d5504f6-ea6f-44bb-a9e4-947faf0273ab",
   "6a7a9edc-6869-40ad-a5a1-8a1cdfb746a1",
   "3656cbaa-6426-490f-a44f-915404cbdd2b",
-  GROUP_SCHEDULE_PITER_STUDIO_ID,
+  ...SUPPLEMENTAL_STUDIO_IDS,
 ] as const;
 
 export const GROUP_SCHEDULE_KIDS_ACADEMY_DIRECTION_IDS: number[] = [2468, 2975, 3163];
@@ -289,7 +294,7 @@ export function buildGroupScheduleQuery(params: Record<string, QueryValue>) {
 export function buildGroupScheduleSourceQueries(date: string) {
   return [
     buildGroupScheduleQuery({ date }),
-    buildGroupScheduleQuery({ date, studioId: GROUP_SCHEDULE_PITER_STUDIO_ID }),
+    ...SUPPLEMENTAL_STUDIO_IDS.map((studioId) => buildGroupScheduleQuery({ date, studioId })),
   ] as const;
 }
 

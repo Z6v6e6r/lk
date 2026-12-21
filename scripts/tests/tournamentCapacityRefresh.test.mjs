@@ -49,6 +49,7 @@ test('capacity refresh updates roster and cards without repeating the booking or
   let bookings = 0;
   const deps = { selectedId: 'fixture-tournament', selectedExerciseId: 'fixture-event', actionLoading: false,
     subscriptionUsageShadowEnabled: false, isAuthenticated: true, isRestoringSession: false,
+    MATRIX_TOURNAMENT: false, checkLevel: async () => true, getTournamentBookingLevelDenial: () => null,
     checkout, discountPending: false, discountError: null, currentDiscountQuotes: [],
     checkoutRequestIdRef: { current: 1 }, readAuthToken: () => 'fixture-session',
     tournamentPaymentSessionIdentity: value => value, normalizePhone: value => value,

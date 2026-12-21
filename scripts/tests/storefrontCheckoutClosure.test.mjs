@@ -16,7 +16,7 @@ const purchasedAt = new Date(Date.now() - 3_600_000).toISOString();
 const future = () => new Date(Date.now() + 60_000).toISOString();
 const past = () => new Date(Date.now() - 60_000).toISOString();
 const stages = Object.fromEntries(['prepare','resolve','router'].map(name =>
-  [name,new Function('msg','env','Buffer','context',storefrontClosurePrefix(name))]));
+  [name,new Function('msg','env','Buffer','context','global',storefrontClosurePrefix(name))]));
 const writeAck = new Function('msg','env','Buffer','context',storefrontClosureAck());
 const archiveAck = new Function('msg',fs.readFileSync(new URL('../nodered_direct_checkout_recovery_nodes/orbit_archive_ack.js',import.meta.url),'utf8'));
 
@@ -34,12 +34,13 @@ function managedRow(expiresAt) {
     transactionId:id,paymentRef:ref,clientId,clientPhone:phone,toPayMinor:amount,amountMinor:amount,providerProductCostMinor:amount+1000,discountMinor:1000,expiresAt,paymentUrl:link,
     status:'PAYMENT_PENDING',updatedAt:purchasedAt };
 }
-function stand(flags = {}) {
+function stand(flags = {}, monthlyBinding) {
   const values = {LK1_SUB_HAB_CHECKOUT_RECOVERY:'true',LK1_SUB_HAB_CHECKOUT_CLOSURE:'true',LK1_VIVA_SUBSCRIPTION_LINK_CANCEL:'true',
     VIVA_SERVICE_USERNAME:'fixture-user',VIVA_SERVICE_PASSWORD:'fixture-password',...flags};
   const env = { get: key => values[key] };
   const ctx = { get: () => undefined, set: () => {} };
-  const run = (kind,msg) => stages[kind](msg,env,Buffer,ctx);
+  const global = {get:key => key === 'monthly_friendship_custody_binding' ? monthlyBinding : undefined};
+  const run = (kind,msg) => stages[kind](msg,env,Buffer,ctx,global);
   const acknowledge = (msg,payload) => writeAck({ ...msg,payload },env,Buffer,ctx);
   const reply = (msg,payload,statusCode=200) => ({...msg,payload,statusCode,responseUrl:msg.url});
   const prepare = (productId, action, paymentRef, other = {}) => run('prepare',{
@@ -169,6 +170,47 @@ test('feature controls reject the provider command before any I/O and leave stat
   assert.equal(f.prepare(friendship,'status')[1].statusCode,400);
   assert.equal(f.prepare(resident,'status',ref)[1].statusCode,400);
   assert.equal(stand({LK1_SUB_HAB_CHECKOUT_CLOSURE:'false'}).prepare(resident,'status')[1].statusCode,400);
+});
+
+test('with early cancellation disabled, explicit resume reads the bound monthly aggregate and exact active invoice', () => {
+  const binding = {version:1,enabled:false,tenantId:'test-tenant',inventoryId:'synthetic-inventory'};
+  const ledgerId = 'monthly-friendship:test-tenant:synthetic-inventory';
+  const f = stand({LK1_VIVA_SUBSCRIPTION_LINK_CANCEL:'false'},binding);
+  const active = invoice(friendship);
+  const operation = {state:'PAYMENT_PENDING',generation:1,transactionId:id,paidAt:null,confirmedAt:null,subscriptionId:null,
+    expiresAt:active.paymentDueDate,paymentUrl:link,request:{paymentRef:ref,productId:friendship,amountMinor:amount,
+      tenant_id:binding.tenantId,inventoryId:binding.inventoryId,counterKey:'friendship',
+      clientId,clientPhone:phone,providerProductCostMinor:amount+1000,discountMinor:1000,providerPayload:{paymentMethod:'WIDGET'}}};
+  const ledger = {_id:ledgerId,documentType:'MONTHLY_FRIENDSHIP_CUSTODY_V1',schemaVersion:1,counterKey:'friendship',
+    tenant_id:binding.tenantId,inventoryId:binding.inventoryId,operations:[operation]};
+  const projection = {...managedRow(active.paymentDueDate), monthlyCustody:{version:1,ledgerId}};
+  delete projection.toPayMinor;
+  const [prepared] = f.prepare(friendship,'resume',ref);
+  assert.deepEqual(prepared.query.$or.at(-1),{_id:ledgerId,documentType:ledger.documentType,
+    operations:{$elemMatch:{$or:[{'request.paymentRef':ref},{transactionId:id}]}}});
+  const read = f.start(friendship,'resume',[projection,ledger],ref);
+  const result = f.run('router',f.reply(read,active));
+  assert.equal(result[2].payload.directCheckoutActive.paymentUrl,link);
+  assert.equal(result[2].payload.directCheckoutActive.paymentRef,ref);
+  assert.ok(result.every((item,index) => index === 2 || !item));
+  const wrongOwner = f.start(friendship,'resume',[ledger],ref,otherId);
+  const expired = {...active,cardPaymentInfo:{...active.cardPaymentInfo,status:'REJECTED',declineOutcome:'EXPIRED',declineReason:'OTHER'}};
+  for (const [request,transaction] of [[wrongOwner,active],[read,expired],[read,{...active,status:'PAID'}],
+    [read,{...active,paymentMethod:'SMS'}],[read,{...active,cardPaymentInfo:{...active.cardPaymentInfo,paymentUrl:link+'-changed'}}]]) {
+    const denied = f.run('router',f.reply(request,transaction));
+    assert.equal(denied[2].statusCode,409);
+    assert.ok(denied.every((item,index) => index === 2 || !item));
+  }
+  for (const rows of [[projection],
+    [{...ledger,operations:[{...operation,transactionId:otherId}]}],
+    [{...ledger,operations:[{...operation,request:{...operation.request,paymentRef:'zero-'+id}}]}],
+    [{...ledger,operations:[{...operation,state:'CLOSED_UNPAID'}]}],
+    [ledger,{...projection,monthlyCustody:{version:1,ledgerId:'other-ledger'}}],
+    [ledger,{_id:'storefront-viva-close:'+id}]]) {
+    assert.equal(f.run('resolve',{...prepared,payload:rows})[1].statusCode,404);
+  }
+  assert.equal(f.prepare(friendship,'status',ref)[0].query.$or.some(query => query._id === ledgerId),false);
+  assert.equal(f.prepare(friendship,'cancel',ref)[1].statusCode,400);
 });
 
 const mongoUrl = process.env.LK_STOREFRONT_CLOSURE_TEST_MONGO_URI;

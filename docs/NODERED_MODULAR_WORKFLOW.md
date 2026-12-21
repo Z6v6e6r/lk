@@ -400,3 +400,15 @@ outputs instead of manually copying evidence. A fresh live preimage remains mand
 real apply. Wide commands remain quarantined and unified subscription enforcement remains
 one graph. Frontend CI/release requires no live snapshot or subscription runtime readiness.
 The first subscription release may cover one product and one working end-to-end scenario.
+
+### Проверка выхода по абонементу
+
+Для `POST /lk/games/:gameId/split/leave` и удаления администратором с возвратом посещения при подготовке выпуска применяйте `composeSplitLeaveVisitGuard` из `scripts/lib/splitLeaveVisitRelease.mjs` к приватному проверенному снимку 147. Функция проверяет исходный SHA и возвращает граф и контракт. Экспортировать боевой JSON в Git не нужно.
+
+- `lk_split_leave_operation_start_build_20260801` через выход 3 сначала читает операцию по ключу.
+- `lk_split_leave_operation_route_20260801` сохраняет обработку существующей операции. Выход 6 направляет новую на проверку Viva.
+- `9878400d518ebcbd` проверяет брони и способ возврата только через GET. Для SERVICE нужен положительный объём списания из ЛК или точной активной брони, сверенный с экземпляром абонемента. Для нескольких мест объём требуется отдельно по каждому. Выход 7 возвращает проверенный запрос к созданию операции.
+
+При неизвестном количестве ответ 409 NEEDS_VISIT_COUNT предшествует STARTED, блокировке состава и отмене. Участник остаётся в игре. Действующие и ранее отправленные операции сохраняют штатное восстановление. Не снимайте их блокировки без сверки с провайдером.
+
+Проверка с закрытым снимком выполняется командой `LK_SPLIT_LEAVE_VISIT_FLOW=/absolute/path/to/source.flow.json node --test scripts/tests/splitLeaveVisitGuard.test.mjs`. При выпуске и восстановлении согласуйте SHA графа, селектор запуска и проверку связанного worker.

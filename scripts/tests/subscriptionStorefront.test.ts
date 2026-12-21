@@ -4,13 +4,13 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {
-  billingFromStatus, canContinue, energy5BillingOptions, friendshipBillingOptions,
+  monthlyCardOptions, billingFromStatus, canContinue, energy5BillingOptions, friendshipBillingOptions,
   scopedStorefrontStatuses, atlantyBillingOptions, ATLANTY_PLAN_ID, ATLANTY_VARIANT, normalizeStorefrontVariant,
   ATLANTY_MONTHLY_PRODUCT_ID, ATLANTY_ANNUAL_PRODUCT_ID, TOPOCRATY_PLAN_ID, TOPOCRATY_PRODUCT_ID,
   PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID,
   FRIENDSHIP_MONTHLY_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_PRODUCT_ID, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS, FRIENDSHIP_TWO_HOURS_TYPE_IDS,
   isSubHabCatalogue, parseFriendshipTwoHoursProduct, readSubHabProductPrice,
-  storefrontPlanKeysForSearch, subHabAdditionalPlans, subHabCataloguePlans,
+  eventStorefrontPlans, storefrontPlanKeysForSearch, subHabAdditionalPlans, subHabCataloguePlans,
 } from '../../src/components/subscription-storefront/catalog.ts';
 import { RA_BOOST_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import { fastOfferKey, isFastOffer } from '../../src/components/subscription-storefront/zeroCheckoutOffers.ts';
@@ -24,6 +24,29 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
   assert.equal(isSubHabCatalogue('/subsription', ''), false);
 });
 
+test('event catalogues separate weekly and monthly RA and limit League to two-hour Friendship', () => {
+  const [resident, boost] = subHabAdditionalPlans({
+    residency: null, residencyCheckout: null, raBoost: 880000, raBoostCheckout: null,
+  }, []);
+  const ra = { id: 'ra', label: 'РА', benefitGroups: [], billingOptions: billingFromStatus(available) };
+  const friendship = { ...ra, id: 'friendship', billingOptions: friendshipBillingOptions([]) };
+  const counters = [resident, friendship, { ...ra, id: 'academy' }, ra, { ...ra, id: 'energy5' }];
+  const select = (query: string) => eventStorefrontPlans(query, boost, counters);
+  const standard = '?plans=ra-boost,ra';
+  assert.deepEqual(select(standard), [boost, ra]);
+  const league = select('?plans=ra-boost%2Cra%2Cfriendship-two-hours&channel=dev')!;
+  assert.deepEqual(league.map(plan => plan.label), ['РАбуста', 'РА', 'Дружба 2.0']);
+  assert.deepEqual(league.flatMap(plan => plan.billingOptions.map(option => fastOfferKey(plan.id, option.id))),
+    ['ra-boost', 'ra', 'friendship-two-hours']);
+  assert.equal(league[0].billingOptions[0].ctaDisabled, true);
+  assert.equal(league[2].billingOptions[0].ctaDisabled, true);
+  assert.equal(league[2].initialBillingOptionId, 'monthly-two-hours');
+  assert.equal(friendship.billingOptions.length, 3);
+  assert.equal(select(''), null);
+  assert.equal(select(standard + ',friendship'), null);
+  assert.equal(select(standard + ',academy'), null);
+});
+
 test('sub_hab separates weekly and monthly RA and keeps both Friendship options on the last card', () => {
   const prices = { residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null };
   const counters = storefrontPlanKeysForSearch('').map(id => ({
@@ -32,7 +55,8 @@ test('sub_hab separates weekly and monthly RA and keeps both Friendship options 
       ? friendshipBillingOptions([]).filter(option => option.id !== 'annual')
       : billingFromStatus(available),
   }));
-  const plans = subHabCataloguePlans(prices, [], counters);
+  const [resident, boost] = subHabAdditionalPlans(prices, []);
+  const plans = subHabCataloguePlans(resident, boost, counters);
   assert.deepEqual(plans.map(plan => plan.id), ['residency', 'ra-boost', 'ra', 'energy5', 'friendship']);
   assert.deepEqual(plans.map(plan => plan.billingOptions.map(option => fastOfferKey(plan.id, option.id))), [
     ['residency'], ['ra-boost'], ['ra'], ['energy5'], ['friendship', 'friendship-two-hours'],
@@ -65,11 +89,13 @@ test('additional offers show prices and benefits with only a matching Residency 
   assert.equal(boost.billingOptions[0].priceMinor, null);
   assert.equal(boost.billingOptions[0].informationalPriceMinor, 880_000);
   assert.equal(boost.billingOptions[0].ctaDisabled, true);
-  assert.equal(boost.billingOptions[0].statusMessage, 'Условия подписки «РА» на 7 дней');
+  assert.equal(boost.billingOptions[0].label, '7 дней');
   assert.strictEqual(boost.benefitGroups[0], raBenefits[0]);
   assert.equal(boost.benefitGroups[1].items[0].label, 'До 4 активных записей');
   assert.equal(raBenefits[1].items[0].label, 'До 8 активных записей');
   assert.equal(fastOfferKey(boost.id, boost.billingOptions[0].id), 'ra-boost');
+  assert.equal(fastOfferKey('ra', boost.billingOptions[0].id), 'ra-boost');
+  assert.equal(fastOfferKey('ra', 'monthly'), 'ra');
   assert.equal(isFastOffer(boost.id), true);
 });
 
@@ -424,9 +450,9 @@ test('storefront checks the two-hour Viva product separately from summer counter
 
 test('two-hour card shares the eight-active-bookings limit', () => {
   const source = readFileSync(new URL('../../src/components/subscription-storefront/presentation.ts', import.meta.url), 'utf8');
-  assert.match(source, /'monthly-two-hours':[\s\S]*?До 8 активных записей/);
+  assert.match(source, /'monthly-two-hours':[\s\S]*?\bplanning,/);
   const twoHourCopy = source.slice(source.indexOf("'monthly-two-hours':"));
-  assert.match(twoHourCopy, /id: 'friends-time', icon: 'friends-time', label: '«Время на друзей»'/);
+  assert.match(twoHourCopy, /id: 'friends-time', icon: 'friends-time', label: 'Лига «Время на друзей»'/);
   assert.doesNotMatch(twoHourCopy, /one-event-a-day|discount-only/);
 });
 
@@ -536,7 +562,7 @@ test('card copy follows the approved daily-hour headings, footer note and five-v
   assert.match(presentationSource, /kind: 'note'/);
   assert.match(presentationSource, /energy5: \{\s*label: 'Абонемент «Энергия 5»',\s*shortLabel: 'Энергия',\s*labelKind: 'plain',/);
   assert.match(presentationSource, /title: 'Форматы на выбор:'/);
-  assert.match(presentationSource, /label: 'До 8 активных записей'/);
+  assert.match(presentationSource, /label: 'До 8 активных записей одновременно'/);
   assert.doesNotMatch(presentationSource, /на 2 недели вперёд/);
   // The five-visit pass has no booking limit, so it must not reuse the note.
   const energy5Block = presentationSource.slice(
@@ -603,7 +629,7 @@ test('provider rejections keep their own reason and status code', async () => {
   );
 });
 
-test('review group 3: ordinary storefront omits Academy while the training link remains unchanged', () => {
+test('review group 3: ordinary storefront omits Academy while legacy links remain unchanged', () => {
   assert.deepEqual(storefrontPlanKeysForSearch('?plans=ra,academy'), ['ra', 'academy']);
   assert.deepEqual(storefrontPlanKeysForSearch(''), ['friendship', 'ra', 'energy5']);
   assert.deepEqual(storefrontPlanKeysForSearch('?plans=unknown'), ['friendship', 'ra', 'energy5']);
@@ -713,11 +739,11 @@ test('patriots checkout fails closed when the Viva subscription id is absent', (
   assert.equal(adapter.resolveStorefrontBillingTarget(PATRIOTS_PLAN_ID, 'monthly'), null);
 });
 
-test('atlanty card is titled ДРУЖБА.АТЛАНТЫ and reuses the friendship benefits', () => {
+test('atlanty card is titled ДРУЖБА.АТЛАНТЫ and omits the unverified booking limit', () => {
   const source = readFileSync(new URL('../../src/components/subscription-storefront/presentation.ts', import.meta.url), 'utf8');
   assert.match(source, /label: 'ДРУЖБА\.АТЛАНТЫ'/);
   assert.match(source, /shortLabel: 'Дружба\. Атланты'/);
-  assert.match(source, /atlantyPlanPresentation: SummerPlanPresentation = \{[\s\S]*?benefitGroups: friendshipBenefits,/);
+  assert.match(source, /atlantyPlanPresentation: SummerPlanPresentation = \{[\s\S]*?benefitGroups: friendshipBenefits\.filter\(group => group\.id !== planning\.id\),/);
   const cardSource = readFileSync(new URL('../../src/components/subscription-storefront/SubscriptionPlanCard.tsx', import.meta.url), 'utf8');
   assert.match(cardSource, /subscription-card__price-compare/);
   assert.match(cardSource, /priceCompareMinor/);
@@ -791,4 +817,17 @@ test('monthly promo requires explicit backend capability, exact product and avai
     assert.equal(blocked.calls.created.length + blocked.calls.bought.length, 0);
   }
   assert.equal((ready.resolveStorefrontPromoTarget('friendship', 'annual') as Record<string, unknown>).directProductId, null);
+});
+
+test('sub_hab retains the RA recovery card without selling an unavailable tariff', () => {
+  for (const priceMinor of [null, 0]) {
+    const status = { ...available, priceMinor };
+    const options = monthlyCardOptions('ra', status, true, '30 дней');
+    assert.equal(options.length, 1);
+    assert.equal(fastOfferKey('ra', options[0].id), 'ra');
+    assert.equal(options[0].priceMinor, null);
+    assert.equal(canContinue(status), false);
+    assert.deepEqual(monthlyCardOptions('ra', status, false, '30 дней'), []);
+  }
+  assert.deepEqual(monthlyCardOptions('ra', available, true, '30 дней'), billingFromStatus(available));
 });

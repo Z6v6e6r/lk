@@ -125,6 +125,7 @@ async function publishFromBooking(roster: Record<string, unknown>[], organizerDr
   const noop = () => {};
   const scope = {
     isBookingPresetMode: true, creatingFromBooking: false, bookingPreset,
+    profileSessionCurrent: () => true, publicCreateDefaultRatingRangeAppliedRef: { current: false },
     setCreatingFromBooking: noop, setGameRecordError: noop, setGameRosterError: noop,
     activeGameRecordStore: null, communityGames: [], createFromBooking: bookingPreset,
     findGameRecordByBookingData: () => null, profileId: organizerProfile.id, profilePhone: organizerProfile.phone,

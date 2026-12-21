@@ -1,3 +1,4 @@
+import { friendshipInvoiceFixture } from './helpers/friendshipInvoice.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,11 +35,16 @@ test('real Node-RED GET recovery, CORS, crypto libs, receipt guards and inverse;
       createReceipt: { schemaVersion: 1, paymentRef: 'original-ref', deadlineAt: '2035-01-01T09:25:00Z', assembleDeadlineAt: '2035-01-01T04:00:00Z' } };
     let cancelled = false, failTransport = false, providerReads = 0, providerWrites = 0, dbReads = 0;
     const logs = [];
+    let mixed, billAvailable = false;
     const provider = http.createServer((req, res) => {
       if (req.method !== 'GET') { providerWrites++; res.writeHead(405); res.end(); return; }
       if (failTransport) { req.socket.destroy(); return; }
       providerReads++; res.setHeader('Content-Type', 'application/json');
       const body = req.url.endsWith('/profile') ? { id: req.headers.authorization === 'Bearer synthetic-foreign' ? uid(9) : uid(1) }
+        : req.url.startsWith('/api/v1/transactions?') ? { number: 0, last: true, totalPages: billAvailable ? 1 : 0,
+          totalElements: billAvailable ? 1 : 0, content: billAvailable ? [mixed.tx] : [] }
+        : req.url === '/api/v1/transactions/' + uid(7) ? mixed.tx
+        : mixed && req.url.includes('/bookings?') ? { content: [mixed.booking], number: 0, last: true, totalElements: 1 }
         : req.url.includes('/bookings?') ? { content: [{ id: uid(6), client: { id: uid(1) }, clientSubscriptionId: uid(2), paymentType: 'SUBSCRIPTION', isCancelled: cancelled, spot: 1 }], number: 0, last: true, totalElements: 1 }
           : { id: uid(5), studio: { id: uid(3) }, room: { id: uid(4) }, canceled: false, timeFrom: createPayload.timeFrom, timeTo: createPayload.timeTo };
       res.end(JSON.stringify(body));
@@ -127,6 +133,19 @@ test('real Node-RED GET recovery, CORS, crypto libs, receipt guards and inverse;
       const failed = await fetchLocal(endpoint, { headers: auth }); assert.equal(failed.status, 202);
       assert.doesNotMatch(JSON.stringify(await failed.json()), /ECONN|synthetic-user|synthetic-service|http:/);
       failTransport = false;
+      cancelled = false;
+      mixed = friendshipInvoiceFixture({ op, binding: {}, exercise: {},
+        booking: { id: uid(6), client: { id: uid(1) }, isCancelled: false } }, uid, Date.now());
+      const missing = await fetchLocal(endpoint, { headers: auth });
+      assert.equal(missing.status, 202);
+      assert.equal((await missing.json()).code, 'SPLIT_CREATE_INVOICE_NOT_FOUND');
+      billAvailable = true;
+      const recovered = await fetchLocal(endpoint, { headers: auth });
+      const invoice = await recovered.json();
+      assert.equal(recovered.status, 200, invoice.code);
+      assert.equal(invoice.toPayMinor, 30625);
+      assert.equal(invoice.transactionId, uid(7));
+      assert.equal(invoice.settlementState, 'PAYMENT_REQUIRED');
       const create = await (await fetchLocal('/timing/create')).json(); assert.equal(create.createReceipt.schemaVersion, 1);
       const join = await (await fetchLocal('/timing/join')).json(); assert.equal(join.createReceipt, undefined);
       const timings = logs.map(e => e.msg).filter(x => typeof x === 'string' && x.includes('SPLIT_CREATE_STAGE_TIMING_V1'));
