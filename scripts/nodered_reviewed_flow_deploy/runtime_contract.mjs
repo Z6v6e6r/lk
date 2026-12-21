@@ -51,6 +51,118 @@ const exactNodeMap = (flow, label) => {
   return result;
 };
 
+const ONBOARDING_TAB = "663132fb1de44b8d";
+const GAMES_TAB = "4b91e2a2413688db";
+const LEVEL_ONBOARDING_ROUTE = "ad36d8dd848c89dd";
+const LEVEL_AUTHORIZE = "cup_level_authorize";
+const LEVEL_AUTHORIZE_OUTPUTS = [["cup_level_dispatch"], ["cup_level_response"]];
+const LEVEL_ONBOARDING_HANDLER = [
+  ["cup_level_initial", "function", [["cup_level_prepare"]]],
+  ["cup_level_prepare", "function", [["cup_level_profile"], ["cup_level_response"]]],
+  ["cup_level_profile", "http request", [[LEVEL_AUTHORIZE]]],
+  ["cup_level_dispatch", "function", [["cup_level_response"]]],
+  ["cup_level_response", "http response", []],
+];
+const LEVEL_LINKS = [
+  {
+    name: "LK1 onboarding level", source: LEVEL_ONBOARDING_ROUTE, sourceTab: ONBOARDING_TAB, port: 0,
+    target: "cup_level_initial", targetTab: GAMES_TAB, out: "d1b5c925181f4fc6", in: "7b28fdd355a3e75b",
+  },
+  {
+    name: "Authorized FPR level mirror", source: LEVEL_AUTHORIZE, sourceTab: GAMES_TAB, port: 2,
+    target: "c831f19741603796", targetTab: ONBOARDING_TAB, out: "8f9320fedca152f9", in: "57723ca8e1b10e81",
+  },
+];
+
+const assertLevelOnboardingEndpoints = (nodes) => {
+  const route = nodes.get(LEVEL_ONBOARDING_ROUTE);
+  const authorize = nodes.get(LEVEL_AUTHORIZE);
+  if ([ONBOARDING_TAB, GAMES_TAB].some((id) => nodes.get(id)?.type !== "tab" || nodes.get(id).disabled === true)
+    || route?.type !== "http in" || route.method !== "post" || route.url !== "/lk/onboarding/level"
+    || authorize?.type !== "function" || authorize.outputs !== 3
+    || !isDeepStrictEqual(authorize.wires?.slice(0, 2), LEVEL_AUTHORIZE_OUTPUTS)) {
+    throw new Error("LK1 level onboarding endpoints or authorization outputs changed");
+  }
+  for (const { source, sourceTab, target, targetTab } of LEVEL_LINKS) {
+    const from = nodes.get(source);
+    const to = nodes.get(target);
+    if (from?.z !== sourceTab || from.d === true || to?.type !== "function" || to.z !== targetTab || to.d === true) {
+      throw new Error("LK1 level onboarding endpoint is missing, moved or disabled");
+    }
+  }
+  for (const [id, type, wires] of LEVEL_ONBOARDING_HANDLER) {
+    const node = nodes.get(id);
+    if (node?.type !== type || node.z !== GAMES_TAB || node.d === true || !isDeepStrictEqual(node.wires, wires)) {
+      throw new Error(`LK1 level onboarding handler connection changed: ${id}`);
+    }
+  }
+};
+
+const assertLevelBridgeWires = (nodes, pair) => {
+  const outbound = nodes.get(pair.out);
+  const inbound = nodes.get(pair.in);
+  const source = nodes.get(pair.source);
+  if (!isDeepStrictEqual(source.wires?.[pair.port], [pair.out])
+    || source.wires.length !== (pair.port === 0 ? 1 : 3)
+    || outbound?.type !== "link out" || outbound.mode !== "link" || outbound.z !== pair.sourceTab
+    || outbound.d === true || !isDeepStrictEqual(outbound.links, [pair.in]) || !isDeepStrictEqual(outbound.wires, [])
+    || inbound?.type !== "link in" || inbound.z !== pair.targetTab || inbound.d === true
+    || !isDeepStrictEqual(inbound.links, [pair.out]) || !isDeepStrictEqual(inbound.wires, [[pair.target]])) {
+    throw new Error(`LK1 level onboarding requires a reciprocal native link: ${pair.name}`);
+  }
+  for (const node of nodes.values()) {
+    // The runtime accepts a link reference from either end. Neither pair may be
+    // shared, and there is no second entry into the authorized mirror.
+    const links = node.type === "link call" && typeof node.links === "string" ? [node.links] : node.links;
+    if ((Array.isArray(links) && links.some((id) =>
+      (id === pair.out && node.id !== pair.in) || (id === pair.in && node.id !== pair.out) || id === pair.target))
+      || (Array.isArray(node.wires) && node.wires.some((wire, port) => Array.isArray(wire)
+        && wire.some((id) => id === pair.in
+          || (id === pair.out && (node.id !== pair.source || port !== pair.port))
+          || (id === pair.target && (node.id !== pair.in || port !== 0)))))) {
+      throw new Error(`Unexpected connection to LK1 level onboarding link: ${pair.name}`);
+    }
+  }
+};
+
+export function assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes }) {
+  const candidate = exactNodeMap(JSON.parse(candidateBytes.toString("utf8")), "Candidate flow");
+  const source = exactNodeMap(JSON.parse(liveBytes.toString("utf8")), "Live flow");
+  const protectedIds = ["cup_level_initial", LEVEL_AUTHORIZE, ...LEVEL_LINKS.flatMap(({ out, in: inbound }) => [out, inbound])];
+  if (!protectedIds.some((id) => source.has(id) || candidate.has(id))) return;
+  assertLevelOnboardingEndpoints(candidate);
+  for (const pair of LEVEL_LINKS) assertLevelBridgeWires(candidate, pair);
+}
+
+export function buildLevelOnboardingLinkCandidate(liveBytes) {
+  const flow = JSON.parse(liveBytes.toString("utf8"));
+  const nodes = exactNodeMap(flow, "Live flow");
+  assertLevelOnboardingEndpoints(nodes);
+  const allowedChanges = [];
+  const allowedAdditionIds = [];
+  for (const pair of LEVEL_LINKS) {
+    const source = nodes.get(pair.source);
+    const target = nodes.get(pair.target);
+    if (!isDeepStrictEqual(source.wires?.[pair.port], [pair.target])
+      || source.wires.length !== (pair.port === 0 ? 1 : 3)
+      || nodes.has(pair.out) || nodes.has(pair.in)) {
+      throw new Error(`Unexpected LK1 level onboarding link preimage: ${pair.name}`);
+    }
+    source.wires[pair.port] = [pair.out];
+    flow.push(
+      { id: pair.out, type: "link out", z: pair.sourceTab, name: pair.name, mode: "link", links: [pair.in], wires: [],
+        x: source.x + 180, y: source.y + 40 },
+      { id: pair.in, type: "link in", z: pair.targetTab, name: pair.name, links: [pair.out], wires: [[pair.target]],
+        x: Math.max(target.x - 150, 40), y: target.y + 40 },
+    );
+    allowedChanges.push({ id: pair.source, fields: ["wires"] });
+    allowedAdditionIds.push(pair.out, pair.in);
+  }
+  const candidateBytes = Buffer.from(`${JSON.stringify(flow, null, 2)}\n`, "utf8");
+  assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes });
+  return { candidateBytes, allowedChanges, allowedAdditionIds };
+}
+
 const changedFields = (before, after) => [...new Set([
   ...Object.keys(before),
   ...Object.keys(after),

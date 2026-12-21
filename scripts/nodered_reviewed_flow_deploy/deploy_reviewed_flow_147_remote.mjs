@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  assertLevelOnboardingReleaseLinks,
   assertProtectedFile,
   assertProtectedFileModes,
   atomicWrite,
@@ -375,6 +376,7 @@ export function createReviewedFlowRuntime({
     const deploymentId = safeDeploymentId(expectedDeploymentId);
     if (contract.deploymentId !== deploymentId) throw new Error("Deployment ID differs from reviewed contract");
     const validation = validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
+    assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes });
     return { liveBytes, candidateBytes, contractBytes, contract, validation };
   };
 

@@ -61,6 +61,33 @@ Successful output contains hashes and counts only. The workspace layout is:
 Symlink and hardlink aliases are rejected. Existing or partial build outputs
 are rejected rather than overwritten.
 
+## LK1 level onboarding across tabs
+
+`POST /lk/onboarding/level` enters on LK Onboarding and is handled on LK Games.
+The authorized FPR mirror goes back to LK Onboarding from output 3 of
+`cup_level_authorize`. Node-RED 4.0.9 drops ordinary cross-tab wires when the
+editor loads a graph and saves it again. Keep both crossings as reciprocal
+native `link out` / `link in` pairs. An HTTP input with no outgoing connection
+can leave the request pending until nginx returns 504.
+
+Prepare the migration from a newly verified 147 snapshot with both original
+connections present:
+
+```bash
+npm run nodered:modular:pull-147 -- /absolute/new/external/workspace
+node scripts/prepare_lk1_level_onboarding_links.mjs /absolute/new/external/workspace
+```
+
+The private output under `level-onboarding-links/` contains the exact-graph
+candidate and contract. The two existing nodes change only their wires and the
+four added link nodes leave the handler bodies, authentication outputs and
+HTTP route configuration intact. Reviewed-flow preflight and apply reject a
+candidate that drops either link or adds another ingress to either bridge.
+An editor-only deployment keeps the connections after the migration is
+installed. Before any authorized apply, verify the current source hash, dry-run
+the editor round trip, and bind the unpaid-cancellation worker to the exact
+candidate bytes through its normal release procedure.
+
 ## Runtime hardening outside flows
 
 MongoDB URI logging guard не является function node и не должен добавляться в

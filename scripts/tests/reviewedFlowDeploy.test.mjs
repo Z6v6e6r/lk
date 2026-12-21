@@ -5,9 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  assertLevelOnboardingReleaseLinks,
   buildExactGraphContract,
   buildFunctionOnlyContract,
   buildEditorPauseInjectsContract,
+  buildLevelOnboardingLinkCandidate,
   atomicWrite,
   recoverAtomicExclusivePublication,
   sha256,
@@ -38,6 +40,78 @@ const candidateFixture = () => {
   flow.find((node) => node.id === "fn-b").func = "msg.b = true; return msg;";
   return flow;
 };
+
+const levelOnboardingFixture = () => {
+  const onboarding = "663132fb1de44b8d";
+  const games = "4b91e2a2413688db";
+  return [
+    { id: onboarding, type: "tab", label: "LK Onboarding" },
+    { id: games, type: "tab", label: "LK Games" },
+    { id: "ad36d8dd848c89dd", type: "http in", z: onboarding, method: "post", url: "/lk/onboarding/level",
+      x: 100, y: 120, wires: [["cup_level_initial"]] },
+    { id: "cup_level_initial", type: "function", z: games, x: 300, y: 120, wires: [["cup_level_prepare"]] },
+    { id: "cup_level_prepare", type: "function", z: games, wires: [["cup_level_profile"], ["cup_level_response"]] },
+    { id: "cup_level_profile", type: "http request", z: games, wires: [["cup_level_authorize"]] },
+    { id: "cup_level_authorize", type: "function", z: games, outputs: 3, x: 300, y: 220,
+      wires: [["cup_level_dispatch"], ["cup_level_response"], ["c831f19741603796"]] },
+    { id: "c831f19741603796", type: "function", z: onboarding, x: 300, y: 240, wires: [] },
+    { id: "cup_level_dispatch", type: "function", z: games, wires: [["cup_level_response"]] },
+    { id: "cup_level_response", type: "http response", z: games, wires: [] },
+  ];
+};
+
+test("migrates only the two ordinary cross-tab wires and retains the other authorization outputs", () => {
+  const source = levelOnboardingFixture();
+  const liveBytes = bytes(source);
+  const payload = buildLevelOnboardingLinkCandidate(liveBytes);
+  const candidate = JSON.parse(payload.candidateBytes);
+  assert.equal(candidate.length, source.length + 4);
+  const sourceById = new Map(source.map((node) => [node.id, node]));
+  const candidateById = new Map(candidate.map((node) => [node.id, node]));
+  for (const before of source) {
+    const after = candidateById.get(before.id);
+    if (payload.allowedChanges.some(({ id }) => id === before.id)) {
+      assert.deepEqual({ ...after, wires: before.wires }, sourceById.get(before.id));
+    } else assert.deepEqual(after, before);
+  }
+  const authorize = candidateById.get("cup_level_authorize");
+  assert.deepEqual(authorize.wires.slice(0, 2), [["cup_level_dispatch"], ["cup_level_response"]]);
+  assert.doesNotThrow(() => buildExactGraphContract({ liveBytes, deploymentId: "lk1-level-onboarding-links", ...payload }));
+  assert.throws(() => buildLevelOnboardingLinkCandidate(payload.candidateBytes), /link preimage/);
+});
+
+test("rejects editor wire loss and malformed or shared native links for onboarding and the FPR mirror", () => {
+  const liveBytes = bytes(levelOnboardingFixture());
+  const candidate = JSON.parse(buildLevelOnboardingLinkCandidate(liveBytes).candidateBytes);
+  assert.throws(() => assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes: liveBytes }), /reciprocal native link/);
+  for (const removeOutbound of [true, false]) {
+    const disconnected = levelOnboardingFixture();
+    const from = disconnected.find((n) => n.id === (removeOutbound ? "ad36d8dd848c89dd" : "cup_level_authorize"));
+    from.wires[removeOutbound ? 0 : 2] = [];
+    assert.throws(() => buildLevelOnboardingLinkCandidate(bytes(disconnected)), /link preimage/);
+    assert.throws(() => assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes: bytes(disconnected) }), /reciprocal native link/);
+  }
+  const [httpOut, httpIn, mirrorOut, mirrorIn] = candidate.slice(-4);
+  const mutate = [
+    (nodes) => { nodes.get(httpIn.id).links = []; },
+    (nodes) => { nodes.get(mirrorOut.id).mode = "return"; },
+    (nodes) => { nodes.get(mirrorIn.id).d = true; },
+    (nodes) => { nodes.get("ad36d8dd848c89dd").wires = [[httpIn.id]]; },
+    (nodes) => { nodes.set("foreign-out", { id: "foreign-out", type: "link out", links: [mirrorIn.id] }); },
+    (nodes) => { nodes.set("foreign-in", { id: "foreign-in", type: "link in", links: [httpOut.id] }); },
+    (nodes) => { nodes.set("foreign-call", { id: "foreign-call", type: "link call", links: mirrorIn.id }); },
+    (nodes) => { nodes.set("foreign-wire", { id: "foreign-wire", type: "function", wires: [["c831f19741603796"]] }); },
+  ];
+  for (const change of mutate) {
+    const nodes = new Map(structuredClone(candidate).map((node) => [node.id, node]));
+    change(nodes);
+    assert.throws(() => assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes: bytes([...nodes.values()]) }),
+      /onboarding (requires a reciprocal native link|link)/);
+  }
+  candidate.find((node) => node.id === "cup_level_initial").wires = [[]];
+  assert.throws(() => assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes: bytes(candidate) }), /handler connection changed/);
+  assert.throws(() => assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes: bytes([]) }), /endpoints/);
+});
 
 const editorFixture = () => {
   const flow = [
@@ -494,6 +568,33 @@ const prepareRuntime = (
     },
   };
 };
+
+test("reviewed preflight and apply reject a correctly hashed graph with disconnected onboarding wires", (t) => {
+  const prepared = prepareRuntime(t);
+  const liveBytes = bytes(levelOnboardingFixture());
+  const broken = levelOnboardingFixture();
+  broken.find((node) => node.id === "ad36d8dd848c89dd").wires = [[]];
+  const candidateBytes = bytes(broken);
+  const deploymentId = "lk1-onboarding-guard-test";
+  const contract = buildExactGraphContract({
+    liveBytes, candidateBytes, deploymentId,
+    allowedChanges: [{ id: "ad36d8dd848c89dd", fields: ["wires"] }],
+  });
+  fs.writeFileSync(prepared.liveFlowPath, liveBytes);
+  fs.writeFileSync(prepared.candidatePath, candidateBytes);
+  fs.writeFileSync(prepared.contractPath, JSON.stringify(contract));
+  const options = { candidatePath: prepared.candidatePath, contractPath: prepared.contractPath, deploymentId };
+  assert.throws(() => prepared.runtime.preflight(options), /requires a reciprocal native link/);
+  assert.throws(() => prepared.runtime.apply({ ...options, stamp: "20260820T120000+0300" }), /requires a reciprocal native link/);
+  assert.deepEqual(fs.readFileSync(prepared.liveFlowPath), liveBytes);
+  assert.deepEqual(prepared.restartPreviousValues, []);
+
+  const safe = buildLevelOnboardingLinkCandidate(liveBytes);
+  const safeContract = buildExactGraphContract({ liveBytes, deploymentId, ...safe });
+  fs.writeFileSync(prepared.candidatePath, safe.candidateBytes);
+  fs.writeFileSync(prepared.contractPath, JSON.stringify(safeContract));
+  assert.equal(prepared.runtime.preflight(options).ok, true);
+});
 
 const prepareEditorRuntime = (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "editor-lease-runtime-"));
