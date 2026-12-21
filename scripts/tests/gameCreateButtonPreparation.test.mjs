@@ -58,6 +58,8 @@ function harness(stage) {
     splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {} },
     hasPendingPadelSplitCreate: () => false,
     readAuthToken: () => 'synthetic-session',
+    profileSessionCurrent: () => context.readAuthToken() === 'synthetic-session',
+    publicCreateDefaultRatingRangeAppliedRef: { current: false },
     formatDateLocalIso: () => '2030-01-01', addMinutesToTime: () => '21:00', generatePaymentRef: () => 'ref',
     buildBaseRedirectUrl: () => 'synthetic-url', PAYMENT_REF_QUERY_KEY: 'ref', activeSplitPaymentPromoConfig: { enabled: false },
     paymentAmount: 8000, splitShareCount: 4, DEFAULT_PADEL_SPLIT_PAYMENT_PROMO_CONFIG: { baseShareAmount: 2000 },
@@ -550,4 +552,19 @@ test('Zavidovo still checks its own capability and closes the payment window on 
   assert.equal(closed, 1);
   assert.equal(h.state.writes, 0);
   assert.match(h.state.error, /Бронь не создана/);
+});
+
+test('checkout freezes the displayed level range and rejects a cached identity on account change', async () => {
+  for (const phase of ['before', 'during']) {
+    const h = harness('slot');
+    if (phase === 'before') h.context.readAuthToken = () => 'other';
+    const pending = h.submit();
+    await flush();
+    assert.equal(h.context.publicCreateDefaultRatingRangeAppliedRef.current, true);
+    h.context.readAuthToken = () => 'other';
+    h.read.resolve({ data: [] });
+    await pending;
+    assert.equal(h.state.writes, 0);
+    assert.ok(h.state.error);
+  }
 });

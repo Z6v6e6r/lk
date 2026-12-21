@@ -4795,10 +4795,16 @@ async function attachCupProfileLevel(
   return { ...result, data: withCupProfileLevel(result.data, level) };
 }
 
-export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true } = {}): Promise<ApiResult<UserProfileType>> {
+export async function apiFetchProfile(signal?: AbortSignal, {
+  clubLevel = true, identityOnly = false, onIdentity,
+}: {
+  clubLevel?: boolean;
+  identityOnly?: boolean;
+  onIdentity?: (profile: UserProfileType) => void;
+} = {}): Promise<ApiResult<UserProfileType>> {
   signal?.throwIfAborted();
-  const token = CLUB_ON_SITE_BOOKING ? readAuthToken() : null;
-  const clubSession = token ? { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" as const } : undefined;
+  const token = readAuthToken();
+  const clubSession = CLUB_ON_SITE_BOOKING && token ? { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" as const } : undefined;
   const changedSession = (): ApiResult<UserProfileType> => ({
     data: null,
     error: { status: 409, message: "Сессия изменилась. Обновите профиль." },
@@ -4807,6 +4813,14 @@ export async function apiFetchProfile(signal?: AbortSignal, { clubLevel = true }
   const profile = await request<UserProfileType>(vivaProfilePath, {
     ...clubSession, method: "GET", auth: true, retries: 1, signal,
   });
+  if (!CLUB_ON_SITE_BOOKING && (identityOnly || onIdentity)) {
+    if (token !== readAuthToken()) return changedSession();
+    if (!profile.data || profile.error) return profile;
+    // Payment reads must not use legacy Viva values as a verified level.
+    const identity = withCupProfileLevel(profile.data, cupProfileLevelFromResponse(profile.data.id, null, null));
+    if (identityOnly) return { ...profile, data: identity };
+    onIdentity?.(identity);
+  }
   if (!CLUB_ON_SITE_BOOKING) return attachCupProfileLevel(profile, signal);
   if (readAuthToken() !== token) return changedSession();
   if (!profile.data || profile.error || !clubLevel) return profile;
@@ -7240,12 +7254,10 @@ function extractSupportClientResolveResult(payload: unknown): SupportClientResol
   };
 }
 
-// A single record can be on the reservation-to-payment path. Never make
-// it wait for a slower list read or reuse a completed/organizer response.
-type LevelDisplayRead = "list" | "record";
+// Only display reads share work. A manual organizer refresh always goes directly to the API.
+type LevelDisplayRead = "list" | "refresh";
 const pendingLevelLists = new Set<{
   ids: Set<string>;
-  mode: LevelDisplayRead;
   current: () => boolean;
   request: ReturnType<typeof apiFetchPadelLiveRatings>;
 }>();
@@ -7258,11 +7270,11 @@ export async function canonicalPlayerLevels(
   const unique = new Set(ids.map(id => id?.trim()).filter((id): id is string => !!id));
   if (!unique.size) return empty;
   const requested = [...unique];
-  let pending = [...pendingLevelLists].find(entry => entry.mode === mode && entry.current()
+  let pending = [...pendingLevelLists].find(entry => entry.current()
     && (entry.ids.size === unique.size || entry.ids.size <= 100) && requested.every(id => entry.ids.has(id)));
   if (!pending) {
     pending = {
-      ids: unique, mode,
+      ids: unique,
       current: () => session === readAuthToken(),
       request: apiFetchPadelLiveRatings(requested.map(clientId => ({ clientId })), mode),
     };
@@ -7271,19 +7283,23 @@ export async function canonicalPlayerLevels(
   try {
     const { data } = await pending.request;
     if (!pending.current()) return empty;
-    return new Map(data.filter(row => row.clientId !== null && unique.has(row.clientId)).map(row => [row.clientId, row]));
+    const levels = new Map<string, PadelLiveRatingItem>();
+    for (const row of data) {
+      if (row.clientId && unique.has(row.clientId)) levels.set(row.clientId, row);
+    }
+    return levels;
   } finally {
     pendingLevelLists.delete(pending);
   }
 }
 
 async function hydratePadelGameLevels(
-  games: PadelGameRecord[], session: string | null, mode: LevelDisplayRead = "list",
+  games: PadelGameRecord[], session: string | null,
 ): Promise<PadelGameRecord[]> {
   if (CLUB_ON_SITE_BOOKING) return games;
   const levels = await canonicalPlayerLevels(games.flatMap(game => [
     game.organizer?.id, ...(game.participants || []).map(p => p.id), ...(game.waitlist || []).map(p => p.id),
-  ]), session, mode);
+  ]), session);
   const apply = <T extends { id?: string | null }>(player: T): T & { rating: string | null; ratingNumeric: number | null } => {
     const level = player.id ? levels.get(player.id) : null;
     return { ...player, rating: level?.rating ?? null, ratingNumeric: level?.ratingNumeric ?? null };
@@ -7301,6 +7317,7 @@ export async function apiFetchPadelGamesByPhone(
     offset?: number;
     windowHours?: number;
     needsResult?: boolean;
+    includePlayerLevels?: boolean;
   } = {},
 ) {
   const levelSession = CLUB_ON_SITE_BOOKING ? null : readAuthToken();
@@ -7432,7 +7449,8 @@ export async function apiFetchPadelGamesByPhone(
     ));
     const filteredOutCount = sorted.length - relevantRecords.length;
     const total = Math.max(Math.max(0, reportedTotal - filteredOutCount), relevantRecords.length);
-    const games = await hydratePadelGameLevels(limit ? relevantRecords.slice(0, limit) : relevantRecords, levelSession);
+    const records = limit ? relevantRecords.slice(0, limit) : relevantRecords;
+    const games = options.includePlayerLevels === false ? records : await hydratePadelGameLevels(records, levelSession);
 
     return {
       data: { games, total },
@@ -7521,7 +7539,6 @@ export async function apiFetchPadelGameRecord(
   gameId: string,
   options: Pick<RequestOptions, "retries" | "cache"> = {},
 ) {
-  const levelSession = CLUB_ON_SITE_BOOKING ? null : readAuthToken();
   const normalizedGameId = gameId.trim();
   if (!normalizedGameId) {
     return {
@@ -7576,7 +7593,9 @@ export async function apiFetchPadelGameRecord(
         }
       }
       return {
-        data: (await hydratePadelGameLevels([parsed], levelSession, "record"))[0],
+        // PATCH replaces the roster. Preserve its stored snapshot through payment,
+        // retries and cancellation. The visible card reads CUP separately.
+        data: parsed,
         error: null,
         status: response.status,
       };
@@ -10008,7 +10027,7 @@ export async function apiFetchFprStartRatings(clientIds: string[]) {
 }
 
 export async function apiFetchPadelLiveRatings(
-  players: PadelLiveRatingRequestPlayer[], mode: LevelDisplayRead | "refresh" = "refresh",
+  players: PadelLiveRatingRequestPlayer[], mode: LevelDisplayRead = "refresh",
 ) {
   const ids = [...new Set(players.map(player => player.clientId?.trim())
     .filter((id): id is string => !!id && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(id)))];
@@ -10022,14 +10041,14 @@ export async function apiFetchPadelLiveRatings(
   // Match the server's single Bearer credential. Never try another account
   // or forward a stored "Bearer ..." prefix as part of the credential.
   if (!session || !/^[!-~]+$/.test(session)) return failure(401, "Нужно войти в личный кабинет");
-  const budgetMs = mode === "record" ? 3000 : 6000;
+  const budgetMs = 6000;
   const deadline = performance.now() + budgetMs;
   const signal = AbortSignal.timeout(budgetMs);
   const timeout = () => failure(504, "Не удалось получить уровни вовремя");
   // Only public build metadata and a fixed read kind reach the access log.
   const build = callerBuild();
   const source = /^[a-f0-9]{40}$/.test(build) ? build : "unknown";
-  const kind = mode === "list" || mode === "record" ? mode : "refresh";
+  const kind = mode === "list" ? "list" : "refresh";
   const path = `/lk/games/ratings/live?lkLevelBuild=${source}&lkLevelRead=${kind}`;
   for (let offset = 0; offset < ids.length; offset += 100) {
     if (!sessionCurrent()) return failure(401, "Нужно войти в личный кабинет");

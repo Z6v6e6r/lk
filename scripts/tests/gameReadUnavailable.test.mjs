@@ -145,6 +145,7 @@ test('invite loader clears the stale record on terminal 404 and displays the rea
   const loader=walk(join,n=>ts.isVariableDeclaration(n)&&n.name.getText(join)==='loadData')[0];
   const records=[],errors=[];
   const load=execute(loader.initializer.arguments[0],{gameId:'fixture-game',setLoading:()=>{},setError:v=>errors.push(v),
+    loadGeneration:{current:0},loadedSessionCurrent:{},readAuthToken:()=>'current',
     setProfile:()=>{},setGame:v=>records.push(v),apiFetchProfile:async()=>({data:null}),
     apiFetchPadelGameRecord:async()=>({status:404,data:null,error:{message:'Игра недоступна'}})},join);
   await load();assert.deepEqual(records,[null]);assert.equal(errors.at(-1),'Игра недоступна');
@@ -167,4 +168,26 @@ test('club game lists perform one authorized read without sending legacy identit
   assert.equal(calls[0].endpoint,'/lk/games');
   assert.equal(calls[0].options.auth,true);
   assert.deepEqual(calls[0].options.nonRetryableStatuses,[401,403]);
+});
+
+test('delayed invitation cannot restore the previous account or replace a newer game', async () => {
+  const join = parse('src/components/games/GameJoinPage.tsx');
+  const loader = walk(join, n => ts.isVariableDeclaration(n) && n.name.getText(join) === 'loadData')[0];
+  for (const change of ['session', 'game']) {
+    let finish, session = 'one';
+    const generation = { current: 0 }, records = [], profiles = [];
+    const load = execute(loader.initializer.arguments[0], {
+      gameId: 'old', setLoading: () => {}, setError: () => {}, setProfile: p => profiles.push(p), setGame: g => records.push(g),
+      loadGeneration: generation, loadedSessionCurrent: {}, readAuthToken: () => session,
+      apiFetchProfile: async () => ({ data: { id: 'one' } }),
+      apiFetchPadelGameRecord: () => new Promise(resolve => { finish = resolve; }),
+    }, join);
+    const pending = load();
+    if (change === 'game') generation.current = Symbol();
+    else session = 'two';
+    finish({ data: { id: 'old' } });
+    await pending;
+    assert.deepEqual(records, change === 'game' ? [] : [null]);
+    assert.deepEqual(profiles, records);
+  }
 });

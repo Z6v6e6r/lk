@@ -288,7 +288,7 @@ test('both game pages verify the level before a new join and keep payment recove
   const games = read('components/games/GamesPage.tsx');
   const join = read('components/games/GameJoinPage.tsx');
   assert.equal(games.match(/if \(!await checkLevel\(activeGameRecord, profileId\)\) return;/g)?.length, 2);
-  assert.match(join.slice(join.indexOf('const applyDecision =')), /await checkLevel\(actualGame, profile.id\)[\s\S]*buildMyPlayer\(levelProfileRef.current \?\? profile\)/);
+  assert.match(join.slice(join.indexOf('const applyDecision =')), /await checkLevel\(actualGame, profile.id\)[\s\S]*const joiningProfile = levelProfileRef.current \?\? profile;[\s\S]*buildMyPlayer\(joiningProfile, actualGame\)/);
   assert.doesNotMatch(join.slice(join.indexOf('const confirmSplitJoinPayment ='), join.indexOf('const applyDecision =')), /levelProfileRef|checkLevel/);
   for (const page of [games, join]) assert.match(page, /\{levelOnboardingDialog\}/);
 });
@@ -339,6 +339,7 @@ test('waitlist intent never turns into a payment after a refresh, reservation or
     const game = { id: 'full', participants: [] };
     const decide = callback('components/games/GameJoinPage.tsx', 'applyDecision', {
       game, profile: { ...rated, phone: 'fixture' }, subscriptionUsageShadowEnabled: false,
+      loadedSessionCurrent: { current: () => true },
       LEGACY_ROSTER_BRIDGE_ENABLED: true, normalizePhone: String,
       setSubmitting() {}, setDecisionError() {}, setGame() {},
       apiFetchPadelGameRecord: async () => change === 'read error' ? { error: {} } : { data: game },
@@ -373,4 +374,56 @@ test('profile shows actionable CUP status by the avatar only for conflict and un
       assert.equal(text(hint), message);
     }
   }
+});
+
+test('card display follows client IDs and session, never overwrites a roster or reuses late data', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = hooks(), requests = [];
+  let session = 'one';
+  const player = Object.freeze({ id: 'a', rating: 'A', ratingNumeric: 6, phone: 'shared' });
+  const other = { ...player, id: 'b' };
+  const { useGameRosterLevels } = load('components/games/useGameRosterLevels.ts', {
+    react: h.react, '../../consts/api_config': { CLUB_ON_SITE_BOOKING: false },
+    '../../utils/authTokenStorage': { readAuthToken: () => session },
+    '../../utils/apiClient': { canonicalPlayerLevels(ids, token, mode) {
+      const job = deferred();
+      requests.push({ ...job, ids, token, mode });
+      return job.promise;
+    } },
+  });
+  const render = (id, players = [player]) => h.render(() => useGameRosterLevels(id, players));
+  const tick = () => t.mock.timers.tick(200);
+  assert.equal(render('first')(player).rating, null);
+  render(null);
+  tick();
+  assert.equal(requests.length, 0);
+  render('first', [player, other, player]);
+  tick();
+  render('first', [other, { ...player, status: 'CONFIRMED' }]);
+  tick();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].ids, ['a', 'b']);
+  assert.equal(requests[0].mode, 'refresh');
+  render('second');
+  tick();
+  requests[0].resolve(new Map([['a', { rating: 'C' }]]));
+  await requests[0].promise;
+  assert.equal(render('second')(player).rating, null);
+  requests[1].resolve(new Map([['a', { rating: 'B', ratingNumeric: 4.1 }]]));
+  await requests[1].promise;
+  const display = render('second');
+  assert.equal(display(player).rating, 'B');
+  assert.equal(display(other).rating, null);
+  assert.equal(player.rating, 'A');
+  session = 'two';
+  assert.equal(display(player).rating, null);
+  assert.equal(render('second')(player).rating, null);
+  tick();
+  assert.equal(requests[2].token, 'two');
+  render('second', [other]);
+  tick();
+  requests[2].resolve(new Map([['a', { rating: 'B' }]]));
+  requests[3].resolve(new Map());
+  await requests[3].promise;
+  assert.equal(render('second', [other])(other).rating, null);
 });
