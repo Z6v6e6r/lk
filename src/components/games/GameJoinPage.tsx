@@ -33,6 +33,7 @@ import { CABINET_URL, CLUB_ON_SITE_BOOKING, LEGACY_ROSTER_BRIDGE_ENABLED } from 
 import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
+  backgroundRosterWriteKey,
   reconcileRosterWithViva,
   splitRosterBookings,
   hasUnpaidRosterEntry,
@@ -804,6 +805,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const subscriptionOptionsRequestRef = useRef(0);
   const { checkLevel, levelOnboardingDialog, levelProfileRef } = useLevelOnboardingGate(gameId, "game");
   const [profile, setProfile] = useState<UserProfileType | null>(null);
+  const rosterConflictRef = useRef<string | null>(null);
   const [game, setGame] = useState<PadelGameRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -985,6 +987,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         const snapshot = splitRosterBookings(extractExerciseBookingRows(result.data),
           splitPaymentGame, sourceParticipants);
         setInvoiceSnapshot({ record: game, holds: snapshot.holds });
+        const writeKey = backgroundRosterWriteKey(game);
+        if (!writeKey || rosterConflictRef.current === writeKey) return;
         const vivaPlayers = snapshot.rows
           .map((item) => normalizeVivaBookingParticipant(item))
           .filter((item): item is PadelGamePlayer => item !== null)
@@ -1028,6 +1032,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             setGame((prev) => (prev ? mergeRecord(prev, patchedRecord) : patchedRecord));
             return;
           }
+          if (patchResult.status === 409) rosterConflictRef.current = writeKey;
           const authoritative = patchResult.status === 409
             ? { data: patchResult.conflictRecord ?? null }
             : await apiFetchPadelGameRecord(game.id);
