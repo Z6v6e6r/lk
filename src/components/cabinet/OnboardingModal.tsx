@@ -608,7 +608,12 @@ export function OnboardingModal({
           clientId: profile.id,
           status: res.status,
         });
-        setError("Не удалось сохранить рейтинг. Попробуйте позже.");
+        const details = res.error?.raw;
+        const busy = res.status === 503 && details && typeof details === "object"
+          && "error" in details && details.error === "LEVEL_ONBOARDING_BUSY";
+        setError(busy
+          ? "Идёт пересчёт уровней. Не удалось подтвердить сохранение. Проверьте профиль через несколько минут."
+          : "Не удалось сохранить рейтинг. Попробуйте позже.");
       }
     } catch (err) {
       trackClientError(

@@ -98,14 +98,15 @@ function levelClient(request, readAuthToken = () => 'session', club = false) {
       .map(node => node.getText(file).replace(/^export /, '')).join('\n');
   }
   const source = [
-    functions('utils/apiClient.ts', ['apiFetchPadelLiveRatings', 'canonicalPlayerLevels', 'hydratePadelGameLevels', 'isRecord']),
+    'const pendingLevelLists = new Map();',
+    functions('utils/apiClient.ts', ['apiSaveOnboardingLevel', 'apiFetchPadelLiveRatings', 'canonicalPlayerLevels', 'hydratePadelGameLevels', 'isRecord']),
     functions('utils/communityApi.ts', ['hydrateCommunityLevels', 'normalizeCommunityMember', 'normalizeRole',
       'normalizeMembershipStatus', 'normalizePhone', 'pickString', 'toTrimmedString', 'toNumeric']),
     functions('components/cabinet/CommunitiesSection.tsx', ['getLevelScoreFromProfile']),
   ].join('\n');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function('request', 'readAuthToken', 'CLUB_ON_SITE_BOOKING', 'getServ2Origin', js +
-    '\nreturn {apiFetchPadelLiveRatings, hydratePadelGameLevels, hydrateCommunityLevels, normalizeCommunityMember, getLevelScoreFromProfile};'
+    '\nreturn {apiSaveOnboardingLevel, canonicalPlayerLevels, apiFetchPadelLiveRatings, hydratePadelGameLevels, hydrateCommunityLevels, normalizeCommunityMember, getLevelScoreFromProfile};'
   )(request, readAuthToken, club, () => 'https://fixture.invalid');
 }
 const response = items => ({ status: 200, data: { ok: true, items } });
@@ -172,5 +173,65 @@ test('levels fail closed on missing or changed session, 401, duplicate, conflict
     response([{ ...rated, status: 'CONFLICT' }]), response([{ ...rated, ratingNumeric: 7.5 }]),
     response([{ ...rated, ratingNumeric: '3.2' }]), response([{ ...rated, clientId: 'foreign' }])]) {
     assert.deepEqual((await levelClient(async () => result).apiFetchPadelLiveRatings(players)).data, []);
+  }
+});
+
+test('only identical concurrent display lists share a request, never completed responses or a different session', async () => {
+  let session = 'one';
+  const calls = [];
+  const client = levelClient((_, options) => new Promise(resolve => {
+    const { players } = JSON.parse(options.body);
+    calls.push(() => resolve(response(players.map(p => ({ ...rated, ...p })))));
+  }), () => session);
+  const read = ids => client.canonicalPlayerLevels(ids, session);
+  const first = read(['a', 'b', 'a']);
+  const same = read([' b ', 'a']);
+  const other = read(['b']);
+  assert.equal(calls.length, 2);
+  calls[1]();
+  assert.equal((await other).size, 1);
+  session = 'two';
+  const next = read(['a', 'b']);
+  assert.equal(calls.length, 3);
+  calls[0]();
+  assert.equal((await first).size, 0);
+  assert.equal((await same).size, 0);
+  const shared = read(['b', 'a']);
+  assert.equal(calls.length, 3);
+  calls[2]();
+  assert.equal((await next).size, 2);
+  assert.equal((await shared).size, 2);
+  const fresh = read(['a', 'b']);
+  assert.equal(calls.length, 4);
+  calls[3]();
+  await fresh;
+});
+
+test('a failed display request is removed, and manual refresh never joins the pending read', async () => {
+  let count = 0;
+  const client = levelClient(async () => {
+    if (++count === 1) throw Error('unavailable');
+    return response([rated]);
+  });
+  const read = () => client.canonicalPlayerLevels([rated.clientId], 'session');
+  await assert.rejects(read(), /unavailable/);
+  const [a, b, manual] = await Promise.all([read(), read(), client.apiFetchPadelLiveRatings([rated])]);
+  assert.equal(count, 3);
+  assert.equal(a.size, 1);
+  assert.equal(b.size, 1);
+  assert.equal(manual.data.length, 1);
+});
+
+test('ordinary first assignment never retries a 503, club and tournament policies stay separate', async () => {
+  for (const [club, source, retries, stop] of [[false, undefined, 1, true], [true, undefined, 1, false], [false, 'tournament_start', 0, false]]) {
+    const client = levelClient(async (path, options) => {
+      assert.ok(path.endsWith('/lk/onboarding/level'));
+      assert.ok(options.auth && options.sessionCurrent());
+      assert.equal(options.retries, retries);
+      assert.equal(options.nonRetryableStatuses.includes(503), stop);
+      return { data: null, status: 503, error: { status: 503, raw: { error: 'LEVEL_ONBOARDING_BUSY' } } };
+    }, () => 'session', club);
+    const result = await client.apiSaveOnboardingLevel({ clientId: 'player', source, levelNumeric: 3 });
+    assert.equal(result.error.raw.error, 'LEVEL_ONBOARDING_BUSY');
   }
 });
