@@ -76,7 +76,14 @@ SDK sender is invoked by this service.
   Known buttons from the previous keyboard are accepted too. Unrelated buttons
   and callbacks with a deleted original message are recorded as IGNORED.
 - A selection sends one `STATION_SELECTED` event to CUP. CUP resolves the
-  canonical station via its existing action mapping. The receiver proves that
+  canonical station via its existing action mapping. For Завидово, the
+  receiver sets `selectedStationId` to the LK support UUID
+  `35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9` for `station:zavidovo` and checks
+  the returned ID before confirming the selection. Configure the matching
+  CUP support station with key `zavidovo`, the same UUID, name `Завидово`
+  and an explicitly empty `groupChatId` before enabling the button. CUP uses
+  this mapping to retain the name on subsequent messages. Keep existing
+  entries intact when updating the station catalog. The receiver proves that
   the new station is recorded on the service message, dialog and verified client
   before editing the keyboard message to confirm the selection.
 - The original message ID deduplicates commands. The MAX callback ID deduplicates
