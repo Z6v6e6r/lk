@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { residencyCreateVerificationMessage } from '../../src/components/games/subscriptionPricePreview.ts';
 import { bookingEndIso, moscowBookingEndIso } from '../../src/utils/bookingEndTime.ts';
 import { isRequestTimeoutError, runWithAbortTimeout } from '../../src/utils/requestTimeout.ts';
+import { splitCreateDraftMode } from '../../src/utils/subscriptionDecisionContract.ts';
 import { isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal } from '../../src/utils/splitCreateRecovery.ts';
 
 const source = fs.readFileSync('src/components/games/GamesPage.tsx', 'utf8');
@@ -65,7 +66,7 @@ function harness(stage) {
     apiCreatePadelSplitGamePayment: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     apiPayMasterService: async () => { state.writes++; return { error: { message: 'test stop' } }; },
     resolveSubscriptionCategoryDailyLimitErrorMessage: () => null,
-    isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal, residencyCreateVerificationMessage,
+    splitCreateDraftMode, isSplitCreatePreDispatchRefusal, isSplitCreateVivaTokenRefreshRefusal, residencyCreateVerificationMessage,
     isRecordObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
