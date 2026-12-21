@@ -16,11 +16,25 @@ export async function subscriptionPromoAttemptKey(productId: string, phone: stri
   return ATTEMPT_PREFIX + Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export async function accountAttemptKeys(productId:string,phone:string) {
+  const digits=phone.replace(/\D/g,'');
+  const short=/^[78]\d{10}$/.test(digits) ? digits.slice(1) : digits;
+  const variants=short.length===10 ? [digits,'7'+short,'8'+short,short] : [digits];
+  return Promise.all([...new Set(variants)].map(value=>subscriptionPromoAttemptKey(productId,value)));
+}
+
 export async function hasSubscriptionPromoAttempt(productId: string, phone: string, allowClosedRelease = false): Promise<boolean> {
   try {
     const actor = readAuthToken();
     const checkoutActor = isDirectRecoveryProduct(productId) ? checkoutSessionToken() : null;
     const key = await subscriptionPromoAttemptKey(productId, phone);
+    const aliases = await accountAttemptKeys(productId,phone);
+    for (const alias of aliases) {
+      if (alias!==key && window.localStorage.getItem(alias)!==null) return true;
+      for (const offer of legacyZeroOffersForProduct(productId)) {
+        if (window.localStorage.getItem('padlhub_zero_checkout_attempt_v1:'+offer+':'+alias.split(':').pop())!==null) return true;
+      }
+    }
     const raw = window.localStorage.getItem(key);
     let record: Record<string, unknown> | null = null;
     if (raw !== null) { try { record = JSON.parse(raw); } catch { return true; } }
