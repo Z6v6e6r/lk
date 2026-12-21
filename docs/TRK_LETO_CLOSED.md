@@ -177,3 +177,41 @@ Before any authorized release, rebind the verified installed cancellation bundle
 with scripts/prepare_trk_leto_worker.mjs. Stop on source drift, any quote/booking
 mismatch or an unhealthy guard. Keep the prior graph, selector and worker together
 for guarded recovery. No provider catalog edit or visit migration is required.
+
+## Питер Особый, direction 5550 and type 1013
+
+This exception supersedes the discount-only rule above for this exact shared
+tournament across stations. A paid Дружба.Лето instance with the extended Viva
+scope and a free Moscow service day spends one visit with no payment. A visit
+already spent or reserved that day gives 50% off the one-time tariff without
+another visit. The active-booking cap alone does not unlock the discount.
+A missing or invalid balance, missing daily snapshot, or an uncovered first
+visit cannot authorize a booking. Other shared tournaments retain 50%.
+
+For POST /lk/subscriptions/game-price-preview and /lk/subscription-bookings,
+the preview router and both booking routers bind coverage from the selected
+Viva subscription. Their three evaluators use the same pricing logic.
+The booking target includes confirmed coverage in its fingerprint so a
+changed entitlement stops dispatch. The primary gateway uses its existing
+tournament abort protocol on a verified quote change. A pending result needs
+reconciliation before retrying.
+
+The storefront and lk1_trk_leto_checkout_router on POST
+/lk/subscriptions/trk-leto/purchase accept either the exact existing product
+or the exact extension. Deploy these checks before any separately approved
+Viva edit. Add 5550 to directions 4588, 7291, 7608, 7610 and 1013 to types
+839, 1613, 2349 together. Check both the product and issued instances.
+Do not assume the provider updates old instances automatically. With the
+old scope, the first visit is unavailable. Verify eligibility on an issued
+instance before announcing availability.
+
+Run scripts/prepare_trk_leto_piter_visit.mjs with the verified live flow,
+launcher selector and unused private output directory. Review candidate.flow.json,
+contract.json and selector.next. Only seven function bodies change. Rebind the
+installed worker with scripts/prepare_trk_leto_worker.mjs. Run the trkLetoPiterVisit
+and trkLetoPayment tests with TRK_LETO_PITER_SOURCE and TRK_LETO_PITER_SELECTOR
+set to the original input paths. Recheck source hashes before release.
+Retain the actual prior graph, launcher, worker and storefront for recovery.
+The old storefront and purchase router require the original Viva scope.
+Coordinate any provider recovery separately before restoring those versions.
+Never replay a pending booking or modify existing visit records during recovery.

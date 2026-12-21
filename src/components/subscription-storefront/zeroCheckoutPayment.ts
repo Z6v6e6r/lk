@@ -123,14 +123,17 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
     return ids.every(id => Number.isSafeInteger(id)) && required.every(id => ids.includes(id));
   }
   if (key === TRK_LETO_OFFER.key) {
+    const originalScope = exactVivaScope(product.availableDirections, [4588, 7291, 7608, 7610])
+      && exactVivaScope(product.availableTypes, [839, 1613, 2349]);
+    const piterScope = exactVivaScope(product.availableDirections, [4588, 5550, 7291, 7608, 7610])
+      && exactVivaScope(product.availableTypes, [839, 1013, 1613, 2349]);
     if (!letoSaleEnabled() || ('currency' in product && product.currency !== 'RUB')
       || product.cost !== TRK_LETO_OFFER.priceMinor || priceMinor !== TRK_LETO_OFFER.priceMinor
       || product.activationDays !== 0 || product.validityMonths !== null || product.freezingDays !== 0
       || product.renewalAvailable !== false || product.timeLimitation !== 'NONE'
       || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true || product.hasTypeLimitation !== true
       || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false
-      || !exactVivaScope(product.availableDirections, [4588, 7291, 7608, 7610])
-      || !exactVivaScope(product.availableTypes, [839, 1613, 2349])) throw new Error('TRK Leto product unavailable');
+      || !(originalScope || piterScope)) throw new Error('TRK Leto product unavailable');
   } else if (key === 'vsk') {
     const ids = (value: unknown) => Array.isArray(value) ? value.map(row => row && typeof row === 'object' ? row.id : row).sort((a, b) => a - b) : [];
     const directions = JSON.stringify(ids(product.availableDirections));
