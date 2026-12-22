@@ -9,13 +9,13 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 import { assertHubOutputPath } from './patch_live_lk1_hub.mjs';
 import { verifyWorkspace } from './verify_nodered_source_origin.mjs';
 
-// Reviewed installed residency functions from the fresh 147 snapshot, 2026-12-19.
+// Reviewed installed residency functions from the fresh 147 snapshot, 2026-12-22.
 // The updater preserves the live paid owner and all unrelated bodies.
 export const RESIDENCY_TRIAL_TARGETS = Object.freeze([
-  { id: 'lk_subscription_booking_router_20260804', sha256: '8e7ef8f0f3044ec35b1a5fe97ab739cecfcef40f4dae9ef4be1fd2c64241547c' },
-  { id: 'lk_subscription_price_preview_20260908_router', sha256: '3e6a8f05bf5570ba317ff81ed1997706c72e7e45796a84eee96cd3b258931d6f' },
-  { id: 'lk_subscription_managed_policy_20260820', sha256: 'b8de19dbad0d0610cd0bd426437690286b34f5ee597939604c9e64a3d0667ff9' },
-  { id: 'lk_subscription_price_preview_20260908_evaluate', sha256: 'b8b3179b935d75957844fb3e0bbcd910bd34e67c3d11aae9f2522deae6d06bf9' },
+  { id: 'lk_subscription_booking_router_20260804', sha256: '3dd3cecdac16e3912cff8504ba274f13f3b88625d0c5b63f74c2e3c4228ea1e4' },
+  { id: 'lk_subscription_price_preview_20260908_router', sha256: 'd073def8d2f1a050ee86ed73cd91445a7c297cf149059c3495a31e85959f9ade' },
+  { id: 'lk_subscription_managed_policy_20260820', sha256: 'c107e606f1dde647e82e53473e87ed7cd5fc6a85a2228ce5ba0396454f5a04d7' },
+  { id: 'lk_subscription_price_preview_20260908_evaluate', sha256: '18792a4454163f47c3eb78c2ea3f3e3ddda988332e17e29d65b5df984b3ee2de' },
 ]);
 const TRIAL_GATEWAY = 'lk_subscription_booking_router_20260804';
 const TRIAL_PREVIEW = 'lk_subscription_price_preview_20260908_router';
@@ -41,7 +41,7 @@ const previewGuard = previewAnchor
   + "    continue;\n"
   + "  }\n";
 const evaluatorAnchor = "    if (Object.keys(residencyInput.lk1Policy).some(k=>residencyInput.lk1Policy[k]!==proof.rule[k])\n      || residencyInput.usage?.freeFirstEvent?.covered===true) throw Error();";
-const evaluatorGuard = "    if (Object.keys(residencyInput.lk1Policy).some(k=>residencyInput.lk1Policy[k]!==proof.rule[k])\n      || residencyInput.usage?.freeFirstEvent?.covered===true\n      || isResidencyTrialTrainingExercise(residencyInput.target)) throw Error();";
+const evaluatorGuard = "    if (Object.keys(residencyInput.lk1Policy).some(k=>residencyInput.lk1Policy[k]!==proof.rule[k])\n      || residencyInput.usage?.freeFirstEvent?.covered===true\n      || (residencyInput.target?.category==='GROUP_TRAINING' && isResidencyTrialTrainingExercise(residencyInput.target))) throw Error();";
 
 export function composeResidencyTrialExclusion(liveBytes) {
   const live = JSON.parse(liveBytes);

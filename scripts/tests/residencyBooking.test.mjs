@@ -56,6 +56,21 @@ test('the Residency evaluator refuses the first trial training while the ordinar
   assert.equal(control.benefit.finalPriceMinor,50000);
 });
 
+test('the trial direction does not suppress eligible games or tournaments',()=>{
+  for (const category of ['GAME','TOURNAMENT']) {
+    const i=input(category);
+    const expected=decide(input(category));
+    assert.equal(expected.eligible,true);
+    i.target.externalEventTypeId='viva:direction:3108:type:605';
+    i.target.directionId=3108;
+    i.residencyContext.context.policy.benefitRules.find(rule=>rule.category===category)
+      .externalEventTypeIds.push(i.target.externalEventTypeId);
+    const actual=decide(i);
+    assert.equal(actual.eligible,true);
+    assert.equal(actual.benefit.finalPriceMinor,expected.benefit.finalPriceMinor);
+  }
+});
+
 test('the Residency gateway refuses the first trial training before any context request is prepared',()=>{
   const source=fs.readFileSync(new URL('../nodered_residency_booking_nodes/gateway.js',import.meta.url),'utf8');
   const start=source.indexOf('const residencyEnsure =');
@@ -100,7 +115,7 @@ test('live Residency trial exclusion changes only the four reviewed function bod
   assert.ok(packet.candidate.find(node=>node.id==='lk_subscription_price_preview_20260908_router').func
     .includes("quote(id,'UNAVAILABLE',null,0,0,'RESIDENCY_TRIAL_TRAINING_EXCLUDED')"));
   for(const id of ['lk_subscription_managed_policy_20260820','lk_subscription_price_preview_20260908_evaluate'])
-    assert.ok(packet.candidate.find(node=>node.id===id).func.includes('|| isResidencyTrialTrainingExercise(residencyInput.target)'));
+    assert.ok(packet.candidate.find(node=>node.id===id).func.includes("residencyInput.target?.category==='GROUP_TRAINING' && isResidencyTrialTrainingExercise(residencyInput.target)"));
 });
 const testUuid = (number) => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 
