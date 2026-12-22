@@ -418,6 +418,15 @@ jobs:
         id: check_leave_generations
         run: npm run test:leave-generation-regressions
 
+      - name: Validate native LK1 terminal fence recovery
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+          R3_TEST_MONGO: mongodb://127.0.0.1:27017/?directConnection=true
+          R3_TEST_MONGO_REQUIRED: "1"
+        id: check_native_fence_recovery
+        run: node --test scripts/tests/r3NativeFenceRecovery.test.mjs
+
       - name: Rehearse daily guard repair on isolated Mongo replica set
         if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
         run: bash scripts/run_lk1_guard_repair_replica_tests.sh

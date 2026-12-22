@@ -32,8 +32,9 @@ function product(overrides = {}) {
   return {
     id: RESIDENCY_PRODUCT_ID, title: "Резидентство ПадлхАБ", cost: 79000, discountPrice: 79000,
     validityDays: 30, visits: 30, activationDays: 0, type: "GROUP", variant: "BY_VISITS", appliesTo: "BOOKING",
-    hasStudioLimitation: false, hasDirectionLimitation: false, hasTypeLimitation: true,
-    availableTypes: [{ id: 2572 }], hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false,
+    hasStudioLimitation: false, hasDirectionLimitation: true, hasTypeLimitation: true,
+    availableDirections: [{ id: 7291 }], availableTypes: [{ id: 839 }, { id: 2572 }],
+    hasDayLimitation: false, hasTimeRangeLimitation: false, hasDayTimeLimitation: false,
     ...overrides,
   };
 }
@@ -97,7 +98,10 @@ test("catalog validates the exact residency product and reads its current price"
 test("catalog fails closed on any changed product term", async () => {
   for (const change of [{ validityDays: 7 }, { visits: 1 }, { activationDays: 1 }, { type: "SINGLE" },
     { variant: "BY_TIME" }, { appliesTo: "CLASS" }, { hasStudioLimitation: true }, { hasTypeLimitation: false },
-    { availableTypes: [{ id: 2572 }, { id: 1 }] }, { availableTypes: [{ id: 1 }] }, { cost: 0 },
+    { hasDirectionLimitation: false }, { availableDirections: [{ id: 5280 }] },
+    { availableDirections: [{ id: 7291 }, { id: 5280 }] }, { availableDirections: [] },
+    { availableTypes: [{ id: 2572 }] }, { availableTypes: [{ id: 839 }] },
+    { availableTypes: [{ id: 839 }, { id: 2572 }, { id: 1 }] }, { cost: 0 },
     { discountPrice: 80000 }]) {
     const { ports } = build({ routes: { "/products/subscriptions/": () => response(product(change)) } });
     await assert.rejects(ports.catalog.read({ productId: RESIDENCY_PRODUCT_ID }), /RESIDENCY_PRODUCT_TERMS_MISMATCH/);

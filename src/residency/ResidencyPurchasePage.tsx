@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react';
 import { resumeCheckout, startCheckout } from '../components/subscription-storefront/zeroCheckoutMount';
-import { RESIDENCY_OFFER_KEY } from './residencyPurchase';
+import { residencyLegacyEntryHandover, RESIDENCY_OFFER_KEY } from './residencyPurchase';
 import '../components/subscription-storefront/storefront-auth-overlay.css';
 import './residency-purchase.css';
 
 /** The card click is the confirmation; page loads and bank returns only resume recovery. */
 export function ResidencyPurchasePage() {
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { resumeCheckout(RESIDENCY_OFFER_KEY); }, []);
+  useEffect(() => {
+    // Variant B sells residency only from /sub_hab: a legacy link hands over once,
+    // before any recovery read, and a bank return keeps resuming this attempt.
+    const handover = residencyLegacyEntryHandover(window.location.pathname, window.location.search);
+    if (handover && typeof window.location.replace === 'function') { window.location.replace(handover); return; }
+    resumeCheckout(RESIDENCY_OFFER_KEY);
+  }, []);
   return <main className="ph-residency-purchase">
     <article className="ph-residency-card" aria-labelledby="ph-residency-title">
       <h1 id="ph-residency-title" className="ph-residency-badge">
