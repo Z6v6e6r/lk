@@ -16,6 +16,6 @@ export function addClientCollectorGate(flow, { routeId, routeHash, responseId, p
   route.wires = [[id]];
   candidate.push({ id, type: 'function', z: route.z, name: 'Safe client diagnostics v1 intake', outputs: 2,
     wires: [[responseId], [persistenceId, ...debugIds]],
-    func: `if (msg.payload?.event !== "client_error") return [msg, msg];\ntry {\n  const safe = global.get("lkDiagnostics")?.clientEnvelope(msg.payload, msg);\n  return [msg, safe ? { payload: safe } : null];\n} catch { return [msg, null]; }` });
+    func: `if (msg.payload?.event !== "client_error" && msg.payload?.event !== "customer_step_v1") return [msg, msg];\ntry {\n  const safe = global.get("lkDiagnostics")?.clientEnvelope(msg.payload, msg);\n  return [msg, safe ? { payload: safe } : null];\n} catch { return [msg, null]; }` });
   return candidate;
 }

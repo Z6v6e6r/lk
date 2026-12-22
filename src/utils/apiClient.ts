@@ -37,7 +37,7 @@ import { invalidateSubscriptionSnapshot, readSubscriptionSnapshot, requestChange
 import { sanitizeSubscriptionSnapshot, sanitizeSubscriptionName } from "./subscriptionSnapshotData";
 import { readAuthToken } from "./authTokenStorage";
 import { RESIDENCY_PRODUCT_ID } from "../residency/residencyPurchase";
-import { trackClientError } from "./analytics";
+import { trackClientError, trackCustomerStep } from "./analytics";
 import { captureSplitLeaveInitiator } from "./splitLeaveDiagnostics";
 import { UUID } from "./errorDiagnosticsCore.mjs";
 import { gamePatchDiagnosticUrl } from "./gamePatchDiagnostics.mjs";
@@ -4307,14 +4307,25 @@ async function rawRequest<T>(
   const diagnosticAttempt = diagnosticContext ? ++diagnosticContext.attempt : 1;
   let diagnosticRoute = "UNKNOWN";
   try { diagnosticRoute = routeTemplate(new URL(fullUrl, window.location.href).pathname); } catch { /* unknown */ }
+  const observeStep = (step: string, reply?: Response) => {
+    try {
+      trackCustomerStep({ requestId: diagnosticRequestId, operationId: diagnosticContext?.logicalOperation,
+        attempt: diagnosticAttempt, step, route: diagnosticRoute, serverRequestId:
+          reply && /(?:^|,)\s*no-store(?:,|$)/i.test(reply.headers.get("Cache-Control") ?? "")
+            ? reply.headers.get("X-LK-Request-ID") : null });
+    } catch { /* A missing observer must never retry a purchase. */ }
+  };
   const requestDiagnostic = () => ({ requestId: diagnosticRequestId, logicalOperation: diagnosticContext?.logicalOperation,
     attempt: diagnosticAttempt, routeTemplate: diagnosticRoute, method: fetchOptions.method ?? "GET",
     durationMs: performance.now() - requestStarted, abortCause: abortCause(fetchOptions.signal),
     callerBuild: callerBuild(), correlationAttached, stage: "api_request" });
 
+  observeStep("STARTED");
   try {
     response = await fetch(fullUrl, { ...fetchOptions, headers });
+    observeStep(response.status >= 500 ? "TECHNICAL" : "RESPONSE", response);
   } catch (err) {
+    observeStep("OUTCOME_UNKNOWN");
     if (changesSubscriptions) invalidateSubscriptionSnapshot();
     const idlePaused = isLkIdleRequestPausedError(err);
     if (!idlePaused) {

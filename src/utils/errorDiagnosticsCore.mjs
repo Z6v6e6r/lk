@@ -1,4 +1,5 @@
 // Shared by the browser, Node-RED observer and offline collector. No arbitrary text fields.
+export { customerStep } from "./customerSteps.mjs";
 export const SCHEMA_VERSION = 1;
 export const UUID = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
 const hash = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;

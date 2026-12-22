@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { createDiagnosticBudget } from "./diagnosticBudget.mjs";
 import { clientDiagnostic } from "./errorDiagnostics";
-import { sanitizeEvent } from "./errorDiagnosticsCore.mjs";
+import { customerStep, sanitizeEvent } from "./errorDiagnosticsCore.mjs";
 import { SERV2, SERV2_FALLBACK, TENANT_KEY } from "../consts/api_config";
 import {
   identifyFirebaseAnalyticsUser,
@@ -100,6 +100,7 @@ let lastClickSignature = "";
 let lastClickAt = 0;
 let pendingFlush: Promise<void> | null = null;
 let widgetOpenTracked = false;
+const stepBudget = createDiagnosticBudget(60);
 const clientErrorBudget = createDiagnosticBudget(120);
 const clientTransportBudget = createDiagnosticBudget(180);
 let clientSuppressionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -558,6 +559,22 @@ export function identifyAnalyticsUser(payload: IdentifyAnalyticsUserPayload) {
   if (!changed) return;
   userContext = nextContext;
   saveUserContext();
+}
+
+// Only enable after the collector gate has been installed. No offline queue or identity envelope.
+export function trackCustomerStep(input: Record<string, unknown>) {
+  try {
+    if (import.meta.env.VITE_CUSTOMER_STEPS !== "1" || ANALYTICS_DISABLED ||
+        isLkIdleRequestPaused() || isAnalyticsTemporarilyDisabled()) return;
+    const channel = import.meta.env.VITE_CUSTOMER_SURFACE === "WIDGET" ? "WIDGET" : "LK1";
+    const payload = customerStep({ ...input, channel });
+    if (!payload || !stepBudget.admit(performance.now(), "stage")) return;
+    const [endpoint] = resolveAnalyticsEndpoints();
+    if (!endpoint) return;
+    void fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+      credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", keepalive: true,
+      body: JSON.stringify({ event: "customer_step_v1", payload }) }).catch(() => undefined);
+  } catch { /* The business request is independent of telemetry. */ }
 }
 
 // Keep price timing independent of Firebase identity, userContext, URLs and the offline queue.
