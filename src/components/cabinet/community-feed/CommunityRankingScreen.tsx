@@ -418,7 +418,7 @@ export function CommunityRankingScreen({
             ) : rows.length === 0 ? (
               <div className="community-empty-note">
                 {showOfficialLeague
-                  ? "За выбранный период пока нет подтверждённых результатов турниров «Время на друзей»."
+                  ? "За выбранный период пока нет подтверждённых результатов турниров формата Лига «Время на друзей»."
                   : "Для выбранного типа рейтинга данных пока нет."}
               </div>
             ) : filteredRows.length === 0 ? (

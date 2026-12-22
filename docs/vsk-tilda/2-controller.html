@@ -80,12 +80,12 @@
     if (ready) {
       text('[data-vsk-benefit="minutes"]', s.dailyMinutes === 60 ? '1 час в день включён: создание или участие в игре' : s.dailyMinutes + ' минут игры в день включено');
       text('[data-vsk-benefit="game"]', 'Скидка ' + s.gameDiscountPercent + '% на создание / участие в игре');
-      text('[data-vsk-benefit="event"]', 'Скидка ' + s.eventDiscountPercent + '% на турниры, групповые тренировки и «Время на друзей»');
+      text('[data-vsk-benefit="event"]', 'Скидка ' + s.eventDiscountPercent + '% на турниры, групповые тренировки и события формата Лига «Время на друзей»');
       text('[data-vsk-benefit="bookings"]', 'До ' + s.activeBookingsLimit + ' активных записей');
     } else {
       text('[data-vsk-benefit="minutes"]', 'Игровое время по подписке');
       text('[data-vsk-benefit="game"]', 'Специальные условия на игры');
-      text('[data-vsk-benefit="event"]', 'Турниры, тренировки и «Время на друзей»');
+      text('[data-vsk-benefit="event"]', 'Турниры, тренировки и события формата Лига «Время на друзей»');
       text('[data-vsk-benefit="bookings"]', 'Управление своими записями');
     }
     var price = one('[data-vsk-price]');
