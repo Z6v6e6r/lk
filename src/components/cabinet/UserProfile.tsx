@@ -120,6 +120,8 @@ export function UserProfile({ profile, openEditForm, onAvatarClick, shareOffer, 
   const numericLevelRaw = getCustomFieldValue(profile, CUSTOM_FIELD_IDS.lkPadelLevelNumeric);
   const numericLevel = parseNumericLevel(numericLevelRaw ?? undefined);
   const letterGrade = numericLevel != null ? getLetterGrade(numericLevel) : null;
+  const levelMessage = profile.level?.status === "CONFLICT" ? "Требуется сверка уровня"
+    : profile.level?.status === "UNAVAILABLE" ? "Уровень недоступен" : null;
   const gradeKey = letterGrade && isLevelGrade(letterGrade) ? letterGrade : null;
   const ringRadius = 27;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -248,12 +250,12 @@ export function UserProfile({ profile, openEditForm, onAvatarClick, shareOffer, 
                 ) : (
                   <div className="cab-avatar cab-avatar--fallback">{initials || "?"}</div>
                 )}
-                <div className="cab-avatar-badge" style={badgeStyle}>{letterGrade || "—"}</div>
+                <div className="cab-avatar-badge" title={levelMessage || letterGrade || "Уровень не определён"} style={badgeStyle}>
+                  {letterGrade || "—"}
+                </div>
               </div>
             </button>
-
           </div>
-
         </div>
         <div className="cab-user-info">
           <div className="cab-user-topline">
@@ -284,6 +286,7 @@ export function UserProfile({ profile, openEditForm, onAvatarClick, shareOffer, 
               </span>
             </div>
           </div>
+          {levelMessage && <span className="cab-avatar-level-status" role="status">{levelMessage}</span>}
         </div>
       </div>
 

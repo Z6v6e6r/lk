@@ -88,7 +88,7 @@ export function CommunityTableScreen({
                         {isCurrentUser ? <span className="community-ranking-you">Вы</span> : null}
                       </div>
                       <div className="community-member-meta">
-                        {member.levelLabel} • {formatScoreDisplay(member.levelScore)} • {getCommunityRoleLabel(member.role)}
+                        {member.levelScore >= 1 ? `${member.levelLabel} • ${formatScoreDisplay(member.levelScore)}` : "—"} • {getCommunityRoleLabel(member.role)}
                       </div>
                     </div>
                   </div>

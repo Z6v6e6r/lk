@@ -1,3 +1,4 @@
+import { resolveSubscriptionCategoryDailyLimitCategoryFromEvent } from "../../src/utils/subscriptionCategoryDailyLimit.ts";
 import { isKidsAcademyTraining } from "../../src/utils/kidsTrainingSubscriptions.ts";
 import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { isSpanishTrainingExercise } from "../lib/spanishTrainingExclusion.mjs";
@@ -20,6 +21,8 @@ const compiled = ts.transpileModule(entry.getText(source).replace(/^export /, ''
 async function invoke(params, response = { error: { status: 503, message: 'Fixture unavailable' }, status: 503 }, enabled = true) {
   const calls = []; let closed = false;
   const dependencies = { ...helpers, isSpanishTrainingExercise, oneTimeTournamentDirection, isKidsAcademyTraining,
+    resolveSubscriptionCategoryDailyLimitCategoryFromEvent,
+    PHAB_API_BASE: 'https://cup.example.test', tournamentCheckoutRetryKeys: new Map(),
     TRIAL_GROUP_CHECKOUT_ENABLED: enabled,
     API_BASE: 'https://viva.example.test', TENANT_KEY: 'fixture',
     getServ2Origin: () => 'https://lk.example.test',
@@ -148,6 +151,7 @@ test('Spanish individual/split training preserves one-time checkout and its sepa
 
 test('child tournament rejects stale subscription purchases and forwards a one-time promo', async () => {
   const target = params(false);
+  target.checkoutContext = 'tournament';
   target.exercise.direction = { id: 7108 };
   target.promoCode = 'FIXTURE-PROMO';
   for (const staleProduct of [{ source: 'subscription' }, { isCustomTournamentEnergy: true }]) {
@@ -157,12 +161,14 @@ test('child tournament rejects stale subscription purchases and forwards a one-t
   }
   const { calls } = await invoke(target, { error: { status: 400, message: "Fixture validation" }, status: 400 });
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /\/transactions$/);
-  assert.deepEqual(JSON.parse(calls[0].options.body), { fixtureTransaction: true, promoCode: 'FIXTURE-PROMO' });
+  assert.equal(calls[0].url, 'https://cup.example.test/tournaments/fixture-event/checkout');
+  assert.equal(calls[0].options.retries, 0);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { productId: target.product.id, source: 'one-time', promoCode: 'FIXTURE-PROMO', successUrl: null, failUrl: null });
 });
 
 test('New Year direction rejects visits, stale prices and promo codes before checkout', async () => {
   const target = params(false);
+  target.checkoutContext = 'tournament';
   target.exercise = { direction: { id: 7583 }, type: { id: 839 } };
   for (const override of [{ source: 'subscription' }, { source: 'client-subscription' }, { source: 'client-one-time' },
     { type: 'SUBSCRIPTION' }, { isCustomTournamentEnergy: true }, { discountAmount: 500 },
@@ -177,6 +183,7 @@ test('New Year direction rejects visits, stale prices and promo codes before che
   assert.deepEqual(promo.calls, []);
   const { calls } = await invoke(target, { error: { status: 400, message: 'Fixture validation' }, status: 400 });
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /\/transactions$/);
-  assert.deepEqual(JSON.parse(calls[0].options.body), { fixtureTransaction: true });
+  assert.equal(calls[0].url, 'https://cup.example.test/tournaments/fixture-event/checkout');
+  assert.equal(calls[0].options.retries, 0);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { productId: target.product.id, source: 'one-time', promoCode: null, successUrl: null, failUrl: null });
 });

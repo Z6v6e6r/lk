@@ -1,6 +1,23 @@
 // Port seven goes to the existing sales collection, then the acknowledgement node.
 function dcrHandleStorefrontClosure(msg, ctx, transaction, now, respond) {
   const unknown = () => respond(409,{ok:false,code:'CHECKOUT_CLOSURE_UNCONFIRMED'});
+  const activeProof = () => respond(200,{ok:true,directCheckoutActive:{
+    version:5,productId:ctx.productId,transactionId:ctx.transactionId,amountMinor:ctx.amountMinor,
+    ...(ctx.paymentRef ? {paymentRef:ctx.paymentRef} : {}),
+    state:'PROVIDER_CARD_ACTIVE_UNPAID',paid:false,paymentUrl:transaction.cardPaymentInfo.paymentUrl,
+    expiresAt:transaction.paymentDueDate,verifiedAt:new Date(now).toISOString(),
+  }});
+  const operation = ctx.monthlyOwnerOperation;
+  if (operation) {
+    // This branch can reveal the original link. Only the aggregate owner can close the hold.
+    return ctx.action === 'resume' && !ctx.closeClaim && !dcrCancelEnabled()
+      && operation.clientId === ctx.actor.id && operation.phone === ctx.actor.phone
+      && operation.sum === transaction.sum && operation.discount === transaction.discount && operation.method === transaction.paymentMethod
+      && operation.paymentUrl === transaction.cardPaymentInfo?.paymentUrl
+      && Date.parse(operation.expiresAt) === Date.parse(transaction.paymentDueDate)
+      && dcrUnpaidInvoice(transaction,ctx.actor,now,ctx.productId,true,true,ctx.amountMinor)
+      ? activeProof() : unknown();
+  }
   const row = ctx.monthlySale;
   if (ctx.paymentRef && (!dcrMonthlyRow(row, ctx) || row.clientId != null && row.clientId !== ctx.actor.id
     || dcrPhone(row.clientPhone) !== ctx.actor.phone || Date.parse(row.expiresAt) !== Date.parse(transaction.paymentDueDate)
@@ -57,12 +74,7 @@ function dcrHandleStorefrontClosure(msg, ctx, transaction, now, respond) {
     version:5,productId:ctx.productId,transactionId:ctx.transactionId,amountMinor:ctx.amountMinor,
     ...(ctx.paymentRef ? {paymentRef:ctx.paymentRef} : {}),verifiedAt,
   }});
-  if (active && ctx.action === 'resume') return respond(200,{ok:true,directCheckoutActive:{
-    version:5,productId:ctx.productId,transactionId:ctx.transactionId,amountMinor:ctx.amountMinor,
-    ...(ctx.paymentRef ? {paymentRef:ctx.paymentRef} : {}),
-    state:'PROVIDER_CARD_ACTIVE_UNPAID',paid:false,paymentUrl:transaction.cardPaymentInfo.paymentUrl,
-    expiresAt:transaction.paymentDueDate,verifiedAt,
-  }});
+  if (active && ctx.action === 'resume') return activeProof();
   if (!active || ctx.action !== 'cancel' || !dcrCancelEnabled()) return unknown();
   if (transaction.paymentMethod !== 'WIDGET') return respond(200,{ok:true,checkoutCancellationUnavailable:{
     version:5,productId:ctx.productId,transactionId:ctx.transactionId,amountMinor:ctx.amountMinor,paymentRef:ctx.paymentRef,verifiedAt,

@@ -158,3 +158,45 @@ cancellations or unconfirmed writes. Drain in-flight callbacks before any
 switch. Restore the previous graph, selector and worker together only after
 reconciling pending jobs. Never reverse completed releases or repeat a provider
 cancellation as part of rollback.
+
+## Zavidovo full-court reconciliation on 147
+
+The cabinet checks up to four known cancellations on a refresh. A booking absent
+from that player's loaded history may never reach the interactive route.
+The LK1 operations team also runs a separate systemd timer for Zavidovo self-paid
+games. No widget, Node-RED graph or unpaid-cancellation worker replacement is
+needed. The opening cohort and subsequent schedule bookings from the last seven
+days onward are queried for this studio only. The worker examines at most twelve
+candidates per tick and rotates its local offset. The interval is five minutes
+after a run completes. The next run can pick up late provider evidence.
+
+Only an exact cancelled booking, a matching current exercise, a complete roster
+without active replacements and terminal invoice evidence can archive a game.
+A transferred paid slot also requires the original payment claim. Retain the
+original slot and payment history. An expired or cancelled rejection with no
+money evidence can close a pending draft. A paid game requires one completed
+full refund. Ambiguous, discounted, partially refunded and unmatched cases are
+left for review. The only write is a majority-journaled full-document CAS on
+lk_games with a revision increment, CANCELLED, archived and the existing
+cancellation proof extended with paymentOutcome. Never retry a lost write
+inside a run. Re-read the full target and fail on a mismatch. Viva reads and
+the local update are not one transaction.
+
+Deploy an immutable release at /opt/lk1-zavidovo-sync/current using the merged
+scripts/zavidovo_sync files, their imported libraries and src/utils/zavidovoBooking.ts.
+Use the verified MongoDB driver from the installed LK1 worker and Node 22 with
+type stripping. Keep the existing service binding digest and pin the SHA256 of
+the reviewed games Mongo URI locally as ZAVIDOVO_MONGO_SHA256 in root-only
+source.env. Obtain credentials only in memory. Validate the service and timer
+with systemd-analyze, then run the default --shadow first. Under the same file
+lock, --batch requires three reviewed document fingerprints and reports success
+only for two full refunds and one expired rejection. Verify all three against
+the protected preimage and run shadow again before enabling the timer. No
+provider writes, notifications, payment confirmation or credit return are part
+of reconciliation.
+
+On binding drift, unknown writes, unexpected counts or conflicting evidence,
+inspect the service exit and aggregate counts. Stop future runs with
+`systemctl disable --now lk1-zavidovo-sync.timer` and let the active oneshot
+finish. Check the saved preimage and current Viva state before any separately
+authorized data correction. Disabling the timer does not revert past updates.

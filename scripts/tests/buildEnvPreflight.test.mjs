@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   REQUIRED_BUILD_ENV_KEYS,
+  RELEASE_FEATURES, releaseFeatures,
   releaseArtifactNames,
   validateBuildEnv,
   validateBundleRuntimeConfig,
@@ -76,11 +77,11 @@ test("accepts root bundles carrying every channel runtime marker", () => {
   ].join(";");
 
   assert.deepEqual(
-    validateBundleRuntimeConfig(`lk-runtime-config-v1:prod;${runtimeAuditFields}`, "bundle.js"),
+    validateBundleRuntimeConfig(`lk-runtime-config-v1:prod;${runtimeAuditFields};${releaseFeatures("bundle.js").join(";")}`, "bundle.js"),
     [],
   );
   assert.deepEqual(
-    validateBundleRuntimeConfig(`lk-runtime-config-v1:dev;${runtimeAuditFields}`, "bundle-dev.js"),
+    validateBundleRuntimeConfig(`lk-runtime-config-v1:dev;${runtimeAuditFields};${releaseFeatures("bundle.js").join(";")}`, "bundle-dev.js"),
     [],
   );
 });
@@ -164,4 +165,22 @@ test("the built tournament widget includes the Residency quote and payment recov
   for (const marker of ["fpr-v5-", "fprV5QuoteDigest", "resume-payment", "Резидентство"]) {
     assert.ok(entry.code.includes(marker), "Missing tournament payment path in main build: " + marker);
   }
+});
+
+test("every protected bundle rejects loss of a single feature on either channel", () => {
+  for (const [file, markers] of Object.entries(RELEASE_FEATURES)) {
+    for (const name of [file, file.replace(".js", "-dev.js")]) {
+      for (const lost of markers) {
+        const source = markers.filter(marker => marker !== lost).join(";");
+        assert.ok(validateBundleRuntimeConfig(source, name).some(error => error.endsWith("marker " + lost)), name + " " + lost);
+      }
+    }
+  }
+});
+
+test('a tournament elsewhere in the script cannot mask the training-only purchase notice', () => {
+  const marker = 'После активации вернитесь к турниру и проверьте цену.';
+  const source = releaseFeatures('tournament-signup.js').join(';')
+    .replace(marker, 'К турниру;После активации вернитесь к тренировке и проверьте цену.');
+  assert.ok(validateBundleRuntimeConfig(source, 'tournament-signup.js').some(error => error.endsWith(marker)));
 });

@@ -3,7 +3,7 @@ import { createTimeForFriendsLeagueSourceVerifier, rotateLeagueVerificationOrder
 import { runRatingTransaction } from "./lib/ratingTransaction.mjs";
 import { recoverStationMessageOutbox } from './lib/stationMessageOwner.mjs';
 import { processCommunityPolicies } from './lib/communityPolicyProjection.mjs';
-import { readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, processFprProjectionOutbox } from './lib/fprLevelLedger.mjs';
+import { fprLevelHash, readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, processFprProjectionOutbox } from './lib/fprLevelLedger.mjs';
 import { readFprLevelIdentityHistory } from "./lib/fprLevelIdentity.mjs";
 import { withRatingDataLock } from "./lib/ratingDataLock.mjs";
 import crypto from "node:crypto";
@@ -513,7 +513,16 @@ export async function processTournamentLedger(db, { sinceIso, notBeforeIso, nowI
       { "summary.finishedAt": { $gte: since } },
     ],
   }).toArray();
-  tournaments.sort((left, right) => (
+  const candidates = tournaments.filter((tournament) => {
+    const id = resolveTournamentId(tournament);
+    return id && tournament.tournamentType !== 'fpr_6x25' && !excludedTournamentIds.has(id)
+      && (asArray(tournament.startRatingChanges).length || asArray(tournament.standings).length);
+  });
+  if (!candidates.length) return {
+    scanned: tournaments.length, eventsPlanned: 0, finalized: 0, reopened: 0, startOverrides: 0,
+    skippedBeforeCutover: 0, annulled: 0, playersProjected: 0, statesChanged: 0,
+  };
+  candidates.sort((left, right) => (
     Date.parse(resolveTournamentFinishedAt(left) || left?.updatedAt || "")
     - Date.parse(resolveTournamentFinishedAt(right) || right?.updatedAt || "")
   ));
@@ -536,12 +545,10 @@ export async function processTournamentLedger(db, { sinceIso, notBeforeIso, nowI
   let skippedBeforeCutover = 0;
   let annulled = 0;
 
-  for (const tournament of tournaments) {
+  for (const tournament of candidates) {
     const tournamentId = resolveTournamentId(tournament);
-    if (tournament.tournamentType === 'fpr_6x25' || excludedTournamentIds.has(tournamentId)) continue;
     const finishedAt = resolveTournamentFinishedAt(tournament);
     const changedAt = toIso(tournament.updatedAt, nowIso);
-    if (!tournamentId) continue;
     const final = isTournamentFinalized(tournament) && finishedAt;
     for (const startChange of asArray(tournament.startRatingChanges)) {
       const occurredAt = toIso(startChange?.occurredAt);
@@ -707,6 +714,54 @@ export async function processTournamentLedger(db, { sinceIso, notBeforeIso, nowI
     playersProjected: projections.length,
     statesChanged: projections.filter((item) => item.changed).length,
   };
+}
+
+function fingerprintFprSources(context) {
+  return fprLevelHash({
+    selected: [...context.selected].sort(([left], [right]) => left.localeCompare(right)),
+    protocols: context.protocols.map(fprLevelHash).sort(),
+    legacy: context.legacy.map(fprLevelHash).sort(),
+    protectedIds: [...context.protectedIds].sort(),
+    ambiguous: [...context.ambiguous].sort(),
+  });
+}
+
+export async function processTournamentRatingLedgers(db, client, options, withDataLock) {
+  const { config, sinceIso, notBeforeIso, nowIso, dryRun, mode } = options;
+  let noOpPreview;
+  if (!dryRun && config.enabled && mode === "incremental") {
+    const startedAt = new Date();
+    // Leave time in the worker watchdog for the authoritative apply on a changed input.
+    const noWritePreviewSignal = AbortSignal.timeout(240_000);
+    try {
+      const context = await loadFprLevelContext(db, config);
+      const result = await processFprLevelLedger(db, client, { context, config, nowIso, dryRun: true, noWritePreviewSignal });
+      if (result?.events === 0 && result.changed === 0 && result.projections === 0
+        && result.resultsProjection.updated === 0 && result.resultsProjection.sourceChanged === 0) {
+        noOpPreview = { fingerprint: fingerprintFprSources(context), result, startedAt };
+      }
+    } catch {
+      // Re-run inside the original lock so only the authoritative pass can fail the job.
+    }
+  }
+
+  return withDataLock(async () => {
+    const context = await loadFprLevelContext(db, config);
+    const ledger = await processTournamentLedger(db, {
+      sinceIso, notBeforeIso, nowIso, dryRun, excludedTournamentIds: context.protectedIds,
+    });
+    // The preview can only suppress a pass that planned no writes. Every actual
+    // FPR write still uses a fresh plan, with legacy and FPR ownership serialized.
+    const reuseNoOp = noOpPreview && ledger.playersProjected === 0
+      && noOpPreview.fingerprint === fingerprintFprSources(context)
+      && !await db.collection(PLAYER_RATING_COLLECTIONS.state).findOne({
+        $or: [{ updatedAt: { $gte: noOpPreview.startedAt.toISOString() } }, { updatedAt: { $gte: noOpPreview.startedAt } }],
+      }, { projection: { _id: 1 } });
+    const fprLedger = reuseNoOp
+      ? noOpPreview.result
+      : await processFprLevelLedger(db, client, { context, config, nowIso, dryRun });
+    return { ledger, fprLedger };
+  });
 }
 
 export async function processTimeForFriendsAutoEnrollments(db, {
@@ -1292,18 +1347,14 @@ async function runWorker() {
       });
     }
     const fprConfig = readFprLevelActivation();
-    const { ledger, fprLedger } = await withDataLock(async () => {
-      const fprContext = await loadFprLevelContext(db, fprConfig);
-      const ledger = await processTournamentLedger(db, {
-        sinceIso: mode === "full" ? notBeforeIso : overlapStart,
-        notBeforeIso,
-        nowIso: startedAt,
-        dryRun,
-        excludedTournamentIds: fprContext.protectedIds,
-      });
-      const fprLedger = await processFprLevelLedger(db, client, { context: fprContext, config: fprConfig, nowIso: startedAt, dryRun });
-      return { ledger, fprLedger };
-    });
+    const { ledger, fprLedger } = await processTournamentRatingLedgers(db, client, {
+      sinceIso: mode === "full" ? notBeforeIso : overlapStart,
+      notBeforeIso,
+      nowIso: startedAt,
+      dryRun,
+      config: fprConfig,
+      mode,
+    }, withDataLock);
     const communityPolicies = await processCommunityPolicies(db, { sinceIso: mode === 'full' ? notBeforeIso : overlapStart, nowIso: startedAt, dryRun });
     const stationMessages = await recoverStationMessageOutbox(db, { dryRun, maxCommunities: 50, maxMessages: 100, deadlineMs: 10000 });
     const timeForFriendsEnrollment = await processTimeForFriendsAutoEnrollments(db, {

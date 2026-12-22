@@ -1,5 +1,14 @@
-import type { PadelGamePlayer } from "../../utils/apiClient";
+import type { PadelGamePlayer, PadelGameRecord } from "../../utils/apiClient";
 import { projectPartnerVivaRoster } from "../../utils/partnerRosterProjection.ts";
+
+// Only the payment confirmation command can change a pending schedule game.
+// A conflict refresh may return the same version as a new object.
+export function backgroundRosterWriteKey(
+  game: Pick<PadelGameRecord, "id" | "metadata" | "status" | "revision" | "updatedAt">,
+): string | null {
+  if (game.metadata?.schedulePaymentVersion === 1 && game.status === "PAYMENT_PENDING") return null;
+  return JSON.stringify([game.id, game.status, game.revision, game.updatedAt]);
+}
 
 type ComparableRosterPlayer = Pick<PadelGamePlayer, "id" | "phone" | "name"> | null | undefined;
 

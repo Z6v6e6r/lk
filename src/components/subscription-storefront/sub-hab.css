@@ -143,3 +143,29 @@
     margin-inline: -10px;
   }
 }
+
+/* The supplied weekly logo includes transparent margins around its 628 × 99 mark. */
+[data-layout='sub-hab'] .subscription-card:has([data-ph-buy='ra-boost']) .subscription-card__art {
+  height: 41px;
+  margin: -11px 0 -8px -8px;
+}
+
+/* Event links split the weekly and monthly offers into single-period cards. */
+[data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) .subscription-card__price-row {
+  min-block-size: 0;
+}
+
+@container subscription-storefront (min-width: 1080px) {
+  [data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) {
+    justify-content: center;
+  }
+
+  [data-layout='sub-hab'] .subscription-plan-rail:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) .subscription-plan-rail__item {
+    flex: 1 1 0;
+    max-width: 480px;
+  }
+
+  [data-layout='sub-hab'] .subscription-offer-section:has([data-plan-id='ra-boost']):not(:has([data-plan-id='residency'])) .subscription-plan-switcher {
+    display: none;
+  }
+}

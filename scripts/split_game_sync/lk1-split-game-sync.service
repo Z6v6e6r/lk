@@ -1,0 +1,21 @@
+[Unit]
+Description=Reconcile selected split games with Viva
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/lk1-split-game-sync/current
+EnvironmentFile=/etc/padlhub/lk1-unpaid-cancel.env
+EnvironmentFile=/opt/lk1-split-game-sync/current/source.env
+ExecStart=/usr/bin/flock -n /var/lib/lk1-split-game-sync/run.lock /usr/local/bin/node scripts/split_game_sync/run.mjs --sync
+StateDirectory=lk1-split-game-sync
+StateDirectoryMode=0700
+TimeoutStartSec=180
+Restart=no
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+LimitCORE=0
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

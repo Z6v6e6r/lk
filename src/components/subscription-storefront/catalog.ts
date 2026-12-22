@@ -3,7 +3,7 @@ import type { SubscriptionPlanView } from './model';
 export const storefrontPlanKeys = ['friendship', 'ra', 'academy', 'energy5'] as const;
 export type StorefrontPlanKey = typeof storefrontPlanKeys[number];
 
-/** The training CTA opens the two plans that include group training benefits. */
+/** Legacy links have a separate checkout contract outside the sub_hab catalogue. */
 export function storefrontPlanKeysForSearch(search: string): readonly StorefrontPlanKey[] {
   return new URLSearchParams(search).get('plans') === 'ra,academy'
     ? ['ra', 'academy']
@@ -16,6 +16,30 @@ export function isSubHabCatalogue(pathname: string, search: string): boolean {
     && params.get('plans') !== 'ra,academy'
     && normalizeStorefrontVariant(params.get('variant')) !== ATLANTY_VARIANT
     && !params.has('offer') && !params.has('offerKey');
+}
+
+// Filter existing offers only. The URL must never supply a price, product ID or eligibility.
+export function eventStorefrontPlans(
+  search: string, boost: SubscriptionPlanView, counters: readonly SubscriptionPlanView[],
+): SubscriptionPlanView[] | null {
+  const filter = new URLSearchParams(search).get('plans');
+  const league = filter === 'ra-boost,ra,friendship-two-hours';
+  if (!league && filter !== 'ra-boost,ra') return null;
+
+  const plans = [boost, ...counters.filter(plan => plan.id === 'ra')];
+  const friendship = counters.find(plan => plan.id === 'friendship');
+  const twoHours = friendship?.billingOptions.find(option => option.id === 'monthly-two-hours');
+  if (league && friendship && twoHours) {
+    plans.push({
+      ...friendship, label: 'Дружба 2.0', shortLabel: 'Дружба 2.0', artUrl: undefined,
+      initialBillingOptionId: twoHours.id, billingOptions: [twoHours],
+    });
+  }
+  return plans;
+}
+
+export function holdMonthlyFriendship(pathname: string, hold = import.meta.env?.VITE_SUB_HAB_HOLD_MONTHLY_FRIENDSHIP === 'true'): boolean {
+  return hold && (pathname === '/sub_hab' || pathname === '/sub_hab/');
 }
 
 export const RA_BOOST_PRICE_MINOR = 880000;
@@ -100,20 +124,19 @@ export function subHabAdditionalPlans(
         priceMinor: canBuyRaBoost ? prices.raBoostCheckout : null,
         informationalPriceMinor: prices.raBoost ?? undefined,
         ctaDisabled: !canBuyRaBoost,
-        ctaLabel: canBuyRaBoost ? 'Купить РАбуста' : 'Пока недоступно',
-        statusMessage: 'Условия подписки «РА» на 7 дней',
+        ctaLabel: canBuyRaBoost ? 'Оформить подписку' : 'Пока недоступно',
       }],
     },
   ];
 }
 
 export function subHabCataloguePlans(
-  prices: SubHabPrices,
-  raBenefits: SubscriptionPlanView['benefitGroups'],
+  resident: SubscriptionPlanView,
+  boost: SubscriptionPlanView,
   counterPlans: readonly SubscriptionPlanView[],
 ): SubscriptionPlanView[] {
   return [
-    ...subHabAdditionalPlans(prices, raBenefits),
+    resident, boost,
     ...counterPlans.filter(plan => plan.id === 'ra'),
     ...counterPlans.filter(plan => plan.id === 'energy5').map(plan => ({
       ...plan, shortLabel: 'Энергия 5', tagTone: '#747178', ctaLabel: 'Оформить абонемент',
@@ -140,6 +163,13 @@ export function billingFromStatus(status: StorefrontStatus): SubscriptionPlanVie
       progress: { current: Math.max(0, status.remainingCount), total: status.totalLimit, label: 'Доступно' },
     } : {}),
   }];
+}
+
+// A missing RA tariff must not hide an invoice the player already owns.
+export function monthlyCardOptions(key: string, status: StorefrontStatus | undefined, subHab: boolean, period: string) {
+  const options = status ? billingFromStatus(status) : [];
+  if (status && !(subHab && key === 'ra' && !options.length)) return options;
+  return [{ id: 'monthly', label: period, priceMinor: null, ...(subHab ? { priceSuffix: '/ 30 дней' } : {}) }];
 }
 
 export function canContinue(status: StorefrontStatus, stale = false): boolean {
@@ -329,10 +359,10 @@ export function scopedStorefrontStatuses<T extends StorefrontStatus>(statuses: T
     : status.counterKey !== 'network_friendship' && status.counterKey !== 'friendship_two_hours');
 }
 
-// Open by link once product, merchant and paid-entitlement rules are verified.
+// Available only on the dedicated corporate page. No general catalogue or fast purchase.
 export const TRK_LETO_OFFER = {
   key: 'trk-leto', label: 'Дружба.Лето', billingOptionId: 'monthly',
-  productId: '906e163f-52c3-442d-9054-6466fe2f4d34', priceMinor: 680000, saleEnabled: false,
+  productId: '906e163f-52c3-442d-9054-6466fe2f4d34', priceMinor: 680000, saleEnabled: true,
 } as const;
 
 /** Exact monthly corporate product; annual VSK is intentionally unavailable. */

@@ -316,9 +316,10 @@ export function assertFprPlanIdentityDisjoint(plans) {
 }
 
 /** Publish display-only tournament levels from settled ledger events. Sports fields are never written. */
-export async function projectFprLevelResults(db, context, nowIso, dryRun) {
+export async function projectFprLevelResults(db, context, nowIso, dryRun, signal) {
   const result = { scanned: context.selected.size, updated: 0, sourceChanged: 0 };
   for (const [sourceId, source] of context.selected) {
+    signal?.throwIfAborted();
     const document = source.document, state = document.params.fpr6x25;
     const events = await db.collection('rating_events').find({ 'source.domain': 'TOURNAMENT',
       'source.sourceId': sourceId, 'source.fprProtocolId': document.tournamentId, 'source.applyToState': { $ne: false } }, { maxTimeMS: 30000 }).limit(20001).toArray();
@@ -358,21 +359,34 @@ export async function projectFprLevelResults(db, context, nowIso, dryRun) {
   return result;
 }
 
-export async function processFprLevelLedger(db, client, { context, config, nowIso, dryRun }) {
+export async function processFprLevelLedger(db, client, { context, config, nowIso, dryRun, noWritePreviewSignal }) {
   if (!config.enabled) return { enabled: false, events: 0, players: 0, ambiguous: context.ambiguous.length };
+  if (noWritePreviewSignal && !dryRun) throw new Error('FPR_LEVEL_NO_WRITE_PREVIEW_REQUIRES_DRY_RUN');
+  noWritePreviewSignal?.throwIfAborted();
   const existing = await db.collection('rating_events').find({ 'source.fprProtocolId': { $exists: true } }, { projection: { 'player.clientId': 1 } }).limit(20001).toArray();
   if (existing.length > 20000) throw new Error('FPR_LEVEL_EXISTING_EVENT_CAP');
   const playerIds = unique([...context.ratings.values()].flatMap(r => r.standings.filter(p => p.ratedMatches > 0).map(p => p.id))
     .concat(existing.map(e => e.player?.clientId))).sort();
   const totals = { enabled: true, players: playerIds.length, events: 0, changed: 0, projections: 0, ambiguous: context.ambiguous.length };
   const plans = [];
-  for (const id of playerIds) plans.push(await buildFprPlayerPlan(db, id, context, nowIso));
+  for (const id of playerIds) {
+    noWritePreviewSignal?.throwIfAborted();
+    const plan = await buildFprPlayerPlan(db, id, context, nowIso);
+    if (noWritePreviewSignal && plan.events.length) return null;
+    plans.push(plan);
+  }
   assertFprPlanIdentityDisjoint(plans);
   for (const plan of plans) {
     if (dryRun) { totals.events += plan.events.length; totals.changed += Number(!!plan.next && (!plan.current || plan.next.ratingNumeric !== plan.current.ratingNumeric)); totals.projections += Number(!!plan.outbox); }
-    else { const result = await applyFprPlayerPlan(db, client, plan.clientId, context, nowIso, plan.fingerprint); totals.events += result.events; totals.changed += Number(result.changed); totals.projections += Number(!!result.projection); }
+    else if (plan.events.length) {
+      const result = await applyFprPlayerPlan(db, client, plan.clientId, context, nowIso, plan.fingerprint);
+      totals.events += result.events;
+      totals.changed += Number(result.changed);
+      totals.projections += Number(!!result.projection);
+    }
   }
-  totals.resultsProjection = await projectFprLevelResults(db, context, nowIso, dryRun);
+  totals.resultsProjection = await projectFprLevelResults(db, context, nowIso, dryRun, noWritePreviewSignal);
+  noWritePreviewSignal?.throwIfAborted();
   return totals;
 }
 

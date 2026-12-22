@@ -1,3 +1,4 @@
+import { CLUB_ON_SITE_BOOKING } from "../../consts/api_config";
 import { parseDeclaredLevel } from "../../utils/levelAdmission";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { Modal } from "../UI/Modal";
@@ -327,7 +328,8 @@ export function OnboardingModal({
   onProfileUpdated,
   returnToEvent = false,
 }: OnboardingModalProps) {
-  const existingRating = returnToEvent ? profile.level?.ratingNumeric?.toString() : getCustomFieldValue(profile, CUSTOM_FIELD_IDS.lkPadelLevelNumeric);
+  const legacyForm = CLUB_ON_SITE_BOOKING && !returnToEvent;
+  const existingRating = !legacyForm ? profile.level?.ratingNumeric?.toString() : getCustomFieldValue(profile, CUSTOM_FIELD_IDS.lkPadelLevelNumeric);
   const hasRating = existingRating !== undefined && existingRating !== null && existingRating !== "";
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
@@ -335,7 +337,7 @@ export function OnboardingModal({
   const [doneScore, setDoneScore] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readyQuestionId, setReadyQuestionId] = useState<string | null>(null);
-  const [method, setMethod] = useState<"known" | "questionnaire" | null>(returnToEvent ? null : "questionnaire");
+  const [method, setMethod] = useState<"known" | "questionnaire" | null>(legacyForm ? "questionnaire" : null);
   const [knownLevel, setKnownLevel] = useState("");
   const declaredLevel = parseDeclaredLevel(knownLevel);
   const declaredLevelValid = declaredLevel !== null;
@@ -387,10 +389,10 @@ export function OnboardingModal({
       setDoneScore(null);
       setError(null);
       setReadyQuestionId(null);
-      setMethod(returnToEvent ? null : "questionnaire");
+      setMethod(legacyForm ? "questionnaire" : null);
       setKnownLevel("");
     }
-  }, [isOpen]);
+  }, [isOpen, legacyForm]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -505,7 +507,7 @@ export function OnboardingModal({
       questionId: currentQuestion?.id ?? null,
       questionIndex: currentIndex + 1,
     });
-    if (returnToEvent && currentIndex === 0) setMethod(null);
+    if (!legacyForm && currentIndex === 0) setMethod(null);
     else setCurrentIndex((prev) => Math.max(prev - 1, 0));
   };
 
@@ -568,11 +570,12 @@ export function OnboardingModal({
         levelLetter: letterScore,
         levelNumeric: numericScore,
       });
-      const assigned = res.data?.items?.length === 1 ? res.data.items[0] : null;
+      const assigned = Array.isArray(res.data?.items) && res.data.items.length === 1 ? res.data.items[0] : null;
       const canonical = res.status === 200 && assigned?.status === "RATED" && assigned.source === "CUP_CANONICAL"
-        && assigned.clientId === profile.id && assigned.ratingNumeric !== null
-        && assigned.ratingNumeric >= 1 && assigned.ratingNumeric <= 7 && assigned.rating;
-      const legacy = !returnToEvent && (res.status === 200 || res.status === 204);
+        && assigned.clientId === profile.id && typeof assigned.ratingNumeric === "number"
+        && assigned.ratingNumeric >= 1 && assigned.ratingNumeric <= 7
+        && typeof assigned.rating === "string" && assigned.rating.trim();
+      const legacy = legacyForm && (res.status === 200 || res.status === 204);
       if (!res.error && (canonical || legacy)) {
         const savedGrade = canonical || res.data?.grade || letterScore;
         const savedLevel = canonical ? String(assigned.ratingNumeric) : typeof res.data?.level === "number" ? formatNumericField(res.data.level) : numericScore;
@@ -605,7 +608,12 @@ export function OnboardingModal({
           clientId: profile.id,
           status: res.status,
         });
-        setError("Не удалось сохранить рейтинг. Попробуйте позже.");
+        const details = res.error?.raw;
+        const busy = res.status === 503 && details && typeof details === "object"
+          && "error" in details && details.error === "LEVEL_ONBOARDING_BUSY";
+        setError(busy
+          ? "Идёт пересчёт уровней. Не удалось подтвердить сохранение. Проверьте профиль через несколько минут."
+          : "Не удалось сохранить рейтинг. Попробуйте позже.");
       }
     } catch (err) {
       trackClientError(
@@ -704,7 +712,7 @@ export function OnboardingModal({
     );
   }
 
-  if (returnToEvent && method !== "questionnaire") {
+  if (!legacyForm && method !== "questionnaire") {
     return (
       <Modal isOpen={isOpen} onClose={handleClose} title={titleText}>
         <div className="onboarding-body">
@@ -775,7 +783,7 @@ export function OnboardingModal({
               <button
                 className="btn-secondary"
                 onClick={handleBack}
-                disabled={saving || (!returnToEvent && currentIndex === 0)}
+                disabled={saving || (legacyForm && currentIndex === 0)}
               >
                 Назад
               </button>

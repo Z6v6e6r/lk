@@ -12,7 +12,8 @@ import {
   replayPlayerRatingEvents,
 } from "../../src/services/player-rating/ledger.ts";
 import { extractCommunityRatingFacts } from "../../src/services/community-rating/facts.ts";
-import { processTournamentLedger } from "../rating_worker.mjs";
+import { processTournamentLedger, processTournamentRatingLedgers } from "../rating_worker.mjs";
+import { processFprLevelLedger } from "../lib/fprLevelLedger.mjs";
 
 const finishedAt = "2026-10-01T17:32:55.219Z";
 const recordedAt = "2026-10-26T14:30:00.000Z";
@@ -172,6 +173,75 @@ function workerFixture() {
     player_rating_state: states, player_ratings: structuredClone(states), lk_communities: [], lk_training_visits: [] });
 }
 const workerOptions = { sinceIso: "2026-10-01T00:00:00.000Z", notBeforeIso: "2026-07-01T00:00:00.000Z", nowIso: recordedAt };
+
+function settledFprFixture({ modifyCanonicalState = false, changeAwardSource = false, failPreview = false } = {}) {
+  let locked = false;
+  const planReads = [];
+  const db = { collection(name) {
+    assert.ok(["tournaments", "rating_events", "player_rating_state", "player_ratings", "rating_projection_outbox"].includes(name));
+    return {
+      find(query, options) {
+        let rows = [];
+        if (options?.projection?.["player.clientId"]) {
+          planReads.push(locked);
+          if (failPreview && !locked) throw new Error("Synthetic preview read failed");
+          rows = [{ player: { clientId: "settled-player" } }];
+        } else if (options?.projection?.["source.sourceId"]) {
+          rows = [{ source: { sourceId: changeAwardSource && locked ? "new-source" : "stable-source" } }];
+        }
+        return { limit() { return this; }, toArray: async () => rows };
+      },
+      async findOne(query) {
+        assert.ok(locked && name === "player_rating_state");
+        assert.ok(query.$or[0].updatedAt.$gte);
+        assert.ok(query.$or[1].updatedAt.$gte instanceof Date);
+        return modifyCanonicalState ? { _id: "updated" } : null;
+      },
+    };
+  } };
+  const withDataLock = async (operation) => {
+    assert.equal(locked, false);
+    locked = true;
+    try { return await operation(); } finally { locked = false; }
+  };
+  const client = { startSession() { assert.fail("A settled rating must not start a write transaction"); } };
+  const options = { ...workerOptions, mode: "incremental", dryRun: false, config: { enabled: true, unratedStartLevel: 1 } };
+  return { db, client, options, withDataLock, planReads };
+}
+
+test("settled FPR players are scanned outside the shared data lock and do not start transactions", async () => {
+  const { db, client, options, withDataLock, planReads } = settledFprFixture();
+  const result = await processTournamentRatingLedgers(db, client, options, withDataLock);
+  assert.deepEqual(planReads, [false]);
+  assert.equal(result.ledger.playersProjected, 0);
+  assert.equal(result.fprLedger.players, 1);
+  assert.equal(result.fprLedger.events, 0);
+  assert.equal(result.fprLedger.resultsProjection.updated, 0);
+});
+
+for (const fixtureOptions of [{ modifyCanonicalState: true }, { changeAwardSource: true }, { failPreview: true }]) {
+  test(`an invalidated FPR preview falls back to fresh planning under lock (${Object.keys(fixtureOptions)[0]})`, async () => {
+    const { db, client, options, withDataLock, planReads } = settledFprFixture(fixtureOptions);
+    const result = await processTournamentRatingLedgers(db, client, options, withDataLock);
+    assert.deepEqual(planReads, [false, true]);
+    assert.equal(result.fprLedger.events, 0);
+  });
+}
+
+test("the full safety worker plans only under the shared lock", async () => {
+  const { db, client, options, withDataLock, planReads } = settledFprFixture();
+  await processTournamentRatingLedgers(db, client, { ...options, mode: "full" }, withDataLock);
+  assert.deepEqual(planReads, [true]);
+});
+
+test("an expired preview performs no reads and cannot be used for writes", async () => {
+  const { client, options } = settledFprFixture();
+  const db = { collection() { assert.fail("An expired preview must not read"); } };
+  const noWritePreviewSignal = AbortSignal.abort(new Error("Synthetic preview expired"));
+  const params = { config: options.config, nowIso: options.nowIso, noWritePreviewSignal };
+  await assert.rejects(processFprLevelLedger(db, client, { ...params, dryRun: true }), /preview expired/);
+  await assert.rejects(processFprLevelLedger(db, client, { ...params, dryRun: false }), /PREVIEW_REQUIRES_DRY_RUN/);
+});
 
 test("real worker dry-run writes nothing; apply and retries never reapply the excluded finalized result", async () => {
   const db = workerFixture();

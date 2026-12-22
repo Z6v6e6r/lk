@@ -6,7 +6,7 @@ import {
   type ServerGameDraftApiResult,
 } from "../../src/utils/serverGameDraftPersistencePolicy.ts";
 
-const paymentRef = "pay-durable-1";
+const paymentRef = "court1-pay-durable-1";
 const bookingId = "booking-durable-1";
 
 const payload = {
@@ -179,10 +179,19 @@ test("schedule requires recoverable, exact quarter and payment data before redir
           clientId: payload.organizer.id, status: "PAYMENT_PENDING", amount: payload.payment.amount }] },
       }),
     };
-    const payment = { ...payload.payment, ...(payMode === "self" ? { transactionId: "transaction" } : {}) };
+    const payment = { ...payload.payment, paymentUrl: "https://pay.vivacrm.ru/synthetic", ...(payMode === "self" ? { transactionId: "transaction" } : {}) };
     const booking = { ...payload.booking, exerciseId: "exercise" };
     const expected = { ...payload, settings, metadata, payment, booking };
     const saved = { ...record, ...expected, revision: 1, tenantKey: "test", updatedAt: "2026-12-14T00:00:00Z" };
+    {
+      for (const write of [{ data: null, error: { message: "lost" }, status: null },
+        { data: null, error: { message: "declined" }, status: 409 }, ok({ ...record, id: "another" })]) {
+        const failed = await persistServerGameDraftWithReadback(paymentRef, expected, [bookingId], {
+          createDraft: async () => write, lookupDraft: async () => ok(saved), readbackDelaysMs: [0],
+        });
+        assert.equal(failed.record, null);
+      }
+    }
     for (const change of [
       {}, { revision: null }, { tenantKey: null }, { settings: { ...settings, minRating: "D" } },
       { metadata: payload.metadata }, { metadata: { ...metadata, ratingRangePrecise: { ...range, minLevel: 1 } } },

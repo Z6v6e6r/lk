@@ -152,3 +152,23 @@ export function hasDeterministicSubscriptionDecision(
 
   return Boolean(result.bookingId?.trim() || result.paymentUrl?.trim());
 }
+
+// Called after the original CREATE response has passed the payment contract.
+// HUB labels a separate surcharge invoice one_time even when the booking
+// consumed a subscription visit. The draft must request verification of both.
+export function splitCreateDraftMode(
+  result: SubscriptionDecisionResultEvidence,
+  requested: "subscription" | "one_time",
+  scheduleSubscriptionId: string | null,
+): string {
+  const mode = result.selectedPaymentMode ?? requested;
+  if (mode !== "one_time" || requested !== "subscription" || !scheduleSubscriptionId
+    || result.settlementState !== "PAYMENT_REQUIRED" || !result.paymentUrl || !result.transactionId
+    || result.toPayMinor == null || result.toPayMinor <= 0
+    || readSubscriptionDecisionResultState(result.raw) !== "CONFIRMED"
+    || !isRecord(result.raw)) return mode;
+
+  const data = isRecord(result.raw.data) ? result.raw.data : result.raw;
+  return data.mode === "create" && data.subscriptionVisitCount === 1
+    && data.clientSubscriptionId === scheduleSubscriptionId ? "subscription" : mode;
+}

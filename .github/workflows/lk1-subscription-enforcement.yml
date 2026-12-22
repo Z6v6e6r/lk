@@ -527,6 +527,12 @@ jobs:
           scripts/tests/subscriptionCounterEpochRuntime.test.mjs
           scripts/tests/subscriptionPaymentPolling.test.mjs
           scripts/tests/tournamentSubscription.summer.nodered.test.ts
+          scripts/tests/storefrontLegacyRecovery.test.ts
+          scripts/tests/storefrontRelease.test.mjs
+          scripts/tests/mailReport.test.mjs
+          scripts/tests/bookingMatrix.test.ts
+          scripts/tests/levelOnboardingGate.test.mjs
+          scripts/tests/residencyLifecycleClient.test.ts
           scripts/tests/subscriptionStorefront.test.ts
           scripts/tests/subscriptionStorefrontPromo.test.ts
           scripts/tests/atlantySchedule.test.ts
@@ -707,7 +713,7 @@ jobs:
         env:
           DELIVERY_CATEGORY: business
         id: check_15
-        run: node --test scripts/tests/noderedModularToolchain.test.mjs
+        run: node --test scripts/tests/noderedModularToolchain.test.mjs scripts/tests/noderedReference.test.mjs
 
       - name: Validate combined legacy game command prerequisites
         if: steps.route.outputs.profile == 'release' || steps.route.outputs.profile == 'business'
@@ -844,6 +850,21 @@ jobs:
           DELIVERY_CATEGORY: app
         id: check_25
         run: npm run build
+
+      - name: Verify the separate storefront with inert endpoints
+        if: steps.route.outputs.profile != 'docs' && steps.route.outputs.profile != ''
+        env:
+          DELIVERY_CATEGORY: app
+          VITE_SUB_HAB_CHECKOUT_RECOVERY: "true"
+          VITE_SUB_HAB_CHECKOUT_CLOSURE: "true"
+          VITE_SUB_HAB_RA_BOOST_SALE: "true"
+          VITE_ORBIT_SALE: "true"
+          VITE_SUB_HAB_HOLD_MONTHLY_FRIENDSHIP: "false"
+          VITE_VIVA_SUBSCRIPTION_LINK_CANCEL: "false"
+        id: check_storefront
+        run: |
+          npm run build:subscription-storefront
+          npm run build:subscription-storefront:dev
 
       - name: Confirm tracked working tree remains clean
         id: check_26
