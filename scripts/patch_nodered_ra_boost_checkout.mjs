@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildExactGraphContract, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
@@ -72,14 +74,39 @@ export function composeRaBoostCheckout(liveBytes, deploymentId) {
   return { candidate,candidateBytes,contract };
 }
 
+// The installed RB-05 graph already owns this route. Never add a second writer.
+export function upgradeRaBoostCheckout(liveBytes, deploymentId) {
+  const source = JSON.parse(liveBytes.toString('utf8'));
+  const reserved = new Set(Object.values(ids));
+  const prior = source.filter(node => reserved.has(node.id));
+  const router = prior.find(node => node.id === ids.router);
+  if (prior.length !== reserved.size || new Set(prior.map(node => node.id)).size !== reserved.size
+    || createHash('sha256').update(router?.func ?? '').digest('hex') !==
+      'aa6176635d0c4b510171dddda7fb02370dd7f04d5cd61b6bae6596b2777b6f79') {
+    throw Error('RA_BOOST_PREIMAGE_DRIFT');
+  }
+  const rest = source.filter(node => !reserved.has(node.id));
+  const expected = composeRaBoostCheckout(Buffer.from(JSON.stringify(rest)), deploymentId).candidate.slice(rest.length);
+  const candidate = source.map(node => node.id === ids.router ? { ...node, func:raBoostCheckoutSource() } : node);
+  if (!expected.every(node => isDeepStrictEqual(node,candidate.find(entry => entry.id === node.id)))) {
+    throw Error('RA_BOOST_TOPOLOGY_DRIFT');
+  }
+  const candidateBytes = Buffer.from(JSON.stringify(candidate,null,2) + '\n');
+  const contract = buildExactGraphContract({ liveBytes,candidateBytes,deploymentId,
+    allowedChanges:[{ id:ids.router, fields:['func'] }], allowedAdditionIds:[] });
+  validateReviewedFlowContract({ liveBytes,candidateBytes,contract });
+  return { candidate,candidateBytes,contract };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const [workspaceArg, output, deploymentId, ...extra] = process.argv.slice(2);
-  if (!workspaceArg || !output || !deploymentId || extra.length) {
-    throw Error('Usage: <verified live workspace> <new output directory> <reviewed deployment id>');
+  const [workspaceArg, output, deploymentId, mode, ...extra] = process.argv.slice(2);
+  if (!workspaceArg || !output || !deploymentId || (mode !== undefined && mode !== '--upgrade') || extra.length) {
+    throw Error('Usage: <verified live workspace> <new output directory> <reviewed deployment id> [--upgrade]');
   }
   const { workspace } = verifyWorkspace(workspaceArg);
   const liveBytes = fs.readFileSync(path.join(workspace, 'input/source.flow.json'));
-  const { candidateBytes, contract } = composeRaBoostCheckout(liveBytes, deploymentId);
+  const compose = mode === '--upgrade' ? upgradeRaBoostCheckout : composeRaBoostCheckout;
+  const { candidateBytes, contract } = compose(liveBytes, deploymentId);
   fs.mkdirSync(output, { mode:0o700 });
   fs.writeFileSync(path.join(output, 'flows.json'), candidateBytes, { mode:0o600, flag:'wx' });
   fs.writeFileSync(path.join(output, 'flow-contract.json'), JSON.stringify(contract,null,2) + '\n', { mode:0o600, flag:'wx' });

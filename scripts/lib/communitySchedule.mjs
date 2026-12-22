@@ -23,7 +23,7 @@ export async function loadCommunitySchedule({ nowIso, horizonDays = 14, fetchImp
       rows.set(raw.id, { id: raw.id, title: raw.direction?.name || raw.type?.name || 'Событие',
         startsAt: raw.timeFrom, endsAt: raw.timeTo, studio: pick(raw.studio), room: pick(raw.room), direction: pick(raw.direction), type: pick(raw.type),
         clientsCount: raw.clientsCount, maxClientsCount: raw.maxClientsCount, category, kind,
-        status: raw.status, isCancelled: raw.isCancelled === true || raw.cancelled === true || raw.canceled === true || raw.archived === true, source: 'VIVA_PUBLIC_SCHEDULE' });
+        status: raw.status, isCancelled: raw.isCancelled === true || raw.isCanceled === true || raw.cancelled === true || raw.canceled === true || raw.archived === true, source: 'VIVA_PUBLIC_SCHEDULE' });
     }
   }
   return [...rows.values()];

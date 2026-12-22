@@ -1,3 +1,4 @@
+import { CLUB_ON_SITE_BOOKING } from "../consts/api_config";
 import {
   apiFetchProfile,
   apiUpdatePadelGameRecord,
@@ -256,7 +257,10 @@ function buildCommunityGamePreviewLabel(game: PadelGameRecord): string {
 function getCommunityActorLevelScore(
   numericRating: number | null,
   letterGrade: string | null | undefined,
-): number {
+): number | null {
+  if (!CLUB_ON_SITE_BOOKING) {
+    return typeof numericRating === "number" && numericRating >= 1 && numericRating <= 7 ? numericRating : null;
+  }
   if (typeof numericRating === "number" && Number.isFinite(numericRating)) {
     return Math.max(1.5, Math.min(6, numericRating));
   }
@@ -289,7 +293,7 @@ function buildCommunityActor(
       avatar: profile.photo ?? null,
       role: "MEMBER",
       levelScore,
-      levelLabel: explicitGrade ?? getLetterGrade(levelScore),
+      levelLabel: levelScore === null ? null : explicitGrade ?? getLetterGrade(levelScore),
     };
   }
 
@@ -303,7 +307,7 @@ function buildCommunityActor(
     avatar: fallbackGame.organizer?.photo ?? null,
     role: "MEMBER",
     levelScore: fallbackLevelScore,
-    levelLabel: fallbackGrade || getLetterGrade(fallbackLevelScore),
+    levelLabel: fallbackLevelScore === null ? null : fallbackGrade || getLetterGrade(fallbackLevelScore),
   };
 }
 
@@ -459,6 +463,7 @@ export async function syncGamesCommunityAutopublish(
       actor.id || normalizedPhone
         ? await apiFetchCommunities({
             clientId: actor.id ?? null,
+            includePlayerLevels: false,
             phone: normalizedPhone,
             forceFresh: true,
           })

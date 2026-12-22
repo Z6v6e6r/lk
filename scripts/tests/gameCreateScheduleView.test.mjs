@@ -6,6 +6,7 @@ import {
   quarterRangeDisplay,
   levelDisplayText,
 } from "../../src/components/games/schedule/levelRange.ts";
+import { schedulePriceLabels } from "../../src/components/games/schedule/priceLabels.ts";
 import { getEventAllowedLevelLabel } from "../../src/utils/levelAdmission.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -30,7 +31,7 @@ new Function("require", "module", "exports", outputFiles[0].text)(
   mod,
   mod.exports,
 );
-const { Schedule, ClubPicker, ScheduleQuote, GameLevels } = mod.exports;
+const { Schedule, ScheduleHeader, ClubPicker, ScheduleQuote, ScheduleShare, GameLevels, CommunityPublicationList } = mod.exports;
 const render = (view, props) => renderToStaticMarkup(createElement(view, props));
 
 test("CREATE shows a closed club but cannot select it and preserves distinct cities", () => {
@@ -109,7 +110,68 @@ test("unconfirmed benefits cannot appear free and confirmed fractional prices ar
   }
   assert.match(show("available", 0), />0 ₽/);
   assert.match(show("available", 70750), /707,5 ₽/);
-  assert.match(show("available", 70750), /Доплата за 30 мин/);
+});
+
+test("the back button scrolls separately from the pinned game parameters on both steps", () => {
+  for (const title of ["Дата и время", "Создание игры"]) {
+    const html = render(ScheduleHeader, { title, summary: { station: "Клуб", when: "12:00", format: "2 на 2" } });
+    assert.match(html, /aria-label="Назад".*<\/header><div class="game-schedule-top"><section.*Изменить/);
+  }
+  assert.doesNotMatch(render(ScheduleHeader, { title: "Клуб" }), /game-schedule-top|Изменить/);
+});
+
+const shareProps = {
+  share: 2000, duration: 60, loading: false, joiners: "3 игрока смогут присоединиться",
+  options: [{ subscriptionId: "pass", name: "Падел.Дружба 2.0" }, { subscriptionId: "resident", name: "Резидентство" }],
+  previews: {},
+};
+
+test("CREATE shows the subscription discount on paid minutes without counting included time twice", () => {
+  const quote = { state: "available", basePriceMinor: 125000, amountMinor: 87500, paidMinutes: 60,
+    discounted: true, detail: "Доплата за 60 мин" };
+  const previews = schedulePriceLabels({ pass: quote }, 60);
+  const html = render(ScheduleShare, { ...shareProps, share: 1250, previews });
+  assert.match(html, /Ваша скидка 30%.*Падел.Дружба 2.0.*875 ₽.*<del[^>]*>1.250 ₽<\/del>/);
+  assert.equal(html.match(/<del/g)?.length, 1);
+  assert.doesNotMatch(html, /Доплата/);
+  assert.equal(quote.detail, "Доплата за 60 мин");
+  assert.equal(previews.pass.amountMinor, quote.amountMinor);
+  const partial = { ...quote, basePriceMinor: 300000, amountMinor: 70000, paidMinutes: 30 };
+  assert.equal(schedulePriceLabels({ pass: partial }, 90).pass.detail, "Скидка по подписке 30%");
+  for (const change of [{ state: "checking" }, { state: "unavailable" }, { amountMinor: 0 },
+    { amountMinor: null }, { amountMinor: 125000 }, { paidMinutes: 0 }, { discounted: false }]) {
+    assert.equal(schedulePriceLabels({ pass: { ...quote, ...change } }, 60).pass.detail, null);
+  }
+});
+
+test("the personal share shows confirmed benefits before choosing a payer, including a zero price", () => {
+  for (const [id, amountMinor, label] of [["pass", 0, "0 ₽"], ["resident", 140000, "1\u00a0400 ₽"]]) {
+    const quote = { state: "available", discounted: true, amountMinor };
+    const html = render(ScheduleShare, { ...shareProps, previews: { [id]: quote } });
+    assert.match(html, /<del[^>]*>2\u00a0000 ₽<\/del>/);
+    assert.ok(html.includes('class="game-discount-amount">' + label + "</strong>"));
+    if (!amountMinor) assert.match(html, /Ваша скидка 100%/);
+    assert.match(html, /Падел.Дружба 2.0.*Резидентство/);
+  }
+});
+
+test("no strike for pending, unavailable, stale or non-reducing offers", () => {
+  const quote = { state: "available", discounted: true, amountMinor: 0 };
+  for (const props of [
+    { options: [] }, { previews: { removed: quote } }, { loading: true, previews: { pass: quote } },
+    { share: null, previews: { pass: quote } },
+    ...[{ state: "checking" }, { state: "limit-used" }, { state: "unavailable" }, { amountMinor: null },
+      { amountMinor: 200000 }, { amountMinor: 205000 }, { discounted: false }].map(change => ({
+      previews: { pass: { ...quote, ...change } },
+    })),
+  ]) {
+    const html = render(ScheduleShare, { ...shareProps, ...props });
+    assert.doesNotMatch(html, /<del/);
+    if (props.loading) {
+      assert.match(html, /Проверяем подписки/);
+      assert.doesNotMatch(html, /schedule-amount/);
+    }
+  }
 });
 
 test("the selected levels follow LK1 state, including unrated play", () => {
@@ -184,4 +246,30 @@ test("all reachable adjustments stay ordered and inside 28 divisions", () => {
       add(next);
     }
   }
+});
+
+test("CREATE keeps the scale and reset without text below the levels", () => {
+  const full = wholeLevels(1, 2);
+  for (const quarterRange of [full, changeQuarterRange(full, 1)]) {
+    for (const active of [true, false]) {
+      const html = render(GameLevels, { active, quarterRange });
+      assert.equal(html.match(/aria-pressed=/g).length, 7);
+      assert.equal(html.includes('aria-label="Без уровня"'), active);
+      assert.doesNotMatch(html, /<small|Нажимайте|Четверти — ориентир|Результаты игры/);
+    }
+  }
+});
+
+test("CREATE counts the general list among three rows and only folds a longer schedule list", () => {
+  const list = (count, collapsible = true) => render(CommunityPublicationList, {
+    collapsible,
+    children: ["Общий список", Array.from({ length: count }, (_, i) => createElement("label", { key: i }, `Клуб ${i + 1}`))],
+  });
+  assert.doesNotMatch(list(2), /aria-expanded/);
+  const folded = list(5);
+  assert.match(folded, /Общий список.*Клуб 1.*Клуб 2/);
+  assert.doesNotMatch(folded, /Клуб 3/);
+  assert.match(folded, /aria-expanded="false".*Ещё 3/);
+  assert.match(list(5, false), /Клуб 5/);
+  assert.doesNotMatch(list(5, false), /aria-expanded/);
 });

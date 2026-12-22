@@ -16,6 +16,21 @@ const validateOperation = (operation, operationKey) => {
   return job;
 };
 const nowDefault = () => new Date().toISOString();
+const unsentDebit = job => job.phase === 'DEBIT_PENDING'
+  && job.debitAttempt === undefined && job.debitReceipt === undefined;
+const debitLock = (job, revision) => ({ ...owner(job, 'DEBIT'), debitRevision: revision });
+
+// Invalidate every snapshot of this pending debit before yielding the subscription
+// to a return. A concurrent SENT wins the same CAS and keeps its lock indefinitely.
+async function deferDebit(operations, locks, job, at) {
+  const update = visitJobCas(job, { ...job, revision: job.revision + 1, updatedAt: at });
+  Object.assign(update.query, { state: 'CONFIRMED', 'lk1.visitJob.debitAttempt': { $exists: false },
+    'lk1.visitJob.debitReceipt': { $exists: false } });
+  update.update.$set['lk1.visitNextCheckAt'] = new Date(Date.parse(at) + 120000).toISOString();
+  if (!matched(await operations.updateOne(update.query, update.update, update.options))) return { state: 'RETRY_STORE' };
+  await locks.deleteOne(debitLock(job, job.revision), options);
+  return { state: 'PRECHECK_REQUIRED' };
+}
 
 // Never steals an expired lock: a process may have sent its non-idempotent PUT.
 // Locks with unknown outcomes require operator reconciliation, not lease expiry.
@@ -57,11 +72,25 @@ export async function runSubscriptionVisitJob({ operationKey, operations, locks,
     return { state: 'RELEASED' };
   }
   if (!task || !['DEBIT', 'RETURN'].includes(task.action)) return { state: 'NOT_PENDING' };
-  try { await locks.insertOne({ ...owner(job, task.action), tenantKey: job.tenantKey, createdAt: now() }, options); }
+  if (task.action === 'DEBIT' && !unsentDebit(job)) return { state: 'MANUAL_REVIEW' };
+  const acquired = job.revision;
+  const lock = task.action === 'DEBIT' ? debitLock(job, acquired) : owner(job, task.action);
+  try { await locks.insertOne({ ...lock, tenantKey: job.tenantKey, createdAt: now() }, options); }
   catch (error) {
     if (error?.code !== 11000) throw error;
     const held = await locks.findOne({ _id: lockId(job) });
-    if (held?.operationKey !== job.operationKey || held?.jobId !== job.id) return { state: 'BUSY' };
+    if (held?.operationKey !== job.operationKey || held?.jobId !== job.id
+      || (held.leg === 'DEBIT' && held.debitRevision !== undefined && held.debitRevision !== acquired && task.action === 'DEBIT')) {
+      // The periodic sweep is bounded. An unrelated backlog must not starve this lock.
+      if (held) await cleanupVisitLock(operations, locks, held);
+      return { state: 'BUSY' };
+    }
+    if (task.action === 'DEBIT' && held.leg === 'DEBIT' && held.debitRevision === undefined) {
+      // Only a matching legacy pending job can adopt an unversioned debit lock.
+      const adopted = await locks.updateOne(debitLock(job, { $exists: false }),
+        { $set: { debitRevision: acquired } }, options);
+      if (!matched(adopted)) return { state: 'BUSY' };
+    }
     if (held.leg !== task.action) {
       if (held.leg !== 'DEBIT' || task.action !== 'RETURN') return { state: 'BUSY' };
       const upgraded = await locks.updateOne(owner(job, 'DEBIT'), { $set: { leg: 'RETURN' } }, options);
@@ -73,14 +102,14 @@ export async function runSubscriptionVisitJob({ operationKey, operations, locks,
   job = operation?.lk1?.visitJob;
   if (!job || operation.state !== 'CONFIRMED') return { state: 'RETRY_STORE' };
   validateOperation(operation, operationKey);
-  if (pendingVisitTask(job)?.action !== task.action) return { state: 'RETRY_STORE' };
+  if (pendingVisitTask(job)?.action !== task.action || job.revision !== acquired) return { state: 'RETRY_STORE' };
+  if (task.action === 'DEBIT' && !unsentDebit(job)) return { state: 'MANUAL_REVIEW' };
   let claim;
   try {
     const snapshot = await provider.read(job);
     claim = claimVisitLimitMutation(job, snapshot, now());
   } catch {
-    // No PUT has been claimed here. Keep the owned lock to avoid deleting a
-    // concurrent same-job worker's lock after it wins its own CAS.
+    if (task.action === 'DEBIT') return deferDebit(operations, locks, job, now());
     return { state: 'PRECHECK_REQUIRED' };
   }
   claim.query.state = 'CONFIRMED';
@@ -216,15 +245,26 @@ export function createVivaVisitProvider({ token, baseUrl = 'https://api.vivacrm.
 
 export async function cleanupConfirmedVisitLocks({ operations, locks, tenantKey }) {
   for (const lock of await locks.find(tenantKey ? { tenantKey } : {}).limit(100).toArray()) {
-    const operation = await operations.findOne({ _id: lock.operationKey });
-    const job = operation?.lk1?.visitJob;
-    if (!job || job.id !== lock.jobId || lock._id !== lockId(job)) continue;
-    try { validateOperation(operation, lock.operationKey); } catch { continue; } // corrupt rows cannot unlock
-    if ((lock.leg === 'DEBIT' && ['DEBIT_CONFIRMED', 'CANCELLED_BEFORE_DEBIT', 'RETURN_PENDING'].includes(job.phase))
-      || (lock.leg === 'RETURN' && job.phase === 'RETURN_CONFIRMED')) {
-      // RETURN_PENDING can acquire/upgrade this lock atomically; the old leg
-      // predicate makes concurrent cleanup harmless if it already upgraded.
-      await locks.deleteOne(owner(job, lock.leg), options);
-    }
+    await cleanupVisitLock(operations, locks, lock);
+  }
+}
+
+async function cleanupVisitLock(operations, locks, lock) {
+  const operation = await operations.findOne({ _id: lock.operationKey }, { readConcern: { level: 'majority' } });
+  const job = operation?.lk1?.visitJob;
+  if (!job || job.id !== lock.jobId || lock._id !== lockId(job)) return;
+  try { validateOperation(operation, lock.operationKey); } catch { return; } // corrupt rows cannot unlock
+  // Crash between the majority write and unlock, or an old worker that acquired
+  // its generation after a retry. Never infer an unlock from age or balance.
+  if (lock.leg === 'DEBIT' && operation.state === 'CONFIRMED' && unsentDebit(job)
+    && Number.isSafeInteger(lock.debitRevision) && lock.debitRevision >= 0 && lock.debitRevision < job.revision) {
+    await locks.deleteOne(debitLock(job, lock.debitRevision), options);
+    return;
+  }
+  if ((lock.leg === 'DEBIT' && ['DEBIT_CONFIRMED', 'CANCELLED_BEFORE_DEBIT', 'RETURN_PENDING'].includes(job.phase))
+    || (lock.leg === 'RETURN' && job.phase === 'RETURN_CONFIRMED')) {
+    // RETURN_PENDING can acquire/upgrade this lock atomically; the old leg
+    // predicate makes concurrent cleanup harmless if it already upgraded.
+    await locks.deleteOne(owner(job, lock.leg), options);
   }
 }

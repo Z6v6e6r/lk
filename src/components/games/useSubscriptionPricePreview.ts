@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { trackClientError } from "../../utils/analytics";
 import { apiFetchSubscriptionPricePreview } from "../../utils/apiClient";
-import { subscriptionPricePreview, subscriptionPricePreviewsById, subscriptionPriceSelectionKey,
+import { validatedQuotes, subscriptionPricePreview, subscriptionPricePreviewsById, subscriptionPriceSelectionKey,
   type SubscriptionPriceQuote, type SubscriptionPriceTarget } from "./subscriptionPricePreview.ts";
 
 export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, enabled, availabilityLoading }: {
@@ -19,6 +19,8 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
   const [state, setState] = useState<{scope: string; loading: boolean; quotes: SubscriptionPriceQuote[] | null; receivedAt: number}>({
     scope: "", loading: false, quotes: null, receivedAt: 0,
   });
+  const [conflict, setConflict] = useState<{ key: string; message: string } | null>(null);
+  const gameKey = JSON.stringify([actorId, selectionKey]);
   const generation = useRef(0);
   useEffect(() => {
     if (!enabled || availabilityLoading || !target || !actorId || !ids.length || ids.length > 20) return;
@@ -47,6 +49,18 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
         // Validate freshness against the server clock at receipt, then retain this display snapshot for the
         // unchanged selection. CREATE/JOIN independently checks the chosen subscription;
         // this preview is never sent as authorization or as the amount to charge.
+        if (target.targetKind === "EXISTING_GAME") {
+          const raw = result.error?.raw as { error?: { code?: unknown } } | undefined;
+          const code = result.status === 409 ? raw?.error?.code : null;
+          if (code === "PRICE_PREVIEW_GAME_CANCELLED" || code === "PRICE_PREVIEW_GAME_CHANGED") {
+            setConflict({ key: gameKey, message: code === "PRICE_PREVIEW_GAME_CANCELLED"
+              ? "Игра отменена. Выберите другую игру."
+              : "Корт или время игры изменились. Уточните условия у организатора перед оплатой." });
+          } else if (quotes && validatedQuotes({ selectionKey, subscriptionIds: ids,
+            durationMinutes: target.durationMinutes, loading: false, quotes, now: receivedAt })) {
+            setConflict(null);
+          }
+        }
         setState({scope, loading: false, quotes, receivedAt});
       }).catch(() => {
         if (current) setState({scope, loading: false, quotes: null, receivedAt: 0});
@@ -66,6 +80,16 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
   const input = { selectionKey, durationMinutes: target?.durationMinutes ?? 0,
     subscriptionIds: ids, quotes: state.scope === scope ? state.quotes : null,
     loading: canCheck && (availabilityLoading || state.scope !== scope || state.loading), now: state.receivedAt };
+  const gameConflict = conflict?.key === gameKey ? conflict.message : null;
+  const joinChecking = target?.targetKind === "EXISTING_GAME" && enabled && (availabilityLoading || input.loading);
+  // A click can outlive a refresh or an account switch while JOIN awaits the roster.
+  const gate = useRef<{ key: string; blocked: boolean } | null>(null);
+  useEffect(() => {
+    gate.current = { key: gameKey, blocked: Boolean(gameConflict || joinChecking) };
+    return () => { gate.current = null; };
+  }, [gameKey, gameConflict, joinChecking]);
+  const canStartJoin = useMemo(() => () => gate.current?.key === gameKey && !gate.current.blocked, [gameKey]);
   return { ...subscriptionPricePreview(input), bySubscriptionId: subscriptionPricePreviewsById(input),
+    gameConflict, joinChecking, canStartJoin,
     refresh: () => setRefreshVersion(version => version + 1) };
 }

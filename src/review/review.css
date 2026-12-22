@@ -1,0 +1,23 @@
+body { margin: 0; background: #f5f5f7; color: #191922; font-family: var(--ui-font); }
+.review { width: min(100%, 820px); margin: 0 auto; padding: 8px 12px 28px; }
+.review .cab-header { margin: 0; padding: 16px; background: white; border-radius: 20px 20px 0 0; }
+.review .cab-icon-btn--edit { display: none; }
+.review-note { background: white; border-radius: 0 0 20px 20px; padding: 0 16px 18px; font-size: 14px; line-height: 1.4; color: #585661; }
+.review nav { display: flex; gap: 4px; background: #e9e9ef; padding: 4px; margin: 16px 0; border-radius: 16px; }
+.review nav button, .review-info button {
+  flex: 1; background: transparent; border: 0; padding: 14px 2px; font-size: clamp(13px, 3.6vw, 16px);
+  font-weight: 600; border-radius: 12px; cursor: pointer; color: #24242b;
+}
+.review nav button[aria-pressed=true], .review-info button { background: #6845d2; color: white; }
+.review-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+.review-list > article { background: white; border-radius: 20px; padding: 16px 12px; min-width: 0; }
+.review-info { font: 16px/1.45 var(--ui-font); display: grid; gap: 12px; padding: 8px 12px 20px; }
+.review-price { font-size: 26px; }
+.review button:focus-visible, .review-info button:focus-visible { outline: 3px solid #ca5800; outline-offset: 2px; }
+.review-note { padding-top: 12px; }
+.review nav button { font-family: var(--ui-font); }
+@media (max-width: 360px) {
+  .review { padding-inline: 6px; }
+  .review-list > article { padding-inline: 6px; }
+  .review nav button { font-size: 13px; }
+}

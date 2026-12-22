@@ -7,10 +7,19 @@ if (Object.prototype.hasOwnProperty.call(msg, '_directCheckoutRecovery')) {
   if (ctx.version === 5) {
     if (!dcrCloseRequest(ctx) || msg.error || !Array.isArray(msg.payload)) return fail();
     const claims = msg.payload.filter(row => row?._id === dcrClaimId(ctx.transactionId));
-    const sales = msg.payload.filter(row => row?._id !== dcrClaimId(ctx.transactionId));
-    if (claims.length > 1 || (ctx.paymentRef ? sales.length !== 1 || !dcrMonthlyRow(sales[0],ctx) : sales.length !== 0)) return fail();
-    if (claims.length) ctx.closeClaim = claims[0];
-    if (sales.length) ctx.monthlySale = sales[0];
+    const ledgers = ctx.monthlyOwnerLedgerId ? msg.payload.filter(row => row?._id === ctx.monthlyOwnerLedgerId) : [];
+    const sales = msg.payload.filter(row => row?._id !== dcrClaimId(ctx.transactionId)
+      && (!ctx.monthlyOwnerLedgerId || row?._id !== ctx.monthlyOwnerLedgerId));
+    if (ledgers.length) {
+      if (ledgers.length !== 1 || claims.length || sales.length > 1 || ctx.action !== 'resume' || dcrCancelEnabled()
+        || sales.length && sales[0]?.monthlyCustody?.ledgerId !== ctx.monthlyOwnerLedgerId) return fail();
+      ctx.monthlyOwnerOperation = dcrMonthlyOwnerOperation(ledgers[0],ctx);
+      if (!ctx.monthlyOwnerOperation) return fail();
+    } else {
+      if (claims.length > 1 || (ctx.paymentRef ? sales.length !== 1 || !dcrMonthlyRow(sales[0],ctx) : sales.length !== 0)) return fail();
+      if (claims.length) ctx.closeClaim = claims[0];
+      if (sales.length) ctx.monthlySale = sales[0];
+    }
   }
   if(ctx.version!==1) {
     // Limit the new profile -> service token -> exact transaction fan-out at

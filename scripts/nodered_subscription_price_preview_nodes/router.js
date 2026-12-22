@@ -402,11 +402,41 @@ if (ctx.step === 'exercise') {
   if (String(exercise.id || exercise.exerciseId || '') !== ctx.exerciseId) return unresolved('target_identity');
   if (canonical.resolveCategory(exercise) !== 'open_game') return unresolved('target_category');
   if (String(exercise.studio?.id || exercise.studioId || '') !== ctx.target.stationId) return unresolved('target_studio');
-  if (canonical.exerciseRoomId(exercise) !== ctx.target.roomId) return unresolved('target_room');
+  // A known conflict with the stored game cannot be priced on either interval.
+  // Never substitute provider terms into the client's selection or issue a quote.
+  const existing = ctx.existingGame === true && ctx.target.targetKind === 'EXISTING_GAME';
+  if (exercise.canceled === true || exercise.cancelled === true
+    || exercise.isCancelled === true || exercise.isCanceled === true
+    || ['CANCELLED', 'CANCELED'].includes(String(exercise.status || '').toUpperCase())) {
+    if (existing) return stop('PRICE_PREVIEW_GAME_CANCELLED', 409);
+    return unresolved('target_cancelled');
+  }
+  const room = canonical.exerciseRoomId(exercise);
+  if (room !== ctx.target.roomId) {
+    if (existing && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(room)) {
+      return stop('PRICE_PREVIEW_GAME_CHANGED', 409);
+    }
+    return unresolved('target_room');
+  }
   const exerciseDuration = canonical.eventDurationMinutes(exercise);
-  if (exerciseDuration !== ctx.target.durationMinutes) return unresolved('target_duration', exerciseDuration);
+  if (exerciseDuration !== ctx.target.durationMinutes) {
+    // Only classify a complete, unambiguous Viva interval as changed.
+    // A missing endpoint or an explicit duration contradicting it remains unresolved.
+    const moscowTime = value => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.000)?\+03:00$/.test(value)) return NaN;
+      const instant = Date.parse(value);
+      return Number.isFinite(instant) && new Date(instant + 180 * 60000).toISOString().slice(0, 19) === value.slice(0, 19)
+        ? instant : NaN;
+    };
+    if (existing && Number.isInteger(exerciseDuration) && exerciseDuration > 0) {
+      const start = moscowTime(exercise.timeFrom);
+      if (start === Date.parse(ctx.target.startsAt) && moscowTime(exercise.timeTo) - start === exerciseDuration * 60000) {
+        return stop('PRICE_PREVIEW_GAME_CHANGED', 409);
+      }
+    }
+    return unresolved('target_duration', exerciseDuration);
+  }
   if (Date.parse(canonical.eventStartsAt(exercise)) !== Date.parse(ctx.target.startsAt)) return unresolved('target_start_invalid');
-  if (exercise.isCancelled === true || exercise.isCanceled === true) return unresolved('target_cancelled');
   if (['CANCELLED', 'CANCELED', 'DELETED', 'FINISHED', 'COMPLETED'].includes(String(exercise.status || '').toUpperCase())) return unresolved('target_lifecycle');
   if (!Array.isArray(exercise.availableClientSubscriptions)) return unresolved('PRICE_PREVIEW_SUBSCRIPTION_SCHEMA_INVALID');
   ctx.exercise = exercise;

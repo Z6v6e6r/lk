@@ -1,3 +1,4 @@
+import { recoverInvoice } from './checkoutRecovery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCheckoutAuthEvent } from './CheckoutAuthProvider';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
@@ -8,9 +9,9 @@ import { AuthForm } from '../auth/AuthForm';
 import { CABINET_URL } from '../../consts/api_config';
 import { StorefrontPaymentError } from './payment';
 import { resolvePromoCabinetUrl } from './promo';
-import { PATRIOTS_PLAN_ID, SUB_HAB_RECOVERY_ENABLED } from './catalog';
+import { PATRIOTS_PLAN_ID, SUB_HAB_RECOVERY_ENABLED, TRK_LETO_OFFER } from './catalog';
 import { clearOrbitCheckoutReturn, ORBIT_OFFER_KEY } from './orbitOffer';
-import { canCancelSavedSubHabCheckout, clearSubHabCheckoutReturn, ZERO_CHECKOUT_RETURN, confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, isSubHabRecoveryOffer, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
+import { isCabinetResidency, canCancelSavedSubHabCheckout, clearSubHabCheckoutReturn, ZERO_CHECKOUT_RETURN, confirmZeroPayment, createZeroPayment, resumeZeroPayment, hasZeroAttempt, isSubHabRecoveryOffer, usesStrictDirectCheckout, loadZeroOfferQuote, type ZeroOfferQuote, resolveZeroOffer, withZeroDeadline, RA_BOOST_CREATE_DEADLINE_MS, ZERO_PENDING_MESSAGE } from './zeroCheckoutPayment';
 import './zero-checkout.css';
 
 export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExisting = false, statusOnly = false }: {
@@ -22,15 +23,13 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const authEvent = useCheckoutAuthEvent();
   const checkoutIdentity = authEvent.restoredIdentity ?? authEvent.interactiveIdentity;
   const resuming = Boolean(fast?.resume || resumeExisting);
-  const verifyExistingPayment = resuming || statusOnly;
-  const checkingDirectPayment = verifyExistingPayment && usesStrictDirectCheckout(offerKey);
+  const leto = offerKey === TRK_LETO_OFFER.key;
   const subHabRecovery = isSubHabRecoveryOffer(offerKey);
-  const reopenSavedPayment = (offerKey === ORBIT_OFFER_KEY || subHabRecovery) && statusOnly;
   const [fastActive, setFastActive] = useState(Boolean(fast) || resumeExisting);
   const fastStarted = useRef(false);
   const checkedBankReturn = useRef(false);
   const returnKeys = new URLSearchParams(window.location.search).getAll(ZERO_CHECKOUT_RETURN);
-  const subHabBankReturn = subHabRecovery && statusOnly && returnKeys.length === 1 && returnKeys[0] === offerKey;
+  const subHabBankReturn = (subHabRecovery || leto) && statusOnly && returnKeys.length === 1 && returnKeys[0] === offerKey;
   const [foreground, setForeground] = useState(!document.hidden);
   const patriotsPendingBenefits = offerKey === PATRIOTS_PLAN_ID;
   const [quote, setQuote] = useState<ZeroOfferQuote | null>(null);
@@ -40,6 +39,10 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const [message, setMessage] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [blocked, setBlocked] = useState(() => statusOnly || hasZeroAttempt(offerKey) || isCheckoutReturn());
+  const cabinetResidency = isCabinetResidency(offerKey);
+  const verifyExistingPayment = resuming || statusOnly || (leto || cabinetResidency) && blocked;
+  const checkingDirectPayment = verifyExistingPayment && (cabinetResidency || usesStrictDirectCheckout(offerKey));
+  const reopenSavedPayment = (offerKey === ORBIT_OFFER_KEY || subHabRecovery) && statusOnly || leto && blocked;
   const [terms, setTerms] = useState(false);
   const [revision, setRevision] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -129,19 +132,37 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         && (!(offer.promo || offer.liveProductId || offer.target?.directProductId) || checkoutTransportMatches(session))
         && (!verifyExistingPayment || !!session && !document.hidden)
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
+      if (verifyExistingPayment && subHabRecovery && !cancel) {
+        const result=await withZeroDeadline(recoverInvoice(offerKey,phone,canProceed,reopen && !automatic), RA_BOOST_CREATE_DEADLINE_MS);
+        if (!canProceed()) return;
+        if (result.status==='redirect') {
+          window.location.assign(result.paymentUrl);
+          navigating=true;
+          return;
+        }
+        if (result.status==='paid' || result.status==='restart' || result.status==='idle') {
+          clearSubHabCheckoutReturn(offerKey);
+          dismissMessage=result.message || 'Проверка завершена. Выберите подписку.';
+        } else {
+          setFastActive(false);
+          setMessage(result.message);
+          if (resuming || automatic) dismissMessage=result.message;
+        }
+        return;
+      }
       let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
-        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : resuming || reopen ? 'resume' : 'status-only'))
+        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : reopen || resuming && (!leto || fast?.resume) ? 'resume' : 'status-only'), leto ? 38_000 : undefined)
         : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote),
-          offerKey === 'ra-boost' ? RA_BOOST_CREATE_DEADLINE_MS : undefined);
+          offerKey === 'ra-boost' || subHabRecovery ? RA_BOOST_CREATE_DEADLINE_MS : leto ? 38_000 : undefined);
       if (!canProceed()) return;
-      if (subHabRecovery && (result.status === 'restart' || result.status === 'paid')) clearSubHabCheckoutReturn(offerKey);
+      if ((subHabRecovery || leto) && (result.status === 'restart' || result.status === 'paid')) clearSubHabCheckoutReturn(offerKey);
       if (result.status === 'restart' && automatic && fast && !checkingDirectPayment && !subHabRecovery) {
         const freshQuote = await withZeroDeadline(loadZeroOfferQuote(offerKey));
         if (!canProceed() || !claimFastRestart(fast.id, freshQuote)) throw new StorefrontPaymentError('Старая оплата закрыта. Нажмите «Оплатить» ещё раз, чтобы подтвердить актуальную цену.');
         result = await withZeroDeadline(createZeroPayment(offerKey, phone, freshQuote.priceMinor, canProceed, freshQuote));
         if (!canProceed()) return;
       }
-      if ((offerKey === ORBIT_OFFER_KEY || subHabRecovery) && result.status === 'restart') {
+      if ((offerKey === ORBIT_OFFER_KEY || subHabRecovery || leto) && result.status === 'restart') {
         if (offerKey === ORBIT_OFFER_KEY) clearOrbitCheckoutReturn();
         dismissMessage = result.message;
       }
@@ -156,7 +177,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       if (fast) cancelFastIntent(fast.id);
       if (alive.current) {
         setFastActive(false);
-        setBlocked(hasZeroAttempt(offerKey));
+        setBlocked(verifyExistingPayment || hasZeroAttempt(offerKey));
         const message = failure instanceof Error ? failure.message : 'Не удалось проверить результат. Попробуйте проверить статус позже.';
         setError(message); if (resuming || automatic) dismissMessage = message;
       }
@@ -171,10 +192,15 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         if (dismissMessage) dismissCheckout(dismissMessage);
       }
     }
-  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, subHabRecovery, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
+  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, subHabRecovery, leto, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
 
   useEffect(() => {
     if (!fast || !fastActive || fastStarted.current) return;
+    if (!fast.resume && blocked && (leto || cabinetResidency)) {
+      cancelFastIntent(fast.id);
+      setFastActive(false);
+      return;
+    }
     if (!fast.resume && blocked && offerKey === ORBIT_OFFER_KEY) {
       dismissCheckout(ZERO_PENDING_MESSAGE);
       return;
@@ -195,13 +221,18 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     if (!fast.resume && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms) return;
     fastStarted.current = true;
     void submit(false, true);
-  }, [fast, fastActive, blocked, loading, quote, authenticated, authEvent.pending, checkoutIdentity, foreground, submit, offerKey, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
+  }, [fast, fastActive, blocked, leto, cabinetResidency, loading, quote, authenticated, authEvent.pending, checkoutIdentity, foreground, submit, offerKey, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
 
   useEffect(() => {
-    if (!subHabBankReturn || checkedBankReturn.current || !authenticated || !foreground) return;
-    checkedBankReturn.current = true;
-    void submit(true);
-  }, [subHabBankReturn, authenticated, foreground, submit]);
+    if ((!subHabBankReturn && !(statusOnly && subHabRecovery)) || !authenticated || !foreground) return;
+    if (!checkedBankReturn.current) {
+      checkedBankReturn.current = true;
+      void submit(true);
+    }
+    if (!subHabRecovery) return;
+    const timer=setInterval(()=>{if (!document.hidden && !busy.current) void submit(true);},30000);
+    return ()=>clearInterval(timer);
+  }, [subHabBankReturn, subHabRecovery, statusOnly, authenticated, foreground, submit]);
 
   // A saved same-page purchase may resume on reload; this path can only read it.
   useEffect(() => {
@@ -215,11 +246,11 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     <button type="button" className="subscription-auth-close" aria-label="Закрыть оформление" disabled={processing} onClick={onClose}>×</button>
     <h2 id="ph-zero-title">{checkingDirectPayment ? (authenticated ? 'Проверка оплаты' : 'Вход для проверки оплаты') : fastActive ? authenticated && !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия' : authenticated || auth.isRestoringSession ? 'Готовим оплату' : 'Вход для оплаты' : 'Оформление подписки'}</h2>
     <p className="ph-zero-summary">{offer.label} · {offer.period}</p>
-    <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : reopenSavedPayment ? 'Сохранённый счёт' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? 'Проверяем предложение…' : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
+    <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : reopenSavedPayment ? 'Сохранённый счёт' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? (loading ? 'Проверяем предложение…' : 'Цена недоступна') : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
     {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Автоматическая активация отключена.'
       : `Срок действия — ${offer.period}. На активацию — ${quote.activationDays} дн.`}</p>}
     {offer.promo && <p>Акционная цена. Применимость предложения проверяется при оформлении.</p>}
-    {patriotsPendingBenefits && <p>Подписка содержит 30 посещений на 30 дней. Бесплатный час и скидки при записи пока не действуют; дата запуска не определена. «Время на друзей» не списывает посещения из подписки.</p>}
+    {patriotsPendingBenefits && <p>Подписка содержит 30 посещений на 30 дней. Бесплатный час и скидки при записи пока не действуют; дата запуска не определена. Лига «Время на друзей» не списывает посещения из подписки.</p>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     {(message || blocked && !fastActive) && <p role="status">{message || ZERO_PENDING_MESSAGE}</p>}
     {auth.isRestoringSession ? <p role="status">Проверяем вход…</p> : !authenticated ? (!fastActive || resuming || quote ? <AuthForm onLogin={() => {}} /> : <p role="status">Проверяем предложение…</p>) : <>
@@ -235,7 +266,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       {!blocked && !fastActive && <button className="auth-btn" type="button" disabled={loading || price === null || processing || ((offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms)} onClick={event => {
         if (offerKey !== ORBIT_OFFER_KEY || event.nativeEvent.isTrusted) void submit();
       }}>
-        {processing ? 'Создаём оплату…' : fast ? `Оплатить ${new Intl.NumberFormat('ru-RU').format((price || 0) / 100)} ₽` : 'Перейти к оплате'}
+        {processing ? 'Создаём оплату…' : fast && price !== null ? `Оплатить ${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽` : 'Перейти к оплате'}
       </button>}
       {blocked && !fastActive && !offer.promo && <button className="auth-btn" type="button" disabled={processing} onClick={event => {
         if (reopenSavedPayment) {
@@ -249,9 +280,9 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
           onClick={event => { if (event.nativeEvent.isTrusted) void submit(true, false, false, true); }}>
           Отменить неоплаченную ссылку
         </button>}
-      {reopenSavedPayment && subHabRecovery && <button className="ph-zero-refresh" type="button" disabled={processing}
+      {reopenSavedPayment && (subHabRecovery || leto) && <button className="ph-zero-refresh" type="button" disabled={processing}
         onClick={event => { if (event.nativeEvent.isTrusted) void submit(true); }}>
-        {SUB_HAB_RECOVERY_ENABLED && offerKey !== 'friendship' ? 'Проверить и закрыть истёкший счёт' : 'Проверить статус оплаты'}
+        {subHabRecovery && SUB_HAB_RECOVERY_ENABLED && offerKey !== 'friendship' ? 'Проверить и закрыть истёкший счёт' : 'Проверить статус оплаты'}
       </button>}
     </>}
     {!blocked && !loading && !processing && <button className="ph-zero-refresh" type="button" onClick={() => { setError(null); setQuote(null); setPrice(null); setLoading(true); setRevision(value => value + 1); }}>Обновить данные</button>}

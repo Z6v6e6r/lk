@@ -63,12 +63,26 @@ tenant, cutoff, and binding digest only. A service-credential password rotation
 requires a reviewed binding digest update and worker restart.
 
 Each 120-second scan reserves at most 20 of its 100 rows for outstanding
-`INTENT`, then scans unclaimed operations with the remaining capacity. Both
-cursor positions are fsynced in the root-only systemd state directory. A worker
+`INTENT`, at most 20 for `FREE`, then scans unclaimed operations with the
+remaining capacity. The three cursor positions are fsynced in the root-only
+systemd state directory. A worker
 restart resumes those positions; a new tenant or cutoff stops until outstanding
 `INTENT` is reconciled and the cursor state is deliberately replaced. An
 interrupted page can be revisited because the durable operation state prevents
 a second provider PUT.
+
+On Linux, `SHADOW` and `ENFORCE_NEW` take a nonblocking exclusive
+`/usr/bin/flock` on `scan-worker.lock` in the protected cursor directory before
+opening the cursor. This includes direct `--run` and `--once` invocations.
+Systemd invocations require the cursor to be inside their `STATE_DIRECTORY`.
+A competing or unavailable lock stops with exit 78. The process holds the
+same lock inode while it works and closes it after Mongo shutdown. During an
+abrupt exit the kernel closes the descriptor. Keep the lock inode in place
+across service versions and leave it out of release artifacts. Correlate lock
+ownership with the recorded PID, systemd invocation and actual process exit.
+This protects one shared local state directory on one host. A first switch
+from an older build needs witnessed exit of all old writers before start.
+Use the latest cursor and unresolved operations for any subsequent rollback.
 
 Modes:
 
@@ -87,8 +101,11 @@ booking readback and a final exact `UNPAID` transaction readback. A 2xx or 404
 response to the cancel request is never cancellation proof.
 
 If the process stops after Viva accepts cancellation, the next pass finds the
-durable `INTENT`, confirms the canceled booking and unpaid transaction, then
-releases the claim. If the booking remains active after an ambiguous attempt,
+durable `INTENT` and checks its persisted booking and transaction IDs before
+reading Viva. After confirming the exact canceled booking it reads the same
+transaction again before attempting to release the claim. A missing or
+changed original binding leaves the operation pending for investigation.
+If the booking remains active after an ambiguous attempt,
 the intent moves to `REVIEW` and the worker does **not** send another cancel.
 SIGTERM prevents a new cancellation request before the provider PUT starts;
 an already in-flight request may still complete. Declare the worker stopped

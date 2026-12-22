@@ -10,6 +10,7 @@ const rbMaxPages = 25;
 const rbCheckMs = 30000;
 const rbUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const rbBearer = /^Bearer [A-Za-z0-9._~+\/=-]{20,8192}$/;
+const rbIsProduct = value => typeof value === 'string' && value.toLowerCase() === rbProduct;
 const rbObject = x => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
 const rbEnabled = () => env.get('LK1_RA_BOOST_CHECKOUT_ENABLED') === 'true';
 const rbHash = x => nodeCrypto.createHash('sha256').update(x).digest('hex');
@@ -80,7 +81,7 @@ function rbRights(rows, actor, now) {
   const ids = new Set();
   for (const row of rows) {
     if (!rbObject(row) || !rbProductId(row)) return { code: 'RA_BOOST_RIGHTS_UNVERIFIED' };
-    if (rbProductId(row) !== rbProduct) continue;
+    if (!rbIsProduct(rbProductId(row))) continue;
     const owner = row.clientId ?? row.client?.id;
     const id = rbSame([row.subscriptionId, row.id, row.uuid]);
     const transaction = rbSame([row.transactionId, row.transaction?.id]);
@@ -126,6 +127,10 @@ function rbBankUrl(value) {
 }
 
 function rbRequest(payload) {
+  // Deliberately disjoint from a purchase. Older routers reject this body before dispatch.
+  if (rbObject(payload) && payload.action === 'lookup' && Object.keys(payload).length === 1) {
+    return { lookup:true };
+  }
   if (!rbObject(payload) || Object.keys(payload).some(key => !['amountMinor','returnUrl','promoCode'].includes(key))
     || !Number.isSafeInteger(payload.amountMinor) || payload.amountMinor < 0 || payload.amountMinor > rbPrice
     || (payload.promoCode === undefined ? payload.amountMinor !== rbPrice
@@ -179,16 +184,22 @@ function rbHistory(rows, actor, expired, previousOrder, now) {
   const seen = new Set();
   const matched = new Set();
   for (const row of rows) {
-    if (!rbObject(row) || !Array.isArray(row.products)) return false;
+    if (!rbObject(row) || !Array.isArray(row.products) || row.products.length === 0) return false;
     const id = rbSame([row.id, row.uuid, row.transactionId]);
     if (!rbUuid.test(id || '') || seen.has(id)) return false;
     seen.add(id);
-    const sku = line => rbSame([line?.id, line?.productId, line?.product?.id, line?.uuid]);
-    if (row.products.some(line => !sku(line))) return false;
-    const relevant = row.products.some(line => sku(line) === rbProduct);
-    if (!relevant || !rbOwner(row, actor) || row.products.length !== 1 || row.products[0].type !== 'SUBSCRIPTION'
+    const lineIds = row.products.map(line => rbSame([line?.id, line?.productId, line?.product?.id, line?.uuid]));
+    const topIds = [row.productId, row.subscriptionProductId, row.product?.id, row.product?.uuid].filter(value => value != null);
+    const topId = rbSame(topIds);
+    if (lineIds.some(value => !rbUuid.test(value || '')) || (topIds.length && !rbUuid.test(topId || ''))
+      || ((row.clientId != null || row.client != null) && !rbOwner(row, actor))) return false;
+    if (!lineIds.some(rbIsProduct)) {
+      if (id === previousOrder || expired.includes(id) || rbIsProduct(topId)) return false;
+      continue;
+    }
+    if (!rbOwner(row, actor) || row.products.length !== 1 || row.products[0].type !== 'SUBSCRIPTION'
       || row.products[0].count !== 1 || rbReleased(row)
-      || rbReleased(row.products[0]) || (row.productId != null && row.productId !== rbProduct)) return false;
+      || rbReleased(row.products[0]) || (topId && !rbIsProduct(topId))) return false;
     const state = rbSame([row.status, row.state, row.paymentStatus, row.transactionStatus]);
     if (state === 'PAID' && expired.includes(id) && rbSettled(row)) {
       matched.add(id);
@@ -217,6 +228,36 @@ function rbSettled(row) {
     && row.processingStatus == null && !row.possibleDoublePayment;
 }
 
+function rbWaitingInvoice(row, line, now) {
+  // Match CUP checkout-policy's active invoice contract. WAITING is never proof of expiry.
+  const legs = row.paymentLegs;
+  const card = row.cardPaymentInfo;
+  return row.status === 'WAITING' && rbInstant(row.createDate) <= now && row.id != null
+    && (row.transactionUuid == null || row.transactionUuid === row.id)
+    && (row.transactionFormat == null || row.transactionFormat === 'SUBSCRIPTION')
+    && (row.productId == null || row.productId === rbProduct) && line.id === rbProduct
+    && Array.isArray(row.products) && Number.isSafeInteger(row.discount)
+    && row.possibleDoublePayment === false && row.receiptPending === false && !row.paid
+    && !row.acquiringAuthCode && !row.acquiringRrnCode && row.deposit === 0
+    && line.cost === row.sum && line.discount === row.discount && !line.used
+    && !row.clientSubscriptionId && !row.clientSubscription?.id && !line.clientSubscriptionId
+    && !line.clientSubscription?.id && !row.paidAmount && !row.paidAmountMinor && !row.paidAmountKopecks
+    && !row.amountPaidMinor && [row,line].every(item => !item.refundedAmount && !item.refundDate
+      && !item.cancellationDate && (item.refundStatus == null || item.refundStatus === 'NONE')
+      && ![item.status,item.state,item.processingStatus].some(value => /CANCEL|VOID|REVOK|REFUND/i.test(String(value ?? '')))
+      && [item.refunds,item.transactionRefunds].every(v => v == null || (Array.isArray(v) && !v.length)))
+    && ['receipts','purchasedServices','executedSurcharges','paidByOtherSaleBookingIds','transactionRefunds']
+      .every(key => Array.isArray(row[key]) && row[key].length === 0)
+    && ['cardPaymentStatus','payments','cardPayments','paymentAttempts','payment','paymentInfo']
+      .every(key => row[key] == null)
+    && Array.isArray(legs) && legs.length === 1 && legs[0]?.source === 'CARD_ONLINE'
+    && legs[0].amountKopecks === row.toPay && Object.keys(legs[0]).length === 2
+    && rbObject(card) && Object.keys(card).every(key =>
+      ['paymentId','paymentUrl','status','declineOutcome','declineReason','declineMessage'].includes(key))
+    && typeof card.paymentId === 'string' && /^[a-zA-Z0-9-]{1,100}$/.test(card.paymentId)
+    && typeof card.paymentUrl === 'string' && /^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]{1,4032}$/.test(card.paymentUrl);
+}
+
 function rbVerifiedOrder(row, actor, id, amount, paid, url, now) {
   const line = row.products?.[0];
   const card = row.cardPaymentInfo;
@@ -226,9 +267,11 @@ function rbVerifiedOrder(row, actor, id, amount, paid, url, now) {
     && line.type === 'SUBSCRIPTION' && line.count === 1
     && row.toPay === amount && row.sum === rbPrice && (row.discount ?? 0) === rbPrice - amount
     && !rbReleased(row) && !rbReleased(line)
+    && (row.paymentUrl == null || (!paid && row.paymentUrl === url))
     && (row.currency == null || row.currency === 'RUB')
     && (paid ? status === 'PAID' && rbSettled(row) && amount === 0 && !card?.paymentUrl
-      : status === 'UNPAID' && row.paymentMethod === 'WIDGET' && row.processingStatus == null
+      : (status === 'UNPAID' || (status === 'WAITING' && rbWaitingInvoice(row,line,now)))
+        && !!url && row.paymentMethod === 'WIDGET' && row.processingStatus == null
         && !row.possibleDoublePayment && !row.paymentDate && !row.paidAt && row.paid !== true && amount > 0
         && ['NEW','UNPAID'].includes(card?.status) && card.declineOutcome == null && card.declineReason == null
         && card.declineMessage == null && rbInstant(row.paymentDueDate) > now && rbBankUrl(card.paymentUrl) === url);
