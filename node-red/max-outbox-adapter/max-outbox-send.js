@@ -141,7 +141,11 @@ async function deliver(command, token, { fetchImpl = globalThis.fetch, timeoutMs
       if (response.status === 200 && typeof data?.message?.body?.mid === 'string'
         && data.message.body.mid.length > 0 && !controller.signal.aborted) {
         onProviderMessage(data);
-        return { id: command.id, leaseToken: command.leaseToken, kind: 'ack' };
+        const ack = { id: command.id, leaseToken: command.leaseToken, kind: 'ack' };
+        if (command.supportMessageId && /^(?!\.+$)[a-zA-Z0-9._:-]{1,256}$/.test(data.message.body.mid)) {
+          ack.providerMessageId = data.message.body.mid;
+        }
+        return ack;
       }
       if (attachments.length && response.status === 400 && data?.code === 'attachment.not.ready' &&
           (!data.message || typeof data.message === 'string') &&

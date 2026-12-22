@@ -295,3 +295,56 @@ test('archive/hold presence and untagged legacy commands never reach provider', 
     assert.equal(await deliver({ ...command(), meta }, 'synthetic', { fetchImpl: () => assert.fail('No provider call') }), null);
   }
 });
+
+test('both ACK paths preserve only the leased provider ID for correlated replies', async () => {
+  const c = { ...command(), supportMessageId: randomUUID() };
+  const payload = { message: { body: { mid: 'mid.123', text: 'not in receipt' } } };
+  const receipt = await deliver(c, 'synthetic-only', { fetchImpl: async () => provider(200, payload) });
+  assert.deepEqual(receipt, { id: c.id, kind: 'ack', leaseToken: c.leaseToken, providerMessageId: 'mid.123' });
+  assert.deepEqual(run('scripts/nodered_max_nodes/fn_max_outbox_receipt_prepare.js',
+    { maxOutboxReceipt: receipt }).payload, { leaseToken: c.leaseToken, providerMessageId: 'mid.123' });
+  const legacyLeaseId = randomUUID();
+  const ack = (command, data) => run('scripts/nodered_max_nodes/fn_max_outbox_ack_prepare.js',
+    { supportOutbox: command, payload: data }).payload;
+  const legacy = { ...c, meta: { legacyMaxLeaseId: legacyLeaseId } };
+  assert.deepEqual(ack(legacy, payload), { legacyLeaseId, providerMessageId: 'mid.123' });
+  assert.deepEqual(ack({ ...legacy, supportMessageId: undefined }, payload), {});
+  for (const mid of ['invalid id', '..', '']) assert.deepEqual(ack(legacy, { message: { body: { mid } } }), {});
+});
+
+test('LK history strips provider and mutation internals and redacts deleted data', () => {
+  const record = { createdAt: '2025-01-01T00:00:00Z', changeLog: ['private'], changeState: 'UNKNOWN',
+    providerMessageId: 'private', changeAttempt: { digest: 'private' }, deliveryConfirmed: true, text: 'updated' };
+  const [response] = run('scripts/nodered_support_nodes/fn_support_dialog_messages_response.js', {
+    payload: [record, { ...record, deletedAt: record.createdAt, text: 'private', textPreview: 'private',
+      attachments: ['private'], meta: { note: 'private' } }] });
+  assert.doesNotMatch(JSON.stringify(response.payload), /private|changeState|deliveryConfirmed/);
+  assert.deepEqual(response.payload.messages.map(m => m.text), ['updated', 'Сообщение удалено']);
+});
+
+test('offline legacy candidate changes two ACK functions and LK history only, fails closed on route drift', async () => {
+  const { prepareSupportMessageChanges } = await import('../prepare_support_message_changes.mjs');
+  const { MAX_OUTBOX_RESUME_TOPOLOGY: routes, nodeSha256, sha256 } = await import('../nodered_max_outbox_resume.mjs');
+  const { SUPPORT_PHOTO_PREIMAGE_IDS: ids } = await import('../prepare_support_photos.mjs');
+  const flow = routes.flatMap(r => [
+    { id: r.newSender, z: r.tab, bot: r.bot, type: 'max-legacy-outbox-send', wires: [[r.ack]] },
+    { id: r.ack, z: r.tab, type: 'function', func: 'return msg', outputs: 1, wires: [['http']] }
+  ]).concat([{ id: ids[1], type: 'function', outputs: 2, func: 'return [msg,msg]', wires: [['support_photo_resolve'], []] },
+    { id: 'support_photo_resolve', type: 'function', func: 'return msg' }]);
+  const pins = () => ({ flowSha256: sha256(JSON.stringify(flow)), nodes: Object.fromEntries(flow.map(n => [n.id, nodeSha256(n)])) });
+  const result = prepareSupportMessageChanges(JSON.stringify(flow), pins());
+  assert.deepEqual(result.changedIds, [routes[0].ack, routes[1].ack, ids[1]]);
+  const next = JSON.parse(result.candidate);
+  for (const [i, node] of next.entries()) {
+    if (result.changedIds.includes(node.id)) {
+      assert.match(node.func, /providerMessageId/);
+      node.func = flow[i].func;
+    }
+  }
+  assert.deepEqual(next, flow);
+  const stale = pins();
+  flow[1].func = 'modified';
+  assert.throws(() => prepareSupportMessageChanges(JSON.stringify(flow), stale), /PREIMAGE_DRIFT/);
+  flow[0].bot = routes[1].bot;
+  assert.throws(() => prepareSupportMessageChanges(JSON.stringify(flow), pins()), /ROUTE_DRIFT/);
+});

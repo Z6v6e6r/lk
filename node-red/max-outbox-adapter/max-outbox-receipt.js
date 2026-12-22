@@ -7,6 +7,10 @@ function receiptBody(receipt) {
   if (!receipt || typeof receipt.id !== 'string' || !receipt.id || receipt.id.length > 200
     || !uuid(receipt.leaseToken) || !['ack', 'fail'].includes(receipt.kind)) return null;
   const body = { leaseToken: receipt.leaseToken };
+  if (receipt.kind === 'ack' && typeof receipt.providerMessageId === 'string' &&
+      /^(?!\.+$)[a-zA-Z0-9._:-]{1,256}$/.test(receipt.providerMessageId)) {
+    body.providerMessageId = receipt.providerMessageId;
+  }
   if (receipt.kind === 'fail') {
     const f = receipt.failure;
     body.failure = { status: Number.isInteger(f?.status) && f.status >= 400 && f.status <= 599 ? f.status : null,

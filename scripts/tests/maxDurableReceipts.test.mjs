@@ -139,3 +139,13 @@ test('completed receipt cache evicts safely at capacity without stranding future
     assert(outputs.every(x => x.maxOutboxReceiptResult.state === 'CONFIRMED')); handlers.close();
   } finally { globalThis.fetch = saved; }
 });
+
+test('receipt retries send the same correlated provider ID', async () => {
+  const r = { ...receipt(), providerMessageId: 'mid.123' }, c = clock(), requests = [];
+  await persistReceipt(r, new Date(c.now() + 120000).toISOString(), { ...env(), ...c,
+    fetchImpl: async (_, options) => {
+      requests.push(JSON.parse(options.body));
+      return requests.length === 1 ? new Response('', { status: 503 }) : accepted(r);
+    } });
+  assert.deepEqual(requests, [1, 2].map(() => ({ leaseToken: r.leaseToken, providerMessageId: 'mid.123' })));
+});

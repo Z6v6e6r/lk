@@ -22,10 +22,14 @@ const rows = toArray(msg.payload)
   .filter((item) => item && typeof item === "object")
   .map((item) => {
     const createdTs = resolveCreatedTs(item);
-    if (toTs(item.createdTs) !== null) return item;
-    return Object.assign({}, item, {
-      createdTs,
-    });
+    const { changeAttempt, changeLog, providerChatId, providerMessageId, deliveryConfirmed, changeState, ...visible } = item;
+    if (visible.deletedAt) {
+      visible.text = "Сообщение удалено";
+      delete visible.attachments;
+      delete visible.textPreview;
+      delete visible.meta;
+    }
+    return { ...visible, createdTs };
   })
   .filter((item) => resolveCreatedTs(item) < Number(ctx.beforeTs || Date.now() + 1))
   .sort((left, right) => resolveCreatedTs(left) - resolveCreatedTs(right));
@@ -35,7 +39,7 @@ const hasMore = rows.length > sliced.length;
 const nextBeforeTs = sliced.length > 0 ? resolveCreatedTs(sliced[0]) : null;
 
 msg.statusCode = 200;
-msg.headers = { "Content-Type": "application/json; charset=utf-8" };
+msg.headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store" };
 msg.payload = {
   dialogId: ctx.dialogId,
   totalFetched: sliced.length,

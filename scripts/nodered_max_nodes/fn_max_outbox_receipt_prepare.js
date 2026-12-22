@@ -4,6 +4,10 @@ if (!receipt || typeof receipt.id !== 'string' || typeof receipt.leaseToken !== 
 const base = String(env.get('SUPPORT_API_BASE_URL') || 'http://127.0.0.1:3000/api').replace(/\/+$/, '');
 const token = env.get('SUPPORT_INTEGRATION_TOKEN');
 const payload = { leaseToken: receipt.leaseToken };
+if (receipt.kind === 'ack' && typeof receipt.providerMessageId === 'string' &&
+    /^(?!\.+$)[a-zA-Z0-9._:-]{1,256}$/.test(receipt.providerMessageId)) {
+  payload.providerMessageId = receipt.providerMessageId;
+}
 if (receipt.kind === 'fail') {
   payload.failure = receipt.failure;
   if (Number.isFinite(receipt.retryAfterSeconds)) payload.retryAfterSeconds = receipt.retryAfterSeconds;
