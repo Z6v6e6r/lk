@@ -299,6 +299,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
     ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
+    holdMonthlyFriendship: storefrontCatalog.holdMonthlyFriendship,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, isResidencyPurchaseRoute, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
@@ -481,6 +482,17 @@ test('Zero Block persists ref before one counter POST; reopening and concurrent 
   assert.ok(!stored.includes('bank.example'));
   await assert.rejects(f.adapter.createZeroPayment('friendship', fixturePhone, 980000, () => true));
   assert.equal(f.writes.length, 1);
+});
+
+test('RA mail link keeps only validated campaign dimensions through checkout', () => {
+  const f = zeroFixture();
+  const url = 'https://padlhub.ru/sub_hab?utm_source=unisender&utm_medium=email&utm_campaign=ph_202612_gifts&utm_content=ra_boost';
+  for (const href of [url, url+'&utm_campaign=other', url+'&phCheckoutReturn=ra-boost', url.replace('ra_boost','gift_cup')]) {
+    f.globals.window.location.href = href+'&code=other&utm_term=ignore';
+    const target = new URL(f.adapter.buildZeroReturnUrl('ra-boost'));
+    assert.equal(target.searchParams.get('utm_campaign'), href === url ? 'ph_202612_gifts' : null);
+    assert.ok(!target.searchParams.has('utm_term') && !target.searchParams.has('code'));
+  }
 });
 
 test('Zero Block return URL keeps landing path and safe attribution, strips unrelated auth/payment parameters', () => {
@@ -1101,6 +1113,28 @@ test('VSK retains uncertain payments and returns only to its own landing', async
   assert.equal(f.writes.length, 1);
 });
 
+test('monthly hold isolates new one-hour purchases on sub_hab and preserves the original invoice', async () => {
+  const f = zeroFixture({ holdMonthlyFriendship: (path: string) => storefrontCatalog.holdMonthlyFriendship(path, true) });
+  for (const suffix of ['', '/', '?offer=friendship', '/?offerKey=friendship']) {
+    f.globals.window.location.href = 'https://padlhub.ru/sub_hab' + suffix;
+    assert.equal(f.adapter.canOpenZeroOffer('friendship'), false);
+    await assert.rejects(f.adapter.loadZeroOfferQuote('friendship'), /недоступно/);
+    await assert.rejects(f.adapter.createZeroPayment('friendship', fixturePhone, 980000, () => true), /недоступно/);
+  }
+  assert.equal(f.counterRequests.length + f.writes.length + f.stored.size, 0);
+  assert.equal(f.adapter.canOpenZeroOffer('friendship-two-hours'), true);
+  assert.equal(await f.adapter.loadZeroOfferPrice('friendship-two-hours'), 1980000);
+  f.globals.window.location.href = 'https://padlhub.ru/ab_leto';
+  await f.adapter.createZeroPayment('friendship', fixturePhone, 980000, () => true);
+  const paymentRef = f.writes[0][0].paymentRef;
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  assert.equal(f.adapter.canOpenZeroOffer('friendship'), true);
+  await assert.rejects(f.adapter.loadZeroOfferPrice('friendship'), /недоступно/);
+  f.setConfirmation({ data: { paymentRef, counterKey: 'friendship', status: 'PENDING', paymentUrl: 'https://bank.example/existing' } });
+  assert.equal((await f.adapter.resumeZeroPayment('friendship', fixturePhone, () => true)).status, 'redirect');
+  assert.equal(f.writes.length, 1);
+});
+
 // Existing checkout continuation must never call the purchase endpoint again.
 test('pending counter resumes its exact bank link despite sold-out inventory or changed card price', async () => {
   const f = zeroFixture();
@@ -1492,6 +1526,160 @@ test('РАбуста sends exactly the standalone weekly product once at 8 800 �
   assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'ra-boost');
 });
 
+test('cabinet RA Boost and storefront return use the same verified invoice without another create', async () => {
+  const transactionId = '00000000-0000-4000-8000-000000000033';
+  const paymentUrl = 'https://pay.vivacrm.ru/fixture';
+  const quote = { priceMinor: 880000, activationDays: 1 };
+  let resumed = 0;
+  const f = zeroFixture({
+    RA_BOOST_SALE_ENABLED: false,
+    SUB_HAB_RECOVERY_ENABLED: true,
+    isSubHabDirectRecoveryProduct: (id: string) => id === RA_BOOST_PRODUCT_ID,
+    readSubHabCheckoutState: async (id: string, tx: string, amount: number) => {
+      assert.equal(id, RA_BOOST_PRODUCT_ID);
+      assert.equal(tx, transactionId);
+      assert.equal(amount, quote.priceMinor);
+      resumed++;
+      return { state: 'active', paymentUrl };
+    },
+  });
+  f.globals.window.location.href = 'https://www.padlhub.ru/lk_new?code=private&offer=ra-promo#cabinet';
+  f.setResult({ data: { transactionId, paymentUrl, toPay: quote.priceMinor } });
+
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, { ...quote, priceMinor: 870000 }, () => true));
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.stored.size, 0);
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => false));
+  assert.equal(f.writes.length, 0);
+  const created = await f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => true);
+  assert.equal(created.status, 'redirect');
+  assert.equal(created.paymentUrl, paymentUrl);
+
+  const [productId, phone, options] = f.writes[0];
+  const returnUrl = 'https://www.padlhub.ru/sub_hab?phCheckoutReturn=ra-boost&authMode=viva';
+  assert.equal(productId, RA_BOOST_PRODUCT_ID);
+  assert.equal(phone, fixturePhone);
+  assert.equal(options.expectedAmountMinor, quote.priceMinor);
+  assert.equal(options.successUrl, returnUrl);
+  assert.equal(options.failUrl, returnUrl);
+  assert.equal(options.retries, 0);
+  const cabinetResume = await f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => true);
+  assert.equal(cabinetResume.status, 'redirect');
+  assert.equal(cabinetResume.paymentUrl, returnUrl);
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment('another-account', quote, () => true));
+  await assert.rejects(f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => false));
+  const attempt = JSON.parse(f.stored.get('padlhub_zero_checkout_attempt_v1:ra-boost')!);
+  assert.equal(attempt.transactionId, transactionId);
+  assert.equal(attempt.amountMinor, quote.priceMinor);
+  assert.match(attempt.ownerBinding, /^[a-f0-9]{64}$/);
+
+  f.globals.window.location.href = returnUrl;
+  assert.equal((await f.adapter.resumeZeroPayment('ra-boost', 'another-account', () => true)).status, 'pending');
+  assert.equal(resumed, 0);
+  const resume = await f.adapter.resumeZeroPayment('ra-boost', fixturePhone, () => true);
+  assert.equal(resume.status, 'redirect');
+  assert.equal(resume.paymentUrl, paymentUrl);
+  assert.equal(resumed, 1);
+  assert.equal(f.writes.length, 1);
+});
+
+test('cabinet keeps the invoice and suppresses redirect after account switch or logout during purchase', async () => {
+  for (const nextSession of ['another-session', null]) {
+    const transactionId = '00000000-0000-4000-8000-000000000033';
+    let resolveInvoice!: () => void;
+    let reportDispatch!: () => void;
+    const dispatch = new Promise<void>(resolve => { reportDispatch = resolve; });
+    const invoice = new Promise<void>(resolve => { resolveInvoice = resolve; });
+    let requests = 0;
+    const f = zeroFixture({
+      apiBuySubscroption: async () => {
+        requests++;
+        reportDispatch();
+        await invoice;
+        return { data: { transactionId, toPay: 880000, paymentUrl: 'https://pay.vivacrm.ru/fixture' } };
+      },
+    });
+    let session: string | null = 'original-session';
+    f.globals.window.location.href = 'https://padlhub.ru/lk_new';
+    const redirects: string[] = [];
+    Object.assign(f.globals.window.location, { assign: (value: string) => redirects.push(value) });
+    let renderState = 0;
+    let onBuy!: (product: ReturnType<typeof raBoostProductFixture>) => Promise<void>;
+    const errors: string[] = [];
+    const product = raBoostProductFixture();
+    function BuySubscroptionCard() {}
+    const jsx = (component: unknown, props: { onBuy?: typeof onBuy }) => {
+      if (component === BuySubscroptionCard && props.onBuy) onBuy = props.onBuy;
+      return null;
+    };
+    const cabinet = loadModule<typeof import('../../src/components/cabinet/BuySubscription')>('components/cabinet/BuySubscription.tsx', {
+      Modal: () => null, BuySubscroptionCard, RA_BOOST_PRODUCT_ID,
+      useState: (initial: unknown) => [renderState++ === 0 ? [product] : initial, (value: unknown) => {
+        if (typeof value === 'string') errors.push(value);
+      }],
+      useEffect: () => {},
+      useCallback: (callback: unknown) => callback,
+      useRef: (initial: unknown) => ({ current: initial }),
+      checkoutSessionToken: () => session,
+      checkoutTransportMatches: (token: string | null) => !!token && session === token,
+      resolveCheckoutPhone: async () => fixturePhone,
+      createCabinetRaBoostPayment: f.adapter.createCabinetRaBoostPayment,
+      hasZeroAttempt: f.adapter.hasZeroAttempt,
+      apiBuySubscroption: () => { throw Error('legacy purchase called'); },
+    }, { ...f.globals, require: () => ({ jsx, jsxs: jsx }) });
+    cabinet.BuySupscription({ isOpen: true, onClose: () => {}, phone: fixturePhone });
+    const checkout = onBuy(product);
+    await dispatch;
+    session = nextSession;
+    resolveInvoice();
+    await checkout;
+    assert.equal(requests, 1);
+    assert.deepEqual(redirects, []);
+    assert.deepEqual(errors, []);
+    const attempt = JSON.parse(f.stored.get('padlhub_zero_checkout_attempt_v1:ra-boost')!);
+    assert.equal(attempt.transactionId, transactionId);
+    assert.equal(attempt.state, 'pending');
+    if (session) {
+      await assert.rejects(f.adapter.createCabinetRaBoostPayment('another-account', { priceMinor: 880000, activationDays: 1 }, () => true));
+      assert.equal(requests, 1);
+    }
+  }
+});
+
+test('cabinet RA Boost rechecks a confirmed promo and retains the discounted invoice', async () => {
+  const promo = { productId: RA_BOOST_PRODUCT_ID, promoCode: 'TEST', sumMinor: 880000, discountMinor: 180000, toPayMinor: 700000 };
+  const id = '00000000-0000-4000-8000-000000000033';
+  const paymentUrl = 'https://pay.vivacrm.ru/fixture';
+  let livePromo = { ...promo, discountMinor: 100000, toPayMinor: 780000 };
+  const f = zeroFixture({
+    RA_BOOST_SALE_ENABLED: false,
+    SUB_HAB_RECOVERY_ENABLED: false,
+    previewSubscriptionPromoCode: async (product: string, phone: string, code: string) => {
+      assert.equal(product, RA_BOOST_PRODUCT_ID);
+      assert.equal(phone, fixturePhone);
+      assert.equal(code, 'TEST');
+      return livePromo;
+    },
+  });
+  f.globals.window.location.href = 'https://www.padlhub.ru/lk_new';
+  f.setResult({ data: { transactionId: id, paymentUrl, toPay: promo.toPayMinor } });
+  const quote = await f.adapter.loadCabinetRaBoostQuote();
+  const purchase = () => f.adapter.createCabinetRaBoostPayment(fixturePhone, quote, () => true, promo);
+  await assert.rejects(purchase(), /Стоимость изменилась/);
+  assert.equal(f.writes.length, 0);
+
+  livePromo = promo;
+  assert.equal((await purchase()).status, 'redirect');
+  const options = f.writes[0][2];
+  assert.equal(options.expectedAmountMinor, promo.toPayMinor);
+  assert.equal(options.promoCode, promo.promoCode);
+  assert.equal(options.retries, 0);
+  assert.equal(options.successUrl, 'https://www.padlhub.ru/sub_hab?phCheckoutReturn=ra-boost&authMode=viva');
+  assert.equal(JSON.parse(f.stored.get('padlhub_zero_checkout_attempt_v1:ra-boost')!).amountMinor, promo.toPayMinor);
+  assert.equal((await purchase()).paymentUrl, options.successUrl);
+  assert.equal(f.writes.length, 1);
+});
+
 test('РАбуста refuses variant and partner pages or drifted terms before creating an attempt', async () => {
   const quote = { priceMinor: 880000, activationDays: 1 };
   for (const page of ['/spb2', '/sub_hab?variant=atlanty', '/sub_hab?plans=ra,academy', '/sub_hab?offer=ra-promo']) {
@@ -1811,6 +1999,22 @@ test('RA Boost and Residency coupons save the same invoice as regular checkout a
     let lookups = 0;
     const f = zeroFixture({
       SUB_HAB_RECOVERY_ENABLED: true,
+      usesInvoiceJournal: (k:string) => k === 'residency',
+      checkoutSessionToken: () => 'synthetic', checkoutTransportMatches: () => true,
+      recordOrdinarySubscriptionAttempt: async (_:string, _phone:string, evidence:object) => {
+        f.stored.set('fixture:'+'a'.repeat(64), JSON.stringify({kind:'ordinary',...evidence}));
+      },
+      storefrontInvoice: async (attempt:{amountMinor?:number}, actual:string, _token:string, current:()=>boolean, create:{promoCode?:string;returnUrl:string}) => {
+        assert.equal(current(),true);
+        assert.equal(actual,RESIDENCY_PRODUCT_ID);
+        assert.equal(attempt.amountMinor,coupon.toPayMinor);
+        f.writes.push([actual,fixturePhone,{promoCode:create.promoCode,successUrl:create.returnUrl}]);
+        return tx;
+      },
+      readCreatedInvoice: async (_key:string, actual:string, id:string, amount:number, _token:string, current:()=>boolean) => {
+        assert.equal(current(),true);assert.equal(actual,productId);assert.equal(id,tx);assert.equal(amount,coupon.toPayMinor);
+        return { status:'redirect',paymentUrl };
+      },
       isSubHabDirectRecoveryProduct: (candidate: string) => candidate === productId,
       readSubHabCheckoutState: async (actualProduct: string, actualTx: string, amount: number, current: () => boolean) => {
         assert.equal(actualProduct, productId);

@@ -1,3 +1,4 @@
+import { membershipLevel } from "./membershipLevel";
 import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED, ZAVIDOVO_CLOSED } from "../../utils/zavidovoBooking";
 import { SplitSeatRecovery, SplitOffer } from "./SplitSeatRecovery";
 import { canonicalViewerId, heldByOthers, liveReservations, dispatchedSeat, seatOffer, viewerQueue } from "../../utils/legacyRosterViewer";
@@ -29,9 +30,11 @@ import {
   type UserProfileType,
 } from "../../utils/apiClient";
 import { CABINET_URL, CLUB_ON_SITE_BOOKING, LEGACY_ROSTER_BRIDGE_ENABLED } from "../../consts/api_config";
+import { JOIN_CHANGED, newSplitJoinError } from "./splitJoinPayment";
 import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
+  backgroundRosterWriteKey,
   reconcileRosterWithViva,
   splitRosterBookings,
   hasUnpaidRosterEntry,
@@ -324,7 +327,7 @@ function removePlayer(players: PadelGamePlayer[], phoneNorm: string, userId: str
   });
 }
 
-function buildMyPlayer(profile: UserProfileType): PadelGamePlayer {
+function buildMyPlayer(profile: UserProfileType, game: PadelGameRecord): PadelGamePlayer {
   const fullName = [profile.firstName, profile.lastName].filter(Boolean).join(" ").trim();
   const explicitGrade = profile.level?.rating ?? getCustomFieldValue(profile, CUSTOM_FIELD_IDS.lkPadelLevel);
   const numeric = profile.level?.ratingNumeric ?? parseNumericLevel(getCustomFieldValue(profile, CUSTOM_FIELD_IDS.lkPadelLevelNumeric));
@@ -334,8 +337,10 @@ function buildMyPlayer(profile: UserProfileType): PadelGamePlayer {
     name: fullName || "Игрок",
     phone: profile.phone ?? null,
     photo: profile.photo ?? null,
-    rating: explicitGrade ?? (numeric != null ? getLetterGrade(numeric) : null),
-    ratingNumeric: numeric,
+    ...membershipLevel(profile.id, game, {
+      rating: explicitGrade ?? (numeric != null ? getLetterGrade(numeric) : null),
+      ratingNumeric: numeric,
+    }),
     source: "INVITE_LINK",
     status: "CONFIRMED",
   };
@@ -801,6 +806,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const subscriptionOptionsRequestRef = useRef(0);
   const { checkLevel, levelOnboardingDialog, levelProfileRef } = useLevelOnboardingGate(gameId, "game");
   const [profile, setProfile] = useState<UserProfileType | null>(null);
+  const rosterConflictRef = useRef<string | null>(null);
   const [game, setGame] = useState<PadelGameRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -836,7 +842,13 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     }
   }, []);
 
+  const loadGeneration = useRef<symbol | null>(null);
+  const loadedSessionCurrent = useRef<() => boolean>(() => false);
   const loadData = useCallback(async () => {
+    const generation = Symbol();
+    loadGeneration.current = generation;
+    const session = readAuthToken();
+    loadedSessionCurrent.current = () => false;
     const normalizedGameId = gameId.trim();
     if (!normalizedGameId) {
       setError("Не передан идентификатор игры");
@@ -848,13 +860,20 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     setError(null);
 
     const [profileResult, gameResult] = await Promise.all([
-      apiFetchProfile(),
+      apiFetchProfile(undefined, { identityOnly: true }),
       apiFetchPadelGameRecord(normalizedGameId),
     ]);
 
-    if (profileResult.data) {
-      setProfile(profileResult.data);
+    if (generation !== loadGeneration.current) return;
+    if (session !== readAuthToken() || profileResult.status === 409) {
+      setProfile(null);
+      setGame(null);
+      setError("Сеанс изменился. Обновите страницу.");
+      setLoading(false);
+      return;
     }
+    loadedSessionCurrent.current = () => session === readAuthToken();
+    setProfile(profileResult.data ?? null);
 
     if (gameResult.data) {
       setGame(gameResult.data);
@@ -867,7 +886,13 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   }, [gameId]);
 
   useEffect(() => {
+    setGame(null);
+    setProfile(null);
     void loadData();
+    return () => {
+      loadGeneration.current = null;
+      loadedSessionCurrent.current = () => false;
+    };
   }, [loadData]);
 
   useEffect(() => {
@@ -963,6 +988,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         const snapshot = splitRosterBookings(extractExerciseBookingRows(result.data),
           splitPaymentGame, sourceParticipants);
         setInvoiceSnapshot({ record: game, holds: snapshot.holds });
+        const writeKey = backgroundRosterWriteKey(game);
+        if (!writeKey || rosterConflictRef.current === writeKey) return;
         const vivaPlayers = snapshot.rows
           .map((item) => normalizeVivaBookingParticipant(item))
           .filter((item): item is PadelGamePlayer => item !== null)
@@ -1006,6 +1033,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             setGame((prev) => (prev ? mergeRecord(prev, patchedRecord) : patchedRecord));
             return;
           }
+          if (patchResult.status === 409) rosterConflictRef.current = writeKey;
           const authoritative = patchResult.status === 409
             ? { data: patchResult.conflictRecord ?? null }
             : await apiFetchPadelGameRecord(game.id);
@@ -1167,6 +1195,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     async (paymentRef: string) => {
       if (subscriptionUsageShadowEnabled) return;
       if (!game || !profile || !isSplitPaymentGame(game)) return;
+      if (!loadedSessionCurrent.current()) {
+        setDecisionError("Сеанс изменился. Обновите страницу.");
+        return;
+      }
 
       const myPhoneNorm = normalizePhone(profile.phone);
       if (!myPhoneNorm) {
@@ -1215,7 +1247,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
 
       const freshRecordResult = await apiFetchPadelGameRecord(game.id);
       const actualGame = freshRecordResult.data ?? game;
-      const myPlayer = buildMyPlayer(profile);
+      const myPlayer = buildMyPlayer(profile, actualGame);
       let participants = dedupePlayers(actualGame.participants ?? []);
       let waitlist = dedupePlayers(actualGame.waitlist ?? []);
       const maxPlayers = resolveMaxPlayers(actualGame);
@@ -1355,6 +1387,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return;
       }
 
+      if (!loadedSessionCurrent.current()) {
+        setDecisionError("Сеанс изменился. Обновите страницу.");
+        return;
+      }
       if (target === "join" && explicitSplitPaymentMode && !canStartSplitJoin()) {
         setDecisionError(joinPricePreview.gameConflict || "Проверяем условия игры. Подождите немного.");
         return;
@@ -1381,6 +1417,11 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       const previous = ownInvoiceHold && target === "join" ? findMySplitPayment(game, profile) : null;
       const session = readAuthToken();
       const freshRecordResult = await apiFetchPadelGameRecord(game.id, { retries: 0, cache: "no-store" });
+      if (!loadedSessionCurrent.current() || session !== readAuthToken()) {
+        setSubmitting(null);
+        setDecisionError("Сеанс изменился. Обновите страницу.");
+        return;
+      }
       let actualGame = freshRecordResult.data ?? game;
       if (ownInvoiceHold && target !== "decline") {
         setSubmitting(null);
@@ -1423,6 +1464,11 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return;
       }
 
+      if (target === "join" && (actualGame.id !== game.id || (isSplitPaymentGame(game) && (freshRecordResult.error || !freshRecordResult.data)))) {
+        setSubmitting(null);
+        setDecisionError("Условия игры изменились. Обновите карточку.");
+        return;
+      }
       const existingSplitPayment = isSplitPaymentGame(actualGame)
         ? findMySplitPayment(actualGame, profile)
         : null;
@@ -1457,6 +1503,15 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         setSubmitting(null);
         window.location.href = buildCabinetGameUrl(cabinetUrl, actualGame.id);
         return;
+      }
+
+      if (target === "join" && (isSplitPaymentGame(game) || isSplitPaymentGame(actualGame))) {
+        const joinError = newSplitJoinError(game, freshRecordResult.error ? null : freshRecordResult.data);
+        if (joinError || !isSplitPaymentGame(game) || !isSplitPaymentGame(actualGame)) {
+          setSubmitting(null);
+          setDecisionError(joinError || JOIN_CHANGED);
+          return;
+        }
       }
 
       if (!await checkLevel(actualGame, profile.id)) { setSubmitting(null); return; }
@@ -1496,7 +1551,8 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
         return;
       }
 
-      const myPlayer = buildMyPlayer(levelProfileRef.current ?? profile);
+      const joiningProfile = levelProfileRef.current ?? profile;
+      let myPlayer = buildMyPlayer(joiningProfile, actualGame);
       let participants = dedupePlayers(actualGame.participants ?? []);
       let waitlist = dedupePlayers(actualGame.waitlist ?? []);
       const exerciseId = resolveGameExerciseId(actualGame);
@@ -1520,6 +1576,11 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           return;
         }
 
+        if (!session || session !== readAuthToken() || !loadedSessionCurrent.current()) {
+          setDecisionError("Сеанс изменился. Обновите страницу.");
+          setSubmitting(null);
+          return;
+        }
         const currentPeriod = zavidovoPeriod(actualGame.booking?.studioId, actualGame.booking?.date);
         if (currentPeriod !== period || currentPeriod === "closed" || (opening
           && (explicitSplitPaymentMode !== "one_time" || !resolvedSplitOrdinaryShareAmount))) {
@@ -1540,12 +1601,24 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             setDecisionError(reservation.error?.message || "Не удалось зарезервировать место перед оплатой");
             return;
           }
-          const reservedRecord = await apiFetchPadelGameRecord(actualGame.id);
-          if (reservedRecord.data) {
-            actualGame = reservedRecord.data;
+          const reservedRecord = await apiFetchPadelGameRecord(actualGame.id, { retries: 0, cache: "no-store" });
+          if (!reservedRecord.error && reservedRecord.data?.id === actualGame.id
+            && loadedSessionCurrent.current() && session === readAuthToken() && findMySplitPayment(reservedRecord.data, profile)) {
             setGame(reservedRecord.data);
-            notifyGameRecordUpdated(reservedRecord.data, "game_join_split_reserved_canonical");
+            setDecisionError("Заявка на участие уже есть. Проверьте её в карточке игры.");
+            setSubmitting(null);
+            return;
           }
+          const reservedError = newSplitJoinError(actualGame, reservedRecord.error ? null : reservedRecord.data, true);
+          if (reservedError || !reservedRecord.data || !loadedSessionCurrent.current() || session !== readAuthToken()
+            || resolveCanonicalReservationId(reservedRecord.data, profile) !== canonicalReservationId) {
+            setSubmitting(null);
+            setDecisionError(reservedError || JOIN_CHANGED);
+            return;
+          }
+          actualGame = reservedRecord.data;
+          setGame(actualGame);
+          notifyGameRecordUpdated(actualGame, "game_join_split_reserved_canonical");
         }
 
         const booking = actualGame.booking;
@@ -1812,6 +1885,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           return;
         }
         actualGame = confirmedBase.data;
+        myPlayer = buildMyPlayer(joiningProfile, actualGame);
         maxPlayers = resolveMaxPlayers(actualGame);
         shareCount = resolveSplitJoinShareCount(getSplitShareCount(actualGame), maxPlayers);
         participants = removePlayer(dedupePlayers(actualGame.participants ?? []), myPhoneNorm, profile.id ?? null);

@@ -177,3 +177,10 @@ test("every protected bundle rejects loss of a single feature on either channel"
     }
   }
 });
+
+test('a tournament elsewhere in the script cannot mask the training-only purchase notice', () => {
+  const marker = 'После активации вернитесь к турниру и проверьте цену.';
+  const source = releaseFeatures('tournament-signup.js').join(';')
+    .replace(marker, 'К турниру;После активации вернитесь к тренировке и проверьте цену.');
+  assert.ok(validateBundleRuntimeConfig(source, 'tournament-signup.js').some(error => error.endsWith(marker)));
+});

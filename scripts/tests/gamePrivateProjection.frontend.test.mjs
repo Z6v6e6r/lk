@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import ts from 'typescript';
+import { membershipLevel } from '../../src/components/games/membershipLevel.ts';
 import { mergeRosterMetadata } from '../../src/components/games/rosterMetadata.ts';
 import { fixture, getPublic, ids, phone, prepare, acknowledge, applyFixtureUpdate } from './helpers/gamePrivateProjectionFixture.mjs';
 
@@ -36,7 +37,7 @@ function scenario({ getFailure = 0, changedBinding = false, conflictPatch = 0, f
   canonical.updatedAt = '2099-11-15T10:01:00.000Z';
   canonical.invite.maxPlayers = capacity;
   const scope = {
-    gameRecordId: canonical.id, activeGameRecord: stale,
+    membershipLevel, gameRecordId: canonical.id, activeGameRecord: stale,
     detailsParticipants: stale.participants, detailsWaitlist: stale.waitlist, detailsMetadata: stale.metadata,
     detailsOrganizerPayload: stale.organizer, detailsOrganizerInMatch: true, detailsTeamSlots: [],
     detailsMaxPlayers: 8, detailsSplitShareCount: 4, detailsSplitPaymentMetadata: stale.metadata.splitPayment,
@@ -160,6 +161,8 @@ test('a concurrent last seat is kept, and the paid actor is not silently truncat
 });
 
 const inviteText = fs.readFileSync('src/components/games/GameJoinPage.tsx', 'utf8');
+const buildMyPlayer = runnable(inviteText.slice(inviteText.indexOf('function buildMyPlayer('),
+  inviteText.indexOf('function resolveMyDecision(')), { membershipLevel });
 const inviteContinuation = inviteText.slice(inviteText.indexOf('        const confirmedBase ='), inviteText.indexOf('\n      const localMembershipId ='));
 assert.ok(inviteContinuation.endsWith('      }\n'));
 const inviteBody = inviteContinuation.slice(0, inviteContinuation.lastIndexOf('      }'));
@@ -189,7 +192,9 @@ async function inviteScenario({ readError = false, changedBinding = false, confl
     isRecord, parseBookingIdsFromUnknown: parseIds,
     normalizePhone: value => value || null, toFiniteNumber: value => value ?? null,
     profile: { id: ids.actor, phone: phone(4) }, myPhoneNorm: phone(4),
-    myPlayer: { id: ids.actor, name: 'Invite actor fixture', phone: phone(4) },
+    buildMyPlayer, myPlayer: null,
+    joiningProfile: { id: ids.actor, firstName: 'Invite actor fixture', phone: phone(4),
+      level: { rating: 'C', ratingNumeric: 3.25 } },
     exerciseId: 'fixture-exercise', paymentRef: 'invite-actor-payment', shareAmount: 0, nextSpot: 4,
     comment: '', SPLIT_PARTICIPANT_PAYMENT_DEADLINE_MINUTES: 10,
     paymentResult: { data: { bookingId: 'invite-actor-booking', exerciseId: 'fixture-exercise', toPay: paid ? 0 : 50, paymentUrl: paid ? null : 'https://fixture.invalid/pay', shareAmount: 0 } },
@@ -204,6 +209,7 @@ test('actual invite continuation uses the fresh version, roster, share count and
   const result = await inviteScenario({ capacity: 2 });
   const patch = result.calls.find(row => row.type === 'PATCH').payload;
   assert.equal(patch.expectedUpdatedAt, 'fresh-invite-version');
+  assert.equal(patch.waitlist.find(row => row.id === ids.actor).ratingNumeric, 3.25);
   assert.equal(patch.metadata.splitPayment.shareCount, 2);
   assert.ok(patch.participants.some(row => row.id === ids.player));
   assert.ok(patch.metadata.bookingIds.includes('existing-booking'));

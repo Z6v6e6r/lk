@@ -225,7 +225,7 @@ test('a failed display request is removed, and manual refresh never joins the pe
   assert.equal(manual.data.length, 1);
 });
 
-test('a concurrent subset sees only its players and a payment record does not join a slow list', async () => {
+test('a card shares an in-flight list read and gets only its own players', async () => {
   const calls = [];
   const client = levelClient((_, options) => new Promise(resolve => {
     const { players } = JSON.parse(options.body);
@@ -233,11 +233,10 @@ test('a concurrent subset sees only its players and a payment record does not jo
   }));
   const full = client.canonicalPlayerLevels(['a', 'b'], 'session');
   const subset = client.canonicalPlayerLevels(['b'], 'session');
-  const record = client.canonicalPlayerLevels(['b'], 'session', 'record');
-  assert.equal(calls.length, 2);
-  calls[1]();
-  assert.equal((await record).size, 1);
+  const card = client.canonicalPlayerLevels(['b'], 'session', 'refresh');
+  assert.equal(calls.length, 1);
   calls[0]();
+  assert.deepEqual([...(await card).keys()], ['b']);
   assert.deepEqual([...(await subset).keys()], ['b']);
   assert.equal((await full).size, 2);
 });
@@ -260,7 +259,7 @@ test('reject malformed credentials before dispatch and stop a multi-batch read o
   assert.equal(calls, 1);
 });
 
-test('list and refresh survive a four-second reader, record stays bounded, no nearly expired tail request', async () => {
+test('list and refresh survive a four-second reader, no nearly expired tail request', async () => {
   const budgets = [], paths = [];
   let now = 0, elapsed = 4100;
   const build = 'd'.repeat(40);
@@ -275,14 +274,13 @@ test('list and refresh survive a four-second reader, record stays bounded, no ne
   });
   assert.equal((await client.canonicalPlayerLevels([rated.clientId], 'session')).size, 1);
   assert.equal((await client.apiFetchPadelLiveRatings([rated])).status, 200);
-  assert.equal((await client.apiFetchPadelLiveRatings([rated], 'record')).status, 504);
   elapsed = 5450;
   const players = Array.from({ length: 101 }, (_, i) => ({ clientId: 'player-' + i }));
   const result = await client.apiFetchPadelLiveRatings(players);
   assert.equal(result.status, 504);
   assert.deepEqual(result.data, []);
-  assert.deepEqual(budgets, [6000, 6000, 3000, 6000]);
-  assert.deepEqual(paths, ['list', 'refresh', 'record', 'refresh'].map(mode =>
+  assert.deepEqual(budgets, [6000, 6000, 6000]);
+  assert.deepEqual(paths, ['list', 'refresh', 'refresh'].map(mode =>
     '/lk/games/ratings/live?lkLevelBuild=' + build + '&lkLevelRead=' + mode));
 });
 
@@ -306,4 +304,76 @@ test('ordinary first assignment never retries a 503, club and tournament policie
     const result = await client.apiSaveOnboardingLevel({ clientId: 'player', source, levelNumeric: 3 });
     assert.equal(result.error.raw.error, 'LEVEL_ONBOARDING_BUSY');
   }
+});
+
+function gameClient(request, readAuthToken = () => 'current') {
+  const file = ts.createSourceFile('client.ts', read('utils/apiClient.ts'), ts.ScriptTarget.Latest, true);
+  const names = ['apiFetchPadelGameRecord', 'apiFetchProfile', 'attachCupProfileLevel', 'apiFetchAdmissionProfile', 'isRecord'];
+  const source = file.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
+    .map(node => node.getText(file).replace(/^export /, '')).join('\n');
+  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const deps = {
+    ...profileLevel, request, readAuthToken, CLUB_ON_SITE_BOOKING: false,
+    LEGACY_ROSTER_BRIDGE_ENABLED: true, rosterViewer: Symbol('viewer'),
+    generateRosterCommandIdempotencyKey: () => 'fixture', parseDispatched: () => null,
+    getServ2Origin: () => 'https://fixture.invalid', vivaProfilePath: '/profile', normalizePadelGameRecord: v => v,
+  };
+  return new Function(...Object.keys(deps), js + '\nreturn {apiFetchPadelGameRecord, apiFetchProfile, apiFetchAdmissionProfile, rosterViewer};')(...Object.values(deps));
+}
+
+test('fresh payment read and MY_ROSTER keep the write snapshot without any level request', async () => {
+  const calls = [];
+  const previous = { id: profile.id, status: 'PENDING', rating: 'B', ratingNumeric: 4.1 };
+  const game = { id: 'game', participants: [{ id: 'peer', rating: 'A' }], waitlist: [previous],
+    metadata: { canonicalRosterProjection: {} } };
+  const client = gameClient(async (path, options) => {
+    calls.push(path);
+    if (path === '/lk/games/game') {
+      assert.equal(options.cache, 'no-store');
+      assert.equal(options.retries, 0);
+      return { data: game, status: 200 };
+    }
+    assert.equal(JSON.parse(options.body).command, 'MY_ROSTER');
+    return { data: { legacyGameId: 'game', clientId: profile.id, userId: 'viewer', waiting: true }, status: 200 };
+  });
+  const { data } = await client.apiFetchPadelGameRecord('game', { cache: 'no-store', retries: 0 });
+  assert.deepEqual(calls, ['/lk/games/game', '/lk/games/game/roster-command']);
+  assert.equal(data[client.rosterViewer].waiting, true);
+  assert.equal(data.participants[0].rating, 'A');
+  const { membershipLevel } = load('components/games/membershipLevel.ts');
+  const unavailable = { rating: null, ratingNumeric: null };
+  const confirmed = { id: profile.id, status: 'CONFIRMED', ...membershipLevel(profile.id, data, unavailable) };
+  assert.deepEqual(confirmed, { ...previous, status: 'CONFIRMED' });
+  assert.deepEqual(membershipLevel('other', data, unavailable), unavailable);
+  assert.deepEqual(membershipLevel(profile.id, data, rated), { rating: 'C', ratingNumeric: 3.2 });
+  assert.deepEqual(data.waitlist, [previous]);
+});
+
+test('identity is ready before CUP, only admission waits for the verified level', async () => {
+  let complete;
+  const slow = new Promise(resolve => { complete = resolve; });
+  let calls = 0, session = 'one';
+  const client = gameClient(async path => {
+    if (path === '/profile') return { status: 200, data: profile };
+    assert.equal(path, '/lk/games/ratings/me');
+    calls++;
+    return slow;
+  }, () => session);
+  const result = await client.apiFetchProfile(undefined, { identityOnly: true });
+  assert.equal(calls, 0);
+  assert.equal(result.data.level.status, 'UNAVAILABLE');
+  assert.deepEqual(result.data.customFields, profile.customFields.slice(-1));
+  let early, admitted = false;
+  const ordinary = client.apiFetchProfile(undefined, { onIdentity: p => { early = p; } });
+  const admission = client.apiFetchAdmissionProfile(new AbortController().signal).then(r => { admitted = true; return r; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(early, result.data);
+  assert.equal(admitted, false);
+  assert.equal(calls, 2);
+  complete(response([rated]));
+  assert.equal((await ordinary).data.level.ratingNumeric, 3.2);
+  assert.equal((await admission).data.level.ratingNumeric, 3.2);
+  const stale = client.apiFetchProfile(undefined, { identityOnly: true });
+  session = 'two';
+  assert.equal((await stale).status, 409);
 });

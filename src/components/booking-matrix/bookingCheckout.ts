@@ -1,5 +1,13 @@
-import { formatRubles, type PaymentKind, type PaymentOption } from './paymentMatrix.ts';
+import { formatRubles, type ServiceKind, type PaymentKind, type PaymentOption } from './paymentMatrix.ts';
 export type OrderSummary = { method: PaymentKind; bookingAmount: number; product: 'residency' | 'subscription' | 'boost' | null; productAmount: number; total: number };
+
+export function offerNotice(service: ServiceKind, kind: PaymentKind) {
+  const product = kind === 'residency' ? 'Резидентство' : 'Подписка';
+  const next = service === 'tournament' ? 'После активации вернитесь к турниру и проверьте цену.'
+    : service === 'training' ? 'После активации вернитесь к тренировке и проверьте цену.'
+    : 'После активации вернитесь к игре и проверьте цену.';
+  return `${product} оплачивается отдельно. Место не бронируется. ${next}`;
+}
 
 export function isSelectableMethod(option: PaymentOption) {
   if (option.kind === 'pass') return option.mode === 'book';

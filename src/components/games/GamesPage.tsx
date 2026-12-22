@@ -1,3 +1,5 @@
+import { useGameRosterLevels } from "./useGameRosterLevels";
+import { membershipLevel } from "./membershipLevel";
 import { bookingStation, inactiveBookingLabel } from "./bookingStations";
 import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED } from "../../utils/zavidovoBooking";
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
@@ -49,6 +51,7 @@ import type {
   Subscription,
   Studio,
   StudioGameModes,
+  UserProfileType,
 } from "../../utils/apiClient";
 import {
   apiCheckMasterServicePromoCode,
@@ -82,7 +85,6 @@ import {
   apiFetchMasterServicePrice,
   apiFetchMasterServiceTimeslots,
   apiFetchOnboardingStations,
-  apiFetchPadelLiveRatings,
   apiFetchTournamentParticipants,
   apiFetchPadelSplitPaymentPromoConfig,
   apiFetchSubscriptioName,
@@ -181,9 +183,11 @@ import logoHabBlackRaw from "../../assets/logo hab black.svg?raw";
 import logoHabWhite from "../../assets/logo hab white.svg";
 import logoHabWhiteRaw from "../../assets/logo hab white.svg?raw";
 import { SummerSubscriptionGallery } from "../UI/SummerSubscriptionGallery";
+import { JOIN_CHANGED, newSplitJoinError } from "./splitJoinPayment";
 import {
   excludePlayersAlreadyInRoster,
   playersShareRosterIdentity,
+  backgroundRosterWriteKey,
   reconcileRosterWithViva,
   splitRosterBookings,
   hasUnpaidRosterEntry,
@@ -2862,15 +2866,6 @@ function getPadelPlayerIdentityKey(player: PadelGamePlayer | null | undefined): 
   return buildPadelPlayerMemberLookupKey(getPadelPlayerMemberKey(player));
 }
 
-type EnrichedPadelPlayerData = {
-  id: string | null;
-  phone: string | null;
-  name: string | null;
-  photo: string | null;
-  rating: string | null;
-  ratingNumeric: number | null;
-};
-
 function getPadelPlayerLookupKeys(player: {
   memberKey?: string | null;
   id?: string | null;
@@ -2887,67 +2882,6 @@ function getPadelPlayerLookupKeys(player: {
   if (phone) keys.push(`phone:${phone}`);
   if (name) keys.push(`name:${name}`);
   return Array.from(new Set(keys.filter(Boolean)));
-}
-
-function mergePadelPlayerFreshData(
-  player: PadelGamePlayer,
-  fresh: EnrichedPadelPlayerData | undefined,
-): PadelGamePlayer {
-  if (!fresh) return player;
-  const freshRatingNumeric = normalizeRatingNumeric(fresh.ratingNumeric);
-  const nextRating =
-    (fresh.rating || "").trim()
-    || (freshRatingNumeric != null ? mapNumericToRatingGrade(freshRatingNumeric) : "")
-    || (CLUB_ON_SITE_BOOKING && player.rating)
-    || null;
-  const nextPlayer: PadelGamePlayer = {
-    ...player,
-    id: fresh.id ?? player.id,
-    phone: fresh.phone ?? player.phone,
-    name: fresh.name?.trim() || player.name,
-    photo: fresh.photo ?? player.photo ?? null,
-    rating: nextRating,
-    ratingNumeric: freshRatingNumeric ?? (CLUB_ON_SITE_BOOKING ? player.ratingNumeric ?? null : null),
-  };
-  return (
-    nextPlayer.id === player.id
-    && nextPlayer.phone === player.phone
-    && nextPlayer.name === player.name
-    && nextPlayer.photo === (player.photo ?? null)
-    && nextPlayer.rating === (player.rating ?? null)
-    && nextPlayer.ratingNumeric === (player.ratingNumeric ?? null)
-  ) ? player : nextPlayer;
-}
-
-function mergePadelOrganizerFreshData(
-  organizer: PadelGameRecord["organizer"],
-  fresh: EnrichedPadelPlayerData | undefined,
-) {
-  if (!organizer || !fresh) return organizer;
-  const freshRatingNumeric = normalizeRatingNumeric(fresh.ratingNumeric);
-  const nextRating =
-    (fresh.rating || "").trim()
-    || (freshRatingNumeric != null ? mapNumericToRatingGrade(freshRatingNumeric) : "")
-    || (CLUB_ON_SITE_BOOKING && organizer.rating)
-    || null;
-  const nextOrganizer = {
-    ...organizer,
-    // Keep organizer identity and display name from game payload whenever present.
-    id: organizer.id ?? fresh.id ?? null,
-    phone: organizer.phone ?? fresh.phone ?? null,
-    name: organizer.name || fresh.name?.trim() || null,
-    photo: organizer.photo ?? fresh.photo ?? null,
-    rating: nextRating,
-    ratingNumeric: freshRatingNumeric ?? (CLUB_ON_SITE_BOOKING ? organizer.ratingNumeric ?? null : null),
-  };
-  return (
-    nextOrganizer.id === organizer.id
-    && nextOrganizer.phone === organizer.phone
-    && nextOrganizer.name === organizer.name
-    && nextOrganizer.photo === (organizer.photo ?? null)
-    && nextOrganizer.rating === (organizer.rating ?? null)
-    && nextOrganizer.ratingNumeric === (organizer.ratingNumeric ?? null)
-  ) ? organizer : nextOrganizer;
 }
 
 function dedupePlayersByIdentity(
@@ -3071,34 +3005,6 @@ function buildPlayersIdentitySignature(players: PadelGamePlayer[]): string {
 function arePlayersEqualByIdentity(left: PadelGamePlayer[], right: PadelGamePlayer[]): boolean {
   if (left.length !== right.length) return false;
   return buildPlayersIdentitySignature(left) === buildPlayersIdentitySignature(right);
-}
-
-function buildPadelPlayersRefreshKey(
-  gameId: string | null | undefined,
-  participants: PadelGamePlayer[],
-  waitlist: PadelGamePlayer[],
-  organizer: PadelGameRecord["organizer"] | null | undefined,
-) {
-  const encodePlayer = (player: PadelGamePlayer | null | undefined) => {
-    if (!player) return "";
-    return [
-      getPadelPlayerIdentityKey(player),
-    ].join("|");
-  };
-
-  const organizerKey = organizer
-    ? [
-      (organizer.id || "").trim(),
-      normalizePhoneForGame(organizer.phone) || "",
-    ].join("|")
-    : "";
-
-  return [
-    gameId || "",
-    organizerKey,
-    participants.map((player) => encodePlayer(player)).join(";"),
-    waitlist.map((player) => encodePlayer(player)).join(";"),
-  ].join("::");
 }
 
 function areTeamSlotsEqualByIdentity(
@@ -5088,6 +4994,10 @@ export default function GamesPage({
   const [studiosError, setStudiosError] = useState<string | null>(null);
   const [communityGames, setCommunityGames] = useState<PadelGameRecord[]>([]);
   const [activeGameRecordStore, setActiveGameRecordStore] = useState<PadelGameRecord | null>(null);
+  const [profileSessionCurrent] = useState(() => {
+    const session = readAuthToken();
+    return () => readAuthToken() === session;
+  });
   const [profileId, setProfileId] = useState<string | null>(null);
   useEffect(() => {
     const clearStaleLink = () => setCheckoutLink(link => link && link.owner === profileId && link.validSession() ? link : null);
@@ -5184,7 +5094,7 @@ export default function GamesPage({
   const subscriptionPrefetchReadyRef = useRef(false);
   const detailsSplitSubscriptionRequestRef = useRef(0);
   const splitSubscriptionSubmitInFlightRef = useRef(false);
-  const detailsSubscriptionSubmitInFlightRef = useRef(false);
+  const detailsJoinSubmitInFlightRef = useRef(false);
   const selfLeaveAttemptRef = useRef(0);
   const selfLeavePostInFlightRef = useRef(false);
   const selfLeaveObservationRef = useRef<AbortController | null>(null);
@@ -5197,10 +5107,11 @@ export default function GamesPage({
   const openedGameInitKeyRef = useRef<string | null>(null);
   const splitJoinPriceAutofilledRef = useRef(false);
   const communityAutopublishSelectionTouchedRef = useRef(false);
-  const detailsRatingsRefreshKeyRef = useRef<string | null>(null);
   const selectedCommunityAutopublishIdsRef = useRef<string[]>([]);
   const communityAutopublishSyncInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const communityAutopublishRepairAttemptRef = useRef<string | null>(null);
+  const rosterConflictRef = useRef<string | null>(null);
+  const phonesConflictRef = useRef<string | null>(null);
   const splitRelatedPhonesRepairAttemptRef = useRef<string | null>(null);
   const splitTimeoutCleanupInFlightRef = useRef(false);
   const splitTimeoutCleanupAttemptAtRef = useRef<Record<string, number>>({});
@@ -5423,16 +5334,25 @@ export default function GamesPage({
   ]);
 
   useEffect(() => {
-    apiFetchProfile().then((res) => {
-      if (!res.data) return;
-      const fullName = [res.data.firstName, res.data.lastName]
-        .filter(Boolean)
-        .join(" ");
-      setProfileId(res.data.id ?? null);
-      setProfilePhone(res.data.phone ?? null);
-      setProfileName(fullName || "Организатор");
-      setProfilePhoto(res.data.photo ?? null);
-
+    let active = true;
+    let draftOrganizer: PadelGamePlayer | undefined;
+    const current = () => active && profileSessionCurrent();
+    const setIdentity = (profile: UserProfileType, rating: string | null = null, ratingNumeric: number | null = null) => {
+      if (!current()) return;
+      const name = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || "Организатор";
+      setProfileId(profile.id ?? null);
+      setProfilePhone(profile.phone ?? null);
+      setProfileName(name);
+      setProfilePhoto(profile.photo ?? null);
+      const organizer: PadelGamePlayer = {
+        id: profile.id ?? null, name, phone: profile.phone ?? null, photo: profile.photo ?? null,
+        rating, ratingNumeric, source: "ORGANIZER", status: "CONFIRMED",
+      };
+      draftOrganizer = organizer;
+      setParticipants(previous => previous.length ? previous : [organizer]);
+    };
+    void apiFetchProfile(undefined, { onIdentity: setIdentity }).then((res) => {
+      if (!current() || !res.data) return;
       const explicitGrade = getCustomFieldValue(
         res.data,
         CUSTOM_FIELD_IDS.lkPadelLevel,
@@ -5468,20 +5388,19 @@ export default function GamesPage({
         setProfileGrade(null);
       }
 
-      setParticipants([
-        {
-          id: res.data.id ?? null,
-          name: fullName || "Организатор",
-          phone: res.data.phone ?? null,
-          photo: res.data.photo ?? null,
-          rating: explicitGrade ?? (numeric !== null ? getLetterGrade(numeric) : null),
-          ratingNumeric: numeric,
-          source: "ORGANIZER",
-          status: "CONFIRMED",
-        },
-      ]);
+      const rating = explicitGrade ?? (numeric !== null ? getLetterGrade(numeric) : null);
+      if (CLUB_ON_SITE_BOOKING) {
+        setIdentity(res.data, rating, numeric);
+      } else if (draftOrganizer && draftOrganizer.id === res.data.id && numeric !== null) {
+        // Only the untouched local draft, never a server roster or an edited seat.
+        const draft = draftOrganizer;
+        setParticipants(previous => previous.includes(draft)
+          ? previous.map(player => player === draft ? { ...player, rating, ratingNumeric: numeric } : player)
+          : previous);
+      }
     });
-  }, []);
+    return () => { active = false; };
+  }, [profileSessionCurrent]);
 
   useEffect(() => {
     const phone = (profilePhone || "").trim();
@@ -5489,7 +5408,7 @@ export default function GamesPage({
 
     let alive = true;
 
-    apiFetchPadelGamesByPhone(phone, profileId, true)
+    apiFetchPadelGamesByPhone(phone, profileId, true, { includePlayerLevels: false })
       .then((result) => {
         if (!alive) return;
         setCommunityGames(Array.isArray(result.data?.games) ? result.data.games : []);
@@ -7545,7 +7464,7 @@ export default function GamesPage({
 
       if (ordinary.length > 0) {
         try {
-          const profileResult = await apiFetchProfile();
+          const profileResult = await apiFetchProfile(undefined, { identityOnly: true });
           if (!isCurrent()) return;
 
           const phone = String(profileResult.data?.phone || "").trim();
@@ -8177,190 +8096,14 @@ export default function GamesPage({
       ),
     );
   }, [detailsMatchResultSession, detailsMetadata, detailsParticipants]);
-  useEffect(() => {
-    if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) {
-      return;
-    }
-
-    const sourceParticipants =
-      activeGameRecord?.participants && activeGameRecord.participants.length > 0
-        ? activeGameRecord.participants
-        : participants;
-    const sourceWaitlist =
-      activeGameRecord?.waitlist && activeGameRecord.waitlist.length > 0
-        ? activeGameRecord.waitlist
-        : waitlistPlayers;
-
-    const uniquePlayers = new Map<string, PadelGamePlayer>();
-    const addPlayer = (player: PadelGamePlayer | null | undefined) => {
-      if (!player) return;
-      const keys = getPadelPlayerLookupKeys(player);
-      if (keys.length === 0) return;
-      if (!uniquePlayers.has(keys[0])) {
-        uniquePlayers.set(keys[0], player);
-      }
-    };
-
-    sourceParticipants.forEach(addPlayer);
-    sourceWaitlist.forEach(addPlayer);
-    if (activeGameRecord?.organizer) {
-      addPlayer({
-        id: activeGameRecord.organizer.id ?? null,
-        name: activeGameRecord.organizer.name || "Организатор",
-        phone: activeGameRecord.organizer.phone ?? null,
-        photo: activeGameRecord.organizer.photo ?? null,
-        rating: activeGameRecord.organizer.rating ?? null,
-        ratingNumeric: activeGameRecord.organizer.ratingNumeric ?? null,
-        source: "ORGANIZER",
-        status: "CONFIRMED",
-      });
-    }
-    if (profilePhoneNorm || profileId || profileName) {
-      addPlayer({
-        id: profileId ?? null,
-        name: profileName || "Игрок",
-        phone: profilePhoneNorm ?? profilePhone ?? null,
-        photo: profilePhoto ?? null,
-        rating: profileGrade ?? null,
-        ratingNumeric: profileRatingNumeric ?? null,
-        status: "CONFIRMED",
-      });
-    }
-
-    const players = Array.from(uniquePlayers.values());
-    if (players.length === 0) return;
-
-    const refreshKey = buildPadelPlayersRefreshKey(
-      activeGameRecord.id,
-      sourceParticipants,
-      sourceWaitlist,
-      activeGameRecord.organizer,
-    );
-    if (detailsRatingsRefreshKeyRef.current === refreshKey) {
-      return;
-    }
-    detailsRatingsRefreshKeyRef.current = refreshKey;
-
-    let cancelled = false;
-    void (async () => {
-      const liveRatingsResult = await apiFetchPadelLiveRatings(
-        players.map(player => ({ clientId: player.id })),
-      );
-
-      const enrichedByKey = new Map<string, EnrichedPadelPlayerData>();
-      const upsertEnriched = (value: EnrichedPadelPlayerData) => {
-        getPadelPlayerLookupKeys(value).forEach((key) => {
-          const current = enrichedByKey.get(key);
-          enrichedByKey.set(key, {
-            id: value.id ?? current?.id ?? null,
-            phone: value.phone ?? current?.phone ?? null,
-            name: value.name ?? current?.name ?? null,
-            photo: value.photo ?? current?.photo ?? null,
-            rating: value.rating ?? current?.rating ?? null,
-            ratingNumeric: value.ratingNumeric ?? current?.ratingNumeric ?? null,
-          });
-        });
-      };
-
-      players.forEach((player) => {
-        upsertEnriched({
-          id: player.id ?? null,
-          phone: normalizePhoneForGame(player.phone),
-          name: player.name,
-          photo: player.photo ?? null,
-          rating: CLUB_ON_SITE_BOOKING ? player.rating ?? null : null,
-          ratingNumeric: CLUB_ON_SITE_BOOKING ? normalizeRatingNumeric(player.ratingNumeric) : null,
-        });
-      });
-
-      (liveRatingsResult.data ?? []).forEach((item) => {
-        upsertEnriched({
-          id: item.clientId ?? null,
-          phone: normalizePhoneForGame(item.phoneNorm),
-          name: item.name ?? null,
-          photo: null,
-          rating: item.rating || mapNumericToRatingGrade(item.ratingNumeric) || null,
-          ratingNumeric: normalizeRatingNumeric(item.ratingNumeric),
-        });
-      });
-
-      if (cancelled) return;
-
-      const enrichPlayerArray = (list: PadelGamePlayer[]) => {
-        let changed = false;
-        const next = list.map((player) => {
-          const fresh = getPadelPlayerLookupKeys(player)
-            .map((key) => enrichedByKey.get(key))
-            .find(Boolean);
-          const merged = mergePadelPlayerFreshData(player, fresh);
-          if (merged !== player) changed = true;
-          return merged;
-        });
-        return changed ? next : list;
-      };
-
-      if (activeGameRecord?.id) {
-        const nextOrganizer = mergePadelOrganizerFreshData(
-          activeGameRecord.organizer,
-          activeGameRecord.organizer
-            ? getPadelPlayerLookupKeys(activeGameRecord.organizer).map((key) => enrichedByKey.get(key)).find(Boolean)
-            : undefined,
-        );
-        const nextParticipants = Array.isArray(activeGameRecord.participants)
-          ? enrichPlayerArray(activeGameRecord.participants)
-          : activeGameRecord.participants;
-        const nextWaitlist = Array.isArray(activeGameRecord.waitlist)
-          ? enrichPlayerArray(activeGameRecord.waitlist)
-          : activeGameRecord.waitlist;
-        if (
-          nextOrganizer !== activeGameRecord.organizer
-          || nextParticipants !== activeGameRecord.participants
-          || nextWaitlist !== activeGameRecord.waitlist
-        ) {
-          upsertGameRecordInStores(
-            {
-              ...activeGameRecord,
-              organizer: nextOrganizer,
-              participants: nextParticipants,
-              waitlist: nextWaitlist,
-            },
-            { communityMode: "if_exists" },
-          );
-        }
-      }
-
-      if (!(activeGameRecord?.participants && activeGameRecord.participants.length > 0)) {
-        setParticipants((prev) => enrichPlayerArray(prev));
-      }
-      if (!(activeGameRecord?.waitlist && activeGameRecord.waitlist.length > 0)) {
-        setWaitlistPlayers((prev) => enrichPlayerArray(prev));
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activeGameRecord?.id,
-    activeGameRecord?.organizer,
-    activeGameRecord?.participants,
-    activeGameRecord?.waitlist,
-    participants,
-    profileGrade,
-    profileId,
-    profileName,
-    profilePhone,
-    profilePhoneNorm,
-    profilePhoto,
-    profileRatingNumeric,
-    step,
-    upsertGameRecordInStores,
-    waitlistPlayers,
-  ]);
-  useEffect(() => {
-    if (step === "details" || step === "chat") return;
-    detailsRatingsRefreshKeyRef.current = null;
-  }, [step, activeGameRecord?.id]);
+  const rosterLevel = useGameRosterLevels(
+    step === "details" ? activeGameRecord?.id : null,
+    [detailsOrganizerPlayer, ...detailsParticipants, ...detailsWaitlist],
+  );
+  const displayGrade = (player: PadelGamePlayer | null | undefined) => {
+    const level = rosterLevel(player);
+    return normalizePlayerRatingLabel(level.rating, level.ratingNumeric);
+  };
   const chatSenderPhotoByIdentity = useMemo(() => {
     const map = new Map<string, string>();
 
@@ -9150,6 +8893,16 @@ export default function GamesPage({
         const snapshot = splitRosterBookings(extractExerciseBookingRows(result.data),
           isDetailsSplitPaymentGame, detailsSourceParticipants);
         setInvoiceSnapshot({ record: activeGameRecord, holds: snapshot.holds });
+        const writeKey = backgroundRosterWriteKey(activeGameRecord);
+        if (!writeKey || rosterConflictRef.current === writeKey) {
+          trackRosterSyncEvent("skipped", {
+            gameId: activeGameRecord.id,
+            exerciseId,
+            reason: writeKey ? "unchanged_after_conflict" : "payment_pending",
+            durationMs: Date.now() - syncStartedAt,
+          });
+          return;
+        }
         const vivaPlayers = snapshot.rows
           .map((item) => normalizeVivaBookingParticipant(item))
           .filter((item): item is PadelGamePlayer => item !== null)
@@ -9232,6 +8985,7 @@ export default function GamesPage({
             });
             return;
           }
+          if (patchResult.status === 409) rosterConflictRef.current = writeKey;
           const authoritative = patchResult.status === 409
             ? { data: patchResult.conflictRecord ?? null, status: 409 }
             : await apiFetchPadelGameRecord(activeGameRecord.id);
@@ -9314,6 +9068,9 @@ export default function GamesPage({
     if ((step !== "details" && step !== "chat") || !activeGameRecord?.id) return;
     if (!isDetailsSplitPaymentGame || !detailsSplitPaymentMetadata) return;
 
+    const writeKey = backgroundRosterWriteKey(activeGameRecord);
+    if (!writeKey || phonesConflictRef.current === writeKey) return;
+
     const splitPhones = extractSplitPaymentPhones(detailsSplitPaymentMetadata);
     if (splitPhones.length === 0) return;
 
@@ -9349,6 +9106,7 @@ export default function GamesPage({
       },
     }).then((result) => {
       if (!alive) return;
+      if (result.status === 409) phonesConflictRef.current = writeKey;
       if (result.conflictRecord) {
         upsertGameRecordInStores(result.conflictRecord, { communityMode: "if_exists", recordMode: "replace", activeMode: "if_exists" });
       }
@@ -9367,8 +9125,7 @@ export default function GamesPage({
     };
   }, [
     step,
-    activeGameRecord?.id,
-    activeGameRecord?.updatedAt,
+    activeGameRecord,
     isDetailsSplitPaymentGame,
     detailsSplitPaymentMetadata,
     detailsMetadata,
@@ -10195,6 +9952,7 @@ export default function GamesPage({
 
   const resolveCurrentClientProfile = useCallback(async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
+    if (!profileSessionCurrent()) throw new Error("Сеанс изменился. Обновите страницу.");
     if (profileId && profilePhone) {
       return {
         clientId: profileId,
@@ -10202,8 +9960,11 @@ export default function GamesPage({
       };
     }
 
-    const profileResult = await apiFetchProfile(signal);
+    const profileResult = await apiFetchProfile(signal, { identityOnly: true });
     signal?.throwIfAborted();
+    if (!profileSessionCurrent() || profileResult.status === 409) {
+      throw new Error("Сеанс изменился. Обновите страницу.");
+    }
     const nextClientId = profileResult.data?.id ?? profileId ?? null;
     const nextClientPhone = profileResult.data?.phone ?? profilePhone ?? null;
     if (nextClientId) setProfileId(nextClientId);
@@ -10213,17 +9974,19 @@ export default function GamesPage({
       clientId: nextClientId,
       clientPhone: nextClientPhone,
     };
-  }, [profileId, profilePhone]);
+  }, [profileId, profilePhone, profileSessionCurrent]);
 
   const prepareGamePayment = useCallback(async (hasPendingCreate?: (profile: {
     clientId: string | null; clientPhone: string | null;
   }) => boolean, checkout: "schedule" | "zavidovo" | "included" = "schedule") => {
+    // A delayed profile response must not change the confirmed admission range.
+    publicCreateDefaultRatingRangeAppliedRef.current = true;
     const controller = new AbortController();
     gamePreparationRef.current = controller;
     try {
       // Only reads belong inside this deadline. CREATE/pay must stay outside so
       // a read that ignores abort cannot create anything after the timeout.
-      return await runWithAbortTimeout(20_000, async (signal) => {
+      const prepared = await runWithAbortTimeout(20_000, async (signal) => {
         setGamePreparationStage("profile");
         const profile = await resolveCurrentClientProfile(signal);
         signal.throwIfAborted();
@@ -10246,6 +10009,11 @@ export default function GamesPage({
         signal.throwIfAborted();
         return available ? profile : null;
       }, controller.signal);
+      if (!profileSessionCurrent()) {
+        setPayError("Сеанс изменился. Обновите страницу.");
+        return null;
+      }
+      return prepared;
     } catch (error) {
       if (!controller.signal.aborted) {
         setPayError(isRequestTimeoutError(error)
@@ -10259,7 +10027,7 @@ export default function GamesPage({
         setGamePreparationStage(null);
       }
     }
-  }, [resolveCurrentClientProfile, revalidateSelectedSlotForPayment, scheduleView]);
+  }, [profileSessionCurrent, resolveCurrentClientProfile, revalidateSelectedSlotForPayment, scheduleView]);
 
   const fetchCommunityAutopublishTargets = useCallback(async (): Promise<CommunityAutopublishTargetsBundle> => {
     if (!ENABLE_GAME_COMMUNITY_AUTOPUBLISH) {
@@ -12400,6 +12168,11 @@ export default function GamesPage({
       return;
     }
 
+    if (!profileSessionCurrent()) {
+      setGameRecordError("Сеанс изменился. Обновите страницу.");
+      return;
+    }
+    publicCreateDefaultRatingRangeAppliedRef.current = true;
     setCreatingFromBooking(true);
     setGameRecordError(null);
     setGameRosterError(null);
@@ -12426,7 +12199,11 @@ export default function GamesPage({
       let clientId = profileId;
       let clientPhone = profilePhone;
       if (!clientId || !clientPhone) {
-        const profileResult = await apiFetchProfile();
+        const profileResult = await apiFetchProfile(undefined, { identityOnly: true });
+        if (!profileSessionCurrent() || profileResult.status === 409) {
+          setGameRecordError("Сеанс изменился. Обновите страницу.");
+          return;
+        }
         clientId = profileResult.data?.id ?? null;
         clientPhone = profileResult.data?.phone ?? null;
         if (profileResult.data?.id) setProfileId(profileResult.data.id);
@@ -12618,6 +12395,7 @@ export default function GamesPage({
       setCreatingFromBooking(false);
     }
   }, [
+    profileSessionCurrent,
     isBookingPresetMode,
     creatingFromBooking,
     bookingPreset,
@@ -15025,6 +14803,7 @@ export default function GamesPage({
     }
 
     if (!activeGameRecord || activeGameRecord.id !== gameRecordId) return;
+    const joinSession = readAuthToken();
     if (!await checkLevel(activeGameRecord, profileId)) return;
     const admittedLevel = levelProfileRef.current?.level;
 
@@ -15066,8 +14845,8 @@ export default function GamesPage({
       detailsSplitPaymentMetadata?.oneTimeBaseAmount ?? detailsSplitPaymentMetadata?.baseShareAmount,
     );
 
-    if (preferredPaymentMode === "subscription" && detailsSubscriptionSubmitInFlightRef.current) return;
-    if (preferredPaymentMode === "subscription") detailsSubscriptionSubmitInFlightRef.current = true;
+    if (detailsJoinSubmitInFlightRef.current) return;
+    detailsJoinSubmitInFlightRef.current = true;
     setJoiningSplitPayment(true);
     setGameRosterError(null);
     setDetailsSplitJoinPending(null);
@@ -15079,9 +14858,34 @@ export default function GamesPage({
         return;
       }
 
+      const fresh = await apiFetchPadelGameRecord(gameRecordId, { retries: 0, cache: "no-store" });
+      if (!joinSession || readAuthToken() !== joinSession) {
+        setGameRosterError("Сеанс изменился. Обновите страницу.");
+        return;
+      }
+      const current = fresh.error ? null : fresh.data;
+      const showExistingPayment = (record: PadelGameRecord | null) => {
+        if (!record || record.id !== gameRecordId) return false;
+        const split = record.metadata?.splitPayment;
+        const ids = [profileId, profile.clientId, canonicalViewerId(record, profileId)];
+        if (!isRecordObject(split) || !ids.some(id => id
+          && findActiveSplitPaymentForLeave(split.payments, { id, phone: clientPhone }))) return false;
+        upsertGameRecordInStores(record, { communityMode: "if_exists", recordMode: "replace", activeMode: "if_exists" });
+        setGameRosterError("Заявка на участие уже есть. Проверьте её в карточке игры.");
+        return true;
+      };
+      if (showExistingPayment(current)) return;
+      const joinError = newSplitJoinError(activeGameRecord, current);
+      if (!current || joinError || resolveGameVivaExerciseId(current) !== exerciseId) {
+        if (current?.id === gameRecordId && joinError === JOIN_CHANGED) {
+          upsertGameRecordInStores(current, { communityMode: "if_exists", recordMode: "replace", activeMode: "if_exists" });
+        }
+        setGameRosterError(joinError || JOIN_CHANGED);
+        return;
+      }
       let canonicalReservationId = LEGACY_ROSTER_BRIDGE_ENABLED
         ? resolveCanonicalReservationIdForPlayer(
-            activeGameRecord,
+            current,
             profile.clientId ?? normalizedProfileId,
             normalizePhoneForGame(clientPhone),
           )
@@ -15100,13 +14904,19 @@ export default function GamesPage({
           );
           return;
         }
-        const reservedRecord = await apiFetchPadelGameRecord(gameRecordId);
-        if (reservedRecord.data) {
-          setActiveGameRecordStore(reservedRecord.data);
-          setParticipants(Array.isArray(reservedRecord.data.participants) ? reservedRecord.data.participants : []);
-          setWaitlistPlayers(Array.isArray(reservedRecord.data.waitlist) ? reservedRecord.data.waitlist : []);
-          upsertGameRecordInStores(reservedRecord.data, { communityMode: "if_exists" });
+        const reservedRecord = await apiFetchPadelGameRecord(gameRecordId, { retries: 0, cache: "no-store" });
+        if (!reservedRecord.error && joinSession === readAuthToken() && showExistingPayment(reservedRecord.data)) return;
+        const reservedError = newSplitJoinError(current, reservedRecord.error ? null : reservedRecord.data, true);
+        if (reservedError || !reservedRecord.data || joinSession !== readAuthToken()
+          || resolveCanonicalReservationIdForPlayer(reservedRecord.data, profile.clientId ?? normalizedProfileId,
+            normalizePhoneForGame(clientPhone)) !== canonicalReservationId) {
+          setGameRosterError(reservedError || JOIN_CHANGED);
+          return;
         }
+        setActiveGameRecordStore(reservedRecord.data);
+        setParticipants(Array.isArray(reservedRecord.data.participants) ? reservedRecord.data.participants : []);
+        setWaitlistPlayers(Array.isArray(reservedRecord.data.waitlist) ? reservedRecord.data.waitlist : []);
+        upsertGameRecordInStores(reservedRecord.data, { communityMode: "if_exists" });
       }
 
       let resolvedClientSubscriptionId: string | null = null;
@@ -15327,8 +15137,7 @@ export default function GamesPage({
         name: profileName || "Игрок",
         phone: pendingCurrentClientPhoneNorm ?? pendingCurrentClientPhone,
         photo: profilePhoto ?? null,
-        rating: admittedLevel?.rating ?? profileGrade ?? null,
-        ratingNumeric: admittedLevel?.ratingNumeric ?? profileRatingNumeric ?? null,
+        ...membershipLevel(pendingCurrentClientId, pendingBaseRecord, admittedLevel ?? { rating: profileGrade, ratingNumeric: profileRatingNumeric }),
         source: "INVITE_LINK",
         status: "PENDING",
       };
@@ -15457,8 +15266,7 @@ export default function GamesPage({
           name: profileName || "Игрок",
           phone: currentClientPhoneNorm ?? currentClientPhone,
           photo: profilePhoto ?? null,
-          rating: admittedLevel?.rating ?? profileGrade ?? null,
-          ratingNumeric: admittedLevel?.ratingNumeric ?? profileRatingNumeric ?? null,
+          ...membershipLevel(currentClientId, { participants: resolvedParticipants, waitlist: resolvedWaitlist }, admittedLevel ?? { rating: profileGrade, ratingNumeric: profileRatingNumeric }),
           source: "INVITE_LINK",
           status: shouldJoinAsConfirmed ? "CONFIRMED" : "WAITLIST",
         };
@@ -15599,9 +15407,7 @@ export default function GamesPage({
       setGameRosterError("Не удалось создать оплату участия");
     } finally {
       setJoiningSplitPayment(false);
-      if (preferredPaymentMode === "subscription") {
-        detailsSubscriptionSubmitInFlightRef.current = false;
-      }
+      detailsJoinSubmitInFlightRef.current = false;
     }
   }, [
     openingJoin,
@@ -15724,8 +15530,7 @@ export default function GamesPage({
       name: profileName || "Игрок",
       phone: normalizedPhone,
       photo: profilePhoto ?? null,
-      rating: admittedLevel?.rating ?? profileGrade ?? null,
-      ratingNumeric: admittedLevel?.ratingNumeric ?? profileRatingNumeric ?? null,
+      ...membershipLevel(normalizedProfileId, { participants: detailsParticipants, waitlist: detailsWaitlist }, admittedLevel ?? { rating: profileGrade, ratingNumeric: profileRatingNumeric }),
       source: "INVITE_LINK",
       status: detailsHasFreeSlots ? "CONFIRMED" : "WAITLIST",
     };
@@ -16854,8 +16659,8 @@ export default function GamesPage({
       }
 
       return buildMatchResultRatingImpact(
-        teamAPlayers,
-        teamBPlayers,
+        teamAPlayers.map(player => ({ ...player, ...rosterLevel(player) })),
+        teamBPlayers.map(player => ({ ...player, ...rosterLevel(player) })),
         scoreA,
         scoreB,
         detailsMetadata.matchResult,
@@ -16916,10 +16721,7 @@ export default function GamesPage({
                 <div className="details-team-pair-slots">
                   {slotIndexes.map((slotIndex) => {
                     const slotPlayer = detailsTeamSlots[slotIndex];
-                    const slotLevelLabel = normalizePlayerRatingLabel(
-                      slotPlayer?.rating ?? null,
-                      normalizeRatingNumeric(slotPlayer?.ratingNumeric),
-                    );
+                    const slotLevelLabel = displayGrade(slotPlayer);
                     const slotLevelProgress = getPlayerRatingProgress(slotLevelLabel);
                     const slotRingProgressDeg = slotLevelProgress != null
                       ? `${Math.max(0, Math.min(360, Math.round(slotLevelProgress * 360)))}deg`
@@ -17106,7 +16908,7 @@ export default function GamesPage({
                 <div className="details-roster-meta">
                   <div className="details-roster-name">{detailsOrganizerPlayer.name || "Организатор"}</div>
                   <div className="details-roster-sub">
-                    {detailsOrganizerPlayer.rating ? `Уровень: ${detailsOrganizerPlayer.rating}` : "Вне состава"}
+                    {displayGrade(detailsOrganizerPlayer) ? `Уровень: ${displayGrade(detailsOrganizerPlayer)}` : "Вне состава"}
                   </div>
                 </div>
               </div>
@@ -17200,7 +17002,7 @@ export default function GamesPage({
                       <div className="details-roster-meta">
                         <div className="details-roster-name">{player.name || "Игрок"}</div>
                         <div className="details-roster-sub">
-                          {player.rating ? `Уровень: ${player.rating}` : "Без уровня"}
+                          {displayGrade(player) ? `Уровень: ${displayGrade(player)}` : "Уровень не указан"}
                         </div>
                       </div>
                     </div>
@@ -17816,10 +17618,7 @@ export default function GamesPage({
                   ) => {
                     const player = setPairingSlotsForDisplay?.[slotIndex] ?? null;
                     if (!player && !isEditableStartPairing) return null;
-                    const playerLevelLabel = normalizePlayerRatingLabel(
-                      player?.rating ?? null,
-                      normalizeRatingNumeric(player?.ratingNumeric),
-                    );
+                    const playerLevelLabel = displayGrade(player);
                     const playerLevelProgress = getPlayerRatingProgress(playerLevelLabel);
                     const playerRingProgressDeg = playerLevelProgress != null
                       ? `${Math.max(0, Math.min(360, Math.round(playerLevelProgress * 360)))}deg`

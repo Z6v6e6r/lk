@@ -4,12 +4,19 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, ordinaryTariff, ordinaryQuote, tournamentOffers } from '../../src/components/booking-matrix/nativeQuote.ts';
 import { tournamentPayment } from '../../src/components/booking-matrix/tournamentPayment.ts';
 import { eventSubscriptionUrl, friendsTournamentDirection } from '../../src/components/booking-matrix/subscriptionOffers.ts';
-import { bookingButtonText, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
+import { bookingButtonText, offerNotice, defaultPaymentOption, orderSummary } from '../../src/components/booking-matrix/bookingCheckout.ts';
 import { purchasePickerOption, recommendedPurchaseChoice } from '../../src/components/booking-matrix/purchaseChoices.ts';
 import { publicTrainingCost, trainingSchedulePrice } from '../../src/components/booking-matrix/trainingSchedulePrice.ts';
 import { scheduleReadState } from '../../src/components/booking-matrix/scheduleState.ts';
 import { scopeBookingSkin } from '../../src/components/booking-matrix/scopeBookingSkin.ts';
 import type { TournamentRegistrationState, TournamentVivaCheckout, TournamentVivaProduct } from '../../src/utils/tournamentSignupApi.ts';
+
+test('purchase notices point back to the selected event without promising a seat', () => {
+  for (const kind of ['residency', 'subscription'] as const) {
+    assert.match(offerNotice('tournament', kind), /Место не бронируется.*вернитесь к турниру/);
+    assert.match(offerNotice('training', kind), /вернитесь к тренировке/);
+  }
+});
 
 const tariff: TournamentVivaProduct = { id: 'tariff', source: 'one-time', type: 'SERVICE', name: 'Разовое участие',
   cost: 122550, visitsTotal: null, raw: {} };
