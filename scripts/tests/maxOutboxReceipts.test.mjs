@@ -314,11 +314,11 @@ test('both ACK paths preserve only the leased provider ID for correlated replies
 
 test('LK history strips provider and mutation internals and redacts deleted data', () => {
   const record = { createdAt: '2025-01-01T00:00:00Z', changeLog: ['private'], changeState: 'UNKNOWN',
-    providerMessageId: 'private', changeAttempt: { digest: 'private' }, deliveryConfirmed: true, text: 'updated' };
+    providerMessageId: 'private', changeAttempt: { digest: 'private' }, deliveryConfirmed: true, webOutboxBound: true, text: 'updated' };
   const [response] = run('scripts/nodered_support_nodes/fn_support_dialog_messages_response.js', {
     payload: [record, { ...record, deletedAt: record.createdAt, text: 'private', textPreview: 'private',
       attachments: ['private'], meta: { note: 'private' } }] });
-  assert.doesNotMatch(JSON.stringify(response.payload), /private|changeState|deliveryConfirmed/);
+  assert.doesNotMatch(JSON.stringify(response.payload), /private|changeState|deliveryConfirmed|webOutboxBound/);
   assert.deepEqual(response.payload.messages.map(m => m.text), ['updated', 'Сообщение удалено']);
 });
 
@@ -342,6 +342,32 @@ test('offline legacy candidate changes two ACK functions and LK history only, fa
     }
   }
   assert.deepEqual(next, flow);
+  const history = flow.find(n => n.id === ids[1]);
+  const [gate, auth, filter] = ['gate','auth','filter'].map(id => 'lk-admin-support-photo-v1-history-' + id);
+  const resolver = 'support_photo_resolve';
+  history.wires = [[gate], ['support_photo_debug']];
+  flow.push({ id: 'ca7984daa2fe8824', type: 'debug', active: false },
+    { id: 'support_photo_debug', type: 'function', outputs: 1, wires: [['ca7984daa2fe8824']] },
+    { id: 'lk-admin-support-photo-profile-v1', type: 'subflow' });
+  flow.push({ id: gate, type: 'function', outputs: 2, wires: [[auth], [filter]] },
+    { id: auth, type: 'subflow:lk-admin-support-photo-profile-v1', wires: [[filter]] },
+    { id: filter, type: 'function', outputs: 1, wires: [[resolver]] });
+  const guarded = prepareSupportMessageChanges(JSON.stringify(flow), pins());
+  assert.deepEqual(guarded.changedIds, result.changedIds);
+  assert.deepEqual(JSON.parse(guarded.candidate).slice(-3), flow.slice(-3));
+  assert.deepEqual(JSON.parse(guarded.candidate).find(n => n.id === ids[1]).wires, history.wires);
+  for (const id of [gate, auth, filter]) {
+    const incomplete = pins();
+    delete incomplete.nodes[id];
+    assert.throws(() => prepareSupportMessageChanges(JSON.stringify(flow), incomplete), /HISTORY_PREIMAGE_DRIFT/);
+  }
+  for (const [id, index] of [[ids[1],0], [ids[1],1], ['support_photo_debug',0], [gate,0], [gate,1], [auth,0]]) {
+    const node = flow.find(n => n.id === id);
+    const original = node.wires[index];
+    node.wires[index] = [resolver];
+    assert.throws(() => prepareSupportMessageChanges(JSON.stringify(flow), pins()), /HISTORY_ROUTE_DRIFT/);
+    node.wires[index] = original;
+  }
   const stale = pins();
   flow[1].func = 'modified';
   assert.throws(() => prepareSupportMessageChanges(JSON.stringify(flow), stale), /PREIMAGE_DRIFT/);

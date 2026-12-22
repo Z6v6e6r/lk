@@ -22,7 +22,7 @@ const rows = toArray(msg.payload)
   .filter((item) => item && typeof item === "object")
   .map((item) => {
     const createdTs = resolveCreatedTs(item);
-    const { changeAttempt, changeLog, providerChatId, providerMessageId, deliveryConfirmed, changeState, ...visible } = item;
+    const { changeAttempt, changeLog, providerChatId, providerMessageId, deliveryConfirmed, changeState, webOutboxBound, ...visible } = item;
     if (visible.deletedAt) {
       visible.text = "Сообщение удалено";
       delete visible.attachments;
