@@ -64,7 +64,7 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
     RA_BOOST_PRODUCT_ID: 'synthetic',
     parseZeroAttempt, hasVerifiedCheckoutReset,
     apiConfirmTournamentSubscriptionPurchase: async (ref:string) => {
-      assert.equal(ref,'zero-'+id);confirmations++;return {data:receipt};
+      assert.equal(ref,'zero-'+id);confirmations++;afterLookup();return {data:receipt};
     },
     resolveZeroOffer: () => ({ target, liveProductId: 'synthetic' }),
     isSubHabRecoveryOffer: () => true,
@@ -96,7 +96,7 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
       change();
       return {
         status: 200,
-        json: async () => ({
+        json: async () => state === 'unavailable' ? { state } : ({
           ...body, ...monthly,
           state,
           productId: 'synthetic',
@@ -457,5 +457,36 @@ test('missing Residency invoice only releases the exact pair after explicit fres
     assert.equal(f.calls.length, 0);
     assert.deepEqual(f.lookups, [{ version: 1, action: 'lookup', offer: 'residency', amountMinor: 79000,
       paymentRef: attempt.paymentRef, ...(mode === 'background' ? {} : { verifyMissing: true }) }]);
+  }
+});
+
+test('monthly promo archive releases only its unchanged account and offer pair, without a new purchase', async () => {
+  const paymentRef = 'zero-' + id;
+  const receipt = { version: 1, state: 'VERIFIED_NO_INVOICE', productId: 'synthetic', paymentRef,
+    amountMinor: 882000, verifiedAt: new Date().toISOString() };
+  const entry = 'padlhub_zero_checkout_attempt_v1:friendship';
+  for (const mode of ['exact', 'missing', 'wrongAmount', 'wrongProduct', 'otherRef', 'paid', 'transaction',
+    'legacy', 'race', 'logout', 'otherAccount', 'known', 'extra', 'active']) {
+    const f = fixture(mode === 'active' ? 'active' : 'unavailable', 'friendship', 'friendship');
+    f.store.set(entry, JSON.stringify({ ...withoutId, key: 'friendship', amountMinor: 882000,
+      ...(mode === 'known' ? { transactionId: id } : {}),
+      ...(mode === 'otherAccount' ? { ownerBinding: another } : {}) }));
+    f.store.set(mine, JSON.stringify({ kind: 'ordinary', paymentRef, counterKey: 'friendship', annual: false,
+      ...(mode === 'extra' ? { paid: false } : {}) }));
+    if (mode === 'legacy') f.store.set(legacy, JSON.stringify([{ counterKey: 'friendship', paymentRef }]));
+    f.monthly(false, { status: 'FAILED', failed: true, paid: mode === 'paid', paymentUrl: null,
+      transactionId: mode === 'transaction' ? id : null, paymentRef, counterKey: 'friendship',
+      checkoutReset: mode === 'missing' ? null : { ...receipt,
+        ...(mode === 'wrongAmount' ? { amountMinor: 1 } : {}),
+        ...(mode === 'wrongProduct' ? { productId: 'foreign' } : {}),
+        ...(mode === 'otherRef' ? { paymentRef: 'foreign' } : {}) } });
+    if (mode === 'race') f.onLookup(() => f.store.set(mine, 'changed'));
+    if (mode === 'logout') f.onLookup(f.switch);
+    const result = await f.run(true);
+    assert.equal(result.status === 'restart', mode === 'exact', mode);
+    assert.equal(f.store.has(mine), mode !== 'exact', mode);
+    if (mode === 'exact') assert.equal(f.store.size, 0);
+    if (['known', 'otherAccount', 'extra', 'legacy', 'active'].includes(mode)) assert.equal(f.confirmations(), 0);
+    assert.equal(f.lookups.length, 0);
   }
 });

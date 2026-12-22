@@ -1,3 +1,4 @@
+import { composeMonthlyFriendshipPromo, monthlyPromoSource } from '../compose_monthly_friendship_promo.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -32,11 +33,11 @@ function matches(row, query) {
     return stable(current) === stable(value);
   });
 }
-function harness({ enabled = true, closureEnabled = false, rows = [] } = {}) {
+function harness({ enabled = true, closureEnabled = false, rows = [], router = atomic } = {}) {
   const values = new Map([['monthly_friendship_custody_binding', { version: 1, enabled, tenantId: scope.tenant_id, inventoryId: scope.inventoryId }]]);
   const globals = { get: key => values.get(key) }, store = clone(rows), posts = [];
   const run = msg => {
-    const output = atomic(msg, globals, { get: key => closureEnabled
+    const output = router(msg, globals, { get: key => closureEnabled
       && ['LK1_SUB_HAB_CHECKOUT_RECOVERY','LK1_SUB_HAB_CHECKOUT_CLOSURE'].includes(key) ? 'true' : undefined }, { warn: () => undefined });
     const port = output.findIndex(x => x !== null); assert.ok(port >= 0); return { port, msg: output[port] };
   };
@@ -496,4 +497,99 @@ test('monthly SMS partial create recovers only the claimed invoice by GET, never
       assert.equal(edge.msg.payload.paymentUrl,url);
     }
   }
+});
+
+const promoRouter = vm.runInNewContext('(function(msg,global,env,node){'
+  + monthlyPromoSource('atomic', monthlyFriendshipSource('atomic')) + '\n})', { URL, Date: Clock, Intl, Buffer });
+const promoProduct = 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b';
+const promoRef = 'zero-00000000-0000-4000-8000-000000000022';
+
+test('admin promo uses the ordinary SMS channel from preview through one guarded create and invoice readback', () => {
+  const prepare = new Function('msg', 'global', 'env', monthlyPromoSource('prepare',
+    fs.readFileSync('scripts/nodered_games_nodes/fn_tournament_subscription_purchase_prepare.js', 'utf8')));
+  const quote = { productId: promoProduct, sumMinor: 980000, discountMinor: 98000, toPayMinor: 882000 };
+  const globals = { get: key => ['summer_subscription_ab_leto_20260903_release_enabled',
+    'summer_subscription_friendship_promo_enabled'].includes(key) ? true : undefined };
+  const prepared = prepare({ payload: { counterKey: 'friendship', clientPhone: phone,
+    paymentMethod: 'CASH', transactionPaymentMethod: 'WIDGET', promoCode: 'TEST10', expectedPromoQuote: quote } },
+    globals, { get: () => undefined })[0]._summerSubscriptionCtx;
+  assert.equal(prepared.transactionPaymentMethod, 'SMS');
+  const id = '00000000-0000-4000-8000-000000000055';
+  const clientId = '00000000-0000-4000-8000-000000000033';
+  for (const mode of ['active', 'wrongDiscount', 'wrongMethod', 'rejected', 'lost']) {
+    const h = harness({ closureEnabled: true, router: promoRouter });
+    h.values.set('summer_subscription_friendship_promo_enabled', true);
+    const msg = start({ step: 'load_products', clientId, productId: promoProduct, paymentRef: promoRef,
+      promoCode: prepared.promoCode, expectedPromoQuote: prepared.expectedPromoQuote,
+      transactionPaymentMethod: prepared.transactionPaymentMethod });
+    msg.statusCode = 200;
+    msg.payload = [{ id: promoProduct, name: 'Monthly', cost: 980000, type: 'SUBSCRIPTION' }];
+    const preview = purchase(msg, h.globals)[0];
+    assert.equal(preview.url, 'https://api.vivacrm.ru/api/v1/transactions/preview');
+    const payload = clone(preview.payload);
+    assert.equal(payload.paymentMethod, 'SMS');
+    assert.equal(payload.promoCode, 'TEST10');
+    assert.equal('discount' in payload.products[0], false);
+    preview.statusCode = 200;
+    preview.payload = { sumKopecks: 980000, discountKopecks: 98000, toPayKopecks: 882000 };
+    const accepted = purchase(preview, h.globals)[4];
+    const replay = clone(accepted);
+    const url = 'https://pay.vivacrm.ru/fixture';
+    const result = h.advance(accepted, { provider: m => {
+      if (m.method === 'POST') {
+        assert.deepEqual(clone(m.payload), payload);
+        if (mode === 'lost') m.error = { code: 'TIMEOUT' };
+        if (['lost', 'rejected'].includes(mode)) return { statusCode: 422, body: { message: 'do not persist' } };
+        return { statusCode: 201, body: { id, toPay: 882000 } };
+      }
+      assert.equal(m.url, 'https://api.vivacrm.ru/api/v1/transactions/' + id);
+      return { statusCode: 200, body: { id, client: { id: clientId, phone }, status: 'WAITING',
+        transactionFormat: 'SUBSCRIPTION', paymentMethod: mode === 'wrongMethod' ? 'WIDGET' : 'SMS',
+        products: [{ id: promoProduct, type: 'SUBSCRIPTION', count: 1, cost: 980000, discount: 98000 }],
+        processingStatus: null, possibleDoublePayment: false, receiptPending: false, createDate: at,
+        paymentDueDate: '2026-11-02T15:20:00.123456+03:00', deposit: 0, sum: 980000, toPay: 882000,
+        discount: mode === 'wrongDiscount' ? 0 : 98000, transactionRefunds: [], purchasedServices: [],
+        receipts: [], executedSurcharges: [], paidByOtherSaleBookingIds: [],
+        paymentLegs: [{ source: 'CARD_ONLINE', amountKopecks: 882000 }],
+        cardPaymentInfo: { status: 'NEW', paymentId: 'fixture', paymentUrl: url } } };
+    } });
+    assert.equal(result.msg.payload.paymentUrl ?? null, mode === 'active' ? url : null, mode);
+    const observation = h.store.find(r => r.documentType === 'MONTHLY_FRIENDSHIP_PROVIDER_OBSERVATION_V1');
+    assert.equal(observation.response.statusCode, mode === 'lost' ? 0 : mode === 'rejected' ? 422 : 201);
+    assert.ok(!JSON.stringify(h.store).includes('do not persist'));
+    h.advance(replay);
+    assert.equal(h.posts.length, 1);
+  }
+  assert.throws(() => composeMonthlyFriendshipPromo(Buffer.from('[]'), 'test'), /GRAPH_DRIFT/);
+  assert.throws(() => monthlyPromoSource('prepare', ''), /SOURCE_DRIFT/);
+});
+
+test('confirmation of an archived no-invoice attempt is read-only and requires exact operator evidence', () => {
+  const confirm = new Function('msg', 'global', 'env', 'node', monthlyPromoSource('confirm', monthlyFriendshipSource('confirm_resolve')));
+  const prepare = new Function('msg', 'global', 'env',
+    fs.readFileSync('scripts/nodered_games_nodes/fn_tournament_subscription_confirm_prepare.js', 'utf8'));
+  const ctx = prepare({ payload: { counterKey: 'friendship', planType: 'friendship', paymentRef: promoRef } },
+    { get: key => key === 'subscription_counter_epoch_started_at' ? at : undefined }, { get: () => undefined })[0]._summerSubscriptionCtx;
+  assert.equal(ctx.productId, null);
+  const owner = { version: 1, enabled: true, inventoryId: ctx.inventoryId, productId: promoProduct,
+    tenantId: scope.tenant_id, ledgerId: c.id(scope.tenant_id, ctx.inventoryId) };
+  const row = { ...ctx, productId: promoProduct, _id: owner.ledgerId + ':' + promoRef, inventoryId: ctx.inventoryId + ':no-invoice',
+    tenant_id: scope.tenant_id, clientId: 'fixture', amountMinor: 882000, createdAt: at, updatedAt: at, status: 'FAILED',
+    transactionId: null, paidAt: null, expiresAt: null, paymentUrl: null, clientSubscriptionId: null,
+    paymentPolling: { reason: 'OPERATOR_VERIFIED_NO_INVOICE', status: 'FAILED', archivedAt: at },
+    operatorRecovery: { version: 1, state: 'VERIFIED_NO_INVOICE', paymentRef: promoRef, productId: promoProduct,
+      originalInventoryId: ctx.inventoryId, amountMinor: 882000, ledgerId: owner.ledgerId, verifiedAt: at, revision: 3 } };
+  const run = (payload, patch = {}) => confirm({ payload, _summerSubscriptionCtx: { ...ctx, ...patch } },
+    { get: key => key === 'monthly_friendship_custody_binding' ? owner : undefined }, { get: () => undefined }, {});
+  const out = run([row]);
+  assert.equal(out.filter(Boolean).length, 1);
+  assert.equal(out[1].payload.checkoutReset.state, 'VERIFIED_NO_INVOICE');
+  assert.equal(out[1].payload.checkoutReset.amountMinor, 882000);
+  assert.equal(out[1].payload.clientId, undefined);
+  for (const patch of [{ transactionId: 'other' }, { paidAt: at }, { inventoryId: ctx.inventoryId },
+    { amountMinor: 1 }, { clientSubscriptionId: 'issued' }, { monthlyCustody: {} }, { paymentRef: 'other' }])
+    assert.equal(run([{ ...row, ...patch }])[1].statusCode, 409);
+  assert.equal(run([row], { productId: 'foreign' })[1].statusCode, 409);
+  assert.equal(run([row, row])[1].statusCode, 409);
+  assert.ok(run([{ ...row, operatorRecovery: undefined }])[4]);
 });
