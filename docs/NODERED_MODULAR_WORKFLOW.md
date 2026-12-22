@@ -78,6 +78,15 @@ npm run nodered:modular:pull-147 -- /absolute/new/external/workspace
 node scripts/prepare_lk1_level_onboarding_links.mjs /absolute/new/external/workspace
 ```
 
+When the monthly Friendship promo is also in scope, use a separate fresh
+workspace and pass `--with-monthly-promo` to the same command. This explicit
+mode requires the original promo snapshot. It validates the three function
+changes first and then adds the links in memory. Review the single resulting
+contract against the original snapshot before any release. Publishing the
+links first invalidates the promo source digest. Publishing the promo alone
+fails the link check. If the source drifts, stop and review the new generation.
+Keep the original graph and matching worker together for guarded recovery.
+
 The private output under `level-onboarding-links/` contains the exact-graph
 candidate and contract. The two existing nodes change only their wires and the
 four added link nodes leave the handler bodies, authentication outputs and

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { prepareOnboardingLinks } from "../prepare_lk1_level_onboarding_links.mjs";
 import {
   assertLevelOnboardingReleaseLinks,
   buildExactGraphContract,
@@ -78,6 +79,32 @@ test("migrates only the two ordinary cross-tab wires and retains the other autho
   assert.deepEqual(authorize.wires.slice(0, 2), [["cup_level_dispatch"], ["cup_level_response"]]);
   assert.doesNotThrow(() => buildExactGraphContract({ liveBytes, deploymentId: "lk1-level-onboarding-links", ...payload }));
   assert.throws(() => buildLevelOnboardingLinkCandidate(payload.candidateBytes), /link preimage/);
+});
+
+test("onboarding alone never enables the promo and the combined mode rejects an unknown graph", () => {
+  const liveBytes = bytes(levelOnboardingFixture());
+  for (const withMonthlyPromo of ["false", 1, null]) {
+    assert.throws(() => prepareOnboardingLinks(liveBytes, { withMonthlyPromo }), /must be a boolean/);
+  }
+  const only = prepareOnboardingLinks(liveBytes);
+  assert.equal(only.contract.deploymentId, "lk1-level-onboarding-links");
+  assert.deepEqual(only.allowedChanges.map(c => c.fields), [["wires"], ["wires"]]);
+  assert.throws(() => prepareOnboardingLinks(liveBytes, { withMonthlyPromo: true }), /MONTHLY_PROMO_GRAPH_DRIFT/);
+});
+
+const promoFixture = process.env.LK1_MONTHLY_PROMO_LINKS_FIXTURE;
+test("one contract binds the pinned promo and both native links to the original graph", { skip: !promoFixture }, () => {
+  const liveBytes = fs.readFileSync(promoFixture);
+  const { candidateBytes, contract } = prepareOnboardingLinks(liveBytes, { withMonthlyPromo: true });
+  assert.equal(contract.deploymentId, "lk1-level-links-monthly-promo");
+  assert.equal(contract.allowedChanges.length, 5);
+  assert.equal(contract.allowedAdditions.length, 4);
+  assert.deepEqual(contract.allowedChanges.filter(c => c.fields.includes("func")).map(c => c.id).sort(),
+    ["91dded2dc8cfebe4", "ca022fd14027a5b0", "piter_atomic_router_20260903"]);
+  assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes });
+  validateReviewedFlowContract({ liveBytes, candidateBytes, contract });
+  assert.throws(() => validateReviewedFlowContract({ liveBytes, candidateBytes: liveBytes, contract }), /digest/);
+  assert.throws(() => prepareOnboardingLinks(candidateBytes, { withMonthlyPromo: true }), /MONTHLY_PROMO_GRAPH_DRIFT/);
 });
 
 test("rejects editor wire loss and malformed or shared native links for onboarding and the FPR mirror", () => {
