@@ -1343,14 +1343,22 @@ function extractTournamentFacts(input: {
     || resolveCommunityRatingTournamentPostLinkId(input.post);
   if (!eventId) return [];
 
-  const rows: TournamentStanding[] = input.fpr ? fprStandings(input.fpr.state)
+  const state = input.fpr?.state;
+  const finalTable = input.fpr?.finalTable;
+  const rows: TournamentStanding[] = state ? fprStandings(state)
     .filter(row => row.status === "active" && row.matchesPlayed > 0 && row.rank !== null)
     .map(row => ({ id: row.id, phone: null, name: row.name, place: row.rank!, wins: row.wins,
-      pointsFor: row.pointsFor, pointsAgainst: row.pointsAgainst, pointDiff: row.pointsFor - row.pointsAgainst })) : resolveTournamentRows(input.tournament);
-  const participantsCount = input.fpr?.state.players.length ?? resolveTournamentParticipantsCount(input.tournament, rows);
+      pointsFor: row.pointsFor, pointsAgainst: row.pointsAgainst, pointDiff: row.pointsFor - row.pointsAgainst }))
+    : finalTable ? finalTable.rows.map(row => {
+      const pointsAgainst = finalTable.roundsPlayed * 25 - row.pointsFor;
+      return { id: row.id, phone: null, name: row.name, place: row.rank, wins: row.wins,
+        pointsFor: row.pointsFor, pointsAgainst, pointDiff: row.pointsFor - pointsAgainst };
+    }) : resolveTournamentRows(input.tournament);
+  const participantsCount = state?.players.length ?? finalTable?.rows.length ?? resolveTournamentParticipantsCount(input.tournament, rows);
   if (rows.length === 0 || participantsCount <= 0) return [];
 
-  const occurredAtTs = input.fpr ? Date.parse(input.fpr.state.finishedAt!) : resolveTournamentTimestamp(input.tournament, resolvePostTimestamp(input.post));
+  const officialFinish = state?.finishedAt ?? finalTable?.finishedAt;
+  const occurredAtTs = officialFinish ? Date.parse(officialFinish) : resolveTournamentTimestamp(input.tournament, resolvePostTimestamp(input.post));
   const eventStartedAtTs = resolveTournamentStartTimestamp(input.post, input.tournament) ?? occurredAtTs;
   if (occurredAtTs <= 0) return [];
 
@@ -1371,7 +1379,7 @@ function extractTournamentFacts(input: {
         tournamentPointsScored: standing.pointsFor,
         tournamentPointsDiff: standing.pointDiff,
       });
-      const ledgerImpact = resolveLedgerImpact(input.ratingLedger, "TOURNAMENT", eventId, member);
+      const ledgerImpact = finalTable ? null : resolveLedgerImpact(input.ratingLedger, "TOURNAMENT", eventId, member);
 
       return {
         ...createBaseFact({
@@ -1386,8 +1394,8 @@ function extractTournamentFacts(input: {
         }),
         eventType: "tournament",
         eventStartedAtTs,
-        ...(input.fpr ? { sourceProtocolId: input.fpr.state.tournamentId,
-          sourceLevelAtEvent: input.fpr.state.players.find(p => p.id === standing.id)!.level } : {}),
+        ...(state ? { sourceProtocolId: state.tournamentId,
+          sourceLevelAtEvent: state.players.find(p => p.id === standing.id)!.level } : {}),
         metrics: {
           tournamentsPlayed: 1,
           participantsCount,
