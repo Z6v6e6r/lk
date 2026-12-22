@@ -6,6 +6,7 @@ import vm from "node:vm";
 type JsonRecord = Record<string, unknown>;
 
 const PHONE = "79991112233";
+const CLOSED_BOOKING_ID = "955e2e8e-9f06-408d-a6aa-0287a2c25ec5";
 const FORMATTED_PHONE = `+${PHONE[0]} (${PHONE.slice(1, 4)}) ${PHONE.slice(4, 7)}-${PHONE.slice(7, 9)}-${PHONE.slice(9, 11)}`;
 const PHONE_KEY = /(?:^|[^a-z0-9])(?:phones?|mobiles?|telephones?|msisdn)(?:[^a-z0-9]|$)/i;
 
@@ -49,6 +50,7 @@ function gameFixture(): JsonRecord {
   return {
     id: "game-public-1",
     status: "ACTIVE",
+    canonicalRosterClosedBookingIds: [CLOSED_BOOKING_ID],
     revision: 7,
     createdAt: new Date("2026-08-27T09:00:00.000Z"),
     booking: {
@@ -137,6 +139,7 @@ test("games list filters by private identity before emitting a phone-free respon
   assert.equal(games[0]?.id, "game-public-1");
   assert.equal(asRecord(games[0]?.organizer).id, "client-organizer");
   assert.equal(asRecord(games[0]?.booking).id, "booking-1");
+  assert.equal(Object.hasOwn(games[0], "canonicalRosterClosedBookingIds"), false);
   assert.equal(asRecord(games[0]?.metadata).safeClientId, "client-organizer");
   assert.equal(asRecord(games[0]?.metadata).microphoneEnabled, true);
   assert.equal(asRecord(games[0]?.metadata).smartphoneTheme, "dark");
@@ -163,6 +166,7 @@ test("public list is phone-free without claiming identity filtering", () => {
 
   assert.equal(payload.identityFiltered, false);
   assert.equal((payload.games as JsonRecord[])[0]?.id, "game-public-1");
+  assert.equal(JSON.stringify(payload).includes(CLOSED_BOOKING_ID), false);
   assertPhoneFree(payload);
 });
 
@@ -178,6 +182,7 @@ test("direct game lookup emits the latest matching document without phone data",
   const payload = asRecord(response.payload);
   assert.equal(payload.revision, 8);
   assert.equal(payload.id, "game-public-1");
+  assert.equal(Object.hasOwn(payload, "canonicalRosterClosedBookingIds"), false);
   assertPhoneFree(payload);
   assert.deepEqual(latest, latestOriginal, "direct lookup must not mutate the stored document");
 });
