@@ -80,8 +80,9 @@ const liveProductIds: Record<string, string> = {
 
 export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
 
+// 7692 — «Групповая тренировка Люберцы Акция», 7694 — «Игра+Тренр Люберцы акционная».
 const RA_BOOST_DIRECTIONS = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
-  5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291];
+  5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291, 7692, 7694];
 const RA_BOOST_TYPES = [605, 839, 847, 1013, 1613, 2349];
 
 function exactVivaScope(rows: unknown, expected: readonly number[]): boolean {

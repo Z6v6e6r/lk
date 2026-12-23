@@ -243,7 +243,7 @@ const liveProductFixture = (key: string, changes: Record<string, unknown> = {}) 
 const raBoostProductFixture = () => liveProductFixture('ra-boost', {
   id: RA_BOOST_PRODUCT_ID, cost: 880000, discountPrice: null, validityDays: 7, visits: 7, validityMonths: null, freezingDays: 0,
   availableDirections: [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
-    5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291].map(id => ({ id })),
+    5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291, 7692, 7694].map(id => ({ id })),
   availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
 });
 
@@ -1350,6 +1350,21 @@ test('РАбуста sends exactly the standalone weekly product once at 8 800 �
   assert.equal(f.writes[0][0], RA_BOOST_PRODUCT_ID);
   assert.equal(f.writes[0][2].retries, 0);
   assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'ra-boost');
+});
+
+test('РАбуста accepts the exact live scope with both added Lyubertsy directions', async () => {
+  const f = zeroFixture();
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
+  assert.equal(quote.priceMinor, 880000);
+  for (const removed of [7692, 7694]) {
+    const changed = zeroFixture();
+    changed.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+    changed.setLiveProduct('ra-boost', {
+      availableDirections: raBoostProductFixture().availableDirections.filter(row => row.id !== removed),
+    });
+    await assert.rejects(changed.adapter.loadZeroOfferQuote('ra-boost'));
+  }
 });
 
 test('cabinet RA Boost and storefront return use the same verified invoice without another create', async () => {
