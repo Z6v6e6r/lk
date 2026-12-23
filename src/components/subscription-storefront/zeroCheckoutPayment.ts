@@ -80,12 +80,6 @@ const liveProductIds: Record<string, string> = {
 
 export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
 
-function exactVivaScope(rows: unknown, expected: readonly number[]): boolean {
-  if (!Array.isArray(rows) || rows.length !== expected.length) return false;
-  const ids = rows.map(row => row?.id);
-  return expected.every(id => ids.includes(id));
-}
-
 /** Public subscription resources omit admin-only productType/showToUser fields.
  * This proves exact product terms, not catalogue visibility or resident benefits.
  */
