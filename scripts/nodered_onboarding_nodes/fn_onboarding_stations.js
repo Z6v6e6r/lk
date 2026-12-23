@@ -75,12 +75,14 @@ const stations = [
     isActive: false,
   },
   {
-    id: "planned-lyubertsy",
+    id: "0ee051b1-53e2-443f-941c-9168e7b22245",
     name: "Люберцы",
-    city: "Москва",
-    address: "",
-    panoramicCourtsCount: null,
-    isActive: false,
+    city: "Люберцы",
+    address: "Московская обл, г Люберцы, ул Льва Толстого, д 2А",
+    lat: 55.703206,
+    lng: 37.892701,
+    panoramicCourtsCount: 6,
+    singleCourtsCount: 1,
   },
   {
     id: "planned-kolomna",
@@ -161,6 +163,11 @@ const serviceByStation = {
     masterServiceId: "86e13da6-2282-4daf-9239-c0cd3ddefaf7",
     preferredSubServiceId: null,
     subServiceIds: ["50d7e7a0-39ea-4ccd-a912-a6ddb77fa3ed"],
+  },
+  "0ee051b1-53e2-443f-941c-9168e7b22245": {
+    masterServiceId: "fc65ba81-6fab-404f-996a-3046a661503e",
+    preferredSubServiceId: "69bbd3fd-9360-450d-8275-6d8fdc5768e7",
+    subServiceIds: ["69bbd3fd-9360-450d-8275-6d8fdc5768e7", "a9407bf2-1494-447a-afd0-707203f42ca3"],
   },
 };
 

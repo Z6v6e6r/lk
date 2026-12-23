@@ -40,9 +40,10 @@ test('catalog binds only the two hourly selectors, keeping the eight private pai
   const active = payload.stations.filter(x => x.isActive);
   const catalog = Object.fromEntries(active.map(x => [x.id, x]));
   assert.equal(matchesLk1Catalog(catalog), true);
-  assert.equal(active.length, 9);
+  assert.equal(active.length, 10);
   assert.equal(Object.keys(gameCreateServiceTable).length, 8);
   assert.equal(gameCreateServiceTable[studioId], undefined);
+  assert.equal(gameCreateServiceTable["0ee051b1-53e2-443f-941c-9168e7b22245"], undefined);
   const station = catalog[studioId];
   assert.deepEqual([station.name, station.panoramicCourtsCount, station.singleCourtsCount], ['Завидово', 5, 1]);
   station.subServiceIds.reverse();
