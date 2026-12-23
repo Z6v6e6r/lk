@@ -26,16 +26,27 @@ const stable = (t) =>
       .sort()
       .map((station) => [station, t[station].masterServiceId, t[station].subServiceId]),
   );
-// The private LK2 selector remains fixed at eight. LK1 has one additional
-// reviewed station with two formats which this selector cannot represent.
+// The private LK2 selector remains fixed at eight. LK1 has two additional
+// reviewed multi-format stations which this single-subservice selector cannot
+// represent; their hourly subservices live in the onboarding catalogue.
 const zavidovo = '35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9';
+const lyubertsy = '0ee051b1-53e2-443f-941c-9168e7b22245';
+const lyubertsyHourlySubServices = [
+  '69bbd3fd-9360-450d-8275-6d8fdc5768e7',
+  'a9407bf2-1494-447a-afd0-707203f42ca3',
+];
 export function matchesLk1Catalog(catalog) {
   const opening = catalog?.[zavidovo];
-  return Object.keys(catalog || {}).length === 9 && !Object.hasOwn(table, zavidovo)
+  const multiFormat = catalog?.[lyubertsy];
+  return Object.keys(catalog || {}).length === 10 && !Object.hasOwn(table, zavidovo)
+    && !Object.hasOwn(table, lyubertsy)
     && opening?.masterServiceId === '26c3e2b0-0269-4404-9a42-037d5d218a2b'
     && opening.preferredSubServiceId === '24e07dde-f232-4a5a-a030-24813b1b81f7'
     && JSON.stringify(opening.subServiceIds) ===
       JSON.stringify(['24e07dde-f232-4a5a-a030-24813b1b81f7', '2618226d-2478-4b4a-9018-631416c7c66e'])
+    && multiFormat?.masterServiceId === 'fc65ba81-6fab-404f-996a-3046a661503e'
+    && multiFormat.preferredSubServiceId === lyubertsyHourlySubServices[0]
+    && JSON.stringify(multiFormat.subServiceIds) === JSON.stringify(lyubertsyHourlySubServices)
     && Object.keys(table).every(id => Object.hasOwn(catalog, id));
 }
 if (

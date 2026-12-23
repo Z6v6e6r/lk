@@ -118,6 +118,11 @@ const stationAliases = [
     aliases: ["Селигерская", "seleger"],
   },
   {
+    studioIds: ["0ee051b1-53e2-443f-941c-9168e7b22245"],
+    names: ["Люберцы"],
+    aliases: ["Люберцы", "любер", "lyuber"],
+  },
+  {
     studioIds: ["233c1405-1eac-40de-8ec6-1cf7e24c9276"],
     names: ["Сочи"],
     aliases: ["Сочи", "sochi"],

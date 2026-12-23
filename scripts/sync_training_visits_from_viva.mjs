@@ -15,6 +15,7 @@ export const DEFAULT_GROUP_TRAINING_STUDIO_IDS = [
   "0d5504f6-ea6f-44bb-a9e4-947faf0273ab",
   "6a7a9edc-6869-40ad-a5a1-8a1cdfb746a1",
   "3656cbaa-6426-490f-a44f-915404cbdd2b",
+  "0ee051b1-53e2-443f-941c-9168e7b22245",
 ];
 
 export const TRAINING_VISITS_INDEXES = [

@@ -24,7 +24,7 @@ function runStationFunction() {
   return { result, warnings };
 }
 
-test("station catalog exposes corrected court counts, Piter, and planned inactive stations", () => {
+test("station catalog exposes corrected court counts, Piter, Lyubertsy, and planned inactive stations", () => {
   const { result, warnings } = runStationFunction();
   const stations = result.payload.stations as Array<Record<string, unknown>>;
   const byName = new Map(stations.map((station) => [station.name, station]));
@@ -70,8 +70,39 @@ test("station catalog exposes corrected court counts, Piter, and planned inactiv
       subServiceIds: ["6a16a7a8-db84-422d-b5f8-5fd00fe0d54c"],
     },
   );
+  assert.deepEqual(
+    {
+      id: byName.get("Люберцы")?.id,
+      isActive: byName.get("Люберцы")?.isActive,
+      city: byName.get("Люберцы")?.city,
+      address: byName.get("Люберцы")?.address,
+      lat: byName.get("Люберцы")?.lat,
+      lng: byName.get("Люберцы")?.lng,
+      panoramicCourtsCount: byName.get("Люберцы")?.panoramicCourtsCount,
+      singleCourtsCount: byName.get("Люберцы")?.singleCourtsCount,
+      masterServiceId: byName.get("Люберцы")?.masterServiceId,
+      preferredSubServiceId: byName.get("Люберцы")?.preferredSubServiceId,
+      subServiceIds: Array.from((byName.get("Люберцы")?.subServiceIds as string[]) ?? []),
+    },
+    {
+      id: "0ee051b1-53e2-443f-941c-9168e7b22245",
+      isActive: true,
+      city: "Люберцы",
+      address: "Московская обл, г Люберцы, ул Льва Толстого, д 2А",
+      lat: 55.703206,
+      lng: 37.892701,
+      panoramicCourtsCount: 6,
+      singleCourtsCount: 1,
+      masterServiceId: "fc65ba81-6fab-404f-996a-3046a661503e",
+      preferredSubServiceId: "69bbd3fd-9360-450d-8275-6d8fdc5768e7",
+      subServiceIds: [
+        "69bbd3fd-9360-450d-8275-6d8fdc5768e7",
+        "a9407bf2-1494-447a-afd0-707203f42ca3",
+      ],
+    },
+  );
 
-  for (const name of ["Котельники", "Щербинка", "Люберцы", "Коломенское"]) {
+  for (const name of ["Котельники", "Щербинка", "Коломенское"]) {
     assert.equal(byName.get(name)?.isActive, false, `${name} must remain inactive`);
     assert.match(String(byName.get(name)?.id), /^planned-/);
     assert.equal(byName.get(name)?.city, "Москва", `${name} should be shown in Москва group`);

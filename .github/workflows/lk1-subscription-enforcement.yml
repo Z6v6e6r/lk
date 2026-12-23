@@ -548,6 +548,8 @@ jobs:
           scripts/tests/tournamentSignupAvailability.test.ts
           scripts/tests/tournamentSignupVivaBookingIdentity.test.ts
           scripts/tests/groupScheduleApi.test.ts
+          scripts/tests/autojoinStationAliases.test.mjs
+          scripts/tests/trainingVisitsSync.test.ts
           scripts/tests/groupScheduleCheckout.test.mjs
           scripts/tests/groupSchedulePromo.test.ts
           scripts/tests/groupScheduleDetailUi.test.ts
