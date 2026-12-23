@@ -19,7 +19,7 @@ const catalog = {
   id:sku, cost:basePrice, discountPrice:basePrice, visits:7, validityDays:7, validityMonths:null,
   activationDays:1, freezingDays:0, hasStudioLimitation:false, hasDayLimitation:false,
   hasDayTimeLimitation:false, hasTimeRangeLimitation:false, hasDirectionLimitation:true, hasTypeLimitation:true,
-  availableDirections:[2617,2680,2744,3070,3284,3685,3686,3687,3935,4588,4790,5278,5280,5549,5550,5551,6181,6306,6326,6859,6977,7291,7692,7694].map(id=>({id})),
+  availableDirections:[2617,2680,2744,3070,3284,3685,3686,3687,3935,4588,4790,5278,5280,5502,5503,5504,5505,5506,5507,5549,5550,5551,6181,6306,6326,6859,6977,7291,7692,7694].map(id=>({id})),
   availableTypes:[605,839,847,1013,1613,2349].map(id=>({id})),
 };
 const elapsed = () => new Date(Date.now() - 86400000 * 2).toISOString();
@@ -213,13 +213,21 @@ test('rejects spoofed buyer or return data and catalog/quote drift before create
     assert.equal(fixture.calls.length,0);
   }
   for (const options of [{catalog:{...catalog,visits:8}},
-    {catalog:{...catalog,availableDirections:catalog.availableDirections.filter(row=>row.id!==7692)}},
-    {catalog:{...catalog,availableDirections:catalog.availableDirections.filter(row=>row.id!==7694)}},
+    {catalog:{...catalog,hasDirectionLimitation:false}},
+    {catalog:{...catalog,hasTypeLimitation:false}},
     {preview:{toPay:1}}, {enabled:false}]) {
     const fixture = stand(options);
     assert.equal((await fixture.request({body:{amountMinor:750000,promoCode:'FIXTURE'}})).providerAttempted,false);
     assert.equal(fixture.create().length,0);
   }
+});
+
+test('accepts Viva direction and type scope changes without a hardcoded whitelist',async () => {
+  const product={...catalog,availableDirections:[...catalog.availableDirections,{id:999999}].slice(1),
+    availableTypes:[...catalog.availableTypes,{id:999999}].slice(1)};
+  const fixture=stand({catalog:product});
+  assert.deepEqual(await fixture.request(),{status:200,transactionId:orderId,toPay:basePrice,paid:false,paymentUrl:bank});
+  assert.equal(fixture.create().length,1);
 });
 
 test('bind only the expected email campaign to a newly created order', async () => {
