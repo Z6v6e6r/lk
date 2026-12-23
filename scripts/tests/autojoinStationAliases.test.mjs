@@ -12,7 +12,7 @@ const LYUBERTSY_STUDIO_ID = "0ee051b1-53e2-443f-941c-9168e7b22245";
 const message = (communityName) => ({
   _gameCommunityAutoJoin: {
     game: { id: "game-lyubertsy" },
-    member: { id: "member-1", name: "Test Player", phone: "+79990000001" },
+    member: { id: "member-1", name: "Test Player" },
     station: { studioId: LYUBERTSY_STUDIO_ID, studioName: "Люберцы" },
   },
   payload: [{
