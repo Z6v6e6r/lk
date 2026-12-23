@@ -4,10 +4,15 @@ import {
   buildTrainingVisitBulkPlan,
   buildTrainingVisitRecordsFromExercises,
   buildVivaPublicExercisesUrl,
+  DEFAULT_GROUP_TRAINING_STUDIO_IDS,
   enumerateDates,
 } from "../sync_training_visits_from_viva.mjs";
 
 const syncedAt = "2026-07-07T13:00:00.000Z";
+
+test("includes Lyubertsy in the default training-visit studio scope", () => {
+  assert.ok(DEFAULT_GROUP_TRAINING_STUDIO_IDS.includes("0ee051b1-53e2-443f-941c-9168e7b22245"));
+});
 
 test("builds current-state training visit records only for confirmed past group bookings", () => {
   const result = buildTrainingVisitRecordsFromExercises([

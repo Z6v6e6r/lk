@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   type GroupTrainingSummary,
   GROUP_SCHEDULE_PITER_STUDIO_ID,
+  GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID,
   GROUP_SCHEDULE_GAME_PLUS_TRAINER_TYPE_ID,
   GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS,
   buildGroupScheduleSourceQueries,
@@ -109,6 +110,14 @@ test("recognizes group training type ids from Viva exercise payloads", () => {
 
 test("adds Питер into allowed studios list", () => {
   assert.ok(GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS.includes(GROUP_SCHEDULE_PITER_STUDIO_ID));
+});
+
+test("adds Люберцы into allowed studios list and requests its separate schedule", () => {
+  assert.ok(GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS.includes(GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID));
+  const queries = buildGroupScheduleSourceQueries("2027-01-03");
+  assert.deepEqual(queries.filter((query) => query.includes(GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID)), [
+    `?date=2027-01-03&studioId=${GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID}`,
+  ]);
 });
 
 test("builds the base and Питер requests with singular studioId", () => {
