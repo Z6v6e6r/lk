@@ -1,4 +1,5 @@
 import { bookingStation } from "../../src/components/games/bookingStations.ts";
+import { compareStudioCities } from "../../src/components/games/studioCityOrder.ts";
 import {
   wholeLevels,
   changeQuarterRange,
@@ -60,6 +61,13 @@ test("Sochi stays visible but cannot start a booking, without changing the sourc
   assert.doesNotMatch(html, /Скоро открытие|aria-label="Завидово"[^>]+disabled/);
   assert.equal(sochi.isActive, true);
   assert.equal(bookingStation(zavidovo), zavidovo);
+});
+
+test("CREATE puts the Люберцы city group directly above Завидово", () => {
+  const ordered = ["Москва", "Санкт-Петербург", "Сириус", "Завидово", "Люберцы"]
+    .sort((left, right) => compareStudioCities(left, right));
+  assert.deepEqual(ordered, ["Москва", "Люберцы", "Завидово", "Санкт-Петербург", "Сириус"]);
+  assert.ok(compareStudioCities("Люберцы", "Завидово") < 0);
 });
 
 const schedule = {

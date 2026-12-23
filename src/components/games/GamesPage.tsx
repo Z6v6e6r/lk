@@ -1,5 +1,6 @@
 import { useGameRosterLevels } from "./useGameRosterLevels";
 import { membershipLevel } from "./membershipLevel";
+import { compareStudioCities } from "./studioCityOrder";
 import { bookingStation, inactiveBookingLabel } from "./bookingStations";
 import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED } from "../../utils/zavidovoBooking";
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
@@ -5635,19 +5636,7 @@ export default function GamesPage({
       current.push(item);
       groups.set(city, current);
     });
-    const cityPriority = new Map([
-      ["москва", 0],
-      ["завидово", 1],
-      ["санкт-петербург", 2],
-      ["сириус", 3],
-      ["сочи", 3],
-    ]);
-    return Array.from(groups.entries()).sort(([left], [right]) => {
-      const leftPriority = cityPriority.get(left.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
-      const rightPriority = cityPriority.get(right.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
-      if (leftPriority !== rightPriority) return leftPriority - rightPriority;
-      return left.localeCompare(right, "ru");
-    });
+    return Array.from(groups.entries()).sort(([left], [right]) => compareStudioCities(left, right));
   }, [filteredStudios]);
 
   const mapStudios = useMemo<StudioMapPoint[]>(() => {
