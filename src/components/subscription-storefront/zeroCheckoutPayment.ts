@@ -89,11 +89,6 @@ export function isCabinetResidency(key: string): boolean {
     && (url.pathname === '/lk_new' || url.pathname === '/lk_new/') && isResidencyPurchaseRoute(url.search);
 }
 
-// 7692 — «Групповая тренировка Люберцы Акция», 7694 — «Игра+Тренр Люберцы акционная».
-const RA_BOOST_DIRECTIONS = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
-  5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291, 7692, 7694];
-const RA_BOOST_TYPES = [605, 839, 847, 1013, 1613, 2349];
-
 function exactVivaScope(rows: unknown, expected: readonly number[]): boolean {
   if (!Array.isArray(rows) || rows.length !== expected.length) return false;
   const ids = rows.map(row => row?.id);
@@ -151,12 +146,13 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
     if (!scope(product.hasDirectionLimitation, product.availableDirections, [4588, 5278])
       || !scope(product.hasTypeLimitation, product.availableTypes, [1613, 839])) throw new Error('Product coverage mismatch');
   } else if (key === 'ra-boost') {
+    // Viva owns the RA Boost direction/type lists; their additions must not gate a storefront release.
     if (catalogue !== 'sub_hab' || product.cost !== RA_BOOST_PRICE_MINOR || priceMinor !== RA_BOOST_PRICE_MINOR
       || product.activationDays !== 1 || product.validityMonths !== null || product.freezingDays !== 0
       || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true || product.hasTypeLimitation !== true
-      || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false
-      || !exactVivaScope(product.availableDirections, RA_BOOST_DIRECTIONS)
-      || !exactVivaScope(product.availableTypes, RA_BOOST_TYPES)) throw new Error('RA Boost product coverage mismatch');
+      || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false) {
+      throw new Error('RA Boost product coverage mismatch');
+    }
   } else {
     const types = Array.isArray(product.availableTypes) ? product.availableTypes.map(row => row?.id) : [];
     const legacyScope = product.hasDirectionLimitation === false && types.length === 1 && types[0] === 2572;

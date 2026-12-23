@@ -141,18 +141,12 @@ function rbRequest(payload) {
 }
 
 function rbProductTerms(row) {
-  // 7692 — «Групповая тренировка Люберцы Акция», 7694 — «Игра+Тренр Люберцы акционная».
-  const directions = [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278, 5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291, 7692, 7694];
-  const types = [605, 839, 847, 1013, 1613, 2349];
-  const scope = (rows, expected) => Array.isArray(rows) && rows.length === expected.length
-    && rows.every(item => Number.isInteger(item?.id))
-    && new Set(rows.map(item => item.id)).size === rows.length && rows.every(item => expected.includes(item.id));
+  // Viva owns the RA Boost direction/type lists; their additions must not gate a server release.
   return rbSame([row.id, row.productId, row.uuid]) === rbProduct && row.cost === rbPrice
     && (row.discountPrice ?? rbPrice) === rbPrice && row.visits === 7 && row.validityDays === 7
     && row.validityMonths === null && row.activationDays === 1 && row.freezingDays === 0
     && row.hasStudioLimitation === false && row.hasDayLimitation === false && row.hasDayTimeLimitation === false
-    && row.hasTimeRangeLimitation === false && row.hasDirectionLimitation === true && row.hasTypeLimitation === true
-    && scope(row.availableDirections, directions) && scope(row.availableTypes, types);
+    && row.hasTimeRangeLimitation === false && row.hasDirectionLimitation === true && row.hasTypeLimitation === true;
 }
 
 function rbPage(row, index, state) {
