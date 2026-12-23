@@ -243,7 +243,7 @@ const liveProductFixture = (key: string, changes: Record<string, unknown> = {}) 
 const raBoostProductFixture = () => liveProductFixture('ra-boost', {
   id: RA_BOOST_PRODUCT_ID, cost: 880000, discountPrice: null, validityDays: 7, visits: 7, validityMonths: null, freezingDays: 0,
   availableDirections: [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 4790, 5278,
-    5280, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291, 7692, 7694].map(id => ({ id })),
+    5280, 5502, 5503, 5504, 5505, 5506, 5507, 5549, 5550, 5551, 6181, 6306, 6326, 6859, 6977, 7291, 7692, 7694].map(id => ({ id })),
   availableTypes: [605, 839, 847, 1013, 1613, 2349].map(id => ({ id })),
 });
 
@@ -1352,18 +1352,21 @@ test('РАбуста sends exactly the standalone weekly product once at 8 800 �
   assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'ra-boost');
 });
 
-test('РАбуста accepts the exact live scope with both added Lyubertsy directions', async () => {
+test('РАбуста accepts Viva direction and type scope changes without a hardcoded whitelist', async () => {
   const f = zeroFixture();
   f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
-  const quote = await f.adapter.loadZeroOfferQuote('ra-boost');
-  assert.equal(quote.priceMinor, 880000);
-  for (const removed of [7692, 7694]) {
+  assert.equal((await f.adapter.loadZeroOfferQuote('ra-boost')).priceMinor, 880000);
+  const product = raBoostProductFixture();
+  for (const change of [
+    { availableDirections: [...product.availableDirections, { id: 999999 }] },
+    { availableDirections: product.availableDirections.slice(1) },
+    { availableTypes: [...product.availableTypes, { id: 999999 }] },
+    { availableTypes: product.availableTypes.slice(1) },
+  ]) {
     const changed = zeroFixture();
     changed.globals.window.location.href = 'https://padlhub.ru/sub_hab';
-    changed.setLiveProduct('ra-boost', {
-      availableDirections: raBoostProductFixture().availableDirections.filter(row => row.id !== removed),
-    });
-    await assert.rejects(changed.adapter.loadZeroOfferQuote('ra-boost'));
+    changed.setLiveProduct('ra-boost', change);
+    assert.equal((await changed.adapter.loadZeroOfferQuote('ra-boost')).priceMinor, 880000);
   }
 });
 
@@ -1530,10 +1533,9 @@ test('РАбуста refuses variant and partner pages or drifted terms before c
     assert.equal(f.writes.length, 0);
     assert.equal(f.stored.size, 0);
   }
-  const product = raBoostProductFixture();
   for (const changes of [{ id: 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759' }, { activationDays: 0 }, { validityDays: 30 },
     { visits: 6 }, { visits: 8 }, { visits: 30 }, { cost: 879999 }, { discountPrice: 870000 }, { onlyInternalSale: true }, { showToUser: false },
-    { availableDirections: product.availableDirections.slice(1) }, { availableTypes: [{ id: 605 }, ...product.availableTypes.slice(0, -1)] }]) {
+    { hasDirectionLimitation: false }, { hasTypeLimitation: false }]) {
     const f = zeroFixture();
     f.globals.window.location.href = 'https://padlhub.ru/sub_hab/';
     await f.adapter.loadZeroOfferQuote('ra-boost');
