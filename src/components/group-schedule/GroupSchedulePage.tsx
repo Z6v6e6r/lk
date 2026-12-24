@@ -43,9 +43,9 @@ import { TRIAL_GROUP_CHECKOUT_ENABLED } from "../../consts/api_config";
 import { RA_BOOST_PRODUCT_ID } from "../../consts/subscriptionProductIds";
 import { isKidsAcademyTraining } from "../../utils/kidsTrainingSubscriptions";
 import { isSpanishTrainingExercise } from "../../utils/spanishTrainingExclusion";
-import { isExpertTraining, isProTraining } from "../../utils/proTrainingExclusion";
+import { isExpertTraining, isProTraining, isProTrainingSubscriptionProduct } from "../../utils/proTrainingExclusion";
 import { isTopokratyClubPack, isTopokratyExercise } from "../../utils/topokratyExclusion";
-import { getGroupScheduleOwnedSubscriptions } from "../../utils/groupScheduleOwnedPacks";
+import { getGroupScheduleOwnedSubscriptions, getProEnergyPackName } from "../../utils/groupScheduleOwnedPacks";
 import { hasGroupTrainingSubscription, hasGroupTrainingSubscriptionEvidence } from "../../utils/groupScheduleSubscriptionOffer";
 import { beginGroupVisit, endGroupVisit, forgetGroupVisit, pendingGroupVisit, rememberGroupVisit, type GroupVisit } from "../../utils/groupVisitConfirmation";
 import { resolveSubscriptionUsageDisplay } from "../../utils/subscriptionValidity";
@@ -474,6 +474,10 @@ export default function GroupSchedulePage({
   // Expert retains the discount-only contour: a server-confirmed 50% monetary discount.
   const expertTrainingSelected = useMemo(
     () => Boolean(selectedDetail && isExpertTraining(selectedDetail)),
+    [selectedDetail],
+  );
+  const proTrainingSelected = useMemo(
+    () => Boolean(selectedDetail && isProTraining(selectedDetail)),
     [selectedDetail],
   );
   // Топократы: общие подписки («РА», «Академия», «Дружба») Viva не переносит на клубные
@@ -1005,6 +1009,12 @@ export default function GroupSchedulePage({
           !unavailableIds.has(item.id) && !currentDiscountQuotes.some(row =>
             row.subscriptionId === item.id && isPartialSubscriptionEventDiscountQuote(row))
         ))
+        // A PRO quote is only promised for the owner-named RA-family products.
+        // The preview omits other plans without an UNAVAILABLE row, so without
+        // this filter an owned Academy row would look like an out-of-contour
+        // subscription and fail only at booking (409).
+        .filter(item => !proTrainingSelected || isProTrainingSubscriptionProduct(item)
+          || getProEnergyPackName(item) !== null)
     : [];
   const isGamePlusTrainerDetail = selectedTraining ? isGamePlusTrainerSummary(selectedTraining) : false;
   const detailDescription = selectedTraining

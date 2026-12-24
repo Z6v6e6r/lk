@@ -82,6 +82,10 @@ test("the PRO subscription allowlist is exact and covers only РА, РАбуст
     assert.equal(isProTrainingSubscriptionProduct({ productId }), true, productId);
     assert.equal(isProTrainingSubscriptionProduct({ product: { id: productId } }), true, productId);
     assert.equal(isProTrainingSubscriptionProduct({ raw: { productId } }), true, productId);
+    assert.equal(isProTrainingSubscriptionProduct({ template: { id: productId } }), true, productId);
+    assert.equal(isProTrainingSubscriptionProduct({ raw: { template: { id: productId } } }), true, productId);
+    assert.equal(isProTrainingSubscriptionProduct({ lk1ProductIdentity: { productId } }), true, productId);
+    assert.equal(isProTrainingSubscriptionProduct({ lk1ProductIdentity: { subscription: { productId } } }), true, productId);
   }
   for (const productId of [ACADEMY, ACADEMY_PROMO, RA_PROMO, "unknown"]) {
     assert.equal(isProTrainingSubscriptionProduct(productId), false, productId);
@@ -192,8 +196,13 @@ test("PRO allows only the named RA-family subscriptions and the existing Energy 
   }
   // The trial week has no managed plan rule; the allowlist lets its legacy visit path proceed.
   const trial = runExerciseHook({ rule: { matched: false },
-    selectedOwned: [{ id: "sub-1", productId: RA_TRIAL, name: "РА пробная неделя" }] });
+    selectedOwned: [{ id: "sub-1", template: { id: RA_TRIAL }, name: "РА пробная неделя" }] });
   assert.equal(trial.calls.finishError.length, 0);
+  // Once the plan rule resolves the product identity, that identity is authoritative.
+  const resolvedRule = runExerciseHook({ rule: { matched: true,
+    rule: { productId: RA, groupTrainingDiscountPercent: 50 } }, selectedOwned: [{ id: "sub-1" }] });
+  assert.equal(resolvedRule.calls.finishError.length, 0);
+  assert.equal(resolvedRule.result.prepared, "lk1_event_tariff");
   // The old 50% product list (Academy and RA promo) is no longer a PRO subscription.
   for (const productId of [ACADEMY, ACADEMY_PROMO, RA_PROMO, "unknown"]) {
     const denied = runExerciseHook({ rule: { matched: true, rule: { productId, groupTrainingDiscountPercent: 50 } },

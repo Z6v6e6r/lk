@@ -43,22 +43,30 @@ export function isProTrainingSubscriptionProduct(value) {
   const product = proTrainingIsRecord(value.product) ? value.product : {};
   const rawProduct = proTrainingIsRecord(raw.product) ? raw.product : {};
   const subscription = proTrainingIsRecord(value.subscription) ? value.subscription : {};
+  const identity = proTrainingIsRecord(value.lk1ProductIdentity) ? value.lk1ProductIdentity : {};
+  const identitySubscription = proTrainingIsRecord(identity.subscription) ? identity.subscription : {};
+  const template = proTrainingIsRecord(value.template) ? value.template : {};
+  const rawTemplate = proTrainingIsRecord(raw.template) ? raw.template : {};
   const clientSubscription = proTrainingIsRecord(value.clientSubscription) ? value.clientSubscription : {};
   const clientSub = proTrainingIsRecord(value.clientSub) ? value.clientSub : {};
   const ids = [
     value.productId,
     value.subscriptionProductId,
     value.templateId,
+    template.id,
     product.id,
     product.uuid,
     product.productId,
     raw.productId,
     raw.templateId,
+    rawTemplate.id,
     rawProduct.id,
     rawProduct.uuid,
     rawProduct.productId,
     subscription.productId,
     subscription.subscriptionProductId,
+    identity.productId,
+    identitySubscription.productId,
     clientSubscription.productId,
     clientSubscription.subscriptionProductId,
     clientSub.productId,

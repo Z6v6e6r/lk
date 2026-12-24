@@ -375,8 +375,10 @@ if (ownedSubscriptions.length === 0) {
     });
   }
 const productRule = lk1Config(ownedSubscriptions, exercise?.studio?.id || exercise?.studioId || null);
-const proTrainingSubscriptionAllowed = ownedSubscriptions.length === 1
-  && isProTrainingSubscriptionProduct(ownedSubscriptions[0]);
+const proTrainingSubscriptionAllowed = (ownedSubscriptions.length === 1
+    && isProTrainingSubscriptionProduct(ownedSubscriptions[0]))
+  || (productRule.matched && !productRule.legacy && !productRule.code
+    && isProTrainingSubscriptionProduct(productRule.rule.productId));
 if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)
   && !proTrainingEnergyAllowed && !proTrainingSubscriptionAllowed) {
   return finishError(ctx, 409, "На ПРО-тренировки можно записаться по подписке РАбуста, РА, РА пробная неделя, разово или по Энергии 5/25", {

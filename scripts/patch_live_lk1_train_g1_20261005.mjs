@@ -210,8 +210,10 @@ const POST_G1_PRO_EXPERT_REVERSALS = Object.freeze({
   ]),
   'nodered_lk1_hub_nodes/gateway_hooks.js': Object.freeze([
     [
-      'const proTrainingSubscriptionAllowed = ownedSubscriptions.length === 1\n'
-        + '  && isProTrainingSubscriptionProduct(ownedSubscriptions[0]);\n'
+      'const proTrainingSubscriptionAllowed = (ownedSubscriptions.length === 1\n'
+        + '    && isProTrainingSubscriptionProduct(ownedSubscriptions[0]))\n'
+        + '  || (productRule.matched && !productRule.legacy && !productRule.code\n'
+        + '    && isProTrainingSubscriptionProduct(productRule.rule.productId));\n'
         + 'if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)\n'
         + '  && !proTrainingEnergyAllowed && !proTrainingSubscriptionAllowed) {\n'
         + '  return finishError(ctx, 409, "На ПРО-тренировки можно записаться по подписке РАбуста, РА, РА пробная неделя, разово или по Энергии 5/25", {\n'

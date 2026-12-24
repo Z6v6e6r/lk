@@ -41,8 +41,7 @@ export function patchBookingBody(source) {
     ts.forEachChild(node, visit);
   };
   visit(ast);
-  // 9 = the historical module, 10 = after the 2026-12-24 Expert/PRO rule split.
-  if (declarations.length !== 9 && declarations.length !== 10) throw new Error('PRO module declaration drift');
+  if (declarations.length !== 9) throw new Error('PRO module declaration drift');
   const start = Math.min(...declarations.map(node => node.getStart(ast)));
   const end = Math.max(...declarations.map(node => node.getEnd()));
   source = source.slice(0, start) + proTrainingExclusionSource() + source.slice(end);

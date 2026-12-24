@@ -6,7 +6,6 @@ import { hubGatewaySource, proTrainingExclusionSource } from '../lib/eventPaymen
 import { initializeProTrainingBeforeSteps } from '../lib/proTrainingInitialization.mjs';
 import { compose, BOOKING_ID, TARGET, sha256 } from '../patch_live_lk1_pro_training_initialization.mjs';
 import { patchBookingBody } from '../patch_live_lk1_pro_training_discount.mjs';
-import { PRO_TRAINING_ENERGY_CALL_SITE_DELTAS } from '../patch_live_lk1_pro_training_energy_exclusions_hotfix.mjs';
 
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const pro = proTrainingExclusionSource();
@@ -100,41 +99,12 @@ test('moving the complete module preserves its bytes, all other code, and strict
   assert.throws(() => initializeProTrainingBeforeSteps(late + '\nfunction isProTrainingExercise() {}'), /declaration drift/);
 });
 
-test('the actual discount generator initializes the module before an early return without a private flow', () => {
-  const ast = ts.createSourceFile('module.js', module, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
-  // The preceding Energy generation has the same nine declaration boundaries,
-  // but does not yet carry the discount-product list and predicate.
-  const legacy = ast.statements.filter(statement => !statement.getText(ast).startsWith('const PRO_TRAINING_DISCOUNT_PRODUCT_IDS')
-    && !(ts.isFunctionDeclaration(statement) && statement.name?.text === 'isProTrainingDiscountRule'))
-    .map(statement => statement.getText(ast)).join('\n');
-  const preimage = `if (msg.step === 'early') return isProTrainingExercise(msg.exercise);
-${legacy}
-function exerciseGuard() {
-${PRO_TRAINING_ENERGY_CALL_SITE_DELTAS[0].after}
-  const productRule = lk1Config(ownedSubscriptions, exercise?.studio?.id || exercise?.studioId || null);
-}
-function quoteGuard() {
-  if (configured.legacy) return { legacy: true };
-  return {
-    directionId: exerciseDirectionId(exercise),
-  };
-}
-function coverage() {
-  if (!products || !category) return false;
-  const freeFirstCovered = lk1FreeFirstEventCovers();
-  if (freeFirstCovered && lk1FreeFirstEventCovers(ctx.lk1.rule.productId,
-      lk1OperationCategory(operation))) return true;
-  if (freeFirstCovered && lk1FreeFirstEventCovers(ctx.lk1.rule.productId, category,
-      exerciseDirectionId(booking.exercise || booking))) return true;
-}`;
-  assert.throws(() => new Function('msg', preimage)({ step: 'early', exercise: { directionId: 5507 } }),
-    /Cannot access 'proTrainingIsRecord' before initialization/);
-  const generated = patchBookingBody(preimage);
-  assert.equal(generated.split(module).length, 2);
-  assert.ok(generated.indexOf(module) < generated.indexOf("if (msg.step === 'early')"));
-  const run = new Function('msg', generated);
-  assert.equal(run({ step: 'early', exercise: { directionId: 5507 } }), true);
-  assert.equal(run({ step: 'early', exercise: { directionId: 1001 } }), false);
+test('the historical PRO-discount generator rejects the split 2026-12-24 module instead of mixing guards', () => {
+  // The frozen generator expects its nine-declaration PRO discount module and the old
+  // isProTrainingDiscountRule guard. The current module is the Expert/PRO split with
+  // isExpertTrainingDiscountRule, so the generator must fail closed rather than accept it
+  // and then emit unresolved names into a new composed gate.
+  assert.throws(() => patchBookingBody(proTrainingExclusionSource()), /PRO module declaration drift/);
 });
 
 for (const productId of [RA, ACADEMY]) {

@@ -47,7 +47,7 @@
 
 ## Проверки
 
-- `npm run test:pro-training-exclusion` (93 pass) — обновлённые unit- и Node-RED
+- `npm run test:pro-training-exclusion` (95 pass) — обновлённые unit- и Node-RED
   контракты, включая новые сценарии ПРО и Эксперта и цены 2 750 ₽ из 5 500 ₽.
 - Полный `check_9` из `.github/workflows/lk1-subscription-enforcement.yml`,
   `check_10`, профильный `tsc -b`, сборки `vite.config.group-schedule.ts` и

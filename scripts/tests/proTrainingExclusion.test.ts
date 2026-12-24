@@ -4,10 +4,12 @@ import test from "node:test";
 import {
   EXPERT_TRAINING_DIRECTION_IDS,
   PRO_TRAINING_DIRECTION_IDS,
+  PRO_TRAINING_SUBSCRIPTION_PRODUCT_IDS,
   isExpertTraining,
   isExpertTrainingName,
   isProTraining,
   isProTrainingName,
+  isProTrainingSubscriptionProduct,
 } from "../../src/utils/proTrainingExclusion.ts";
 
 const groupSchedulePageSource = fs.readFileSync("src/components/group-schedule/GroupSchedulePage.tsx", "utf8");
@@ -97,7 +99,7 @@ test("a record without a resolvable direction is not PRO", () => {
 });
 
 test("the group schedule keeps Expert discount-only while PRO uses the ordinary subscription contour", () => {
-  assert.match(groupSchedulePageSource, /import \{ isExpertTraining, isProTraining \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
+  assert.match(groupSchedulePageSource, /import \{ isExpertTraining, isProTraining, isProTrainingSubscriptionProduct \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
   assert.match(groupSchedulePageSource, /const expertTrainingSelected = useMemo\(\s*\(\) => Boolean\(selectedDetail && isExpertTraining\(selectedDetail\)\),/);
   assert.match(groupSchedulePageSource, /if \(spanishTrainingSelected \|\| kidsAcademyTrainingSelected \|\| topokratyExcluded\) \{/);
   assert.match(groupSchedulePageSource, /const fetchDiscounts = patriotsTournamentSelected\s*\? apiFetchTournamentSubscriptionDiscounts : apiFetchGroupSubscriptionDiscounts/);
@@ -105,14 +107,37 @@ test("the group schedule keeps Expert discount-only while PRO uses the ordinary 
   assert.match(groupSchedulePageSource, /const ownedSubscriptions = checkout && !spanishTrainingSelected\s*\? expertTrainingSelected \|\| topokratyExcluded \? \[\]/);
   assert.match(groupSchedulePageSource, /getGroupScheduleOwnedSubscriptions\(checkout\.clientSubscriptions, discountPending \? null : currentDiscountQuotes\)/);
   assert.match(groupSchedulePageSource, /const shouldShowSubscriptionPurchaseLink = Boolean\(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !expertTrainingSelected && !topokratyExcluded/);
-  assert.doesNotMatch(groupSchedulePageSource, /proTrainingSelected/);
-  assert.doesNotMatch(groupSchedulePageSource, /getProEnergyPackName/);
+  assert.match(groupSchedulePageSource, /const proTrainingSelected = useMemo\(\s*\(\) => Boolean\(selectedDetail && isProTraining\(selectedDetail\)\),/);
+  assert.match(groupSchedulePageSource, /\.filter\(item => !proTrainingSelected \|\| isProTrainingSubscriptionProduct\(item\)\s*\|\| getProEnergyPackName\(item\) !== null\)/);
+  assert.doesNotMatch(groupSchedulePageSource, /getGroupScheduleOwnedPacks\(checkout\.clientSubscriptions\)/);
   assert.match(groupSchedulePageSource, /const shouldShowGroupSchedulePromoSection = Boolean\(checkout && checkout\.oneTimes\.some\(isGroupSchedulePromoProduct\)\);/);
 });
 
 test("the find-game trainer card only hides plan labels for an Expert training", () => {
-  assert.match(findGamePageSource, /import \{ isExpertTraining \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
+  assert.match(findGamePageSource, /import \{ isExpertTraining, isProTraining \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
   assert.match(findGamePageSource, /if \(isExpertTraining\(training\) \|\| isSpanishTrainingExercise\(training\)\) return priceValueLabel \|\| GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;/);
+  assert.match(findGamePageSource, /const PRO_TRAINING_INCLUDED_PRICE_LABELS = \["Энергия5", "РА", "РАбуста", "РА пробная неделя"\] as const;/);
+  assert.match(findGamePageSource, /if \(isProTraining\(training\)\) return \[priceValueLabel \|\| GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL,\s*\.\.\.PRO_TRAINING_INCLUDED_PRICE_LABELS\]\.join\("\/"\);/);
+});
+
+test("the frontend PRO allowlist matches the three owner-named subscription products", () => {
+  assert.deepEqual([...PRO_TRAINING_SUBSCRIPTION_PRODUCT_IDS], [
+    "b91e14d1-fe6e-4d0b-be39-3e45ad86b759",
+    "aa5f492e-17d1-4f02-be28-16dad1660f84",
+    "d91d1ddb-6837-4c21-b28f-57da9dae6c26",
+  ]);
+  for (const id of PRO_TRAINING_SUBSCRIPTION_PRODUCT_IDS) {
+    assert.equal(isProTrainingSubscriptionProduct(id), true);
+    assert.equal(isProTrainingSubscriptionProduct({ productId: id }), true);
+    assert.equal(isProTrainingSubscriptionProduct({ raw: { productId: id } }), true);
+    assert.equal(isProTrainingSubscriptionProduct({ template: { id } }), true);
+    assert.equal(isProTrainingSubscriptionProduct({ lk1ProductIdentity: { subscription: { productId: id } } }), true);
+  }
+  for (const id of ["9eb8a7a4-c195-492a-95e4-3fb82899ac10", "3b4806f1-6f9a-46df-a7d7-45075b4e7274", "unknown"]) {
+    assert.equal(isProTrainingSubscriptionProduct({ productId: id }), false);
+  }
+  assert.equal(isProTrainingSubscriptionProduct({}), false);
+  assert.equal(isProTrainingSubscriptionProduct(null), false);
 });
 
 test("the server mirror keeps both direction sets and the PRO subscription allowlist", () => {
