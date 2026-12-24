@@ -235,6 +235,36 @@ test('new station commands open menu once; a command accepted by the old receive
   assert.equal(inbox.counts().DELIVERED, 2);
 });
 
+test('Завидово uses the LK station in CUP and rejects a different station with the same name', async t => {
+  const id = '35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9';
+  const button = { type: 'callback', text: 'Завидово', payload: 'station:zavidovo' };
+  assert.deepEqual(stationButtons().flat().filter(b => b.text === button.text || b.payload === button.payload), [button]);
+  for (const returnedId of [id, stationId]) {
+    const inbox = fixture(t), raw = callback('fixture-zav', button.payload);
+    const mapped = mapUpdate(raw, botId, true, true, true);
+    assert.equal(mapped.stationAction.dto.selectedStationId, id);
+    assert.equal(mapped.stationAction.dto.selectedStationName, button.text);
+    inbox.accept(raw, mapped);
+    const seen = [];
+    const worker = new Dispatcher(inbox, {
+      ready: async () => true,
+      post: async dto => {
+        seen.push(dto.selectedStationId);
+        const receipt = stationReceipt(dto);
+        receipt.message.stationId = receipt.dialog.stationId = receipt.client.currentStationId = returnedId;
+        receipt.dialog.stationName = button.text;
+        return receipt;
+      },
+      confirm: async () => { seen.push('confirmed'); return true; },
+      station: { verifiedOwner: async () => verifiedClient.id, reply: async (_, outcome) => { seen.push(outcome); } },
+    });
+    await worker.tick();
+    await worker.tick();
+    assert.deepEqual(seen, returnedId === id ? [id, 'confirmed', 'saved'] : [id]);
+    if (returnedId !== id) assert.equal(inbox.read(mapped.key).reason, 'INVALID_RECEIPT');
+  }
+});
+
 test('verified callback posts once, confirms before answering, and resumes after restarting', async t => {
   const inbox = fixture(t), raw = callback(), mapped = mapUpdate(raw, botId, true);
   inbox.accept(raw, mapped);

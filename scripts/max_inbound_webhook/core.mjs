@@ -39,8 +39,10 @@ const STATIONS = new Map([
   ['kuncev', 'Сколково'], ['yas', 'Ясенево'], ['seleger', 'Селигерская'],
   ['piter', 'Питер'], ['sochi', 'Сочи'], ['kotelniki', 'Котельники'],
   ['shcherbinka', 'Щербинка'], ['lyubertsy', 'Люберцы'], ['kolomna', 'Коломна'],
-  ['t-sbora', 'Точка сбора'],
+  ['zavidovo', 'Завидово'], ['t-sbora', 'Точка сбора'],
 ]);
+// Pin the LK support UUID independently of CUP action aliases.
+const zavidovoStationId = '35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9';
 const stationPayloadPrefix = 'station:';
 export function stationButtons() {
   return Array.from(STATIONS, ([code, text]) => [{ type: 'callback', text, payload: stationPayloadPrefix + code }]);
@@ -111,6 +113,7 @@ function mapStationCallback(raw, botId) {
     deliverToClient: false, externalUserId: userId, externalChatId: chatId, externalMessageId: `max-station-${key}`,
     displayName: name, senderName: name, timestamp: new Date(time).toISOString(),
     eventType: 'STATION_SELECTED', kind: 'STATION_SELECTION', action: code, selectedStationName: station,
+    ...(code === 'zavidovo' ? { selectedStationId: zavidovoStationId } : {}),
     text: `Клиент выбрал станцию: ${station}`,
   };
   return { key, stationAction: { type: 'select', userId, chatId, callbackId, dto } };
@@ -477,6 +480,7 @@ export class Dispatcher {
       || typeof receipt.message.id !== 'string' || receipt.message.externalMessageId !== dto.externalMessageId
       || receipt.message.connector !== 'MAX_BOT' || receipt.message.direction !== 'INBOUND'
       || (r.stationAction && (receipt.client.id !== r.stationOwnerId || !stationId || stationId === 'UNASSIGNED'
+        || (dto.selectedStationId && stationId !== dto.selectedStationId)
         || receipt.client.currentStationId !== stationId || receipt.message.stationId !== stationId
         || receipt.dialog.stationName !== dto.selectedStationName))) {
       this.review(r, 'INVALID_RECEIPT'); return;
