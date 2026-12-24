@@ -371,6 +371,8 @@ the support inbox, so an auth message cannot also become a support message.
 A 200 with `{handled: false}` falls through to the existing mapping and durable
 support inbox. A timeout, non-200, malformed response or non-boolean result
 returns HTTP 503 without inbox admission; MAX may retry the same update.
+The preflight allows up to 20 seconds for CUP's presence lookup and reply;
+this must stay below the receiver nginx `proxy_read_timeout` (25 seconds).
 
 Bot-auth challenge state is ephemeral in CUP and this preflight writes no
 separate receipt. A 200 only confirms CUP answered `handled: true`; it does not
@@ -380,7 +382,11 @@ reply in the user's MAX dialog for the acceptance evidence.
 Activation: add `botAuth` to the protected receiver configuration, restart the
 receiver through its existing fenced stop/drain sequence, and check
 `/health.botAuthEnabled` is `true` (the token is never logged or returned). Use
-a fresh LK2 deep link and confirm the bot replies and LK2 changes state. To roll
+a fresh LK2 deep link and confirm the bot replies and LK2 changes state. Before
+that, read back the provider's main-bot subscription and confirm it includes
+`bot_started` alongside `message_created`; an omitted event type is never
+delivered regardless of this receiver. Check `BOT_AUTH_TIMEOUT_MS` leaves its
+sequential LK2 lookup and MAX reply inside the 20-second preflight budget. To roll
 back, remove `botAuth` and restart; existing webhook subscriptions stay in
 place. Do not return the bot to Node-RED polling while any MAX webhook
 subscription is active.

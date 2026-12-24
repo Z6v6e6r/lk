@@ -91,7 +91,7 @@ export function createBotAuthForwarder(settings, request = jsonFetch) {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-bot-auth-token': settings.token },
       body: JSON.stringify(raw),
-    }, [200]);
+    }, [200], 20_000);
     need(response && typeof response === 'object' && typeof response.handled === 'boolean', 'BOT_AUTH_RESPONSE');
     return response.handled;
   };

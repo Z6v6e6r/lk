@@ -20,10 +20,10 @@ function fixture(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return new Inbox(dir, { minFreeBytes: 0 });
 }
-function request(port, body) {
+function request(port, body, apiSecret = secret) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port, path: '/webhook', method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-max-bot-api-secret': secret } }, res => {
+      headers: { 'content-type': 'application/json', 'x-max-bot-api-secret': apiSecret } }, res => {
       const chunks = [];
       res.on('data', chunk => chunks.push(chunk));
       res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString() }));
@@ -65,6 +65,19 @@ test('bot-auth failure fails closed with 503 and does not admit support data', a
   assert.equal(result.status, 503);
   assert.equal(JSON.parse(result.body).code, 'BOT_AUTH_UNAVAILABLE');
   assert.equal(inbox.counts().records, 0);
+});
+test('unauthorized updates are rejected before bot-auth and inbox admission', async t => {
+  const inbox = fixture(t); let calls = 0;
+  const port = await listen(t, { inbox, botAuth: async () => { calls++; return true; } });
+  const result = await request(port, message('synthetic-unauthorized'), 'c'.repeat(64));
+  assert.equal(result.status, 401); assert.equal(calls, 0); assert.equal(inbox.counts().records, 0);
+});
+test('bot-auth forwarding allows the bounded CUP presence+reply latency', async () => {
+  let timeoutMs;
+  const forward = createBotAuthForwarder({ url: 'http://127.0.0.1:3000/api/integrations/bot-auth/max/update', token },
+    async (_url, _init, _statuses, ms) => { timeoutMs = ms; return { handled: false }; });
+  assert.equal(await forward(botStarted('auth_synthetic_timeout')), false);
+  assert.equal(timeoutMs, 20_000);
 });
 test('only bot_started/message_created are forwarded; other updates keep existing validation', async t => {
   const inbox = fixture(t); let calls = 0;
