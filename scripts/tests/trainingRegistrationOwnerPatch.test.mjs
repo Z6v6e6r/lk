@@ -121,7 +121,7 @@ test('exact source-only packet composes gate, probe, scrub and isolated routes a
   assert.equal(result.selectorSourceSha256, trainingSelectorSourceHash);
   assert.equal(
     trainingSelectorSourceHash,
-    '0900815b5686f690fa9c2146211fce0db6c8ae7f036c48f51d319624a542f261',
+    '5086194dda520094634bdbd977959f14cacc7f07d81d034457bde9a307f006cb',
   );
   assert.equal(result.candidate.length, before.length + Object.keys(trainingOwnerIds).length);
   for (const n of before) {
