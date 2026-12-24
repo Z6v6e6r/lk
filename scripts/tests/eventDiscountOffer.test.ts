@@ -68,8 +68,10 @@ test("compare only applicable 30% or 50% event quotes, never a free visit, parti
       assert.equal(canCompareRa(checkout, [quote, { ...other, subscriptionName: "РА" }]), false);
     }
     assert.equal(canCompareRa({ ...checkout, privateCatalogVerified: false }, [quote]), false);
-    for (const directionId of [5502, 6233]) {
+    for (const directionId of [7759, 7760, 6233]) {
       assert.equal(canCompareRa({ ...checkout, exercise: { ...exercise, directionId } }, [quote]), false);
     }
+    assert.ok(canCompareRa({ ...checkout, exercise: { ...exercise, directionId: 5502 } }, [quote]),
+      'an ordinary PRO subscription is compared like any managed group training');
   }
 });

@@ -1234,7 +1234,7 @@ test("equivalent list and detail objects keep one registration context, material
   const variable = name => find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === name);
   const key = detail => evaluate(variable("registrationKey").initializer.getText(page), {
     selectedId: training.id, selectedDetail: detail, isKidsAcademyTraining,
-    spanishTrainingSelected: false, proTrainingSelected: false, topokratyTrainingSelected: false,
+    spanishTrainingSelected: false, expertTrainingSelected: false, topokratyTrainingSelected: false,
     findTournamentSkinPriceLabel: raw => raw.skinPriceLabel,
   });
   const original = key(training);

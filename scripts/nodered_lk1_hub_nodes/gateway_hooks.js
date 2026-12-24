@@ -375,12 +375,21 @@ if (ownedSubscriptions.length === 0) {
     });
   }
 const productRule = lk1Config(ownedSubscriptions, exercise?.studio?.id || exercise?.studioId || null);
+const proTrainingSubscriptionAllowed = (ownedSubscriptions.length === 1
+    && isProTrainingSubscriptionProduct(ownedSubscriptions[0]))
+  || (productRule.matched && !productRule.legacy && !productRule.code
+    && isProTrainingSubscriptionProduct(productRule.rule.productId));
 if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)
-  && !proTrainingEnergyAllowed
-  && !(productRule.matched && !productRule.legacy && !productRule.code
-    && isProTrainingDiscountRule(productRule.rule))) {
-  return finishError(ctx, 409, "На ПРО-тренировки доступна скидка 50% по РА или Академии, разовая оплата или Энергия 5/25", {
+  && !proTrainingEnergyAllowed && !proTrainingSubscriptionAllowed) {
+  return finishError(ctx, 409, "На ПРО-тренировки можно записаться по подписке РАбуста, РА, РА пробная неделя, разово или по Энергии 5/25", {
     code: "PRO_TRAINING_SUBSCRIPTION_UNAVAILABLE",
+  });
+}
+if (resolveCategory(exercise) === "group_training" && isExpertTrainingExercise(exercise)
+  && !(productRule.matched && !productRule.legacy && !productRule.code
+    && isExpertTrainingDiscountRule(productRule.rule))) {
+  return finishError(ctx, 409, "На тренировки Эксперт подписка действует только со скидкой 50% по РА или Академии, разово или по Энергии 5/25", {
+    code: "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE",
   });
 }
 // A legacy cohort is not a rule change: it stays out of the managed contour.

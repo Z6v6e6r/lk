@@ -25,7 +25,7 @@ import {
   type GroupTrainingSummary,
 } from "../../utils/groupScheduleApi";
 import { isSpanishTrainingExercise } from "../../utils/spanishTrainingExclusion";
-import { isProTraining } from "../../utils/proTrainingExclusion";
+import { isExpertTraining, isProTraining } from "../../utils/proTrainingExclusion";
 import {
   CUSTOM_FIELD_IDS,
   getCustomFieldValue,
@@ -90,6 +90,7 @@ const FRIENDLY_TAG_SUBSCRIPTION_URL = "https://padlhub.ru/ab_leto";
 const GAME_PLUS_TRAINER_GROUP_PATH = "/group";
 const GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL = "5500";
 const GAME_PLUS_TRAINER_INCLUDED_PRICE_LABELS = ["Энергия5", "академия", "РА"] as const;
+const PRO_TRAINING_INCLUDED_PRICE_LABELS = ["Энергия5", "РА", "РАбуста", "РА пробная неделя"] as const;
 const FIND_GAME_FILTER_ALL_VALUE = "__all__";
 const FIND_GAME_QUERY_KEYS = {
   category: "atlasCategory",
@@ -298,9 +299,11 @@ function getGamePlusTrainerPriceLabel(training: GroupTrainingSummary): string {
     ? toNumber(source.targetAmount ?? source.price ?? source.amount)
     : null;
   const priceValueLabel = explicitLabel || (price && price > 0 ? String(Math.round(price)) : "");
-  // A PRO training is paid at its full one-time price: the plans in the usual
-  // footer label are not a way to pay for it, so they are not promised here.
-  if (isProTraining(training) || isSpanishTrainingExercise(training)) return priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;
+  // Expert trainings are discount-only: the plans in the usual footer label are
+  // not a way to pay for them, so they are not promised here.
+  if (isExpertTraining(training) || isSpanishTrainingExercise(training)) return priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;
+  if (isProTraining(training)) return [priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL,
+    ...PRO_TRAINING_INCLUDED_PRICE_LABELS].join("/");
   return [priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL, ...GAME_PLUS_TRAINER_INCLUDED_PRICE_LABELS].join("/");
 }
 

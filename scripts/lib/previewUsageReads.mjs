@@ -18,7 +18,7 @@ export function withPreviewUsageShortcut(source) {
   const direction = eventRoute && previewDirectionId(canonical, ctx.exercise);
   const supported = eventRoute
     ? eventRoute.category === 'group_training' && Number.isInteger(direction)
-      && direction > 0 && direction !== 6233 && ctx.target.proTraining !== true
+      && direction > 0 && direction !== 6233 && ctx.target.expertTraining !== true
     : ctx.existingGame === true;
   const noUsage = supported && ctx.requestedIds.length > 0 && ctx.requestedIds.every(id => {
     const productId = ctx.metadata[id]?.productId;

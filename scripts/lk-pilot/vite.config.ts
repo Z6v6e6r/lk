@@ -25,7 +25,7 @@ const replacements: Record<string, Record<string, string>> = {
   },
   "GroupSchedulePage.tsx": {
     "tournament-signup-registration group-schedule-registration group-schedule-registration--trainer":
-      '<BookingOptions category="training" key={selectedTraining.id} title={selectedTraining.title} amountMinor={null} {...eventBookingOptions(checkout?.oneTimes ?? [], currentDiscountQuotes, Date.now(), proTrainingSelected)} loading={discountPending} />',
+      '<BookingOptions category="training" key={selectedTraining.id} title={selectedTraining.title} amountMinor={null} {...eventBookingOptions(checkout?.oneTimes ?? [], currentDiscountQuotes, Date.now(), expertTrainingSelected)} loading={discountPending} />',
   },
   "TournamentSignupPage.tsx": {
     "tournament-signup-register-stack":

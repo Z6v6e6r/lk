@@ -354,7 +354,8 @@ function targetTimeDiagnostic(changes = {}, options = {}) {
   const roots = ['isObj', 'unwrapRecord', 'resolveCategory', 'eventStartsAt', 'eventDurationMinutes', 'exerciseRoomId', 'managedExternalEventTypeId'];
   const helpers = extractSubscriptionPricePreviewSource({ source: booking, roots }).source;
   const canonical = new Function(`${helpers}; return {${roots.join(',')}};`)();
-  Object.assign(canonical, { identityMoneyOwned() {}, isSpanishTrainingExercise: () => false, isProTrainingExercise: () => false });
+  Object.assign(canonical, { identityMoneyOwned() {}, isSpanishTrainingExercise: () => false, isProTrainingExercise: () => false,
+    isExpertTrainingExercise: () => false, isProTrainingSubscriptionProduct: () => false, isExpertTrainingDiscountRule: () => false });
   const payload = { id: exerciseId, studioId: studio, roomId: room, typeId: 605, directionId: 1,
     timeFrom: new Date(futureClock - 1).toISOString(), durationMinutes: 60, ...changes };
   const info = [], observed = [];

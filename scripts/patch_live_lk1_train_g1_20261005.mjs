@@ -158,10 +158,99 @@ const POST_G1_FRIENDSHIP_DELTAS = Object.freeze([
   ['"6b98e7e3-5bd3-4e94-9dc3-7723ea52513e": Object.freeze([5278, 5280]),',
     '"6b98e7e3-5bd3-4e94-9dc3-7723ea52513e": Object.freeze([5278]),'],
 ]);
+// Undo the 2026-12-24 PRO/Expert access rules before checking the immutable G1 pins.
+const POST_G1_PRO_EXPERT_REVERSALS = Object.freeze({
+  'nodered_lk1_hub_nodes/gateway.js': Object.freeze([
+    [
+      '  // РАбуста follows the ordinary РА limits and discounts (owner decision 2026-12-24).\n'
+        + '  "aa5f492e-17d1-4f02-be28-16dad1660f84": Object.freeze(["group_training", "tournament"]),\n',
+      '',
+    ],
+    [
+      '  if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)\n'
+        + '    && !isProTrainingSubscriptionProduct(configured.rule.productId)) return { code: "PRO_TRAINING_SUBSCRIPTION_UNAVAILABLE" };\n'
+        + '  if (resolveCategory(exercise) === "group_training" && isExpertTrainingExercise(exercise)\n'
+        + '    && !isExpertTrainingDiscountRule(configured.rule)) return { code: "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE" };\n',
+      '  if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)\n'
+        + '    && !isProTrainingDiscountRule(configured.rule)) return { code: "PRO_TRAINING_SUBSCRIPTION_UNAVAILABLE" };\n',
+    ],
+    [
+      '    ...(resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)\n'
+        + '      ? { proTraining: true,\n'
+        + '        ...(isProTrainingSubscriptionProduct(configured.rule.productId)\n'
+        + '          ? { proTrainingSubscription: true } : {}) } : {}),\n'
+        + '    ...(resolveCategory(exercise) === "group_training" && isExpertTrainingExercise(exercise)\n'
+        + '      ? { expertTraining: true, proTraining: true } : {}),\n',
+      '    ...(resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)\n'
+        + '      ? { proTraining: true } : {}),\n',
+    ],
+    [
+      '    if (category === "group_training" && typeof isExpertTrainingExercise === "function"\n'
+        + '      && isExpertTrainingExercise({ directionId })) return false;\n',
+      '    if (category === "group_training" && [5502, 5503, 5504, 5505, 5506, 5507].includes(Number(directionId))) return false;\n',
+    ],
+    [
+      '  const freeFirstCovered = ctx.lk1.target?.expertTraining !== true\n'
+        + '    && (ctx.lk1.target?.proTraining !== true || ctx.lk1.target?.proTrainingSubscription === true)\n'
+        + '    && lk1FreeFirstEventCovers(ctx.lk1.rule.productId, ctx.category, ctx.lk1.target?.directionId);\n',
+      '  const freeFirstCovered = ctx.lk1.target?.proTraining !== true && lk1FreeFirstEventCovers(ctx.lk1.rule.productId, ctx.category,\n'
+        + '    ctx.lk1.target?.directionId);\n',
+    ],
+    [
+      '    if (freeFirstCovered && operation.lk1?.target?.expertTraining !== true\n'
+        + '      && (operation.lk1?.target?.proTraining !== true || operation.lk1?.target?.proTrainingSubscription === true)\n'
+        + '      && lk1FreeFirstEventCovers(ctx.lk1.rule.productId,\n',
+      '    if (freeFirstCovered && operation.lk1?.target?.proTraining !== true\n'
+        + '      && lk1FreeFirstEventCovers(ctx.lk1.rule.productId,\n',
+    ],
+    [
+      '      && typeof isExpertTrainingExercise === "function" && isExpertTrainingExercise(booking.exercise || booking))\n',
+      '      && typeof isProTrainingExercise === "function" && isProTrainingExercise(booking.exercise || booking))\n',
+    ],
+  ]),
+  'nodered_lk1_hub_nodes/gateway_hooks.js': Object.freeze([
+    [
+      'const proTrainingSubscriptionAllowed = (ownedSubscriptions.length === 1\n'
+        + '    && isProTrainingSubscriptionProduct(ownedSubscriptions[0]))\n'
+        + '  || (productRule.matched && !productRule.legacy && !productRule.code\n'
+        + '    && isProTrainingSubscriptionProduct(productRule.rule.productId));\n'
+        + 'if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)\n'
+        + '  && !proTrainingEnergyAllowed && !proTrainingSubscriptionAllowed) {\n'
+        + '  return finishError(ctx, 409, "На ПРО-тренировки можно записаться по подписке РАбуста, РА, РА пробная неделя, разово или по Энергии 5/25", {\n'
+        + '    code: "PRO_TRAINING_SUBSCRIPTION_UNAVAILABLE",\n'
+        + '  });\n'
+        + '}\n'
+        + 'if (resolveCategory(exercise) === "group_training" && isExpertTrainingExercise(exercise)\n'
+        + '  && !(productRule.matched && !productRule.legacy && !productRule.code\n'
+        + '    && isExpertTrainingDiscountRule(productRule.rule))) {\n'
+        + '  return finishError(ctx, 409, "На тренировки Эксперт подписка действует только со скидкой 50% по РА или Академии, разово или по Энергии 5/25", {\n'
+        + '    code: "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE",\n'
+        + '  });\n'
+        + '}\n',
+      'if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)\n'
+        + '  && !proTrainingEnergyAllowed\n'
+        + '  && !(productRule.matched && !productRule.legacy && !productRule.code\n'
+        + '    && isProTrainingDiscountRule(productRule.rule))) {\n'
+        + '  return finishError(ctx, 409, "На ПРО-тренировки доступна скидка 50% по РА или Академии, разовая оплата или Энергия 5/25", {\n'
+        + '    code: "PRO_TRAINING_SUBSCRIPTION_UNAVAILABLE",\n'
+        + '  });\n'
+        + '}\n',
+    ],
+  ]),
+});
+export function restoreSourceBeforeProExpertRules(source, relative) {
+  const reversals = POST_G1_PRO_EXPERT_REVERSALS[relative];
+  if (!reversals) return source;
+  for (const [after, before] of reversals) {
+    if (source.split(after).length === 2) source = source.replace(after, before);
+  }
+  return source;
+}
 export function g1ReviewedSource(source, relative, pin, label) {
   if (sha256(source) === pin) return source;
   const compatibility = POST_G1_SPANISH_DELTAS[relative];
-  let historical = restoreSourceBeforeChildTournamentGuard(restorePreCancelledAllowanceSource(source, relative), relative);
+  let historical = restoreSourceBeforeChildTournamentGuard(restorePreCancelledAllowanceSource(
+    restoreSourceBeforeProExpertRules(source, relative), relative), relative);
   if (compatibility?.pin === pin && historical.split(compatibility.delta).length === 2) {
     historical = historical.replace(compatibility.delta, "");
   }

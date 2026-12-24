@@ -29,7 +29,9 @@ const trSelection = (exercise, subscriptionId, actorId) => {
     ].filter((v) => v !== undefined && v !== null);
     if (trAlias(explicit.length ? explicit : [record.id, record.uuid]) !== subscriptionId)
       return null;
-    if (isProTrainingExercise(exercise) && !isProTrainingEnergyPack(record)) return null;
+    if (isExpertTrainingExercise(exercise)) return null;
+    if (isProTrainingExercise(exercise) && !isProTrainingEnergyPack(record)
+      && !isProTrainingSubscriptionProduct(record)) return null;
     if (isTopokratyExercise(exercise) && !isTopokratyClubPack(record)) return null;
     const identity = lk1ResolveProductIdentity(null, owned);
     if (!identity.productId || identity.extraProductIds.length) return null;

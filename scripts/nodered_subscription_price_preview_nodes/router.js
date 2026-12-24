@@ -277,10 +277,12 @@ if (ctx.step === 'groupExercise') {
   }
   ctx.exercise = exercise;
   const proTraining = eventRoute.category === 'group_training' && canonical.isProTrainingExercise(exercise);
+  const expertTraining = eventRoute.category === 'group_training' && canonical.isExpertTrainingExercise(exercise);
   // The direction decides whether this event is the club direction whose co-pay is charged
   // against the hour of court; it is read here once, by the same helper the target carries.
   ctx.directionId = previewDirectionId(canonical, exercise);
-  ctx.target = { ...ctx.target, ...(proTraining ? { proTraining: true } : {}), startsAt: new Date(start + 180 * 60000).toISOString().slice(0, 23) + '+03:00',
+  ctx.target = { ...ctx.target, ...(proTraining ? { proTraining: true } : {}),
+    ...(expertTraining ? { expertTraining: true } : {}), startsAt: new Date(start + 180 * 60000).toISOString().slice(0, 23) + '+03:00',
     durationMinutes: duration, stationId: exercise.studio?.id || exercise.studioId, roomId: canonical.exerciseRoomId(exercise) };
   return http('subscriptions', `/end-user/api/v1/${ctx.tenantKey}/subscriptions?includeFinished=true&size=1000`);
 }
@@ -1029,8 +1031,13 @@ while (ctx.step === 'next') {
   if (configured.code) return stop(previewRuleCode(configured));
   ctx.previewResolved = configured.matched && !configured.legacy && productId.toLowerCase() === configured.rule.productId;
   // Never expose a legacy/full-price subscription path or another plan on PRO.
+  // PRO keeps the ordinary managed benefit only for the RA-family products the
+  // owner named for the format. Expert is discount-only: a managed 50% rule and
+  // never a visit/free-first path.
   if (ctx.target.proTraining === true
-    && !(ctx.previewResolved && canonical.isProTrainingDiscountRule(configured.rule))) continue;
+    && !canonical.isProTrainingSubscriptionProduct(productId)) continue;
+  if (ctx.target.expertTraining === true
+    && !(ctx.previewResolved && canonical.isExpertTrainingDiscountRule(configured.rule))) continue;
   if (ctx.previewResolved && (dates.invalid || dates.dates.length !== 1)) return stop('SUBSCRIPTION_PURCHASE_DATE_UNRESOLVED');
   if (eventRoute && ctx.previewResolved) {
     const activation = canonical.lk1LifecycleInstant(live.activationDate);
@@ -1116,7 +1123,9 @@ while (ctx.step === 'next') {
           // PRO-training scope (main) and the Patriots existing-game scope (branch) both ride
           // on this server-resolved usage context; the else-branch keeps the resolved exercise
           // identity so a Patriots game cannot be priced off a client-supplied target.
-          ...(ctx.target.proTraining === true ? { proTraining: true } : {}),
+          ...(ctx.target.proTraining === true ? { proTraining: true,
+            ...(canonical.isProTrainingSubscriptionProduct(productId) ? { proTrainingSubscription: true } : {}) } : {}),
+          ...(ctx.target.expertTraining === true ? { expertTraining: true } : {}),
           priceProductId: ctx.priceProductId } : {
           externalEventTypeId: canonical.managedExternalEventTypeId(exercise) }) } } };
   // The batch is deliberately wider than one product: the query above asks for every product

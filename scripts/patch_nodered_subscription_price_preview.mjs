@@ -31,9 +31,12 @@ export const PREVIEW_CANONICAL_SOURCE_SHA256 = Object.freeze({
 // closure has to publish them.
 const PREVIEW_INJECTED_EXPORTS = Object.freeze(['resolveLk1Rule', 'normalizePlanRules', 'lk1PlanRulesGlobal',
   'lk1ReadStationExclusions', 'lk1ReadBoundPolicy', 'lk1PolicyKey', 'lk1DesiredPolicy', 'lk1NormalizePolicy',
-  'isProTrainingExercise', 'isProTrainingDiscountRule', 'isSpanishTrainingExercise']);
+  'isProTrainingExercise', 'isProTrainingSubscriptionProduct', 'isExpertTrainingExercise',
+  'isExpertTrainingDiscountRule', 'isSpanishTrainingExercise']);
 const PREVIEW_INJECTED_FUNCTIONS = Object.freeze(['resolveLk1Rule', 'normalizePlanRules', 'lk1PlanRulesGlobal',
-  'lk1ReadStationExclusions', 'lk1ReadBoundPolicy', 'lk1NormalizePolicy', 'isProTrainingExercise', 'isProTrainingDiscountRule', 'isSpanishTrainingExercise']);
+  'lk1ReadStationExclusions', 'lk1ReadBoundPolicy', 'lk1NormalizePolicy', 'isProTrainingExercise',
+  'isProTrainingSubscriptionProduct', 'isExpertTrainingExercise', 'isExpertTrainingDiscountRule',
+  'isSpanishTrainingExercise']);
 // Helpers the event route (group training / tournament quotes) reaches through
 // `canonical.*`. They live in the composed booking graph, not in the preview
 // node's own sources, so the closure has to declare *and* publish them: the
@@ -201,7 +204,7 @@ const planRulesEmbedding = declared => {
 // bookable, so a body without the guard gets an inert predicate instead. A local copy the
 // installed body already carries must match the module text, otherwise the divergence
 // stops the release.
-const PRO_TRAINING_INERT_SOURCE = 'const isProTrainingExercise = () => false; const isProTrainingDiscountRule = () => false;';
+const PRO_TRAINING_INERT_SOURCE = 'const EXPERT_TRAINING_DIRECTION_IDS = Object.freeze([]); const isProTrainingExercise = () => false; const isProTrainingSubscriptionProduct = () => false; const isExpertTrainingExercise = () => false; const isExpertTrainingDiscountRule = () => false;';
 const proTrainingEmbedding = (declared, booking) => {
   if (typeof eventPaymentSources.proTrainingExclusionSource !== 'function') {
     throw new Error('Price preview PRO-training source helper is unavailable');
@@ -304,7 +307,8 @@ export function previewSources(flow, options = {}) {
   // inert predicates for an older body. Model those bindings during discovery;
   // every other dependency still has to exist in the installed booking source.
   const bookingDeclarations = declarationMap(booking);
-  const injectedUsageNames = ['isProTrainingExercise', 'isProTrainingDiscountRule']
+  const injectedUsageNames = ['EXPERT_TRAINING_DIRECTION_IDS', 'isProTrainingExercise',
+    'isProTrainingSubscriptionProduct', 'isExpertTrainingExercise', 'isExpertTrainingDiscountRule']
     .filter(name => !bookingDeclarations.has(name));
   const usageRoots = subscriptionPreviewUsageRoots(booking + '\n'
     + injectedUsageNames.map(name => `const ${name} = () => false;`).join('\n'), usage);

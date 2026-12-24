@@ -141,7 +141,7 @@ test("Ariadna does not advertise a subscription purchase for a discarded benefit
   visit(source);
   assert.ok(expression, "exercise the actual subscription-purchase visibility condition");
   for (const directionId of [6538, 1001]) {
-    const dependencies = { checkout: { clientSubscriptions: [] }, proTrainingSelected: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false,
+    const dependencies = { checkout: { clientSubscriptions: [] }, expertTrainingSelected: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false,
       selectedTraining: { directionId }, subscriptionOffer: { owner: "synthetic-actor", show: true }, phone: "synthetic-actor",
       discountPending: false, currentDiscountQuotes: [], hasGroupTrainingSubscriptionEvidence: () => false };
     const visible = new Function(...Object.keys(dependencies), `return ${expression.getText(source)};`)(...Object.values(dependencies));
