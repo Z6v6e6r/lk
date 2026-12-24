@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import {
+  EXPERT_TRAINING_DIRECTION_IDS,
   PRO_TRAINING_DIRECTION_IDS,
+  isExpertTraining,
+  isExpertTrainingName,
   isProTraining,
   isProTrainingName,
 } from "../../src/utils/proTrainingExclusion.ts";
@@ -20,6 +23,12 @@ const summary = (overrides: Record<string, unknown> = {}) => ({
   raw: {},
   ...overrides,
 });
+const expertSummary = (overrides: Record<string, unknown> = {}) => summary({
+  title: "Тренировка Эксперт уровень D+",
+  directionId: 7759,
+  directionName: "Тренировка Эксперт уровень D+",
+  ...overrides,
+});
 
 test("the PRO direction ids are the four owner-named directions plus their levels", () => {
   assert.deepEqual([...PRO_TRAINING_DIRECTION_IDS], [5502, 5503, 5504, 5505, 5506, 5507]);
@@ -27,6 +36,27 @@ test("the PRO direction ids are the four owner-named directions plus their level
     assert.equal(isProTraining(summary({ directionId, directionName: null, title: null })), true,
       `direction ${directionId} must be PRO`);
   }
+});
+
+test("the Expert directions are recognized by exact id and standalone name only", () => {
+  assert.deepEqual([...EXPERT_TRAINING_DIRECTION_IDS], [7759, 7760]);
+  for (const directionId of EXPERT_TRAINING_DIRECTION_IDS) {
+    assert.equal(isExpertTraining(expertSummary({ directionId, directionName: null, title: null })), true);
+    assert.equal(isProTraining(expertSummary({ directionId, directionName: null, title: null })), false);
+  }
+  assert.equal(isExpertTraining(expertSummary({ directionId: null })), true);
+  assert.equal(isExpertTraining({ direction: { id: 7760, name: "Тренировка Эксперт уровень С/С+" } }), true);
+  assert.equal(isExpertTraining({ directionName: "Тренировка Эксперт уровень D+" }), true);
+  assert.equal(isExpertTraining({ title: "тренировка эксперт уровень d+" }), true);
+  for (const directionName of ["Экспертный режим", "Пробная групповая тренировка", "Тренировка ПРО уровень D"]) {
+    assert.equal(isExpertTrainingName(directionName), false, `${directionName} must not be Expert`);
+    assert.equal(isExpertTraining({ directionName, directionId: 9999 }), false);
+  }
+  assert.equal(isExpertTraining(summary()), false);
+  assert.equal(isExpertTraining(null), false);
+  assert.equal(isExpertTraining("Тренировка Эксперт уровень D"), false);
+  assert.equal(isExpertTraining({}), false);
+  assert.equal(isExpertTraining({ directionId: "7760" }), true, "a numeric string id stays usable");
 });
 
 test("the PRO marker matches the real direction names of the catalogue", () => {
@@ -66,30 +96,33 @@ test("a record without a resolvable direction is not PRO", () => {
   assert.equal(isProTraining({ directionId: "5507" }), true, "a numeric string id stays usable");
 });
 
-test("the group schedule requests monetary quotes for PRO while preserving Energy visits", () => {
-  assert.match(groupSchedulePageSource, /import \{ isProTraining \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
-  assert.match(groupSchedulePageSource, /const proTrainingSelected = useMemo\(\s*\(\) => Boolean\(selectedDetail && isProTraining\(selectedDetail\)\),/);
+test("the group schedule keeps Expert discount-only while PRO uses the ordinary subscription contour", () => {
+  assert.match(groupSchedulePageSource, /import \{ isExpertTraining, isProTraining \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
+  assert.match(groupSchedulePageSource, /const expertTrainingSelected = useMemo\(\s*\(\) => Boolean\(selectedDetail && isExpertTraining\(selectedDetail\)\),/);
   assert.match(groupSchedulePageSource, /if \(spanishTrainingSelected \|\| kidsAcademyTrainingSelected \|\| topokratyExcluded\) \{/);
-  assert.doesNotMatch(groupSchedulePageSource, /if \(proTrainingSelected \|\| topokratyExcluded\)/);
   assert.match(groupSchedulePageSource, /const fetchDiscounts = patriotsTournamentSelected\s*\? apiFetchTournamentSubscriptionDiscounts : apiFetchGroupSubscriptionDiscounts/);
-  assert.match(groupSchedulePageSource, /fetchDiscounts\(selectedId, controller\.signal\)/);
-  assert.match(groupSchedulePageSource, /: spanishTrainingSelected \|\| proTrainingSelected \|\| topokratyExcluded \? checkout\.oneTimes : \[\.\.\.checkout\.oneTimes, \.\.\.checkout\.subscriptions\];/);
-  assert.match(groupSchedulePageSource, /const ownedSubscriptions = checkout && !spanishTrainingSelected\s*\?\s*proTrainingSelected\s*\?/);
-  assert.match(groupSchedulePageSource, /getGroupScheduleOwnedPacks\(checkout\.clientSubscriptions\)/);
-  assert.match(groupSchedulePageSource, /const shouldShowSubscriptionPurchaseLink = Boolean\(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected && !topokratyExcluded/);
-  assert.match(groupSchedulePageSource, /subscriptionUsageShadowEnabled && !spanishTrainingSelected && !proTrainingSelected/);
-  assert.doesNotMatch(groupSchedulePageSource, /ПРО-тренировка оплачивается по полной цене/);
-  // Promo codes stay available: the promo section is not part of the PRO exclusion.
+  assert.match(groupSchedulePageSource, /: spanishTrainingSelected \|\| expertTrainingSelected \|\| topokratyExcluded \? checkout\.oneTimes : \[\.\.\.checkout\.oneTimes, \.\.\.checkout\.subscriptions\];/);
+  assert.match(groupSchedulePageSource, /const ownedSubscriptions = checkout && !spanishTrainingSelected\s*\? expertTrainingSelected \|\| topokratyExcluded \? \[\]/);
+  assert.match(groupSchedulePageSource, /getGroupScheduleOwnedSubscriptions\(checkout\.clientSubscriptions, discountPending \? null : currentDiscountQuotes\)/);
+  assert.match(groupSchedulePageSource, /const shouldShowSubscriptionPurchaseLink = Boolean\(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !expertTrainingSelected && !topokratyExcluded/);
+  assert.doesNotMatch(groupSchedulePageSource, /proTrainingSelected/);
+  assert.doesNotMatch(groupSchedulePageSource, /getProEnergyPackName/);
   assert.match(groupSchedulePageSource, /const shouldShowGroupSchedulePromoSection = Boolean\(checkout && checkout\.oneTimes\.some\(isGroupSchedulePromoProduct\)\);/);
 });
 
-test("the find-game trainer card does not promise plans for a PRO training", () => {
-  assert.match(findGamePageSource, /import \{ isProTraining \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
-  assert.match(findGamePageSource, /if \(isProTraining\(training\) \|\| isSpanishTrainingExercise\(training\)\) return priceValueLabel \|\| GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;/);
+test("the find-game trainer card only hides plan labels for an Expert training", () => {
+  assert.match(findGamePageSource, /import \{ isExpertTraining \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
+  assert.match(findGamePageSource, /if \(isExpertTraining\(training\) \|\| isSpanishTrainingExercise\(training\)\) return priceValueLabel \|\| GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;/);
 });
 
-test("the server mirror of the rule keeps the same ids and the same token", () => {
+test("the server mirror keeps both direction sets and the PRO subscription allowlist", () => {
   const serverSource = fs.readFileSync("scripts/lib/proTrainingExclusion.mjs", "utf8");
   assert.match(serverSource, /PRO_TRAINING_DIRECTION_IDS = Object\.freeze\(\[5502, 5503, 5504, 5505, 5506, 5507\]\)/);
-  assert.match(serverSource, /PRO_TRAINING_NAME_TOKEN = \/\(\^\|\[\^a-zа-яё0-9\]\)про\(\[\^a-zа-яё0-9\]\|\$\)\/i/);
+  assert.match(serverSource, /EXPERT_TRAINING_DIRECTION_IDS = Object\.freeze\(\[7759, 7760\]\)/);
+  assert.match(serverSource, /PRO_TRAINING_SUBSCRIPTION_PRODUCT_IDS = Object\.freeze\(\[/);
+  assert.match(serverSource, /b91e14d1-fe6e-4d0b-be39-3e45ad86b759/);
+  assert.match(serverSource, /aa5f492e-17d1-4f02-be28-16dad1660f84/);
+  assert.match(serverSource, /d91d1ddb-6837-4c21-b28f-57da9dae6c26/);
+  assert.match(serverSource, /isExpertTrainingDiscountRule/);
+  assert.match(serverSource, /isProTrainingSubscriptionProduct/);
 });

@@ -3,7 +3,7 @@ import { TOURNAMENT_SUBSCRIPTION_DIRECT_PRODUCT_IDS, TOURNAMENT_SUBSCRIPTION_PRO
 import type { SubscriptionResponse } from "./apiClient";
 import { resolveExerciseCategoryFromValue } from "./exerciseCategory.ts";
 import { isPartialSubscriptionEventDiscountQuote, type SubscriptionEventDiscountQuote } from "./groupSubscriptionDiscount.ts";
-import { isProTraining } from "./proTrainingExclusion.ts";
+import { isExpertTraining } from "./proTrainingExclusion.ts";
 import { resolveSubscriptionCategoryDailyLimitPlanKey, subscriptionPlanAllowsDailyLimitCategory } from "./subscriptionCategoryDailyLimit.ts";
 import { isTopokratyExercise } from "./topokratyExclusion.ts";
 import type { TournamentVivaCheckout } from "./tournamentSignupApi";
@@ -62,7 +62,7 @@ export function canCompareRa(checkout: TournamentVivaCheckout, quotes: Subscript
   const category = resolveExerciseCategoryFromValue(checkout.exercise);
   if ((category !== "group_training" && category !== "tournament")
     || !subscriptionPlanAllowsDailyLimitCategory({ name: "РА" }, category)
-    || isProTraining(checkout.exercise) || isTopokratyExercise(checkout.exercise)
+    || isExpertTraining(checkout.exercise) || isTopokratyExercise(checkout.exercise)
     || !checkout.privateCatalogVerified || checkout.verifiedExerciseId !== checkout.exercise.id
     || checkout.customPricing || checkout.tariffErrors?.length || checkout.clientSubscriptions.some(isRa)
     || quotes.some(q => !["AVAILABLE", "LIMIT_USED", "UNAVAILABLE"].includes(q.status)

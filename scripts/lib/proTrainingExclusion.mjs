@@ -1,25 +1,76 @@
-// PRO trainings allow exactly 50% monetary discounts for managed RA/Academy
-// subscriptions, including promo variants. Free-first-event visits stay excluded.
-// Energy 5/25 keeps its existing visit-pack path; other plans stay unavailable.
+// Group-training formats with special subscription rules.
+//
+// PRO trainings use the normal managed subscription benefit, but only for the
+// three RA-family products configured for the format: РА, РАбуста and РА пробная
+// неделя. Energy 5/25 keeps its existing visit-pack path.
+//
+// Expert trainings are discount-only: managed RA/Academy rules (including promo
+// variants and РАбуста) may grant exactly 50%, never a visit write-off or the
+// first-free-event benefit. Other plans stay unavailable.
+//
 // Embedded in booking and preview from this single source.
 export const PRO_TRAINING_DIRECTION_IDS = Object.freeze([5502, 5503, 5504, 5505, 5506, 5507]);
+export const EXPERT_TRAINING_DIRECTION_IDS = Object.freeze([7759, 7760]);
 
-const PRO_TRAINING_DISCOUNT_PRODUCT_IDS = Object.freeze([
+const PRO_TRAINING_SUBSCRIPTION_PRODUCT_IDS = Object.freeze([
+  "b91e14d1-fe6e-4d0b-be39-3e45ad86b759", // РА
+  "aa5f492e-17d1-4f02-be28-16dad1660f84", // РАбуста
+  "d91d1ddb-6837-4c21-b28f-57da9dae6c26", // РА пробная неделя
+]);
+
+const EXPERT_TRAINING_DISCOUNT_PRODUCT_IDS = Object.freeze([
   "b91e14d1-fe6e-4d0b-be39-3e45ad86b759", // RA
   "3b4806f1-6f9a-46df-a7d7-45075b4e7274", // promo RA
+  "aa5f492e-17d1-4f02-be28-16dad1660f84", // RA Boost — the same terms as RA
   "9eb8a7a4-c195-492a-95e4-3fb82899ac10", // Academy
   "6bda152b-0a9c-4308-82d0-3cd4e6aa680d", // promo Academy
 ]);
-export function isProTrainingDiscountRule(rule) {
+export function isExpertTrainingDiscountRule(rule) {
   return rule !== null && typeof rule === "object"
     && typeof rule.productId === "string"
-    && PRO_TRAINING_DISCOUNT_PRODUCT_IDS.includes(rule.productId.toLowerCase())
+    && EXPERT_TRAINING_DISCOUNT_PRODUCT_IDS.includes(rule.productId.toLowerCase())
     && rule.groupTrainingDiscountPercent === 50;
+}
+
+/** True when the selected subscription product may use the normal PRO visit path. */
+export function isProTrainingSubscriptionProduct(value) {
+  if (Array.isArray(value)) return value.length > 0 && value.every(isProTrainingSubscriptionProduct);
+  if (typeof value === "string") {
+    return PRO_TRAINING_SUBSCRIPTION_PRODUCT_IDS.includes(value.trim().toLowerCase());
+  }
+  if (!proTrainingIsRecord(value)) return false;
+  const raw = proTrainingIsRecord(value.raw) ? value.raw : {};
+  const product = proTrainingIsRecord(value.product) ? value.product : {};
+  const rawProduct = proTrainingIsRecord(raw.product) ? raw.product : {};
+  const subscription = proTrainingIsRecord(value.subscription) ? value.subscription : {};
+  const clientSubscription = proTrainingIsRecord(value.clientSubscription) ? value.clientSubscription : {};
+  const clientSub = proTrainingIsRecord(value.clientSub) ? value.clientSub : {};
+  const ids = [
+    value.productId,
+    value.subscriptionProductId,
+    value.templateId,
+    product.id,
+    product.uuid,
+    product.productId,
+    raw.productId,
+    raw.templateId,
+    rawProduct.id,
+    rawProduct.uuid,
+    rawProduct.productId,
+    subscription.productId,
+    subscription.subscriptionProductId,
+    clientSubscription.productId,
+    clientSubscription.subscriptionProductId,
+    clientSub.productId,
+    clientSub.subscriptionProductId,
+  ].map((candidate) => proTrainingStr(candidate)?.toLowerCase()).filter(Boolean);
+  return ids.length > 0 && ids.every((id) => PRO_TRAINING_SUBSCRIPTION_PRODUCT_IDS.includes(id));
 }
 
 // "ПРО" must be a standalone token: "Профсоюзная", "пробная" and "просто" are ordinary
 // directions in the same catalogue and must never match.
 const PRO_TRAINING_NAME_TOKEN = /(^|[^a-zа-яё0-9])про([^a-zа-яё0-9]|$)/i;
+const EXPERT_TRAINING_NAME_TOKEN = /(^|[^a-zа-яё0-9])эксперт([^a-zа-яё0-9]|$)/i;
 const PRO_TRAINING_ENERGY_PRODUCT_IDS = new Set([
   "dfa72adf-233b-4285-8d69-e5eab4234fbe",
   // The live subscription-media flow carries this Energy 25 catalog id alongside
@@ -49,6 +100,12 @@ export function isProTrainingName(value) {
   return Boolean(text && PRO_TRAINING_NAME_TOKEN.test(text));
 }
 
+/** True when a direction/type/training label carries the standalone "Эксперт" token. */
+export function isExpertTrainingName(value) {
+  const text = proTrainingStr(value);
+  return Boolean(text && EXPERT_TRAINING_NAME_TOKEN.test(text));
+}
+
 /**
  * True for a PRO training. Accepts the server-resolved Viva exercise record; the
  * direction id is authoritative, the name token is the fallback for a direction
@@ -73,6 +130,24 @@ export function isProTrainingExercise(value) {
     value.title,
     value.name,
   ].some((candidate) => isProTrainingName(candidate));
+}
+
+/** True for an Expert training, by direction id or by the standalone name token. */
+export function isExpertTrainingExercise(value) {
+  if (!proTrainingIsRecord(value)) return false;
+  const rawDirection = value.direction ?? value.exerciseDirection;
+  const direction = proTrainingIsRecord(rawDirection) ? rawDirection : null;
+  const directionId = proTrainingNum(direction
+    ? (direction.id ?? direction.directionId)
+    : rawDirection) ?? proTrainingNum(value.directionId ?? value.exerciseDirectionId);
+  if (directionId !== null && EXPERT_TRAINING_DIRECTION_IDS.includes(directionId)) return true;
+  return [
+    direction?.name,
+    direction?.title,
+    value.directionName,
+    value.title,
+    value.name,
+  ].some((candidate) => isExpertTrainingName(candidate));
 }
 
 // Energy visit packs are the only subscription-like product that may consume a

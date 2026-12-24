@@ -25,7 +25,7 @@ import {
   type GroupTrainingSummary,
 } from "../../utils/groupScheduleApi";
 import { isSpanishTrainingExercise } from "../../utils/spanishTrainingExclusion";
-import { isProTraining } from "../../utils/proTrainingExclusion";
+import { isExpertTraining } from "../../utils/proTrainingExclusion";
 import {
   CUSTOM_FIELD_IDS,
   getCustomFieldValue,
@@ -298,9 +298,9 @@ function getGamePlusTrainerPriceLabel(training: GroupTrainingSummary): string {
     ? toNumber(source.targetAmount ?? source.price ?? source.amount)
     : null;
   const priceValueLabel = explicitLabel || (price && price > 0 ? String(Math.round(price)) : "");
-  // A PRO training is paid at its full one-time price: the plans in the usual
-  // footer label are not a way to pay for it, so they are not promised here.
-  if (isProTraining(training) || isSpanishTrainingExercise(training)) return priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;
+  // Expert trainings are discount-only: the plans in the usual footer label are
+  // not a way to pay for them, so they are not promised here.
+  if (isExpertTraining(training) || isSpanishTrainingExercise(training)) return priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL;
   return [priceValueLabel || GAME_PLUS_TRAINER_DEFAULT_PRICE_VALUE_LABEL, ...GAME_PLUS_TRAINER_INCLUDED_PRICE_LABELS].join("/");
 }
 

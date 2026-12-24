@@ -136,7 +136,7 @@ test('kids academy permits only a proven visit pack while the monetary preview r
   const canonical = {
     isObj, unwrapRecord: value => value, eventStartsAt: value => value.timeFrom, eventDurationMinutes: () => 60,
     resolveCategory: () => 'group_training', exerciseRoomId: () => 'fixture-room', managedExternalEventTypeId: () => 'fixture-type',
-    isSpanishTrainingExercise: () => false, isProTrainingExercise: () => false,
+    isSpanishTrainingExercise: () => false, isProTrainingExercise: () => false, isExpertTrainingExercise: () => false,
   };
   for (const id of [2468, 2975, 3163, 6234]) {
     const exercise = { id: 'fixture', exerciseDirectionId: String(id), studioId: 'fixture-studio', timeFrom: '2099-11-25T17:00:00+03:00' };

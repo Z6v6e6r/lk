@@ -33,7 +33,7 @@ test('batch without any usage-based benefit goes straight to the same verified t
 test('mixed, managed, missing rules, special events and create still require bookings', () => {
   for (const ctx of [
     event({ requestedIds:['a','b'],metadata:{a:{productId:'regular'},b:{productId:'regular'}},rules:{a:{matched:false},b:{matched:true}} }),
-    event({metadata:{}}),event({rules:{}}),event({target:{proTraining:true}}),event({exercise:{directionId:6233}}),
+    event({metadata:{}}),event({rules:{}}),event({target:{expertTraining:true}}),event({exercise:{directionId:6233}}),
     event({eventCategory:'TOURNAMENT'}),event({exercise:{}}),game({existingGame:false}),
     game({subscriptions:{a:{visitsLeft:1}}}),game({subscriptions:{a:{visitsLeft:'0'}}}),
   ]) {

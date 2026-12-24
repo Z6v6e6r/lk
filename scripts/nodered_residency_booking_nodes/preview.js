@@ -33,7 +33,7 @@ if (ctx.step==='residency_context') {
 }
 // RESIDENCY_PREVIEW_BRANCH
 if (productId.toLowerCase()===RESIDENCY_PRODUCT_ID) {
-  if (ctx.target.proTraining===true) {
+  if (ctx.target.proTraining===true || ctx.target.expertTraining===true) {
     quote(id,'UNAVAILABLE',null,0,0,'RESIDENCY_PRO_TRAINING_EXCLUDED');
     continue;
   }

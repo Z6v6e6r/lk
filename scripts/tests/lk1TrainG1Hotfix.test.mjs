@@ -19,6 +19,7 @@ import {
   LK1_TRAIN_G1_REVIEWED_GATEWAY_SHA256,
   LK1_TRAIN_G1_REVIEWED_HOOKS_SHA256,
   g1ReviewedSource,
+  restoreSourceBeforeProExpertRules,
   LK1_TRAIN_G1_UPSTREAM_SHA256,
   buildLk1TrainG1Report,
   buildLk1TrainG1RevertReport,
@@ -463,7 +464,8 @@ test("G1 retains original source pins while undoing only exact later Spanish/Fri
   ];
   for (const [relative, pin, delta] of rows) {
     const current = fs.readFileSync(new URL("../" + relative, import.meta.url), "utf8");
-    let historical = restoreSourceBeforeChildTournamentGuard(restorePreCancelledAllowanceSource(current, relative), relative).replace(delta, "");
+    let historical = restoreSourceBeforeChildTournamentGuard(restorePreCancelledAllowanceSource(
+      restoreSourceBeforeProExpertRules(current, relative), relative), relative).replace(delta, "");
     if (relative.endsWith("/gateway.js")) historical = historical
       .replace("  // «Время на друзей» session, including «Время на друзей (особый)» (2026-11-11).\n  // Other tournament directions keep their configured discount.\n",
         "  // «Время на друзей» session. Only that direction is covered, so the direction scope\n  // below keeps a ПадлхАБ tournament of the same category on its plain discount.\n")

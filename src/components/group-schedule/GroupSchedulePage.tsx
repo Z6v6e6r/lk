@@ -43,9 +43,9 @@ import { TRIAL_GROUP_CHECKOUT_ENABLED } from "../../consts/api_config";
 import { RA_BOOST_PRODUCT_ID } from "../../consts/subscriptionProductIds";
 import { isKidsAcademyTraining } from "../../utils/kidsTrainingSubscriptions";
 import { isSpanishTrainingExercise } from "../../utils/spanishTrainingExclusion";
-import { isProTraining } from "../../utils/proTrainingExclusion";
+import { isExpertTraining, isProTraining } from "../../utils/proTrainingExclusion";
 import { isTopokratyClubPack, isTopokratyExercise } from "../../utils/topokratyExclusion";
-import { getProEnergyPackName, getGroupScheduleOwnedPacks, getGroupScheduleOwnedSubscriptions } from "../../utils/groupScheduleOwnedPacks";
+import { getGroupScheduleOwnedSubscriptions } from "../../utils/groupScheduleOwnedPacks";
 import { hasGroupTrainingSubscription, hasGroupTrainingSubscriptionEvidence } from "../../utils/groupScheduleSubscriptionOffer";
 import { beginGroupVisit, endGroupVisit, forgetGroupVisit, pendingGroupVisit, rememberGroupVisit, type GroupVisit } from "../../utils/groupVisitConfirmation";
 import { resolveSubscriptionUsageDisplay } from "../../utils/subscriptionValidity";
@@ -301,6 +301,7 @@ function getTrainingCtaLabel(training: GroupTrainingSummary) {
 function hasPublicTrainingPrice(training: GroupTrainingSummary) {
   return training.status !== "CANCELLED" && training.directionId !== 6538
     && !isTrialGroupTraining(training) && !isKidsAcademyTraining(training) && !isProTraining(training)
+    && !isExpertTraining(training)
     && !isTopokratyExercise(training) && !isSpanishTrainingExercise(training) && !isGroupScheduleTournament(training)
     && !findTournamentSkinPriceLabel(training.raw);
 }
@@ -470,9 +471,9 @@ export default function GroupSchedulePage({
   const groupSchedulePromoSectionId = useId();
   const spanishTrainingSelected = isSpanishTrainingExercise(selectedDetail);
   const kidsAcademyTrainingSelected = isKidsAcademyTraining(selectedDetail) || isKidsAcademyTraining(checkout?.exercise);
-  // PRO retains server-confirmed monetary discounts and owned Energy packs.
-  const proTrainingSelected = useMemo(
-    () => Boolean(selectedDetail && isProTraining(selectedDetail)),
+  // Expert retains the discount-only contour: a server-confirmed 50% monetary discount.
+  const expertTrainingSelected = useMemo(
+    () => Boolean(selectedDetail && isExpertTraining(selectedDetail)),
     [selectedDetail],
   );
   // Топократы: общие подписки («РА», «Академия», «Дружба») Viva не переносит на клубные
@@ -729,7 +730,7 @@ export default function GroupSchedulePage({
     selectedDetail.timeTo, selectedDetail.typeId, selectedDetail.directionId, selectedDetail.status,
     selectedDetail.inBooking, selectedDetail.inWaitlist, selectedDetail.inReserve,
     findTournamentSkinPriceLabel(selectedDetail.raw),
-    spanishTrainingSelected, isKidsAcademyTraining(selectedDetail), proTrainingSelected, topokratyTrainingSelected,
+    spanishTrainingSelected, isKidsAcademyTraining(selectedDetail), expertTrainingSelected, topokratyTrainingSelected,
   ]) : null;
   const openRegistration = useEffectEvent(() => {
     if (selectedDetail) void loadRegistrationState(selectedDetail);
@@ -807,7 +808,7 @@ export default function GroupSchedulePage({
       setDiscountLoading(false);
     });
     return () => controller.abort();
-  }, [checkout, selectedId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, registrationLoading, phone, proTrainingSelected, spanishTrainingSelected, kidsAcademyTrainingSelected, topokratyExcluded, patriotsTournamentSelected]);
+  }, [checkout, selectedId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, registrationLoading, phone, expertTrainingSelected, spanishTrainingSelected, kidsAcademyTrainingSelected, topokratyExcluded, patriotsTournamentSelected]);
 
   useEffect(() => {
     promoRequestIdRef.current += 1;
@@ -991,16 +992,14 @@ export default function GroupSchedulePage({
     });
     return () => { cancelled = true; };
   }, [isAuthenticated, isRestoringSession, selectedId, subscriptionUsageShadowEnabled, trialEligibilityKey, trialEligibilityRetry]);
-  // PRO offers one-time monetary quotes and existing owned Energy visit packs.
+  // Expert offers one-time monetary quotes only: subscriptions grant a 50% discount.
   const purchasableProducts = !checkout
     ? []
-    : spanishTrainingSelected || proTrainingSelected || topokratyExcluded ? checkout.oneTimes : [...checkout.oneTimes, ...checkout.subscriptions];
+    : spanishTrainingSelected || expertTrainingSelected || topokratyExcluded ? checkout.oneTimes : [...checkout.oneTimes, ...checkout.subscriptions];
   // Owned subscriptions stay bookable on their own terms when the price check proves no
   // managed discount for them (a plan sold before the LK1 rule is quoted at zero percent).
   const ownedSubscriptions = checkout && !spanishTrainingSelected
-    ? proTrainingSelected
-      ? getGroupScheduleOwnedPacks(checkout.clientSubscriptions)
-      : topokratyExcluded ? []
+    ? expertTrainingSelected || topokratyExcluded ? []
       : getGroupScheduleOwnedSubscriptions(checkout.clientSubscriptions, discountPending ? null : currentDiscountQuotes)
         .filter(item => !MATRIX_GROUP || patriotsTournamentSelected || (
           !unavailableIds.has(item.id) && !currentDiscountQuotes.some(row =>
@@ -1013,14 +1012,14 @@ export default function GroupSchedulePage({
       ? buildGamePlusTrainerDescription(selectedTraining)
       : buildGroupTrainingDescription(selectedTraining)
     : null;
-  const shouldShowSubscriptionPurchaseLink = Boolean(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected && !topokratyExcluded
+  const shouldShowSubscriptionPurchaseLink = Boolean(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !expertTrainingSelected && !topokratyExcluded
     && selectedTraining?.directionId !== 6538
     && subscriptionOffer?.owner === phone
     && subscriptionOffer?.show && !discountPending
     && !hasGroupTrainingSubscriptionEvidence(checkout.clientSubscriptions, currentDiscountQuotes));
   const showRaOffer = Boolean(subscriptionOffer && subscriptionOffer.owner === phone
     && remainingPlanIds(subscriptionOffer.unresolved, currentDiscountQuotes)?.length === 0
-    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !proTrainingSelected && !topokratyExcluded
+    && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !expertTrainingSelected && !topokratyExcluded
     && selectedTraining?.directionId !== 6538 && !discountPending
     && subscriptionOffer.eventId === selectedId && checkout?.exercise.id === selectedId
     && registration?.status === "NONE" && registration.canRegister === true
@@ -1380,7 +1379,7 @@ export default function GroupSchedulePage({
   const matrixFull = MATRIX_GROUP && selectedTraining && selectedTraining.id === selectedId
     && fullEvent(selectedTraining.status, selectedTraining.clientsCount, selectedTraining.maxClientsCount, registration)
     && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected && !patriotsTournamentSelected
-    && !proTrainingSelected && !isTrialGroupTraining(selectedTraining) && selectedTraining.directionId !== 6538
+    && !expertTrainingSelected && !isTrialGroupTraining(selectedTraining) && selectedTraining.directionId !== 6538
     && selectedTraining.spotsLeft === 0 && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve
     && isAuthenticated && !isRestoringSession && !subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
     && !trialBookingBlocked && !awaitingVisit && !actionLoading && !promoLoading
@@ -1487,7 +1486,7 @@ export default function GroupSchedulePage({
     && !selectedTraining.inBooking && !selectedTraining.inWaitlist && !selectedTraining.inReserve && selectedTraining.directionId !== 6538
     && !priceLoadFailed && !discountPending && !discountError
     && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !topokratyTrainingSelected
-    && !patriotsTournamentSelected && !proTrainingSelected && !isTrialGroupTraining(selectedTraining)
+    && !patriotsTournamentSelected && !expertTrainingSelected && !isTrialGroupTraining(selectedTraining)
     && !ownedOneTimes.length && !checkout.customPricing
     && selectedTraining.status === "AVAILABLE" && selectedTraining.id === selectedId
     && checkout.exercise.id === selectedId
@@ -1784,7 +1783,7 @@ export default function GroupSchedulePage({
                         </span>
                       </strong>
                     </div>}
-                    {subscriptionUsageShadowEnabled && !spanishTrainingSelected && !proTrainingSelected && (
+                    {subscriptionUsageShadowEnabled && !spanishTrainingSelected && !expertTrainingSelected && (
                       <div className="tournament-signup-payment-options">
                         <SubscriptionUsageShadowPanel controller={subscriptionUsageShadow} />
                         <button
@@ -1929,7 +1928,7 @@ export default function GroupSchedulePage({
                                 onClick={() => void completeRegistration(selectedTraining, checkout, product)}
                                 disabled={actionLoading}
                               >
-                                <span>{proTrainingSelected ? `Списать с «${getProEnergyPackName(product)}»` : product.name}</span>
+                                <span>{product.name}</span>
                                 <strong>
                                   {resolveSubscriptionUsageDisplay({
                                     subscriptionName: product.name,

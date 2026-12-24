@@ -19,6 +19,8 @@ const LK1_CONFIRMED_ORPHAN_RELEASE = "lk1_confirmed_orphan_release";
 const LK1_FREE_FIRST_EVENT_PRODUCTS = Object.freeze({
   // РА and Академия, including their promo variants (owner decision 2026-09-16).
   "b91e14d1-fe6e-4d0b-be39-3e45ad86b759": Object.freeze(["group_training", "tournament"]),
+  // РАбуста follows the ordinary РА limits and discounts (owner decision 2026-12-24).
+  "aa5f492e-17d1-4f02-be28-16dad1660f84": Object.freeze(["group_training", "tournament"]),
   "3b4806f1-6f9a-46df-a7d7-45075b4e7274": Object.freeze(["group_training", "tournament"]),
   "9eb8a7a4-c195-492a-95e4-3fb82899ac10": Object.freeze(["group_training"]),
   "6bda152b-0a9c-4308-82d0-3cd4e6aa680d": Object.freeze(["group_training"]),
@@ -135,7 +137,9 @@ const lk1Quote = (ctx, exercise, owned) => {
   if (!configured.matched || configured.code) return { code: configured.code || "LK1_PRODUCT_RULE_CHANGED" };
   if (configured.legacy) return { legacy: true };
   if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)
-    && !isProTrainingDiscountRule(configured.rule)) return { code: "PRO_TRAINING_SUBSCRIPTION_UNAVAILABLE" };
+    && !isProTrainingSubscriptionProduct(configured.rule.productId)) return { code: "PRO_TRAINING_SUBSCRIPTION_UNAVAILABLE" };
+  if (resolveCategory(exercise) === "group_training" && isExpertTrainingExercise(exercise)
+    && !isExpertTrainingDiscountRule(configured.rule)) return { code: "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE" };
   // The sale-date cohort is decided by the rule: the selected instance for a plan
   // product, never a date gate for HUB. The date still travels in the quote.
   const dates = collectSubscriptionPurchaseDateEvidence(owned);
@@ -151,7 +155,11 @@ const lk1Quote = (ctx, exercise, owned) => {
     stationId: toStr(exercise.studio?.id || exercise.studioId), roomId: exerciseRoomId(exercise),
     directionId: exerciseDirectionId(exercise),
     ...(resolveCategory(exercise) === "group_training" && isProTrainingExercise(exercise)
-      ? { proTraining: true } : {}),
+      ? { proTraining: true,
+        ...(isProTrainingSubscriptionProduct(configured.rule.productId)
+          ? { proTrainingSubscription: true } : {}) } : {}),
+    ...(resolveCategory(exercise) === "group_training" && isExpertTrainingExercise(exercise)
+      ? { expertTraining: true, proTraining: true } : {}),
     durationMinutes: eventDurationMinutes(exercise), startsAt: eventStartsAt(exercise),
     basePriceMinor: null, currency: "RUB", priceSource: "VIVA_EXISTING_TARIFF",
   };
@@ -1137,15 +1145,17 @@ const lk1CancelledZeroVisitOperation = (operation) => {
     const scopes = typeof LK1_FREE_FIRST_EVENT_DIRECTION_SCOPES === "object" && LK1_FREE_FIRST_EVENT_DIRECTION_SCOPES
       ? LK1_FREE_FIRST_EVENT_DIRECTION_SCOPES : null;
     if (!products || !category) return false;
-    if (category === "group_training" && [5502, 5503, 5504, 5505, 5506, 5507].includes(Number(directionId))) return false;
+    if (category === "group_training" && typeof isExpertTrainingExercise === "function"
+      && isExpertTrainingExercise({ directionId })) return false;
     const categories = products[normalizeId(productId)] || null;
     if (!categories || !categories.includes(category)) return false;
     const scope = scopes ? scopes[normalizeId(productId)] || null : null;
     if (!Array.isArray(scope) || scope.length === 0) return true;
     return scope.includes(Number(directionId));
   };
-  const freeFirstCovered = ctx.lk1.target?.proTraining !== true && lk1FreeFirstEventCovers(ctx.lk1.rule.productId, ctx.category,
-    ctx.lk1.target?.directionId);
+  const freeFirstCovered = ctx.lk1.target?.expertTraining !== true
+    && (ctx.lk1.target?.proTraining !== true || ctx.lk1.target?.proTrainingSubscription === true)
+    && lk1FreeFirstEventCovers(ctx.lk1.rule.productId, ctx.category, ctx.lk1.target?.directionId);
   let freeFirstEventsToday = 0;
   for (const operation of msg.payload) {
     if (!isObj(operation) || operation.actorClientId !== ctx.actorClientId
@@ -1207,7 +1217,8 @@ const lk1CancelledZeroVisitOperation = (operation) => {
     if (lk1CancelledZeroVisitOperation(operation)) continue;
     if (coveredId) benefitBookings.add(coveredId);
     if (operation.serviceDate !== ctx.serviceDate) continue;
-    if (freeFirstCovered && operation.lk1?.target?.proTraining !== true
+    if (freeFirstCovered && operation.lk1?.target?.expertTraining !== true
+      && (operation.lk1?.target?.proTraining !== true || operation.lk1?.target?.proTrainingSubscription === true)
       && lk1FreeFirstEventCovers(ctx.lk1.rule.productId,
       lk1OperationCategory(operation), operation.lk1?.target?.directionId)) freeFirstEventsToday += 1;
     const minutes = operation.lk1.decision.gameMinutes;
@@ -1235,7 +1246,7 @@ const lk1CancelledZeroVisitOperation = (operation) => {
     const category = resolveCategory(booking);
     if (!category) return lk1Stop(ctx, "LK1_BOOKING_CATEGORY_UNRESOLVED");
     if (freeFirstCovered && !(category === "group_training"
-      && typeof isProTrainingExercise === "function" && isProTrainingExercise(booking.exercise || booking))
+      && typeof isExpertTrainingExercise === "function" && isExpertTrainingExercise(booking.exercise || booking))
       && lk1FreeFirstEventCovers(ctx.lk1.rule.productId, category,
       exerciseDirectionId(booking.exercise || booking))) freeFirstEventsToday += 1;
     if (category !== "open_game") continue;

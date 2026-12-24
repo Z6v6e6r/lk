@@ -65,6 +65,7 @@ for (const field of RULE_FIELDS) policy[field] = { maxActiveBookings: 4, freeGam
 const HUB_POLICY_GLOBAL = 'subscriptions_lk1_product_policy';
 // Plan products named by the rollout contract (docs/LK1_ENFORCEMENT_ROLLOUT_COORDINATION.md §1).
 const RA = 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759';
+const ACADEMY = '9eb8a7a4-c195-492a-95e4-3fb82899ac10';
 const FRIENDSHIP = 'b2e6a9d4-53b5-4f79-87ec-3fb076381e9b';
 const PATRIOTS = '37ab3713-4431-4815-96ba-d7ece76a9241';
 const PROMO = '6bda152b-0a9c-4308-82d0-3cd4e6aa680d';
@@ -955,17 +956,23 @@ test('generated event usage resolves RA and Academy provider-booking direction w
   }
 });
 
+const RA_PROMO_ID = '3b4806f1-6f9a-46df-a7d7-45075b4e7274';
+const RA_TRIAL_ID = 'd91d1ddb-6837-4c21-b28f-57da9dae6c26';
 const proGroupExercise = (extra = {}) => ({ id: uuid(60), type: { id: 605 },
   direction: { id: 5507, name: "Тренировка ПРО уровень C/C+" },
   studio: { id: station }, room: { id: room },
   timeFrom: startsAt, timeTo: '2099-09-21T08:00:00+03:00', availableClientSubscriptions: [], ...extra });
+const expertGroupExercise = (extra = {}) => ({ ...proGroupExercise(), id: uuid(61),
+  direction: { id: 7759, name: "Тренировка Эксперт уровень D+" }, ...extra });
 const groupPreview = (productId = RA, extra = {}) => preview({ groupExercise: proGroupExercise(),
   subscriptions: [subscription(productId)], planProducts: [productId], ...extra });
+const expertPreview = (productId = RA, extra = {}) => preview({ groupExercise: expertGroupExercise(),
+  subscriptions: [subscription(productId)], planProducts: [productId], ...extra });
 
-test('PRO monetary preview quotes 2750 from 5500 for RA/Academy and promo variants without a visit', () => {
-  for (const productId of [RA, '3b4806f1-6f9a-46df-a7d7-45075b4e7274', '9eb8a7a4-c195-492a-95e4-3fb82899ac10', PROMO]) {
+test('Expert monetary preview quotes 2750 from 5500 for RA/Academy and promo variants without a visit', () => {
+  for (const productId of [RA, RA_PROMO_ID, RA_BOOST_PRODUCT_ID, ACADEMY, PROMO]) {
     for (const visitsLeft of [0, 40]) {
-      const result = groupPreview(productId, { subscriptions: [subscription(productId, { visitsLeft })] });
+      const result = expertPreview(productId, { subscriptions: [subscription(productId, { visitsLeft })] });
       assert.equal(result.error, undefined);
       const q = soleQuote(result);
       assert.equal(q.status, 'AVAILABLE');
@@ -975,68 +982,114 @@ test('PRO monetary preview quotes 2750 from 5500 for RA/Academy and promo varian
     }
   }
 });
-test('PRO name fallback excludes the free first event just like a known direction', () => {
-  const result = groupPreview(RA, { groupExercise: proGroupExercise({ direction: { id: 9999, name: 'Тренировка ПРО уровень C' } }) });
+test('Expert name fallback excludes the free first event just like a known direction', () => {
+  const result = expertPreview(RA, { groupExercise: expertGroupExercise({ direction: { id: 9999, name: 'Тренировка Эксперт уровень C' } }) });
   assert.equal(soleQuote(result).amountMinor, 275000);
   assert.equal(result.findings[0].decision.subscriptionVisitCount, 0);
 });
-test('PRO preview omits other plans, legacy cohorts, station exclusions and unexpected percentages', () => {
+test('Expert preview omits other plans, legacy cohorts, station exclusions and unexpected percentages', () => {
   const rules = planRulesGlobal([{ productId: RA, planKey: 'ra' }]);
   const changed = structuredClone(rules); changed.rules[0].groupTrainingDiscountPercent = 100;
-  for (const result of [groupPreview(FRIENDSHIP), groupPreview(UNKNOWN),
-    groupPreview(RA, { subscriptions: [subscription(RA, { purchaseDate: '2026-08-31' })] }),
-    groupPreview(RA, { planRules: changed }),
-    groupPreview(RA, { stationExclusions: { formatVersion: 1, exclusions: [{ stationId: station, productIds: [RA] }] } })]) {
+  for (const result of [expertPreview(FRIENDSHIP), expertPreview(UNKNOWN),
+    expertPreview(RA, { subscriptions: [subscription(RA, { purchaseDate: '2026-08-31' })] }),
+    expertPreview(RA, { planRules: changed }),
+    expertPreview(RA, { stationExclusions: { formatVersion: 1, exclusions: [{ stationId: station, productIds: [RA] }] } })]) {
     assert.equal(result.error, undefined);
     assert.equal(result.quotes.length, 0);
   }
 });
-test('PRO preview never grants an available discount for expired or frozen subscriptions', () => {
+test('Expert preview never grants an available discount for expired or frozen subscriptions', () => {
   for (const extra of [{ expirationDate: '2026-09-01' }, { isFrozen: true }, { activationDate: null }]) {
-    const result = groupPreview(RA, { subscriptions: [subscription(RA, extra)] });
+    const result = expertPreview(RA, { subscriptions: [subscription(RA, extra)] });
     assert.ok(result.quotes.every(q => q.status !== 'AVAILABLE'));
   }
 });
 
-test('PRO remains 50 percent at the active cap and after an ordinary first-free event', () => {
+test('Expert remains 50 percent at the active cap and after an ordinary first-free event', () => {
   const active = Array.from({ length: 4 }, (_, i) => ({ id: uuid(100 + i),
     clientSubscriptionId: uuid(20), paymentType: 'SUBSCRIPTION',
     exerciseDate: '2099-09-22T07:00:00+03:00', timeFrom: '2099-09-22T07:00:00+03:00',
     timeTo: '2099-09-22T08:00:00+03:00', exerciseId: uuid(200 + i),
     exerciseType: { id: 605 }, exerciseDirection: { id: 1001 } }));
-  const result = groupPreview(RA, { active });
+  const result = expertPreview(RA, { active });
   assert.equal(soleQuote(result).amountMinor, 275000);
   assert.equal(result.findings[0].decision.subscriptionVisitCount, 0);
   assert.equal(result.findings[0].decision.aboveActiveLimit, true);
 });
-test('a paid PRO booking leaves the first-free allowance for an ordinary training', () => {
-  for (const direction of [{ id: 5507 }, { id: 9999, name: 'Тренировка ПРО уровень C' }]) {
-    const paidPro = { id: uuid(99), clientSubscriptionId: uuid(20), paymentType: 'SUBSCRIPTION',
-      exercise: proGroupExercise({ direction, timeFrom: '2099-09-21T06:00:00+03:00', timeTo: '2099-09-21T07:00:00+03:00' }) };
-    const result = groupPreview(RA, { groupExercise: proGroupExercise({ direction: { id: 1001, name: 'Тренировка C' } }), history: [paidPro] });
+test('a paid Expert booking leaves the first-free allowance for an ordinary training', () => {
+  for (const direction of [{ id: 7759 }, { id: 9999, name: 'Тренировка Эксперт уровень C' }]) {
+    const paidExpert = { id: uuid(99), clientSubscriptionId: uuid(20), paymentType: 'SUBSCRIPTION',
+      exercise: expertGroupExercise({ direction, timeFrom: '2099-09-21T06:00:00+03:00', timeTo: '2099-09-21T07:00:00+03:00' }) };
+    const result = expertPreview(RA, { groupExercise: expertGroupExercise({ direction: { id: 1001, name: 'Тренировка C' } }), history: [paidExpert] });
     assert.equal(soleQuote(result).amountMinor, 0);
     assert.equal(result.findings[0].decision.subscriptionVisitCount, 1);
   }
 });
-test('mixed PRO preview yields only RA/Academy monetary quotes', () => {
-  const result = groupPreview(RA, { subscriptions: [subscription(RA),
+test('mixed Expert preview yields only RA/Academy monetary quotes', () => {
+  const result = expertPreview(RA, { subscriptions: [subscription(RA),
     subscription(FRIENDSHIP, { subscriptionId: uuid(21) })], planProducts: [RA, FRIENDSHIP] });
   assert.equal(result.quotes.length, 1);
   assert.equal(result.quotes[0].subscriptionId, uuid(20));
   assert.equal(result.quotes[0].amountMinor, 275000);
 });
-test('a paid PRO durable operation leaves the next ordinary training first-free', () => {
-  for (const direction of [{ id: 5507 }, { id: 9999, name: 'Тренировка ПРО уровень C' }]) {
-    const previous = groupPreview(RA, { groupExercise: proGroupExercise({ direction }) });
+test('a paid Expert durable operation leaves the next ordinary training first-free', () => {
+  for (const direction of [{ id: 7759 }, { id: 9999, name: 'Тренировка Эксперт уровень C' }]) {
+    const previous = expertPreview(RA, { groupExercise: expertGroupExercise({ direction }) });
     const prior = previous.findings[0];
     const operation = { tenantKey: 'iSkq6G', actorClientId: actor, clientSubscriptionId: uuid(20),
       serviceDate: '2099-09-21', category: 'group_training', managedAction: 'BOOK_GROUP_TRAINING',
       state: 'CONFIRMED', bookingId: uuid(80),
       lk1: { rule: { productId: RA }, target: prior.input.target, decision: prior.decision } };
-    const result = groupPreview(RA, { groupExercise: proGroupExercise({ direction: { id: 1001 } }), operations: [operation] });
+    const result = expertPreview(RA, { groupExercise: expertGroupExercise({ direction: { id: 1001 } }), operations: [operation] });
     assert.equal(soleQuote(result).amountMinor, 0);
     assert.equal(result.findings[0].decision.subscriptionVisitCount, 1);
   }
+});
+
+test('PRO uses the ordinary first-free visit for РА and РАбуста, not the old 50% discount', () => {
+  for (const productId of [RA, RA_BOOST_PRODUCT_ID]) {
+    const result = groupPreview(productId);
+    const q = soleQuote(result);
+    assert.equal(q.status, 'AVAILABLE');
+    assert.equal(q.amountMinor, 0);
+    assert.equal(q.discountPercent, 100);
+    assert.equal(result.findings[0].decision.subscriptionVisitCount, 1);
+  }
+});
+test('PRO with an exhausted visit balance falls back to the configured 50 percent discount', () => {
+  const result = groupPreview(RA, { subscriptions: [subscription(RA, { visitsLeft: 0 })] });
+  assert.equal(soleQuote(result).amountMinor, 275000);
+  assert.equal(result.findings[0].decision.subscriptionVisitCount, 0);
+});
+test('PRO names the RA trial week as a legacy subscription path without a managed discount', () => {
+  const result = preview({ groupExercise: proGroupExercise(),
+    subscriptions: [subscription(RA_TRIAL_ID)], planProducts: [] });
+  assert.equal(result.error, undefined);
+  assert.equal(result.quotes.length, 1);
+  assert.equal(result.quotes[0].status, 'AVAILABLE');
+  assert.equal(result.quotes[0].discountPercent, 0);
+  assert.equal(result.quotes[0].amountMinor, result.quotes[0].basePriceMinor);
+});
+test('PRO refuses Academy, promo, and other plans outside the owner-named RA family', () => {
+  for (const productId of [ACADEMY, PROMO, RA_PROMO_ID, FRIENDSHIP]) {
+    const result = groupPreview(productId);
+    assert.equal(result.error, undefined, productId);
+    assert.equal(result.quotes.length, 0, productId);
+  }
+});
+test('a PRO visit consumes the first-free allowance but Expert does not', () => {
+  const first = groupPreview(RA);
+  const prior = first.findings[0];
+  const operation = { tenantKey: 'iSkq6G', actorClientId: actor, clientSubscriptionId: uuid(20),
+    serviceDate: '2099-09-21', category: 'group_training', managedAction: 'BOOK_GROUP_TRAINING',
+    state: 'CONFIRMED', bookingId: uuid(80),
+    lk1: { rule: { productId: RA }, target: prior.input.target, decision: prior.decision } };
+  const second = groupPreview(RA, { operations: [operation] });
+  assert.equal(second.findings[0].decision.subscriptionVisitCount, 0);
+  assert.equal(soleQuote(second).amountMinor, 275000);
+  const expert = expertPreview(RA, { operations: [operation] });
+  assert.equal(expert.findings[0].decision.subscriptionVisitCount, 0);
+  assert.equal(soleQuote(expert).amountMinor, 275000);
 });
 
 test('composed Spanish-training preview exports the guard and returns no subscription benefits', () => {
@@ -1044,16 +1097,16 @@ test('composed Spanish-training preview exports the guard and returns no subscri
     + '\n// SPANISH_TRAINING_SUBSCRIPTION_UNAVAILABLE';
   const composed = previewSources(syntheticFlow({ body, initialize: hubTransition().initialize }), { pins: syntheticPins(body) });
   const composition = makeComposition(composed);
-  const exercise = proGroupExercise({ direction: { id: 9999, name: 'ИНДИВИДУАЛЬНАЯ/СПЛИТ ТРЕНИРОВКА ИСПАНСКИЙ ТРЕНЕР 🇪🇸' } });
+  const exercise = expertGroupExercise({ direction: { id: 9999, name: 'ИНДИВИДУАЛЬНАЯ/СПЛИТ ТРЕНИРОВКА ИСПАНСКИЙ ТРЕНЕР 🇪🇸' } });
   const result = preview({ composition, groupExercise: exercise, subscriptions: [subscription(RA), subscription(FRIENDSHIP, { subscriptionId: uuid(21) })], planProducts: [RA, FRIENDSHIP] });
   assert.equal(result.statusCode, 200);
   assert.equal(result.error, undefined);
   assert.equal(result.quotes.length, 0);
   assert.equal(result.findings.length, 0, 'no allowance or free-first-event evaluation');
   assert.equal(result.scope.canonical.isSpanishTrainingExercise(exercise), true);
-  assert.equal(result.scope.canonical.isSpanishTrainingExercise(proGroupExercise()), false);
-  assert.equal(soleQuote(groupPreview(RA, { composition })).amountMinor, 275000, 'PRO retains 50 percent');
-  assert.equal(soleQuote(groupPreview(RA, { composition, groupExercise: proGroupExercise({ direction: { id: 1001 } }) })).amountMinor, 0, 'ordinary training retains free-first benefit');
+  assert.equal(result.scope.canonical.isSpanishTrainingExercise(expertGroupExercise()), false);
+  assert.equal(soleQuote(expertPreview(RA, { composition })).amountMinor, 275000, 'Expert retains 50 percent');
+  assert.equal(soleQuote(groupPreview(RA, { composition })).amountMinor, 0, 'PRO retains the ordinary first-free visit');
 });
 
 test('old booking generation cannot silently activate the Spanish-training preview exclusion', () => {

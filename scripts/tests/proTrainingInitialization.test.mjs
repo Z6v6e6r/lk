@@ -140,7 +140,8 @@ function coverage() {
 for (const productId of [RA, ACADEMY]) {
   for (const [label, history, expectedUsed] of [
     ['empty', [], 0], ['ordinary', [booking(1001)], 1],
-    ['PRO', [booking(5507)], 0], ['mixed', [booking(5507), booking(1001, 'fixture-booking-2')], 1],
+    // PRO is now an ordinary managed group-training benefit (the named RA subscriptions).
+    ['PRO', [booking(5507)], 1], ['mixed', [booking(5507), booking(1001, 'fixture-booking-2')], 2],
   ]) test(`${productId === RA ? 'RA' : 'Academy'} early usage: ${label} history`, () => {
     const { input, decision } = usage(fixed, history, { productId });
     assert.equal(input.usage.freeFirstEvent.usedEventsToday, expectedUsed);

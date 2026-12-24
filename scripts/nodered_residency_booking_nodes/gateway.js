@@ -11,7 +11,9 @@ const residencyConfig = (ctx) => {
 };
 const residencyEnsure = (ctx,exercise,phase) => {
   if (!residencyIdentity(ctx)) return null;
-  if (typeof isProTrainingExercise==='function' && resolveCategory(exercise)==='group_training' && isProTrainingExercise(exercise)) {
+  if (typeof isProTrainingExercise==='function' && resolveCategory(exercise)==='group_training'
+    && (isProTrainingExercise(exercise)
+      || (typeof isExpertTrainingExercise==='function' && isExpertTrainingExercise(exercise)))) {
     return lk1Stop(ctx,'RESIDENCY_PRO_TRAINING_EXCLUDED');
   }
   const config=residencyConfig(ctx);
