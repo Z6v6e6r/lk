@@ -351,3 +351,36 @@ legacy path. Before reverting the receiver or disabling its key, pause
 dispatch and reconcile pending CUP receipts. Older receivers leave pending
 ticket records in REVIEW. Keep inbox data and the CUP migration ledger for
 recovery.
+
+## MAX bot-auth preflight
+
+The main MAX bot has one active webhook subscription, so long polling cannot
+receive its updates. `bot_started` and `message_created` must therefore pass
+through this receiver before ordinary support mapping. Configure the optional
+`botAuth` object in `/etc/padlhub/max-padlhub-webhook.json`:
+
+```json
+{"botAuth": {"url": "http://127.0.0.1:3000/api/integrations/bot-auth/max/update", "token": "<BOT_AUTH_INTEGRATION_TOKEN>"}}
+```
+
+The receiver accepts only a loopback URL at that exact path and a token of at
+least 32 characters. It posts the original, authenticated update as JSON with
+`x-bot-auth-token`. Only `bot_started` and `message_created` are candidates.
+A 200 with `{handled: true}` is acknowledged without admitting the event to
+the support inbox, so an auth message cannot also become a support message.
+A 200 with `{handled: false}` falls through to the existing mapping and durable
+support inbox. A timeout, non-200, malformed response or non-boolean result
+returns HTTP 503 without inbox admission; MAX may retry the same update.
+
+Bot-auth challenge state is ephemeral in CUP and this preflight writes no
+separate receipt. A 200 only confirms CUP answered `handled: true`; it does not
+prove that the browser completed the flow. Verify the challenge state and the
+reply in the user's MAX dialog for the acceptance evidence.
+
+Activation: add `botAuth` to the protected receiver configuration, restart the
+receiver through its existing fenced stop/drain sequence, and check
+`/health.botAuthEnabled` is `true` (the token is never logged or returned). Use
+a fresh LK2 deep link and confirm the bot replies and LK2 changes state. To roll
+back, remove `botAuth` and restart; existing webhook subscriptions stay in
+place. Do not return the bot to Node-RED polling while any MAX webhook
+subscription is active.

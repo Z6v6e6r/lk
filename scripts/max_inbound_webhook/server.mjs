@@ -37,7 +37,7 @@ export function dispatchHealth(dispatcher, pauseReader = readDispatchPause) {
 
 export const MAX_BODY = 65_536;
 export function createIngress({ secret, botId, inbox, stationEnabled = false, cupHandoffEnabled = false, cupTicketsEnabled = false,
-  stationContactToken, notify = () => {}, health = () => ({}) }) {
+  stationContactToken, botAuth, notify = () => {}, health = () => ({}) }) {
   need(validSecret(secret), 'SECRET_CONFIGURATION');
   return http.createServer(async (req, res) => {
     const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -51,6 +51,13 @@ export function createIngress({ secret, botId, inbox, stationEnabled = false, cu
     try {
       for await (const chunk of req) { bytes += chunk.length; if (bytes > MAX_BODY) { reply(413, { ok: false }); req.destroy(); return; } chunks.push(chunk); }
       const raw = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const updateType = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.update_type : undefined;
+      if (botAuth && (updateType === 'bot_started' || updateType === 'message_created')) {
+        let handled;
+        try { handled = await botAuth(raw); } catch { reply(503, { ok: false, code: 'BOT_AUTH_UNAVAILABLE' }); return; }
+        if (typeof handled !== 'boolean') { reply(503, { ok: false, code: 'BOT_AUTH_UNAVAILABLE' }); return; }
+        if (handled) { reply(200, { ok: true, accepted: true, handled: true }); notify(); return; }
+      }
       const mapped = mapUpdate(raw, botId, stationEnabled, cupHandoffEnabled, cupTicketsEnabled, stationContactToken);
       const result = inbox.accept(raw, mapped);
       reply(200, { ok: true, accepted: true, duplicate: result.duplicate }); notify();
@@ -67,6 +74,27 @@ export async function jsonFetch(url, options = {}, statuses = [200], timeoutMs =
   const chunks = []; let bytes = 0;
   for await (const chunk of r.body) { bytes += chunk.length; need(bytes <= 2_097_152, 'UPSTREAM_LIMIT'); chunks.push(chunk); }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+// MAX bot-auth keeps its ephemeral challenge state in CUP. Route candidate
+// updates there before the durable support inbox: a handled auth event must
+// not also become a support message. Any ambiguity fails closed for retry.
+export function createBotAuthForwarder(settings, request = jsonFetch) {
+  need(settings && typeof settings === 'object' && !Array.isArray(settings), 'BOT_AUTH_CONFIGURATION');
+  const endpoint = (() => { try { return new URL(settings.url); } catch { return null; } })();
+  need(endpoint && endpoint.protocol === 'http:' && endpoint.hostname === '127.0.0.1'
+    && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
+    && endpoint.pathname === '/api/integrations/bot-auth/max/update', 'BOT_AUTH_CONFIGURATION');
+  need(typeof settings.token === 'string' && settings.token.length >= 32 && settings.token.length <= 2048, 'BOT_AUTH_CONFIGURATION');
+  return async raw => {
+    const response = await request(endpoint.toString(), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-bot-auth-token': settings.token },
+      body: JSON.stringify(raw),
+    }, [200]);
+    need(response && typeof response === 'object' && typeof response.handled === 'boolean', 'BOT_AUTH_RESPONSE');
+    return response.handled;
+  };
 }
 
 export const MEDIA_INGEST_BUDGET_MS = 90000;
@@ -233,6 +261,7 @@ export async function main() {
   const cupHandoff = cupHandoffSettings ? createCupHandoffService(cupHandoffSettings, jsonFetch) : undefined;
   const ticketReplyKey = cupTicketReplyKey(config, cupHandoff);
   const cupTickets = ticketReplyKey ? createCupTicketReplies(ticketReplyKey, cupHandoff) : undefined;
+  const botAuth = config.botAuth === undefined ? undefined : createBotAuthForwarder(config.botAuth);
   const require = createRequire(import.meta.url); const { MongoClient } = require('mongodb');
   const mongo = new MongoClient(config.mongo.uri, { serverSelectionTimeoutMS: 5000, appName: 'max-padlhub-webhook' }); await mongo.connect();
   const db = mongo.db(config.mongo.db);
@@ -250,7 +279,8 @@ export async function main() {
   const server = createIngress({ secret: config.webhookSecret, botId: config.botId, inbox,
     stationEnabled: Boolean(station), cupHandoffEnabled: Boolean(cupHandoff), cupTicketsEnabled: Boolean(cupTickets),
     stationContactToken: config.stationContactEnabled ? config.stationBotToken : undefined,
-    health: () => ({ ...dispatchHealth(dispatcher), stationEnabled: Boolean(station), cupHandoffEnabled: Boolean(cupHandoff), cupTicketsEnabled: Boolean(cupTickets),
+    botAuth, health: () => ({ ...dispatchHealth(dispatcher), stationEnabled: Boolean(station), cupHandoffEnabled: Boolean(cupHandoff), cupTicketsEnabled: Boolean(cupTickets),
+      botAuthEnabled: Boolean(botAuth),
       stationContactEnabled: Boolean(station?.contactEnabled) }) });
   server.maxConnections = 64; server.keepAliveTimeout = 2000; server.requestTimeout = 15_000; server.headersTimeout = 10_000; server.maxHeadersCount = 32;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(18941, '127.0.0.1', resolve); });
