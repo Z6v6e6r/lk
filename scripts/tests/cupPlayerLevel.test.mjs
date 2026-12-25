@@ -145,3 +145,28 @@ test('multikey identity corruption cannot hide a second owner or produce an unra
     await assert.rejects(readCupPlayerLevels(db, ['synthetic-1', 'other']), /LEVEL_INVALID_CANONICAL/);
   }
 });
+
+test('bearer profile verification sends the project Viva User-Agent and maps upstream statuses', async () => {
+  const { createCupLevelBearerVerifier } = await import('../lib/cupLevelAuth.mjs');
+  const { PADLHUB_VIVA_USER_AGENT } = await import('../lib/vivaUserAgent.mjs');
+  const calls = [];
+  const verifier = createCupLevelBearerVerifier(async (url, init) => {
+    calls.push({ url: String(url), headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify({ id: 'player-a' }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  assert.equal(await verifier('Bearer synthetic-valid'), 'player-a');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.vivacrm.ru/end-user/api/v1/iSkq6G/profile');
+  assert.equal(calls[0].headers.get('user-agent'), PADLHUB_VIVA_USER_AGENT);
+  assert.equal(calls[0].headers.get('authorization'), 'Bearer synthetic-valid');
+  assert.equal(calls[0].headers.get('accept'), 'application/json');
+
+  for (const status of [401, 403]) {
+    const reject = createCupLevelBearerVerifier(async () => new Response('', { status }));
+    await assert.rejects(reject('Bearer synthetic-valid'), /LEVEL_AUTH_REQUIRED/);
+  }
+  const unavailable = createCupLevelBearerVerifier(async () => new Response('', { status: 502 }));
+  await assert.rejects(unavailable('Bearer synthetic-valid'), /LEVEL_UNAVAILABLE/);
+});

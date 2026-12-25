@@ -1,4 +1,4 @@
-import { authorizeCupLevelInput } from './lib/cupLevelAuth.mjs';
+import { authorizeCupLevelInput, createCupLevelBearerVerifier } from './lib/cupLevelAuth.mjs';
 // Private root-owned Node-RED child. Authentication is completed before spawning.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -12,14 +12,7 @@ try {
   const manifest = JSON.parse(fs.readFileSync(script.replace(/level\.mjs$/, 'release-manifest.json')));
   if (manifest.sourceDirty !== false || manifest.sha256 !== crypto.createHash('sha256').update(fs.readFileSync(script)).digest('hex')) throw Error('LEVEL_RUNTIME_UNAVAILABLE');
   const bytes = fs.readFileSync(0); if (bytes.length > 32768) throw Error('LEVEL_ARGUMENTS');
-  const input = await authorizeCupLevelInput(JSON.parse(bytes), async authorization => {
-    const response = await fetch('https://api.vivacrm.ru/end-user/api/v1/iSkq6G/profile', {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10000), headers: { Authorization: authorization, Accept: 'application/json' },
-    });
-    if ([401, 403].includes(response.status)) throw Error('LEVEL_AUTH_REQUIRED');
-    if (response.status !== 200) throw Error('LEVEL_UNAVAILABLE');
-    return (await response.json())?.id;
-  });
+  const input = await authorizeCupLevelInput(JSON.parse(bytes), createCupLevelBearerVerifier());
   if (input.operation === 'verify') {
     console.log(JSON.stringify({ ok: true, source: 'CUP_CANONICAL', items: [] })); process.exit(0);
   }
