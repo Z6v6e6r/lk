@@ -130,9 +130,15 @@ installed graph. Re-review drift before replacing the pin. The exact contract
 permits three function bodies on the summer subscription routes. The GET
 `/lk/tournaments/summer-subscription/status` (c165e43eba668c25), POST
 `/lk/tournaments/summer-subscription/purchase` (f8679e53edadc39b) and the
-last-slot reservation (piter_atomic_router_20260903) share one seven-place
-allocation. The old daily date still fences stale in-flight requests. It grants
-no new places. Background daily statistics cannot authorize checkout.
+last-slot reservation (piter_atomic_router_20260903) share the current daily
+window: seven places, reset at 10:00 Europe/Moscow. Only PAID seats and
+unresolved monthly-custody holds whose request `dailyDropDate` equals the
+window being served consume that window. Paid seats, holds and the opening
+reconciliation rows from an earlier window never reduce a later window. The old
+daily date still fences stale in-flight requests; the window check refuses a
+request whose date is not current. Background daily statistics cannot authorize
+checkout. The opening epoch remains a historical reconciliation guard and no
+longer contributes a permanent occupied seat.
 
 Before opening, fence every legacy and direct seller of this product, including
 external channels. Reconcile all provider transactions and entitlements since

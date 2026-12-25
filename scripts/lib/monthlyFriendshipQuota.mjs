@@ -41,7 +41,15 @@ function monthlyFriendshipQuota(counter, rows, global, env, custody, now, verify
     if (ledgers.length !== 1 || ledger._id !== owner.ledgerId || !custody.validate(ledger)) return null;
     // The existing owner validates orphaned, duplicated and contradictory projections.
     custody.countingRows(rows, ledger);
+    // The one-hour plan is a seven-place DAILY window, reset at 10:00 Europe/Moscow.
+    // Count paid seats and unresolved custody holds only for the window being served;
+    // an earlier window (or its unresolved hold) must not consume today's seats.
+    const day = counter.dailyDropDate;
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)
+      || day !== new Date(now - 7 * 3600000).toISOString().slice(0, 10)) return null;
     const legacy = new Map([[opening.refunded, 'PAID'], ...opening.expired.map(id => [id, 'FAILED'])]);
+    let paidCount = 0;
+    let reservedCount = 0;
     for (const row of rows) {
       if (row === ledger || row?.inventoryId !== inventory) continue;
       if (row.counterKey !== 'friendship' || (row.tenant_id != null && row.tenant_id !== owner.tenantId)) return null;
@@ -56,17 +64,17 @@ function monthlyFriendshipQuota(counter, rows, global, env, custody, now, verify
       // Any new legacy writer, unexpected status, duplicate or missing receipt closes admission.
       if (row.productId !== product || !legacy.has(row.transactionId) || legacy.get(row.transactionId) !== row.status) return null;
       legacy.delete(row.transactionId);
+      if (row.dailyDropDate === day && row.status === 'PAID') paidCount += 1;
     }
     if (legacy.size) return null;
-    let paidCount = opening.refundRestoresCapacity ? 1 : 2;
-    let reservedCount = 0;
     for (const op of ledger.operations) {
       if (op.request.productId !== product || op.request.providerProductCostMinor !== owner.costMinor
         || Date.parse(op.createdAt) < Date.parse(start) || ids.includes(op.transactionId)) return null;
+      if (op.request.dailyDropDate !== day) continue;
       if (op.state === 'PAID') paidCount++;
       else if (op.state !== 'CLOSED_UNPAID') reservedCount++;
     }
-    return { paidCount, reservedCount, totalLimit: opening.limit };
+    return { paidCount, reservedCount, totalLimit: counter.dailyLimit };
   } catch { return null; }
 }
 
@@ -79,12 +87,12 @@ export function withMonthlyFriendshipQuota(name, source, digest) {
   if (name === 'status_response') {
     insert('    const quotaAdjustment = state.counterKey', `    if (state.counterKey === 'friendship') {
       const quota = monthlyFriendshipQuota(state, rows, global, env, monthlyFriendshipCustody, now, verifyMonthlyOpening);
-      Object.assign(state, quota || { totalLimit: 0, paidCount: 0, reservedCount: 0,
-        bindingReady: false, bindingError: 'MONTHLY_FRIENDSHIP_QUOTA_UNAVAILABLE' }, {
+      if (quota) Object.assign(state, quota);
+      else Object.assign(state, { totalLimit: 0, paidCount: 0, reservedCount: 0,
+        bindingReady: false, bindingError: 'MONTHLY_FRIENDSHIP_QUOTA_UNAVAILABLE',
         stagedRelease: false, dailyCapEnabled: false, dailyDropActive: false, dailyLimit: 0,
         dailyDropDate: null, dailyDropStartsAt: null, releasePhase: null, releaseStartDate: '2026-12-11',
-        launchLimit: 0, launchPaidCount: 0, launchReservedCount: 0, launchRemainingCount: 0, launchCompletedAt: null,
-      });
+        launchLimit: 0, launchPaidCount: 0, launchReservedCount: 0, launchRemainingCount: 0, launchCompletedAt: null });
     }`);
   } else if (name === 'purchase_limit' || name === 'atomic') {
     if (name === 'atomic') {
@@ -103,6 +111,8 @@ export function withMonthlyFriendshipQuota(name, source, digest) {
   ctx.monthlyCustodyRequired = true;
   paidCount = quota.paidCount;
   reservedCount = quota.reservedCount;
+  dailyPaidCount = quota.paidCount;
+  dailyReservedCount = quota.reservedCount;
 }`);
   } else throw Error('MONTHLY_QUOTA_NODE_UNKNOWN');
   const common = readFileSync(new URL('../nodered_direct_checkout_recovery_nodes/common.js', import.meta.url), 'utf8');
