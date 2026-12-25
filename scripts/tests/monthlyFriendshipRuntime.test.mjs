@@ -395,30 +395,57 @@ function openingFixture(day = '2026-12-15', refundRestoresCapacity = true) {
   return { rows, epoch, owner, values, ctx, status, limit, reserve };
 }
 
-test('one monthly quota survives the daily rollover and includes the outside sale exactly once', () => {
+test('seven-place Friendship quota resets for the next 10:00 Moscow daily window', () => {
   const a = openingFixture();
-  assert.equal(a.status().remainingCount, 6);
-  assert.equal(a.limit()[0]._summerSubscriptionCtx.remainingBefore, 6);
-  const next = openingFixture('2026-12-16');
+  assert.equal(a.status().paidCount, 0);
+  assert.equal(a.status().reservedCount, 0);
+  assert.equal(a.status().remainingCount, 7);
+  assert.equal(a.status().dailyDropActive, true);
+  assert.equal(a.status().dailyLimit, 7);
+  assert.equal(a.status().dailyDropDate, '2026-12-15');
+  assert.equal(a.limit()[0]._summerSubscriptionCtx.remainingBefore, 7);
   const [query, update] = a.reserve(1)[1].payload;
-  next.rows[0] = { ...query, ...update.$set };
+  a.rows[0] = { ...query, ...update.$set };
+  assert.equal(a.status().reservedCount, 1);
+  assert.equal(a.status().remainingCount, 6);
+  // The next window starts at 10:00 Moscow: the previous day's hold is not carried.
+  const next = openingFixture('2026-12-16');
+  next.rows[0] = a.rows[0];
   const status = next.status();
-  assert.equal(status.paidCount, 1);
-  assert.equal(status.reservedCount, 1);
-  assert.equal(status.remainingCount, 5);
-  assert.equal(status.dailyDropActive, false);
-  assert.equal(next.limit()[0]._summerSubscriptionCtx.remainingBefore, 5);
+  assert.equal(status.paidCount, 0);
+  assert.equal(status.reservedCount, 0);
+  assert.equal(status.remainingCount, 7);
+  assert.equal(status.dailyDropActive, true);
+  assert.equal(status.dailyDropDate, '2026-12-16');
+  assert.equal(next.limit()[0]._summerSubscriptionCtx.remainingBefore, 7);
   next.epoch.refundRestoresCapacity = false;
   assert.equal(next.status().canPurchase, false);
-  assert.equal(openingFixture('2026-12-16', false).status().remainingCount, 5);
+});
+
+test('paid seats leave the daily window at the Moscow 10:00 boundary', () => {
+  const f = openingFixture('2026-12-15');
+  const [query, update] = f.reserve(1)[1].payload;
+  f.rows[0] = { ...query, ...update.$set };
+  const op = f.rows[0].operations[0];
+  Object.assign(op, { state: 'PAID', generation: 1, attemptedAt: '2026-12-15T09:00:05.000Z',
+    transactionId: '00000000-0000-4000-8000-000000000101',
+    subscriptionId: '00000000-0000-4000-8000-000000000102',
+    confirmedAt: '2026-12-15T09:01:00.000Z', paidAt: '2026-12-15T09:01:00.000Z' });
+  assert.equal(f.status().paidCount, 1);
+  assert.equal(f.status().remainingCount, 6);
+  assert.equal(f.limit()[0]._summerSubscriptionCtx.remainingBefore, 6);
+  const next = openingFixture('2026-12-16');
+  next.rows[0] = f.rows[0];
+  assert.equal(next.status().paidCount, 0);
+  assert.equal(next.status().remainingCount, 7);
 });
 
 test('same last slot is fenced by ledger CAS and a fresh probe rejects oversell', () => {
   const f = openingFixture();
-  for (let n = 0; n < 6; n++) {
+  for (let n = 0; n < 7; n++) {
     const [query, update] = f.reserve(n)[1].payload;
     assert.equal(stable(query), stable(f.rows[0]));
-    if (n === 5) assert.equal(stable(f.reserve(7)[1].payload[0]), stable(query));
+    if (n === 6) assert.equal(stable(f.reserve(7)[1].payload[0]), stable(query));
     f.rows[0] = { ...query, ...update.$set };
   }
   assert.equal(f.status().canPurchase, false);
@@ -451,7 +478,7 @@ test('promo shares the ordinary monthly quota and a claim cannot dispatch after 
   const [query, update] = f.reserve(1, true)[1].payload;
   f.rows[0] = { ...query, ...update.$set };
   assert.equal(f.status().reservedCount, 1);
-  assert.equal(f.limit()[0]._summerSubscriptionCtx.remainingBefore, 5);
+  assert.equal(f.limit()[0]._summerSubscriptionCtx.remainingBefore, 6);
   assert.equal(f.reserve(1, true)[1].payload[1].$set.operations[0].state, 'DISPATCHING');
   f.rows.pop();
   assert.equal(f.reserve(1, true)[3].statusCode, 503);
