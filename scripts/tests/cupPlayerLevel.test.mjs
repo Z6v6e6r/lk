@@ -146,27 +146,45 @@ test('multikey identity corruption cannot hide a second owner or produce an unra
   }
 });
 
-test('bearer profile verification sends the project Viva User-Agent and maps upstream statuses', async () => {
+test('bearer verification uses CUP identity verify rather than the Viva profile', async () => {
   const { createCupLevelBearerVerifier } = await import('../lib/cupLevelAuth.mjs');
-  const { PADLHUB_VIVA_USER_AGENT } = await import('../lib/vivaUserAgent.mjs');
   const calls = [];
-  const verifier = createCupLevelBearerVerifier(async (url, init) => {
-    calls.push({ url: String(url), headers: new Headers(init?.headers) });
-    return new Response(JSON.stringify({ id: 'player-a' }), {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    });
+  const actor = { subject: 'keycloak-subject-1', phoneNorm: '79000000001', verified: true, source: 'cup-keycloak-jwt' };
+  const verifier = createCupLevelBearerVerifier({
+    apiBase: 'http://127.0.0.1:3000/api/', integrationToken: 'server-only-token',
+    fetchImplementation: async (url, init) => {
+      calls.push({ url: String(url), method: init?.method, headers: new Headers(init?.headers) });
+      return new Response(JSON.stringify({ ok: true, actor }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    },
   });
-  assert.equal(await verifier('Bearer synthetic-valid'), 'player-a');
+  assert.equal(await verifier('Bearer synthetic-valid'), 'keycloak-subject-1');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://api.vivacrm.ru/end-user/api/v1/iSkq6G/profile');
-  assert.equal(calls[0].headers.get('user-agent'), PADLHUB_VIVA_USER_AGENT);
+  assert.equal(calls[0].url, 'http://127.0.0.1:3000/api/internal/lk/identity/verify');
+  assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].headers.get('authorization'), 'Bearer synthetic-valid');
+  assert.equal(calls[0].headers.get('x-cup-integration-token'), 'server-only-token');
   assert.equal(calls[0].headers.get('accept'), 'application/json');
+  assert.equal(JSON.stringify(calls).includes('vivacrm'), false);
 
-  for (const status of [401, 403]) {
-    const reject = createCupLevelBearerVerifier(async () => new Response('', { status }));
+  const clientActor = { ...actor, clientId: 'client-a' };
+  const withClientId = createCupLevelBearerVerifier({ apiBase: 'http://cup/api', integrationToken: 't',
+    fetchImplementation: async () => new Response(JSON.stringify({ ok: true, actor: clientActor }), { status: 200 }) });
+  assert.equal(await withClientId('Bearer synthetic-valid'), 'client-a');
+
+  for (const status of [401]) {
+    const reject = createCupLevelBearerVerifier({ apiBase: 'http://cup/api', integrationToken: 't',
+      fetchImplementation: async () => new Response('', { status }) });
     await assert.rejects(reject('Bearer synthetic-valid'), /LEVEL_AUTH_REQUIRED/);
   }
-  const unavailable = createCupLevelBearerVerifier(async () => new Response('', { status: 502 }));
-  await assert.rejects(unavailable('Bearer synthetic-valid'), /LEVEL_UNAVAILABLE/);
+  for (const status of [403, 500, 503]) {
+    const reject = createCupLevelBearerVerifier({ apiBase: 'http://cup/api', integrationToken: 't',
+      fetchImplementation: async () => new Response('', { status }) });
+    await assert.rejects(reject('Bearer synthetic-valid'), /LEVEL_UNAVAILABLE/);
+  }
+  const unverified = createCupLevelBearerVerifier({ apiBase: 'http://cup/api', integrationToken: 't',
+    fetchImplementation: async () => new Response(JSON.stringify({ ok: true, actor: { ...actor, verified: false } }), { status: 200 }) });
+  await assert.rejects(unverified('Bearer synthetic-valid'), /LEVEL_UNAVAILABLE/);
+  assert.throws(() => createCupLevelBearerVerifier({ apiBase: '', integrationToken: '' }), /LEVEL_UNAVAILABLE/);
 });

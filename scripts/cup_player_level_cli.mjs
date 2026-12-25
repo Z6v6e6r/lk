@@ -12,7 +12,12 @@ try {
   const manifest = JSON.parse(fs.readFileSync(script.replace(/level\.mjs$/, 'release-manifest.json')));
   if (manifest.sourceDirty !== false || manifest.sha256 !== crypto.createHash('sha256').update(fs.readFileSync(script)).digest('hex')) throw Error('LEVEL_RUNTIME_UNAVAILABLE');
   const bytes = fs.readFileSync(0); if (bytes.length > 32768) throw Error('LEVEL_ARGUMENTS');
-  const input = await authorizeCupLevelInput(JSON.parse(bytes), createCupLevelBearerVerifier());
+  const raw = JSON.parse(bytes);
+  const input = await authorizeCupLevelInput(raw, raw.authorization === undefined ? undefined : createCupLevelBearerVerifier({
+    apiBase: raw.cupIdentityApiBase,
+    integrationToken: raw.cupIdentityIntegrationToken,
+  }));
+  delete input.cupIdentityApiBase; delete input.cupIdentityIntegrationToken;
   if (input.operation === 'verify') {
     console.log(JSON.stringify({ ok: true, source: 'CUP_CANONICAL', items: [] })); process.exit(0);
   }

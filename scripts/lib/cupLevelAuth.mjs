@@ -1,19 +1,30 @@
 import { validClientId } from './cupPlayerLevel.mjs';
-import { createVivaFetch } from './vivaUserAgent.mjs';
 const fail = code => { throw new Error(code); };
-const CUP_LEVEL_PROFILE_URL = 'https://api.vivacrm.ru/end-user/api/v1/iSkq6G/profile';
+const CUP_IDENTITY_VERIFY_PATH = '/internal/lk/identity/verify';
 
-/** Verify a caller's Bearer token against the Viva CRM profile with the project User-Agent contract. */
-export function createCupLevelBearerVerifier(fetchImplementation = globalThis.fetch) {
-  const vivaFetch = createVivaFetch(fetchImplementation);
+/** Verify a caller's Bearer token through CUP's signed Keycloak identity verifier (no Viva profile call). */
+export function createCupLevelBearerVerifier({
+  apiBase,
+  integrationToken,
+  fetchImplementation = globalThis.fetch,
+} = {}) {
+  const base = typeof apiBase === 'string' ? apiBase.trim().replace(/\/+$/, '') : '';
+  const token = typeof integrationToken === 'string' ? integrationToken.trim() : '';
+  if (!base || !token) fail('LEVEL_UNAVAILABLE');
   return async authorization => {
-    const response = await vivaFetch(CUP_LEVEL_PROFILE_URL, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
-      headers: { Authorization: authorization, Accept: 'application/json' },
+    const response = await fetchImplementation(base + CUP_IDENTITY_VERIFY_PATH, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: { Authorization: authorization, 'X-CUP-Integration-Token': token, Accept: 'application/json' },
     });
-    if ([401, 403].includes(response.status)) fail('LEVEL_AUTH_REQUIRED');
+    if (response.status === 401) fail('LEVEL_AUTH_REQUIRED');
     if (response.status !== 200) fail('LEVEL_UNAVAILABLE');
-    return (await response.json())?.id;
+    const result = await response.json().catch(() => null);
+    const actor = result?.ok === true && result.actor?.verified === true
+      && result.actor?.source === 'cup-keycloak-jwt' ? result.actor : null;
+    if (!actor) fail('LEVEL_UNAVAILABLE');
+    const actorId = validClientId(actor.clientId) ? actor.clientId : actor.subject;
+    if (!validClientId(actorId)) fail('LEVEL_AUTH_REQUIRED');
+    return actorId;
   };
 }
 
