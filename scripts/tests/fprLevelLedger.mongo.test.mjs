@@ -8,7 +8,7 @@ import { quarantineExpiredFprSends, loadFprLevelContext, buildFprPlayerPlan, app
 import { readFprLevelIdentityHistory } from '../lib/fprLevelIdentity.mjs';
 import { loadIdentityEvents } from '../game_result_rating_worker.mjs';
 import { replayPlayerRatingEvents } from '../../src/services/player-rating/ledger.ts';
-import { projectionBudgetAvailable, loadEventsForIdentity, projectIdentityState, processTournamentLedger, processTournamentRatingLedgers } from '../rating_worker.mjs';
+import { processProjectionOutbox, projectionBudgetAvailable, loadEventsForIdentity, projectIdentityState, processTournamentLedger, processTournamentRatingLedgers } from '../rating_worker.mjs';
 const uri = process.env.FPR_LEVEL_TEST_MONGO_URI;
 const now = '2026-11-05T10:00:00.000Z';
 const config = { enabled: true, unratedStartLevel: 1 };
@@ -99,6 +99,23 @@ test('incremental FPR applies actual writes under lock and reuses a settled read
         work => { budget = false; return work(); }, () => budget);
       assert.ok(stopped.budgetExhausted);
       assert.deepEqual(await box.find().toArray(), before);
+      const originalFetch = globalThis.fetch;
+      let calls = 0;
+      try {
+        await box.insertMany(['normal1','normal2'].map(_id => ({ _id, payload: {}, status: 'PENDING', attempts: 0, nextAttemptAt: now })));
+        globalThis.fetch = async () => { calls++; return new Response('denied', { status: 401 }); };
+        const down = await processFprProjectionOutbox(db, 'invalid', now, false);
+        assert.equal(down.endpointUnavailable, true);
+        assert.equal(down.failed, 1);
+        assert.equal((await processProjectionOutbox(db, 'invalid', now, false, undefined, down.endpointUnavailable)).scanned, 0);
+        assert.equal(calls, 1);
+        globalThis.fetch = async (_url, init) => { calls++; assert.ok(init.signal); throw Error('timeout'); };
+        const lost = await processProjectionOutbox(db, 'invalid', now, false);
+        assert.equal(lost.quarantined, 1);
+        assert.equal(calls, 2);
+        assert.equal(await box.countDocuments({ fprProjection: { $ne: true }, status: 'PENDING' }), 1);
+        assert.equal((await processProjectionOutbox(db, 'invalid', now, true)).scanned, 1);
+      } finally { globalThis.fetch = originalFetch; }
       await box.insertMany([{ ...interrupted, _id: 'foreign', fprProjection: false },
         { ...interrupted, _id: 'broken', projectionLeaseUntil: '2000' },
         { ...interrupted, _id: 'racing', attempts: 1 }]);

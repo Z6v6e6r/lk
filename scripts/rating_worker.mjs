@@ -1224,7 +1224,10 @@ export function projectionBudgetAvailable(elapsedMs = process.uptime() * 1000, t
   return elapsedMs + 60000 < timeoutMs;
 }
 
-async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work()) {
+export async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work(), endpointUnavailable = false) {
+  // Both queues POST to the same endpoint. Do not spend the remaining
+  // watchdog budget on more requests when the first queue found it down.
+  if (endpointUnavailable) return { scanned: 0, synced: 0, failed: 0, endpointUnavailable: true };
   const rows = await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).find({
     fprProjection: { $ne: true },
     status: { $in: ["PENDING", "FAILED_RETRYABLE"] },
@@ -1241,20 +1244,34 @@ async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRo
     if (!row) return;
     if (!projectionBudgetAvailable()) { result.budgetExhausted = true; return; }
     const attemptAt = new Date().toISOString();
+    let unknown = true;
     try {
       const response = await fetch(projectionUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(row.payload),
+        signal: AbortSignal.timeout(20000),
       });
-      const raw = await response.text();
-      if (!response.ok) throw new Error(`HTTP ${response.status}: ${raw.slice(0, 200)}`);
+      if ([401, 403, 429].includes(response.status)) result.endpointUnavailable = true;
+      if (!response.ok) unknown = response.status >= 500;
+      await response.text();
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
         { _id: row._id },
         { $set: { status: "SYNCED", syncedAt: attemptAt, updatedAt: attemptAt, lastHttpStatus: response.status }, $inc: { attempts: 1 } },
       );
       result.synced += 1;
     } catch (error) {
+      if (unknown) {
+        result.endpointUnavailable = true;
+        const held = await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
+          { _id: row._id, status: row.status, fprProjection: { $ne: true } },
+          { $set: { status: "RECONCILE_REQUIRED", lastError: "LEVEL_SEND_OUTCOME_UNKNOWN", lastAttemptAt: attemptAt,
+            updatedAt: attemptAt }, $inc: { attempts: 1 } },
+        );
+        result.quarantined = held.modifiedCount;
+        return;
+      }
       const nextAttemptAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
       await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
         { _id: row._id },
@@ -1266,6 +1283,7 @@ async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRo
   for (const candidate of rows) {
     if (!projectionBudgetAvailable()) { result.budgetExhausted = true; break; }
     await withRowLock(() => processCandidate(candidate));
+    if (result.endpointUnavailable) break;
   }
   return result;
 }
@@ -1396,7 +1414,7 @@ async function runWorker() {
     const fprVivaProjection = fprConfig.dispatchEnabled
       ? await processFprProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock,
         () => projectionBudgetAvailable(process.uptime() * 1000 + 30000)) : { enabled: false };
-    const vivaProjection = await processProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock);
+    const vivaProjection = await processProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock, fprVivaProjection.endpointUnavailable);
     const finishedAt = new Date().toISOString();
     const summary = {
       ok: true,

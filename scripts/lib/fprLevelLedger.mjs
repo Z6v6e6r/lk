@@ -448,6 +448,11 @@ export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryR
       }
       unconfirmedSend = true;
       const response = await fetch(projectionUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(row.payload), signal: AbortSignal.timeout(20000) });
+      if ([401, 403, 429].includes(response.status)) {
+        result.endpointUnavailable = true;
+        unconfirmedSend = false;
+        throw new Error(`FPR_LEVEL_PROJECTION_UNCONFIRMED_${response.status}`);
+      }
       const body = await response.json();
       if (!response.ok || body?.ok !== true || body?.projectionStatus !== 'SYNCED' || body?.clientId !== state.clientId
         || !Number.isFinite(Number(body.levelNumeric)) || Math.abs(Number(body.levelNumeric) - state.ratingNumeric) > 0.000001) {
@@ -468,6 +473,7 @@ export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryR
       result.synced++;
     } catch (error) {
       if (unconfirmedSend) {
+        result.endpointUnavailable = true;
         const held = await db.collection('rating_projection_outbox').updateOne(owned, { $set: {
           status: 'RECONCILE_REQUIRED', lastError: 'FPR_LEVEL_SEND_OUTCOME_UNKNOWN', updatedAt: new Date().toISOString(),
         } });
@@ -485,6 +491,7 @@ export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryR
   for (const candidate of rows) {
     if (!canStart()) { result.budgetExhausted = true; break; }
     await withRowLock(() => processCandidate(candidate));
+    if (result.endpointUnavailable) break;
   }
   return result;
 }
