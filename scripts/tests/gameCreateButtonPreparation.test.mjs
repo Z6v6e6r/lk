@@ -73,6 +73,7 @@ function harness(stage) {
     resolveSubscriptionDecisionPresentation: () => ({}), formatSubscriptionDecisionPresentation: () => 'test stop',
     canProceedToPayment: true, loadingPay: false, gamePreparationStage: null,
     subscriptionUsageShadow: { busy: false }, publicCreateNeedsSplitSubscriptionSelection: false, hiddenOneTimeSelection: false, matrixQuoteMissing: false,
+    hadAutomaticResidency: false,
     splitPaymentSelected: true, splitCheckoutMode: 'subscription', splitHasSubscriptionPaymentOptions: true,
     publicCreateSurchargeMinor: null, selectedSplitSubscriptionId: 'subscription', formatPrice: String,
     participants: [], waitlistPlayers: [], profileName: 'Synthetic player', profileGrade: null, profileRatingNumeric: null,
@@ -106,6 +107,23 @@ function harness(stage) {
   }
   return { read, state, context, visual, submit: () => context.submitSplitGamePayment('subscription', 'subscription') };
 }
+
+test('losing an automatically selected renewal blocks CREATE instead of charging the full share', () => {
+  const h = harness('slot');
+  Object.assign(h.context, {
+    hadAutomaticResidency: true, matrixCheckout: false, usePublicCreateWizard: true,
+    splitSubscriptionsLoading: false, splitHasSubscriptionPaymentOptions: false,
+    selectedSplitSubscriptionId: null, matrixSelectedId: null, splitSubscriptionPaymentOptions: [],
+    submitSplitGamePayment: () => assert.fail('unexpected payment'),
+  });
+  const missing = declarations.get('matrixQuoteMissing').initializer.getText(file);
+  h.context.matrixQuoteMissing = vm.runInContext(emit(missing), h.context);
+  assert.equal(h.visual().disabled, true);
+  assert.equal(h.visual().label, 'Выберите доступный способ оплаты');
+  h.context.handleCreateSubmit();
+  assert.match(h.state.error, /Обновите стоимость/);
+  assert.equal(h.state.writes, 0);
+});
 
 for (const stage of ['profile', 'slot']) {
   test(`pending ${stage}: visible busy state, deadline unlocks, late read cannot create or overwrite state`, async t => {
