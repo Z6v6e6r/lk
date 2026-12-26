@@ -70,6 +70,60 @@ test('both worker modes leave the old queues untouched without reporting a sync'
     }
   });
 
+test('postcheck validates logical CUP ids, ownership, collisions and the active snapshot matrix',
+  { skip: uri ? false : 'Run scripts/run_fpr_level_mongo_tests.mjs', timeout: 60000 }, async () => {
+    assert.match(uri, /^mongodb:\/\/127\.0\.0\.1:\d+\//);
+    const client = new MongoClient(uri);
+    const db = client.db(`test_diagnostic_${crypto.randomBytes(8).toString('hex')}`);
+    const report = () => {
+      const child = spawnSync(process.execPath, ['--experimental-strip-types', workerPath,
+        '--mode', 'postcheck', '--db', db.databaseName], { encoding: 'utf8', timeout: 10000, env: { MONGO_URI: uri } });
+      assert.equal(child.status, 0, child.stderr);
+      return JSON.parse(child.stdout);
+    };
+    try {
+      await client.connect();
+      const events = db.collection('rating_events');
+      const states = db.collection('player_rating_state');
+      const snapshots = db.collection('community_rating_snapshots');
+      const player = { clientId: 'player' };
+      await events.insertMany([{ id: 'logical', player }, { _id: 'legacy', player: { key: 'old-key' } },
+        { id: 'duplicate', player: { clientId: 'duplicate' } }, { id: 'duplicate', player: { clientId: 'duplicate' } },
+        { id: 'clash', player: { clientId: 'clash' } }, { _id: 'clash', player: { clientId: 'clash' } },
+        { id: 'foreign', player: { clientId: 'other', key: 'old-key' } },
+        { id: 'ignored', player: { clientId: 'ignored' }, source: { applyToState: false } }]);
+      await states.insertMany([{ clientId: 'player', lastEventId: 'logical' },
+        { clientId: 'second', identityAliases: { playerKeys: ['old-key'] }, lastEventId: 'legacy' }]);
+      await db.collection('lk_communities').insertMany([{ id: 'active' }, { id: 'archived', archived: true }]);
+      const { COMMUNITY_RATING_CALCULATION_VERSION: calculationVersion, COMMUNITY_RATING_PERIODS: periods,
+        COMMUNITY_RATING_TABS: tabs } = await import('../../src/services/community-rating/index.ts');
+      const rows = periods.flatMap(period => tabs.map(tab => ({
+        communityId: 'active', calculationVersion, period, tab, updatedAt: new Date().toISOString(),
+      })));
+      await snapshots.insertMany([...rows, { ...rows[0], communityId: 'archived', period: 'month', updatedAt: now }]);
+      const good = report();
+      assert.equal(good.drift.stateWithoutLastEvent, 0);
+      assert.equal(good.counts.activeSnapshots, rows.length);
+      assert.equal(good.counts.orphanSnapshots, 1);
+      assert.equal(good.health.snapshotsComplete, true);
+      assert.equal(good.health.monthlySnapshotsCurrent, true);
+      await events.insertMany([{ id: 'mixed', player: { clientId: 'mixed', key: 'client:second' } },
+        { id: 'shared', player: { clientId: 'player' } }]);
+      await states.insertMany(['missing', 'duplicate', 'clash', 'foreign', 'ignored', 'mixed', null]
+        .map(lastEventId => ({ clientId: lastEventId || 'empty', lastEventId })));
+      await states.insertOne({ clientId: 'shared', lastEventId: 'shared', identityAliases: { clientIds: ['player'] } });
+      await snapshots.updateOne({ _id: rows[0]._id }, { $set: { tab: 'unexpected' } });
+      const invalid = report();
+      assert.equal(invalid.drift.stateWithoutLastEvent, 9);
+      assert.equal(invalid.health.snapshotsComplete, false);
+      await snapshots.updateOne({ _id: rows[0]._id }, { $set: { tab: rows[0].tab } });
+      await snapshots.insertOne({ calculationVersion, communityId: '  ' });
+      assert.equal(report().health.snapshotsComplete, false);
+    } finally {
+      try { await db.dropDatabase(); } finally { await client.close(); }
+    }
+  });
+
 test('projection budget reserves time to finish a request and persist results', () => {
   assert.equal(projectionBudgetAvailable(659999, 720000), true);
   assert.equal(projectionBudgetAvailable(660000, 720000), false);

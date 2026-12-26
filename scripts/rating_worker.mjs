@@ -5,6 +5,7 @@ import { recoverStationMessageOutbox } from './lib/stationMessageOwner.mjs';
 import { processCommunityPolicies } from './lib/communityPolicyProjection.mjs';
 import { fprLevelHash, readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, quarantineExpiredFprSends } from './lib/fprLevelLedger.mjs';
 import { readFprLevelIdentityHistory } from "./lib/fprLevelIdentity.mjs";
+import { extractActiveCommunityIds, normalizeCommunityId } from "./lib/communityRatingPostcheck.mjs";
 import { withRatingDataLock } from "./lib/ratingDataLock.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1466,7 +1467,7 @@ async function runWorker() {
     const finishedAt = new Date().toISOString();
     try {
       const db = client.db(dbName);
-      if (!dryRun) {
+      if (!dryRun && mode !== "postcheck") {
         await db.collection(PLAYER_RATING_COLLECTIONS.jobRuns).updateOne(
           { runId },
           { $set: { status: "FAILED", finishedAt, error: String(error?.message || error).slice(0, 1000) } },
@@ -1487,10 +1488,45 @@ async function runWorker() {
   }
 }
 
+// CUP may assign a BSON _id independently of the logical event id used by the ledger.
+async function countInvalidLastEvents(db, states) {
+  const ids = unique(states.map(row => row.lastEventId).filter(id => typeof id === "string" && id.trim()));
+  const events = await db.collection(PLAYER_RATING_COLLECTIONS.events).find(
+    { $or: [{ id: { $in: ids } }, { _id: { $in: ids } }] },
+    { projection: { id: 1, "player.clientId": 1, "player.key": 1, "player.phoneNorm": 1, "source.applyToState": 1 } },
+  ).toArray();
+  const byId = new Map();
+  for (const event of events) {
+    for (const id of unique([event.id, event._id])) {
+      if (typeof id === "string") byId.set(id, byId.has(id) ? null : event);
+    }
+  }
+  // A logical id alone is insufficient if an alias is shared or another identity
+  // on the event points to a different player.
+  const owners = new Map();
+  for (const state of states) {
+    const aliases = state.identityAliases;
+    const clients = unique([state.clientId, ...asArray(aliases?.clientIds)]);
+    const phones = unique([state.phoneNorm, ...asArray(aliases?.phoneNorms)]);
+    const keys = unique([state.playerKey, ...asArray(aliases?.playerKeys),
+      ...clients.map(id => `client:${id}`), ...phones.map(phone => `phone:${phone}`)]);
+    const tokens = [...clients.map(id => `id:${id}`), ...keys.map(key => `key:${key}`), ...phones.map(phone => `tel:${phone}`)];
+    for (const token of tokens) owners.set(token, owners.has(token) ? null : state);
+  }
+  return states.filter(state => {
+    const event = byId.get(state.lastEventId);
+    if (!event || event.source?.applyToState === false || (event.id != null && event.id !== state.lastEventId)) return true;
+    const player = event.player;
+    const tokens = [player?.clientId && `id:${player.clientId}`, player?.key && `key:${player.key}`,
+      player?.phoneNorm && `tel:${player.phoneNorm}`].filter(Boolean);
+    return owners.get(tokens[0]) !== state || tokens.some(token => owners.has(token) && owners.get(token) !== state);
+  }).length;
+}
+
 async function buildPostcheck(db, nowIso) {
   const [stateRows, events, compatibilityRows, snapshotRows, activeCommunityRows, jobs, projectionCounts] = await Promise.all([
     db.collection(PLAYER_RATING_COLLECTIONS.state).find({}, {
-      projection: { playerKey: 1, clientId: 1, phoneNorm: 1, ratingNumeric: 1, rating: 1, lastEventId: 1 },
+      projection: { identityAliases: 1, playerKey: 1, clientId: 1, phoneNorm: 1, ratingNumeric: 1, rating: 1, lastEventId: 1 },
     }).toArray(),
     db.collection(PLAYER_RATING_COLLECTIONS.events).countDocuments({}),
     db.collection(PLAYER_RATING_COLLECTIONS.compatibilityState).find({}, {
@@ -1524,11 +1560,7 @@ async function buildPostcheck(db, nowIso) {
   const unresolvedProjection = projectionCounts
     .filter(row => !["PENDING", "FAILED_RETRYABLE", "SUPERSEDED"].includes(row._id))
     .reduce((sum, row) => sum + row.count, 0);
-  const mismatchRows = await db.collection(PLAYER_RATING_COLLECTIONS.state).aggregate([
-    { $lookup: { from: PLAYER_RATING_COLLECTIONS.events, localField: "lastEventId", foreignField: "_id", as: "lastEvent" } },
-    { $match: { "lastEvent.0": { $exists: false } } },
-    { $count: "count" },
-  ]).toArray();
+  const stateWithoutLastEvent = await countInvalidLastEvents(db, stateRows);
   const duplicateClients = await db.collection(PLAYER_RATING_COLLECTIONS.state).aggregate([
     { $match: { clientId: { $type: "string" } } },
     { $group: { _id: "$clientId", count: { $sum: 1 } } },
@@ -1591,10 +1623,14 @@ async function buildPostcheck(db, nowIso) {
     .filter((row) => !usedCompatibilityIds.has(toStr(row._id)))
     .length;
   const compatibilityDriftTotal = Object.values(compatibilityDrift).reduce((sum, count) => sum + count, 0);
-  const activeCommunityIds = unique(activeCommunityRows.map((row) => toStr(row.id || row.communityId)));
-  const snapshotKeys = new Set(snapshotRows.map((row) => `${row.communityId}:${row.period}:${row.tab}`));
+  const activeCommunityIds = extractActiveCommunityIds(activeCommunityRows);
+  const activeIds = new Set(activeCommunityIds);
+  const activeSnapshots = snapshotRows.filter(row => activeIds.has(normalizeCommunityId(row.communityId)));
+  const snapshotsMissingCommunityId = snapshotRows.filter(row => !normalizeCommunityId(row.communityId)).length;
+  const orphanSnapshots = snapshotRows.length - activeSnapshots.length - snapshotsMissingCommunityId;
+  const snapshotKeys = new Set(activeSnapshots.map(row => JSON.stringify([normalizeCommunityId(row.communityId), row.period, row.tab])));
   const expectedSnapshots = activeCommunityIds.length * COMMUNITY_RATING_PERIODS.length * COMMUNITY_RATING_TABS.length;
-  const snapshotTimes = snapshotRows.map((row) => Date.parse(row.updatedAt)).filter(Number.isFinite);
+  const snapshotTimes = activeSnapshots.map((row) => Date.parse(row.updatedAt)).filter(Number.isFinite);
   const oldestSnapshotUpdatedAt = snapshotTimes.length > 0 ? new Date(Math.min(...snapshotTimes)).toISOString() : null;
   const newestSnapshotUpdatedAt = snapshotTimes.length > 0 ? new Date(Math.max(...snapshotTimes)).toISOString() : null;
   const incrementalJob = jobs.find((job) => job.jobKey === RATING_WORKER_JOB_KEY);
@@ -1602,14 +1638,15 @@ async function buildPostcheck(db, nowIso) {
   const incrementalFresh = incrementalJob?.lastStatus === "SUCCEEDED"
     && Date.parse(nowIso) - Date.parse(incrementalJob.lastFinishedAt) <= 30 * 60 * 1000;
   const fullHealthy = fullJob?.lastStatus === "SUCCEEDED" && Boolean(fullJob.lastStartedAt);
-  const snapshotsComplete = snapshotRows.length === expectedSnapshots && snapshotKeys.size === expectedSnapshots;
+  const snapshotsComplete = snapshotsMissingCommunityId === 0 && activeSnapshots.length === expectedSnapshots
+    && snapshotKeys.size === expectedSnapshots && snapshotTimes.length === expectedSnapshots
+    && activeSnapshots.every(row => COMMUNITY_RATING_PERIODS.includes(row.period) && COMMUNITY_RATING_TABS.includes(row.tab));
   const monthStartTs = getCommunityRatingMonthStartTs(Date.parse(nowIso));
-  const monthlySnapshotsCurrent = snapshotRows.filter((row) => row.period === "month")
+  const monthlySnapshotsCurrent = activeSnapshots.filter((row) => row.period === "month")
     .every((row) => Date.parse(row.updatedAt) >= monthStartTs);
   const snapshotsCoverLastFull = fullHealthy
     && oldestSnapshotUpdatedAt != null
     && Date.parse(oldestSnapshotUpdatedAt) >= Date.parse(fullJob.lastStartedAt);
-  const stateWithoutLastEvent = mismatchRows[0]?.count || 0;
   const duplicateClientIds = duplicateClients[0]?.count || 0;
   return {
     ok: stateWithoutLastEvent === 0
@@ -1628,6 +1665,9 @@ async function buildPostcheck(db, nowIso) {
       events,
       compatibility: compatibilityRows.length,
       snapshots: snapshotRows.length,
+      activeSnapshots: activeSnapshots.length,
+      orphanSnapshots,
+      snapshotsMissingCommunityId,
       activeCommunities: activeCommunityIds.length,
       expectedSnapshots,
       pendingProjection,
