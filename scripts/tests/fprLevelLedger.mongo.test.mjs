@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { MongoClient } from 'mongodb';
@@ -12,6 +15,60 @@ import { processProjectionOutbox, projectionBudgetAvailable, loadEventsForIdenti
 const uri = process.env.FPR_LEVEL_TEST_MONGO_URI;
 const now = '2026-11-05T10:00:00.000Z';
 const config = { enabled: true, unratedStartLevel: 1 };
+
+const workerPath = fileURLToPath(new URL('../rating_worker.mjs', import.meta.url));
+
+test('scheduled jobs never route level delivery to interactive onboarding', () => {
+  const worker = readFileSync(workerPath, 'utf8');
+  const scheduled = worker.slice(worker.indexOf('async function runWorker()'));
+  assert.match(scheduled, /VIVA_LEVEL_PROJECTION_RETIRED/);
+  assert.doesNotMatch(scheduled, /process(?:Fpr)?ProjectionOutbox|dispatchEnabled|projection-url|RATING_PROJECTION_URL|onboarding\/level/);
+});
+
+test('both worker modes leave the old queues untouched without reporting a sync',
+  { skip: uri ? false : 'Run scripts/run_fpr_level_mongo_tests.mjs', timeout: 60000 }, async () => {
+    assert.match(uri, /^mongodb:\/\/127\.0\.0\.1:\d+\//);
+    const client = new MongoClient(uri);
+    const db = client.db(`test_retired_${crypto.randomBytes(8).toString('hex')}`);
+    const url = 'http://127.0.0.1:1/lk/onboarding/level';
+    try {
+      await client.connect();
+      await db.collection('rating_job_registry').insertOne({ jobKey: 'rating-ledger-projector', ledgerNotBefore: now });
+      const box = db.collection('rating_projection_outbox');
+      const rows = ['PENDING', 'FAILED_RETRYABLE', 'RECONCILE_REQUIRED'].map((status, i) => ({
+        _id: String(i), status, attempts: i, nextAttemptAt: now, fprProjection: i > 0,
+      }));
+      await box.insertMany(rows);
+      for (const mode of ['incremental', 'full']) {
+        const child = spawnSync(process.execPath, ['--experimental-strip-types', workerPath,
+          '--mode', mode, '--db', db.databaseName, '--dry-run', '--projection-url', url], {
+          encoding: 'utf8', timeout: 20000, env: { MONGO_URI: uri, RATING_PROJECTION_URL: url },
+        });
+        assert.equal(child.status, 0, child.stderr);
+        const summary = JSON.parse(child.stdout);
+        assert.equal(summary.ok, true);
+        for (const result of [summary.vivaProjection, summary.fprVivaProjection]) {
+          assert.deepEqual(result, { enabled: false, reason: 'VIVA_LEVEL_PROJECTION_RETIRED', scanned: 0, synced: 0, failed: 0 });
+        }
+        assert.deepEqual(await box.find().sort({ _id: 1 }).toArray(), rows);
+      }
+      const checkCounts = (total, unresolved) => {
+        const child = spawnSync(process.execPath, ['--experimental-strip-types', workerPath,
+          '--mode', 'postcheck', '--db', db.databaseName], { encoding: 'utf8', timeout: 10000, env: { MONGO_URI: uri } });
+        assert.equal(child.status, 0, child.stderr);
+        const { counts } = JSON.parse(child.stdout);
+        assert.equal(counts.pendingProjection, total);
+        assert.equal(counts.unresolvedProjection, unresolved);
+      };
+      checkCounts(3, 1);
+      await box.insertMany(['SENDING', 'UNKNOWN', 'SUPERSEDED', 'SYNCED'].map(status => ({ status })));
+      checkCounts(6, 3);
+      await box.deleteMany({ status: { $in: ['SENDING', 'UNKNOWN', 'RECONCILE_REQUIRED'] } });
+      checkCounts(3, 0);
+    } finally {
+      try { await db.dropDatabase(); } finally { await client.close(); }
+    }
+  });
 
 test('projection budget reserves time to finish a request and persist results', () => {
   assert.equal(projectionBudgetAvailable(659999, 720000), true);

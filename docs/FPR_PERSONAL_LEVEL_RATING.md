@@ -19,8 +19,12 @@ ordinary tournament and game projectors for identities carrying `fprLevelFrontie
 Each identity is updated in a snapshot/majority MongoDB transaction: source write
 fence, immutable events, canonical/compatibility projections and provider outbox.
 Exact preimages reject concurrent changes. The source fence changes only reserved
-root metadata `fprLevelLedgerFence`, never sporting results. Provider delivery uses
-the latest canonical frontier and requires an explicit matching numeric SYNCED ACK.
+root metadata `fprLevelLedgerFence`, never sporting results. CUP owns the displayed level.
+The scheduled worker keeps the projection records for audit. It never submits
+ordinary or FPR levels to interactive onboarding, even with a legacy projection URL.
+Both delivery summaries report VIVA_LEVEL_PROJECTION_RETIRED. Pending counts remain
+visible. A separately authorized repair must verify the latest canonical event and
+read back the exact client’s numeric value before recording success.
 
 ## Activation and historical operation
 
@@ -31,7 +35,8 @@ worker with a whole newer local checkout.
 
 Root-owned 0600 `/var/lib/padlhub-rating-worker/fpr-level-activation.json` requires:
 `policy: fpr-ordinary-level-v1`, `unratedStartLevel: 1`, boolean `enabled` and
-`dispatchEnabled`. Both default false. Disabling ledger alone does not stop dispatch.
+`dispatchEnabled`. Both default false. The latter remains for file compatibility
+and cannot enable background delivery.
 The common `/var/lock/padlhub-rating-worker.lock` must cover preparation, activation,
 backfill and delivery; ordinary/game runners use the same lock.
 
@@ -49,12 +54,14 @@ identity preimages, active candidate and both automation switches false. An unce
 or partial apply is not blindly retried: inspect durable receipts and exact readback,
 then prepare a separately reviewed forward repair. After success, verify zero retry
 events, canonical/compatibility equality, unchanged sports data, provider numeric
-readback and refreshed community snapshots before enabling both switches.
+readback and refreshed community snapshots before enabling the ledger.
 
 Recovery is **forward compatible only** after the first FPR award. An old worker may
 interpret the empty original result as reopened and compensate valid awards. Keep
-source ownership guards, alias handling and current-frontier dispatch in any recovery
-release. Pause both switches while diagnosing; retain all history and backups.
+source ownership guards and alias handling in any recovery release. Keep automatic
+delivery disabled. Retain all history and backups. In postcheck, pendingProjection
+still counts all non-synced rows. Only unresolvedProjection fails the delivery check.
+It includes sends in progress, uncertain outcomes and unrecognized states.
 
 Checks: `npm run test:community-rating`, `npm run test:fpr-level-mongo`,
 `npm run test:rating-worker-release`, TypeScript, lint and normal bundle build.

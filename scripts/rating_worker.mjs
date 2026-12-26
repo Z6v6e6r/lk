@@ -3,7 +3,7 @@ import { createTimeForFriendsLeagueSourceVerifier, rotateLeagueVerificationOrder
 import { runRatingTransaction } from "./lib/ratingTransaction.mjs";
 import { recoverStationMessageOutbox } from './lib/stationMessageOwner.mjs';
 import { processCommunityPolicies } from './lib/communityPolicyProjection.mjs';
-import { fprLevelHash, readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, processFprProjectionOutbox, quarantineExpiredFprSends } from './lib/fprLevelLedger.mjs';
+import { fprLevelHash, readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, quarantineExpiredFprSends } from './lib/fprLevelLedger.mjs';
 import { readFprLevelIdentityHistory } from "./lib/fprLevelIdentity.mjs";
 import { withRatingDataLock } from "./lib/ratingDataLock.mjs";
 import crypto from "node:crypto";
@@ -1322,7 +1322,6 @@ async function runWorker() {
   const dryRun = hasFlag("--dry-run");
   const withDataLock = dryRun ? work => work() : withRatingDataLock;
   const outPath = getArg("--out");
-  const projectionUrl = getArg("--projection-url", process.env.RATING_PROJECTION_URL || "http://127.0.0.1:1880/lk/onboarding/level");
   const tffAutoEnrollmentEnabled = String(process.env.TFF_AUTO_ENROLLMENT_ENABLED || "").trim().toLowerCase() === "true";
   const tffAutoEnrollmentCutoverIso = toIso(process.env.TFF_AUTO_ENROLLMENT_CUTOVER_ISO);
   const tffProviderRosterEnabled = String(process.env.TFF_AUTO_ENROLLMENT_PROVIDER_ROSTER_ENABLED || "").trim().toLowerCase() === "true";
@@ -1411,10 +1410,10 @@ async function runWorker() {
     timeForFriendsEnrollment.affectedCommunityIds.forEach((communityId) => communityIds.push(communityId));
     const uniqueCommunityIds = unique(communityIds);
     const community = await recalculateCommunities(db, uniqueCommunityIds, startedAt, dryRun);
-    const fprVivaProjection = fprConfig.dispatchEnabled
-      ? await processFprProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock,
-        () => projectionBudgetAvailable(process.uptime() * 1000 + 30000)) : { enabled: false };
-    const vivaProjection = await processProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock, fprVivaProjection.endpointUnavailable);
+    // CUP owns the level. Interactive onboarding cannot acknowledge background
+    // projections. Preserve both outboxes for audit, even with old dispatch flags.
+    const vivaProjection = { enabled: false, reason: "VIVA_LEVEL_PROJECTION_RETIRED", scanned: 0, synced: 0, failed: 0 };
+    const fprVivaProjection = { ...vivaProjection };
     const finishedAt = new Date().toISOString();
     const summary = {
       ok: true,
@@ -1489,7 +1488,7 @@ async function runWorker() {
 }
 
 async function buildPostcheck(db, nowIso) {
-  const [stateRows, events, compatibilityRows, snapshotRows, activeCommunityRows, jobs, pendingProjection] = await Promise.all([
+  const [stateRows, events, compatibilityRows, snapshotRows, activeCommunityRows, jobs, projectionCounts] = await Promise.all([
     db.collection(PLAYER_RATING_COLLECTIONS.state).find({}, {
       projection: { playerKey: 1, clientId: 1, phoneNorm: 1, ratingNumeric: 1, rating: 1, lastEventId: 1 },
     }).toArray(),
@@ -1515,8 +1514,16 @@ async function buildPostcheck(db, nowIso) {
         lastError: 1,
       },
     }).toArray(),
-    db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).countDocuments({ status: { $ne: "SYNCED" } }),
+    db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).aggregate([
+      { $match: { status: { $ne: "SYNCED" } } },
+      { $group: { _id: "$status", count: { $sum: 1 } } },
+    ]).toArray(),
   ]);
+  // Retained intents are expected. In-flight, ambiguous or unknown states still fail the check.
+  const pendingProjection = projectionCounts.reduce((sum, row) => sum + row.count, 0);
+  const unresolvedProjection = projectionCounts
+    .filter(row => !["PENDING", "FAILED_RETRYABLE", "SUPERSEDED"].includes(row._id))
+    .reduce((sum, row) => sum + row.count, 0);
   const mismatchRows = await db.collection(PLAYER_RATING_COLLECTIONS.state).aggregate([
     { $lookup: { from: PLAYER_RATING_COLLECTIONS.events, localField: "lastEventId", foreignField: "_id", as: "lastEvent" } },
     { $match: { "lastEvent.0": { $exists: false } } },
@@ -1608,7 +1615,7 @@ async function buildPostcheck(db, nowIso) {
     ok: stateWithoutLastEvent === 0
       && duplicateClientIds === 0
       && compatibilityDriftTotal === 0
-      && pendingProjection === 0
+      && unresolvedProjection === 0
       && incrementalFresh
       && fullHealthy
       && snapshotsComplete
@@ -1624,6 +1631,7 @@ async function buildPostcheck(db, nowIso) {
       activeCommunities: activeCommunityIds.length,
       expectedSnapshots,
       pendingProjection,
+      unresolvedProjection,
     },
     drift: {
       stateWithoutLastEvent,
