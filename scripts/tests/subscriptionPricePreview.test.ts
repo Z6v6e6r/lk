@@ -162,3 +162,26 @@ test("server-proven date mismatch is explicit, while technical errors stay uncon
   input.quotes[1].selectionKey = "stale";
   assert.equal(subscriptionPricePreviewsById(input)["subscription-a"].label, "Условия подписки не подтверждены");
 });
+
+import { soleResidencyForGame } from "../../src/components/games/residencyGameDiscovery.ts";
+
+test("ACTIVE + NEW selects only the dated server discount, never an ambiguous or incomplete batch", () => {
+  const ids = ["old", "new"];
+  const options = ids.map(subscriptionId => ({ subscriptionId, residencyGameCandidate: true }));
+  const old = quote("old", { status: "UNAVAILABLE", reasonCode: "SUBSCRIPTION_DATE_NOT_COVERED", amountMinor: null });
+  const next = quote("new", { paidMinutes: 90, freeMinutes: 0, amountMinor: 210000 });
+  const check = (quotes: SubscriptionPriceQuote[], rows = options, share = 3000) =>
+    soleResidencyForGame(rows, subscriptionPricePreviewsById({
+      selectionKey: key, subscriptionIds: ids, quotes, now, durationMinutes: 90, loading: false,
+    }), share);
+  assert.equal(check([old, next]), "new");
+  assert.equal(check([next, old], [...options].reverse()), "new");
+  assert.equal(check([quote("old"), next]), null);
+  assert.equal(check([old, next], options, 2000), null);
+  assert.equal(check([old, next], [{ ...options[0], residencyGameCandidate: false }, options[1]]), null);
+  assert.equal(check([next]), null);
+  assert.equal(check([{ ...old, reasonCode: "RESIDENCY_BOOKING_CONTEXT_TEMPORARY" }, next]), null);
+  assert.equal(check([old, { ...next, expiresAt: now }]), null);
+  assert.equal(check([old, { ...next, selectionKey: "another-slot" }]), null);
+  assert.equal(check([old, { ...next, appliedSubscriptionProductId: "other" }]), null);
+});

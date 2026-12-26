@@ -247,7 +247,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
     <h2 id="ph-zero-title">{checkingDirectPayment ? (authenticated ? 'Проверка оплаты' : 'Вход для проверки оплаты') : fastActive ? authenticated && !resuming && (offer.billingOptionId === 'annual' || patriotsPendingBenefits) && !terms ? 'Подтвердите условия' : authenticated || auth.isRestoringSession ? 'Готовим оплату' : 'Вход для оплаты' : 'Оформление подписки'}</h2>
     <p className="ph-zero-summary">{offer.label} · {offer.period}</p>
     <p className="ph-zero-price">{checkingDirectPayment ? (fastActive ? 'Проверяем оплату…' : reopenSavedPayment ? 'Сохранённый счёт' : 'Проверьте статус сохранённого счёта') : resuming ? 'Продолжаем оплату…' : price === null ? (loading ? 'Проверяем предложение…' : 'Цена недоступна') : `${new Intl.NumberFormat('ru-RU').format(price / 100)} ₽`}</p>
-    {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Автоматическая активация отключена.'
+    {offer.liveProductId && quote && <p>{offerKey === 'residency' ? 'Резидентство действует 30 дней с момента оплаты. Скидка появится после подтверждения платежа.'
       : `Срок действия — ${offer.period}. На активацию — ${quote.activationDays} дн.`}</p>}
     {offer.promo && <p>Акционная цена. Применимость предложения проверяется при оформлении.</p>}
     {patriotsPendingBenefits && <p>Подписка содержит 30 посещений на 30 дней. Бесплатный час и скидки при записи пока не действуют; дата запуска не определена. Лига «Время на друзей» не списывает посещения из подписки.</p>}

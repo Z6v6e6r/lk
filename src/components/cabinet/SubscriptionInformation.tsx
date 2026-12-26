@@ -117,7 +117,13 @@ export const SubscriptionInformation: React.FC<
           </div>
         )}
 
-        {sub.hasTypeLimitation && sub.availableTypes?.length > 0 && (
+        {display ? (
+          <div>
+            <h4 className="sectionTitle">Скидки Резидентства</h4>
+            <p>30% на свою долю игры, 50% на групповые тренировки и турниры, включая особые.</p>
+            <p>Доступность скидки зависит от направления и даты. Проверьте цену при записи. При оплате всего корта скидка не действует.</p>
+          </div>
+        ) : sub.hasTypeLimitation && sub.availableTypes?.length > 0 && (
           <div>
             <h4 className="sectionTitle">
               Доступные услуги ({sub.availableTypes.length})

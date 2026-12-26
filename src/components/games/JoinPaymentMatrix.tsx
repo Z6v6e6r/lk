@@ -1,4 +1,5 @@
-import { useState, type ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
+import { soleResidencyForGame } from "./residencyGameDiscovery";
 import { hasScheduleDiscount, schedulePriceLabels } from "./schedule/priceLabels";
 import { GameOfferAction, gameOffers, MatrixPaymentOptions, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
 
@@ -15,11 +16,22 @@ type Props = Pick<ComponentProps<typeof MatrixPaymentOptions>, "options" | "prev
 
 export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, full, disabled, onRefresh, onJoin, ...prices }: Props) {
   // A disappearing or stale right must never turn a subscription click into a card payment.
-  const [selected, setSelected] = useState<string | null>(null);
-  const [offer, setOffer] = useState<GameOffer | null>(null);
+  const [manual, setSelected] = useState<string | null>(null);
+  const [chosenOffer, setOffer] = useState<GameOffer | null>(null);
   const offers = gameOffers(offerCheck, prices.share, duration, Boolean(loading || error || full || prices.options.length));
+  const offer = offers.some(row => row.kind === chosenOffer) ? chosenOffer : null;
   const options = loading || error || full ? [] : prices.options;
   const bySubscriptionId = schedulePriceLabels(prices.preview.bySubscriptionId, duration);
+  const automatic = soleResidencyForGame(options, bySubscriptionId, prices.share);
+  const [hadAutomatic, setHadAutomatic] = useState(false);
+  useEffect(() => {
+    if (automatic) {
+      setHadAutomatic(true);
+      setOffer(null);
+    }
+  }, [automatic]);
+  // Losing a quote must require a new choice, never silently switch to a full-price charge.
+  const selected = automatic ?? (hadAutomatic ? undefined : manual);
   const quote = selected && bySubscriptionId[selected];
   const hasShare = prices.share != null && Number.isFinite(prices.share) && prices.share > 0;
   const hideFullPrice = hasShare && hasScheduleDiscount(prices.share, options, bySubscriptionId);
@@ -35,7 +47,7 @@ export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, 
     <MatrixPaymentOptions {...prices} duration={duration} options={options} preview={{ bySubscriptionId }}
       ordinaryDisabled={!hasShare} hideFullPrice={hideFullPrice}
       offers={offers} offer={offer} onOffer={setOffer}
-      selected={selected} onChange={id => { setOffer(null); setSelected(id); }} disabled={locked} />
+      selected={selected} onChange={id => { setOffer(null); setHadAutomatic(false); setSelected(id); }} disabled={locked} />
     {!full && !loading && <button type="button" className="game-summary-edit-button"
       onClick={onRefresh} disabled={locked}>
       {error || !prices.options.length ? "Проверить снова" : "Обновить стоимость по подпискам"}
@@ -45,7 +57,7 @@ export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, 
       <button type="button" className="matrix-confirm" data-lk-leave-action="GAME_JOIN"
         disabled={locked || !confirmed}
         onClick={() => {
-          if (locked || !confirmed) return;
+          if (locked || !confirmed || selected === undefined) return;
           if (selected === null) onJoin("one_time");
           else onJoin("subscription", selected);
         }}>

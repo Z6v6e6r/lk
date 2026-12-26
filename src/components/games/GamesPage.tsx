@@ -28,7 +28,7 @@ import { observeGameLeave } from "./observeGameLeave";
 import { GameBookingCancellation } from "./GameBookingCancellation";
 import { AvatarImage } from "../UI/AvatarImage";
 import { findActiveSplitPaymentForLeave, hasActiveGameLeaveMembership, hasOtherActiveGameMembers } from "./gameLeaveMembership";
-import { excludeDeclaredResidencyFromVisitOptions, type SplitGameSubscription } from "./residencyGameDiscovery";
+import { excludeDeclaredResidencyFromVisitOptions, soleResidencyForGame, type SplitGameSubscription } from "./residencyGameDiscovery";
 import { discoverResidencyGameSubscriptions, fetchJoinSubscriptions } from "./residencyGameSubscriptions";
 import { JoinSubscriptionOptions } from "./JoinSubscriptionOptions";
 import { SubscriptionOptionPrice } from "./SubscriptionOptionPrice";
@@ -7334,9 +7334,13 @@ export default function GamesPage({
   const [createOfferCheck, setCreateOfferCheck] = useState<OfferCheck | null>(null);
   const [createOffer, setCreateOffer] = useState<GameOffer | null>(null);
   const matrixCheckout = matrixCreate && !subscriptionUsageShadowEnabled;
-  const selectedOffer = !opening && matrixCheckout && splitPaymentSelected && !gameCreationPending ? createOffer : null;
   const offers = gameOffers(opening ? null : createOfferCheck, splitShareAmount, duration,
     Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length));
+  const selectedOffer = !opening && matrixCheckout && splitPaymentSelected && !gameCreationPending
+    && offers.some(row => row.kind === createOffer) ? createOffer : null;
+  const matchingResidency = splitPaymentSelected && !splitSubscriptionsLoading && !splitSubscriptionsError
+    ? soleResidencyForGame(splitSubscriptionPaymentOptions, publicSplitPricePreview.bySubscriptionId, splitShareAmount)
+    : null;
   const matrixSelectedId = splitPaymentSelected && splitCheckoutMode === "subscription"
     ? selectedSplitSubscriptionId ?? undefined : null;
   const hideFullSharePrice = !opening && scheduleView && splitPaymentSelected && !gameCreationPending
@@ -7344,7 +7348,9 @@ export default function GamesPage({
     && hasScheduleDiscount(splitShareAmount, splitSubscriptionPaymentOptions, publicSplitPricePreview.bySubscriptionId);
   // A full-price selection made before the preview arrived must not be submitted once hidden.
   const hiddenOneTimeSelection = hideFullSharePrice && splitCheckoutMode === "one_time";
-  const matrixQuoteMissing = matrixCheckout && splitPaymentSelected && !gameCreationPending
+  const automaticResidency = useRef<string | null>(null);
+  const [hadAutomaticResidency, setHadAutomaticResidency] = useState(false);
+  const matrixQuoteMissing = (matrixCheckout || (usePublicCreateWizard && hadAutomaticResidency)) && splitPaymentSelected && !gameCreationPending
     && splitCheckoutMode === "subscription" && (splitSubscriptionsLoading || !matrixSelectedId
       || !splitSubscriptionPaymentOptions.some(option => option.subscriptionId === matrixSelectedId)
       || publicSplitPricePreview.bySubscriptionId[matrixSelectedId]?.state !== "available");
@@ -7377,6 +7383,8 @@ export default function GamesPage({
           : gamePreparationStage === "card" ? "Открываем игру…" : "Создаём игру…"
     : gameCreationPending
     ? "Проверить создание игры"
+    : hadAutomaticResidency && matrixQuoteMissing
+    ? "Выберите доступный способ оплаты"
     : publicCreateNeedsSplitSubscriptionSelection
     ? "Выберите абонемент для списания"
     : splitPaymentSelected
@@ -7526,6 +7534,8 @@ export default function GamesPage({
     setSplitSubscriptions([]);
     setCreateOffer(null);
     setCreateOfferCheck(null);
+    automaticResidency.current = null;
+    setHadAutomaticResidency(false);
     setSplitCheckoutMode("one_time");
   }, [opening]);
   const splitSubscriptionsEnabled = !opening && (splitPaymentSelected || (
@@ -7547,13 +7557,26 @@ export default function GamesPage({
   }, [splitSubscriptionsEnabled, subscriptionPrefetchReady, loadSplitSubscriptions, usePublicCreateWizard]);
   useEffect(() => {
     if (!splitPaymentSelected) {
+      automaticResidency.current = null;
+      setHadAutomaticResidency(false);
       setSplitCheckoutMode("one_time");
       return;
     }
-    setSplitCheckoutMode(splitHasSubscriptionPaymentOptions ? "subscription" : "one_time");
+    if (splitHasSubscriptionPaymentOptions) setSplitCheckoutMode("subscription");
+    else if (!automaticResidency.current) setSplitCheckoutMode("one_time");
   }, [splitPaymentSelected, splitHasSubscriptionPaymentOptions]);
   useEffect(() => {
-    if (!splitHasSubscriptionPaymentOptions) {
+    if (loadingPay || gameCreationPending) return;
+    if (matchingResidency) {
+      setCreateOffer(null);
+      setHadAutomaticResidency(true);
+      setSplitCheckoutMode("subscription");
+      automaticResidency.current = matchingResidency;
+      setSelectedSplitSubscriptionId(matchingResidency);
+      return;
+    }
+    // If a quote disappears, switching to a visit debit needs a fresh manual choice.
+    if (automaticResidency.current || !splitHasSubscriptionPaymentOptions) {
       setSelectedSplitSubscriptionId(null);
       return;
     }
@@ -7561,7 +7584,7 @@ export default function GamesPage({
       splitSubscriptionPaymentOptions,
       current,
     ));
-  }, [splitHasSubscriptionPaymentOptions, splitSubscriptionPaymentOptions]);
+  }, [splitHasSubscriptionPaymentOptions, splitSubscriptionPaymentOptions, matchingResidency, loadingPay, gameCreationPending]);
   useEffect(() => {
     if (paymentMode === "split" && !splitPaymentAvailable) {
       setPaymentMode("self");
@@ -18062,7 +18085,7 @@ export default function GamesPage({
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
                       && detailsSplitSubscriptionOptions.length > 0 && (
-                      <JoinSubscriptionOptions options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
+                      <JoinSubscriptionOptions options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview} share={detailsSplitShareAmount}
                         disabled={!canCurrentUserJoinSplitGameInDetails} shareLabel={`1/${detailsSplitShareCount}`}
                         onRefresh={() => { void loadDetailsSplitSubscriptions().then(detailsJoinPricePreview.refresh); }}
                         onJoin={id => { void handleSplitJoinCurrentUserFromDetails("subscription", id); }} />
@@ -18785,11 +18808,13 @@ export default function GamesPage({
                 type="button"
                 className={`game-payment-choice-card game-payment-choice-card--subscription ${splitCheckoutMode === "subscription" && selectedSplitSubscriptionId === option.subscriptionId ? "selected" : ""}`}
                 onClick={() => {
+                  automaticResidency.current = null;
+                  setHadAutomaticResidency(false);
                   setSplitCheckoutMode("subscription");
                   setSelectedSplitSubscriptionId(option.subscriptionId);
                 }}
                 aria-pressed={splitCheckoutMode === "subscription" && selectedSplitSubscriptionId === option.subscriptionId}
-                disabled={splitSubscriptionsLoading}
+                disabled={splitSubscriptionsLoading || publicSplitPricePreview.bySubscriptionId[option.subscriptionId]?.outsideTerm}
               >
                 <span className="game-payment-choice-radio" aria-hidden="true" />
                 {scheduleView ? (
@@ -18814,7 +18839,7 @@ export default function GamesPage({
               <button
                 type="button"
                 className={`game-payment-choice-card ${splitCheckoutMode === "one_time" ? "selected" : ""}`}
-                onClick={() => setSplitCheckoutMode("one_time")}
+                onClick={() => { automaticResidency.current = null; setHadAutomaticResidency(false); setSplitCheckoutMode("one_time"); }}
                 aria-pressed={splitCheckoutMode === "one_time"}
               >
                 <span className="game-payment-choice-radio" aria-hidden="true" />
@@ -18847,6 +18872,8 @@ export default function GamesPage({
                   selected={matrixSelectedId}
                   onChange={id => {
                     setCreateOffer(null);
+                    automaticResidency.current = null;
+                    setHadAutomaticResidency(false);
                     setSplitCheckoutMode(id ? "subscription" : "one_time");
                     if (id) setSelectedSplitSubscriptionId(id);
                   }} />
@@ -18883,9 +18910,11 @@ export default function GamesPage({
                         disabled={!canProceedToPayment
                           || loadingPay
                           || splitSubscriptionsLoading
+                          || publicSplitPricePreview.bySubscriptionId[option.subscriptionId]?.outsideTerm
                           || subscriptionUsageShadow.busy}
                       >
                         <span className="game-split-subscription-option-copy">
+                          {matchingResidency === option.subscriptionId && <small>Подходит на дату игры</small>}
                           <strong>{option.residencyGameCandidate ? option.name : `Списать с «${option.name}»`}</strong>
                           <span>
                             <SubscriptionOptionPrice
