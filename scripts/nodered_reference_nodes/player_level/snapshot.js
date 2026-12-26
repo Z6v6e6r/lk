@@ -20,6 +20,14 @@ const fail = error => {
 };
 const authorization = msg.req?.headers?.authorization || msg.req?.headers?.Authorization;
 if (msg.req && (typeof authorization !== 'string' || !/^Bearer\s+\S+$/i.test(authorization))) { fail(new Error('LEVEL_AUTH_REQUIRED')); return; }
+const cupIdentity = (() => {
+  try {
+    if (typeof env === 'undefined' || !env || typeof env.get !== 'function') return null;
+    const apiBase = String(env.get('CUP_API_BASE_URL') || '').trim();
+    const integrationToken = String(env.get('CUP_LK_IDENTITY_TOKEN') || '').trim();
+    return apiBase && integrationToken ? { apiBase, integrationToken } : null;
+  } catch { return null; }
+})();
 if (ids.length > 1000) { fail(); return; }
 const read = clientIds => new Promise((resolve, reject) => {
   let child;
@@ -32,7 +40,11 @@ const read = clientIds => new Promise((resolve, reject) => {
   child.stderr.on('data', () => {}); child.on('error', () => finish());
   child.on('close', () => { let result; try { result = JSON.parse(output); } catch {} finish(result?.ok === true && Array.isArray(result.items) ? result.items : null, result?.error); });
   child.stdin.on('error', () => {});
-  child.stdin.end(JSON.stringify({ operation: clientIds.length ? 'read' : 'verify', actorId: 'system:community-level-snapshot', clientIds, ...(msg.req ? { authorization } : {}) }));
+  child.stdin.end(JSON.stringify({
+    operation: clientIds.length ? 'read' : 'verify', actorId: 'system:community-level-snapshot', clientIds,
+    ...(msg.req ? { authorization } : {}),
+    ...(cupIdentity ? { cupIdentityApiBase: cupIdentity.apiBase, cupIdentityIntegrationToken: cupIdentity.integrationToken } : {}),
+  }));
 });
 (async () => {
   const chunks = [];
