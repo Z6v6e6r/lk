@@ -10,7 +10,7 @@ export function needsResidencyCheck(sub: Subscription, fallback?: string) {
   const row = sub as Subscription & {
     productId?: string; subscriptionProductId?: string; product?: { id?: string }; isFrozen?: boolean;
   };
-  if (row.status !== "NEW" || row.holdUntil || row.isFrozen ||
+  if ((row.status !== "NEW" && row.status !== "ACTIVE") ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(row.subscriptionId)) return false;
   const ids = [row.productId, row.subscriptionProductId, row.product?.id].filter(Boolean);
   return ids.length ? ids.includes(RESIDENCY_PRODUCT_ID)
@@ -38,13 +38,13 @@ export function paidResidencyDisplay(id: string, value: unknown, now: number): R
 }
 
 export function subscriptionView(sub: Subscription, display?: ResidencyDisplay) {
-  if (sub.status === "NEW" && display) {
-    if (display.state === "active") {
+  if ((sub.status === "NEW" || sub.status === "ACTIVE") && display) {
+    if (display.state === "active" && !sub.holdUntil && !(sub as Subscription & { isFrozen?: boolean }).isFrozen) {
       // The shared validity formatter reads a calendar date. Use Moscow time for both fields.
       const expiration = new Date(Date.parse(display.to) + 3 * 3600000).toISOString().slice(0, 10);
       return { active: true, label: "Активен", activation: display.from, expiration };
     }
-    return { active: false, label: display.state === "checking" ? "Проверяем оплату…" : "Статус не подтверждён",
+    return { active: false, label: display.state === "checking" ? "Проверяем скидку…" : "Скидка не подтверждена",
       activation: null, expiration: null };
   }
   const active = sub.status === "ACTIVE";

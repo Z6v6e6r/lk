@@ -51,7 +51,7 @@ export function useResidencyDisplay(owner: string | undefined, rows: Subscriptio
           timer = window.setTimeout(() => {
             update(checking);
             void refresh();
-          }, Math.min(300000, Date.parse(value.to) - Date.now()));
+          }, Math.min(90000, Date.parse(value.to) - Date.now()));
         } else if (attempt < 2) {
           timer = window.setTimeout(() => void refresh(attempt + 1), attempt ? 30000 : 5000);
         }

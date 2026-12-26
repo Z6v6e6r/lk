@@ -1,3 +1,4 @@
+import type { SubscriptionPricePreview } from "./subscriptionPricePreview";
 import { RESIDENCY_PRODUCT_ID } from "../../residency/residencyPurchase.ts";
 import type { Subscription } from "../../utils/apiClient";
 
@@ -67,4 +68,25 @@ export async function includeResidencyGameSubscriptions(
   });
   // Preserve ordinary choices within the existing quote batch limit.
   return [...existing, ...extra.slice(0, extraCapacity)];
+}
+
+/** Only a complete server quote may distinguish overlapping purchases from an expired term. */
+export function soleResidencyForGame(
+  options: { subscriptionId: string; residencyGameCandidate?: boolean }[],
+  quotes: Record<string, SubscriptionPricePreview>,
+  share: number | null,
+): string | null {
+  if (options.length < 2 || !share || !Number.isFinite(share)) return null;
+  let selected: string | null = null;
+  for (const { subscriptionId, residencyGameCandidate } of options) {
+    const quote = quotes[subscriptionId];
+    if (!residencyGameCandidate || !quote) return null;
+    if (quote.state === "unavailable" && quote.outsideTerm) continue;
+    if (selected || quote.state !== "available" || quote.confirmedSubscriptionId !== subscriptionId
+      || (quote.appliedSubscriptionProductId != null && quote.appliedSubscriptionProductId !== RESIDENCY_PRODUCT_ID)
+      || !quote.discounted || quote.amountMinor == null || quote.amountMinor <= 0
+      || quote.amountMinor >= Math.round(share * 100)) return null;
+    selected = subscriptionId;
+  }
+  return selected;
 }

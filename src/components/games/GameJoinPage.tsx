@@ -2397,7 +2397,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
               && splitSubscriptionOptions.length > 0 && (
-              <JoinSubscriptionOptions options={splitSubscriptionOptions} preview={joinPricePreview}
+              <JoinSubscriptionOptions options={splitSubscriptionOptions} preview={joinPricePreview} share={splitShareAmount}
                 disabled={!canPrimaryAction} shareLabel={`1/${splitShareCount}`}
                 onRefresh={() => { void loadSplitSubscriptionOptions().then(joinPricePreview.refresh); }}
                 onJoin={id => { void submitDecision("join", "subscription", id); }} />

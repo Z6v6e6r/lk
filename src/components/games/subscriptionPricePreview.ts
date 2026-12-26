@@ -71,6 +71,7 @@ export type SubscriptionPricePreview = {
   paidMinutes: number;
   discounted: boolean;
   confirmedSubscriptionId?: string;
+  outsideTerm?: true;
   appliedSubscriptionProductId?: string;
 };
 
@@ -147,9 +148,10 @@ export function subscriptionPricePreview(input: PreviewInput): SubscriptionPrice
     if (quotes.every(q => q.reasonCode === "RESIDENCY_BOOKING_PAYMENT_PROOF_CONFLICT")) {
       return empty("unavailable", "Не удалось подтвердить оплату Резидентства");
     }
-    return empty("unavailable", quotes.every(q => q.reasonCode === "SUBSCRIPTION_DATE_NOT_COVERED")
-      ? subscriptionTermMessage
-      : "Подписка недоступна для этого времени");
+    if (quotes.length && quotes.every(q => q.reasonCode === "SUBSCRIPTION_DATE_NOT_COVERED")) {
+      return { ...empty("unavailable", subscriptionTermMessage), outsideTerm: true };
+    }
+    return empty("unavailable", "Подписка недоступна для этого времени");
   }
   const best = [...available].sort((a, b) => a.amountMinor! - b.amountMinor!
     || a.subscriptionId.localeCompare(b.subscriptionId))[0];

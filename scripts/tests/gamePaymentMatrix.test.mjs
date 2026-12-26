@@ -166,3 +166,17 @@ test("personal offers compare the actual share, including server rounding, witho
   assert.equal(gameOffers(check, 1250, 60, true).length, 0);
   assert.match(render(GameOfferAction, { selected: "subscription", offers: [], check }), /disabled/);
 });
+
+test("JOIN preselects the only covered Residency and still requires the buyer to confirm payment", () => {
+  const options = ["old", "renewal"].map(subscriptionId => ({ ...prices.options[2], subscriptionId }));
+  const renewal = { state: "available", confirmedSubscriptionId: "renewal", amountMinor: 87500,
+    basePriceMinor: 125000, discounted: true, paidMinutes: 60 };
+  const renderChoice = old => render(JoinPaymentMatrix, { options, duration: 60, share: 1250,
+    preview: { bySubscriptionId: { old, renewal } } });
+  const html = renderChoice({ state: "unavailable", outsideTerm: true, amountMinor: null });
+  assert.equal(html.match(/checked=""/g)?.length, 1);
+  assert.match(html, /matrix-confirm[^>]*>Оплатить 875 ₽/);
+  assert.doesNotMatch(html, /Разовое участие/);
+  assert.doesNotMatch(renderChoice({ ...renewal, confirmedSubscriptionId: "old" }), /checked=""/);
+  assert.doesNotMatch(renderChoice({ state: "unavailable" }), /checked=""/);
+});

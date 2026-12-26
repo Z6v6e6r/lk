@@ -11,12 +11,13 @@ const proof = { state: "ACTIVE", productId: RESIDENCY_PRODUCT_ID, clientSubscrip
   activeFrom: "2026-12-01T22:00:00.000Z", activeTo: "2026-12-31T22:00:00.000Z", checkedAt: "2026-12-01T22:00:01.000Z" };
 const now = Date.parse(proof.checkedAt);
 
-test("only NEW residency candidates need payment evidence, including a late name lookup", () => {
+test("NEW and ACTIVE residency candidates need booking evidence, including a late name lookup", () => {
   assert.ok(needsResidencyCheck(row));
   assert.ok(needsResidencyCheck({ ...row, name: null }, "Резидентство"));
   assert.equal(needsResidencyCheck({ ...row, name: "Теннис" }), false);
-  for (const patch of [{ holdUntil: proof.activeTo }, { isFrozen: true }, { subscriptionId: "bad" },
-    { productId: "another" }, ...["ACTIVE", "HOLD", "EXPIRED", "REFUNDED"].map(status => ({ status }))]) {
+  assert.ok(needsResidencyCheck({ ...row, status: "ACTIVE" }));
+  for (const patch of [{ subscriptionId: "bad" },
+    { productId: "another" }, ...["HOLD", "EXPIRED", "REFUNDED"].map(status => ({ status }))]) {
     assert.equal(needsResidencyCheck({ ...row, ...patch }), false);
   }
 });
@@ -42,4 +43,15 @@ test("never promote on stale, mismatched, missing, expired or future evidence", 
   assert.equal(paidResidencyDisplay(id, null, now).state, "unknown");
   const end = Date.parse(proof.activeTo);
   assert.equal(paidResidencyDisplay(id, { ...proof, checkedAt: new Date(end - 1).toISOString() }, end).state, "unknown");
+});
+
+test("Viva ACTIVE, frozen and held cards cannot override booking readiness", () => {
+  const active = { ...row, status: "ACTIVE" };
+  const display = paidResidencyDisplay(id, proof, now);
+  assert.equal(subscriptionView(active, { state: "unknown" }).active, false);
+  assert.equal(subscriptionView(active, { state: "checking" }).active, false);
+  assert.equal(subscriptionView(active, display).active, true);
+  for (const patch of [{ holdUntil: proof.activeTo }, { isFrozen: true }]) {
+    assert.equal(subscriptionView({ ...active, ...patch }, display).active, false);
+  }
 });
