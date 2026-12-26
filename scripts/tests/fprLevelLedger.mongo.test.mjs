@@ -4,14 +4,20 @@ import crypto from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { ratingFixture } from './helpers/fprRatingFixture.ts';
 import { fprProjection, applyFprCommand } from '../../src/components/tournaments/fpr6x25.ts';
-import { loadFprLevelContext, buildFprPlayerPlan, applyFprPlayerPlan, processFprProjectionOutbox, processFprLevelLedger, projectFprLevelResults, fprLevelHash } from '../lib/fprLevelLedger.mjs';
+import { quarantineExpiredFprSends, loadFprLevelContext, buildFprPlayerPlan, applyFprPlayerPlan, processFprProjectionOutbox, processFprLevelLedger, projectFprLevelResults, fprLevelHash } from '../lib/fprLevelLedger.mjs';
 import { readFprLevelIdentityHistory } from '../lib/fprLevelIdentity.mjs';
 import { loadIdentityEvents } from '../game_result_rating_worker.mjs';
 import { replayPlayerRatingEvents } from '../../src/services/player-rating/ledger.ts';
-import { loadEventsForIdentity, projectIdentityState, processTournamentLedger, processTournamentRatingLedgers } from '../rating_worker.mjs';
+import { processProjectionOutbox, projectionBudgetAvailable, loadEventsForIdentity, projectIdentityState, processTournamentLedger, processTournamentRatingLedgers } from '../rating_worker.mjs';
 const uri = process.env.FPR_LEVEL_TEST_MONGO_URI;
 const now = '2026-11-05T10:00:00.000Z';
 const config = { enabled: true, unratedStartLevel: 1 };
+
+test('projection budget reserves time to finish a request and persist results', () => {
+  assert.equal(projectionBudgetAvailable(659999, 720000), true);
+  assert.equal(projectionBudgetAvailable(660000, 720000), false);
+  assert.equal(projectionBudgetAvailable(0, 1000), false);
+});
 
 test('incremental FPR applies actual writes under lock and reuses a settled read-only scan',
   { skip: uri ? false : 'Run scripts/run_fpr_level_mongo_tests.mjs', timeout: 60000 }, async () => {
@@ -53,8 +59,27 @@ test('incremental FPR applies actual writes under lock and reuses a settled read
         ...fprProjection(state, { sourceExerciseId: state.communityRating.sourceExerciseId }),
       });
 
+      const box = db.collection('rating_projection_outbox');
+      const interrupted = { _id: 'lost-ack', clientId: state.players[0].id, fprProjection: true, status: 'SENDING',
+        attempts: 30, projectionLeaseOwner: 'old-worker', projectionLeaseUntil: '2020-01-01T00:00:00.000Z' };
+      await box.insertOne(interrupted);
+      await assert.rejects(processTournamentRatingLedgers(observed, client, { ...options, dryRun: true }, withDataLock),
+        /FPR_LEVEL_PROJECTION_IN_FLIGHT/);
+      assert.deepEqual(writes, []);
+      phases.length = 0;
+      const active = { ...interrupted, projectionLeaseUntil: '2099-01-01T00:00:00.000Z' };
+      await box.replaceOne({ _id: active._id }, active);
+      await assert.rejects(processTournamentRatingLedgers(observed, client, options, withDataLock), /FPR_LEVEL_PROJECTION_IN_FLIGHT/);
+      assert.deepEqual(await box.findOne({ _id: active._id }), active);
+      await box.replaceOne({ _id: active._id }, interrupted);
+      phases.length = 0;
       const applied = await processTournamentRatingLedgers(observed, client, options, withDataLock);
       assert.deepEqual(phases, [false, true]);
+      assert.equal(applied.fprLedger.quarantined, 1);
+      const held = await box.findOne({ _id: interrupted._id });
+      assert.equal(held.status, 'RECONCILE_REQUIRED');
+      assert.equal(held.attempts, 30);
+      assert.equal(held.projectionLeaseOwner, interrupted.projectionLeaseOwner);
       assert.ok(applied.fprLedger.events > 0);
       const events = await db.collection('rating_events').countDocuments();
       assert.equal(applied.fprLedger.events, events);
@@ -66,6 +91,42 @@ test('incremental FPR applies actual writes under lock and reuses a settled read
       assert.deepEqual(phases, [false]);
       assert.deepEqual(writes, []);
       assert.equal(settled.fprLedger.events, 0);
+      assert.equal(settled.fprLedger.quarantined, 0);
+      assert.deepEqual(await box.findOne({ _id: interrupted._id }), held);
+      const before = await box.find().toArray();
+      let budget = true;
+      const stopped = await processFprProjectionOutbox(db, 'invalid', now, false,
+        work => { budget = false; return work(); }, () => budget);
+      assert.ok(stopped.budgetExhausted);
+      assert.deepEqual(await box.find().toArray(), before);
+      const originalFetch = globalThis.fetch;
+      let calls = 0;
+      try {
+        await box.insertMany(['normal1','normal2'].map(_id => ({ _id, payload: {}, status: 'PENDING', attempts: 0, nextAttemptAt: now })));
+        globalThis.fetch = async () => { calls++; return new Response('denied', { status: 401 }); };
+        const down = await processFprProjectionOutbox(db, 'invalid', now, false);
+        assert.equal(down.endpointUnavailable, true);
+        assert.equal(down.failed, 1);
+        assert.equal((await processProjectionOutbox(db, 'invalid', now, false, undefined, down.endpointUnavailable)).scanned, 0);
+        assert.equal(calls, 1);
+        globalThis.fetch = async (_url, init) => { calls++; assert.ok(init.signal); throw Error('timeout'); };
+        const lost = await processProjectionOutbox(db, 'invalid', now, false);
+        assert.equal(lost.quarantined, 1);
+        assert.equal(calls, 2);
+        assert.equal(await box.countDocuments({ fprProjection: { $ne: true }, status: 'PENDING' }), 1);
+        assert.equal((await processProjectionOutbox(db, 'invalid', now, true)).scanned, 1);
+      } finally { globalThis.fetch = originalFetch; }
+      await box.insertMany([{ ...interrupted, _id: 'foreign', fprProjection: false },
+        { ...interrupted, _id: 'broken', projectionLeaseUntil: '2000' },
+        { ...interrupted, _id: 'racing', attempts: 1 }]);
+      const race = { collection: () => ({ find: box.find.bind(box), updateOne: async (filter, update) => {
+        await box.updateOne({ _id: 'racing' }, { $set: { projectionLeaseOwner: 'other' } });
+        return box.updateOne(filter, update);
+      } }) };
+      assert.equal(await quarantineExpiredFprSends(race, now), 0);
+      assert.equal(await box.countDocuments({ status: 'SENDING' }), 3);
+      await box.updateMany({status:'PENDING'}, { $set: {status:'SUPERSEDED'} });
+      assert.equal((await processFprProjectionOutbox(db, 'invalid', now, false)).scanned, 0);
       assert.equal(settled.fprLedger.resultsProjection.updated, 0);
       assert.equal(await db.collection('rating_events').countDocuments(), events);
     } finally {
@@ -203,7 +264,10 @@ test('isolated replica-set: atomic apply, retry, CAS drift, rollback, later game
         { ok: true, projectionStatus: 'SYNCED', clientId: 'wrong', levelNumeric: latest.toFixed(5) }]) {
         globalThis.fetch = async () => new Response(JSON.stringify(ack), { status: 200 });
         assert.equal((await processFprProjectionOutbox(db, 'http://127.0.0.1/synthetic', now, false)).synced, 0);
-        await db.collection('rating_projection_outbox').updateMany({ fprProjection: true, status: 'FAILED_RETRYABLE' }, { $set: { nextAttemptAt: now } });
+        const status = ack.ok ? 'RECONCILE_REQUIRED' : 'FAILED_RETRYABLE';
+        const reset = await db.collection('rating_projection_outbox').updateOne({ fprProjection: true, status,
+          'payload.nextRating': latest }, { $set: { status: 'PENDING', nextAttemptAt: now } });
+        assert.equal(reset.matchedCount, 1);
       }
       globalThis.fetch = async (_url, options) => {
         const payload = JSON.parse(options.body);
@@ -224,6 +288,17 @@ test('isolated replica-set: atomic apply, retry, CAS drift, rollback, later game
         return work();
       });
       assert.equal(rowLocks, 1);assert.equal(skipSuperseded.synced, 0);assert.equal(sends, 1);
+      // A transport failure can occur after the provider has accepted the POST.
+      {
+        const box = db.collection('rating_projection_outbox');
+        const latestRow = await box.findOne({ clientId: 'p0', 'payload.nextRating': latest });
+        await box.updateOne({ _id: latestRow._id }, { $set: { status: 'PENDING', nextAttemptAt: now } });
+        globalThis.fetch = async () => { sends++; throw new Error('lost ACK'); };
+        assert.equal((await processFprProjectionOutbox(db, 'http://127.0.0.1/synthetic', now, false)).quarantined, 1);
+        assert.equal((await box.findOne({ _id: latestRow._id })).status, 'RECONCILE_REQUIRED');
+        assert.equal((await processFprProjectionOutbox(db, 'http://127.0.0.1/synthetic', now, false)).scanned, 0);
+        assert.equal(sends, 2);
+      }
       const compatibility = await db.collection('player_ratings').findOne({ clientId: 'p0' });
       assert.equal(compatibility.ratingNumeric, after.ratingNumeric);
 

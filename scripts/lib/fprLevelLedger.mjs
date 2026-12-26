@@ -390,21 +390,36 @@ export async function processFprLevelLedger(db, client, { context, config, nowIs
   return totals;
 }
 
+// The caller holds the rating data lock. A lost ACK is not permission to
+// repeat a POST. Preserve the lease and payload for independent reconciliation.
+export async function quarantineExpiredFprSends(db, nowIso) {
+  const box = db.collection('rating_projection_outbox');
+  const expired = await box.find({ fprProjection: true, status: 'SENDING',
+    projectionLeaseUntil: { $lte: nowIso } }, { maxTimeMS: 10000 }).toArray();
+  let quarantined = 0;
+  for (const row of expired) {
+    const until = row.projectionLeaseUntil;
+    if (typeof until !== 'string' || !Number.isFinite(Date.parse(until)) || new Date(until).toISOString() !== until
+      || typeof row.projectionLeaseOwner !== 'string' || !row.projectionLeaseOwner.trim()) continue;
+    const result = await box.updateOne(exact(row), { $set: { status: 'RECONCILE_REQUIRED',
+      lastError: 'FPR_LEVEL_SEND_OUTCOME_UNKNOWN', updatedAt: nowIso } });
+    quarantined += result.modifiedCount;
+  }
+  if (quarantined) console.error(JSON.stringify({ event: 'fpr_projection_reconciliation_required', quarantined }));
+  return quarantined;
+}
+
 /** FPR projections are isolated from the legacy blind dispatcher and always use current canonical values. */
-export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work()) {
-  const rows = await db.collection('rating_projection_outbox').find({ fprProjection: true, attempts: { $lt: 30 }, $or: [
-    { status: { $in: ['PENDING', 'FAILED_RETRYABLE'] }, nextAttemptAt: { $lte: nowIso } },
-    { status: 'SENDING', projectionLeaseUntil: { $lte: nowIso } },
-  ] })
+export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work(), canStart = () => true) {
+  const due = { fprProjection: true, attempts: { $lt: 30 },
+    status: { $in: ['PENDING', 'FAILED_RETRYABLE'] }, nextAttemptAt: { $lte: nowIso } };
+  const rows = await db.collection('rating_projection_outbox').find(due)
     .sort({ createdAt: 1 }).limit(200).toArray();
   const result = { scanned: rows.length, synced: 0, superseded: 0, failed: 0 };
   if (dryRun) return result;
-  for (const candidate of rows) await withRowLock(async () => {
+  const processCandidate = async candidate => {
     // The previous row's send may have allowed a roster initialization to supersede this one.
-    const row = await db.collection('rating_projection_outbox').findOne({ _id: candidate._id, $or: [
-      { status: { $in: ['PENDING', 'FAILED_RETRYABLE'] }, nextAttemptAt: { $lte: nowIso } },
-      { status: 'SENDING', projectionLeaseUntil: { $lte: nowIso } },
-    ] });
+    const row = await db.collection('rating_projection_outbox').findOne({ _id: candidate._id, ...due });
     if (!row) return;
     const states = await db.collection('player_rating_state').find({ clientId: row.clientId }).limit(3).toArray();
     if (states.length !== 1) throw new Error('FPR_LEVEL_PROJECTION_IDENTITY_CONFLICT');
@@ -415,12 +430,13 @@ export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryR
       await db.collection('rating_projection_outbox').updateOne({ _id: next.id }, { $setOnInsert: next }, { upsert: true });
       result.superseded++; return;
     }
+    if (!canStart()) { result.budgetExhausted = true; return; }
     const leaseOwner = crypto.randomUUID();
-    const claim = await db.collection('rating_projection_outbox').updateOne({ _id: row._id, status: row.status,
-      ...(row.status === 'SENDING' ? { projectionLeaseOwner: row.projectionLeaseOwner, projectionLeaseUntil: row.projectionLeaseUntil } : {}) },
+    const claim = await db.collection('rating_projection_outbox').updateOne(exact(row),
     { $set: { status: 'SENDING', projectionLeaseOwner: leaseOwner, projectionLeaseUntil: new Date(Date.now() + 60000).toISOString() }, $inc: { attempts: 1 } });
     if (claim.modifiedCount !== 1) return;
     const owned = { _id: row._id, status: 'SENDING', projectionLeaseOwner: leaseOwner };
+    let unconfirmedSend = false;
     try {
       const beforeSend = await db.collection('player_rating_state').findOne({ _id: state._id });
       if (!beforeSend || canonicalFingerprint(beforeSend) !== row.canonicalFingerprint) {
@@ -430,10 +446,18 @@ export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryR
           $unset: { projectionLeaseOwner: '', projectionLeaseUntil: '' } });
         result.superseded++; return;
       }
+      unconfirmedSend = true;
       const response = await fetch(projectionUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(row.payload), signal: AbortSignal.timeout(20000) });
+      if ([401, 403, 429].includes(response.status)) {
+        result.endpointUnavailable = true;
+        unconfirmedSend = false;
+        throw new Error(`FPR_LEVEL_PROJECTION_UNCONFIRMED_${response.status}`);
+      }
       const body = await response.json();
       if (!response.ok || body?.ok !== true || body?.projectionStatus !== 'SYNCED' || body?.clientId !== state.clientId
         || !Number.isFinite(Number(body.levelNumeric)) || Math.abs(Number(body.levelNumeric) - state.ratingNumeric) > 0.000001) {
+        // Keep the existing retry policy for explicit negative responses.
+        unconfirmedSend = response.status >= 500 || (response.ok && body?.ok !== false);
         throw new Error(`FPR_LEVEL_PROJECTION_UNCONFIRMED_${response.status}`);
       }
       const latest = await db.collection('player_rating_state').findOne({ _id: state._id });
@@ -448,10 +472,26 @@ export async function processFprProjectionOutbox(db, projectionUrl, nowIso, dryR
         $unset: { projectionLeaseOwner: '', projectionLeaseUntil: '' } });
       result.synced++;
     } catch (error) {
+      if (unconfirmedSend) {
+        result.endpointUnavailable = true;
+        const held = await db.collection('rating_projection_outbox').updateOne(owned, { $set: {
+          status: 'RECONCILE_REQUIRED', lastError: 'FPR_LEVEL_SEND_OUTCOME_UNKNOWN', updatedAt: new Date().toISOString(),
+        } });
+        if (held.modifiedCount) {
+          result.quarantined = (result.quarantined || 0) + 1;
+          console.error(JSON.stringify({ event: 'fpr_projection_reconciliation_required', quarantined: 1 }));
+        }
+        return;
+      }
       await db.collection('rating_projection_outbox').updateOne(owned, { $set: { status: 'FAILED_RETRYABLE', lastError: String(error.message).slice(0, 100),
         nextAttemptAt: new Date(Date.parse(nowIso) + 600000).toISOString(), updatedAt: nowIso }, $unset: { projectionLeaseOwner: '', projectionLeaseUntil: '' } });
       result.failed++;
     }
-  });
+  };
+  for (const candidate of rows) {
+    if (!canStart()) { result.budgetExhausted = true; break; }
+    await withRowLock(() => processCandidate(candidate));
+    if (result.endpointUnavailable) break;
+  }
   return result;
 }

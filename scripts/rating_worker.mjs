@@ -3,7 +3,7 @@ import { createTimeForFriendsLeagueSourceVerifier, rotateLeagueVerificationOrder
 import { runRatingTransaction } from "./lib/ratingTransaction.mjs";
 import { recoverStationMessageOutbox } from './lib/stationMessageOwner.mjs';
 import { processCommunityPolicies } from './lib/communityPolicyProjection.mjs';
-import { fprLevelHash, readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, processFprProjectionOutbox } from './lib/fprLevelLedger.mjs';
+import { fprLevelHash, readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, processFprProjectionOutbox, quarantineExpiredFprSends } from './lib/fprLevelLedger.mjs';
 import { readFprLevelIdentityHistory } from "./lib/fprLevelIdentity.mjs";
 import { withRatingDataLock } from "./lib/ratingDataLock.mjs";
 import crypto from "node:crypto";
@@ -41,7 +41,7 @@ import {
   getTournamentRatingExclusion,
   planTournamentRatingAnnulment,
 } from "../src/services/player-rating/tournamentExclusions.ts";
-import { resolveRatingWorkerMongoSocketTimeoutMs } from "./lib/ratingWorkerChildProcess.mjs";
+import { resolveRatingWorkerMongoSocketTimeoutMs, resolveRatingWorkerChildTimeoutMs } from "./lib/ratingWorkerChildProcess.mjs";
 import {
   buildTimeForFriendsAutoEnrollmentMutation,
   planTimeForFriendsAutoEnrollment,
@@ -746,6 +746,7 @@ export async function processTournamentRatingLedgers(db, client, options, withDa
   }
 
   return withDataLock(async () => {
+    const quarantined = config.enabled && !dryRun ? await quarantineExpiredFprSends(db, new Date().toISOString()) : 0;
     const context = await loadFprLevelContext(db, config);
     const ledger = await processTournamentLedger(db, {
       sinceIso, notBeforeIso, nowIso, dryRun, excludedTournamentIds: context.protectedIds,
@@ -760,7 +761,7 @@ export async function processTournamentRatingLedgers(db, client, options, withDa
     const fprLedger = reuseNoOp
       ? noOpPreview.result
       : await processFprLevelLedger(db, client, { context, config, nowIso, dryRun });
-    return { ledger, fprLedger };
+    return { ledger, fprLedger: { ...fprLedger, quarantined } };
   });
 }
 
@@ -1217,7 +1218,16 @@ async function recalculateCommunities(db, communityIds, nowIso, dryRun) {
   };
 }
 
-async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work()) {
+// Include time already spent calculating ratings. Reserve a request timeout,
+// the result write and the job watermark before the parent kills the child.
+export function projectionBudgetAvailable(elapsedMs = process.uptime() * 1000, timeoutMs = resolveRatingWorkerChildTimeoutMs()) {
+  return elapsedMs + 60000 < timeoutMs;
+}
+
+export async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRowLock = work => work(), endpointUnavailable = false) {
+  // Both queues POST to the same endpoint. Do not spend the remaining
+  // watchdog budget on more requests when the first queue found it down.
+  if (endpointUnavailable) return { scanned: 0, synced: 0, failed: 0, endpointUnavailable: true };
   const rows = await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).find({
     fprProjection: { $ne: true },
     status: { $in: ["PENDING", "FAILED_RETRYABLE"] },
@@ -1226,27 +1236,42 @@ async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRo
   }).sort({ createdAt: 1 }).limit(100).toArray();
   const result = { scanned: rows.length, synced: 0, failed: 0 };
   if (dryRun) return result;
-  for (const candidate of rows) await withRowLock(async () => {
+  const processCandidate = async candidate => {
     // A roster bootstrap may have superseded this row while another was sent.
     const row = await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).findOne({
       _id: candidate._id, status: { $in: ["PENDING", "FAILED_RETRYABLE"] },
     });
     if (!row) return;
+    if (!projectionBudgetAvailable()) { result.budgetExhausted = true; return; }
     const attemptAt = new Date().toISOString();
+    let unknown = true;
     try {
       const response = await fetch(projectionUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(row.payload),
+        signal: AbortSignal.timeout(20000),
       });
-      const raw = await response.text();
-      if (!response.ok) throw new Error(`HTTP ${response.status}: ${raw.slice(0, 200)}`);
+      if ([401, 403, 429].includes(response.status)) result.endpointUnavailable = true;
+      if (!response.ok) unknown = response.status >= 500;
+      await response.text();
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
         { _id: row._id },
         { $set: { status: "SYNCED", syncedAt: attemptAt, updatedAt: attemptAt, lastHttpStatus: response.status }, $inc: { attempts: 1 } },
       );
       result.synced += 1;
     } catch (error) {
+      if (unknown) {
+        result.endpointUnavailable = true;
+        const held = await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
+          { _id: row._id, status: row.status, fprProjection: { $ne: true } },
+          { $set: { status: "RECONCILE_REQUIRED", lastError: "LEVEL_SEND_OUTCOME_UNKNOWN", lastAttemptAt: attemptAt,
+            updatedAt: attemptAt }, $inc: { attempts: 1 } },
+        );
+        result.quarantined = held.modifiedCount;
+        return;
+      }
       const nextAttemptAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
       await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
         { _id: row._id },
@@ -1254,7 +1279,12 @@ async function processProjectionOutbox(db, projectionUrl, nowIso, dryRun, withRo
       );
       result.failed += 1;
     }
-  });
+  };
+  for (const candidate of rows) {
+    if (!projectionBudgetAvailable()) { result.budgetExhausted = true; break; }
+    await withRowLock(() => processCandidate(candidate));
+    if (result.endpointUnavailable) break;
+  }
   return result;
 }
 
@@ -1382,8 +1412,9 @@ async function runWorker() {
     const uniqueCommunityIds = unique(communityIds);
     const community = await recalculateCommunities(db, uniqueCommunityIds, startedAt, dryRun);
     const fprVivaProjection = fprConfig.dispatchEnabled
-      ? await processFprProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock) : { enabled: false };
-    const vivaProjection = await processProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock);
+      ? await processFprProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock,
+        () => projectionBudgetAvailable(process.uptime() * 1000 + 30000)) : { enabled: false };
+    const vivaProjection = await processProjectionOutbox(db, projectionUrl, startedAt, dryRun, withDataLock, fprVivaProjection.endpointUnavailable);
     const finishedAt = new Date().toISOString();
     const summary = {
       ok: true,
