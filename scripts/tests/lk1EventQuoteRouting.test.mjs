@@ -151,6 +151,8 @@ test('a refused event tariff names the sub-condition and the observed shape', ()
     { name: 'trial price only', msg: { statusCode: 200, method: 'GET', url: tariffUrl, payload: { content: [{ id: 'p1', productType: 'SERVICE', trialCost: BASE }] } }, stage: 'product_amount' },
     { name: 'broken trial price', msg: { statusCode: 200, method: 'GET', url: tariffUrl, payload: { content: [{ id: 'p1', productType: 'SERVICE', cost: BASE, trialCost: -1 }] } }, stage: 'product_trial_amount' },
     { name: 'event id', msg: { statusCode: 200, method: 'GET', url: tariffUrl, payload: { content: [{ id: 'p1', productType: 'SERVICE', cost: BASE, exerciseId: 'other' }] } }, stage: 'product_identity' },
+    { name: 'excessive base despite cheap trial', msg: { statusCode: 200, method: 'GET', url: tariffUrl,
+      payload: [{ id: 'p1', productType: 'SERVICE', cost: 1_000_001, trialCost: 1 }] }, stage: 'amount_ceiling' },
   ];
   for (const item of cases) {
     const ctx = baseCtx({ step: 'groupTariff' });

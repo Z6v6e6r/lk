@@ -70,7 +70,7 @@ function payment(percent = 50, base = 550000) {
 }
 
 test('group payment uses the exact event service and rule percentage without a visit product', () => {
-  for (const [percent, base, expected] of [[50, 550000, 275000], [10, 550000, 495000], [33, 550001, 368501], [0, 550000, 550000]]) {
+  for (const [percent, base, expected] of [[50, 1_000_000, 500_000], [50, 550000, 275000], [10, 550000, 495000], [33, 550001, 368501], [0, 550000, 550000]]) {
     const { ctx, payload } = payment(percent, base);
     assert.deepEqual(payload.products, [{ id: productId, type: 'SERVICE', count: 1,
       bookingIds: [ctx.confirmedBookingId], customAmount: null, discount: base - expected }]);
