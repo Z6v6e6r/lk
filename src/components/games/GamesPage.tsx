@@ -7595,10 +7595,11 @@ export default function GamesPage({
       setSelectedSplitSubscriptionId(null);
       return;
     }
-    setSelectedSplitSubscriptionId((current) => resolveSplitSubscriptionSelectionId(
-      splitSubscriptionPaymentOptions,
-      current,
-    ));
+    setSelectedSplitSubscriptionId((current) => {
+      // Only a verified matchingResidency above may select a discount without a click.
+      if (!current && splitSubscriptionPaymentOptions.some(option => option.residencyGameCandidate)) return null;
+      return resolveSplitSubscriptionSelectionId(splitSubscriptionPaymentOptions, current);
+    });
   }, [splitHasSubscriptionPaymentOptions, splitSubscriptionPaymentOptions, matchingResidency, loadingPay, gameCreationPending]);
   useEffect(() => {
     if (paymentMode === "split" && !splitPaymentAvailable) {
@@ -18928,6 +18929,10 @@ export default function GamesPage({
                 ? (
                   <div className="game-split-subscription-options">
                     <div className="game-split-subscription-title">Выберите абонемент для списания</div>
+                    {splitPaymentAvailabilityLabelIsError && !gameCreationPending && (
+                      <button type="button" className="game-summary-edit-button" disabled={loadingPay || splitSubscriptionsLoading}
+                        onClick={() => { void loadSplitSubscriptions(); }}>Проверить снова</button>
+                    )}
                     {splitSubscriptionPaymentOptions.map((option) => (
                       <button
                         key={option.subscriptionId}
@@ -18939,6 +18944,7 @@ export default function GamesPage({
                         disabled={!canProceedToPayment
                           || loadingPay
                           || splitSubscriptionsLoading
+                          || (!gameCreationPending && splitPaymentAvailabilityLabelIsError)
                           || publicSplitPricePreview.bySubscriptionId[option.subscriptionId]?.outsideTerm
                           || subscriptionUsageShadow.busy}
                       >

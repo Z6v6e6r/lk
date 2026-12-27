@@ -200,14 +200,14 @@ export function findExplicitSplitSubscriptionById<T extends Pick<Subscription, "
   )) ?? null;
 }
 
-export function resolveSplitSubscriptionSelectionId<T extends Pick<Subscription, "subscriptionId"> & { residencyGameCandidate?: boolean }>(
+export function resolveSplitSubscriptionSelectionId<T extends Pick<Subscription, "subscriptionId">>(
   subscriptions: T[],
   currentSelectionId: string | null | undefined,
 ): string | null {
   const current = findExplicitSplitSubscriptionById(subscriptions, currentSelectionId);
   if (current) return String(current.subscriptionId || "").trim() || null;
   if (normalizeComparableId(currentSelectionId)) return null;
-  if (subscriptions.length !== 1 || subscriptions[0].residencyGameCandidate) return null;
+  if (subscriptions.length !== 1) return null;
   return String(subscriptions[0]?.subscriptionId || "").trim() || null;
 }
 
