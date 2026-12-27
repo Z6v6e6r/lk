@@ -861,13 +861,59 @@
   font-weight: 800;
 }
 
-.rating-breakdown-layout .rating-points-entry {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 0;
+.rating-points-layout {
+  font: 400 14px/1.35 "Inter Display", Inter, sans-serif;
+}
+
+.rating-points-layout .rating-breakdown-card-title,
+.rating-points-table caption {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.rating-points-layout p {
+  margin: 8px 0 0;
+}
+
+.rating-points-progress-note,
+.rating-points-table th {
+  font-size: 13px;
+  color: #565870;
+}
+
+.rating-points-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.rating-points-table th {
+  font-weight: 500;
+  text-align: left;
+}
+
+.rating-points-table :is(th, td) {
+  padding: 7px 2px;
+}
+
+.rating-points-table tbody tr {
   border-top: 1px solid #e6e7ea;
+}
+
+.rating-points-table :is(th, td):nth-child(2) {
+  text-align: center;
+}
+
+.rating-points-table :is(th, td):last-child:not(:only-child) {
+  text-align: right;
+}
+
+.rating-points-table tbody + tbody {
+  color: #67697e;
 }
 
 .rating-breakdown-layout progress {

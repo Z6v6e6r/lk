@@ -318,9 +318,9 @@ export function RatingBreakdownPage({
   if (payload.calculationVersion === POINTS_VERSION && metrics.monthlyPoints) {
     const { wins, results, bonus } = metrics.monthlyPoints;
     const goal = results.length < 4 ? 4 : 8;
-    const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: "Europe/Moscow" });
+    const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
     return (
-      <div className="rating-breakdown-layout">
+      <div className="rating-breakdown-layout rating-points-layout">
         <header className="rating-breakdown-topbar">
           <button type="button" className="rating-breakdown-icon-button" aria-label="Назад" onClick={onBack}><BackIcon /></button>
           <h1 className="rating-breakdown-title">Очки за месяц</h1>
@@ -332,20 +332,38 @@ export function RatingBreakdownPage({
           <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>
           <p>Бонус за участие +{bonus}</p>
           <progress aria-label="Участия до бонуса" value={Math.min(goal, results.length)} max={goal} />
-          <p className="rating-breakdown-note">{results.length >= 8 ? "Оба бонуса получены" :
+          <p className="rating-points-progress-note">{results.length >= 8 ? "Оба бонуса получены" :
             "До бонуса +150 осталось сыграть " + (goal - results.length) + " из " + goal}</p>
         </section>
         <section className="rating-breakdown-card">
-          <h2 className="rating-breakdown-card-title">Результаты турниров</h2>
-          {results.map((r, i) => (
-            <div className="rating-points-entry" key={i}>
-              <div>{day.format(r.start)} · {r.place} место
-                <div className="rating-breakdown-note">150 + {r.points - r.diff - 150} за место {r.diff < 0 ? "−" : "+"} {Math.abs(r.diff)} разницы</div>
-                {!r.counted && <small>Вне лучших шести</small>}
-              </div>
-              <strong>{r.counted ? r.points : <s>{r.points}</s>}</strong>
-            </div>
-          ))}
+          <table className="rating-points-table">
+            <caption>Результаты турниров</caption>
+            <thead>
+              <tr>
+                <th scope="col">Дата</th>
+                <th scope="col">Место</th>
+                <th scope="col">Расчёт</th>
+                <th scope="col">Очки</th>
+              </tr>
+            </thead>
+            {[true, false].map(counted => {
+              const entries = results.filter(r => r.counted === counted);
+              if (!entries.length) return null;
+              return (
+                <tbody key={String(counted)}>
+                  {!counted && <tr><th colSpan={4} scope="rowgroup">Вне лучших шести</th></tr>}
+                  {entries.map((r, i) => (
+                    <tr key={i}>
+                      <td>{day.format(r.start)}</td>
+                      <td>{r.place}</td>
+                      <td>150 + {r.points - r.diff - 150} {r.diff < 0 ? "−" : "+"} {Math.abs(r.diff)}</td>
+                      <td>{counted ? <strong>{r.points}</strong> : <s>{r.points}</s>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              );
+            })}
+          </table>
         </section>
         <section className="rating-breakdown-card">
           <h2 className="rating-breakdown-card-title">Как считаются очки</h2>
