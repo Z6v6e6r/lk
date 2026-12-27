@@ -11,9 +11,9 @@ const finalizer = `const ctx=msg._subscriptionBooking,payload=msg.payload,respon
   fs.readFileSync('scripts/nodered_lk1_hub_nodes/finalize.js', 'utf8')}`;
 // Model the already installed 409-only handler, without a production export.
 const oldStatus = '&& ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT"';
-const beforeFinalizer = finalizer.replace(/&& capacity.providerStatus[^;]+?(?=\n    && ctx.finalFailure.message)/, oldStatus);
+const beforeFinalizer = finalizer.replace(/&& capacity.providerStatus[^;]+?(?=\n {4}&& ctx.finalFailure.message)/, oldStatus);
 const beforeRouter = patchTournamentCapacityRouter(router)
-  .replace(/&& ctx.lk1CapacityRefusal.providerStatus[^;]+?(?=\n  && ctx.finalFailure.message)/, oldStatus)
+  .replace(/&& ctx.lk1CapacityRefusal.providerStatus[^;]+?(?=\n {2}&& ctx.finalFailure.message)/, oldStatus)
   .replace(readCapacitySnippets().BOOKING, `      if (!msg.error && statusCode === 409 && msg.payload?.code === "CONFLICT"
         && rawMessage === "Нет свободных мест" && lk1CapacityUnaccepted(ctx)) {
         ctx.lk1CapacityRefusal = { binding: JSON.stringify(lk1CapacityBinding(ctx)) };
