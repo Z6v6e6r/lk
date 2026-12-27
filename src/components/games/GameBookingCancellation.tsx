@@ -61,7 +61,8 @@ export function GameBookingCancellation({ gameId, organizer, onGameChanged }: {
         && ids.has(item.id.trim().toLowerCase()));
       if (matches.length === 0) {
         const reconciliation = await apiReconcilePadelGameCancellation(gameId);
-        if (!reconciliation.error && reconciliation.data?.state === "CANCELLED") {
+        if (!reconciliation.error && reconciliation.status === 200 && reconciliation.data?.ok
+          && reconciliation.data.gameId === gameId && reconciliation.data.state === "CANCELLED") {
           setSyncedCancellation(true);
           onGameChanged?.({ ...fresh.data, status: "CANCELLED", archived: true });
           return;

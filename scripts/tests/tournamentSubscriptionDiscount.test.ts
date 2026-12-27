@@ -152,7 +152,7 @@ test("group schedule accepts a valid zero-benefit preview without a validation e
       isAuthenticated: true, isRestoringSession: false, subscriptionUsageShadowEnabled: false,
       selectedId: quote.exerciseId, checkout: { profile: { id: quote.actorClientId },
         exercise: { timeFrom: quote.startsAt }, oneTimes: [product] },
-      registrationLoading: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, patriotsTournamentSelected: true,
+      groupStarted: false, groupKey: null, registrationLoading: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, patriotsTournamentSelected: true,
       AbortController, isGroupScheduleSubscriptionQuote,
       apiFetchTournamentSubscriptionDiscounts: async (id: string, _signal: AbortSignal, subscriptionId?: string, actor?: string) => {
         assert.deepEqual([id, subscriptionId, actor], [quote.exerciseId, undefined, quote.actorClientId]);
@@ -164,6 +164,18 @@ test("group schedule accepts a valid zero-benefit preview without a validation e
       setDiscountError: (value: string | null) => { errors.push(value); },
       setDiscountResolvedFor: () => {}, setDiscountLoading: () => {},
     };
+    if (product === oneTime) {
+      for (const [id, requestedGroupKey] of [["previous", "current"], [quote.exerciseId, "old-time"], [quote.exerciseId, "current"]]) {
+        let read = false;
+        const group = { ...dependencies, groupKey: "current", patriotsTournamentSelected: false,
+          checkout: { ...dependencies.checkout, exercise: { id }, requestedGroupKey, discountPreview: {
+            kind: "GROUP_TRAINING", async read() { read = true; return null; },
+          } } };
+        const dispose = new Function(...Object.keys(group), code)(...Object.values(group))();
+        assert.equal(read, id === quote.exerciseId && requestedGroupKey === "current", "bind prefetch to its card even without a Viva start time");
+        dispose?.();
+      }
+    }
     const effect = new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
     const cleanup = effect();
     await Promise.resolve();
@@ -680,4 +692,18 @@ test("FPR recovers an acknowledged booking by its original key and rejects misma
   actions.length = 0;
   assert.deepEqual((await fetchTournamentFprV5Quotes(quote.exerciseId, quote.actorClientId)).data.quotes, []);
   assert.deepEqual(actions, ["fpr-v5-quote"]);
+});
+
+test("a started tournament never falls through to ordinary pricing or a secondary quote", async () => {
+  for (const [status, code] of [[409, "TOURNAMENT_ALREADY_STARTED"], [503, "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"]] as const) {
+    const raw = { error: { code, details: { reason: "target_not_future" } } };
+    const fetchQuotes = loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+      ...previewDependencies(async () => ({ data: null, error: { status, message: "", raw }, status })),
+      LK1_FPR_V5_ENABLED: true,
+      fetchTournamentFprV5Quotes: () => assert.fail("secondary quote"),
+    });
+    const result = await fetchQuotes(quote.exerciseId, undefined, undefined, "actor");
+    assert.equal(result.error?.status, status);
+    assert.equal(result.data, null);
+  }
 });

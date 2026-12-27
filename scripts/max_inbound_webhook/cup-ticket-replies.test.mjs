@@ -158,11 +158,12 @@ function recipientFixture(t, count = 1) {
   confirmContact(inbox);
   const items = Array.from({ length: count }, (_, i) =>
     ({ number: 'PDH-' + (i + 1), id: randomUUID(), status: 'OPEN', subject: 'Тема ' + i }));
-  const shown = [], selected = [], legacy = [], requests = [];
+  const removed = [], shown = [], selected = [], legacy = [], requests = [];
   let worker;
   const station = { recipientStation: async () => true };
   const handoff = {
     verifiedDialog: async pair => pair.userId === subject && pair.chatId === chat,
+    deletePrompt: async mid => { removed.push(mid); },
     sendMessage: async (_, message) => {
       const mid = 'mid.' + shown.length;
       shown.push({ ...message, mid });
@@ -205,7 +206,7 @@ function recipientFixture(t, count = 1) {
     for (let i = 0; i < 4; i++) await worker.tick();
     return inbox.read(key);
   };
-  return { send, click, reopen, items, selected, legacy, shown, requests, station, bridge, handoff };
+  return { send, click, reopen, items, removed, selected, legacy, shown, requests, station, bridge, handoff };
 }
 
 test('even one ticket requires choice, original text survives restart, duplicate clicks cannot redirect it', async t => {
@@ -222,6 +223,7 @@ test('even one ticket requires choice, original text survives restart, duplicate
   await f.send(stale);
   assert.deepEqual(f.selected, [{ ticketId: f.items[0].id, messageId: 'first', text: 'Мой вопрос' }]);
   assert.deepEqual(f.legacy, []);
+  assert.deepEqual(f.removed, ['mid.0']);
   assert.match(f.shown[1].text, /30 минут/);
   assert.match(f.shown.at(-1).text, /не действует/);
 });
@@ -240,6 +242,7 @@ test('selection follows activity across restart for 30 minutes and changes witho
   await f.send(event('three', 'Третий'));
   assert.deepEqual(f.selected.map(x => x.ticketId), Array(3).fill(f.items[1].id));
   await f.send(change);
+  assert.deepEqual(f.removed, ['mid.0', 'mid.1']);
   await f.send(f.click('на станцию'));
   assert.deepEqual(f.legacy, []);
   await f.send(event('four', 'На станцию'));
@@ -261,6 +264,7 @@ test('station selection sends saved text once, /recipient picks a ticket for fut
   f.station.recipientStation = async () => true;
   await f.send(f.click('на станцию'));
   assert.deepEqual(f.legacy, ['pending']);
+  assert.deepEqual(f.removed, ['mid.0', 'mid.1']);
   f.reopen();
   await f.send(event('command', '/recipient'));
   await f.send(f.click('PDH-1'));
@@ -287,6 +291,7 @@ test('paged choices, stale and forged callbacks, closed ticket, cancellation, an
   await f.send(f.click('Отмена'));
   assert.deepEqual(f.selected, []);
   assert.deepEqual(f.legacy, []);
+  assert.deepEqual(f.removed, ['mid.0', 'mid.1', 'mid.3']);
   f.items.length = 0;
   await f.send(event('plain', 'Без обращений'));
   assert.deepEqual(f.legacy, ['plain']);
@@ -360,4 +365,155 @@ test('ticket subjects cannot inject lines or directional overrides into menu tex
   const prompt = f.shown[0];
   assert.ok(prompt.text.includes('PDH-1 · Тема сообщения  с текстом (Открыто)'));
   assert.equal(prompt.attachments[0].payload.buttons[1][0].text, 'PDH-1 · Тема сообщения  с текстом');
+});
+
+test('hide a resolved ticket, refresh both text and buttons, preserve the draft and stable IDs across restart', async t => {
+  const f = recipientFixture(t, 3);
+  f.items[1].status = 'RESOLVED';
+  await f.send(event('held', 'Вопрос'));
+  const prompt = f.shown[0];
+  const row = prompt.attachments[0].payload.buttons[2];
+  assert.match(row[0].text, /PDH-2/);
+  assert.equal(row[1].text, '❌️');
+  assert.ok(prompt.text.includes(row[1].text + ' убирает обращение только из вашего списка в MAX.'));
+  assert.ok(!row[1].payload.includes(f.items[1].id));
+  const hide = f.click('❌️');
+  hide.callback.payload = row[1].payload;
+  f.items.reverse();
+  await f.send(hide);
+  const updated = f.shown.at(-1);
+  assert.doesNotMatch(JSON.stringify(updated), /PDH-2/);
+  assert.match(updated.text, /PDH-3/);
+  f.reopen();
+  await f.send(hide);
+  await f.send(f.click('PDH-2', prompt));
+  assert.deepEqual(f.removed, [prompt.mid]);
+  assert.deepEqual(f.selected, []);
+  assert.deepEqual(f.legacy, []);
+  await f.send(f.click('PDH-3', updated));
+  assert.deepEqual(f.selected, [{ ticketId: f.items[0].id, messageId: 'held', text: 'Вопрос' }]);
+  f.reopen();
+  await f.send(event('again', '/recipient'));
+  assert.doesNotMatch(JSON.stringify(f.shown.at(-1)), /PDH-2/);
+});
+
+test('hiding the last option never posts held text, even through a second waiting menu', async t => {
+  const f = recipientFixture(t);
+  await f.send(event('first', 'Один'));
+  const old = f.click('PDH-1');
+  await f.send(event('second', 'Два'));
+  await f.send(f.click('❌️'));
+  assert.doesNotMatch(JSON.stringify(f.shown.at(-1)), /PDH-1/);
+  const cancel = f.click('Отмена');
+  f.reopen();
+  await f.send(old);
+  assert.doesNotMatch(JSON.stringify(f.shown.at(-1)), /PDH-1/);
+  const station = f.click('на станцию');
+  await f.send(cancel);
+  assert.deepEqual(f.selected, []);
+  assert.deepEqual(f.legacy, []);
+  await f.send(station);
+  assert.deepEqual(f.legacy, ['first']);
+});
+
+test('a saved preference cannot silently reuse a ticket hidden in a different menu', async t => {
+  const f = recipientFixture(t);
+  await f.send(event('first', 'Один'));
+  const hide = f.click('❌️');
+  await f.send(event('second', 'Два'));
+  await f.send(f.click('PDH-1'));
+  await f.send(hide);
+  f.reopen();
+  assert.equal((await f.send(event('third', 'Три'))).phase, 'WAITING');
+  assert.deepEqual(f.selected.map(x => x.messageId), ['second']);
+  assert.deepEqual(f.legacy, []);
+});
+
+test('page through hidden options, keep the same user draft and skip a fully hidden first page', async t => {
+  const f = recipientFixture(t, 6);
+  await f.send(event('held', 'Вопрос'));
+  for (let i = 0; i < 5; i++) await f.send(f.click('❌️'));
+  assert.match(f.shown.at(-1).text, /PDH-6/);
+  await f.send(f.click('Назад'));
+  assert.doesNotMatch(f.shown.at(-1).text, /PDH-/);
+  await f.send(f.click('Ещё'));
+  await f.send(f.click('PDH-6'));
+  assert.deepEqual(f.selected, [{ ticketId: f.items[5].id, messageId: 'held', text: 'Вопрос' }]);
+  assert.deepEqual(f.legacy, []);
+});
+
+test('forged prompt, missing row and expired hide cannot delete or hide any ticket', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = recipientFixture(t);
+  await f.send(event('first', 'Текст'));
+  const prompt = f.shown[0];
+  const forged = f.click('❌️', prompt);
+  forged.message.body.mid = 'mid.foreign';
+  await f.send(forged);
+  const missing = f.click('❌️', prompt);
+  missing.callback.payload = missing.callback.payload.replace('hide0', 'hide4');
+  await f.send(missing);
+  t.mock.timers.tick(30 * 60_000);
+  await f.send(f.click('❌️', prompt));
+  await f.send(event('again', '/recipient'));
+  assert.match(f.shown.at(-1).text, /PDH-1/);
+  assert.deepEqual(f.removed, []);
+  assert.deepEqual(f.legacy, []);
+  assert.deepEqual(f.selected, []);
+});
+
+test('unverified or paused dialog prevents deletion and ambiguous deletion never retries a choice', async t => {
+  const f = recipientFixture(t);
+  const m = { subject, chat };
+  await f.bridge.removePrompt({ ...m, chat: '999' }, 'mid.other', () => false);
+  let checks = 0;
+  await f.bridge.removePrompt(m, 'mid.paused', () => ++checks === 2);
+  assert.deepEqual(f.removed, []);
+  t.mock.method(console, 'warn', () => {});
+  f.handoff.deletePrompt = async mid => { f.removed.push(mid); throw Error('timeout'); };
+  await f.send(event('first', 'Вопрос'));
+  const choose = f.click('PDH-1');
+  await f.send(choose);
+  f.reopen();
+  await f.send(choose);
+  assert.deepEqual(f.removed, ['mid.0']);
+  assert.deepEqual(f.selected.map(x => x.messageId), ['first']);
+  assert.deepEqual(console.warn.mock.calls[0].arguments, ['MAX_RECIPIENT_PROMPT_DELETE_UNCONFIRMED']);
+});
+
+test('hiding all tickets is not consent to route future messages or photos to the station', async t => {
+  const f = recipientFixture(t);
+  await f.send(event('held', 'Вопрос'));
+  await f.send(f.click('❌️'));
+  await f.send(f.click('Отмена'));
+  f.reopen();
+  const photo = event('photo', '');
+  photo.message.body.attachments = [{ type: 'image', payload: { url: 'https://example.test/attachment' } }];
+  for (const raw of [event('next', 'Ещё вопрос'), photo]) {
+    assert.equal((await f.send(raw)).phase, 'WAITING');
+    assert.doesNotMatch(JSON.stringify(f.shown.at(-1)), /PDH-1/);
+    await f.send(f.click('Отмена'));
+  }
+  assert.deepEqual(f.selected, []);
+  assert.deepEqual(f.legacy, []);
+  f.items.length = 0;
+  await f.send(event('no-open-tickets', 'На станцию'));
+  assert.deepEqual(f.legacy, ['no-open-tickets']);
+});
+
+test('dismissals are scoped to one user and chat and checked for corruption on restart', t => {
+  const inbox = inboxFixture(t);
+  confirmContact(inbox);
+  const key = accept(inbox, event('scope', 'Вопрос'));
+  const record = inbox.read(key);
+  const ticket = randomUUID();
+  record.hiddenTickets = [ticket];
+  inbox.write(record);
+  const reopened = new Inbox(inbox.dir, { minFreeBytes: 0 });
+  assert.deepEqual([...reopened.hiddenTickets], [[subject + '/' + chat, new Set([ticket])]]);
+  const file = path.join(inbox.dir, key + '.json');
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+  stored.hiddenTickets[0] = randomUUID();
+  fs.writeFileSync(file, JSON.stringify(stored));
+  assert.throws(() => new Inbox(inbox.dir, { minFreeBytes: 0 }), /INBOX_HIDDEN_TICKETS_CORRUPT/);
 });

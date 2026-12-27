@@ -101,15 +101,16 @@ test('event target diagnostics identify every guard without weakening the refusa
     for (const [patch, status, reason] of cases) {
       const { msg, ctx, ports } = exercisePreview(patch, category, status);
       assert.equal(ports[4], msg);
-      assert.equal(ctx.statusCode, 503);
+      const started = reason === 'target_not_future';
+      assert.equal(ctx.statusCode, started ? 409 : 503);
       assert.equal(ctx.errorDetails.reason, reason);
       assert.equal(ctx.errorDetails.upstreamStatus, status);
-      assert.equal(ctx.error, `${category === 'TOURNAMENT' ? 'TOURNAMENT' : 'GROUP'}_DISCOUNT_TARGET_UNRESOLVED`);
+      assert.equal(ctx.error, started ? `${category}_ALREADY_STARTED` : `${category === 'TOURNAMENT' ? 'TOURNAMENT' : 'GROUP'}_DISCOUNT_TARGET_UNRESOLVED`);
       const warnings = [];
       const diagnosticEvents = [];
       const observer = createDiagnostics({ sink: event => diagnosticEvents.push(event) });
       new Function('msg', 'node', 'global', final)(msg, { warn: x => warnings.push(JSON.parse(x)) }, { get: () => observer });
-      assert.equal(msg.statusCode, 503);
+      assert.equal(msg.statusCode, started ? 409 : 503);
       assert.deepEqual(warnings, []);
       const refusal = diagnosticEvents.find(event => event.outcome === 'refused');
       assert.equal(refusal.reason, reason);

@@ -1195,7 +1195,10 @@ function resolveTournamentRows(tournament: Record<string, unknown>, strict = fal
   if (standings.length > 0) {
     return standings
       .map((item, index) => {
-        if (!isRecord(item)) return null;
+        if (!isRecord(item)) {
+          if (strict && diagnostics) diagnostics.invalidRows++;
+          return null;
+        }
         if (strict) {
           const played = item.matchesPlayed;
           const place = item.rank ?? item.place;
@@ -1228,6 +1231,7 @@ function resolveTournamentRows(tournament: Record<string, unknown>, strict = fal
       .filter((item): item is TournamentStanding => item !== null);
   }
 
+  if (strict && diagnostics) diagnostics.invalidRows++;
   if (strict || !isRecord(tournament.totals)) return [];
 
   return Object.entries(tournament.totals)
@@ -1264,6 +1268,26 @@ function resolveTournamentParticipantsCount(tournament: Record<string, unknown>,
   ].filter((value): value is number => value != null && value > 0);
 
   return candidates.length > 0 ? Math.max(...candidates.map((value) => Math.floor(value))) : 0;
+}
+
+// A stale finish marker can remain after a cancellation or reopening. Apply
+// the veto to the same status locations that can mark the tournament finished.
+function blocksMonthlyPoints(tournament: Record<string, unknown>): boolean {
+  const {params, summary} = tournament;
+  // The legacy finish handler resets status and flags, but retains the two
+  // in_progress aliases written by resume. Cancellation always wins.
+  const finishedAgain = [params, summary].every(source =>
+    isRecord(source) && toLowerString(source.status) === "completed" &&
+    source.finished === true && source.manualFinish === true);
+  return [tournament, params, summary].some(source => {
+    if (!isRecord(source)) return false;
+    if (source.cancelled === true || source.canceled === true) return true;
+    return ["status", "state", "tournamentStatus"].some(key => {
+      const status = toLowerString(source[key]);
+      if (finishedAgain && source === params && key !== "status" && status === "in_progress") return false;
+      return /^(cancelled|canceled|pending|active|in_progress|draft|reopened)$/.test(status);
+    });
+  });
 }
 
 function isTournamentFinalized(tournament: Record<string, unknown>): boolean {
@@ -1360,13 +1384,14 @@ function extractTournamentFacts(input: {
   fpr?: Extract<FprCommunitySelection, { status: "selected" }>;
 }): CommunityRatingFact[] {
   if (!input.fpr && !isTournamentFinalized(input.tournament)) return [];
-  if (input.monthlyPoints && (input.tournament.cancelled === true || input.tournament.canceled === true ||
-    /^(cancelled|canceled|pending|active|in_progress|draft|reopened)$/i.test(String(input.tournament.status)))) return [];
+  if (input.monthlyPoints && blocksMonthlyPoints(input.tournament)) return [];
   const eventId = input.fpr?.eventId || pickString(input.tournament, ["tournamentId", "id"])
     || resolveCommunityRatingTournamentPostLinkId(input.post);
   if (!eventId) return [];
 
   const scheduled = resolveTournamentStartTimestamp(input.post, input.tournament);
+  if (input.monthlyPoints && (scheduled == null || input.tournament.testMode === true ||
+    (isRecord(input.tournament.params) && input.tournament.params.testMode === true))) return [];
   const window = input.pointsWindow;
   if (window && scheduled != null && (scheduled < window.fromTs || scheduled >= window.untilTs)) return [];
   const state = input.fpr?.state;
@@ -1385,8 +1410,6 @@ function extractTournamentFacts(input: {
 
   const officialFinish = state?.finishedAt ?? finalTable?.finishedAt;
   const occurredAtTs = officialFinish ? Date.parse(officialFinish) : resolveTournamentTimestamp(input.tournament, resolvePostTimestamp(input.post));
-  if (input.monthlyPoints && (scheduled == null || input.tournament.testMode === true ||
-    (isRecord(input.tournament.params) && input.tournament.params.testMode === true))) return [];
   const eventStartedAtTs = scheduled ?? occurredAtTs;
   if (occurredAtTs <= 0) return [];
 

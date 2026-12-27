@@ -60,6 +60,58 @@ test("no award on malformed, excluded, cancelled, unplayed or unmatched results"
   assert.throws(()=>pointCommunities([]));
 });
 
+test("monthly points reject a cancellation or reopening even with an older completion marker", () => {
+  for (const change of [
+    {state:"cancelled"}, {tournamentStatus:" CANCELED "}, {params:{state:"reopened"}},
+    {params:{cancelled:true}}, {summary:{status:"active"}}, {summary:{tournamentStatus:"pending"}},
+  ]) {
+    const source = fixture();
+    Object.assign(source.tournaments[0], {status:"finished"}, change);
+    assert.deepEqual(buildPointsSnapshot(source,now,now).rows, [], JSON.stringify(change));
+  }
+});
+
+test("finishing again after resume can leave in_progress aliases only in params", () => {
+  const source = fixture();
+  const tournament = source.tournaments[0];
+  const finish = { ...tournament.summary, status:"completed", finished:true, manualFinish:true };
+  const params = { ...finish, state:"in_progress", tournamentStatus:"in_progress" };
+  Object.assign(tournament, {params, summary:{...finish}});
+  assert.equal(buildPointsSnapshot(source,now,now).rows.length, 4);
+  Object.assign(tournament.summary, {finished:false});
+  assert.equal(buildPointsSnapshot(source,now,now).rows.length, 0);
+  Object.assign(tournament.summary, finish);
+  params.state = "cancelled";
+  assert.equal(buildPointsSnapshot(source,now,now).rows.length, 0);
+});
+
+test("test events are excluded before checking their unfinished standings", () => {
+  for (const flags of [{testMode:true}, {params:{testMode:true}}]) {
+    const source = fixture();
+    Object.assign(source.tournaments[0],flags,{standings:[]});
+    const snapshot = buildPointsSnapshot(source,now,now);
+    assert.deepEqual(snapshot.rows, []);
+    assert.equal(snapshot.diagnostics.invalidRows, 0);
+  }
+});
+
+test("incomplete standings cannot overwrite a monthly snapshot", async () => {
+  const source = fixture();
+  const docs: Record<string,unknown[]> = {
+    lk_communities:[source.community], lk_community_feed:source.feedPosts, tournaments:source.tournaments,
+  };
+  const db = {collection(name:string) {
+    return name === "community_rating_snapshots" ? {
+      findOne:async()=>null, insertOne:async()=>assert.fail("unexpected write"),
+    } : {find:()=>docs[name]??[]};
+  }};
+  const rest = source.tournaments[0].standings.slice(1);
+  for (const standings of [[], undefined, [null,...rest], [[],...rest], ["",...rest]]) {
+    Object.assign(source.tournaments[0], {standings});
+    await assert.rejects(publishPoints({db,ids:["club"],nowTs:now,apply:true}), /POINTS_INVALID_STANDINGS/);
+  }
+});
+
 test("January league accepts all published tournaments, including 5280, but not another community", () => {
   const source = fixture(), id = "community_1784208972440_друзья-селигерская";
   Object.assign(source.community,{id,communityType:"LEAGUE",typeSettings:TIME_FOR_FRIENDS_LEAGUE_SETTINGS});

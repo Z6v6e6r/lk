@@ -19,7 +19,7 @@ export const fprWorkerReplacements = [
   {
     "file": "scripts/rating_worker.mjs",
     "before": "import crypto from \"node:crypto\";",
-    "after": "import { readFprLevelActivation, loadFprLevelContext, processFprLevelLedger, processFprProjectionOutbox } from './lib/fprLevelLedger.mjs';\nimport { readFprLevelIdentityHistory } from \"./lib/fprLevelIdentity.mjs\";\nimport crypto from \"node:crypto\";"
+    "after": "import { readFprLevelActivation, loadFprLevelContext, processFprLevelLedger } from './lib/fprLevelLedger.mjs';\nimport { readFprLevelIdentityHistory } from \"./lib/fprLevelIdentity.mjs\";\nimport crypto from \"node:crypto\";"
   },
   {
     "file": "scripts/game_result_rating_worker.mjs",
@@ -69,7 +69,7 @@ export const fprWorkerReplacements = [
   {
     "file": "scripts/rating_worker.mjs",
     "before": "    const vivaProjection = await processProjectionOutbox(db, projectionUrl, startedAt, dryRun);",
-    "after": "    const fprVivaProjection = fprConfig.dispatchEnabled\n      ? await processFprProjectionOutbox(db, projectionUrl, startedAt, dryRun) : { enabled: false };\n    const vivaProjection = await processProjectionOutbox(db, projectionUrl, startedAt, dryRun);"
+    "after": "    const vivaProjection = { enabled: false, reason: \"VIVA_LEVEL_PROJECTION_RETIRED\", scanned: 0, synced: 0, failed: 0 };\n    const fprVivaProjection = { ...vivaProjection };"
   },
   {
     "file": "scripts/rating_worker.mjs",

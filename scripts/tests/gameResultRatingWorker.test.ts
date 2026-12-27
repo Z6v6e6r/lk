@@ -638,7 +638,7 @@ test("physical replica set retries an automatic game after a concurrent CUP manu
     assert.equal(current?.ratingNumeric, gameEvent?.change.after);
     assert.equal(await db.collection("rating_events").countDocuments({ "source.kind": "ADMIN_MANUAL" }), 1);
     assert.equal(await db.collection("rating_events").countDocuments({ "source.kind": "GAME" }), 4);
-    assert.equal(await db.collection("rating_projection_outbox").countDocuments({}), 4);
+    assert.equal(await db.collection("rating_projection_outbox").countDocuments({}), 0);
   } finally {
     // This database was created for this test on the loopback replica set.
     await db.dropDatabase();

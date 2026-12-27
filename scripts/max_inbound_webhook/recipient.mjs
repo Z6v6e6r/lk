@@ -13,7 +13,7 @@ export function recipientCallback(raw, botId) {
   const { callback, message } = raw;
   const payload = callback?.payload;
   if (typeof payload !== 'string' || !payload.startsWith('to:')) return;
-  const match = /^to:([a-f0-9]{64}):([a-f0-9]{24}):(change|station|cancel|next|prev|[0-4])$/.exec(payload);
+  const match = /^to:([a-f0-9]{64}):([a-f0-9]{24}):(change|station|cancel|next|prev|hide[0-4]|[0-4])$/.exec(payload);
   const subject = String(callback.user?.user_id);
   const chat = String(message?.recipient?.chat_id);
   const prompt = message?.body?.mid;
@@ -40,8 +40,13 @@ function menuMessage(record, tickets, more) {
   for (const [i, ticket] of tickets.entries()) {
     const title = ticket.subject.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
     lines.push(ticket.number + ' · ' + title + ' (' + status[ticket.status] + ')');
-    buttons.push(button(ticket.number + ' · ' + [...title].slice(0, 30).join(''), prefix + i));
+    buttons.push([
+      { type: 'callback', text: ticket.number + ' · ' + [...title].slice(0, 30).join(''), payload: prefix + i },
+      { type: 'callback', text: '❌️', payload: prefix + 'hide' + i },
+    ]);
   }
+  if (tickets.length) lines.push('❌️ убирает обращение только из вашего списка в MAX.');
+  if (!tickets.length && (page || more)) lines.push('На этой странице больше нет обращений.');
   if (page) buttons.push(button('Назад', prefix + 'prev'));
   if (more) buttons.push(button('Ещё обращения', prefix + 'next'));
   buttons.push([{ type: 'link', text: 'Создать обращение', url: 'https://stg-support.tsup.space/intake' }]);
@@ -111,6 +116,11 @@ export class Recipients {
       '. Запомню выбор на 30 минут после последнего сообщения. Изменить его можно кнопкой ниже или командой /recipient.',
       attachments: keyboard([button('Сменить получателя', 'to:' + r.key + ':' + r.preference.token + ':change')]) });
   }
+  async removePrompt(m, mid) {
+    // Cleanup is independent of delivery. Never retry a choice on a missing MAX receipt.
+    try { await this.bridge.removePrompt(m, mid, this.stopped); }
+    catch { console.warn('MAX_RECIPIENT_PROMPT_DELETE_UNCONFIRMED'); }
+  }
   async control(r) {
     const m = r.cupTicketMessage;
     const { action, key, token, prompt } = m.control;
@@ -122,6 +132,7 @@ export class Recipients {
       this.remember(r, null);
       r.page = 0;
       this.inbox.write(r);
+      if (action === 'change') await this.removePrompt(m, current.prompt);
       return this.route(r);
     }
     const original = this.inbox.index.has(key) && this.inbox.read(key);
@@ -133,18 +144,29 @@ export class Recipients {
       original.phase = 'IGNORED';
       original.ignored = 'RECIPIENT_CANCELLED';
     } else {
+      original.menuAction = action;
       if (action === 'next' && menu.more) original.page = menu.page + 1;
       else if (action === 'prev' && menu.page) original.page = menu.page - 1;
       else {
-        const target = action === 'station' ? { station: true } : menu.targets[action];
+        const hide = action.startsWith('hide');
+        const target = action === 'station' ? { station: true } : menu.targets[hide ? action.slice(4) : action];
         if (!target) return this.expired(r);
-        original.target = target;
-        original.chosenAt = m.sentAt;
+        if (hide || this.inbox.hiddenTickets.get(contact(m))?.has(target.id)) {
+          // Persist the dismissal together with consumption of the prompt. A second
+          // waiting menu for this chat may still have the same ticket on screen.
+          if (hide) (original.hiddenTickets ??= []).push(target.id);
+          original.routeNotice = 'Обращение убрано из вашего списка.';
+          original.page = menu.page;
+        } else {
+          original.target = target;
+          original.chosenAt = m.sentAt;
+        }
       }
       original.phase = 'QUEUED';
     }
     delete original.menu;
     this.inbox.write(original);
+    await this.removePrompt(m, menu.prompt);
     if (action === 'cancel') return this.notify(r, { text: 'Отменено. Сообщение не отправлено.' });
     r.phase = 'DELIVERED';
     this.inbox.write(r);
@@ -152,13 +174,35 @@ export class Recipients {
   expired(r) {
     return this.notify(r, { text: 'Кнопка больше не действует. Используйте последнее меню или команду /recipient.' });
   }
+  async visiblePage(r, result) {
+    const m = r.cupTicketMessage;
+    const hidden = this.inbox.hiddenTickets.get(contact(m));
+    let page = r.page;
+    // Keep CUP offsets stable. Bound the work of a single dispatcher tick even
+    // when an entire run of pages has been dismissed.
+    for (let skipped = 0; ; skipped++) {
+      if (result.outcome !== 'menu' || !hidden || m.unsupported) return result;
+      result.tickets = result.tickets.filter(t => !hidden.has(t.id));
+      const backwards = r.menuAction === 'prev';
+      if (result.tickets.length || (backwards ? !page : !result.more) || skipped >= 4 || this.stopped()) {
+        r.page = page;
+        return result;
+      }
+      page += backwards ? -1 : 1;
+      result = await this.bridge.list(m, page);
+    }
+  }
   async route(r) {
     const m = r.cupTicketMessage;
     if (this.stopped()) return;
     if (m.control && r.page === undefined && !r.target) return this.control(r);
     if (!m.control && !r.target && r.page === undefined) {
       const current = this.preference(m);
-      if (active(current, m.sentAt) && (!m.unsupported || (current.target.station && !m.quoted))) {
+      if (active(current, m.sentAt) && this.inbox.hiddenTickets.get(contact(m))?.has(current.target.id)) {
+        this.remember(r, null);
+        r.routeNotice = 'Обращение убрано из вашего списка. Выберите получателя заново.';
+        r.page = 0;
+      } else if (active(current, m.sentAt) && (!m.unsupported || (current.target.station && !m.quoted))) {
         r.target = current.target;
         r.previous = current;
       } else r.page = 0;
@@ -186,13 +230,18 @@ export class Recipients {
       r.page = 0;
       this.inbox.write(r);
     }
-    const result = await this.bridge.list(m, r.page);
-    if (!m.control && !m.quoted && !(m.unsupported && active(this.preference(m), m.sentAt)) && !r.routeNotice && !r.page && (['unmatched', 'stale'].includes(result.outcome)
-      || (result.outcome === 'menu' && !result.tickets.length))) {
+    let result = await this.bridge.list(m, r.page);
+    // Only the unfiltered first response can establish that there are no open
+    // tickets. Hiding options must never authorize delivery to the station.
+    if (!m.control && !r.menuAction && !m.quoted && !r.routeNotice && !r.page
+      && !(m.unsupported && active(this.preference(m), m.sentAt))
+      && (['unmatched', 'stale'].includes(result.outcome)
+        || (result.outcome === 'menu' && !result.tickets.length && !result.more))) {
       r.cupTicketOutcome = 'legacy';
       this.inbox.write(r);
       return;
     }
+    result = await this.visiblePage(r, result);
     if (result.outcome !== 'menu') return this.notify(r, { text: 'Не удалось подтвердить обращения. Сообщение не отправлено.' });
     if (m.unsupported) {
       result.tickets = [];

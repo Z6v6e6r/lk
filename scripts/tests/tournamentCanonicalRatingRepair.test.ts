@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildConfirmationToken,
   buildRepairEvent,
+  repairBlockers,
   replayLedgerDeltas,
   replayTournamentCanonicalTargets,
 } from "../repair_tournament_canonical_ratings.mjs";
@@ -96,5 +97,12 @@ test("repair event is append-only reconciliation and token is deterministic", ()
   assert.equal(event.change.delta, 1.20022);
   assert.equal(event.change.after, 3.59638);
   assert.equal(event.source.applyToState, true);
-  assert.equal(event.projectionIntent.viva, "REQUIRED");
+  assert.equal(event.projectionIntent.viva, "NONE_CUP_ONLY");
+});
+
+test("CUP repairs require replay and identity without a Viva projection", () => {
+  const valid = { clientId: "fixture", ledgerReplayMatchesStored: true };
+  assert.deepEqual(repairBlockers([valid]), { blockedLedgerReplay: 0, blockedIdentity: 0 });
+  assert.deepEqual(repairBlockers([{ ...valid, clientId: "  " }, { ...valid, ledgerReplayMatchesStored: false }]),
+    { blockedLedgerReplay: 1, blockedIdentity: 1 });
 });

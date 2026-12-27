@@ -186,6 +186,8 @@ if (ctx.step === 'groupExercise') {
     ctx.errorDetails = { reason,
       upstreamStatus: Number.isInteger(upstreamStatus) && upstreamStatus >= 100 && upstreamStatus <= 599
         ? upstreamStatus : null };
+    if (reason === 'target_not_future' && eventCategory === 'TOURNAMENT') return stop('TOURNAMENT_ALREADY_STARTED', 409);
+    if (reason === 'target_not_future' && eventCategory === 'GROUP_TRAINING') return stop('GROUP_TRAINING_ALREADY_STARTED', 409);
     return stop(eventRoute.error + '_TARGET_UNRESOLVED');
   };
   // Preserve the fail-closed guard and its order, while identifying its failed predicate.

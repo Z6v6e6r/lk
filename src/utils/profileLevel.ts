@@ -51,5 +51,9 @@ export function withCupProfileLevel(profile: UserProfileType, level: PlayerLevel
       },
     );
   }
-  return { ...profile, customFields, level };
+  const clean = { ...profile, customFields, level };
+  for (const key of ["rating", "ratingNumeric", "ratingSource", "levelLabel", "levelNumeric", "levelScore"]) {
+    Reflect.deleteProperty(clean, key);
+  }
+  return clean;
 }

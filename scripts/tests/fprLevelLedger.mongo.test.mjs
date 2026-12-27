@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { ratingFixture } from './helpers/fprRatingFixture.ts';
 import { fprProjection, applyFprCommand } from '../../src/components/tournaments/fpr6x25.ts';
-import { quarantineExpiredFprSends, loadFprLevelContext, buildFprPlayerPlan, applyFprPlayerPlan, processFprProjectionOutbox, processFprLevelLedger, projectFprLevelResults, fprLevelHash } from '../lib/fprLevelLedger.mjs';
+import { buildFprProjectionOutbox, quarantineExpiredFprSends, loadFprLevelContext, buildFprPlayerPlan, applyFprPlayerPlan, processFprProjectionOutbox, processFprLevelLedger, projectFprLevelResults, fprLevelHash } from '../lib/fprLevelLedger.mjs';
 import { readFprLevelIdentityHistory } from '../lib/fprLevelIdentity.mjs';
 import { loadIdentityEvents } from '../game_result_rating_worker.mjs';
 import { replayPlayerRatingEvents } from '../../src/services/player-rating/ledger.ts';
@@ -204,6 +204,10 @@ test('incremental FPR applies actual writes under lock and reuses a settled read
       assert.equal(settled.fprLedger.events, 0);
       assert.equal(settled.fprLedger.quarantined, 0);
       assert.deepEqual(await box.findOne({ _id: interrupted._id }), held);
+      assert.equal(await box.countDocuments({ status: 'PENDING' }), 0);
+      // Exercise pre-cutover recovery with a synthetic historical item.
+      const legacyState = await db.collection('player_rating_state').findOne({ clientId: state.players[0].id });
+      await box.insertOne(buildFprProjectionOutbox(legacyState, now));
       const before = await box.find().toArray();
       let budget = true;
       const stopped = await processFprProjectionOutbox(db, 'invalid', now, false,
@@ -285,9 +289,9 @@ test('isolated replica-set: atomic apply, retry, CAS drift, rollback, later game
       assert.equal(fencedSource.fprLevelLedgerFence.policy, 'fpr-ordinary-level-v1');
       delete fencedSource.fprLevelLedgerFence;
       assert.equal(beforeSource, fprLevelHash(fencedSource));
-      assert.equal(await db.collection('rating_projection_outbox').countDocuments({ fprProjection: true }), 1);
+      assert.equal(await db.collection('rating_projection_outbox').countDocuments({ fprProjection: true }), 0);
       assert.equal((await applyFprPlayerPlan(db, client, 'p0', context, now)).events, 0);
-      assert.equal(await db.collection('rating_projection_outbox').countDocuments({ fprProjection: true }), 1);
+      assert.equal(await db.collection('rating_projection_outbox').countDocuments({ fprProjection: true }), 0);
 
       const settledContext = { ...context, ratings: new Map([...context.ratings].map(([id, result]) =>
         [id, { ...result, standings: result.standings.filter(row => row.id === 'p0') }])) };
@@ -364,7 +368,8 @@ test('isolated replica-set: atomic apply, retry, CAS drift, rollback, later game
       assert.equal(ordinary.eventsPlanned, 0);
       assert.equal(ordinary.reopened, 0);
 
-      // Provider delivery reads current canonical state, rather than sending a stale historical payload.
+      // Seed a pre-cutover queue item explicitly for the historical recovery tests.
+      await db.collection('rating_projection_outbox').insertOne(buildFprProjectionOutbox(after, now));
       let sends = 0;
       const latest = Number((after.ratingNumeric + 0.02).toFixed(5));
       await db.collection('player_rating_state').updateOne({ _id: old._id }, { $set: { ratingNumeric: latest, lastEventId: 'new-game' } });

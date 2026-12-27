@@ -100,12 +100,12 @@ requireNode(ids.response, "http response", "participants HTTP response");
 ].forEach(assertFunctionHash);
 
 cacheGate.name = "Participants bounded cache gate v2";
-cacheGate.func = await readFn("fn_cache_gate_v2.js");
+cacheGate.func = (await readFn("fn_cache_gate_v2.js")).replace("lkTournamentParticipantResponseCacheV2", "lkTournamentParticipantResponseCacheCupV2");
 cacheGate.outputs = 2;
 cacheGate.wires = [[ids.validate], [ids.terminal]];
 
 terminal.name = "Participants cache terminal v2";
-terminal.func = await readFn("fn_terminal_v2.js");
+terminal.func = (await readFn("fn_terminal_v2.js")).replace("lkTournamentParticipantResponseCacheV2", "lkTournamentParticipantResponseCacheCupV2");
 terminal.outputs = 1;
 terminal.wires = [[ids.response]];
 

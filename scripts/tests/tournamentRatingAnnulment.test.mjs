@@ -170,7 +170,7 @@ function workerFixture() {
       ratingNumeric: replay.ratingNumeric, lastEventId: replay.lastEventId };
   });
   return memoryDb({ tournaments: [tournament], rating_events: events,
-    player_rating_state: states, player_ratings: structuredClone(states), lk_communities: [], lk_training_visits: [] });
+    player_rating_state: states, player_ratings: structuredClone(states), rating_projection_outbox: [], lk_communities: [], lk_training_visits: [] });
 }
 const workerOptions = { sinceIso: "2026-10-01T00:00:00.000Z", notBeforeIso: "2026-07-01T00:00:00.000Z", nowIso: recordedAt };
 
@@ -257,23 +257,21 @@ test("real worker dry-run writes nothing; apply and retries never reapply the ex
   assert.equal(db.rows.player_rating_state.find((s) => s.clientId === "p1").ratingNumeric, 3.11827);
   assert.deepEqual(db.rows.player_rating_state.find((s) => s.clientId === "p2"), before.player_rating_state[1]);
   assert.deepEqual(db.rows.tournaments, before.tournaments);
-  assert.equal(db.rows.rating_projection_outbox.length, 1);
-  assert.equal(db.rows.rating_projection_outbox[0].clientId, "p1");
-  assert.equal(db.rows.rating_projection_outbox[0].payload.levelNumeric, "3.11827");
+  assert.equal(db.rows.rating_projection_outbox.length, 0);
   const retry = await processTournamentLedger(db, { ...workerOptions, nowIso: "2026-10-26T14:45:00.000Z", dryRun: false });
   assert.equal(retry.eventsPlanned, 0);
-  assert.equal(db.rows.rating_projection_outbox.length, 1);
+  assert.equal(db.rows.rating_projection_outbox.length, 0);
   assert.equal(db.rows.rating_events.length, before.rating_events.length + 1);
 });
 
-test("worker recovers a crash after event insert and before state/outbox projection", async () => {
+test("worker recovers a crash after event insert and before state projection", async () => {
   const db = workerFixture();
   db.rows.rating_events.push(...planTournamentRatingAnnulment({ tournament, clientId: "p1", events: db.rows.rating_events }));
   const recovered = await processTournamentLedger(db, { ...workerOptions, dryRun: false });
   assert.equal(recovered.eventsPlanned, 0);
   assert.equal(recovered.statesChanged, 1);
   assert.equal(db.rows.player_rating_state.find((s) => s.clientId === "p1").ratingNumeric, 3.11827);
-  assert.equal(db.rows.rating_projection_outbox.length, 1);
+  assert.equal(db.rows.rating_projection_outbox.length, 0);
 });
 
 test("public tournament save cannot submit rating exclusions", () => {

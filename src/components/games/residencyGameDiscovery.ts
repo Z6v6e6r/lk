@@ -76,12 +76,14 @@ export function soleResidencyForGame(
   quotes: Record<string, SubscriptionPricePreview>,
   share: number | null,
 ): string | null {
-  if (options.length < 2 || !share || !Number.isFinite(share)) return null;
+  if (!options.length || !share || !Number.isFinite(share)) return null;
   let selected: string | null = null;
   for (const { subscriptionId, residencyGameCandidate } of options) {
     const quote = quotes[subscriptionId];
     if (!residencyGameCandidate || !quote) return null;
     if (quote.state === "unavailable" && quote.outsideTerm) continue;
+    if (options.length === 1 && (quote.appliedSubscriptionProductId !== RESIDENCY_PRODUCT_ID
+      || quote.basePriceMinor !== Math.round(share * 100))) return null;
     if (selected || quote.state !== "available" || quote.confirmedSubscriptionId !== subscriptionId
       || (quote.appliedSubscriptionProductId != null && quote.appliedSubscriptionProductId !== RESIDENCY_PRODUCT_ID)
       || !quote.discounted || quote.amountMinor == null || quote.amountMinor <= 0

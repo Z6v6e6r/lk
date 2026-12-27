@@ -61,3 +61,14 @@ export function canOfferTournamentRegistration(
   return registration?.canRegister !== false
     || isTournamentRegistrationLookupUnavailable(registration);
 }
+
+export function hasTournamentStarted(startsAt: string | null | undefined, now = Date.now()) {
+  return Boolean(startsAt && Date.parse(startsAt) <= now);
+}
+
+export function isStartedTournamentPreview(error: ApiError | null | undefined) {
+  const raw = error?.raw as { error?: { code?: string; details?: { reason?: string } } } | undefined;
+  return (error?.status === 409 && raw?.error?.code === "TOURNAMENT_ALREADY_STARTED")
+    || (error?.status === 503 && raw?.error?.code === "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"
+      && raw.error.details?.reason === "target_not_future");
+}

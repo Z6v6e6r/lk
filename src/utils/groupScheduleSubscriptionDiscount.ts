@@ -58,3 +58,14 @@ export function buildGroupScheduleSubscriptionDiscountProduct(quote: GroupSchedu
     lk1MoneyDiscountCandidate: true, groupDiscountQuote: quote,
   };
 }
+
+export function hasGroupTrainingStarted(timeFrom: string | null | undefined, now = Date.now()) {
+  return Boolean(timeFrom && Date.parse(timeFrom) <= now);
+}
+
+export function isStartedGroupPreview(error: { status: number | null; raw?: unknown } | null | undefined) {
+  const raw = error?.raw as { error?: { code?: string; details?: { reason?: string } } } | undefined;
+  return (error?.status === 409 && raw?.error?.code === "GROUP_TRAINING_ALREADY_STARTED")
+    || (error?.status === 503 && raw?.error?.code === "GROUP_DISCOUNT_TARGET_UNRESOLVED"
+      && raw.error.details?.reason === "target_not_future");
+}

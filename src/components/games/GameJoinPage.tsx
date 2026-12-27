@@ -1,3 +1,4 @@
+import { listenForResidency } from "../../residency/activationRefresh";
 import { membershipLevel } from "./membershipLevel";
 import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED, ZAVIDOVO_CLOSED } from "../../utils/zavidovoBooking";
 import { SplitSeatRecovery, SplitOffer } from "./SplitSeatRecovery";
@@ -1083,7 +1084,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   }, [game, myDecision, profile, ownInvoiceHold]);
 
   const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
-  const loadSplitSubscriptionOptions = useCallback(async () => {
+  const loadSplitSubscriptionOptions = useCallback(async (background = false) => {
     setJoinOfferCheck(null);
     const requestId = ++subscriptionOptionsRequestRef.current;
     const auth = readAuthToken();
@@ -1156,8 +1157,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       }));
       if (!isCurrent()) return;
       const existing = options.filter((option): option is SplitJoinSubscriptionOption => Boolean(option));
-      setSplitSubscriptionOptions(existing);
-      if (existing.length > 0) setSplitSubscriptionsLoading(false);
+      if (!background) {
+        setSplitSubscriptionOptions(existing);
+        if (existing.length > 0) setSplitSubscriptionsLoading(false);
+      }
       const confirmed = await discovered;
       if (!isCurrent()) return;
       const shown = new Set(existing.map(option => option.subscriptionId));
@@ -1182,7 +1185,14 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
     return () => { subscriptionOptionsRequestRef.current += 1; };
   }, [loadSplitSubscriptionOptions]);
 
+  useEffect(() => {
+    if (!profile?.id || period !== "ordinary" || !game || !isSplitPaymentGame(game)
+      || myDecision === "JOINED" || submitting || subscriptionUsageShadowEnabled) return;
+    return listenForResidency(() => { if (loadedSessionCurrent.current()) void loadSplitSubscriptionOptions(true); });
+  }, [profile?.id, period, game, myDecision, submitting, subscriptionUsageShadowEnabled, loadSplitSubscriptionOptions]);
+
   const joinPricePreview = useSubscriptionPricePreview({
+    sessionCurrent: loadedSessionCurrent.current,
     target: createJoinSubscriptionPriceTarget({ gameId: game?.id || null, date: game?.booking?.date || null,
       fromTime: game?.booking?.timeFrom || null, durationMinutes: game?.booking?.durationMinutes || 0 }),
     subscriptionIds: splitSubscriptionOptions.map(option => option.subscriptionId), actorId: profile?.id || null,

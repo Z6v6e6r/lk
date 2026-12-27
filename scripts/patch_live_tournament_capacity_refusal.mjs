@@ -6,12 +6,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildExactGraphContract, validateReviewedFlowContract } from './nodered_reviewed_flow_deploy/runtime_contract.mjs';
 
-export const CAPACITY_SOURCE_SHA256 = 'f3779b5fd0660d41a899aa33d07145506438e1780aeb4a0d3b5fa42b2d31ce22';
+export const CAPACITY_SOURCE_SHA256 = '5b12e3b652a3e271acd265323e3046476874bc30a3cc2b57f00ae82dd3cd9515';
 export const CAPACITY_TARGETS = Object.freeze({
-  router: { id: 'lk_subscription_booking_router_20260804', outputs: 8,
-    sha256: '9b5f519fa349e7f8aa4e2ea651e458108da11a18f5e4225a2f4296db528b2a4e' },
+  router: { id: 'lk_subscription_booking_router_20260804', outputs: 10,
+    sha256: 'c19cd83c14db5c24c61eb1e88ce97ce2ea287b0080cdc39446b41d2215bff2a0' },
   finalizer: { id: 'lk_subscription_booking_finalize_20260804', outputs: 2,
-    sha256: 'a29b461f4538676c8ce147de456388355c3649e604f2d5b1a623d0f62adaf1d7' },
+    sha256: '197fbe1410a285a34bae7c2c79edcab35ef147f1ef10450185004c4b76a0d6bb' },
 });
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 export function readCapacitySnippets() {
@@ -45,6 +45,25 @@ export function patchTournamentCapacityFinalizer(source, snippets = readCapacity
   new Function('msg', 'global', out);
   return out;
 }
+// The installed graph already has the original 409 handler. Upgrade only
+// these three checks, keeping its admission, daily guard and CAS logic intact.
+const oldStatus = '&& ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT"';
+const oldBooking = `      if (!msg.error && statusCode === 409 && msg.payload?.code === "CONFLICT"
+        && rawMessage === "Нет свободных мест" && lk1CapacityUnaccepted(ctx)) {
+        ctx.lk1CapacityRefusal = { binding: JSON.stringify(lk1CapacityBinding(ctx)) };
+      }`;
+export function upgradeCapacityHandler(source, name, snippets = readCapacitySnippets()) {
+  const router = name === 'router';
+  const check = router ? snippets.HELPERS : snippets.FINALIZE;
+  const start = check.indexOf(router ? '&& ctx.lk1CapacityRefusal.providerStatus' : '&& capacity.providerStatus');
+  const end = check.indexOf('&& ctx.finalFailure.message', start);
+  if (start < 0 || end < 0) throw new Error('Missing capacity proof');
+  let out = replaceOnce(source, oldStatus, check.slice(start, end).trimEnd());
+  if (router) out = replaceOnce(out, oldBooking, snippets.BOOKING.trimEnd());
+  new Function('msg', 'global', 'node', 'flow', 'env', out);
+  return out;
+}
+
 export function composeTournamentCapacityArtifacts(liveBytes, options = {}) {
   const expected = options.expectedSourceSha256 ?? CAPACITY_SOURCE_SHA256;
   if (hash(liveBytes) !== expected) throw new Error('Capacity whole-flow preimage drift');
@@ -58,12 +77,11 @@ export function composeTournamentCapacityArtifacts(liveBytes, options = {}) {
     if (node?.type !== 'function' || node.d === true || node.disabled === true
       || node.outputs !== target.outputs || node.wires?.length !== node.outputs
       || typeof node.func !== 'string' || hash(node.func) !== target.sha256) throw new Error(`Capacity ${name} preimage drift`);
-    node.func = name === 'router' ? patchTournamentCapacityRouter(node.func, snippets)
-      : patchTournamentCapacityFinalizer(node.func, snippets);
+    node.func = upgradeCapacityHandler(node.func, name, snippets);
   }
   const candidateBytes = Buffer.from(`${JSON.stringify(flow, null, 2)}\n`);
   const contract = buildExactGraphContract({ liveBytes, candidateBytes,
-    deploymentId: 'tournament-capacity-refusal',
+    deploymentId: 'tournament-capacity-refusal-400',
     allowedChanges: Object.values(targets).map(t => ({ id: t.id, fields: ['func'] })),
     allowedAdditionIds: [] });
   validateReviewedFlowContract({ liveBytes, candidateBytes, contract });

@@ -4159,6 +4159,7 @@ export interface PromoDiscountSummary {
 export type ApiStatus = number | null;
 
 export interface ApiError {
+  verifiedSplitCancellation?: true;
   status: ApiStatus;
   message: string;
   raw?: unknown;
@@ -4826,29 +4827,32 @@ export async function apiFetchProfile(signal?: AbortSignal, {
   });
   if (!CLUB_ON_SITE_BOOKING && (identityOnly || onIdentity)) {
     if (token !== readAuthToken()) return changedSession();
-    if (!profile.data || profile.error) return profile;
+    if (!profile.data) return profile;
     // Payment reads must not use legacy Viva values as a verified level.
     const identity = withCupProfileLevel(profile.data, cupProfileLevelFromResponse(profile.data.id, null, null));
-    if (identityOnly) return { ...profile, data: identity };
+    if (identityOnly || profile.error) return { ...profile, data: identity };
     onIdentity?.(identity);
   }
   if (!CLUB_ON_SITE_BOOKING) return attachCupProfileLevel(profile, signal);
   if (readAuthToken() !== token) return changedSession();
-  if (!profile.data || profile.error || !clubLevel) return profile;
+  if (!profile.data) return profile;
+  const identity = withCupProfileLevel(profile.data, cupProfileLevelFromResponse(profile.data.id, null, null));
+  if (profile.error || !clubLevel || identityOnly) return { ...profile, data: identity };
   const levels = await request<{ level: number | null; grade: string | null }>("/lk/onboarding/level", {
     ...clubSession, method: "GET", baseUrl: getServ2Origin(), auth: true, retries: 0, signal,
   });
   if (readAuthToken() !== token) return changedSession();
-  // Viva has already authenticated this profile. Level lookup can fail independently.
-  const customFields = (profile.data.customFields || []).filter(({ id }) =>
-    id !== CUSTOM_FIELD_IDS.lkPadelLevel && id !== CUSTOM_FIELD_IDS.lkPadelLevelNumeric);
-  if (!levels.error && levels.data?.grade && typeof levels.data.level === "number") {
-    customFields.push(
-      { id: CUSTOM_FIELD_IDS.lkPadelLevel, name: "Уровень клуба", value: [levels.data.grade] },
-      { id: CUSTOM_FIELD_IDS.lkPadelLevelNumeric, name: "Уровень клуба", value: [String(levels.data.level)] },
-    );
+  // The standalone club service owns its levels. Never expose the provider's raw fields.
+  const numeric = levels.data?.level;
+  const grade = levels.data?.grade;
+  if (levels.error || !grade || typeof numeric !== "number" || !(numeric >= 1 && numeric <= 7)) {
+    return { ...profile, data: identity };
   }
-  return { ...profile, data: { ...profile.data, customFields } };
+  return { ...profile, data: { ...identity, level: undefined, customFields: [
+    ...(identity.customFields || []),
+    { id: CUSTOM_FIELD_IDS.lkPadelLevel, name: "Уровень клуба", value: [grade] },
+    { id: CUSTOM_FIELD_IDS.lkPadelLevelNumeric, name: "Уровень клуба", value: [String(numeric)] },
+  ] } };
 }
 
 export async function apiFetchAdmissionProfile(signal: AbortSignal) {
@@ -4867,7 +4871,7 @@ export async function apiFetchAdmissionProfile(signal: AbortSignal) {
     source: "CUP_CANONICAL", status: response.status === 409 ? "CONFLICT" : "UNAVAILABLE",
     ratingNumeric: null, rating: null,
   };
-  return { ...result, data: { ...result.data, level } };
+  return { ...result, data: withCupProfileLevel(result.data, level) };
 }
 
 export async function apiUpdateProfile(data: UpdateProfileData) {
@@ -4877,12 +4881,15 @@ export async function apiUpdateProfile(data: UpdateProfileData) {
     if (fields.length === 0) delete safeData.customFields;
     else safeData.customFields = fields;
   }
-  return request<UserProfileType>(vivaProfilePath, {
+  const result = await request<UserProfileType>(vivaProfilePath, {
     method: "PATCH",
     auth: true,
     retries: 1,
     body: JSON.stringify(safeData),
   });
+  if (!result.data) return result;
+  const level = cupProfileLevelFromResponse(result.data.id, null, null);
+  return { ...result, data: withCupProfileLevel(result.data, level) };
 }
 
 // A profile form may stay open while the session changes in another tab.
@@ -4968,7 +4975,7 @@ export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
         status: result.status,
         message:
           pickString(result.data, ["message", "error", "error_description"])
-          || (CLUB_ON_SITE_BOOKING ? "Не удалось обновить данные в Viva" : "Не удалось сохранить уровень в ЦУП"),
+          || "Не удалось сохранить уровень",
         raw: result.data,
       },
       status: result.status,
@@ -9407,7 +9414,7 @@ function buildPadelSplitRequest(
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
       ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
-      : buildPadelSplitIdempotencyKey(scope, params, gameId))
+      : getSplitCreateAttempts().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId)))
     : String(params.paymentRef || "").trim();
   if (params.paymentMode !== "subscription") {
     return { path, options: { auth: true as const }, operationId };
@@ -9597,8 +9604,11 @@ async function requestPadelSplitJoinWithPendingPoll(
 }
 
 let browserSplitCreateAttempts: SplitCreateAttempts | null = null;
+let splitAttemptSession: string | null = null;
 function getSplitCreateAttempts(): SplitCreateAttempts {
-  if (!browserSplitCreateAttempts) {
+  const session = readAuthToken();
+  if (!browserSplitCreateAttempts || splitAttemptSession !== session) {
+    splitAttemptSession = session;
     let storage: Storage | null = null;
     try { if (typeof window !== "undefined") storage = window.localStorage; } catch { /* active-tab memory fallback */ }
     browserSplitCreateAttempts = new SplitCreateAttempts(storage);
@@ -9608,7 +9618,8 @@ function getSplitCreateAttempts(): SplitCreateAttempts {
 type SplitCreateIdentity = Pick<PadelSplitPaymentParams, "date" | "fromTime" | "toTime" | "roomId"
   | "clientId" | "clientPhone" | "clientSubscriptionId" | "spot">;
 export function hasPendingPadelSplitCreate(params: SplitCreateIdentity): boolean {
-  return getSplitCreateAttempts().has(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams));
+  const attempts = getSplitCreateAttempts();
+  return attempts.has(attempts.resolve(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams)));
 }
 export function completePadelSplitCreate(operationId: string | null | undefined): void {
   if (operationId) getSplitCreateAttempts().complete(operationId);
@@ -9635,6 +9646,10 @@ async function requestPadelSplitCreateWithPendingPoll(
     message: "Проверка остановлена. Откройте бронирования в личном кабинете.", raw: { code: "SPLIT_CREATE_RESULT_CANCELLED" } } });
   if (!session || options?.signal?.aborted) return stopped();
   const splitCreateAttempts = getSplitCreateAttempts();
+  if (splitRequest.operationId.length > 116) {
+    return { data: null, status: 409, error: { status: 409, raw: { code: "SPLIT_CREATE_RESULT_RETRY_REQUIRED" },
+      message: "Лимит повторных попыток достигнут. Проверьте записи в ЛК и обратитесь к администратору." } };
+  }
   const attempt = options?.recoveryOnly
     ? { paymentRef: splitCreateAttempts.paymentRef(splitRequest.operationId), recoveryOnly: true }
     : splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
@@ -9670,6 +9685,12 @@ async function requestPadelSplitCreateWithPendingPoll(
     }), options?.signal), {
     signal: options?.signal, session: readAuthToken, delaysMs: options?.delaysMs, wait: options?.wait,
   });
+  if (recovered.status === 409 && recovered.error?.verifiedSplitCancellation && isRecord(recovered.error.raw)
+    && recovered.error.raw.code === "SPLIT_CREATE_CANCELLED" && recovered.error.raw.operationId === binding.operationId) {
+    if (!splitCreateAttempts.retire(binding.operationId, attempt.paymentRef)) return pendingSplitCreateResult(binding.operationId);
+    markPadelSplitDecisionSettled(splitRequest, params);
+    return recovered;
+  }
   if (!recovered.error && recovered.status === 200 && isRecord(recovered.data)
     && typeof recovered.data.paymentRef === "string") splitCreateAttempts.adopt(splitRequest.operationId, recovered.data.paymentRef);
   return recovered;
@@ -9939,10 +9960,18 @@ export async function apiTransferPadelGameOrganizer(
 }
 
 export async function apiReconcilePadelGameCancellation(gameId: string) {
-  return request<{ ok: boolean; gameId: string; state: "CANCELLED" | "ACTIVE" | "ACTIVE_REPLACEMENT" | "UNVERIFIED" }>(
+  const session = readAuthToken();
+  const check = () => request<{ ok: boolean; gameId: string; state: "CANCELLED" | "ACTIVE" | "ACTIVE_REPLACEMENT" | "UNVERIFIED" }>(
     `/lk/games/${encodeURIComponent(gameId.trim())}/cancellation/status`,
     { method: "POST", auth: true, retries: 0, baseUrl: getServ2Origin() || "", body: "{}" },
   );
+  const first = await check();
+  const failure = first.error?.raw as { state?: string; code?: string; gameId?: string } | undefined;
+  if (!session || first.status !== 503 || failure?.state !== "UNVERIFIED" || failure.gameId !== gameId.trim()
+    || !["VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS", "VIVA_SERVICE_TOKEN_REFRESH_SUPERSEDED",
+      "VIVA_SERVICE_AUTH_UNAVAILABLE", "CANCELLATION_READ_UNAVAILABLE"].includes(failure.code ?? "")) return first;
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  return session === readAuthToken() ? check() : first;
 }
 
 export async function apiLeavePadelGameAsCurrentUser(

@@ -122,12 +122,22 @@ export function createSplitCreateResultProtocol() {
       || !s.booking.billIds.every(id => id === found[0].id)) return review();
     return http({ ...s, invoiceId: found[0].id }, 'invoice', '/api/v1/transactions/' + found[0].id);
   }
+  const cancellationAgrees = x => matches([x.isCancelled, x.isCanceled, x.cancelled, x.canceled], true)
+    && [x.bookingStatus, x.status, x.state].every(v => v == null || /^CANCELLED$|^CANCELED$/i.test(v));
   function validOperation(s, op, now) {
     const b = s.binding, q = op?.lk1, t = q?.target, p = q?.createPayload, d = q?.decision;
+    // A released zero-charge visit may be retired only after two provider
+    // proofs and a second majority read. Never treat release as a refund.
+    const released = op?.state === 'RELEASED' && op.releaseReason === 'DEAD_HOLD_PROVIDER_CANCELLED'
+      && op.reconciliation?.decision === 'PROVIDER_BOOKING_CANCELLED'
+      && op.reconciliation.observedState === 'CONFIRMED' && op.reconciliation.reconciledAt === op.releasedAt
+      && Number.isFinite(instant(op.releasedAt)) && op.releasedAt === op.updatedAt
+      && d?.subscriptionVisitCount === 1 && d.benefit?.finalPriceMinor === 0
+      && !q.transactionIntent && !q.seatRelease && !op.transactionId && !op.transactionIntent && !op.checkout;
     if (!record(op) || op._id !== `lk1-product:${JSON.stringify([tenant, s.actor, b.operationId])}`
       || op.tenantKey !== tenant || op.actorClientId !== s.actor || op.operationId !== b.operationId
       || op.clientSubscriptionId !== b.clientSubscriptionId || op.category !== 'open_game'
-      || op.state !== 'CONFIRMED' || !uuid(op.exerciseId) || !uuid(op.bookingId)
+      || (!released && op.state !== 'CONFIRMED') || !uuid(op.exerciseId) || !uuid(op.bookingId)
       || (op.upstreamBookingId && op.upstreamBookingId !== op.bookingId)
       || !text(op.updatedAt) || !Number.isFinite(instant(op.confirmedAt))
       || !record(q) || !record(q.rule) || !record(t) || !record(p)
@@ -140,7 +150,7 @@ export function createSplitCreateResultProtocol() {
       || !record(d) || d.eligible !== true || ![0, 1].includes(d.subscriptionVisitCount)
       || !Number.isSafeInteger(d.benefit?.finalPriceMinor) || d.benefit.finalPriceMinor < 0
       || d.benefit.finalPriceMinor > 1_000_000 || q.unpaidCancellation || q.freeCancellationReturn
-      || q.cancelledAllowanceRelease || op.releasedAt || op.releaseSource) return false;
+      || q.cancelledAllowanceRelease || (!released && op.releasedAt) || op.releaseSource) return false;
     const receipt = op.createReceipt;
     if (receipt && (!record(receipt) || receipt.schemaVersion !== 1 || !text(receipt.paymentRef)
       || !Number.isFinite(instant(receipt.deadlineAt))
@@ -193,9 +203,16 @@ export function createSplitCreateResultProtocol() {
         toTime: moscow(op?.lk1?.createPayload?.timeTo) } };
       if (!bindingValid(s.binding) || !validOperation(s, op, now)) return pending(s, 'SPLIT_CREATE_RESULT_NOT_CONFIRMED');
       if (s.stage === 'operation') return http({ ...s, op }, 'exercise', `/api/v1/exercises/${encodeURIComponent(op.exerciseId)}`);
-      if (op.updatedAt !== s.op.updatedAt || op.bookingId !== s.op.bookingId || op.exerciseId !== s.op.exerciseId
+      if (op.state !== s.op.state || op.updatedAt !== s.op.updatedAt || op.bookingId !== s.op.bookingId || op.exerciseId !== s.op.exerciseId
         || JSON.stringify(op.lk1) !== JSON.stringify(s.op.lk1)
         || JSON.stringify(op.createReceipt) !== JSON.stringify(s.op.createReceipt)) return pending(s, 'SPLIT_CREATE_RESULT_CHANGED');
+      if (op.state === 'RELEASED') {
+        if (!s.cancelVerified || JSON.stringify(op) !== JSON.stringify(s.op)) return pending(s, 'SPLIT_CREATE_RESULT_CHANGED');
+        return { state: null, effect: { kind: 'reply', status: 409, body: {
+          schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', state: 'CANCELLED',
+          code: 'SPLIT_CREATE_CANCELLED', ...s.binding,
+        } } };
+      }
       const amount = op.lk1.decision.benefit.finalPriceMinor;
       const checkout = s.invoice || op.lk1.checkout;
       if (mixed(op.lk1) && (!inWindow(op, now) || !s.invoice || !(s.due > now + 5000))) return pending(s, 'SPLIT_CREATE_INVOICE_REVIEW');
@@ -228,6 +245,30 @@ export function createSplitCreateResultProtocol() {
       }
       return find({ ...s, due: instant(t.paymentDueDate),
         invoice: { transactionId: t.id, paymentUrl: url } }, 'operation_recheck');
+    }
+    if (s.stage === 'cancel_booking') {
+      const x = event.body, b = s.binding;
+      if (event.status !== 200 || !record(x) || x.id !== s.op.bookingId
+        || !matches([x.id, x.bookingId, x.uuid], s.op.bookingId)
+        || !matches([x.client?.id, x.clientId, x.client?.clientId], s.actor) || x.clientSubscriptionId !== b.clientSubscriptionId
+        || (x.detailedPaymentType != null && x.detailedPaymentType !== 'SUBSCRIPTION')
+        || !matches([x.exerciseId, x.exercise?.id], s.op.exerciseId) || x.paymentType !== 'SUBSCRIPTION'
+        || x.isCancelled !== true || !cancellationAgrees(x)
+        || x.visitConfirmed !== false || x.refundFailedBookingCancelled === true
+        || instant(x.exerciseDate) !== instant(b.fromTime) || instant(x.exerciseDateTo) !== instant(b.toTime)) {
+        return pending(s, 'SPLIT_CREATE_RESULT_BOOKING_UNVERIFIED');
+      }
+      return find({ ...s, cancelVerified: true }, 'operation_recheck');
+    }
+    if (s.stage === 'exercise' && s.op.state === 'RELEASED') {
+      const x = event.body, b = s.binding;
+      if (event.status !== 200 || !record(x) || x.id !== s.op.exerciseId
+        || !matches([x.id, x.uuid, x.exerciseId], s.op.exerciseId) || !cancellationAgrees(x) || x.clientsCount !== 0
+        || !matches([x.studioId, x.studio?.id], b.studioId) || !matches([x.roomId, x.room?.id], b.roomId)
+        || instant(x.timeFrom) !== instant(b.fromTime) || instant(x.timeTo) !== instant(b.toTime)) {
+        return pending(s, 'SPLIT_CREATE_RESULT_EXERCISE_UNVERIFIED');
+      }
+      return http(s, 'cancel_booking', `/api/v1/clients/${s.actor}/bookings/${s.op.bookingId}`);
     }
     if (s.stage === 'exercise') {
       const x = event.body, b = s.binding;

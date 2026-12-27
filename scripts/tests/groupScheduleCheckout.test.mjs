@@ -5,6 +5,7 @@ import { isKidsTrainingProduct, isPiterKidsAcademyTraining, needsKidsTrainingIde
 import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
+import { hasGroupTrainingStarted, isGroupScheduleTournament } from "../../src/utils/groupScheduleSubscriptionDiscount.ts";
 import { prefetchEventDiscount } from "../../src/lk-pilot/prefetchEventDiscount.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -44,7 +45,8 @@ function find(source, predicate) {
   return result;
 }
 function evaluate(expression, dependencies = {}) {
-  dependencies = { isExactResidentDayTournament, isKidsTrainingProduct, isPiterKidsAcademyTraining,
+  dependencies = { groupStarted: false, groupKey: null, hasGroupTrainingStarted, isGroupScheduleTournament,
+    isExactResidentDayTournament, isKidsTrainingProduct, isPiterKidsAcademyTraining,
     needsKidsTrainingIdentity, withKidsTrainingIdentity, needsPadelKidsIdentity, resolvePadelKidsVisits,
     checkoutSession: { current: "fixture-session" }, resolveSubscriptionCategoryDailyLimitCategoryFromEvent: () => "group_training",
     readAuthToken: () => "fixture-session", MATRIX_GROUP: false, MATRIX_TOURNAMENT: false,
@@ -361,7 +363,7 @@ function elements(node, type) {
 function paymentOptions(overrides = {}) {
   const current = overrides.checkout || checkout();
   const expression = find(page, node => ts.isJsxExpression(node) && node.expression
-    && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
+    && /^!subscriptionUsageShadowEnabled\s*&& !registrationLoading\s*&& !isRegistered\s*&& !groupStarted\s*&& !trialBookingBlocked/.test(node.expression.getText(page)));
   const owned = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "ownedOneTimes");
   const form = find(page, node => ts.isVariableDeclaration(node) && node.name.getText(page) === "renderPromoSection");
   const dependencies = {
@@ -390,6 +392,31 @@ function paymentOptions(overrides = {}) {
   }
   return evaluate(expression.expression.getText(page), { ...dependencies, renderPromoSection });
 }
+
+test("a server refusal or start during level verification stops registration before any write", async () => {
+  for (const reason of ["server", "clock"]) {
+    const closedGroupRef = { current: null };
+    let checked = false;
+    const complete = callback("completeRegistration", {
+      groupKey: "fixture-start", closedGroupRef, admissionRef: { current: { detail: training } },
+      hasGroupTrainingStarted: () => reason === "clock" && checked,
+      subscriptionUsageShadowEnabled: false, selectedId: training.id, registrationRequestIdRef: { current: 1 },
+      TRIAL_GROUP_CHECKOUT_ENABLED: false,
+      checkLevel: async () => {
+        checked = true;
+        if (reason === "server") closedGroupRef.current = "fixture-start";
+        return true;
+      },
+      beginGroupVisit: () => assert.fail("must not reserve"), apiCreateTournamentVivaTransaction: () => assert.fail("must not book"),
+    });
+    await complete(training, checkout(), product());
+    assert.equal(checked, true);
+  }
+});
+
+test("a started group hides both existing quotes and the booking matrix", () => {
+  for (const matrixPanel of [null, true]) assert.equal(paymentOptions({ groupStarted: true, matrixPanel }), false);
+});
 
 test("a ready quote cannot expose payment options before the full training detail", () => {
   assert.equal(paymentOptions({ detailLoading: true }), false);
@@ -631,6 +658,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   let confirmed = false;
   const calls = [];
   const deps = {
+    started: false, startsAt: null, hasTournamentStarted: () => false,
     selectedId: tournamentId, selectedExerciseId: exerciseId, actionLoading: false, subscriptionUsageShadowEnabled: false,
     checkout: currentCheckout, isRestoringSession: false, checkoutRequestIdRef: requestId,
     detailRequestIdRef: { current: 0 },

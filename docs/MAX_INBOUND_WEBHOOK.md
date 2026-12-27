@@ -338,6 +338,24 @@ preference and opens a menu for future messages without replaying text.
 Closing a selected ticket requires a fresh choice, even for the last ticket.
 The latest version of the preference is recovered from the private inbox.
 
+Each ticket row includes «❌️». This dismisses that ticket only for
+the current MAX user and dialog, including across restarts while the inbox
+is retained. It does not close the CUP ticket or change staff replies,
+explicit quoted replies or history. The receiver records the hidden ID on
+the original inbox item as it consumes the prompt, then refreshes the menu.
+The held message stays pending. Even if all open tickets are hidden, a new
+message without an active recipient requires explicit selection. Only a
+genuinely empty CUP list qualifies for the no-ticket station fallback.
+
+After accepting a menu callback (including navigation, cancellation and
+«Сменить получателя»), the receiver rechecks the dialog and requests MAX
+`DELETE /messages` for the stored bot prompt ID. The intake URL is a link
+and sends no callback. A failed or interrupted delete can leave an inert
+keyboard in the chat. Monitor `MAX_RECIPIENT_PROMPT_DELETE_UNCONFIRMED`.
+Never replay a choice to clean up a prompt. Before rollback, pause dispatch
+and reconcile pending menus. Older receivers ignore dismissals and can
+show hidden tickets again. Deleted bot prompts cannot be restored.
+
 CUP revalidates the ticket on each write. Uncertain API results retry with
 the same recipient and provider message ID before going to `REVIEW`.
 Provider sends with uncertain outcomes are never repeated automatically.

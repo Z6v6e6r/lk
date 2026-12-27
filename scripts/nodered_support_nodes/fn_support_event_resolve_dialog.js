@@ -26,7 +26,7 @@ const maybeNumber = (value) => {
 };
 
 function pickDialog(rows, event) {
-  const safeRows = toArray(rows).filter((item) => isObj(item));
+  const safeRows = toArray(rows).filter((item) => isObj(item) && item.dialogScope !== "STATION");
   if (safeRows.length === 0) return null;
 
   const exact = safeRows.filter((item) => toStr(item.stationId) === event.stationId);

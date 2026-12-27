@@ -1,3 +1,4 @@
+import { notifyResidencyReady } from '../../residency/activationRefresh';
 import { recoverInvoice } from './checkoutRecovery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCheckoutAuthEvent } from './CheckoutAuthProvider';
@@ -40,7 +41,8 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   const [processing, setProcessing] = useState(false);
   const [blocked, setBlocked] = useState(() => statusOnly || hasZeroAttempt(offerKey) || isCheckoutReturn());
   const cabinetResidency = isCabinetResidency(offerKey);
-  const verifyExistingPayment = resuming || statusOnly || (leto || cabinetResidency) && blocked;
+  const cabinetReturn = cabinetResidency && returnKeys.length === 1 && returnKeys[0] === offerKey;
+  const verifyExistingPayment = cabinetReturn || resuming || statusOnly || (leto || cabinetResidency) && blocked;
   const checkingDirectPayment = verifyExistingPayment && (cabinetResidency || usesStrictDirectCheckout(offerKey));
   const reopenSavedPayment = (offerKey === ORBIT_OFFER_KEY || subHabRecovery) && statusOnly || leto && blocked;
   const [terms, setTerms] = useState(false);
@@ -141,6 +143,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
           return;
         }
         if (result.status==='paid' || result.status==='restart' || result.status==='idle') {
+          if (offerKey === 'residency' && result.status === 'paid') notifyResidencyReady();
           clearSubHabCheckoutReturn(offerKey);
           dismissMessage=result.message || 'Проверка завершена. Выберите подписку.';
         } else {
@@ -151,10 +154,11 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         return;
       }
       let result: Awaited<ReturnType<typeof createZeroPayment>> | Awaited<ReturnType<typeof resumeZeroPayment>> = verifyExistingPayment
-        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : reopen || resuming && (!leto || fast?.resume) ? 'resume' : 'status-only'), leto ? 38_000 : undefined)
+        ? await withZeroDeadline(resumeZeroPayment(offerKey, phone, canProceed, cancel ? 'cancel' : checkOnly && cabinetReturn ? 'status-only' : reopen || resuming && (!leto || fast?.resume) ? 'resume' : 'status-only'), leto ? 38_000 : undefined)
         : await withZeroDeadline(createZeroPayment(offerKey, phone, price!, canProceed, quote),
           offerKey === 'ra-boost' || subHabRecovery ? RA_BOOST_CREATE_DEADLINE_MS : leto ? 38_000 : undefined);
       if (!canProceed()) return;
+      if (cabinetResidency && result.status === 'paid') notifyResidencyReady();
       if ((subHabRecovery || leto) && (result.status === 'restart' || result.status === 'paid')) clearSubHabCheckoutReturn(offerKey);
       if (result.status === 'restart' && automatic && fast && !checkingDirectPayment && !subHabRecovery) {
         const freshQuote = await withZeroDeadline(loadZeroOfferQuote(offerKey));
@@ -192,7 +196,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
         if (dismissMessage) dismissCheckout(dismissMessage);
       }
     }
-  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, subHabRecovery, leto, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
+  }, [authenticated, blocked, loading, price, offer.billingOptionId, patriotsPendingBenefits, terms, onBusy, offerKey, quote, fast, checkoutIdentity, resuming, checkingDirectPayment, subHabRecovery, leto, cabinetResidency, cabinetReturn, verifyExistingPayment, dismissCheckout, offer.promo, offer.liveProductId, offer.target?.directProductId]);
 
   useEffect(() => {
     if (!fast || !fastActive || fastStarted.current) return;
@@ -224,15 +228,21 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
   }, [fast, fastActive, blocked, leto, cabinetResidency, loading, quote, authenticated, authEvent.pending, checkoutIdentity, foreground, submit, offerKey, offer.billingOptionId, patriotsPendingBenefits, terms, dismissCheckout]);
 
   useEffect(() => {
-    if ((!subHabBankReturn && !(statusOnly && subHabRecovery)) || !authenticated || !foreground) return;
+    if ((!cabinetReturn && !subHabBankReturn && !(statusOnly && subHabRecovery)) || !authenticated || !foreground) return;
     if (!checkedBankReturn.current) {
       checkedBankReturn.current = true;
       void submit(true);
     }
+    if (offerKey === 'residency') {
+      const timers = [2000, 4000, 7000, 12000, 20000, 35000, 65000].map(ms => window.setTimeout(() => {
+        if (!document.hidden && !busy.current && alive.current) void submit(true);
+      }, ms));
+      return () => timers.forEach(id => window.clearTimeout(id));
+    }
     if (!subHabRecovery) return;
     const timer=setInterval(()=>{if (!document.hidden && !busy.current) void submit(true);},30000);
     return ()=>clearInterval(timer);
-  }, [subHabBankReturn, subHabRecovery, statusOnly, authenticated, foreground, submit]);
+  }, [cabinetReturn, offerKey, subHabBankReturn, subHabRecovery, statusOnly, authenticated, foreground, submit]);
 
   // A saved same-page purchase may resume on reload; this path can only read it.
   useEffect(() => {

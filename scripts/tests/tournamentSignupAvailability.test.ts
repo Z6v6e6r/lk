@@ -3,6 +3,8 @@ import fs from "node:fs";
 import test from "node:test";
 import {
   canOfferTournamentRegistration,
+  hasTournamentStarted,
+  isStartedTournamentPreview,
   getTournamentBookingLevelDenial,
   isTournamentRegistrationLookupUnavailable,
   preserveTournamentLevelDenial,
@@ -139,4 +141,17 @@ test("existing registration and closed tournament still hide signup", () => {
 
 test("missing registration state keeps public signup available", () => {
   assert.equal(canOfferTournamentRegistration("AVAILABLE", null), true);
+});
+
+test("registration closes at the exact start or on a proven server refusal", () => {
+  const time = "2030-01-01T12:30:00+03:00";
+  const now = Date.parse("2030-01-01T09:30:00Z");
+  assert.equal(hasTournamentStarted(time, now - 1), false);
+  assert.equal(hasTournamentStarted(time, now), true);
+  assert.equal(hasTournamentStarted(time, now + 1), true);
+  assert.equal(hasTournamentStarted("invalid", now), false);
+  const raw = { error: { code: "TOURNAMENT_ALREADY_STARTED" } };
+  assert.equal(isStartedTournamentPreview({ status: 409, message: "", raw }), true);
+  assert.equal(isStartedTournamentPreview({ status: 503, message: "", raw }), false);
+  assert.equal(isStartedTournamentPreview({ status: 409, message: "", raw: {} }), false);
 });

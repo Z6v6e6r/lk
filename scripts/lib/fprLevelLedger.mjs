@@ -199,7 +199,7 @@ export function buildFprPlayerEvents({ clientId, events, context, nowIso }) {
         baselineEventId: correction.baselineEventId, rawLedgerBefore: correction.rawBefore, rawLedgerAfter: correction.rawAfter },
       change: { before: correction.before, after: correction.after, delta: correction.delta,
         gradeBefore: ratingGradeFromNumeric(correction.before), gradeAfter: ratingGradeFromNumeric(correction.after) },
-      formula: { version: FPR_LEVEL_POLICY, applicationVersion: 'source-aware-additive-frontier-v1' }, projectionIntent: { viva: 'REQUIRED_DURING_MIGRATION' } });
+      formula: { version: FPR_LEVEL_POLICY, applicationVersion: 'source-aware-additive-frontier-v1' }, projectionIntent: { viva: 'NONE_CUP_ONLY' } });
   }
   const replay = replayPlayerRatingEvents([...events, ...pending]);
   if (planFprRatingReconciliation([...events, ...pending])) throw new Error('FPR_LEVEL_RECONCILIATION_NOT_STABLE');
@@ -247,9 +247,8 @@ export async function buildFprPlayerPlan(db, clientId, context, nowIso, session)
     lastEventId: replay.lastEventId, lastEventType: replay.lastEventType, lastEventAt: replay.lastEventAt,
     fprLevelFrontier: fprLevelHash([...existingEvents, ...calculated.events].map(e => eventId(e)).sort()),
     projectedBy: FPR_LEVEL_POLICY, projectedAt: nowIso, updatedAt: nowIso, createdAt: current?.createdAt || nowIso };
-  const projectionRequired = !current || canonicalFingerprint(current) !== canonicalFingerprint(next);
   return { clientId, ...calculated, current, existingEvents, compatibility: compatible[0] || null, outboxes, next,
-    outbox: projectionRequired ? buildFprProjectionOutbox(next, nowIso) : null,
+    outbox: null,
     fingerprint: fprLevelHash([current, [...existingEvents].sort((a, b) => eventId(a).localeCompare(eventId(b))), compatible,
       [...outboxes].sort((a, b) => String(a._id).localeCompare(String(b._id)))]) };
 }
@@ -284,12 +283,7 @@ export async function applyFprPlayerPlan(db, client, clientId, context, nowIso, 
         const r = await db.collection('player_ratings').updateOne(exact(plan.compatibility), { $set: compatibility }, { session });
         if (r.matchedCount !== 1) throw new Error('FPR_LEVEL_COMPATIBILITY_CAS');
       } else await db.collection('player_ratings').insertOne({ ...compatibility, _id: `fpr:${plan.next.playerKey}` }, { session });
-      if (plan.outbox) {
-        if (plan.outboxes.length) await db.collection('rating_projection_outbox').updateMany({ _id: { $in: plan.outboxes.map(r => r._id) }, status: { $in: ['PENDING', 'FAILED_RETRYABLE'] } },
-          { $set: { status: 'SUPERSEDED', supersededBy: plan.outbox.id, updatedAt: nowIso } }, { session });
-        await db.collection('rating_projection_outbox').updateOne({ _id: plan.outbox.id }, { $setOnInsert: plan.outbox }, { session, upsert: true });
-      }
-      result = { events: plan.events.length, changed: !plan.current || plan.current.ratingNumeric !== plan.next.ratingNumeric, projection: !!plan.outbox };
+      result = { events: plan.events.length, changed: !plan.current || plan.current.ratingNumeric !== plan.next.ratingNumeric, projection: false };
     };
     if (sharedSession) await apply();
     else await session.withTransaction(apply, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' });
