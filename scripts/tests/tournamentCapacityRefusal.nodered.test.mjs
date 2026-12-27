@@ -127,3 +127,49 @@ test('a public CAPACITY_FULL payload without the bound persisted proof stays pen
     assert.equal(global.values.size, 0);
   }
 });
+
+const badRequest = { statusCode: 400, payload: { code: 'BAD_REQUEST', message: 'Нет свободных мест' } };
+
+test('exact Viva 400 preserves the original refusal and returns CAPACITY_FULL after persistence', () => {
+  const ctx = { ...context(), tournamentDispatchGranted: true, tournamentAdmission: { state: 'DISPATCHING' } };
+  const msg = refuse(ctx, badRequest);
+  const [query, update] = msg.payload;
+  assert.deepEqual(query.$and, [{ state: 'PENDING_CONFIRMATION' }]);
+  assert.deepEqual(update.$set.failure, { statusCode: 400, rawCode: 'BAD_REQUEST', message: 'Нет свободных мест' });
+  assert.equal(update.$set.state, 'FAILED');
+  const global = runtime();
+  finalizer(persist(msg), global);
+  assert.equal(msg.statusCode, 409);
+  assert.equal(msg.payload.details.code, 'CAPACITY_FULL');
+  assert.equal(msg.payload.error, 'Нет свободных мест');
+  assert.deepEqual(global.get('lkTournamentParticipantEpochV1'), { 'fixture-event': 1 });
+});
+
+test('Viva 400 requires the matching code, message, binding, no side effects and durable ACK', () => {
+  const pending = msg => {
+    const global = runtime();
+    finalizer(msg, global);
+    assert.equal(msg.statusCode, 202);
+    assert.equal(global.values.size, 0);
+  };
+  for (const overrides of [
+    { ...badRequest, statusCode: 409 },
+    { statusCode: 400 },
+    { ...badRequest, error: new Error('transport') },
+    { ...badRequest, payload: { ...badRequest.payload, message: 'Другой отказ' } },
+    { ...badRequest, payload: { ...badRequest.payload, data: { correlationId: 'present' } } },
+    { ...badRequest, payload: { ...badRequest.payload, payload: { bookingId: 'present' } } },
+    ...['bookingId', 'transactionId', 'correlationId', 'acceptedAt', 'paymentUrl', 'id', 'uuid', 'operationId', 'requestId']
+      .map(key => ({ ...badRequest, payload: { ...badRequest.payload, [key]: 'present' } })),
+  ]) pending(persist(refuse(context(), overrides)));
+  pending(persist(refuse(context(), badRequest), { ...ack(), modifiedCount: 0 }));
+  for (const mutate of [
+    ctx => { ctx.lk1.fingerprint = 'different'; },
+    ctx => { ctx.lk1.visitJob = {}; },
+    ctx => { ctx.finalFailure = { ...ctx.finalFailure, statusCode: 409, rawCode: 'CONFLICT' }; },
+  ]) {
+    const msg = refuse(context(), badRequest);
+    mutate(msg._subscriptionBooking);
+    pending(persist(msg));
+  }
+});

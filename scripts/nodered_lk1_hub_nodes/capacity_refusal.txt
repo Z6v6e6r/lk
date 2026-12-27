@@ -14,7 +14,9 @@ const lk1CapacityUnaccepted = (ctx) => ctx.caller === "http" && ctx.action === "
     ctx.lk1.checkout, ctx.lk1.visitJob, ctx.lk1.unpaidCancellation].some(Boolean);
 const lk1CapacityProofMatches = (ctx) => lk1CapacityUnaccepted(ctx)
   && ctx.lk1CapacityRefusal?.binding === JSON.stringify(lk1CapacityBinding(ctx))
-  && ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT"
+  && ctx.lk1CapacityRefusal.providerStatus === ctx.finalFailure?.statusCode
+  && ((ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT")
+    || (ctx.finalFailure?.statusCode === 400 && ctx.finalFailure.rawCode === "BAD_REQUEST"))
   && ctx.finalFailure.message === "Нет свободных мест";
 
 
@@ -32,9 +34,13 @@ const lk1CapacityProofMatches = (ctx) => lk1CapacityUnaccepted(ctx)
     } : {}),
 
 // CAPACITY_BOOKING
-      if (!msg.error && statusCode === 409 && msg.payload?.code === "CONFLICT"
+      if (!msg.error && ((statusCode === 409 && msg.payload?.code === "CONFLICT")
+        || (statusCode === 400 && msg.payload?.code === "BAD_REQUEST"
+          && !extractCorrelationId(msg.payload)
+          && ![msg.payload, msg.payload.data, msg.payload.payload].some(value =>
+            bookingId(value) || value?.transactionId || value?.acceptedAt || value?.paymentUrl)))
         && rawMessage === "Нет свободных мест" && lk1CapacityUnaccepted(ctx)) {
-        ctx.lk1CapacityRefusal = { binding: JSON.stringify(lk1CapacityBinding(ctx)) };
+        ctx.lk1CapacityRefusal = { providerStatus: statusCode, binding: JSON.stringify(lk1CapacityBinding(ctx)) };
       }
 
 // CAPACITY_FAILURE
@@ -55,7 +61,9 @@ const lk1CapacityProofMatches = (ctx) => lk1CapacityUnaccepted(ctx)
     && ctx.caller === "http" && ctx.action === "book" && ctx.managedAction === "BOOK_TOURNAMENT"
     && capacity.binding === JSON.stringify([ctx.operationKey, ctx.operationId, ctx.actorClientId,
       ctx.clientSubscriptionId, ctx.exerciseId, ctx.lk1.fingerprint])
-    && ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT"
+    && capacity.providerStatus === ctx.finalFailure?.statusCode
+    && ((ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT")
+      || (ctx.finalFailure?.statusCode === 400 && ctx.finalFailure.rawCode === "BAD_REQUEST"))
     && ctx.finalFailure.message === "Нет свободных мест"
     && responseStatus === 409 && payload.error === "Нет свободных мест"
     && payload.details?.code === "CAPACITY_FULL") {
