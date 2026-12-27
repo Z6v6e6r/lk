@@ -72,3 +72,9 @@ test('missing installed dependency is rejected before writing the candidate', ()
     assert.equal(fs.existsSync(out), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('legacy overlay generation never re-enables provider dispatch', () => {
+  const next = fprWorkerReplacements.map(change => change.after).join('\n');
+  assert.match(next, /VIVA_LEVEL_PROJECTION_RETIRED/);
+  assert.doesNotMatch(next, /process(?:Fpr)?ProjectionOutbox/);
+});

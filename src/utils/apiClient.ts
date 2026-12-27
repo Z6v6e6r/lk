@@ -4826,29 +4826,32 @@ export async function apiFetchProfile(signal?: AbortSignal, {
   });
   if (!CLUB_ON_SITE_BOOKING && (identityOnly || onIdentity)) {
     if (token !== readAuthToken()) return changedSession();
-    if (!profile.data || profile.error) return profile;
+    if (!profile.data) return profile;
     // Payment reads must not use legacy Viva values as a verified level.
     const identity = withCupProfileLevel(profile.data, cupProfileLevelFromResponse(profile.data.id, null, null));
-    if (identityOnly) return { ...profile, data: identity };
+    if (identityOnly || profile.error) return { ...profile, data: identity };
     onIdentity?.(identity);
   }
   if (!CLUB_ON_SITE_BOOKING) return attachCupProfileLevel(profile, signal);
   if (readAuthToken() !== token) return changedSession();
-  if (!profile.data || profile.error || !clubLevel) return profile;
+  if (!profile.data) return profile;
+  const identity = withCupProfileLevel(profile.data, cupProfileLevelFromResponse(profile.data.id, null, null));
+  if (profile.error || !clubLevel || identityOnly) return { ...profile, data: identity };
   const levels = await request<{ level: number | null; grade: string | null }>("/lk/onboarding/level", {
     ...clubSession, method: "GET", baseUrl: getServ2Origin(), auth: true, retries: 0, signal,
   });
   if (readAuthToken() !== token) return changedSession();
-  // Viva has already authenticated this profile. Level lookup can fail independently.
-  const customFields = (profile.data.customFields || []).filter(({ id }) =>
-    id !== CUSTOM_FIELD_IDS.lkPadelLevel && id !== CUSTOM_FIELD_IDS.lkPadelLevelNumeric);
-  if (!levels.error && levels.data?.grade && typeof levels.data.level === "number") {
-    customFields.push(
-      { id: CUSTOM_FIELD_IDS.lkPadelLevel, name: "Уровень клуба", value: [levels.data.grade] },
-      { id: CUSTOM_FIELD_IDS.lkPadelLevelNumeric, name: "Уровень клуба", value: [String(levels.data.level)] },
-    );
+  // The standalone club service owns its levels. Never expose the provider's raw fields.
+  const numeric = levels.data?.level;
+  const grade = levels.data?.grade;
+  if (levels.error || !grade || typeof numeric !== "number" || !(numeric >= 1 && numeric <= 7)) {
+    return { ...profile, data: identity };
   }
-  return { ...profile, data: { ...profile.data, customFields } };
+  return { ...profile, data: { ...identity, level: undefined, customFields: [
+    ...(identity.customFields || []),
+    { id: CUSTOM_FIELD_IDS.lkPadelLevel, name: "Уровень клуба", value: [grade] },
+    { id: CUSTOM_FIELD_IDS.lkPadelLevelNumeric, name: "Уровень клуба", value: [String(numeric)] },
+  ] } };
 }
 
 export async function apiFetchAdmissionProfile(signal: AbortSignal) {
@@ -4867,7 +4870,7 @@ export async function apiFetchAdmissionProfile(signal: AbortSignal) {
     source: "CUP_CANONICAL", status: response.status === 409 ? "CONFLICT" : "UNAVAILABLE",
     ratingNumeric: null, rating: null,
   };
-  return { ...result, data: { ...result.data, level } };
+  return { ...result, data: withCupProfileLevel(result.data, level) };
 }
 
 export async function apiUpdateProfile(data: UpdateProfileData) {
@@ -4877,12 +4880,15 @@ export async function apiUpdateProfile(data: UpdateProfileData) {
     if (fields.length === 0) delete safeData.customFields;
     else safeData.customFields = fields;
   }
-  return request<UserProfileType>(vivaProfilePath, {
+  const result = await request<UserProfileType>(vivaProfilePath, {
     method: "PATCH",
     auth: true,
     retries: 1,
     body: JSON.stringify(safeData),
   });
+  if (!result.data) return result;
+  const level = cupProfileLevelFromResponse(result.data.id, null, null);
+  return { ...result, data: withCupProfileLevel(result.data, level) };
 }
 
 // A profile form may stay open while the session changes in another tab.
@@ -4968,7 +4974,7 @@ export async function apiSaveOnboardingLevel(payload: OnboardingLevelPayload) {
         status: result.status,
         message:
           pickString(result.data, ["message", "error", "error_description"])
-          || (CLUB_ON_SITE_BOOKING ? "Не удалось обновить данные в Viva" : "Не удалось сохранить уровень в ЦУП"),
+          || "Не удалось сохранить уровень",
         raw: result.data,
       },
       status: result.status,

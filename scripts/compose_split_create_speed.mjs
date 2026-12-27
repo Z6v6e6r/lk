@@ -87,15 +87,9 @@ function bindCard(booking, split, read, normalizer) {
   const actor = '  ctx.actorPhone = normalizePhone(profile?.phone || profile?.phoneNumber || profile?.mobile);';
   edit(booking, actor, actor + `
   if (ctx.lk1BeforeCreate && msg.req?.body?.createCard?.version === 1) {
-    const field = id => Array.isArray(profile?.customFields)
-      ? profile.customFields.find(row => row?.id === id)?.value?.[0] : null;
-    const grade = toStr(field('f9790818-25fd-4b73-a781-79c02720727d'));
-    const numeric = parseFloat(String(field('eabfe27b-3f72-4496-9185-1a2ec6e6465e')).replace(',', '.'));
-    const grades = [['A',5.5],['B+',4.7],['B',4],['C+',3.5],['C',3],['D+',2],['D',1]];
-    const defaults = { D: 2, 'D+': 2.5, C: 3, 'C+': 3.5, B: 4.2, 'B+': 5, A: 6 };
+    // The card captures identity only. Display reads hydrate player levels from CUP.
     ctx.cardProfile = { name: [profile.firstName, profile.lastName].filter(Boolean).join(" ") || "Организатор",
-      photo: toStr(profile.photo), rating: grade || grades.find(([,min]) => numeric >= min)?.[0] || null,
-      ratingNumeric: Number.isFinite(numeric) ? numeric : (Object.hasOwn(defaults, grade) ? defaults[grade] : null) };
+      photo: toStr(profile.photo), rating: null, ratingNumeric: null };
   }`);
   const insert = '  if (ctx.lk1DailyVisitRetry) {\n    const replacement = { ...record };';
   edit(booking, insert, `  if (record.createReceipt && msg.req?.body?.createCard?.version === 1) {

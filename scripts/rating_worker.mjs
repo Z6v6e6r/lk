@@ -457,54 +457,6 @@ async function reconcileCompatibilityProjection(db, nowIso, dryRun) {
   return { scanned: states.length, changed };
 }
 
-async function enqueueProjection(db, projection, nowIso, dryRun) {
-  if (!projection?.state?.clientId) return false;
-  const lastEvent = await db.collection(PLAYER_RATING_COLLECTIONS.events)
-    .findOne({ _id: projection.state.lastEventId });
-  if (!["TOURNAMENT", "TOURNAMENT_START"].includes(lastEvent?.source?.domain)) return false;
-  const isStartOverride = lastEvent.source.domain === "TOURNAMENT_START";
-  const outboxId = `rating_projection:${lastEvent.id}`;
-  if (!dryRun) {
-    await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
-      { _id: outboxId },
-      {
-        $setOnInsert: {
-          _id: outboxId,
-          id: outboxId,
-          ratingEventId: lastEvent.id,
-          playerKey: projection.state.playerKey,
-          clientId: projection.state.clientId,
-          phoneNorm: projection.state.phoneNorm,
-          payload: {
-            clientId: projection.state.clientId,
-            phone: projection.state.phoneNorm,
-            playerName: projection.state.name,
-            levelLetter: projection.state.rating,
-            levelNumeric: projection.state.ratingNumeric.toFixed(5),
-            source: isStartOverride ? "tournament_start" : "tournament_rating_worker",
-            gameId: lastEvent.source.sourceId,
-            tournamentId: lastEvent.source.sourceId,
-            previousRating: lastEvent.change.before,
-            nextRating: projection.state.ratingNumeric,
-            confirmedAt: lastEvent.occurredAt,
-            changedById: lastEvent.actor?.id || "system:rating-worker",
-            changedByName: lastEvent.actor?.name || "Rating worker",
-            changedByPhone: lastEvent.actor?.phoneNorm || null,
-            eventId: lastEvent.id,
-          },
-          status: "PENDING",
-          attempts: 0,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          nextAttemptAt: nowIso,
-        },
-      },
-      { upsert: true },
-    );
-  }
-  return true;
-}
-
 export async function processTournamentLedger(db, { sinceIso, notBeforeIso, nowIso, dryRun, excludedTournamentIds = new Set() }) {
   const since = new Date(Math.max(Date.parse(sinceIso || notBeforeIso), Date.parse(notBeforeIso))).toISOString();
   const tournaments = await db.collection("tournaments").find({
@@ -702,7 +654,6 @@ export async function processTournamentLedger(db, { sinceIso, notBeforeIso, nowI
         return writeIdentityProjection(db, identity, nowIso, false, [], session);
       });
     projections.push(projected);
-    await enqueueProjection(db, projected, nowIso, dryRun);
   }
   return {
     scanned: tournaments.length,

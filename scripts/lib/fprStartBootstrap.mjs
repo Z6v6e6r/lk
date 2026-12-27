@@ -1,6 +1,6 @@
 import { replayPlayerRatingEvents, ratingGradeFromNumeric } from '../../src/services/player-rating/ledger.ts';
 import { planFprRatingReconciliation } from '../../src/services/player-rating/fprRatingReplay.ts';
-import { buildFprProjectionOutbox, fprLevelHash } from './fprLevelLedger.mjs';
+import { fprLevelHash } from './fprLevelLedger.mjs';
 const arr=v=>Array.isArray(v)?v:[];
 const uniq=v=>[...new Set(v.filter(x=>typeof x==='string'&&x))];
 const fail=(code,playerId)=>{const e=new Error(code);e.playerId=playerId;throw e;};
@@ -11,7 +11,7 @@ const query=id=>({$or:[{clientId:id},{'identityAliases.clientIds':id},{playerKey
 
 /** Writes require the shared data flock. Canonical-only reads use one roster snapshot. */
 export async function initializeFprStarts(db,client,ids,actorId,now=new Date().toISOString(),
-  {dryRun=false,discoverMissing=false,verifiedVivaLevels=new Map(),evidenceClock=()=>new Date().toISOString(),canonicalOnly=false}={}){
+  {dryRun=false,discoverMissing=false,verifiedIdentities=new Map(),evidenceClock=()=>new Date().toISOString(),canonicalOnly=false}={}){
   if(!Array.isArray(ids)||ids.length<1||ids.length>28||new Set(ids).size!==ids.length
     ||ids.some(id=>typeof id!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(id))
     ||typeof actorId!=='string'||!actorId||actorId.length>128||discoverMissing&&!dryRun||canonicalOnly&&!dryRun)fail('FPR_START_ARGUMENTS');
@@ -59,29 +59,27 @@ export async function initializeFprStarts(db,client,ids,actorId,now=new Date().t
           catch{fail('FPR_START_HISTORY_INVALID',id);}
         }else{
           if(compat?.lastEventId)fail('FPR_START_HISTORY_INVALID',id);
+          const origins=[compat?.ownership,compat?.source,compat?.source?.domain,compat?.ratingSource,compat?.initialSource,compat?.source?.initialSource];
+          if(origins.some(value=>typeof value==='string'&&/(?:^|_)VIVA(?:_|$)/i.test(value.trim())))
+            fail('FPR_START_INVALID_LEVEL',id);
           const empty=v=>v==null||String(v).trim()===''||Number(String(v).replace(',','.'))===0;
           const raw=empty(compat?.ratingNumeric)?compat?.rating:compat.ratingNumeric;
           const absent=empty(raw);
           let numeric;
           if(absent){
             if(discoverMissing){missingClientIds.push(canonicalId);continue;}
-            const verified=verifiedVivaLevels.get(canonicalId);
-            if(!verified||verified.clientId!==canonicalId||!valid(verified.ratingNumeric)
-              ||!['VIVA_NUMERIC','VERIFIED_VIVA_UNRATED_DEFAULT_1'].includes(verified.source)
-              ||!freshEvidence(verified.fetchedAt)
+            const verified=verifiedIdentities.get(canonicalId);
+            if(!verified||verified.clientId!==canonicalId||!freshEvidence(verified.fetchedAt)
               ||!/^[a-f0-9]{64}$/.test(verified.evidenceSha256||''))fail('FPR_START_VIVA_REQUIRED',id);
-            numeric=verified.ratingNumeric;initialSource=verified.source;
+            numeric=1;initialSource='CUP_UNRATED_DEFAULT_1';
             providerEvidence={fetchedAt:verified.fetchedAt,sha256:verified.evidenceSha256};
-            if(initialSource==='VERIFIED_VIVA_UNRATED_DEFAULT_1'){
-              if(numeric!==1)fail('FPR_START_INVALID_LEVEL',id);
-              // An existing local numeric is a contradiction, never authority to invent a new default.
-              const communities=await db.collection('lk_communities').find({$or:[{'members.id':{$in:aliases}},
-                {'members.clientId':{$in:aliases}}]},options).limit(101).toArray();
-              if(communities.length>100)fail('FPR_START_HISTORY_INVALID',id);
-              if(communities.some(c=>arr(c.members).some(m=>[m.id,m.clientId].some(value=>aliases.includes(value))
-                &&[m.levelScore,m.currentLevel,m.ratingNumeric,m.levelNumeric].some(n=>n!=null&&String(n).trim()!==''&&valid(Number(String(n).replace(',','.')))))))
-                fail('FPR_START_EXISTING_LEVEL_CONFLICT',id);
-            }
+            // An existing local numeric is a contradiction, never authority to invent a new default.
+            const communities=await db.collection('lk_communities').find({$or:[{'members.id':{$in:aliases}},
+              {'members.clientId':{$in:aliases}}]},options).limit(101).toArray();
+            if(communities.length>100)fail('FPR_START_HISTORY_INVALID',id);
+            if(communities.some(c=>arr(c.members).some(m=>[m.id,m.clientId].some(value=>aliases.includes(value))
+              &&[m.levelScore,m.currentLevel,m.ratingNumeric,m.levelNumeric].some(n=>n!=null&&String(n).trim()!==''&&valid(Number(String(n).replace(',','.')))))))
+              fail('FPR_START_EXISTING_LEVEL_CONFLICT',id);
           }else{
             numeric=typeof raw==='number'||typeof raw==='string'?Number(String(raw).replace(',','.')):NaN;
             initialSource='CUP_COMPATIBILITY_NUMERIC';
@@ -94,7 +92,7 @@ export async function initializeFprStarts(db,client,ids,actorId,now=new Date().t
             source:{domain:'FPR_ROSTER_BOOTSTRAP',sourceId:eventId,policy:'fpr-canonical-start-bootstrap-v1',initialSource,
               ...(providerEvidence?{providerEvidence}:{}),...(compat?{compatibilityPreimageSha256:fprLevelHash(compat)}:{})},
             change:{before:null,delta:null,after:numeric,gradeBefore:null,gradeAfter:ratingGradeFromNumeric(numeric)},
-            formula:null,projectionIntent:{viva:'REQUIRED_DURING_MIGRATION'}};
+            formula:null,projectionIntent:{viva:'NONE_CUP_ONLY'}};
           replay=replayPlayerRatingEvents([event]);
         }
         if(!replay||!valid(replay.ratingNumeric))fail('FPR_START_HISTORY_INVALID',id);
@@ -108,7 +106,7 @@ export async function initializeFprStarts(db,client,ids,actorId,now=new Date().t
         const pending=await db.collection('rating_projection_outbox').find({$or:[{clientId:{$in:aliases}},{'payload.clientId':{$in:aliases}}],
           status:{$in:['PENDING','FAILED_RETRYABLE','SENDING']}},options).limit(1001).toArray();
         if(pending.length>1000||pending.some(r=>r.status==='SENDING'))fail('FPR_START_PROJECTION_BUSY',id);
-        plans.push({id,state,compat,event,pending,initialSource,outbox:buildFprProjectionOutbox(state,now)});
+        plans.push({id,state,compat,event,initialSource});
       }
       for(const plan of plans)if(plan.event?.source.providerEvidence&&!freshEvidence(plan.event.source.providerEvidence.fetchedAt))
         fail('FPR_START_VIVA_REQUIRED',plan.id);
@@ -120,9 +118,6 @@ export async function initializeFprStarts(db,client,ids,actorId,now=new Date().t
         if(plan.compat){const r=await db.collection('player_ratings').updateOne(exact(plan.compat),{$set:projection},{session});
           if(r.matchedCount!==1)fail('FPR_START_PREIMAGE_CHANGED',plan.id);
         }else await db.collection('player_ratings').insertOne({...projection,_id:'fpr-start:'+fprLevelHash(plan.state.playerKey)},{session});
-        if(plan.pending.length)await db.collection('rating_projection_outbox').updateMany({_id:{$in:plan.pending.map(r=>r._id)},status:{$in:['PENDING','FAILED_RETRYABLE']}},
-          {$set:{status:'SUPERSEDED',supersededBy:plan.outbox.id,updatedAt:now}},{session});
-        await db.collection('rating_projection_outbox').insertOne(plan.outbox,{session});
         }catch(e){if(e.hasErrorLabel?.('TransientTransactionError')||/^FPR_START_/.test(e.message))throw e;fail('FPR_START_PREIMAGE_CHANGED',plan.id);}
       }
       result={...(discoverMissing?{missingClientIds}:{}),states:plans.map(p=>({clientId:p.state.clientId,playerKey:p.state.playerKey,ownership:p.state.ownership,ratingNumeric:p.state.ratingNumeric,
@@ -134,16 +129,16 @@ export async function initializeFprStarts(db,client,ids,actorId,now=new Date().t
 }
 
 /** Provider I/O happens once before the retriable all-roster write transaction. */
-export async function initializeFprStartsWithViva(db,client,ids,actorId,readVivaLevels,{dryRun=false,clock=()=>new Date().toISOString()}={}){
+export async function initializeFprStartsWithIdentity(db,client,ids,actorId,readIdentities,{dryRun=false,clock=()=>new Date().toISOString()}={}){
   const discovery=await initializeFprStarts(db,client,ids,actorId,clock(),{dryRun:true,discoverMissing:true});
-  const verifiedVivaLevels=discovery.missingClientIds.length?await readVivaLevels(discovery.missingClientIds):new Map();
-  return initializeFprStarts(db,client,ids,actorId,clock(),{dryRun,verifiedVivaLevels,evidenceClock:clock});
+  const verifiedIdentities=discovery.missingClientIds.length?await readIdentities(discovery.missingClientIds):new Map();
+  return initializeFprStarts(db,client,ids,actorId,clock(),{dryRun,verifiedIdentities,evidenceClock:clock});
 }
 
 /** Existing canonical rosters never wait for scheduled writers or fetch Viva.
  * Missing players are re-read under the writer lock before any initialization. */
-export async function prepareFprStarts(db,client,ids,actorId,readVivaLevels,{withWriteLock,dryRun=false,clock=()=>new Date().toISOString()}={}){
+export async function prepareFprStarts(db,client,ids,actorId,readIdentities,{withWriteLock,dryRun=false,clock=()=>new Date().toISOString()}={}){
   const snapshot=await initializeFprStarts(db,client,ids,actorId,clock(),{dryRun:true,canonicalOnly:true});
   if(snapshot)return snapshot;
-  return withWriteLock(()=>initializeFprStartsWithViva(db,client,ids,actorId,readVivaLevels,{dryRun,clock}));
+  return withWriteLock(()=>initializeFprStartsWithIdentity(db,client,ids,actorId,readIdentities,{dryRun,clock}));
 }

@@ -196,40 +196,6 @@ export async function loadIdentityEvents(db, identity, session) {
     .toArray();
 }
 
-function buildProjectionOutboxDocument({ state, event, nowIso }) {
-  if (!state.clientId || !event) return null;
-  const outboxId = `rating_projection:${event.id}`;
-  return {
-    _id: outboxId,
-    id: outboxId,
-    ratingEventId: event.id,
-    playerKey: state.playerKey,
-    clientId: state.clientId,
-    phoneNorm: state.phoneNorm,
-    payload: {
-      clientId: state.clientId,
-      phone: state.phoneNorm,
-      playerName: state.name,
-      levelLetter: state.rating,
-      levelNumeric: state.ratingNumeric.toFixed(5),
-      source: "game_result_rating_worker",
-      gameId: event.source?.gameId || event.source?.sourceId || null,
-      previousRating: event.change?.before ?? null,
-      nextRating: state.ratingNumeric,
-      confirmedAt: event.occurredAt,
-      changedById: event.actor?.id || "system:game-result-rating-worker",
-      changedByName: event.actor?.name || "Game result rating worker",
-      changedByPhone: event.actor?.phoneNorm || null,
-      eventId: event.id,
-    },
-    status: "PENDING",
-    attempts: 0,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    nextAttemptAt: nowIso,
-  };
-}
-
 async function ensureIdentityBaseline(db, { identity, ratingRow, result, plan, nowIso, session }) {
   const events = await loadIdentityEvents(db, identity, session);
   if (replayPlayerRatingEvents(events)) return events;
@@ -326,14 +292,6 @@ async function projectIdentity(db, { identity, current, result, nowIso, session 
     },
     { upsert: true, session },
   );
-  const outbox = buildProjectionOutboxDocument({ state, event: lastEvent, nowIso });
-  if (outbox) {
-    await db.collection(PLAYER_RATING_COLLECTIONS.projectionOutbox).updateOne(
-      { _id: outbox.id },
-      { $setOnInsert: outbox },
-      { upsert: true, session },
-    );
-  }
   return { state, lastEvent };
 }
 

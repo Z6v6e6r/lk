@@ -306,19 +306,19 @@ test('ordinary first assignment never retries a 503, club and tournament policie
   }
 });
 
-function gameClient(request, readAuthToken = () => 'current') {
+function gameClient(request, readAuthToken = () => 'current', club = false) {
   const file = ts.createSourceFile('client.ts', read('utils/apiClient.ts'), ts.ScriptTarget.Latest, true);
-  const names = ['apiFetchPadelGameRecord', 'apiFetchProfile', 'attachCupProfileLevel', 'apiFetchAdmissionProfile', 'isRecord'];
+  const names = ['apiFetchPadelGameRecord', 'apiFetchProfile', 'attachCupProfileLevel', 'apiFetchAdmissionProfile', 'apiUpdateProfile', 'isRecord'];
   const source = file.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
     .map(node => node.getText(file).replace(/^export /, '')).join('\n');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const deps = {
-    ...profileLevel, request, readAuthToken, CLUB_ON_SITE_BOOKING: false,
+    ...profileLevel, request, readAuthToken, CLUB_ON_SITE_BOOKING: club,
     LEGACY_ROSTER_BRIDGE_ENABLED: true, rosterViewer: Symbol('viewer'),
     generateRosterCommandIdempotencyKey: () => 'fixture', parseDispatched: () => null,
     getServ2Origin: () => 'https://fixture.invalid', vivaProfilePath: '/profile', normalizePadelGameRecord: v => v,
   };
-  return new Function(...Object.keys(deps), js + '\nreturn {apiFetchPadelGameRecord, apiFetchProfile, apiFetchAdmissionProfile, rosterViewer};')(...Object.values(deps));
+  return new Function(...Object.keys(deps), js + '\nreturn {apiFetchPadelGameRecord, apiFetchProfile, apiFetchAdmissionProfile, apiUpdateProfile, rosterViewer};')(...Object.values(deps));
 }
 
 test('fresh payment read and MY_ROSTER keep the write snapshot without any level request', async () => {
@@ -376,4 +376,21 @@ test('identity is ready before CUP, only admission waits for the verified level'
   const stale = client.apiFetchProfile(undefined, { identityOnly: true });
   session = 'two';
   assert.equal((await stale).status, 409);
+});
+
+test('club identity, failed admission, and PATCH never return a provider rating', async () => {
+  const client = gameClient(async (path, options) => {
+    if (path === '/profile') {
+      if (options.method === 'PATCH') assert.deepEqual(JSON.parse(options.body), { customFields: profile.customFields.slice(-1) });
+      return { status: 200, data: { ...profile, level: rated, rating: "A", ratingNumeric: 6, levelLabel: "A" } };
+    }
+    return { status: 503, error: { message: 'unavailable' } };
+  }, undefined, true);
+  for (const result of [await client.apiFetchProfile(undefined, { clubLevel: false }),
+    await client.apiFetchProfile(), await client.apiUpdateProfile({ customFields: profile.customFields }),
+    await client.apiFetchAdmissionProfile(new AbortController().signal)]) {
+    assert.equal(result.data.level.status, 'UNAVAILABLE');
+    for (const key of ['rating', 'ratingNumeric', 'levelLabel']) assert.equal(key in result.data, false);
+    assert.deepEqual(result.data.customFields, profile.customFields.slice(-1));
+  }
 });

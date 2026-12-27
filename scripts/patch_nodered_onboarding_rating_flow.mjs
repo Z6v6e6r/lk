@@ -38,6 +38,7 @@ const joinResults = findNode((node) => node.type === 'join' && node.name === 'Jo
 const buildResponse = findNode((node) => node.type === 'function' && node.name === 'Build response + log', 'Build response + log');
 
 validate.func = readFn('fn_onboarding_level_validate.js');
+validate.wires[0] = [buildResponse.id];
 buildUpdates.func = readFn('fn_onboarding_level_build_updates.js');
 buildPut.func = readFn('fn_onboarding_level_build_viva_put.js');
 buildResponse.func = readFn('fn_onboarding_level_build_response.js');
@@ -60,4 +61,4 @@ const capture = ensureNode({
 putRequest.wires = [[capture.id]];
 
 fs.writeFileSync(sourcePath, `${JSON.stringify(flow, null, 2)}\n`, 'utf8');
-console.log(`Patched truthful onboarding rating projection in ${sourcePath}`);
+console.log(`Retired provider level writes in ${sourcePath}`);
