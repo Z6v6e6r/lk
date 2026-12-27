@@ -1,3 +1,4 @@
+import { notifyResidencyReady } from '../../residency/activationRefresh';
 import { recoverInvoice } from './checkoutRecovery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCheckoutAuthEvent } from './CheckoutAuthProvider';
@@ -139,6 +140,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
           return;
         }
         if (result.status==='paid' || result.status==='restart' || result.status==='idle') {
+          if (offerKey === 'residency' && result.status === 'paid') notifyResidencyReady();
           clearSubHabCheckoutReturn(offerKey);
           dismissMessage=result.message || 'Проверка завершена. Выберите подписку.';
         } else {
@@ -222,9 +224,15 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeExis
       checkedBankReturn.current = true;
       void submit(true);
     }
+    if (offerKey === 'residency') {
+      const timers = [2000, 4000, 7000, 12000, 20000, 35000, 65000].map(ms => window.setTimeout(() => {
+        if (!document.hidden && !busy.current && alive.current) void submit(true);
+      }, ms));
+      return () => timers.forEach(id => window.clearTimeout(id));
+    }
     const timer=setInterval(()=>{if (!document.hidden && !busy.current) void submit(true);},30000);
     return ()=>clearInterval(timer);
-  }, [subHabBankReturn, subHabRecovery, statusOnly, authenticated, foreground, submit]);
+  }, [offerKey, subHabBankReturn, subHabRecovery, statusOnly, authenticated, foreground, submit]);
 
   // A saved same-page purchase may resume on reload; this path can only read it.
   useEffect(() => {
