@@ -148,7 +148,7 @@ for (const mode of ["incremental", "full"]) {
   });
 }
 
-test("scheduled lock wait defaults to 120 seconds and rejects invalid values", (t) => {
+test("only full runs wait longer for the preceding incremental job and reject invalid waits", (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rating-lock-config-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const bin = createFakeTools(root);
@@ -157,6 +157,8 @@ test("scheduled lock wait defaults to 120 seconds and rejects invalid values", (
   delete env.RATING_WORKER_LOCK_WAIT_SECONDS;
   assert.equal(spawnSync("bash", [watchdogPath, "incremental"], { env }).status, 0);
   assert.equal(fs.readFileSync(argsFile, "utf8").trim(), "-w 120 9");
+  assert.equal(spawnSync("bash", [watchdogPath, "full"], { env }).status, 0);
+  assert.equal(fs.readFileSync(argsFile, "utf8").trim(), "-w 360 9");
   fs.unlinkSync(argsFile);
   for (const value of ["0", "-1", "1.5", "invalid"]) {
     const result = spawnSync("bash", [watchdogPath, "full"], {

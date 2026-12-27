@@ -46,7 +46,11 @@ fi
 
 LOCK_ARGS=(-n)
 if [[ "$RUN_KIND" == incremental || "$RUN_KIND" == full ]]; then
-  LOCK_WAIT_SECONDS=${RATING_WORKER_LOCK_WAIT_SECONDS:-120}
+  # Full starts at 03:17 while the 03:15 incremental pass can still hold fd 9.
+  # Waiting happens before the watchdog starts and before acquiring a Mongo lease.
+  DEFAULT_LOCK_WAIT=120
+  if [[ "$RUN_KIND" == full ]]; then DEFAULT_LOCK_WAIT=360; fi
+  LOCK_WAIT_SECONDS=${RATING_WORKER_LOCK_WAIT_SECONDS:-$DEFAULT_LOCK_WAIT}
   if [[ ! "$LOCK_WAIT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
     echo "Invalid lock wait for $RUN_KIND: $LOCK_WAIT_SECONDS" >&2
     exit 64
