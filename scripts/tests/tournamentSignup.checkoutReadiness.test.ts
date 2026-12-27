@@ -138,6 +138,7 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
     let requests = 0;
     const pending: Promise<void>[] = [];
     const common = {
+      started: false, startsAt: null, hasTournamentStarted: () => false,
       MATRIX_TOURNAMENT: false,
       subscriptionUsageShadowEnabled: false, canRegister: true, isAuthenticated: true, isRestoringSession: false,
       setCheckoutPreparedFor: (key: string | null) => { state.checkoutPreparedFor = key; },
@@ -161,6 +162,9 @@ test("failed or empty checkout settles once; only manual retry or a changed acto
       pending.push(promise);
       return promise;
     };
+    await compile(loadBody!, { ...common, ...state, started: true })("auth");
+    await compile(loadBody!, { ...common, ...state, hasTournamentStarted: () => true })("auth");
+    assert.equal(requests, 0, "neither an already closed event nor a late click starts checkout");
     const renderEffect = () => compile(effectBody!, { ...common, ...state, loadCheckout })();
     renderEffect();
     await pending.at(-1);
