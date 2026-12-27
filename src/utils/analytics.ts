@@ -47,6 +47,7 @@ interface AnalyticsUserContext {
 }
 
 interface AnalyticsEnvelope {
+  eventId: string;
   event: string;
   timestamp: string;
   sessionId: string;
@@ -86,8 +87,7 @@ const VISITS_STORAGE_KEY = `${TENANT_KEY}_lk_analytics_visits_v1`;
 const PENDING_STORAGE_KEY = `${TENANT_KEY}_lk_analytics_pending_v1`;
 const MAX_PENDING_EVENTS = 100;
 const CLICK_DEDUPE_MS = 350;
-const ANALYTICS_DISABLE_TTL_MS = 10 * 60 * 1000;
-const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 404, 405, 410, 413, 415, 422]);
+const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 405, 410, 413, 415, 422]);
 const ANALYTICS_DISABLED = import.meta.env?.VITE_LK_READ_ONLY_PILOT === "true";
 const ANALYTICS_ERRORS_ONLY = String(
   import.meta.env.VITE_ANALYTICS_ERRORS_ONLY ?? "true",
@@ -104,11 +104,11 @@ const stepBudget = createDiagnosticBudget(60);
 const clientErrorBudget = createDiagnosticBudget(120);
 const clientTransportBudget = createDiagnosticBudget(180);
 let clientSuppressionTimer: ReturnType<typeof setTimeout> | null = null;
-const diagnosticDeliveryStats = { deferredDeliveries: 0, queueEvictions: 0 };
+const diagnosticDeliveryStats = { deferredDeliveries: 0, queueEvictions: 0, rejectedEvents: 0 };
 export function clientDiagnosticDeliveryStats() { return { ...diagnosticDeliveryStats }; }
 const migratedPendingEvents = new Map<string, string>();
-let analyticsDisabledUntil = 0;
-let analyticsDisableNotified = false;
+let retryTimer: number | undefined;
+let retryDelay = 5000;
 
 interface SendEventResult {
   delivered: boolean;
@@ -181,7 +181,11 @@ function parseJson<T>(raw: string | null, fallback: T): T {
 }
 
 function canUseStorage() {
-  return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+  try {
+    return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+  } catch {
+    return false;
+  }
 }
 
 function getFromStorage(key: string): string | null {
@@ -212,7 +216,8 @@ function saveUserContext() {
 }
 
 function dedupeEndpoints(values: Array<string | null | undefined>) {
-  return Array.from(new Set(values.filter((value): value is string => Boolean(value))));
+  return Array.from(new Set(values.filter((value): value is string => Boolean(value))
+    .map(value => value.replace(/\/lk\/analytics\/event\/?(?=[?#]|$)/, "/lk/analytics/events"))));
 }
 
 function resolveAnalyticsEndpoints(): string[] {
@@ -237,9 +242,8 @@ function resolveAnalyticsEndpoints(): string[] {
   const primaryPath = normalizePath(
     trimString(import.meta.env.VITE_ANALYTICS_PATH as string | undefined) ?? "/lk/analytics/events",
   );
-  const fallbackPath = normalizePath(
-    trimString(import.meta.env.VITE_ANALYTICS_FALLBACK_PATH as string | undefined) ?? "/lk/analytics/event",
-  );
+  const fallback = trimString(import.meta.env.VITE_ANALYTICS_FALLBACK_PATH as string | undefined);
+  const fallbackPath = fallback ? normalizePath(fallback) : primaryPath;
 
   return dedupeEndpoints(
     analyticsOrigins.flatMap((origin) => {
@@ -307,10 +311,40 @@ function writePendingEvents(events: string[]) {
   saveToStorage(PENDING_STORAGE_KEY, JSON.stringify(events.slice(-MAX_PENDING_EVENTS)));
 }
 
-function queuePendingEvent(serializedEvent: string) {
-  const queue = readPendingEvents();
-  queue.push(serializedEvent);
-  writePendingEvents(queue);
+// Every bundle and tab uses this storage key. Never hold the lock over a network
+// call or replace the queue with a snapshot taken before an await.
+async function withPendingQueue<T>(action: (queue: string[]) => T): Promise<T> {
+  const run = () => action(readPendingEvents());
+  let entered = false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.locks?.request) {
+      return await navigator.locks.request(PENDING_STORAGE_KEY, () => {
+        entered = true;
+        return run();
+      });
+    }
+  } catch (error) {
+    if (entered) throw error;
+    // Storage restrictions can disable Web Locks in an embedded widget.
+  }
+  return run();
+}
+
+function scheduleRetry() {
+  if (retryTimer !== undefined || typeof window === "undefined" || !window.setTimeout) return;
+  retryTimer = window.setTimeout(() => {
+    retryTimer = undefined;
+    if (pendingFlush || isLkIdleRequestPaused()) scheduleRetry();
+    else void flushPendingEvents();
+  }, retryDelay + Math.floor(Math.random() * 1000));
+  retryDelay = Math.min(60000, retryDelay * 2);
+}
+
+async function queuePendingEvent(serializedEvent: string) {
+  await withPendingQueue(queue => {
+    if (!queue.includes(serializedEvent)) writePendingEvents([...queue, serializedEvent]);
+  });
+  scheduleRetry();
 }
 
 function buildEnvelope(event: string, payload: AnalyticsPayload): AnalyticsEnvelope | { event: string; timestamp: unknown; payload: AnalyticsPayload } {
@@ -330,6 +364,7 @@ function buildEnvelope(event: string, payload: AnalyticsPayload): AnalyticsEnvel
 
   return {
     event,
+    eventId: makeSessionId(),
     timestamp: new Date().toISOString(),
     sessionId,
     source: SOURCE,
@@ -353,23 +388,6 @@ function buildEnvelope(event: string, payload: AnalyticsPayload): AnalyticsEnvel
   };
 }
 
-function isAnalyticsTemporarilyDisabled() {
-  if (analyticsDisabledUntil <= 0) return false;
-  if (Date.now() < analyticsDisabledUntil) return true;
-  analyticsDisabledUntil = 0;
-  analyticsDisableNotified = false;
-  return false;
-}
-
-function disableAnalyticsTransport(reason: string) {
-  analyticsDisabledUntil = Date.now() + ANALYTICS_DISABLE_TTL_MS;
-  if (analyticsDisableNotified) return;
-  analyticsDisableNotified = true;
-  if (typeof console !== "undefined" && typeof console.warn === "function") {
-    console.warn(`[LK analytics] temporarily disabled: ${reason}`);
-  }
-}
-
 async function sendEvent(
   serializedEvent: string,
 ): Promise<SendEventResult> {
@@ -386,7 +404,7 @@ async function sendEvent(
   if (endpoints.length === 0) {
     return {
       delivered: false,
-      retryable: false,
+      retryable: true,
       status: null,
       paused: false,
     };
@@ -409,6 +427,8 @@ async function sendEvent(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: serializedEvent,
+        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? { signal: AbortSignal.timeout(10000) } : {}),
         keepalive: true,
         credentials: "omit",
       });
@@ -421,7 +441,14 @@ async function sendEvent(
         };
       }
       lastStatus = response.status;
-      if (!NON_RETRYABLE_HTTP_STATUSES.has(response.status)) {
+      if (response.status === 400 && typeof response.json === "function") {
+        const rejection = await response.json().catch(() => null);
+        if (rejection?.code === "INVALID_ANALYTICS_EVENT") {
+          return { delivered: false, retryable: false, status: response.status, paused: false };
+        }
+      }
+      // Node-RED briefly returns 404 while its HTTP nodes are starting.
+      if (response.status === 404 || !NON_RETRYABLE_HTTP_STATUSES.has(response.status)) {
         hasRetryableFailure = true;
       }
     } catch {
@@ -439,43 +466,27 @@ async function sendEvent(
 
 async function flushPendingEvents() {
   if (isLkIdleRequestPaused()) return;
-  if (isAnalyticsTemporarilyDisabled()) return;
-  if (pendingFlush) {
-    await pendingFlush;
-    return;
-  }
+  if (pendingFlush) return pendingFlush;
 
   pendingFlush = (async () => {
-    const queue = readPendingEvents();
-    if (queue.length === 0) return;
-
-    const nextQueue: string[] = [];
+    const queue = await withPendingQueue(events => events);
     for (const eventPayload of queue) {
-      if (isLkIdleRequestPaused()) return;
+      if (isLkIdleRequestPaused()) { scheduleRetry(); return; }
       const result = await sendEvent(eventPayload);
-      if (result.delivered) {
-        continue;
+      if (result.paused || (result.retryable && !result.delivered)) {
+        scheduleRetry();
+        return;
       }
-
-      if (result.paused) return;
-
-      if (result.retryable) {
-        nextQueue.push(eventPayload);
-        continue;
-      }
-
-      writePendingEvents([]);
-      disableAnalyticsTransport(
-        `non-retryable response while flushing queue (status=${result.status ?? "n/a"})`,
-      );
-      return;
+      if (!result.delivered) diagnosticDeliveryStats.rejectedEvents++;
+      // A permanent rejection applies to this record only. Concurrent enqueues
+      // and the unprocessed tail must survive both success and failure.
+      await withPendingQueue(current => {
+        writePendingEvents(current.filter(entry => entry !== eventPayload));
+      });
     }
-    writePendingEvents(nextQueue);
-  })().finally(() => {
-    pendingFlush = null;
-  });
-
-  await pendingFlush;
+    if (retryTimer === undefined) retryDelay = 5000;
+  })().finally(() => { pendingFlush = null; });
+  return pendingFlush;
 }
 
 export function identifyAnalyticsUser(payload: IdentifyAnalyticsUserPayload) {
@@ -565,7 +576,7 @@ export function identifyAnalyticsUser(payload: IdentifyAnalyticsUserPayload) {
 export function trackCustomerStep(input: Record<string, unknown>) {
   try {
     if (import.meta.env.VITE_CUSTOMER_STEPS !== "1" || ANALYTICS_DISABLED ||
-        isLkIdleRequestPaused() || isAnalyticsTemporarilyDisabled()) return;
+        isLkIdleRequestPaused()) return;
     const channel = import.meta.env.VITE_CUSTOMER_SURFACE === "WIDGET" ? "WIDGET" : "LK1";
     const payload = customerStep({ ...input, channel });
     if (!payload || !stepBudget.admit(performance.now(), "stage")) return;
@@ -583,7 +594,7 @@ export function trackBookingPriceTiming(
   outcome: "ready" | "no_subscription" | "unavailable" | "error",
   elapsed: number,
 ) {
-  if (ANALYTICS_DISABLED || isLkIdleRequestPaused() || isAnalyticsTemporarilyDisabled()) return;
+  if (ANALYTICS_DISABLED || isLkIdleRequestPaused()) return;
   const [endpoint] = resolveAnalyticsEndpoints();
   if (!endpoint || !Number.isFinite(elapsed)) return;
   const duration_ms = Math.min(120000, Math.max(0, Math.round(elapsed)));
@@ -614,32 +625,15 @@ export function trackAnalyticsEvent(
   }
 
   if (ANALYTICS_ERRORS_ONLY && !ANALYTICS_EVENT_ALLOWLIST.has(eventName)) return;
-  if (isAnalyticsTemporarilyDisabled()) return;
 
   const serializedEvent = JSON.stringify(buildEnvelope(eventName, payload));
 
-  void (async () => {
-    if (isAnalyticsTemporarilyDisabled()) return;
-    await flushPendingEvents();
-    if (isAnalyticsTemporarilyDisabled()) return;
-
-    const result = await sendEvent(serializedEvent);
-    if (result.delivered) {
-      return;
-    }
-
-    if (result.paused) return;
-
-    if (result.retryable) {
-      queuePendingEvent(serializedEvent);
-      return;
-    }
-
-    disableAnalyticsTransport(
-      `non-retryable analytics endpoint response (status=${result.status ?? "n/a"})`,
-    );
-    writePendingEvents([]);
-  })();
+  void flushPendingEvents();
+  void sendEvent(serializedEvent).then(async result => {
+    if (result.delivered) return;
+    if (result.retryable || result.paused) await queuePendingEvent(serializedEvent);
+    else diagnosticDeliveryStats.rejectedEvents++;
+  });
 }
 
 export function trackWidgetOpenOnce(payload: AnalyticsPayload = {}) {
@@ -817,6 +811,11 @@ export function installGlobalErrorTracking() {
   if (window.__LK_GLOBAL_ERROR_TRACKING_INSTALLED__) return;
 
   window.__LK_GLOBAL_ERROR_TRACKING_INSTALLED__ = true;
+  const resume = () => { void flushPendingEvents(); };
+  window.addEventListener("online", resume);
+  window.addEventListener("pageshow", resume);
+  window.addEventListener("focus", resume);
+  resume();
 
   window.addEventListener(
     "error",

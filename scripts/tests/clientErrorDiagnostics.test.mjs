@@ -1,3 +1,4 @@
+import './analyticsDelivery.cases.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -30,7 +31,7 @@ test('pending resend keeps event ID; legacy preserves untrusted device time; no 
       fetch: async (_url, options) => { bodies.push(JSON.parse(options.body)); return { ok: delivery, status: delivery ? 200 : 503 }; } });
  const tick = () => new Promise(resolve => setTimeout(resolve, 10));
  api.trackClientError('api.request_http_error', Error('private-error'), { httpStatus: 502, url: 'private-url' }); await tick();
- const first = bodies[0].payload;
+ const first = bodies.find(body => body.payload.legacyEvent).payload;
  assert.equal(first.deviceEventTime, '2000-01-01T00:00:00.000Z'); assert.equal(first.deviceClockTrusted, false); assert.equal(first.legacyEvent, true);
  const queued = JSON.parse(storage.get(key)); assert(queued.length >= 1);
  delivery = true;
@@ -107,4 +108,98 @@ test('browser error burst bounds online delivery and retains exact aggregate sup
  const aggregate = sent.find(e => e.payload.aggregate);
  assert.equal(aggregate.payload.suppressedCount, 9880); assert.equal(aggregate.payload.requestId, undefined);
  assert(!JSON.stringify(sent).includes('private'));
+});
+
+function analyticsQueue({ urls = ['https://primary.invalid', 'https://backup.invalid'], env = {}, locked = false } = {}) {
+ const key = 'fixture_lk_analytics_pending_v1';
+ const storage = new Map(), calls = [], timers = [];
+ const state = { respond: () => 200 };
+ const api = load(read('src/utils/analytics.ts'), {
+  react: { useEffect() {} }, './errorDiagnostics': helpers, './errorDiagnosticsCore.mjs': core, './diagnosticBudget.mjs': budget,
+  '../consts/api_config': { SERV2: urls[0], TENANT_KEY: 'fixture' },
+  './firebase': { trackFirebaseAnalyticsEvent() {} },
+  './lkApiBaseUrls': { resolveLkApiBaseUrlCandidates: () => urls, buildProjectUrlCandidates: v => [v] },
+  './lkIdleDataGuard': { isLkIdleRequestPaused: () => false },
+ }, {
+  __env: env, navigator: locked ? { locks: { request: async () => { throw Error('unavailable'); } } } : {},
+  window: { location: {}, localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    setTimeout(cb) { timers.push(cb); return timers.length; } },
+  fetch: async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ url, body });
+    const status = await state.respond(body, url);
+    return { status, ok: status === 200, json: async () => ({ code: state.code }) };
+  },
+ });
+ const queued = () => JSON.parse(storage.get(key) || '[]').map(v => JSON.parse(v));
+ const tick = () => new Promise(resolve => setImmediate(resolve));
+ return { api, state, calls, timers, queued, tick, send: async () => {
+    api.trackAnalyticsEvent('subscription_page_opened'); await tick();
+ } };
+}
+
+test('restart and ambiguous rejection preserve the event until automatic retry with the same ID', async () => {
+ for (const statuses of [[404, 404], [503, 400], [502, 502]]) {
+  const q = analyticsQueue({ locked: true });
+  q.state.respond = () => statuses.shift();
+  await q.send();
+  assert.equal(q.queued().length, 1);
+  assert.deepEqual(q.calls.map(c => new URL(c.url).pathname), ['/lk/analytics/events', '/lk/analytics/events']);
+  const id = q.queued()[0].eventId;
+  assert.ok(id);
+  q.state.respond = () => 200;
+  q.timers.shift()(); await q.tick();
+  assert.equal(q.queued().length, 0);
+  assert.equal(q.calls.length, 3);
+  assert.ok(q.calls.every(c => c.body.eventId === id));
+ }
+});
+
+test('confirmed invalid record does not clear unrelated entries or pause future sends', async () => {
+ const q = analyticsQueue();
+ q.state.respond = () => 503;
+ await q.send(); await q.send();
+ const [first, second] = q.queued();
+ q.state.code = 'INVALID_ANALYTICS_EVENT';
+ q.state.respond = b => b.eventId === first.eventId ? 400 : 200;
+ q.calls.length = 0;
+ q.timers.shift()(); await q.tick();
+ assert.deepEqual(q.calls.map(x => x.body.eventId), [first.eventId, second.eventId]);
+ assert.equal(q.queued().length, 0);
+ assert.equal(q.api.clientDiagnosticDeliveryStats().rejectedEvents, 1);
+ await q.send();
+ assert.equal(q.calls.length, 3);
+});
+
+test('a concurrent enqueue and its timer survive a slow previous flush', async () => {
+ const q = analyticsQueue({ urls: ['https://primary.invalid'] });
+ q.state.respond = () => 503;
+ await q.send();
+ const first = q.queued()[0];
+ let release;
+ q.state.respond = b => b.eventId === first.eventId ? new Promise(resolve => { release = resolve; }) : 503;
+ await q.send();
+ const second = q.queued()[1];
+ q.timers.shift()(); await q.tick();
+ release(200); await q.tick();
+ assert.deepEqual(q.queued(), [second]);
+ q.state.respond = () => 200;
+ q.timers.shift()(); await q.tick();
+ assert.equal(q.queued().length, 0);
+ assert.equal(q.calls.at(-1).body.eventId, second.eventId);
+});
+
+test('legacy URL is normalized, empty configuration defers, and reserve success skips the queue', async () => {
+ const legacy = analyticsQueue({ env: { VITE_ANALYTICS_URL: 'https://primary.invalid/lk/analytics/event' } });
+ await legacy.send();
+ assert.equal(legacy.calls[0].url, 'https://primary.invalid/lk/analytics/events');
+ const empty = analyticsQueue({ urls: [] });
+ await empty.send();
+ assert.equal(empty.queued().length, 1);
+ const q = analyticsQueue();
+ q.state.respond = (_, url) => url.includes('primary') ? 502 : 200;
+ await q.send();
+ assert.equal(q.calls.length, 2);
+ assert.equal(q.calls[0].body.eventId, q.calls[1].body.eventId);
+ assert.equal(q.queued().length, 0);
 });
