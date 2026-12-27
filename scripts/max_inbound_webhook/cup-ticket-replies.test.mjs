@@ -374,9 +374,10 @@ test('hide a resolved ticket, refresh both text and buttons, preserve the draft 
   const prompt = f.shown[0];
   const row = prompt.attachments[0].payload.buttons[2];
   assert.match(row[0].text, /PDH-2/);
-  assert.equal(row[1].text, '✕ Убрать');
+  assert.equal(row[1].text, '❌️');
+  assert.ok(prompt.text.includes(row[1].text + ' убирает обращение только из вашего списка в MAX.'));
   assert.ok(!row[1].payload.includes(f.items[1].id));
-  const hide = f.click('Убрать');
+  const hide = f.click('❌️');
   hide.callback.payload = row[1].payload;
   f.items.reverse();
   await f.send(hide);
@@ -401,7 +402,7 @@ test('hiding the last option never posts held text, even through a second waitin
   await f.send(event('first', 'Один'));
   const old = f.click('PDH-1');
   await f.send(event('second', 'Два'));
-  await f.send(f.click('Убрать'));
+  await f.send(f.click('❌️'));
   assert.doesNotMatch(JSON.stringify(f.shown.at(-1)), /PDH-1/);
   const cancel = f.click('Отмена');
   f.reopen();
@@ -418,7 +419,7 @@ test('hiding the last option never posts held text, even through a second waitin
 test('a saved preference cannot silently reuse a ticket hidden in a different menu', async t => {
   const f = recipientFixture(t);
   await f.send(event('first', 'Один'));
-  const hide = f.click('Убрать');
+  const hide = f.click('❌️');
   await f.send(event('second', 'Два'));
   await f.send(f.click('PDH-1'));
   await f.send(hide);
@@ -431,7 +432,7 @@ test('a saved preference cannot silently reuse a ticket hidden in a different me
 test('page through hidden options, keep the same user draft and skip a fully hidden first page', async t => {
   const f = recipientFixture(t, 6);
   await f.send(event('held', 'Вопрос'));
-  for (let i = 0; i < 5; i++) await f.send(f.click('Убрать'));
+  for (let i = 0; i < 5; i++) await f.send(f.click('❌️'));
   assert.match(f.shown.at(-1).text, /PDH-6/);
   await f.send(f.click('Назад'));
   assert.doesNotMatch(f.shown.at(-1).text, /PDH-/);
@@ -446,14 +447,14 @@ test('forged prompt, missing row and expired hide cannot delete or hide any tick
   const f = recipientFixture(t);
   await f.send(event('first', 'Текст'));
   const prompt = f.shown[0];
-  const forged = f.click('Убрать', prompt);
+  const forged = f.click('❌️', prompt);
   forged.message.body.mid = 'mid.foreign';
   await f.send(forged);
-  const missing = f.click('Убрать', prompt);
+  const missing = f.click('❌️', prompt);
   missing.callback.payload = missing.callback.payload.replace('hide0', 'hide4');
   await f.send(missing);
   t.mock.timers.tick(30 * 60_000);
-  await f.send(f.click('Убрать', prompt));
+  await f.send(f.click('❌️', prompt));
   await f.send(event('again', '/recipient'));
   assert.match(f.shown.at(-1).text, /PDH-1/);
   assert.deepEqual(f.removed, []);
@@ -483,7 +484,7 @@ test('unverified or paused dialog prevents deletion and ambiguous deletion never
 test('hiding all tickets is not consent to route future messages or photos to the station', async t => {
   const f = recipientFixture(t);
   await f.send(event('held', 'Вопрос'));
-  await f.send(f.click('Убрать'));
+  await f.send(f.click('❌️'));
   await f.send(f.click('Отмена'));
   f.reopen();
   const photo = event('photo', '');

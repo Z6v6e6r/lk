@@ -338,7 +338,7 @@ preference and opens a menu for future messages without replaying text.
 Closing a selected ticket requires a fresh choice, even for the last ticket.
 The latest version of the preference is recovered from the private inbox.
 
-Each ticket row includes «✕ Убрать». This dismisses that ticket only for
+Each ticket row includes «❌️». This dismisses that ticket only for
 the current MAX user and dialog, including across restarts while the inbox
 is retained. It does not close the CUP ticket or change staff replies,
 explicit quoted replies or history. The receiver records the hidden ID on
