@@ -378,6 +378,7 @@ test('cancelled CREATE requires the exact two provider reads and an unchanged ma
   const f = releasedCreate(), r = releasedRead(f);
   assert.equal(r.status, 409);
   const { paymentRef, ...identity } = f.binding;
+  assert.ok(!JSON.stringify(r.body).includes(paymentRef));
   assert.deepEqual(r.body, { ...identity, state: 'CANCELLED', code: 'SPLIT_CREATE_CANCELLED',
     schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1' });
   assert.deepEqual(r.effects.map(x => x.method || x.kind), ['GET', 'find', 'GET', 'GET', 'find', 'reply']);
