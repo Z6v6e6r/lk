@@ -1,3 +1,4 @@
+import { patchCancelledCreate } from '../patch_live_split_create_cancelled.mjs';
 import { readFileSync } from 'node:fs';
 import { friendshipInvoiceFixture } from './helpers/friendshipInvoice.mjs';
 import { reportCreateInvoiceFailure, prepareFriendshipInvoice, composeFriendshipInvoice } from '../prepare_friendship_create_invoice.mjs';
@@ -407,8 +408,18 @@ test('cancelled CREATE requires the exact two provider reads and an unchanged ma
 });
 
 test('CREATE preflight never copies HTTP framing, cookies or credentials into the response', () => {
-  const finalize = new Function('msg', readFileSync(new URL(
-    '../nodered_subscription_booking_nodes/fn_subscription_booking_finalize.js', import.meta.url), 'utf8'));
+  const source = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  const [router, final, reader] = patchCancelledCreate(source('nodered_lk1_hub_nodes/gateway.js'),
+    source('nodered_subscription_booking_nodes/fn_subscription_booking_finalize.js'),
+    'const protocol = (function createSplitCreateResultProtocol() {})();\nreturn (function splitCreateResultNode() {})();');
+  assert.match(reader, /SPLIT_CREATE_CANCELLED/);
+  const probe = router.slice(router.indexOf("if (['lk1_ingress_operation_find'"), router.indexOf("if (ctx.step === 'lk1_usage_operations'"));
+  const invoke = new Function('ctx', 'msg', 'lk1SeatStart', probe);
+  const seat = () => 'seat recovery';
+  const msg = { payload: [{}] };
+  assert.equal(invoke({ step: 'lk1_ingress_operation_find', caller: 'split_create_readonly_preflight' }, msg, seat), undefined);
+  assert.equal(invoke({ step: 'lk1_ingress_operation_find', caller: 'split' }, msg, seat), 'seat recovery');
+  const finalize = new Function('msg', final);
   for (const statusCode of [202, 409]) {
     const [, response] = finalize({ _subscriptionBooking: { caller: 'split_create_readonly_preflight',
       step: 'lk1_ingress_operation_find', lk1IngressReplay: true }, statusCode,

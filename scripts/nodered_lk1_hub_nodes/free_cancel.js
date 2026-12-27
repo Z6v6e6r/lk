@@ -93,7 +93,6 @@ if (ctx.step === 'lk1_seat_recovery') {
     { payload: msg.payload, status: msg.statusCode, error: !!msg.error || !!invalid }));
 }
 if (['lk1_ingress_operation_find', 'lk1_http_rejoin_predecessor_find', 'lk1_rejoin_predecessor_find'].includes(ctx.step)
-  && ctx.caller !== 'split_create_readonly_preflight'
   && !msg.error && Array.isArray(msg.payload) && msg.payload.length === 1) {
   const started = lk1SeatStart(ctx, msg.payload[0]);
   if (started) return started;

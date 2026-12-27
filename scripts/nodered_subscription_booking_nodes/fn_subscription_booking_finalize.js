@@ -58,7 +58,7 @@ if (ctx?.trainingRegistration) {
 
 
 msg.headers = {
-  ...(ctx?.caller !== "split_create_readonly_preflight" && msg.headers && typeof msg.headers === "object" ? msg.headers : {}),
+  ...(msg.headers && typeof msg.headers === "object" ? msg.headers : {}),
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store",
   "Access-Control-Allow-Origin": "*",
