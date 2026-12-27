@@ -25,7 +25,14 @@ const buildComparableIdSet = values => new Set(values);
 const filterSplitCategoryCompatibleSubscriptions = values => values;
 const excludeDeclaredResidencyFromVisitOptions = values => values;
 const discoverResidencyGameSubscriptions = async (_snapshot, ordinary) => ordinary;
-const readAuthToken = () => 'synthetic-session';
+const readAuthToken = () => globalThis.token;
+const profileSessionCurrent = () => readAuthToken() === 'synthetic-session';
+const listenForResidency = callback => {
+ globalThis.residencyReady = callback;
+ return () => { globalThis.residencyReady = undefined; };
+};
+const loadingPay=false, gameCreationPending=false, splitSubscriptionsEnabled=false, matrixSelectedId=null;
+const loadSplitSubscriptions=()=>{throw Error('unexpected CREATE reload')};
 const normalizeComparableId = value => String(value || '').trim();
 const resolveSplitSubscriptionDisplayName = (s,names) => names[s.subscriptionId] || s.name;
 const formatSplitSubscriptionValidityLabel = () => 'synthetic expiry';
@@ -67,7 +74,7 @@ function harness() {
   useCallback(callback,deps){return React.useMemo(()=>callback,deps);},
   useEffect(callback,deps){const i=cursor++;if(same(hooks[i]?.deps,deps))return;effects.push(()=>{hooks[i]?.cleanup?.();hooks[i]={deps,cleanup:callback()};});},
  };
- const context=vm.createContext({module:{exports:{}},exports:{},AbortController,
+ const context=vm.createContext({token:'synthetic-session',module:{exports:{}},exports:{},AbortController,
  require:name=>{assert.equal(name,'react');return React;},Date:class extends Date{static now(){return now;}},performance:{now:()=>now},
  setTimeout:(callback,delay)=>{timers.set(++timerId,{at:now+delay,callback});return timerId;},clearTimeout:id=>timers.delete(id),
  loadSubscriptions:()=>new Promise(resolve=>subscriptions.push({resolve})),
@@ -78,7 +85,8 @@ function harness() {
  })),serverTimeMs:now}});},
  });
  vm.runInContext(bundle.outputFiles[0].text,context);
- const h={subscriptions,names,previews,result:null,props:{profileId:'actor-a',profilePhone:'synthetic-phone',updatingGameMeta:false,
+ const h={subscriptions,names,previews,result:null,
+ ready:()=>context.residencyReady?.(),switchSession:()=>{context.token='different-session';},props:{profileId:'actor-a',profilePhone:'synthetic-phone',updatingGameMeta:false,
  updatingGameRoster:false,joiningSplitPayment:false,activeGameRecord:{id:'game-a',booking:{date:'2030-01-01',timeFrom:'07:00',
  studioId:'studio-a',roomId:'room-a',durationMinutes:90},metadata:{splitPayment:{exerciseTypeId:1613,directionId:4588}}}},
  render(){let n=0;do{assert.ok(++n<30,'render loop');cursor=0;dirty=false;effects=[];h.result=context.module.exports.useFixture(h.props);effects.forEach(f=>f());}while(dirty);return h.result;},
@@ -207,4 +215,40 @@ test('Zavidovo clears stale subscription options while keeping the opening share
  await h.resolve();
  assert.equal(h.result.options.length, 2);
  h.unmount();
+});
+
+test('activation refreshes the open game only in the original session outside payment', async () => {
+ const h=harness(); await h.resolve(); await h.advance(300);
+ h.props.joiningSplitPayment=true; h.render(); h.ready();
+ assert.equal(h.subscriptions.length,1);
+ h.props.joiningSplitPayment=false; h.render(); h.ready();
+ assert.equal(h.subscriptions.length,2);
+ await h.resolve(1,['new-right']); await h.advance(300);
+ assert.equal(h.result.options[0].subscriptionId,'new-right');
+ assert.equal(h.previews.length,2);
+ h.switchSession(); h.ready();
+ assert.equal(h.subscriptions.length,2);
+ h.unmount();
+});
+
+test('CREATE cannot fall back to an unconfirmed Residency after quote selection declined', async () => {
+ const begin=source.indexOf('    setSelectedSplitSubscriptionId((current) => {');
+ const end=source.indexOf('\n    });',begin);
+ assert.ok(begin>0 && end>begin);
+ const {resolveSplitSubscriptionSelectionId}=await import('../../src/components/games/splitSubscriptionAvailability.ts');
+ const choose=(option,current=null)=>vm.runInNewContext(source.slice(begin,end+8),{
+   splitSubscriptionPaymentOptions:[option], resolveSplitSubscriptionSelectionId,
+   setSelectedSplitSubscriptionId:fn=>fn(current),
+ });
+ const candidate={subscriptionId:'res',residencyGameCandidate:true};
+ assert.equal(choose(candidate),null);
+ assert.equal(choose(candidate,'res'),'res');
+ assert.equal(choose({subscriptionId:'ordinary'}),'ordinary');
+});
+
+test('failed background refresh blocks a fresh cabinet debit and keeps explicit retry available', () => {
+ const panel=source.slice(source.indexOf('{!usePublicCreateWizard && splitPaymentSelected && splitHasEligibleSubscriptions && ('));
+ const option=panel.slice(0,panel.indexOf('|| subscriptionUsageShadow.busy}'));
+ assert.match(option,/void loadSplitSubscriptions\(\);.*Проверить снова/);
+ assert.match(option,/disabled=\{!canProceedToPayment\s+\|\| loadingPay\s+\|\| splitSubscriptionsLoading\s+\|\| \(!gameCreationPending && splitPaymentAvailabilityLabelIsError\)/);
 });

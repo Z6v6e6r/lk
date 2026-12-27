@@ -298,7 +298,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const setItem = f.globals.window.localStorage.setItem;
   f.globals.window.localStorage.setItem = (key, value) => { if (storageFails) throw new Error('storage disabled'); setItem(key, value); };
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
-    ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
+    checkoutSessionToken: () => null, ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
     holdMonthlyFriendship: storefrontCatalog.holdMonthlyFriendship,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, isResidencyPurchaseRoute, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
@@ -709,8 +709,8 @@ test('new live products preserve residency-only and two-hour coverage and exact 
   }
 });
 
-function cabinetResidencyFixture(path = '/lk_new?buyResidency=1') {
-  const f = zeroFixture();
+function cabinetResidencyFixture(path = '/lk_new?buyResidency=1', overrides: Record<string, unknown> = {}) {
+  const f = zeroFixture(overrides);
   f.globals.window.location.href = 'https://padlhub.ru' + path;
   f.setLiveProduct('residency', {
     hasDirectionLimitation: true, availableDirections: [{ id: 7291 }],
@@ -2213,4 +2213,57 @@ test('Leto bank return reads the primary only, restores lost markers and never c
     assert.equal((await read(true)).status, 'restart'); assert.equal(f.stored.size, 0);
   }
   assert.equal(f.writes.length, 0);
+});
+
+test('cabinet bank return verifies even a cached paid attempt through CUP, never creates or reopens', async () => {
+  const transactionId = '00000000-0000-4000-8000-000000000001';
+  const key = 'padlhub_zero_checkout_attempt_v1:residency';
+  for (const state of ['pending', 'paid']) {
+    let calls = 0, token = 'session', confirmed = false, change = false;
+    const f = zeroFixture({
+      checkoutSessionToken: () => token, checkoutTransportMatches: (value: string) => value === token,
+      readInvoiceStatus: async (input: any, product: string, session: string, resume: boolean, current: () => boolean) => {
+        calls++;
+        assert.equal(input.transactionId, transactionId);
+        assert.equal(input.amountMinor, 79000);
+        assert.equal(product, RESIDENCY_PRODUCT_ID);
+        assert.equal(resume, false);
+        assert.ok(current() && session === token);
+        if (change) token = 'next';
+        return confirmed ? { status: 'paid' } : { status: 'redirect', paymentUrl: 'https://bank.invalid' };
+      },
+    });
+    f.globals.window.location.href = 'https://padlhub.ru/lk_new?phCheckoutReturn=residency';
+    const attempt = { key: 'residency', state, paymentRef: 'zero-' + 'a'.repeat(36), ownerBinding: 'a'.repeat(64), amountMinor: 79000 };
+    const check = (phone = fixturePhone) => f.adapter.resumeZeroPayment('residency', phone, () => true, 'status-only');
+    f.stored.set(key, JSON.stringify(attempt));
+    assert.equal((await check()).status, 'pending');
+    f.stored.set(key, JSON.stringify({ ...attempt, transactionId }));
+    assert.equal((await check('other')).status, 'pending');
+    assert.equal(calls, 0);
+    assert.equal((await check()).status, 'pending');
+    confirmed = change = true;
+    assert.equal((await check()).status, 'pending');
+    change = false;
+    assert.equal((await check()).status, 'paid');
+    assert.equal(calls, 3);
+    assert.equal(f.writes.length + f.confirms.length, 0);
+  }
+});
+
+test('cabinet registers the verified invoice for recovery without waiting for the status reply', async () => {
+  const calls: unknown[][] = [];
+  const f = cabinetResidencyFixture(undefined, {
+    checkoutSessionToken: () => 'session', checkoutTransportMatches: () => true,
+    readInvoiceStatus: (...args: unknown[]) => { calls.push(args); return new Promise(() => {}); },
+  });
+  const quote = await f.adapter.loadZeroOfferQuote('residency');
+  const id = '00000000-0000-4000-8000-000000000001';
+  f.setResult({ data: { id, toPay: 79000, paymentUrl: 'https://pay.vivacrm.ru/fixture' } });
+  assert.equal((await f.adapter.createZeroPayment('residency', fixturePhone, 79000, () => true, quote)).status, 'redirect');
+  assert.equal(f.writes.length, 1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].slice(0, 4))), [
+    { offer: 'residency', transactionId: id, amountMinor: 79000 }, RESIDENCY_PRODUCT_ID, 'session', false,
+  ]);
 });
