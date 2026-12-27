@@ -87,6 +87,8 @@ import type {
 import { isPartialSubscriptionEventDiscountQuote } from "../../utils/groupSubscriptionDiscount";
 import {
   buildGroupScheduleSubscriptionDiscountProduct,
+  hasGroupTrainingStarted,
+  isStartedGroupPreview,
   isGroupScheduleSubscriptionQuote,
   isGroupScheduleTournament,
   matchGroupScheduleSubscriptionDiscount,
@@ -434,7 +436,7 @@ export default function GroupSchedulePage({
   const [detailRoster, setDetailRoster] = useState<TournamentSignupPublicRoster | null>(null);
   const [detailRosterLoading, setDetailRosterLoading] = useState(false);
   const [detailRosterError, setDetailRosterError] = useState<string | null>(null);
-  const [checkout, setCheckout] = useState<TournamentVivaCheckout | null>(null);
+  const [checkout, setCheckout] = useState<(TournamentVivaCheckout & { requestedGroupKey: string | null }) | null>(null);
   const [checkoutLoadError, setCheckoutLoadError] = useState<string | null>(null);
   const [trialEligibility, setTrialEligibility] = useState<(TrialGroupEligibilityDecision & { key: string }) | null>(null);
   const [trialEligibilityRetry, setTrialEligibilityRetry] = useState(0);
@@ -492,6 +494,19 @@ export default function GroupSchedulePage({
     && (checkout.clientSubscriptions ?? []).some((row) => isTopokratyClubPack(row)));
   const topokratyExcluded = topokratyTrainingSelected && !topokratyClubOwned;
   const patriotsTournamentSelected = isGroupScheduleTournament(selectedDetail);
+  const groupStart = !patriotsTournamentSelected && selectedDetail?.id === selectedId
+    ? selectedDetail.timeFrom : null;
+  const groupKey = groupStart ? JSON.stringify([selectedId, groupStart]) : null;
+  const closedGroupRef = useRef<string | null>(null);
+  const [closedGroupKey, setClosedGroupKey] = useState<string | null>(null);
+  const groupStarted = Boolean(groupKey && (closedGroupKey === groupKey || hasGroupTrainingStarted(groupStart)));
+  useEffect(() => {
+    if (!groupKey || !groupStart || groupStarted) return;
+    const delay = Date.parse(groupStart) - Date.now();
+    if (!Number.isFinite(delay) || delay > 2147483647) return;
+    const timer = window.setTimeout(() => setClosedGroupKey(groupKey), Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [groupKey, groupStart, groupStarted]);
 
   const loadList = useCallback(async (openCalendar = false) => {
     const requestId = ++scheduleRequest.current;
@@ -628,6 +643,7 @@ export default function GroupSchedulePage({
     const session = tournament ? tournamentPaymentSessionIdentity(readAuthToken()) : null;
     setFprResume(null);
     const prefetch = (!tournament || getLkPilotAssetBase()) && training.status === "AVAILABLE"
+      && (tournament || !hasGroupTrainingStarted(training.timeFrom))
       && !training.inBooking && !training.inWaitlist && !isSpanishTrainingExercise(training)
       && !isKidsAcademyTraining(training) && !isTopokratyExercise(training)
       && !training.inReserve;
@@ -695,7 +711,9 @@ export default function GroupSchedulePage({
       setCheckout(null);
       setCheckoutLoadError(getErrorMessage(checkoutResult.error, "Не удалось получить способы записи."));
     } else {
-      setCheckout(checkoutResult.data);
+      // Bind the prefetch to the opening card even when Viva omits the start time.
+      setCheckout({ ...checkoutResult.data,
+        requestedGroupKey: tournament ? null : JSON.stringify([training.id, training.timeFrom]) });
     }
     setRegistrationLoading(false);
   }, [isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, MATRIX_GROUP]);
@@ -762,7 +780,8 @@ export default function GroupSchedulePage({
     setDiscountCheckFailed(false);
     setDiscountLoading(false);
     if (!isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
-      || !selectedId || !checkout?.profile?.id || registrationLoading) return;
+      || !selectedId || !checkout?.profile?.id || registrationLoading || groupStarted) return;
+    if (groupKey && (checkout.exercise.id !== selectedId || checkout.requestedGroupKey !== groupKey)) return;
     const controller = new AbortController();
     const actorId = checkout.profile.id;
     const resolvedFor = `${selectedId}:${actorId}:${patriotsTournamentSelected}`;
@@ -783,6 +802,11 @@ export default function GroupSchedulePage({
         : fetchDiscounts(selectedId, controller.signal);
     void request.then(result => {
       if (!result || controller.signal.aborted) return;
+      if (groupKey && isStartedGroupPreview(result.error)) {
+        closedGroupRef.current = groupKey;
+        setClosedGroupKey(groupKey);
+        return;
+      }
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || quotes.some(q => !q || !["AVAILABLE", "LIMIT_USED", "UNAVAILABLE"].includes(q.status)) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
         setDiscountCheckFailed(true);
@@ -812,7 +836,7 @@ export default function GroupSchedulePage({
       setDiscountLoading(false);
     });
     return () => controller.abort();
-  }, [checkout, selectedId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, registrationLoading, phone, expertTrainingSelected, spanishTrainingSelected, kidsAcademyTrainingSelected, topokratyExcluded, patriotsTournamentSelected]);
+  }, [checkout, selectedId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled, registrationLoading, phone, expertTrainingSelected, spanishTrainingSelected, kidsAcademyTrainingSelected, topokratyExcluded, patriotsTournamentSelected, groupKey, groupStarted]);
 
   useEffect(() => {
     promoRequestIdRef.current += 1;
@@ -1172,6 +1196,9 @@ export default function GroupSchedulePage({
       setDetailError("Тренировка изменилась. Дождитесь обновления вариантов записи.");
       return;
     }
+    // A server refusal can arrive during the level check even when the device clock lags.
+    const pastStart = () => groupKey && (closedGroupRef.current === groupKey || hasGroupTrainingStarted(training.timeFrom));
+    if (groupStarted || pastStart()) return;
     if (TRIAL_GROUP_CHECKOUT_ENABLED && isTrialGroupTraining(training)
       && (trialBookingBlocked || trialEligibilityKey !== `${activeCheckout.profile.id}:${training.id}`)) {
       setDetailError(currentTrialEligibility?.message || "Дождитесь проверки возможности пробной тренировки.");
@@ -1191,7 +1218,7 @@ export default function GroupSchedulePage({
       return;
     }
     if (!await checkLevel(event, activeCheckout.profile.id) || (MATRIX_GROUP && session !== readAuthToken())) return;
-    if (admissionRef.current !== admission || registrationRequestIdRef.current !== requestId) return;
+    if (admissionRef.current !== admission || registrationRequestIdRef.current !== requestId || pastStart()) return;
 
     const clientId = activeCheckout.profile.id;
     if (MATRIX_GROUP && unresolvedBooking(clientId, training.id)) {
@@ -1287,6 +1314,8 @@ export default function GroupSchedulePage({
   }, [
     MATRIX_GROUP,
     checkLevel,
+    groupStarted,
+    groupKey,
     loadList,
     loadRegistrationState,
     previewSubscriptionDiscount,
@@ -1903,9 +1932,14 @@ export default function GroupSchedulePage({
                       </div>
                     )}
 
+                    {!subscriptionUsageShadowEnabled && !registrationLoading && !detailLoading
+                      && groupStarted && !isRegistered && !awaitingVisit && (
+                      <div className="tournament-signup-muted" role="status">Занятие уже началось. Запись закрыта.</div>
+                    )}
                     {!subscriptionUsageShadowEnabled
                       && !registrationLoading
                       && !isRegistered
+                      && !groupStarted
                       && !trialBookingBlocked
                       && !awaitingVisit
                       && !detailLoading

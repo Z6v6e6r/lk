@@ -376,14 +376,29 @@ function targetTimeDiagnostic(changes = {}, options = {}) {
   return { msg, ctx, outputs, info, observed };
 }
 const timeEvent = result => result.info.find(event => event.event === 'subscription_price_preview_target_not_future');
+test('Skolkovo Game + Coach returns a conflict at and after start, never a quote or upstream retry', () => {
+  const exercise = { typeId: 847, directionId: 2744, timeFrom: '2026-12-27T14:00:00+03:00', durationMinutes: 60 };
+  for (const at of ['14:00:00', '14:30:00', '15:03:25']) {
+    const now = Date.parse(`2026-12-27T${at}+03:00`);
+    const result = targetTimeDiagnostic(exercise, { now, entered: now - 100, observer: 'shared' });
+    assert.equal(result.msg.statusCode, 409);
+    assert.deepEqual(result.msg.payload, { error: { code: 'GROUP_TRAINING_ALREADY_STARTED',
+      details: { reason: 'target_not_future', upstreamStatus: 200 } } });
+    assert.equal(result.outputs.filter(Boolean).length, 1);
+    assert.equal(result.outputs[4], result.msg);
+  }
+  const now = Date.parse(exercise.timeFrom) - 1;
+  assert.equal(targetTimeDiagnostic(exercise, { now, entered: now - 100 }).ctx.step, 'subscriptions');
+});
+
 test('target_not_future distinguishes an already started event from crossing during this request', () => {
   for (const observer of [undefined, { observe() {} }, { observe() { throw Error('fixture-sensitive'); } }, 'shared']) {
     for (const [delta, enteredDelta, relation] of [
       [-101, -100, 'PAST_AT_ENTRY'], [-100, -100, 'NOW_AT_ENTRY'], [-1, -100, 'CROSSED_DURING_REQUEST'], [0, -100, 'CROSSED_DURING_REQUEST'],
     ]) {
       const result = targetTimeDiagnostic({ timeFrom: new Date(futureClock + delta).toISOString() }, { observer, entered: futureClock + enteredDelta });
-      assert.equal(result.msg.statusCode, 503);
-      assert.deepEqual(result.msg.payload, { error: { code: 'GROUP_DISCOUNT_TARGET_UNRESOLVED', details: { reason: 'target_not_future', upstreamStatus: 200 } } });
+      assert.equal(result.msg.statusCode, 409);
+      assert.deepEqual(result.msg.payload, { error: { code: 'GROUP_TRAINING_ALREADY_STARTED', details: { reason: 'target_not_future', upstreamStatus: 200 } } });
       assert.equal(result.outputs[0], null);
       assert.equal(result.info.length, 1, 'One info event, even with a code-filtered observer');
       const event = timeEvent(result);
@@ -454,9 +469,9 @@ test('target_not_future diagnostic failures and unsafe aliases cannot change the
     { toString() { assert.fail('Diagnostic must not coerce objects'); } }]) {
     const result = targetTimeDiagnostic({ fromTime });
     assert.equal(timeEvent(result).factsFailed, true); assert.equal(timeEvent(result).startAlias, 'UNKNOWN');
-    assert.equal(result.msg.statusCode, 503);
+    assert.equal(result.msg.statusCode, 409);
   }
-  assert.equal(targetTimeDiagnostic({}, { log() { throw Error('fixture-sensitive'); } }).msg.statusCode, 503);
+  assert.equal(targetTimeDiagnostic({}, { log() { throw Error('fixture-sensitive'); } }).msg.statusCode, 409);
   // Owning parser reads its aliases once; the diagnostic must not read a getter again.
   const source = fs.readFileSync(new URL('../nodered_subscription_price_preview_nodes/router.js', import.meta.url), 'utf8');
   const begin = source.indexOf('    // A dedicated info event');
@@ -468,7 +483,7 @@ test('target_not_future diagnostic failures and unsafe aliases cannot change the
 });
 test('target_not_future accepts plain provider and context objects from outside the function VM', () => {
   const result = targetTimeDiagnostic({}, { foreignRealm: true });
-  assert.equal(result.msg.statusCode, 503);
+  assert.equal(result.msg.statusCode, 409);
   assert.equal(timeEvent(result).factsFailed, false);
   assert.equal(timeEvent(result).startRelation, 'CROSSED_DURING_REQUEST');
   assert.equal(timeEvent(result).startAlias, 'TIME_FROM');
