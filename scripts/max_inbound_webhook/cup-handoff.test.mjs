@@ -346,3 +346,21 @@ test('ambiguous MAX return sends never replay, even after an interrupted intent 
   assert.equal(returns, 1);
   assert.equal(proofs, 3);
 });
+
+test('MAX prompt cleanup uses the authenticated DELETE endpoint and requires positive confirmation', async () => {
+  const calls = [];
+  const service = createCupHandoffService({ botId, botToken, proofKey }, async (url, init) => {
+    calls.push({ url, init });
+    return { success: calls.length === 1 };
+  });
+  await service.deletePrompt('mid.menu&x=1');
+  const [{ url, init }] = calls;
+  assert.equal(url.origin + url.pathname, 'https://platform-api2.max.ru/messages');
+  assert.deepEqual([...url.searchParams], [['message_id', 'mid.menu&x=1']]);
+  assert.equal(init.method, 'DELETE');
+  assert.equal(init.headers.authorization, botToken);
+  assert.equal(init.body, undefined);
+  await assert.rejects(service.deletePrompt('mid.refused'), /DELETE_UNCONFIRMED/);
+  await assert.rejects(service.deletePrompt(''), /MESSAGE_ID/);
+  assert.equal(calls.length, 2);
+});

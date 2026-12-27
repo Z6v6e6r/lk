@@ -217,6 +217,7 @@ function cupContactKey(subject, chat) {
 export class Inbox {
   constructor(dir, { maxRecords = 20_000, maxBytes = 1_073_741_824, minFreeBytes = 268_435_456 } = {}) {
     privateDirectory(dir); this.dir = dir; this.maxRecords = maxRecords; this.maxBytes = maxBytes; this.minFreeBytes = minFreeBytes;
+    this.hiddenTickets = new Map();
     this.preferences = new Map(); this.index = new Map(); this.cupContacts = new Set(); this.bytes = 0;
     for (const name of fs.readdirSync(dir)) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) { need(name.startsWith('.tmp-') || name === '.runtime.lock', 'UNKNOWN_INBOX_FILE'); if (name === '.runtime.lock') readPrivate(path.join(dir, name), 1024); continue; }
@@ -224,6 +225,12 @@ export class Inbox {
     }
   }
   trackCupContact(record) {
+    if (record.hiddenTickets) {
+      const { subject, chat } = record.cupTicketMessage;
+      const key = subject + '/' + chat;
+      if (!this.hiddenTickets.has(key)) this.hiddenTickets.set(key, new Set());
+      for (const id of record.hiddenTickets) this.hiddenTickets.get(key).add(id);
+    }
     if (record.preference) {
       const { subject, chat } = record.cupTicketMessage;
       const key = subject + '/' + chat;
@@ -286,6 +293,10 @@ export class Inbox {
       need(object(r.cupTicketMessage) && !r.stationAction && !r.cupHandoffAction &&
         r.cupTicketHash === sha(canonical(r.cupTicketMessage)), 'INBOX_CUP_TICKET_CORRUPT');
     }
+    if (r.hiddenTickets !== undefined || r.hiddenTicketsHash !== undefined) {
+      need(r.cupTicketMessage && Array.isArray(r.hiddenTickets)
+        && r.hiddenTicketsHash === sha(canonical([r.cupTicketHash, r.hiddenTickets])), 'INBOX_HIDDEN_TICKETS_CORRUPT');
+    }
     if (r.recipientHash !== undefined || r.target || r.preference || r.menu) {
       need(r.recipientHash === this.recipientHash(r), 'INBOX_RECIPIENT_CORRUPT');
     }
@@ -307,6 +318,7 @@ export class Inbox {
     return sha(canonical([r.cupTicketHash, r.target, r.previous, r.preference, r.menu, r.page, r.chosenAt]));
   }
   write(record, exclusive = false) {
+    if (record.hiddenTickets) record.hiddenTicketsHash = sha(canonical([record.cupTicketHash, record.hiddenTickets]));
     if (record.cupTicketMessage) record.recipientHash = this.recipientHash(record);
     privateDirectory(this.dir); const target = path.join(this.dir, record.key + '.json');
     const oldSize = exclusive ? 0 : readPrivate(target, 4_194_304).length;

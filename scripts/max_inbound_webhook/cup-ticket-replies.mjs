@@ -93,6 +93,11 @@ export function createCupTicketReplies(key, handoff, fetchCup = fetch) {
       if (!await handoff.verifiedDialog(dialogue) || stopped()) return;
       return handoff.sendMessage(dialogue, message);
     },
+    async removePrompt({ subject, chat }, mid, stopped) {
+      const dialogue = { chatId: chat, userId: subject };
+      if (stopped() || !await handoff.verifiedDialog(dialogue) || stopped()) return;
+      await handoff.deletePrompt(mid);
+    },
     async receive(message) {
       const result = await call('receive', message);
       if (!outcomes.has(result?.outcome)) throw Error('CUP_TICKET_REPLY_OUTCOME');

@@ -121,6 +121,12 @@ export function createCupHandoffService(settings, request, fetchProof = fetch) {
   return {
     confirmationDigest,
     sendMessage,
+    async deletePrompt(mid) {
+      const url = new URL('/messages', maxOrigin);
+      url.searchParams.set('message_id', messageIdentifier(mid));
+      const response = await request(url, { method: 'DELETE', headers: maxHeaders });
+      requireValue(response?.success === true, 'CUP_PROMPT_DELETE_UNCONFIRMED');
+    },
     async verifiedDialog({ chatId, userId }) {
       if (!verifiedBot) {
         const bot = await request(new URL('/me', maxOrigin), { headers: maxHeaders });
