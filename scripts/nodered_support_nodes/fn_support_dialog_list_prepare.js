@@ -41,6 +41,7 @@ const search = toStr(q.q || q.search);
 
 const query = {
   archived: { $ne: true },
+  dialogScope: { $ne: "STATION" },
 };
 const andFilters = [];
 

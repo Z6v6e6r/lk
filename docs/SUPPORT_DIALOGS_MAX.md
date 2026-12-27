@@ -85,3 +85,22 @@
 - Сообщения до подтверждения телефона тоже сохраняются.
 - После получения телефона диалог и клиент переводятся в авторизованный режим.
 - Для reply API готовится `dispatch`-payload, который можно отправлять в MAX/TG/email через внешние sender-узлы.
+
+### Изоляция обращений ЛК2
+
+До включения вкладки ЛК2 владелец поддержки проверяет активные обработчики ЛК1.
+Для GET /lk/support/dialogs и POST /lk/support/dialogs/events функции
+fn_support_dialog_list_prepare, fn_support_event_resolve_client и fn_support_event_resolve_dialog
+исключают dialogScope STATION. Для GET /lk/support/dialogs/:dialogId/messages и POST
+/lk/support/dialogs/:dialogId/reply функции fn_support_dialog_messages_prepare и
+fn_support_dialog_reply_prepare отклоняют зарезервированный префикс lk2- до чтения базы.
+Обычные диалоги без признака сохраняют прежнее поведение. При смешении истории отключить
+SUPPORT_STATIONS_ENABLED в ЛК2 и сохранить фильтры для уже записанных обращений.
+Это изменение исходных функций. Старые JSON-импорты не обновлялись и не подходят для выпуска.
+
+Для подготовки кандидата на проверенном снимке вкладки вызвать
+`isolateStationDialogs(nodes)` из `scripts/nodered_station_dialog_isolation.mjs`.
+Патч возвращает массив узлов, меняет только func пяти известных версий и сохраняет связи.
+При расхождении хеша, отсутствии или дублировании узла остановиться и сверить активные тела.
+Затем проверить кандидат штатным modular validate и перед включением ЛК2 сверить все пять
+функций в работающей вкладке. Сам патч ничего не публикует.

@@ -159,6 +159,7 @@ const clientWriteMsg = Object.assign({}, msg, {
 const dialogQuery = {
   clientId,
   archived: { $ne: true },
+  dialogScope: { $ne: "STATION" },
   status: { $in: ["OPEN", "PENDING_AUTH"] },
 };
 
