@@ -38,6 +38,16 @@ test("rating-worker release packages the Viva User-Agent helper used by attendan
 
   const manifestPath = path.join(releaseDir, "release-manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const { fprStartDir } = JSON.parse(buildResult.stdout);
+  if (manifest.dirtyWorktree) {
+    assert.equal(fprStartDir, null);
+  } else {
+    assert.equal(fprStartDir, releaseDir + "-fpr-start");
+    const verify = spawnSync(process.execPath, ["scripts/fpr_start_release.mjs", releaseDir, fprStartDir],
+      { cwd: repoRoot, encoding: "utf8" });
+    assert.equal(verify.status, 0, verify.stderr);
+    assert.equal(JSON.parse(verify.stdout).files, 11);
+  }
   const helperRelativePath = "scripts/lib/vivaUserAgent.mjs";
   const helperPath = path.join(releaseDir, helperRelativePath);
   const helperEntries = manifest.files.filter(({ path: filePath }) => filePath === helperRelativePath);
@@ -175,4 +185,42 @@ test("rating-worker release packages the community postcheck and watchdog helper
     0,
     "packaged watchdog should be executable",
   );
+});
+
+test("FPR release rejects a worker-only ledger upgrade, forged pins and file drift", async (t) => {
+  const { verifyFprPair, workerFiles, sha256 } = await import("../fpr_start_release.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "fpr-pair-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const helper = path.join(root, "helper");
+  fs.mkdirSync(helper);
+  const files = workerFiles.map(file => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), file);
+    return { path: file, sha256: sha256(file) };
+  });
+  const worker = { gitSha: "a".repeat(40), dirtyWorktree: false, files };
+  const saveWorker = () => fs.writeFileSync(path.join(root, "release-manifest.json"), JSON.stringify(worker));
+  saveWorker();
+  const workerModules = Object.fromEntries(files.map(f => [f.path, f.sha256]));
+  const code = "var define_FPR_START_WORKER_HASHES_default = " + JSON.stringify(workerModules) + ";\n";
+  const manifest = { sourceCommit: "b".repeat(40), sourceDirty: false, workerModules, bootstrapSha256: sha256(code) };
+  const saveHelper = () => fs.writeFileSync(path.join(helper, "release-manifest.json"), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(helper, "bootstrap.mjs"), code);
+  saveHelper();
+  const check = () => verifyFprPair(root, helper);
+  assert.equal(check().files, 11);
+  const ledger = files.find(f => f.path === "scripts/lib/fprLevelLedger.mjs");
+  fs.writeFileSync(path.join(root, ledger.path), "upgraded");
+  assert.throws(check, /Worker manifest mismatch/);
+  ledger.sha256 = sha256("upgraded");
+  saveWorker();
+  assert.throws(check, /FPR_START_RUNTIME_CHANGED: scripts\/lib\/fprLevelLedger/);
+  workerModules[ledger.path] = ledger.sha256;
+  saveHelper();
+  assert.throws(check, /pins differ/);
+  fs.appendFileSync(path.join(helper, "bootstrap.mjs"), "// changed");
+  assert.throws(check, /Invalid bootstrap/);
+  files.push(ledger);
+  saveWorker();
+  assert.throws(check, /Worker manifest mismatch/);
 });

@@ -118,6 +118,54 @@ Build an immutable source-only release locally with:
 node scripts/build_rating_worker_release.mjs --out /private/tmp/padlhub-rating-worker-<release-id>
 ```
 
+### Check the FPR start helper before every worker switch
+
+A clean build also writes a **separate** sibling directory `<out>-fpr-start`
+and reports its path as `fprStartDir`. A dirty preview has no companion and
+cannot be installed. Discard failed build outputs from the release plan.
+Keep both trusted build manifests and verify their hashes after transfer.
+The offline check below verifies compatibility, not artifact authenticity.
+
+Run this for the actual candidate directories, including selective overlays
+and rollback targets, before changing either current link:
+
+```bash
+node scripts/fpr_start_release.mjs "$WORKER" "$HELPER"
+```
+
+The check reads only the two manifests, the eleven pinned files and the bundled
+helper. A mismatch blocks the switch. On 26 December 2026 worker #791 changed
+`fprLevelLedger.mjs` while the previous helper stayed installed. Its worker
+checks passed but roster preparation returned `FPR_START_RUNTIME_CHANGED`
+before the first player read. A worker-only release is safe for this contract
+only when the existing helper passes the check against the proposed worker.
+
+For a composed worker, build against its verified local copy. When it retains
+a different `fpr6x25.ts`, pass the reviewed full ancestor commit containing that
+file. Omit the last option when all modules match HEAD. The December #795
+worker used `a5caf8fee0d66f6e8344ce0ae86d84e96dca2f8f` for that file.
+Never update just the declared checksums.
+
+```bash
+node scripts/build_fpr_start_bootstrap.mjs "$NEW_HELPER" --worker "$WORKER" --fpr6x25 "$REVIEWED_COMMIT"
+node scripts/fpr_start_release.mjs "$WORKER" "$NEW_HELPER"
+```
+
+For an authorized paired release stage the helper separately under
+`/opt/padlhub-fpr-start/releases/<release-id>` (letters, digits and hyphens
+only, root-owned, directory 0700, files 0600). Preserve both previous links.
+Coordinate a pause in new FPR starts if the old and new pairs are incompatible.
+Recheck both preimages before switching. After worker activation, validate
+the staged helper with the private CLI using boolean `dryRun: true` and an
+approved canonical roster. The HTTP route does not forward this flag.
+Require the expected roster and zero initializations. Switch the helper,
+verify both active links with the same check, repeat the CLI dry-run and
+confirm normal HTTP responses before resuming starts. On failure keep starts
+paused. Use a verified compatible pair for recovery and respect worker data
+compatibility restrictions. Never undo ratings to fix a file mismatch.
+
+### Worker installation
+
 The source-only package includes the shared Viva request helper used by attendance
 sync. Run `npm run test:rating-worker-release` to verify the packaged manifest,
 helper checksum, and clean module resolution before installing a release.

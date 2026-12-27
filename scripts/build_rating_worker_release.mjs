@@ -2,7 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 const getArg = (name) => {
   const index = process.argv.indexOf(name);
@@ -16,6 +16,9 @@ if (!outArg) {
 const rootDir = process.cwd();
 const outDir = path.resolve(outArg);
 if (fs.existsSync(outDir)) throw new Error(`Release directory already exists: ${outDir}`);
+
+const companionDir = outDir + "-fpr-start";
+if (fs.existsSync(companionDir)) throw new Error("FPR companion directory already exists");
 
 const files = [
   ["scripts/lib/ratingDataLock.mjs", "scripts/lib/ratingDataLock.mjs"],
@@ -156,8 +159,17 @@ fs.writeFileSync(
   `${JSON.stringify(manifest, null, 2)}\n`,
   { mode: 0o644 },
 );
+// Source-only previews can be dirty. A clean release must have a matching FPR
+// companion outside the worker tree, so the existing worker inventory stays intact.
+const fprStartDir = manifest.dirtyWorktree ? null : companionDir;
+if (fprStartDir) {
+  execFileSync(process.execPath, [
+    "scripts/build_fpr_start_bootstrap.mjs", fprStartDir, "--worker", outDir,
+  ], { cwd: rootDir, stdio: ["ignore", "ignore", "inherit"] });
+}
 console.log(JSON.stringify({
   ok: true,
+  fprStartDir,
   outDir,
   ...manifest,
 }, null, 2));
