@@ -185,3 +185,18 @@ test("ACTIVE + NEW selects only the dated server discount, never an ambiguous or
   assert.equal(check([old, { ...next, selectionKey: "another-slot" }]), null);
   assert.equal(check([old, { ...next, appliedSubscriptionProductId: "other" }]), null);
 });
+
+test("one Residency is automatic only with the confirmed product and matching price basis", () => {
+  const exact = quote("only", { amountMinor: 210000, freeMinutes: 0, paidMinutes: 90,
+    appliedSubscriptionProductId: "4037a3a3-e551-4f9a-a9db-1410e46b8635" });
+  const choose = (row: SubscriptionPriceQuote, share = 3000) =>
+    soleResidencyForGame([{ subscriptionId: "only", residencyGameCandidate: true }],
+      subscriptionPricePreviewsById({ selectionKey: key, subscriptionIds: ["only"],
+        quotes: [row], now, durationMinutes: 90, loading: false }), share);
+  assert.equal(choose(exact), "only");
+  assert.equal(choose(exact, 1375), null);
+  assert.equal(choose(exact, 3500), null);
+  assert.equal(choose({ ...exact, appliedSubscriptionProductId: undefined }), null);
+  assert.equal(choose({ ...exact, amountMinor: 300000 }), null);
+  assert.equal(choose({ ...exact, expiresAt: now }), null);
+});

@@ -4,7 +4,8 @@ import { apiFetchSubscriptionPricePreview } from "../../utils/apiClient";
 import { validatedQuotes, subscriptionPricePreview, subscriptionPricePreviewsById, subscriptionPriceSelectionKey,
   type SubscriptionPriceQuote, type SubscriptionPriceTarget } from "./subscriptionPricePreview.ts";
 
-export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, enabled, availabilityLoading }: {
+export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, enabled, availabilityLoading, sessionCurrent }: {
+  sessionCurrent: () => boolean;
   target: SubscriptionPriceTarget | null;
   subscriptionIds: string[];
   actorId: string | null;
@@ -32,9 +33,10 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
     setState({scope, loading: true, quotes: null, receivedAt: 0});
     const deadline = setTimeout(() => controller.abort("deadline"), 30_000);
     const debounce = setTimeout(() => {
+      if (!sessionCurrent()) { clearTimeout(deadline); return; }
       const requestStartedAt = performance.now();
       void apiFetchSubscriptionPricePreview(target, ids, controller.signal).then(result => {
-        if (!current) return;
+        if (!current || !sessionCurrent()) return;
         const elapsedMs = performance.now() - requestStartedAt;
         const serverTimeMs = result.data?.serverTimeMs;
         const hasServerTime = typeof serverTimeMs === "number" && Number.isSafeInteger(serverTimeMs)
@@ -80,6 +82,23 @@ export function useSubscriptionPricePreview({ target, subscriptionIds, actorId, 
   const input = { selectionKey, durationMinutes: target?.durationMinutes ?? 0,
     subscriptionIds: ids, quotes: state.scope === scope ? state.quotes : null,
     loading: canCheck && (availabilityLoading || state.scope !== scope || state.loading), now: state.receivedAt };
+  // Retry only transient Residency checks. Never replace a usable option, a refusal, or a stale selection.
+  const retries = useRef({ key: "", count: 0 });
+  const retryKey = JSON.stringify([gameKey, idsKey]);
+  const transient = !input.loading && validatedQuotes(input)?.every(q => q?.status === "UNAVAILABLE"
+    && (q.reasonCode === "RESIDENCY_BOOKING_CONTEXT_TEMPORARY" || q.reasonCode === "RESIDENCY_BOOKING_CONTEXT_UNAVAILABLE"));
+  useEffect(() => {
+    if (retries.current.key !== retryKey) retries.current = { key: retryKey, count: 0 };
+    if (!canCheck || !transient || conflict?.key === gameKey) return;
+    const delay = [2000, 4000, 8000, 15000][retries.current.count];
+    if (!delay) return;
+    const timer = setTimeout(() => {
+      if (!sessionCurrent()) return;
+      retries.current.count++;
+      setRefreshVersion(version => version + 1);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [retryKey, canCheck, transient, conflict, gameKey, scope, sessionCurrent]);
   const gameConflict = conflict?.key === gameKey ? conflict.message : null;
   const joinChecking = target?.targetKind === "EXISTING_GAME" && enabled && (availabilityLoading || input.loading);
   // A click can outlive a refresh or an account switch while JOIN awaits the roster.

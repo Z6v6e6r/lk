@@ -1,3 +1,4 @@
+import { listenForResidency } from "../../residency/activationRefresh";
 import { useGameRosterLevels } from "./useGameRosterLevels";
 import { membershipLevel } from "./membershipLevel";
 import { compareStudioCities } from "./studioCityOrder";
@@ -7220,6 +7221,7 @@ export default function GamesPage({
     ? step === "time" || step === "create"
     : splitPaymentSelected && splitHasSubscriptionPaymentOptions && !subscriptionUsageShadowEnabled;
   const publicSplitPricePreview = useSubscriptionPricePreview({
+    sessionCurrent: profileSessionCurrent,
     target: createSubscriptionPriceTarget({ slotId: selectedSlotId, stationId: studioId, roomId: courtId,
       masterServiceId: studioMasterServiceId, subServiceIds: resolvedSelectedSubServiceIds,
       date: selectedDate ? formatDateLocalIso(selectedDate) : null, fromTime: time,
@@ -7350,7 +7352,8 @@ export default function GamesPage({
   const hiddenOneTimeSelection = hideFullSharePrice && splitCheckoutMode === "one_time";
   const automaticResidency = useRef<string | null>(null);
   const [hadAutomaticResidency, setHadAutomaticResidency] = useState(false);
-  const matrixQuoteMissing = (matrixCheckout || (usePublicCreateWizard && hadAutomaticResidency)) && splitPaymentSelected && !gameCreationPending
+  const matrixQuoteMissing = (matrixCheckout || (usePublicCreateWizard && (hadAutomaticResidency || Boolean(splitSubscriptionsError))))
+    && splitPaymentSelected && !gameCreationPending
     && splitCheckoutMode === "subscription" && (splitSubscriptionsLoading || !matrixSelectedId
       || !splitSubscriptionPaymentOptions.some(option => option.subscriptionId === matrixSelectedId)
       || publicSplitPricePreview.bySubscriptionId[matrixSelectedId]?.state !== "available");
@@ -7398,15 +7401,17 @@ export default function GamesPage({
         ? `Создать игру и оплатить ${formatPrice(paymentAmount)} ₽`
         : "Создать игру"
     );
-  const loadSplitSubscriptions = useCallback(async () => {
+  const loadSplitSubscriptions = useCallback(async (background?: { selected: string | null }) => {
     setCreateOfferCheck(null);
     const requestId = splitSubscriptionRequestRef.current + 1;
     splitSubscriptionRequestRef.current = requestId;
     const auth = readAuthToken();
     const isCurrent = () => splitSubscriptionRequestRef.current === requestId && readAuthToken() === auth;
     if (!profileId) {
-      setSplitSubscriptions([]);
-      setSplitSubscriptionNamesById({});
+      if (!background) {
+        setSplitSubscriptions([]);
+        setSplitSubscriptionNamesById({});
+      }
       setSplitSubscriptionsError(null);
       setSplitSubscriptionsLoading(false);
       return;
@@ -7419,8 +7424,10 @@ export default function GamesPage({
       const result = await apiFetchSubscriptions();
       if (!isCurrent()) return;
       if (result.error) {
-        setSplitSubscriptions([]);
-        setSplitSubscriptionNamesById({});
+        if (!background) {
+          setSplitSubscriptions([]);
+          setSplitSubscriptionNamesById({});
+        }
         setSplitSubscriptionsError(result.error.message || "Не удалось получить абонементы");
         return;
       }
@@ -7446,7 +7453,7 @@ export default function GamesPage({
           .filter((value): value is string => Boolean(value)),
       );
 
-      setSplitSubscriptions(ordinary);
+      if (!background) setSplitSubscriptions(ordinary);
       setSplitSubscriptionNamesById((current) => {
         if (eligibleNameKeys.size === 0) return {};
         const next: Record<string, string> = {};
@@ -7491,14 +7498,22 @@ export default function GamesPage({
         } catch {
           // intentionally ignore name lookup errors; fallback labels are still usable
         }
-        if (isCurrent()) setSplitSubscriptionsLoading(false);
+        if (!background && isCurrent()) setSplitSubscriptionsLoading(false);
       }
       const eligible = await discovered;
-      if (isCurrent()) setSplitSubscriptions(eligible);
+      if (!isCurrent()) return;
+      if (background?.selected && !eligible.some(item => item.subscriptionId === background.selected)) {
+        // Keep the user's choice visible but unpayable until they refresh or choose another method.
+        setSplitSubscriptionsError("Не удалось подтвердить выбранную подписку. Обновите стоимость.");
+        return;
+      }
+      setSplitSubscriptions(eligible);
     } catch {
       if (!isCurrent()) return;
-      setSplitSubscriptions([]);
-      setSplitSubscriptionNamesById({});
+      if (!background) {
+        setSplitSubscriptions([]);
+        setSplitSubscriptionNamesById({});
+      }
       setSplitSubscriptionsError("Не удалось получить абонементы");
     } finally {
       if (isCurrent()) {
@@ -8617,7 +8632,7 @@ export default function GamesPage({
     detailsSplitPaymentMetadata?.vivaDirectionId,
   ]);
   const [joinOfferCheck, setJoinOfferCheck] = useState<OfferCheck | null>(null);
-  const loadDetailsSplitSubscriptions = useCallback(async () => {
+  const loadDetailsSplitSubscriptions = useCallback(async (background = false) => {
     setJoinOfferCheck(null);
     if (subscriptionUsageShadowEnabled || !profileId) {
       detailsSplitSubscriptionRequestRef.current += 1;
@@ -8670,7 +8685,7 @@ export default function GamesPage({
         studioId,
       ));
       const discovered = discoverResidencyGameSubscriptions(subscriptionsResult.data, ordinary, isCurrent, { forJoin: true }, subscriptionsResult.latest);
-      setDetailsSplitSubscriptions(ordinary);
+      if (!background) setDetailsSplitSubscriptions(ordinary);
       setDetailsSplitSubscriptionNamesById({});
       setDetailsSplitSubscriptionsError(null);
 
@@ -8695,7 +8710,7 @@ export default function GamesPage({
         });
         setDetailsSplitSubscriptionNamesById(resolvedNames);
       }
-      if (ordinary.length > 0 && isCurrent()) setDetailsSplitSubscriptionsLoading(false);
+      if (!background && ordinary.length > 0 && isCurrent()) setDetailsSplitSubscriptionsLoading(false);
       const eligible = await discovered;
       if (isCurrent()) setDetailsSplitSubscriptions(eligible);
     } catch {
@@ -8726,10 +8741,24 @@ export default function GamesPage({
     void loadDetailsSplitSubscriptions();
     return () => { detailsSplitSubscriptionRequestRef.current += 1; };
   }, [joinPeriod, canCurrentUserCheckSplitSubscriptionsInDetails, loadDetailsSplitSubscriptions]);
+  useEffect(() => {
+    if (!profileId || loadingPay || joiningSplitPayment || gameCreationPending || subscriptionUsageShadowEnabled) return;
+    if (step === "details" && joinPeriod === "ordinary" && canCurrentUserCheckSplitSubscriptionsInDetails) {
+      return listenForResidency(() => { if (profileSessionCurrent()) void loadDetailsSplitSubscriptions(true); });
+    }
+    if ((step === "time" || step === "create") && splitSubscriptionsEnabled) {
+      return listenForResidency(() => {
+        if (profileSessionCurrent()) void loadSplitSubscriptions({ selected: matrixSelectedId ?? null });
+      });
+    }
+  }, [profileId, step, loadingPay, joiningSplitPayment, gameCreationPending, subscriptionUsageShadowEnabled,
+    joinPeriod, canCurrentUserCheckSplitSubscriptionsInDetails, splitSubscriptionsEnabled,
+    loadDetailsSplitSubscriptions, loadSplitSubscriptions, profileSessionCurrent, matrixSelectedId]);
   const detailsSplitJoinOneTimeLabel = joiningSplitPayment
     ? "Готовим оплату..."
     : `Оплатить стоимость${detailsSplitShareAmount != null ? ` · ${formatPrice(detailsSplitShareAmount)} ₽` : ""}`;
   const detailsJoinPricePreview = useSubscriptionPricePreview({
+    sessionCurrent: profileSessionCurrent,
     target: createJoinSubscriptionPriceTarget({ gameId: gameRecordId,
       date: activeGameRecord?.booking?.date || null, fromTime: activeGameRecord?.booking?.timeFrom || null,
       durationMinutes: detailsDurationMinutes }),

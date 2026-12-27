@@ -20,7 +20,7 @@ const key = value => value.targetKind === 'EXISTING_GAME' ? JSON.stringify([valu
   [...value.subServiceIds].sort(), value.startsAt, value.durationMinutes, value.shareCount]);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function harness() {
+function harness(sessionCurrent = () => true) {
   let now = Date.parse('2030-01-01T00:00:00Z');
   const startedAt = now;
   let wallClockOffsetMs = 0, monotonicOffsetMs = 0;
@@ -63,7 +63,7 @@ function harness() {
   });
   vm.runInContext(bundle.outputFiles[0].text, context);
   const hook = context.module.exports.useSubscriptionPricePreview;
-  const h = { props: { target, subscriptionIds: ['subscription-a', 'subscription-b'], actorId: 'actor-a', enabled: true, availabilityLoading: false },
+  const h = { props: { sessionCurrent, target, subscriptionIds: ['subscription-a', 'subscription-b'], actorId: 'actor-a', enabled: true, availabilityLoading: false },
     requests, diagnosticEvents, result: null,
     render() {
       do {
@@ -265,4 +265,51 @@ test('in-flight JOIN rechecks the current selection before a new reservation or 
   assert.equal(h.result.canStartJoin(), true);
   const next = h.result.canStartJoin;
   h.unmount(); assert.equal(next(), false);
+});
+
+test('temporary Residency checks retry only for the current game and stop on a usable price', async () => {
+  const h = harness();
+  h.props.subscriptionIds = ['right'];
+  h.render(); await h.advance(300);
+  const temporary = { status: 'UNAVAILABLE', amountMinor: null, reasonCode: 'RESIDENCY_BOOKING_CONTEXT_TEMPORARY' };
+  await h.resolve(0, temporary);
+  await h.advance(2299); assert.equal(h.requests.length, 1);
+  await h.advance(1); assert.equal(h.requests.length, 2);
+  await h.resolve(1, { amountMinor: 52500, paidMinutes: 60, freeMinutes: 0 });
+  assert.equal(h.result.amountMinor, 52500);
+  await h.advance(90000); assert.equal(h.requests.length, 2);
+  h.result.refresh(); h.render(); await h.advance(300);
+  await h.resolve(2, temporary);
+  h.props.actorId = null; h.render(); await h.advance(30000);
+  assert.equal(h.requests.length, 3);
+  assert.notEqual(h.result.state, 'available');
+  h.unmount();
+});
+
+test('retry budget is finite and terminal Residency refusals never trigger retry', async () => {
+  for (const [reasonCode, retries] of [['RESIDENCY_BOOKING_CONTEXT_UNAVAILABLE', 4],
+    ['RESIDENCY_BOOKING_PAYMENT_PROOF_CONFLICT', 0], ['SUBSCRIPTION_DATE_NOT_COVERED', 0]]) {
+    const h = harness(); await h.advance(300);
+    for (let i=0; i<=retries; i++) {
+      await h.resolve(i, {status:'UNAVAILABLE', reasonCode, amountMinor:null});
+      await h.advance(16000);
+    }
+    assert.equal(h.requests.length, retries + 1);
+    h.unmount();
+  }
+});
+
+test('a session swap with unchanged profile props cancels retries and ignores late replies', async () => {
+  for (const late of [false, true]) {
+    let same = true;
+    const h = harness(() => same);
+    h.render(); await h.advance(300);
+    if (late) same = false;
+    await h.resolve(0, late ? {} : {status:'UNAVAILABLE', reasonCode:'RESIDENCY_BOOKING_CONTEXT_TEMPORARY', amountMinor:null});
+    same = false;
+    await h.advance(30000);
+    assert.equal(h.requests.length, 1);
+    assert.notEqual(h.result.state, 'available');
+    h.unmount();
+  }
 });

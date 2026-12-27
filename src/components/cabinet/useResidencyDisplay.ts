@@ -1,3 +1,4 @@
+import { notifyResidencyReady } from "../../residency/activationRefresh";
 import { useEffect, useMemo, useState } from "react";
 import { IS_DEV_RELEASE_CHANNEL } from "../../consts/api_config";
 import type { Subscription } from "../../utils/apiClient";
@@ -7,10 +8,11 @@ import { needsResidencyCheck, paidResidencyDisplay, type ResidencyDisplay } from
 const checking: ResidencyDisplay = { state: "checking" };
 const unknown: ResidencyDisplay = { state: "unknown" };
 
-async function checkPayment(id: string, signal: AbortSignal): Promise<ResidencyDisplay> {
+async function checkPayment(id: string, signal: AbortSignal, recover: boolean): Promise<ResidencyDisplay> {
   const token = readAuthToken();
   if (!token || IS_DEV_RELEASE_CHANNEL) return unknown;
-  const response = await fetch("https://padlhub.su/api/subscriptions/residency-display", {
+  const response = await fetch(recover ? "https://padlhub.su/api/subscriptions/residency-recheck"
+    : "https://padlhub.su/api/subscriptions/residency-display", {
     method: "POST", cache: "no-store", credentials: "omit", redirect: "error", signal,
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
     body: JSON.stringify({ clientSubscriptionId: id }),
@@ -33,6 +35,8 @@ export function useResidencyDisplay(owner: string | undefined, rows: Subscriptio
       let controller: AbortController | undefined;
       let timer: number;
       let stopped = false;
+      let announced = false;
+      const delays = [2000, 3000, 5000, 10000, 15000, 25000];
       const update = (value: ResidencyDisplay) => {
         setResults(prev => ({ scope, data: new Map(prev?.scope === scope ? prev.data : []).set(id, value) }));
       };
@@ -43,17 +47,19 @@ export function useResidencyDisplay(owner: string | undefined, rows: Subscriptio
         }
         controller = new AbortController();
         timer = window.setTimeout(() => controller?.abort(), 15000);
-        const value = await checkPayment(id, controller.signal).catch(() => unknown);
-        if (stopped) return;
+        const value = await checkPayment(id, controller.signal, attempt === 1).catch(() => unknown);
+        if (stopped || !current()) return;
         window.clearTimeout(timer);
         update(value);
         if (value.state === "active") {
+          if (!announced) notifyResidencyReady();
+          announced = true;
           timer = window.setTimeout(() => {
             update(checking);
             void refresh();
           }, Math.min(90000, Date.parse(value.to) - Date.now()));
-        } else if (attempt < 2) {
-          timer = window.setTimeout(() => void refresh(attempt + 1), attempt ? 30000 : 5000);
+        } else if (attempt < delays.length) {
+          timer = window.setTimeout(() => void refresh(attempt + 1), delays[attempt]);
         }
       };
       void refresh();

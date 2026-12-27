@@ -37,6 +37,7 @@ export async function read(
     const response = await fetch('https://padlhub.su/api/subscriptions/checkout-status', {
       method: 'POST',
       credentials: 'omit',
+      ...(input.offer === 'residency' && !resume ? { keepalive: true } : {}),
       cache: 'no-store',
       redirect: 'error',
       signal: controller.signal,

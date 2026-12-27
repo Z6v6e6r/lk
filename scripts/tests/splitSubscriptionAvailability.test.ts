@@ -294,6 +294,9 @@ test("multiple eligible subscriptions never receive an implicit default", () => 
   const friendship = { subscriptionId: "friendship" };
   const control = { subscriptionId: "control" };
 
+  const candidate = { subscriptionId: "res", residencyGameCandidate: true };
+  assert.equal(resolveSplitSubscriptionSelectionId([candidate], null), null);
+  assert.equal(resolveSplitSubscriptionSelectionId([candidate], "res"), "res");
   assert.equal(resolveSplitSubscriptionSelectionId([friendship], null), "friendship");
   assert.equal(resolveSplitSubscriptionSelectionId([friendship, control], null), null);
   assert.equal(resolveSplitSubscriptionSelectionId([control, friendship], null), null);

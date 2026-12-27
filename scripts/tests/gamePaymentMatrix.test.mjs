@@ -180,3 +180,14 @@ test("JOIN preselects the only covered Residency and still requires the buyer to
   assert.doesNotMatch(renderChoice({ ...renewal, confirmedSubscriptionId: "old" }), /checked=""/);
   assert.doesNotMatch(renderChoice({ state: "unavailable" }), /checked=""/);
 });
+
+test("JOIN preselects only the exact confirmed single Residency quote and still requires payment confirmation", () => {
+  const quote = { state: "available", confirmedSubscriptionId: "res", basePriceMinor: 160000, amountMinor: 112000,
+    appliedSubscriptionProductId: "4037a3a3-e551-4f9a-a9db-1410e46b8635", discounted: true, paidMinutes: 60 };
+  const show = patch => render(JoinPaymentMatrix, { duration: 60, options: [prices.options[2]],
+    preview: { bySubscriptionId: { res: { ...quote, ...patch } } } });
+  assert.match(show({}), /checked="".*Оплатить 1.120 ₽/);
+  for (const patch of [{ basePriceMinor: 300000 }, { appliedSubscriptionProductId: undefined }, { confirmedSubscriptionId: "other" }]) {
+    assert.doesNotMatch(show(patch), /checked=""/);
+  }
+});

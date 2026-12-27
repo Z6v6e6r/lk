@@ -1,5 +1,5 @@
 import { isResidencyPurchaseRoute } from '../../residency/residencyPurchase';
-import { readCreatedInvoice } from './invoiceStatus';
+import { readCreatedInvoice, read as readInvoiceStatus } from './invoiceStatus';
 import { storefrontInvoice, usesInvoiceJournal } from './storefrontInvoice';
 import { checkoutSessionToken, checkoutTransportMatches } from './zeroCheckoutSession';
 import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState, readStorefrontCheckoutClosure } from './directCheckoutRecovery';
@@ -631,6 +631,15 @@ async function createZeroPaymentAttempt(key: string, phone: string, expectedPric
           if (sharedProductId) await recordOrdinarySubscriptionAttempt(sharedProductId, phone, { transactionId, paymentRef: attempt.paymentRef });
         }
         if (unverifiedInvoice) throw new Error('Transaction terms unverified');
+        if (quote.cabinetResidency && transactionId && paymentUrl && canProceed()) {
+          // The cabinet creates directly in Viva. Register its verified ID before leaving for the bank.
+          // This keepalive read never selects a URL or creates another invoice.
+          const token = checkoutSessionToken();
+          if (token && checkoutTransportMatches(token)) {
+            void readInvoiceStatus({ offer: key, transactionId, amountMinor: price }, directProductId, token,
+              false, () => canProceed() && checkoutSessionToken() === token).catch(() => undefined);
+          }
+        }
         if (paymentUrl) return { status: 'redirect' as const, paymentUrl: bankUrl(paymentUrl) };
         if (paid === true && (toPay == null || toPay === 0)) {
           saveAttempt({ ...attempt, state: 'paid', ...(transactionId ? { transactionId } : {}) });
@@ -844,13 +853,13 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       if (shared?.kind !== 'ordinary' || !(shared.paymentRef === attempt.paymentRef
         || attempt.transactionId && shared.transactionId === attempt.transactionId)) return pending;
     }
-    if (attempt.state === 'paid') return paid;
+    if (attempt.state === 'paid' && !cabinet) return paid;
     const isOrbit = key === ORBIT_OFFER_KEY;
     const { transactionId, paymentRef, amountMinor } = attempt;
     const usesSubHabProof = SUB_HAB_RECOVERY_ENABLED && isSubHabRecoveryOffer(key) && isSubHabDirectRecoveryProduct(productId)
       && amountMinor !== undefined && amountMinor > 0;
     const usesArchiveProof = isOrbit || usesSubHabProof || usesClosure;
-    if (attempt.state !== 'pending' && !usesArchiveProof) return pending;
+    if (attempt.state !== 'pending' && !(cabinet && attempt.state === 'paid') && !usesArchiveProof) return pending;
     async function releaseClosedDirectAttempt(readClosed: (id: string, unchanged: () => boolean) => Promise<boolean>) {
       if (!transactionId) return pending;
       const sharedRaw = window.localStorage.getItem(accountKey);
@@ -929,6 +938,20 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       return { status: 'redirect' as const, paymentUrl };
     }
     if (!attempt.transactionId) return pending;
+    const confirmCabinet = async () => {
+      const token = checkoutSessionToken();
+      if (!token || !productId || !current() || !checkoutTransportMatches(token)
+        || (attempt.amountMinor !== undefined && attempt.amountMinor !== 79000)) return pending;
+      const same = () => current() && checkoutSessionToken() === token && checkoutTransportMatches(token);
+      const result = await readInvoiceStatus({ offer: key, transactionId, amountMinor: 79000 }, productId, token, false, same);
+      if (!same()) return pending;
+      if (result.status === 'paid') {
+        saveAttempt({ ...attempt, state: 'paid' });
+        return paid;
+      }
+      return result.status === 'pending' ? result : pending;
+    };
+    if (cabinet && (mode === 'status-only' || attempt.state === 'paid')) return confirmCabinet();
     const path = `${API_BASE}/end-user/api/v2/${TENANT_KEY}`;
     const statusRequest = request<{ transactionStatus?: string }>(`${path}/transactions/${encodeURIComponent(attempt.transactionId)}/status`, {
       method: 'GET', auth: true, retries: 0, cache: 'no-store',
@@ -939,6 +962,7 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
     const transactionStatus = state?.error ? undefined : state?.data?.transactionStatus;
     if (transactionStatus === 'REFUND' || transactionStatus === 'REFUNDED') return pending;
     if (transactionStatus === 'PAID') {
+      if (cabinet) return confirmCabinet();
       saveAttempt({ ...attempt, state: 'paid' });
       return paid;
     }
