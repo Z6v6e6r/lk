@@ -41,7 +41,9 @@ if (ctx?.lk1) {
     && ctx.caller === "http" && ctx.action === "book" && ctx.managedAction === "BOOK_TOURNAMENT"
     && capacity.binding === JSON.stringify([ctx.operationKey, ctx.operationId, ctx.actorClientId,
       ctx.clientSubscriptionId, ctx.exerciseId, ctx.lk1.fingerprint])
-    && ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT"
+    && capacity.providerStatus === ctx.finalFailure?.statusCode
+    && ((ctx.finalFailure?.statusCode === 409 && ctx.finalFailure.rawCode === "CONFLICT")
+      || (ctx.finalFailure?.statusCode === 400 && ctx.finalFailure.rawCode === "BAD_REQUEST"))
     && ctx.finalFailure.message === "Нет свободных мест"
     && responseStatus === 409 && payload.error === "Нет свободных мест"
     && payload.details?.code === "CAPACITY_FULL") {
