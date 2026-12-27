@@ -46,7 +46,7 @@ test('approved function revisions only, preserve wiring, reject missing, duplica
   ].map(([id, name]) => ({ id: 'support_' + id + '_001', type: 'function', func: source(name), wires: [['x']] }));
   nodes.push({id:'x', type:'debug'});
   const baseline = nodes.map(node => !node.func ? node : { ...node, func: node.func
-    .replace(/  dialogScope: \{ \$ne: "STATION" \},\n/, '')
+    .replace(/ {2}dialogScope: \{ \$ne: "STATION" \},\n/, '')
     .replace(' && item.dialogScope !== "STATION"', '')
     .replace(/\/\/ LK2 uses[^]*?\n\}\n/, '') });
   assert.deepEqual(isolateStationDialogs(baseline), nodes);
