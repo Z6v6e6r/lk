@@ -18,9 +18,11 @@ Cron contract:
 17 3 * * * /opt/padlhub-rating-worker/current/deploy/rating-worker/run-full.sh
 ```
 
-All entrypoints use the same `flock` lock. Incremental and full runs wait up to
-120 seconds (`RATING_WORKER_LOCK_WAIT_SECONDS`, positive integer) before failing
-with exit 75 and `rating_worker_lock_timeout`. This wait precedes the execution
+Scheduled jobs use the same scheduling `flock`. Incremental runs wait up to 120
+seconds. The full run at 03:17 waits up to 360 seconds for the 03:15 incremental
+pass. An explicit `RATING_WORKER_LOCK_WAIT_SECONDS` (positive integer) overrides
+either default. A wait that expires still returns 75 and logs
+`rating_worker_lock_timeout`. This wait precedes the Mongo lease and execution
 watchdog, so it does not consume the worker runtime budget. Minute game-result
 runs keep their nonblocking busy-skip behavior. Never split these modes across
 separate locks: they share the rating ledger and projections.
@@ -36,6 +38,11 @@ by GNU `timeout`; the defaults are 55 seconds for the minute game-result run and
 780 seconds for incremental/full runs. Timeout exits are non-zero and append a
 structured `rating_worker_watchdog_timeout` event. The 780-second ceiling is
 below the worker's 14-minute Mongo lease, so the next 15-minute cron can recover.
+A longer wait does not extend the execution deadline. Check both the full run
+report and the following incremental run. A watchdog timeout after admission
+requires separate investigation. Do not retry an interrupted write based on
+a stale RUNNING marker. To restore the earlier wait, set the existing override
+to 120 for the full entrypoint or roll back the wrapper.
 
 The wrapper also limits each spawned Node child to 12 minutes and the canonical
 worker limits Mongo socket inactivity to 2 minutes. Operators may lower these
