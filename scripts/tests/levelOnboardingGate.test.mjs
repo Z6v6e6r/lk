@@ -193,7 +193,7 @@ test('existing questionnaire still calculates and saves the same first branch', 
 });
 
 function callback(path, name, dependencies) {
-  dependencies = { MATRIX_GROUP: false, MATRIX_TOURNAMENT: false, ownInvoiceHold: false,
+  dependencies = { groupStarted: false, groupKey: null, MATRIX_GROUP: false, MATRIX_TOURNAMENT: false, ownInvoiceHold: false,
     readAuthToken: () => 'fixture-session', ...dependencies };
   const source = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let arrow;

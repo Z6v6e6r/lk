@@ -152,7 +152,7 @@ test("group schedule accepts a valid zero-benefit preview without a validation e
       isAuthenticated: true, isRestoringSession: false, subscriptionUsageShadowEnabled: false,
       selectedId: quote.exerciseId, checkout: { profile: { id: quote.actorClientId },
         exercise: { timeFrom: quote.startsAt }, oneTimes: [product] },
-      registrationLoading: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, patriotsTournamentSelected: true,
+      groupStarted: false, groupKey: null, registrationLoading: false, topokratyExcluded: false, spanishTrainingSelected: false, kidsAcademyTrainingSelected: false, patriotsTournamentSelected: true,
       AbortController, isGroupScheduleSubscriptionQuote,
       apiFetchTournamentSubscriptionDiscounts: async (id: string, _signal: AbortSignal, subscriptionId?: string, actor?: string) => {
         assert.deepEqual([id, subscriptionId, actor], [quote.exerciseId, undefined, quote.actorClientId]);
@@ -164,6 +164,18 @@ test("group schedule accepts a valid zero-benefit preview without a validation e
       setDiscountError: (value: string | null) => { errors.push(value); },
       setDiscountResolvedFor: () => {}, setDiscountLoading: () => {},
     };
+    if (product === oneTime) {
+      for (const [id, requestedGroupKey] of [["previous", "current"], [quote.exerciseId, "old-time"], [quote.exerciseId, "current"]]) {
+        let read = false;
+        const group = { ...dependencies, groupKey: "current", patriotsTournamentSelected: false,
+          checkout: { ...dependencies.checkout, exercise: { id }, requestedGroupKey, discountPreview: {
+            kind: "GROUP_TRAINING", async read() { read = true; return null; },
+          } } };
+        const dispose = new Function(...Object.keys(group), code)(...Object.values(group))();
+        assert.equal(read, id === quote.exerciseId && requestedGroupKey === "current", "bind prefetch to its card even without a Viva start time");
+        dispose?.();
+      }
+    }
     const effect = new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
     const cleanup = effect();
     await Promise.resolve();

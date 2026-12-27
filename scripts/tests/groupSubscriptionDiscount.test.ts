@@ -11,8 +11,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { isTrialGroupTraining } from "../../src/utils/trialGroupTraining.ts";
 import { isGroupSubscriptionDiscountQuote, isPartialSubscriptionEventDiscountQuote, matchGroupSubscriptionDiscount, subscriptionEventQuoteAmountMinor, isSubscriptionEventDiscountQuote, courtHourlyCoPayAmountMinor, type GroupSubscriptionDiscountQuote, type GroupTrainingCourtCoPayQuote } from "../../src/utils/groupSubscriptionDiscount.ts";
 import { getGroupScheduleOwnedPacks, getGroupScheduleOwnedSubscriptions } from "../../src/utils/groupScheduleOwnedPacks.ts";
-import { buildGroupScheduleSubscriptionDiscountProduct, matchGroupScheduleSubscriptionDiscount } from "../../src/utils/groupScheduleSubscriptionDiscount.ts";
+import { buildGroupScheduleSubscriptionDiscountProduct, hasGroupTrainingStarted, isStartedGroupPreview, matchGroupScheduleSubscriptionDiscount } from "../../src/utils/groupScheduleSubscriptionDiscount.ts";
 import type { TournamentVivaProduct } from "../../src/utils/tournamentSignupApi.ts";
+
+test("Skolkovo training closes exactly at start and recognises only the matching preview refusal", () => {
+  const start = "2026-12-27T14:00:00+03:00";
+  assert.equal(hasGroupTrainingStarted(start, Date.parse(start) - 1), false);
+  assert.equal(hasGroupTrainingStarted(start, Date.parse(start)), true);
+  assert.equal(hasGroupTrainingStarted(start, Date.parse("2026-12-27T15:03:25+03:00")), true);
+  assert.equal(hasGroupTrainingStarted("invalid"), false);
+  const error = (status: number, code: string, reason?: string) => ({ status, raw: { error: { code, details: { reason } } } });
+  assert.equal(isStartedGroupPreview(error(409, "GROUP_TRAINING_ALREADY_STARTED")), true);
+  assert.equal(isStartedGroupPreview(error(503, "GROUP_DISCOUNT_TARGET_UNRESOLVED", "target_not_future")), true);
+  assert.equal(isStartedGroupPreview(error(503, "GROUP_DISCOUNT_TARGET_UNRESOLVED", "target_identity")), false);
+  assert.equal(isStartedGroupPreview(error(409, "TOURNAMENT_ALREADY_STARTED")), false);
+  assert.equal(isStartedGroupPreview(error(503, "GROUP_TRAINING_ALREADY_STARTED")), false);
+});
 
 test("owned Energy buttons retain eligible visit-pack instances only", () => {
   const energy5: TournamentVivaProduct = { id: "owned-energy-five", name: "Энергия 5 🎾", source: "client-subscription", type: "SUBSCRIPTION", cost: null, visitsTotal: 5, raw: { clientSubscriptionId: "owned-energy-five", visitsLeft: 3 } };
