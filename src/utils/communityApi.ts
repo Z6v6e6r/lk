@@ -1,3 +1,4 @@
+import { isPointsResult, isCurrentPointsMonth, POINTS_VERSION } from "../services/community-rating/pointsContract";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
 import { eventGameCommandBody } from '../services/eventJumpContract';
 import { readAuthToken } from "./authTokenStorage";
@@ -183,6 +184,7 @@ export interface CommunityRankingRow {
 }
 
 export interface CommunityRatingItem {
+  monthlyPoints?: import("../services/community-rating/points").MonthlyPoints;
   rank: number;
   communityId: string | null;
   playerId: string | null;
@@ -227,6 +229,7 @@ export interface CommunityListResponse {
 }
 
 export interface CommunityRankingResponse {
+  month?: string;
   leagueTables?: Array<{ id: string; name: string; rows: CommunityRatingItem[] }>;
   communityId: string;
   updatedAt: string | null;
@@ -996,6 +999,7 @@ function normalizeCommunityRatingItem(
   if (!playerName) return null;
 
   return {
+    monthlyPoints: isPointsResult(value.monthlyPoints) ? value.monthlyPoints : undefined,
     rank: pickNumber(value, ["rank", "overallPlace", "place", "position"]) ?? (index + 1),
     communityId: pickString(value, ["communityId"]) ?? fallbackCommunityId,
     playerId: pickString(value, ["playerId", "id", "clientId", "userId", "uuid"]),
@@ -1177,6 +1181,7 @@ function extractCommunityRanking(payload: unknown): CommunityRankingResponse | n
   })).filter(table => table.id && table.name);
   return {
     leagueTables,
+    month: pickString(payload, ["month"]) ?? undefined,
     communityId,
     tab: normalizeRatingTab(pickString(payload, ["tab"])),
     period: normalizeRatingPeriod(pickString(payload, ["period"])),
@@ -2248,6 +2253,7 @@ export async function apiFetchCommunityRanking(
   communityId: string,
   params: {
     includePlayerLevels?: boolean;
+    points?: "default" | "month";
     phone?: string | null;
     clientId?: string | null;
     tab?: CommunityRatingTabInput | null;
@@ -2271,6 +2277,7 @@ export async function apiFetchCommunityRanking(
   query.set("period", period);
   if (period === "month") query.set("monthStartTs", String(getCommunityRatingMonthStartTs(Date.now())));
   query.set("calculationVersion", COMMUNITY_RATING_CALCULATION_VERSION);
+  if (params.points) query.set("points", params.points);
   const requestOptions = {
     method: "GET" as const,
     ...buildCommunityGetOptions(DEV_COMMUNITY_RANKING_CACHE_TTL_MS),
@@ -2308,8 +2315,14 @@ export async function apiFetchCommunityRanking(
   if (!parsed) {
     return errorResult<CommunityRankingResponse>(response.status, "Не удалось разобрать рейтинг сообщества", null);
   }
-  if (!isCurrentCommunityRatingCalculationVersion(parsed.calculationVersion)
-    || !isCommunityRatingSnapshotForPeriod(period, parsed.period, parsed.updatedAt, Date.now())) {
+  const isPoints = parsed.calculationVersion === POINTS_VERSION;
+  const valid = isPoints
+    ? params.points && parsed.period === "month" && parsed.tab === tab
+      && isCurrentPointsMonth(parsed.month, parsed.updatedAt, !parsed.items.length, Date.now())
+      && [...parsed.items, ...(parsed.leagueTables ?? []).flatMap(t => t.rows)].every(row => row.monthlyPoints)
+    : isCurrentCommunityRatingCalculationVersion(parsed.calculationVersion)
+      && isCommunityRatingSnapshotForPeriod(period, parsed.period, parsed.updatedAt, Date.now());
+  if (!valid || parsed.communityId !== normalizedCommunityId) {
     return errorResult<CommunityRankingResponse>(409, "Рейтинг обновляется. Попробуйте ещё раз через минуту.", null);
   }
 

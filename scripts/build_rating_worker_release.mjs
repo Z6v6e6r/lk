@@ -28,6 +28,7 @@ const files = [
   ["scripts/lib/fprLevelLedger.mjs", "scripts/lib/fprLevelLedger.mjs"],
   ["scripts/lib/ratingTransaction.mjs", "scripts/lib/ratingTransaction.mjs"],
   ["scripts/lib/fprLevelIdentity.mjs", "scripts/lib/fprLevelIdentity.mjs"],
+  ["src/components/tournaments/fprFinalTable.ts", "src/components/tournaments/fprFinalTable.ts"],
   ["src/components/tournaments/fpr6x25.ts", "src/components/tournaments/fpr6x25.ts"],
   ["src/services/community-rating/fpr.ts", "src/services/community-rating/fpr.ts"],
   ['src/services/community-policy.ts', 'src/services/community-policy.ts'],
@@ -51,6 +52,12 @@ const files = [
   ["deploy/rating-worker/run-monthly.sh", "deploy/rating-worker/run-monthly.sh"],
   ["deploy/rating-worker/community-monthly.service", "deploy/rating-worker/community-monthly.service"],
   ["deploy/rating-worker/community-monthly.timer", "deploy/rating-worker/community-monthly.timer"],
+  ["src/services/community-rating/pointsContract.ts", "src/services/community-rating/pointsContract.ts"],
+  ["src/services/community-rating/points.ts", "src/services/community-rating/points.ts"],
+  ["scripts/community_points.mjs", "scripts/community_points.mjs"],
+  ["deploy/rating-worker/community-points.service", "deploy/rating-worker/community-points.service"],
+  ["deploy/rating-worker/community-points.timer", "deploy/rating-worker/community-points.timer"],
+  ["deploy/rating-worker/run-community-points.sh", "deploy/rating-worker/run-community-points.sh"],
   ["src/services/community-rating/monthly.ts", "src/services/community-rating/monthly.ts"],
   ["src/services/community-rating/monthlyContract.ts", "src/services/community-rating/monthlyContract.ts"],
   ["deploy/rating-worker/README.md", "deploy/rating-worker/README.md"],
@@ -121,6 +128,7 @@ files.forEach(([sourcePath, targetPath]) => {
 });
 
 [
+  "deploy/rating-worker/run-community-points.sh",
   "deploy/rating-worker/run-monthly-reports.sh",
   "deploy/rating-worker/run-monthly.sh",
   "deploy/rating-worker/run-full.sh",

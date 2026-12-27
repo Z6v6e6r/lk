@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh tournament points after the incremental cycle
+
+[Timer]
+OnCalendar=*-*-* *:09,24,39,54:00 Europe/Moscow
+Persistent=true
+AccuracySec=1s
+Unit=community-points.service
+
+[Install]
+WantedBy=timers.target

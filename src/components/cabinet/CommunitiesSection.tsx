@@ -1,3 +1,4 @@
+import { POINTS_START, POINTS_VERSION } from "../../services/community-rating/pointsContract";
 import { EventRegistrationForm } from './EventRegistrationForm';
 import { EXHIBITION_COMMUNITY_ID } from '../padel-jump/exhibition';
 import { parseEventNotice, type EventNotice } from '../../utils/communityApi';
@@ -919,6 +920,7 @@ function buildCommunityRankingDataFromBackend(
         gamesNormalized: roundRankingDelta(item.gamesNormalized || 0),
         activityScore: roundRankingDelta(item.activityScore || 0),
         visitsAttended: Math.max(0, Math.floor(item.visitsAttended || 0)),
+        monthlyPoints: item.monthlyPoints,
         tournamentsPlayed: Math.max(0, Math.floor(item.tournamentsPlayed || 0)),
         tournamentMatchesWon: Math.max(0, Math.floor(item.tournamentMatchesWon || 0)),
         tournamentPointsScored: roundRankingDelta(item.tournamentPointsScored || 0),
@@ -1676,7 +1678,7 @@ export function CommunitiesSection({
     period: CommunityRatingPeriod;
   } | null>(null);
   const rankingMonthStartTs = useCommunityRatingMonth();
-  const [ordinaryRankingPeriod, setOrdinaryRankingPeriod] = useState<CommunityRatingPeriod>(COMMUNITY_RATING_DEFAULT_PERIOD);
+  const [ordinaryPeriodOverride, setOrdinaryPeriodOverride] = useState<{ communityId: string; month: number; period: CommunityRatingPeriod } | null>(null);
   const [isFeedComposerOpen, setIsFeedComposerOpen] = useState(false);
   const [graphZoomOverride, setGraphZoomOverride] = useState<number | null>(null);
   const [graphViewport, setGraphViewport] = useState({ width: 0, height: 0 });
@@ -1944,9 +1946,15 @@ export function CommunitiesSection({
     && rankingTypeOverride.league === leagueRankingEnabled
     ? rankingTypeOverride.type
     : leagueRankingEnabled ? "tournaments" : "overall";
+  const customPeriod = ordinaryPeriodOverride?.communityId === selectedCommunityId && ordinaryPeriodOverride?.month === rankingMonthStartTs
+    ? ordinaryPeriodOverride.period : null;
+  const ordinaryRankingPeriod = customPeriod ?? COMMUNITY_RATING_DEFAULT_PERIOD;
   const activeRankingPeriod = leagueRankingEnabled
     ? (leaguePeriodOverride?.communityId === selectedCommunityId ? leaguePeriodOverride.period : "month")
     : ordinaryRankingPeriod;
+  const pointsRequest = rankingMonthStartTs >= POINTS_START && (activeRankingType === "overall" || activeRankingType === "tournaments")
+    ? activeRankingPeriod === "month" ? "month" : !leagueRankingEnabled && !customPeriod ? "default" : undefined
+    : undefined;
   const showOfficialLeagueTable = leagueRankingEnabled && activeRankingType === "tournaments";
   const showGenericLeagueTable = selectedCommunity?.communityType === "LEAGUE" && !timeForFriendsLeague;
 
@@ -2082,6 +2090,7 @@ export function CommunitiesSection({
         clientId: profile.id,
         tab: activeRankingType,
         period: activeRankingPeriod,
+        points: pointsRequest,
       });
 
       if (cancelled) return;
@@ -2094,11 +2103,15 @@ export function CommunitiesSection({
         return;
       }
 
+      const resolvedPeriod = response.data.period;
+      if (response.data.calculationVersion === POINTS_VERSION && pointsRequest === "default") {
+        setOrdinaryPeriodOverride({ communityId, month: rankingMonthStartTs, period: "month" });
+      }
       setRankingByCommunityId((current) => ({
         ...current,
         [communityId]: {
           ...(current[communityId] ?? {}),
-          [buildCommunityRankingCacheKey(activeRankingPeriod, activeRankingType, rankingMonthStartTs)]: response.data,
+          [buildCommunityRankingCacheKey(resolvedPeriod, activeRankingType, rankingMonthStartTs)]: response.data,
         },
       }));
       setRankingRefreshLoadingId(null);
@@ -2113,6 +2126,7 @@ export function CommunitiesSection({
     activeCommunityTab,
     activeRankingPeriod,
     activeRankingType,
+    pointsRequest,
     rankingMonthStartTs,
     profile.id,
     profile.phone,
@@ -3350,7 +3364,7 @@ export function CommunitiesSection({
     ? (communityChatUnreadCountById[selectedCommunity.id] ?? 0)
     : 0;
   const currentChatUnreadBadgeCount = Math.min(9, currentChatUnreadCount);
-  const currentBackendRanking = selectedCommunity
+  const currentBackendRanking = selectedCommunity && !(pointsRequest === "default" && (rankingRefreshError || rankingRefreshLoadingId))
     ? (rankingByCommunityId[selectedCommunity.id]?.[buildCommunityRankingCacheKey(activeRankingPeriod, activeRankingType, rankingMonthStartTs)] ?? null)
     : null;
   const [communitySubscriptionOpen, setCommunitySubscriptionOpen] = useState(false);
@@ -3436,6 +3450,7 @@ export function CommunitiesSection({
           gamesReliabilityFactor: row.gamesReliabilityFactor,
           gamesScore: row.gamesScore,
           gamesNormalized: row.gamesNormalized,
+          monthlyPoints: row.monthlyPoints,
           tournamentsPlayed: row.tournamentsPlayed,
           tournamentMatchesWon: row.tournamentMatchesWon,
           tournamentPointsScored: row.tournamentPointsScored,
@@ -5855,6 +5870,7 @@ export function CommunitiesSection({
                 onChangeDivision={setActiveLeagueDivision}
                 rows={currentRankingRows}
                 activeType={activeRankingType}
+                monthlyPoints={currentBackendRanking?.calculationVersion === POINTS_VERSION}
                 activePeriod={activeRankingPeriod}
                 monthStartTs={rankingMonthStartTs}
                 gamesCount={currentRankingGamesCount}
@@ -5868,7 +5884,7 @@ export function CommunitiesSection({
                 onChangeType={type => setRankingTypeOverride({ communityId: selectedCommunity.id, league: leagueRankingEnabled, type })}
                 onChangePeriod={period => {
                   if (leagueRankingEnabled) setLeaguePeriodOverride({ communityId: selectedCommunity.id, period });
-                  else setOrdinaryRankingPeriod(period);
+                  else setOrdinaryPeriodOverride({ communityId: selectedCommunity.id, month: rankingMonthStartTs, period });
                 }}
                 onOpenRatingBreakdown={(row) => {
                   handleOpenRatingBreakdown(row);

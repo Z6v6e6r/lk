@@ -25,6 +25,7 @@ export interface CommunityRankingRowModel {
   gamesNormalized: number;
   activityScore: number;
   visitsAttended: number;
+  monthlyPoints?: import("../../../services/community-rating/points").MonthlyPoints;
   tournamentsPlayed: number;
   tournamentMatchesWon: number;
   tournamentPointsScored: number;

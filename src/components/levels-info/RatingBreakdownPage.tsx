@@ -1,3 +1,4 @@
+import { POINTS_VERSION } from "../../services/community-rating/pointsContract";
 import { useMemo, useState } from "react";
 import type { RatingBreakdownDefaultTab, RatingBreakdownPayload } from "../../types/levelsInfoOverlay";
 import { AvatarImageOrInitials } from "../cabinet/community-feed/AvatarImageOrInitials";
@@ -313,6 +314,49 @@ export function RatingBreakdownPage({
   const calculatedActivityScore = useMemo(() => calculateActivityScoreFromFactors(metrics), [metrics]);
   const activityScore = Number.isFinite(metrics.activityScore) ? metrics.activityScore : calculatedActivityScore;
   const activityRawScore = activityFactorRows.reduce((sum, row) => sum + row.contribution, 0);
+
+  if (payload.calculationVersion === POINTS_VERSION && metrics.monthlyPoints) {
+    const { wins, results, bonus } = metrics.monthlyPoints;
+    const goal = results.length < 4 ? 4 : 8;
+    const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: "Europe/Moscow" });
+    return (
+      <div className="rating-breakdown-layout">
+        <header className="rating-breakdown-topbar">
+          <button type="button" className="rating-breakdown-icon-button" aria-label="Назад" onClick={onBack}><BackIcon /></button>
+          <h1 className="rating-breakdown-title">Очки за месяц</h1>
+          <button type="button" className="rating-breakdown-icon-button" aria-label="Закрыть" onClick={onBack}><CloseIcon /></button>
+        </header>
+        <section className="rating-breakdown-card">
+          <h2 className="rating-breakdown-card-title">{payload.player.name} · {payload.player.rank} место</h2>
+          <strong className="rating-points-total">{metrics.overallScore.toLocaleString("ru-RU")} очк.</strong>
+          <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>
+          <p>Бонус за участие +{bonus}</p>
+          <progress aria-label="Участия до бонуса" value={Math.min(goal, results.length)} max={goal} />
+          <p className="rating-breakdown-note">{results.length >= 8 ? "Оба бонуса получены" :
+            "До бонуса +150 осталось сыграть " + (goal - results.length) + " из " + goal}</p>
+        </section>
+        <section className="rating-breakdown-card">
+          <h2 className="rating-breakdown-card-title">Результаты турниров</h2>
+          {results.map((r, i) => (
+            <div className="rating-points-entry" key={i}>
+              <div>{day.format(r.start)} · {r.place} место
+                <div className="rating-breakdown-note">150 + {r.points - r.diff - 150} за место {r.diff < 0 ? "−" : "+"} {Math.abs(r.diff)} разницы</div>
+                {!r.counted && <small>Вне лучших шести</small>}
+              </div>
+              <strong>{r.counted ? r.points : <s>{r.points}</s>}</strong>
+            </div>
+          ))}
+        </section>
+        <section className="rating-breakdown-card">
+          <h2 className="rating-breakdown-card-title">Как считаются очки</h2>
+          <p>За турнир начисляем 150 очков и прибавляем разницу выигранных и проигранных очков.
+            За первое место добавляем 300, за второе 200, за третье 100.</p>
+          <p>Берём шесть лучших результатов месяца. За четвёртое и восьмое участие добавляем ещё по 150, даже если результат не вошёл в шестёрку.</p>
+          <p>При равенстве очков выше игрок с большим числом первых мест за месяц. Если побед поровну, место общее.</p>
+        </section>
+      </div>
+    );
+  }
 
   if (payload.calculationVersion !== COMMUNITY_RATING_CALCULATION_VERSION) {
     return (

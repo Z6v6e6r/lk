@@ -215,6 +215,8 @@ interface TournamentStanding {
 }
 
 export interface ExtractCommunityRatingFactsParams {
+  monthlyPoints?: boolean;
+  pointsWindow?: { fromTs: number; untilTs: number; invalidRows: number; nonMembers: number };
   community: {
     id?: string | null;
     members?: unknown[] | null;
@@ -1187,12 +1189,29 @@ function extractGameFacts(input: {
   });
 }
 
-function resolveTournamentRows(tournament: Record<string, unknown>): TournamentStanding[] {
+function resolveTournamentRows(tournament: Record<string, unknown>, strict = false,
+  diagnostics?: ExtractCommunityRatingFactsParams["pointsWindow"]): TournamentStanding[] {
   const standings = toArray(tournament.standings);
   if (standings.length > 0) {
     return standings
       .map((item, index) => {
         if (!isRecord(item)) return null;
+        if (strict) {
+          const played = item.matchesPlayed;
+          const place = item.rank ?? item.place;
+          const scored = item.pointsFor, conceded = item.pointsAgainst;
+          if (played === 0 || item.disqualified === true || item.noShow === true ||
+            /^(DNF|DNS|DQ|DSQ|DISQUALIFIED|NO_SHOW|WITHDRAWN)$/i.test(String(item.status))) return null;
+          if (!Number.isSafeInteger(played) || Number(played) < 1 ||
+            !Number.isSafeInteger(place) || Number(place) < 1 || Number(place) > standings.length ||
+            !Number.isSafeInteger(scored) || Number(scored) < 0 ||
+            !Number.isSafeInteger(conceded) || Number(conceded) < 0 ||
+            !pickString(item, ["id", "playerId", "clientId", "userId"]) ||
+            (item.pointDiff != null && item.pointDiff !== Number(scored) - Number(conceded))) {
+            if (diagnostics) diagnostics.invalidRows++;
+            return null;
+          }
+        }
         const pointsFor = pickNumber(item, ["pointsFor", "points", "totalPoints", "tournamentPoints"]) ?? 0;
         const pointsAgainst = pickNumber(item, ["pointsAgainst"]) ?? 0;
         return {
@@ -1203,13 +1222,13 @@ function resolveTournamentRows(tournament: Record<string, unknown>): TournamentS
           wins: pickNumber(item, ["wins", "matchesWon"]) ?? 0,
           pointsFor,
           pointsAgainst,
-          pointDiff: pickNumber(item, ["pointDiff", "pointsDiff", "delta", "deltaTotal"]) ?? (pointsFor - pointsAgainst),
+          pointDiff: strict ? pointsFor - pointsAgainst : pickNumber(item, ["pointDiff", "pointsDiff", "delta", "deltaTotal"]) ?? (pointsFor - pointsAgainst),
         };
       })
       .filter((item): item is TournamentStanding => item !== null);
   }
 
-  if (!isRecord(tournament.totals)) return [];
+  if (strict || !isRecord(tournament.totals)) return [];
 
   return Object.entries(tournament.totals)
     .map(([key, value], index) => {
@@ -1330,6 +1349,8 @@ function resolveTournamentStartTimestamp(post: Record<string, unknown>, tourname
 }
 
 function extractTournamentFacts(input: {
+  monthlyPoints?: boolean;
+  pointsWindow?: { fromTs: number; untilTs: number; invalidRows: number; nonMembers: number };
   communityId: string;
   post: Record<string, unknown>;
   tournament: Record<string, unknown>;
@@ -1339,19 +1360,34 @@ function extractTournamentFacts(input: {
   fpr?: Extract<FprCommunitySelection, { status: "selected" }>;
 }): CommunityRatingFact[] {
   if (!input.fpr && !isTournamentFinalized(input.tournament)) return [];
+  if (input.monthlyPoints && (input.tournament.cancelled === true || input.tournament.canceled === true ||
+    /^(cancelled|canceled|pending|active|in_progress|draft|reopened)$/i.test(String(input.tournament.status)))) return [];
   const eventId = input.fpr?.eventId || pickString(input.tournament, ["tournamentId", "id"])
     || resolveCommunityRatingTournamentPostLinkId(input.post);
   if (!eventId) return [];
 
-  const rows: TournamentStanding[] = input.fpr ? fprStandings(input.fpr.state)
+  const scheduled = resolveTournamentStartTimestamp(input.post, input.tournament);
+  const window = input.pointsWindow;
+  if (window && scheduled != null && (scheduled < window.fromTs || scheduled >= window.untilTs)) return [];
+  const state = input.fpr?.state;
+  const finalTable = input.fpr?.finalTable;
+  const rows: TournamentStanding[] = state ? fprStandings(state)
     .filter(row => row.status === "active" && row.matchesPlayed > 0 && row.rank !== null)
     .map(row => ({ id: row.id, phone: null, name: row.name, place: row.rank!, wins: row.wins,
-      pointsFor: row.pointsFor, pointsAgainst: row.pointsAgainst, pointDiff: row.pointsFor - row.pointsAgainst })) : resolveTournamentRows(input.tournament);
-  const participantsCount = input.fpr?.state.players.length ?? resolveTournamentParticipantsCount(input.tournament, rows);
+      pointsFor: row.pointsFor, pointsAgainst: row.pointsAgainst, pointDiff: row.pointsFor - row.pointsAgainst }))
+    : finalTable ? finalTable.rows.map(row => {
+      const pointsAgainst = finalTable.roundsPlayed * 25 - row.pointsFor;
+      return { id: row.id, phone: null, name: row.name, place: row.rank, wins: row.wins,
+        pointsFor: row.pointsFor, pointsAgainst, pointDiff: row.pointsFor - pointsAgainst };
+    }) : resolveTournamentRows(input.tournament, input.monthlyPoints, window);
+  const participantsCount = state?.players.length ?? finalTable?.rows.length ?? resolveTournamentParticipantsCount(input.tournament, rows);
   if (rows.length === 0 || participantsCount <= 0) return [];
 
-  const occurredAtTs = input.fpr ? Date.parse(input.fpr.state.finishedAt!) : resolveTournamentTimestamp(input.tournament, resolvePostTimestamp(input.post));
-  const eventStartedAtTs = resolveTournamentStartTimestamp(input.post, input.tournament) ?? occurredAtTs;
+  const officialFinish = state?.finishedAt ?? finalTable?.finishedAt;
+  const occurredAtTs = officialFinish ? Date.parse(officialFinish) : resolveTournamentTimestamp(input.tournament, resolvePostTimestamp(input.post));
+  if (input.monthlyPoints && (scheduled == null || input.tournament.testMode === true ||
+    (isRecord(input.tournament.params) && input.tournament.params.testMode === true))) return [];
+  const eventStartedAtTs = scheduled ?? occurredAtTs;
   if (occurredAtTs <= 0) return [];
 
   const sourcePostId = pickString(input.post, ["id", "postId"]) || null;
@@ -1360,8 +1396,13 @@ function extractTournamentFacts(input: {
     .map((standing): CommunityRatingFact | null => {
       if (getTournamentRatingExclusion(input.tournament, standing.id, "community")
         || input.fpr?.legacySource && getTournamentRatingExclusion(input.fpr.legacySource, standing.id, "community")) return null;
-      const member = input.fpr ? input.memberByKey.get(`id:${standing.id}`) : resolveMember(input.memberByKey, standing);
-      if (!member) return null;
+      const member = input.fpr || input.monthlyPoints
+        ? (standing.id ? input.memberByKey.get(`id:${standing.id}`) : undefined)
+        : resolveMember(input.memberByKey, standing);
+      if (!member) {
+        if (window) window.nonMembers++;
+        return null;
+      }
       const placeScore = calculatePlaceScore(standing.place, participantsCount);
       const placeBonus = getPlaceBonus(standing.place);
       const tournamentRawScore = calculateTournamentRawScore({
@@ -1371,7 +1412,7 @@ function extractTournamentFacts(input: {
         tournamentPointsScored: standing.pointsFor,
         tournamentPointsDiff: standing.pointDiff,
       });
-      const ledgerImpact = resolveLedgerImpact(input.ratingLedger, "TOURNAMENT", eventId, member);
+      const ledgerImpact = finalTable ? null : resolveLedgerImpact(input.ratingLedger, "TOURNAMENT", eventId, member);
 
       return {
         ...createBaseFact({
@@ -1386,8 +1427,8 @@ function extractTournamentFacts(input: {
         }),
         eventType: "tournament",
         eventStartedAtTs,
-        ...(input.fpr ? { sourceProtocolId: input.fpr.state.tournamentId,
-          sourceLevelAtEvent: input.fpr.state.players.find(p => p.id === standing.id)!.level } : {}),
+        ...(state ? { sourceProtocolId: state.tournamentId,
+          sourceLevelAtEvent: state.players.find(p => p.id === standing.id)!.level } : {}),
         metrics: {
           tournamentsPlayed: 1,
           participantsCount,
@@ -1470,6 +1511,11 @@ export function extractCommunityRatingFacts(params: ExtractCommunityRatingFactsP
     }),
   }));
   const memberByKey = buildMemberIndex(members);
+  if (params.monthlyPoints) {
+    const ids = toArray(params.community.members).filter(isRecord)
+      .map(row => pickString(row, ["id", "clientId", "userId", "uuid", "playerId"])).filter(Boolean);
+    if (new Set(ids).size !== ids.length) throw new Error("POINTS_AMBIGUOUS_MEMBER");
+  }
   const collectedAt = params.collectedAt || new Date().toISOString();
 
   const gameById = new Map<string, Record<string, unknown>>();
@@ -1482,7 +1528,15 @@ export function extractCommunityRatingFacts(params: ExtractCommunityRatingFactsP
   const tournamentById = new Map<string, Record<string, unknown>>();
   toArray(params.tournaments).forEach((tournament) => {
     if (!isRecord(tournament)) return;
-    collectCommunityRatingTournamentRecordIds(tournament).forEach((id) => {
+    const keys = collectCommunityRatingTournamentRecordIds(tournament);
+    if (params.monthlyPoints) {
+      if (tournament.tournamentType === "fpr_6x25") return;
+      keys.push(...uniqueStrings(["tournamentId", "id", "exerciseId", "sourceTournamentId"].map(field => pickString(tournament, [field]))));
+    }
+    keys.forEach((id) => {
+      if (params.monthlyPoints && tournamentById.has(id) && tournamentById.get(id) !== tournament) {
+        throw new Error("POINTS_CONFLICTING_TOURNAMENT");
+      }
       tournamentById.set(id, tournament);
     });
   });
@@ -1503,7 +1557,7 @@ export function extractCommunityRatingFacts(params: ExtractCommunityRatingFactsP
     }));
   });
 
-  const fprResults = selectFprCommunityResults({ communityId,
+  const fprResults = selectFprCommunityResults({ communityId, includeFinalTables: params.monthlyPoints,
     posts: toArray(params.publicationContextPosts ?? params.feedPosts).filter(isRecord), tournaments: toArray(params.tournaments).filter(isRecord),
     postLink: resolveCommunityRatingTournamentPostLinkId });
   const processedFprEvents = new Set<string>();
@@ -1525,12 +1579,12 @@ export function extractCommunityRatingFacts(params: ExtractCommunityRatingFactsP
       if (selected) {
         if (selected.status === "ambiguous" || selected.post !== post || processedFprEvents.has(selected.eventId)) return [];
         processedFprEvents.add(selected.eventId);
-        return extractTournamentFacts({ communityId, post, tournament: selected.tournament, fpr: selected, memberByKey, ratingLedger, collectedAt });
+        return extractTournamentFacts({ monthlyPoints: params.monthlyPoints, pointsWindow: params.pointsWindow, communityId, post, tournament: selected.tournament, fpr: selected, memberByKey, ratingLedger, collectedAt });
       }
       const tournament = tournamentId ? tournamentById.get(tournamentId) : null;
       if (tournament?.tournamentType === "fpr_6x25") return [];
       return tournament
-        ? extractTournamentFacts({ communityId, post, tournament, memberByKey, ratingLedger, collectedAt })
+        ? extractTournamentFacts({ monthlyPoints: params.monthlyPoints, pointsWindow: params.pointsWindow, communityId, post, tournament, memberByKey, ratingLedger, collectedAt })
         : [];
     }
 
@@ -1557,6 +1611,10 @@ export function extractCommunityRatingFacts(params: ExtractCommunityRatingFactsP
 
   const factById = new Map<string, CommunityRatingFact>();
   [...directVisitFacts, ...feedFacts].forEach((fact) => {
+    const prior = factById.get(fact.id);
+    if (params.monthlyPoints && prior?.eventType === "tournament" && fact.eventType === "tournament"
+      && (prior.eventStartedAtTs !== fact.eventStartedAtTs || prior.metrics.place !== fact.metrics.place ||
+        prior.metrics.tournamentPointsDiff !== fact.metrics.tournamentPointsDiff)) throw new Error("POINTS_CONFLICTING_RESULT");
     factById.set(fact.id, fact);
   });
   return Array.from(factById.values());

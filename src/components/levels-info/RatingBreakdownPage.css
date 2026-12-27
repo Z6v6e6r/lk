@@ -854,3 +854,23 @@
     letter-spacing: -0.02em;
   }
 }
+
+.rating-breakdown-layout .rating-points-total {
+  display: block;
+  font-size: 32px;
+  font-weight: 800;
+}
+
+.rating-breakdown-layout .rating-points-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid #e6e7ea;
+}
+
+.rating-breakdown-layout progress {
+  width: 100%;
+  accent-color: #577407;
+}

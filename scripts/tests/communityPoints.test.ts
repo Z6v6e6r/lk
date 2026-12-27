@@ -1,0 +1,141 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildPointsSnapshot, scoreMonth } from "../../src/services/community-rating/points.ts";
+import { POINTS_START, isCurrentPointsMonth } from "../../src/services/community-rating/pointsContract.ts";
+import { pointCommunities, publishPoints } from "../community_points.mjs";
+import { TIME_FOR_FRIENDS_LEAGUE_SETTINGS } from "../../src/services/community-rating/timeForFriendsLeague.ts";
+
+const now = POINTS_START + 86400000;
+const entry = (place = 4, diff = 0) => ({ place, diff, start: POINTS_START, pointsFor: 200, matchesWon: 0 });
+const result = (entries: ReturnType<typeof entry>[]) => {
+  const { results, bonus } = scoreMonth(entries);
+  return results.filter(r => r.counted).reduce((sum, r) => sum + r.points, bonus);
+};
+test("podium, negative differences, fourth and eighth outside top six, replacement and cancellation", () => {
+  assert.deepEqual([[1,40],[2,20],[3,-10],[4,-40],[4,-160]].map(([p,d]) => result([entry(p,d)])), [490,370,240,110,-10]);
+  assert.deepEqual([0,3,4,6,7,8,12].map(n => result(Array(n).fill(entry()))), [0,450,750,1050,1050,1200,1200]);
+  const list = [...Array(6).fill(entry()),entry(1,40),entry(4,-40)];
+  assert.equal(result(list),1540);
+  assert.equal(result(list.slice(0,7)),1390);
+  assert.deepEqual(scoreMonth(list),scoreMonth([...list].reverse()));
+});
+
+const members = ["a","b","c","d"].map(id => ({id, name:"Player "+id}));
+function fixture() {
+  const startAt = new Date(POINTS_START).toISOString();
+  const post = {id:"post",communityId:"club",kind:"TOURNAMENT",relatedTournamentId:"event",startAt};
+  const standings = members.map(({id,name},i) => ({
+    id, name, rank:i+1, matchesPlayed:6, wins:3, pointsFor:[100,200,100,100][i], pointsAgainst:100,
+  }));
+  const tournament = {tournamentId:"physical",exerciseId:"event",startAt,summary:{finishedAt:new Date(now).toISOString()}, standings};
+  return { community:{id:"club",members}, feedPosts:[post,{...post,id:"copy"}], games:[], visits:[],
+    ratingEvents:[], ratingStates:[], tournaments:[tournament] };
+}
+test("month by start, unique physical events, wins before shared rank and stable repeats", () => {
+  const source = fixture();
+  const doc = buildPointsSnapshot(source, now, now);
+  assert.equal(doc.period,"month:2027-01");
+  assert.deepEqual(doc.rows.map(r => [r.playerId,r.rank,r.overallScore]),[["a",1,450],["b",2,450],["c",3,250],["d",4,150]]);
+  assert.deepEqual(doc,buildPointsSnapshot(source,now,now));
+  source.tournaments[0].standings[1].rank = 1;
+  source.tournaments[0].standings[1].pointsFor = 100;
+  assert.deepEqual(buildPointsSnapshot(source,now,now).rows.map(r=>r.rank),[1,1,3,4]);
+  for (const p of source.feedPosts) p.startAt = new Date(POINTS_START - 1).toISOString();
+  assert.equal(buildPointsSnapshot(source,now,now).rows.length,0);
+  assert.equal(buildPointsSnapshot(source,POINTS_START-1,now).rows.length,4);
+  assert.ok(isCurrentPointsMonth("2027-01",new Date(POINTS_START-1).toISOString(),true,POINTS_START));
+  assert.ok(!isCurrentPointsMonth("2026-12",new Date(now).toISOString(),true,now));
+});
+test("no award on malformed, excluded, cancelled, unplayed or unmatched results", () => {
+  for (const change of [{matchesPlayed:0},{noShow:true},{rank:null},{pointsAgainst:null},
+    {pointDiff:999},{status:"DNF"},{id:"foreign",name:"Player a"}]) {
+    const source = fixture();
+    Object.assign(source.tournaments[0].standings[0],change);
+    assert.equal(buildPointsSnapshot(source,now,now).rows.length,3,JSON.stringify(change));
+  }
+  const source = fixture();
+  Object.assign(source.tournaments[0],{status:"cancelled"});
+  assert.equal(buildPointsSnapshot(source,now,now).rows.length,0);
+  assert.throws(()=>pointCommunities(["club","club"]));
+  assert.throws(()=>pointCommunities([]));
+});
+
+test("January league accepts all published tournaments, including 5280, but not another community", () => {
+  const source = fixture(), id = "community_1784208972440_друзья-селигерская";
+  Object.assign(source.community,{id,communityType:"LEAGUE",typeSettings:TIME_FOR_FRIENDS_LEAGUE_SETTINGS});
+  source.feedPosts.forEach(p => {p.communityId=id;});
+  assert.equal(buildPointsSnapshot(source,now,now).rows.length,4);
+  Object.assign(source.feedPosts[0],{timeForFriendsLeagueExercise:{
+    stationId:"station",exerciseId:"event",directionId:"5280",startsAt:source.feedPosts[0].startAt,
+  }});
+  const doc=buildPointsSnapshot(source,now,now);
+  assert.equal(doc.rows.length,4);
+  assert.deepEqual(doc.rows,doc.leagueTables[0].rows);
+  source.feedPosts.forEach(p => {p.communityId="different";});
+  assert.equal(buildPointsSnapshot(source,now,now).rows.length,0);
+});
+
+test("standalone publisher defaults to dry-run and rejects ambiguous or stale writes", async () => {
+  const source = fixture();
+  const docs: Record<string,unknown[]> = {lk_communities:[source.community],lk_community_feed:source.feedPosts,tournaments:source.tournaments};
+  let saved: Record<string, unknown> | null = null;
+  let writes = 0;
+  const db = {collection(name:string) {
+    if(name!=="community_rating_snapshots") return {find:()=>docs[name]??[]};
+    return {
+      findOne:async()=>saved,
+      insertOne:async(doc:Record<string,unknown>)=>{writes++; saved=structuredClone(doc);return {acknowledged:true};},
+      replaceOne:async()=>({acknowledged:true, matchedCount:0}),
+    };
+  }};
+  const args = {db,ids:["club"],nowTs:now};
+  assert.equal((await publishPoints(args))[0].players,4);
+  assert.equal(writes,0);
+  await publishPoints({...args,apply:true});
+  assert.equal(writes,1);
+  await assert.rejects(publishPoints({...args,apply:true}),/STALE_RUN/);
+  await assert.rejects(publishPoints({...args,apply:true,nowTs:now+1}),/CONFLICT/);
+  await assert.rejects(publishPoints({...args,apply:true,periodTs:POINTS_START-1}),/DRY_RUN_ONLY/);
+});
+
+import { MongoClient } from "mongodb";
+test("Mongo publishes January atomically with a separate December v1 and no source mutations",
+  {skip:!process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI}, async t=>{
+    const client = await new MongoClient(process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI!).connect();
+    const db = client.db("community_points_test_"+Date.now());
+    t.after(async()=>{ await db.dropDatabase(); await client.close(); });
+    const data = fixture();
+    await db.collection("lk_communities").insertOne(data.community);
+    await db.collection("lk_community_feed").insertMany(data.feedPosts);
+    await db.collection("tournaments").insertMany(data.tournaments);
+    const target = db.collection("community_rating_snapshots");
+    await target.createIndex({communityId:1,period:1,tab:1,calculationVersion:1},{unique:true});
+    const old = {communityId:"club",period:"month",tab:"overall",calculationVersion:"community-rating-v1.3.0",rows:[]};
+    await target.insertOne(old);
+    const args = {db,ids:["club"],apply:true,periodTs:now};
+    await publishPoints({...args,nowTs:POINTS_START-1});
+    const key={period:"month:2027-01"};
+    assert.equal((await target.findOne(key))?.rows.length,0);
+    await publishPoints({...args,nowTs:now});
+    const first = await target.findOne(key);
+    assert.equal(first?.rows[0].overallScore,450);
+    await publishPoints({...args,nowTs:now+1});
+    assert.deepEqual((await target.findOne(key))?.rows,first?.rows);
+    assert.equal(await target.countDocuments(),2);
+    assert.deepEqual(await target.findOne({period:"month"}),old);
+    assert.deepEqual(await db.collection("tournaments").findOne({}),data.tournaments[0]);
+    assert.equal(await db.collection("rating_events").countDocuments(),0);
+  });
+
+test("prewarm is temporary and malformed standings cannot replace a published result", async()=>{
+  const early=new Date(POINTS_START-3600000).toISOString();
+  assert.ok(!isCurrentPointsMonth("2027-01",early,true,POINTS_START+2700001));
+  assert.ok(!isCurrentPointsMonth("2027-01",early,false,POINTS_START));
+  const fixtureData=fixture();
+  fixtureData.tournaments[0].standings[1].pointsAgainst=-1;
+  const docs: Record<string,unknown[]> = {lk_communities:[fixtureData.community],lk_community_feed:fixtureData.feedPosts,tournaments:fixtureData.tournaments};
+  const db={collection(name:string) {return {find:()=>docs[name]??[],findOne:async()=>null};}};
+  const args={db,ids:["club"],nowTs:now};
+  assert.equal((await publishPoints(args))[0].invalidRows,2);
+  await assert.rejects(publishPoints({...args,apply:true}),/INVALID_STANDINGS/);
+});

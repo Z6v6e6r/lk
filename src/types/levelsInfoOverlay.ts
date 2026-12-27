@@ -27,6 +27,7 @@ export interface RatingBreakdownMetricsPayload {
   gamesReliabilityFactor: number;
   gamesScore: number;
   gamesNormalized: number;
+  monthlyPoints?: import("../services/community-rating/points").MonthlyPoints;
   tournamentsPlayed: number;
   tournamentMatchesWon: number;
   tournamentPointsScored: number;

@@ -22,6 +22,7 @@ import type { CommunityRankingRowModel, CommunityRankingTypeId } from "./communi
 interface CommunityRankingScreenProps {
   divisions?: Array<{ id: string; name: string }>;
   officialLeague?: boolean;
+  monthlyPoints?: boolean;
   activeDivision?: string | null;
   onChangeDivision?: (id: string) => void;
   community: Pick<CommunityRecord, "name" | "logo" | "memberCount">;
@@ -200,6 +201,7 @@ export function CommunityRankingScreen({
   gamesCount,
   divisions = [],
   officialLeague = false,
+  monthlyPoints = false,
   activeDivision,
   onChangeDivision,
   chatBadgeCount,
@@ -395,10 +397,11 @@ export function CommunityRankingScreen({
           <section className="community-ranking-stage">
             <div className="community-ranking-stage-head">
               <div className="community-ranking-stage-copy">
-                <h3 className="community-feed-section-title">Рейтинг игроков</h3>
+                <h3 className="community-feed-section-title">{monthlyPoints ? "Очки за турниры" : "Рейтинг игроков"}</h3>
+                {monthlyPoints && <p className="community-ranking-status">6 лучших результатов · +150 за 4-й и 8-й турниры</p>}
               </div>
 
-              {!showOfficialLeague && (
+              {!monthlyPoints && !showOfficialLeague && (
                 <div className={`community-ranking-highlight${gamesCount > 0 ? "" : " is-muted"}`}>
                   {gamesCount > 0 ? getGamesCountLabel(gamesCount) : "Нет матчей"}
                 </div>
@@ -413,11 +416,11 @@ export function CommunityRankingScreen({
 
             {isLoading && rows.length === 0 ? (
               <div className="community-loading-note">
-                {showOfficialLeague ? "Загружаем итоги турниров Лиги…" : "Считаем рейтинг игроков по матчам сообщества..."}
+                {monthlyPoints ? "Загружаем очки за месяц…" : showOfficialLeague ? "Загружаем итоги турниров Лиги…" : "Считаем рейтинг игроков по матчам сообщества..."}
               </div>
             ) : rows.length === 0 ? (
               <div className="community-empty-note">
-                {showOfficialLeague
+                {monthlyPoints ? "В этом месяце пока нет зачётных результатов." : showOfficialLeague
                   ? "За выбранный период пока нет подтверждённых результатов турниров «Время на друзей»."
                   : "Для выбранного типа рейтинга данных пока нет."}
               </div>
@@ -465,6 +468,7 @@ export function CommunityRankingScreen({
                             <div className="community-ranking-name-row">
                               <span className="community-ranking-name">{row.name}</span>
                               {isCurrentUser && <span className="community-ranking-you">Моя позиция</span>}
+                            {row.monthlyPoints && <span className="community-ranking-you">В зачёте {Math.min(6, row.tournamentsPlayed)} из {row.tournamentsPlayed}</span>}
                             </div>
                           </div>
                         </div>
