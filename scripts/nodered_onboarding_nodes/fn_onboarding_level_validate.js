@@ -36,7 +36,7 @@ const xff = (msg.req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
 const ip = xff || msg.req?.connection?.remoteAddress || msg.req?.ip || null;
 const source = toTrimmed(body.source) || 'onboarding';
 const previousRating = toNumber(body.previousRating ?? body.ratingBefore);
-const nextRating = toNumber(body.nextRating ?? body.ratingAfter ?? levelNumeric);
+const nextRating = source === "tournament_start" ? parsedNumeric : toNumber(body.nextRating ?? body.ratingAfter ?? levelNumeric);
 const ratingDelta = previousRating !== null && nextRating !== null
   ? Number((nextRating - previousRating).toFixed(5))
   : null;

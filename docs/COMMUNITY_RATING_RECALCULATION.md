@@ -87,16 +87,22 @@ The worker creates rating indexes before writes unless `--skip-indexes` is passe
 - snapshots expose `dataThrough`, `sourceVersion` and `calculationVersion`.
 - when a versioned snapshot is missing, API returns degraded `503 RATING_SNAPSHOT_NOT_READY`; the old game/tournament-only fallback is not used because it omits visits and canonical level events.
 
+## CUP-only player levels
+
+Game results, ordinary tournaments, FPR awards and roster initialization update
+the CUP ledger, canonical state and its compatibility view. They do not enqueue
+new Viva level writes. Preserve pre-cutover queues and historical event types
+for audit and deterministic replay. No provider dispatch or queue replay is
+part of this change.
+
 ## Missing canonical levels at FPR roster preparation
 
 The FPR start helper preserves an existing canonical state, a complete valid ledger
-history, or an exact numeric compatibility value. Missing CUP data alone never
-authorizes an unrated baseline. The server helper reads the exact Viva client using
-the existing root-only worker service configuration and imports a valid numeric
-level with its original precision. Only a successfully verified profile with both
-level fields empty permits baseline 1. Provider failures, invalid or ambiguous
-fields, a grade without a numeric level, and contradictory known local levels
-fail the whole roster with a participant-specific error and no rating writes.
+history, or an exact numeric compatibility value. Only if all three are absent does the helper verify the exact
+client identity in Viva. It ignores custom fields, including numeric and letter
+levels. The approved FPR-only baseline of 1 is recorded as CUP_UNRATED_DEFAULT_1.
+Provider failures, ambiguous identities and contradictory local levels abort
+the entire roster. Ordinary profiles stay unrated until CUP assigns a level.
 Provider reads happen before the retriable transaction; evidence expires after
 15 seconds and is checked again before writes. Browser input cannot supply levels
 or provider evidence. Existing canonical players do not require a Viva lookup.

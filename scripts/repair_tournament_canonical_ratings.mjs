@@ -15,7 +15,6 @@ const COLLECTIONS = {
   events: "rating_events",
   state: "player_rating_state",
   compatibility: "player_ratings",
-  outbox: "rating_projection_outbox",
   jobs: "rating_job_registry",
 };
 const REPAIR_VERSION = "tournament-canonical-reconciliation-v1.0.8";
@@ -200,7 +199,6 @@ function buildPlanRow(state, events) {
     ledgerReplayRating,
     ledgerReplayMatchesStored: ledgerReplayRating != null
       && Math.abs(ledgerReplayRating - current) <= EPSILON,
-    vivaProjectionReady: Boolean(toStr(state.clientId)),
     expectedLastEventId: toStr(state.lastEventId),
     sourceFrontierHash: frontierHash,
     sourceEventCount: events.filter(appliesToState).length,
@@ -208,6 +206,13 @@ function buildPlanRow(state, events) {
     latestSourceEventId: replay.lastSourceEventId,
     latestSourceEventAt: replay.lastSourceEventAt,
     repairEventId: `rating_evt:tournament_reconciliation:${eventHash}:${playerKey}`,
+  };
+}
+
+export function repairBlockers(plan) {
+  return {
+    blockedLedgerReplay: plan.filter(row => !row.ledgerReplayMatchesStored).length,
+    blockedIdentity: plan.filter(row => !toStr(row.clientId)).length,
   };
 }
 
@@ -268,7 +273,7 @@ export function buildRepairEvent(row, nowIso) {
       version: REPAIR_VERSION,
       applicationVersion: "canonical-target-after-reconciliation-v1",
     },
-    projectionIntent: { viva: "REQUIRED" },
+    projectionIntent: { viva: "NONE_CUP_ONLY" },
   };
 }
 
@@ -394,35 +399,6 @@ async function applyPlanRow(client, db, plannedRow) {
         throw new Error(`Compatibility update failed for ${state.playerKey}`);
       }
 
-      const outboxId = `rating_projection:${event.id}`;
-      await db.collection(COLLECTIONS.outbox).insertOne({
-        _id: outboxId,
-        id: outboxId,
-        ratingEventId: event.id,
-        playerKey: state.playerKey,
-        clientId: state.clientId,
-        phoneNorm: state.phoneNorm,
-        payload: {
-          clientId: state.clientId,
-          phone: state.phoneNorm,
-          playerName: state.name,
-          levelLetter: currentPlan.desiredGrade,
-          levelNumeric: currentPlan.desiredRating.toFixed(5),
-          source: "tournament_rating_repair",
-          tournamentId: null,
-          previousRating: currentPlan.currentRating,
-          nextRating: currentPlan.desiredRating,
-          confirmedAt: event.occurredAt,
-          changedById: event.actor.id,
-          changedByName: event.actor.name,
-          eventId: event.id,
-        },
-        status: "PENDING",
-        attempts: 0,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        nextAttemptAt: nowIso,
-      }, { session });
       result = {
         playerKey: state.playerKey,
         clientId: state.clientId,
@@ -431,7 +407,7 @@ async function applyPlanRow(client, db, plannedRow) {
         after: currentPlan.desiredRating,
         delta: currentPlan.delta,
         eventId: event.id,
-        outboxId,
+        outboxId: null,
         transaction: "COMMITTED",
       };
     }, {
@@ -458,7 +434,6 @@ function publicPlanRow(row, full) {
     desiredGrade: row.desiredGrade,
     ledgerReplayRating: row.ledgerReplayRating,
     ledgerReplayMatchesStored: row.ledgerReplayMatchesStored,
-    vivaProjectionReady: row.vivaProjectionReady,
     tournamentTargets: row.tournamentTargets,
     sourceEventCount: row.sourceEventCount,
     expectedLastEventId: full ? row.expectedLastEventId : undefined,
@@ -500,8 +475,7 @@ async function run() {
     if (!all && states.length !== 1) throw new Error(`Expected one state for phone; got ${states.length}`);
     const plan = await buildPlan(db, states);
     const token = buildConfirmationToken(plan);
-    const blockedLedgerReplay = plan.filter((row) => !row.ledgerReplayMatchesStored).length;
-    const blockedVivaProjection = plan.filter((row) => !row.vivaProjectionReady).length;
+    const { blockedLedgerReplay, blockedIdentity } = repairBlockers(plan);
     report = {
       ok: true,
       mode: apply ? "APPLY" : "DRY_RUN",
@@ -518,7 +492,7 @@ async function run() {
       deltaOverOne: plan.filter((row) => Math.abs(row.delta) > 1).length,
       gradeChanges: plan.filter((row) => row.currentGrade !== row.desiredGrade).length,
       blockedLedgerReplay,
-      blockedVivaProjection,
+      blockedIdentity,
       minDesiredRating: plan.length ? Math.min(...plan.map((row) => row.desiredRating)) : null,
       maxDesiredRating: plan.length ? Math.max(...plan.map((row) => row.desiredRating)) : null,
       confirmationToken: token,
@@ -530,8 +504,8 @@ async function run() {
         throw new Error(`Active worker mismatch: expected ${REQUIRED_WORKER_VERSION}, got ${workerVersion}`);
       }
       if (confirmToken !== token) throw new Error(`Confirmation token mismatch; expected ${token}`);
-      if (blockedLedgerReplay > 0 || blockedVivaProjection > 0) {
-        throw new Error(`Plan has blockers: ledgerReplay=${blockedLedgerReplay}, vivaProjection=${blockedVivaProjection}`);
+      if (blockedLedgerReplay > 0 || blockedIdentity > 0) {
+        throw new Error(`Plan has blockers: ledgerReplay=${blockedLedgerReplay}, identity=${blockedIdentity}`);
       }
       report.applied = [];
       for (const row of plan) {

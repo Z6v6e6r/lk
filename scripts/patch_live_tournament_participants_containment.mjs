@@ -86,7 +86,7 @@ add({
   type: "function",
   z: TAB_ID,
   name: "Participants cache + single-flight",
-  func: `const CACHE_KEY = "lkTournamentParticipantResponseCacheV1";
+  func: `const CACHE_KEY = "lkTournamentParticipantResponseCacheCupV1";
 const CACHE_TTL_MS = 5_000;
 const STALE_TTL_MS = 60_000;
 const CIRCUIT_KEY = "lkTournamentParticipantVivaCircuitV1";
@@ -258,7 +258,7 @@ add({
   type: "function",
   z: TAB_ID,
   name: "Cache participants response + fanout",
-  func: `const CACHE_KEY = "lkTournamentParticipantResponseCacheV1";
+  func: `const CACHE_KEY = "lkTournamentParticipantResponseCacheCupV1";
 const state = flow.get(CACHE_KEY) || { entries: {}, inflight: {} };
 const key = msg.participantCacheKey;
 const statusCode = Number(msg.statusCode) || 200;
@@ -382,60 +382,12 @@ return [msg, null, null];`;
 normalize.outputs = 3;
 setWires(normalize, [[ids.split], [ids.upstreamError], [ids.terminal]]);
 
-clientRequest.func = `const CACHE_KEY = "lkTournamentParticipantClientRatingCacheV1";
-const CACHE_TTL_MS = 10 * 60 * 1000;
-const participant = msg.payload;
-msg.participant = participant;
-const clientId = String(participant?.client?.id || "").trim();
-const cache = flow.get(CACHE_KEY) || {};
-const cached = cache[clientId];
-
-if (!clientId || (cached && Date.now() - cached.at <= CACHE_TTL_MS)) {
-  msg.payload = {
-    ...participant,
-    rating: cached?.rating ?? participant?.client?.phone ?? null,
-    ratingSource: cached?.ratingSource || (participant?.client?.phone ? "phone" : "unavailable"),
-  };
-  return [msg, null];
-}
-
-msg.method = "GET";
-msg.requestTimeout = 2500;
-msg.url = \`https://api.vivacrm.ru/api/v1/clients/\${encodeURIComponent(clientId)}\`;
-msg.headers = { Authorization: \`Bearer \${global.get("vivacrm_access_token")}\` };
-return [null, msg];`;
+const legacyParticipantSource = name => readFile(new URL('./nodered_tournament_participants_nodes/' + name, import.meta.url), 'utf8');
+clientRequest.func = await legacyParticipantSource('fn_build_client_request_v2.js');
 clientRequest.outputs = 2;
 setWires(clientRequest, [[ids.join], [ids.clientQueue]]);
 
-attachRating.func = `const LK_FIELD_ID = "f9790818-25fd-4b73-a781-79c02720727d";
-const NUM_FIELD_ID = "eabfe27b-3f72-4496-9185-1a2ec6e6465e";
-const client = msg.payload;
-const participant = msg.participant;
-const getField = (id) => client?.customFields?.find((field) => field.id === id)?.value?.[0];
-const letter = getField(LK_FIELD_ID);
-const numericRaw = getField(NUM_FIELD_ID);
-const toFixed5 = (value) => {
-  if (value == null) return null;
-  const numeric = Number(String(value).replace(",", "."));
-  return Number.isFinite(numeric) ? numeric.toFixed(5) : null;
-};
-const numeric = toFixed5(numericRaw);
-const rating = numeric || letter || participant?.client?.phone || null;
-const ratingSource = numeric ? "numeric" : letter ? "letter" : participant?.client?.phone ? "phone" : "unavailable";
-
-if (msg.statusCode >= 200 && msg.statusCode < 300 && participant?.client?.id) {
-  const CACHE_KEY = "lkTournamentParticipantClientRatingCacheV1";
-  const cache = flow.get(CACHE_KEY) || {};
-  cache[participant.client.id] = { at: Date.now(), rating, ratingSource };
-  const entries = Object.entries(cache);
-  if (entries.length > 500) {
-    entries.sort(([, left], [, right]) => left.at - right.at).slice(0, entries.length - 500).forEach(([key]) => delete cache[key]);
-  }
-  flow.set(CACHE_KEY, cache);
-}
-
-msg.payload = { ...participant, rating, ratingSource };
-return msg;`;
+attachRating.func = await legacyParticipantSource('fn_attach_rating_v2.js');
 setWires(attachRating, [[ids.clientRelease, "0172ee848e9f2364"]]);
 setWires(join, [[ids.terminal, "07de41d59cc86a90"]]);
 

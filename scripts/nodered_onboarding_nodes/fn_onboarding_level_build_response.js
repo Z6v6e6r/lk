@@ -1,15 +1,27 @@
 const asArray = (value) => Array.isArray(value) ? value : [];
 const now = new Date().toISOString();
-const results = asArray(msg.payload);
+// Only the authorized, normalized tournament branch can skip the old provider projection.
+const authorized = msg._authorizedTournamentLevel;
+delete msg._authorizedTournamentLevel;
+const auditOnly = msg.source === 'tournament_start' && msg.ratingAudit?.source === 'tournament_start'
+  && !!authorized?.actorId && authorized.actorId === msg.ratingAudit.changedBy?.id
+  && authorized.clientId === msg.clientId && authorized.value === msg.levelNumeric
+  && msg.ratingAudit?.player?.clientId === msg.clientId && !!msg.clientId;
+if (msg.source === 'tournament_start' && !auditOnly) {
+  msg.statusCode = 403;
+  msg.payload = { ok: false, error: 'LEVEL_FORBIDDEN' };
+  return [null, null, msg];
+}
+const results = auditOnly ? [] : asArray(msg.payload);
 const failures = results.filter((item) => !item?.ok);
-const ok = results.length > 0 && failures.length === 0;
+const ok = auditOnly || (results.length > 0 && failures.length === 0);
 const ratingAudit = msg.ratingAudit && typeof msg.ratingAudit === 'object'
   ? msg.ratingAudit
   : null;
 const auditEventId = typeof ratingAudit?.eventId === 'string' && ratingAudit.eventId.trim()
   ? ratingAudit.eventId.trim()
   : null;
-const projectionStatus = ok ? 'SYNCED' : 'FAILED';
+const projectionStatus = auditOnly ? 'NOT_REQUIRED' : ok ? 'SYNCED' : 'FAILED';
 
 const logDoc = {
   clientId: msg.clientId,

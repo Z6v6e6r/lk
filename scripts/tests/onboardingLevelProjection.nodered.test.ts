@@ -24,16 +24,12 @@ test("onboarding level validation rejects empty and invalid values", () => {
   assert.equal(invalid[1].payload.code, "LEVEL_NUMERIC_INVALID");
 });
 
-test("Viva projection writes only the supported numeric rating field", () => {
-  const out = runNodeRedFunction("scripts/nodered_onboarding_nodes/fn_onboarding_level_build_updates.js", {
-    levelLetter: "C+",
-    levelNumeric: "3.50000",
-  }) as any;
-
-  assert.deepEqual(out.payload, [{
-    fieldId: "eabfe27b-3f72-4496-9185-1a2ec6e6465e",
-    value: ["3.50000"],
-  }]);
+test("retired provider paths never send an update", () => {
+  for (const step of ["build_updates", "build_viva_put"]) {
+    assert.equal(runNodeRedFunction(`scripts/nodered_onboarding_nodes/fn_onboarding_level_${step}.js`, {
+      payload: { fieldId: "old", value: ["5"] }, levelNumeric: "5",
+    }), null);
+  }
 });
 
 test("Viva PUT capture keeps an explicit result for every requested field", () => {
@@ -74,7 +70,7 @@ test("onboarding level response is 502 when either Viva field update fails", () 
   assert.equal(out[0].payload.projectionStatus, "FAILED");
 });
 
-test("onboarding rating patch inserts capture between Viva PUT and join", (t) => {
+test("onboarding rating patch bypasses the old PUT and keeps historical acknowledgements isolated", (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "onboarding-rating-flow-"));
   const tempSource = path.join(tempDir, "source.flow.json");
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -145,7 +141,8 @@ test("onboarding rating patch inserts capture between Viva PUT and join", (t) =>
 
   assert.deepEqual(put.wires[0], [capture.id]);
   assert.deepEqual(capture.wires[0], [join.id]);
-  assert.match(updates.func, /NUM_FIELD_ID/);
+  assert.match(updates.func, /return null/);
+  assert.deepEqual(flow.find((n: any) => n.id === "validate").wires[0], [response.id]);
   assert.doesNotMatch(updates.func, /f9790818/);
   assert.match(response.func, /projectionStatus/);
   assert.match(response.func, /statusCode: ok \? 200 : 502/);
