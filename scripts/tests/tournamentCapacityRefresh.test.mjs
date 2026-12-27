@@ -47,7 +47,7 @@ test('capacity refresh updates roster and cards without repeating the booking or
   const checkout = { profile: { id: 'fixture-actor', phone: 'fixture-phone' } };
   const changes = [];
   let bookings = 0;
-  const deps = { selectedId: 'fixture-tournament', selectedExerciseId: 'fixture-event', actionLoading: false,
+  const deps = { started: false, startsAt: null, hasTournamentStarted: () => false, selectedId: 'fixture-tournament', selectedExerciseId: 'fixture-event', actionLoading: false,
     subscriptionUsageShadowEnabled: false, isAuthenticated: true, isRestoringSession: false,
     MATRIX_TOURNAMENT: false, checkLevel: async () => true, getTournamentBookingLevelDenial: () => null,
     checkout, discountPending: false, discountError: null, currentDiscountQuotes: [],
@@ -61,6 +61,10 @@ test('capacity refresh updates roster and cards without repeating the booking or
   };
   for (const name of ['setActionLoading', 'setError', 'setSubscriptionConfirmationNotice',
     'setConfirmingSubscriptionProductKey', 'setCheckout']) deps[name] = value => changes.push([name, value]);
+  let started = false;
+  await hook('completeVivaRegistration', { ...deps, hasTournamentStarted: () => started,
+    checkLevel: async () => { started = true; return true; } })(checkout, { id: 'fixture-subscription', source: 'client-subscription' });
+  assert.equal(bookings, 0, 'start crossed while checking player level');
   await hook('completeVivaRegistration', deps)(checkout, { id: 'fixture-subscription', source: 'client-subscription' });
   assert.equal(bookings, 1);
   assert.deepEqual(changes.filter(([name]) => name === 'roster'), [['roster', 'fixture-event', { force: true }]]);

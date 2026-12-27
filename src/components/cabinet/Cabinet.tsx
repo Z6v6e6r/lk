@@ -1653,10 +1653,12 @@ export function Cabinet({
   const [currenSubName, SetCurrenSubName] = useState<string>("Абонемент");
   const [createdGames, setCreatedGames] = useState<PadelGameRecord[]>([]);
   const cancellationSyncAttempts = useRef(new Set<string>());
+  const cancellationSyncDeferred = useRef(new Set<string>());
   const cancellationSyncIdentity = useRef(profile?.id);
   useEffect(() => {
     cancellationSyncIdentity.current = profile?.id;
     cancellationSyncAttempts.current.clear();
+    cancellationSyncDeferred.current.clear();
   }, [profile?.id]);
   useEffect(() => {
     if (!profile?.id || !historyBookings) return;
@@ -1666,8 +1668,19 @@ export function Cabinet({
       && collectGameBookingIds(g).some(id => cancelledIds.has(id))
       && !cancellationSyncAttempts.current.has(`${profile.id}:${g.id}:${g.updatedAt}`)).slice(0, 4);
     for (const game of candidates) cancellationSyncAttempts.current.add(`${profile.id}:${game.id}:${game.updatedAt}`);
+    const session = readAuthToken();
     void Promise.all(candidates.map(game => apiReconcilePadelGameCancellation(game.id))).then(results => {
-      const cancelled = new Set(results.filter(r => !r.error && r.data?.state === "CANCELLED").map(r => r.data!.gameId));
+      if (cancellationSyncIdentity.current !== profile.id || session !== readAuthToken()) return;
+      results.forEach((result, index) => {
+        const game = candidates[index];
+        const key = `${profile.id}:${game.id}:${game.updatedAt}`;
+        if ([502, 503, 504].includes(result.status ?? 0) && !cancellationSyncDeferred.current.has(key)) {
+          cancellationSyncDeferred.current.add(key);
+          cancellationSyncAttempts.current.delete(key);
+        }
+      });
+      const cancelled = new Set(results.filter((r, i) => !r.error && r.status === 200 && r.data?.ok
+        && r.data.gameId === candidates[i].id && r.data.state === "CANCELLED").map(r => r.data!.gameId));
       if (cancellationSyncIdentity.current === profile.id && cancelled.size) {
         setCreatedGames(current => current.filter(g => !cancelled.has(g.id)));
       }

@@ -681,3 +681,17 @@ test("FPR recovers an acknowledged booking by its original key and rejects misma
   assert.deepEqual((await fetchTournamentFprV5Quotes(quote.exerciseId, quote.actorClientId)).data.quotes, []);
   assert.deepEqual(actions, ["fpr-v5-quote"]);
 });
+
+test("a started tournament never falls through to ordinary pricing or a secondary quote", async () => {
+  for (const [status, code] of [[409, "TOURNAMENT_ALREADY_STARTED"], [503, "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"]] as const) {
+    const raw = { error: { code, details: { reason: "target_not_future" } } };
+    const fetchQuotes = loadFunction("apiFetchTournamentSubscriptionDiscounts", {
+      ...previewDependencies(async () => ({ data: null, error: { status, message: "", raw }, status })),
+      LK1_FPR_V5_ENABLED: true,
+      fetchTournamentFprV5Quotes: () => assert.fail("secondary quote"),
+    });
+    const result = await fetchQuotes(quote.exerciseId, undefined, undefined, "actor");
+    assert.equal(result.error?.status, status);
+    assert.equal(result.data, null);
+  }
+});

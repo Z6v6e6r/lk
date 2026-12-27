@@ -409,7 +409,12 @@ test('target_not_future preserves future and other refusal paths without extra d
   const cancelledPast = targetTimeDiagnostic({ isCancelled: true, roomId: null, durationMinutes: 0 });
   assert.equal(cancelledPast.msg.payload.error.details.reason, 'target_not_future', 'Original predicate order');
   const tournament = targetTimeDiagnostic({ typeId: 839 }, { category: 'TOURNAMENT' });
-  assert.equal(tournament.msg.payload.error.code, 'TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED');
+  assert.equal(tournament.msg.payload.error.code, 'TOURNAMENT_ALREADY_STARTED');
+  assert.equal(tournament.msg.statusCode, 409);
+  assert.equal(tournament.outputs[0], null);
+  const boundary = targetTimeDiagnostic({ typeId: 839, timeFrom: new Date(futureClock).toISOString() }, { category: 'TOURNAMENT' });
+  assert.equal(boundary.msg.statusCode, 409);
+  assert.equal(boundary.msg.payload.error.details.reason, 'target_not_future');
 });
 test('target_not_future exposes only coarse delay and unknown clock metadata', () => {
   for (const [age, bucket] of [[0, 'LT1S'], [999, 'LT1S'], [1000, 'LT5S'], [4999, 'LT5S'],

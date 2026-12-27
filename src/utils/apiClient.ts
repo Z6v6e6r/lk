@@ -9945,10 +9945,18 @@ export async function apiTransferPadelGameOrganizer(
 }
 
 export async function apiReconcilePadelGameCancellation(gameId: string) {
-  return request<{ ok: boolean; gameId: string; state: "CANCELLED" | "ACTIVE" | "ACTIVE_REPLACEMENT" | "UNVERIFIED" }>(
+  const session = readAuthToken();
+  const check = () => request<{ ok: boolean; gameId: string; state: "CANCELLED" | "ACTIVE" | "ACTIVE_REPLACEMENT" | "UNVERIFIED" }>(
     `/lk/games/${encodeURIComponent(gameId.trim())}/cancellation/status`,
     { method: "POST", auth: true, retries: 0, baseUrl: getServ2Origin() || "", body: "{}" },
   );
+  const first = await check();
+  const failure = first.error?.raw as { state?: string; code?: string; gameId?: string } | undefined;
+  if (!session || first.status !== 503 || failure?.state !== "UNVERIFIED" || failure.gameId !== gameId.trim()
+    || !["VIVA_SERVICE_TOKEN_REFRESH_IN_PROGRESS", "VIVA_SERVICE_TOKEN_REFRESH_SUPERSEDED",
+      "VIVA_SERVICE_AUTH_UNAVAILABLE", "CANCELLATION_READ_UNAVAILABLE"].includes(failure.code ?? "")) return first;
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  return session === readAuthToken() ? check() : first;
 }
 
 export async function apiLeavePadelGameAsCurrentUser(

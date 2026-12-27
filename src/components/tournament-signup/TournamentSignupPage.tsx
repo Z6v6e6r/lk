@@ -86,6 +86,8 @@ import {
 } from "../../utils/tournamentSignupRoster";
 import {
   canOfferTournamentRegistration,
+  hasTournamentStarted,
+  isStartedTournamentPreview,
   getTournamentBookingLevelDenial,
   preserveTournamentLevelDenial,
 } from "../../utils/tournamentSignupAvailability";
@@ -1080,6 +1082,25 @@ export default function TournamentSignupPage({
   const continuationKey = `${checkoutContextKey}:${registrationSessionIdentity}:${pendingBookingId}`;
   const continuationQuote = fprContinuation?.key === continuationKey ? fprContinuation.quote : null;
   const checkout = checkoutResolvedFor === checkoutContextKey ? checkoutSnapshot : null;
+  const scheduledStart = (detail?.id === selectedId ? detail?.startsAt : null) ?? selectedListTournament?.startsAt;
+  const startsAt = [checkout?.exercise.timeFrom, checkout?.exercise.startsAt, scheduledStart]
+    .find((time): time is string => typeof time === "string" && Number.isFinite(Date.parse(time)));
+  const [closedKey, setClosedKey] = useState<string | null>(null);
+  const startKey = JSON.stringify([selectedExerciseId, scheduledStart]);
+  const started = closedKey === startKey || hasTournamentStarted(startsAt);
+  useEffect(() => {
+    if (!selectedExerciseId || started || !startsAt) return;
+    const delay = Date.parse(startsAt) - Date.now();
+    if (!Number.isFinite(delay) || delay > 2147483647) return;
+    const timer = window.setTimeout(() => setClosedKey(startKey), Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [selectedExerciseId, startKey, started, startsAt]);
+  useEffect(() => {
+    if (started) {
+      setClosedKey(startKey);
+      discountPrefetchRef.current?.abort();
+    }
+  }, [started, startKey]);
   const checkoutTournament = detail?.raw ?? selectedTournament?.raw ?? selectedTournament;
   const residentDay = isResidentDayTournament(checkout?.exercise, checkoutTournament);
   const exactResidentDay = isExactResidentDayTournament(checkout?.exercise)
@@ -1129,7 +1150,7 @@ export default function TournamentSignupPage({
     setDiscountResolvedFor(null);
     setDiscountError(null);
     setDiscountLoading(false);
-    if (oneTimeOnly || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
+    if (started || oneTimeOnly || !isAuthenticated || isRestoringSession || subscriptionUsageShadowEnabled
       || !selectedExerciseId || !checkout?.profile?.id || checkout.customPricing) return;
     const controller = new AbortController();
     const actorId = checkout.profile.id;
@@ -1141,6 +1162,11 @@ export default function TournamentSignupPage({
       : apiFetchTournamentSubscriptionDiscounts(selectedExerciseId, controller.signal, undefined, residentDay ? undefined : actorId);
     void request.then(result => {
       if (!result || controller.signal.aborted) return;
+      if (isStartedTournamentPreview(result.error)) {
+        setClosedKey(startKey);
+        setDiscountLoading(false);
+        return;
+      }
       const quotes = result.data?.quotes;
       if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
         setDiscountError(result.error?.status === 202 ? result.error.message : "Не удалось проверить скидку по подписке. Обновите варианты записи.");
@@ -1191,7 +1217,7 @@ export default function TournamentSignupPage({
       setDiscountLoading(false);
     });
     return () => controller.abort();
-  }, [checkout, oneTimeOnly, residentDay, discountContextKey, selectedExerciseId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
+  }, [started, startKey, checkout, oneTimeOnly, residentDay, discountContextKey, selectedExerciseId, isAuthenticated, isRestoringSession, subscriptionUsageShadowEnabled]);
   const previewSubscriptionDiscount = useCallback(async (eventId: string) => {
     await subscriptionUsageShadowPreview({
       action: "BOOK_TOURNAMENT",
@@ -1674,7 +1700,7 @@ export default function TournamentSignupPage({
   }, [checkout, selectedExerciseId]);
 
   const completeVivaRegistration = useCallback(async (nextCheckout: TournamentVivaCheckout, product: TournamentVivaProduct) => {
-    if (!selectedId || !selectedExerciseId || actionLoading) return;
+    if (!selectedId || !selectedExerciseId || actionLoading || started || hasTournamentStarted(startsAt)) return;
     if (subscriptionUsageShadowEnabled) {
       await previewSubscriptionDiscount(selectedExerciseId);
       return;
@@ -1706,7 +1732,7 @@ export default function TournamentSignupPage({
 
     const paymentToken = readAuthToken();
     if (!await checkLevel(detail ?? selectedTournament, nextCheckout.profile.id)) return;
-    if (checkoutRequestIdRef.current !== requestId || paymentToken !== readAuthToken()) return;
+    if (checkoutRequestIdRef.current !== requestId || paymentToken !== readAuthToken() || hasTournamentStarted(startsAt)) return;
 
     const profile = nextCheckout.profile;
     if (MATRIX_TOURNAMENT && (registrationSessionIdentity !== tournamentPaymentSessionIdentity(paymentToken)
@@ -1839,6 +1865,8 @@ export default function TournamentSignupPage({
     registrationSessionIdentity,
     checkLevel,
     actionLoading,
+    started,
+    startsAt,
     checkout,
     currentDiscountQuotes,
     detail,
@@ -1860,10 +1888,10 @@ export default function TournamentSignupPage({
   ]);
 
   const registerFree = async () => {
-    if (!selectedId || !selectedExerciseId || !checkout?.profile || actionLoading || isRestoringSession) return;
+    if (!selectedId || !selectedExerciseId || !checkout?.profile || actionLoading || isRestoringSession || started || hasTournamentStarted(startsAt)) return;
     const requestId = checkoutRequestIdRef.current;
     const token = readAuthToken();
-    if (!await checkLevel(detail ?? selectedTournament, checkout.profile.id)
+    if (!await checkLevel(detail ?? selectedTournament, checkout.profile.id) || hasTournamentStarted(startsAt)
       || checkoutRequestIdRef.current !== requestId || token !== readAuthToken()) return;
     setActionLoading(true);
     setError(null);
@@ -1884,7 +1912,7 @@ export default function TournamentSignupPage({
   };
 
   const loadCheckout = useCallback(async (mode: "auth" | "public") => {
-    if (!selectedId || !selectedExerciseId || actionLoading) return;
+    if (!selectedId || !selectedExerciseId || actionLoading || started || hasTournamentStarted(startsAt)) return;
     if (subscriptionUsageShadowEnabled) {
       setCheckout(null);
       return;
@@ -1949,6 +1977,8 @@ export default function TournamentSignupPage({
     setCheckoutResolvedFor(checkoutContextKey);
   }, [
     actionLoading,
+    started,
+    startsAt,
     checkoutContextKey,
     checkoutTournament,
     selectedExerciseId,
@@ -2095,7 +2125,7 @@ export default function TournamentSignupPage({
   const hasCurrentRegistration = registrationResolvedFor === `${selectedId}:${selectedExerciseId}`
     && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken());
   const levelDenialReason = isAuthenticated && hasCurrentRegistration ? registration?.levelDenialReason : null;
-  const canRegister = !subscriptionConfirmationNotice && (!isAuthenticated || hasCurrentRegistration)
+  const canRegister = !started && !subscriptionConfirmationNotice && (!isAuthenticated || hasCurrentRegistration)
     && canOfferTournamentRegistration(detail?.status, registration);
   const detailDateParts = getDateParts(selectedTournament?.date ?? null);
   const detailStartTime = formatClock(selectedTournament?.startsAt ?? null);
@@ -2154,7 +2184,7 @@ export default function TournamentSignupPage({
       return;
     }
     if (!canRegister) {
-      setCheckout(null);
+      if (!started) setCheckout(null);
       setCheckoutPreparedFor(null);
       return;
     }
@@ -2168,6 +2198,7 @@ export default function TournamentSignupPage({
   }, [
     actionLoading,
     canRegister,
+    started,
     checkout,
     checkoutPreparedFor,
     checkoutContextKey,
@@ -2214,7 +2245,7 @@ export default function TournamentSignupPage({
     subscriptionUsageShadowEnabled,
   ]);
 
-  const showRaOffer = Boolean(checkout && raOfferCheckout === checkout && hasCurrentRegistration
+  const showRaOffer = Boolean(!started && checkout && raOfferCheckout === checkout && hasCurrentRegistration
     && !registrationFailed && registration?.status === "NONE" && registration.canRegister === true
     && !continuationQuote && !canPayPending && !canCancel && !residentDay && !oneTimeOnly
     && !discountPending && !discountError && !authRequired && !isRestoringSession
@@ -2630,7 +2661,13 @@ export default function TournamentSignupPage({
                         </button>
                       </div>
                     )}
-                    {subscriptionUsageShadowEnabled && !oneTimeOnly && isAuthenticated && selectedExerciseId && (
+                    {started && detail?.status !== "CANCELLED" && !subscriptionConfirmationNotice
+                      && (!registration || registration.status === "NONE") && (
+                      <div className="tournament-signup-notice" role="status">
+                        Турнир уже начался. Запись закрыта.
+                      </div>
+                    )}
+                    {!started && subscriptionUsageShadowEnabled && !oneTimeOnly && isAuthenticated && selectedExerciseId && (
                       <div className="tournament-signup-auth">
                         <div className="tournament-signup-auth-head">
                           <strong>
