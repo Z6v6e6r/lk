@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish community tournament points for the current Moscow month
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/padlhub-community-points.env
+ExecStart=/opt/padlhub-community-points/current/deploy/rating-worker/run-community-points.sh --apply
+TimeoutStartSec=45min
+UMask=0077

@@ -218,6 +218,9 @@ export function FprTournamentSetup({ players, context, onSaved, initialState, on
       {Array.from({ length: Math.floor(presentPlayers.length / 4) }, (_, i) => <label key={i}>Название корта {i + 1}<input value={courtValues[i] ?? `Корт №${i + 1}`} onChange={e => setCourtValues(v => ({ ...v, [i]: e.target.value }))} /></label>)}
       <details>
         <summary>Состав и снимок рейтинга · {presentPlayers.length} участников{league ? " · заполнено автоматически" : ""}</summary>
+        {league?.snapshotUpdatedAt && Date.parse(league.snapshotUpdatedAt) >= Date.parse("2027-01-01T00:00:00+03:00") && (
+          <p>Для посева используется прежняя шкала. Новые очки за месяц смотрите в рейтинге сообщества.</p>
+        )}
         <p>Стартовые уровни загружены из ЦУП. Места и очки загружены из сообщества: их можно исправить и отметить отсутствующих игроков. Если игрока нет и в таблице за всё время, отмечается отсутствие очков.</p>
         <div className="fpr-scroll"><table>
           <thead><tr><th>В составе</th><th>Участник / ID</th><th>Уровень</th><th>Место в Лиге</th><th>Очки Лиги</th><th>Без очков Лиги</th></tr></thead>

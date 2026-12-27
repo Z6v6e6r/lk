@@ -19,3 +19,11 @@ test("only an audited final table for exactly this completed FPR roster replaces
     assert.equal(readFprFinalTable({ ...event, ...change }), null);
   }
 });
+
+import { buildPointsSnapshot } from "../../src/services/community-rating/points.ts";
+test("audited FPR 6x25 uses points against derived from complete rounds only", () => {
+  const source = {community:{id:"club",members:rows},tournaments:[event],games:[],visits:[],ratingEvents:[],ratingStates:[],
+    feedPosts:[{kind:"TOURNAMENT",id:"result",communityId:"club",relatedTournamentId:"event",startAt:"2026-01-01T08:00:00Z"}]};
+  const ts=Date.parse("2026-01-02T10:00:00Z");
+  assert.deepEqual(buildPointsSnapshot(source,ts,ts).rows.map(r=>r.overallScore),[450,350,250,150]);
+});

@@ -80,7 +80,7 @@ export async function publishCommunityMonthlyReports({ db, nowTs = Date.now(), a
   return { ok: failures.length === 0, mode: apply ? "apply-reports-only" : "dry-run", month: window.month, updatedAt: new Date(nowTs).toISOString(), communities: communities.length, published, writesAcknowledged: published + failures.filter(row => row.writeAcknowledged).length, tournamentWrites: 0, canonicalRatingWrites: 0, reports, failures };
 }
 
-function assertSharedLock() {
+export function assertSharedLock() {
   if (process.env.RATING_WORKER_SHARED_LOCK_HELD !== "1") throw new Error("SHARED_WORKER_LOCK_REQUIRED");
   const expected = fs.statSync(process.env.RATING_WORKER_LOCK_FILE || "/var/lock/padlhub-rating-worker.lock");
   let held;

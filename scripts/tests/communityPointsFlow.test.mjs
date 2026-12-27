@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import { buildSync } from "esbuild";
+import { patchPoints } from "../patch_community_points.mjs";
+import { POINTS_START, POINTS_VERSION } from "../../src/services/community-rating/pointsContract.ts";
+
+const z = "f7982bef49db88f7";
+const script = fs.readFileSync("scripts/patch_nodered_communities_flow.mjs","utf8");
+const shared = script.split("const commonHelpers = String.raw`")[1].split("\n`;")[0];
+const fn = name => shared + script.split("const " + name + " = `${commonHelpers}")[1].split("\n`;")[0];
+const monthly = buildSync({entryPoints:["src/services/community-rating/monthlyContract.ts"],
+  bundle:true,format:"iife",globalName:"CommunityMonthly",write:false,target:"es2022"}).outputFiles[0].text;
+const pub = "community_monthly_20261005_";
+const person = name => "community_player_rating_" + name + "_20260811";
+const read = file => fs.readFileSync("scripts/nodered_community_"+file+".js","utf8");
+const mock = [
+  {id:"d76eb463cd34bdef",func:fn("fnRankingQuery")},
+  {id:"c33fafb4f5484966",func:fn("fnRankingSnapshotResponse")},
+  ...["prepare","community","response"].map(name=>({id:person(name),func:read("player_rating_nodes/fn_community_player_rating_"+name)})),
+  {id:person("snapshot_find"),type:"mongodb4",clientNode:"db"},
+  {id:pub+"community",outputs:3,wires:[[],[],[]],func:monthly+read("monthly_nodes/community")},
+  {id:pub+"monthly_find",type:"mongodb4",collection:"community_monthly_reports",clientNode:"db",operation:"find"},
+  {id:pub+"monthly_response",func:monthly+read("monthly_nodes/monthly_response")},
+  {id:pub+"catch",type:"catch",scope:[pub+"monthly_find"]},
+].map(n=>({z,type:"function",...n}));
+const base = process.env.POINTS_TEST_FLOW ? JSON.parse(fs.readFileSync(process.env.POINTS_TEST_FLOW,"utf8")) : mock;
+const flow = patchPoints(base,["club"]);
+function run(id,msg,at=POINTS_START) {
+  class Clock extends Date {
+    constructor(...args){ super(...(args.length ? args : [at])); }
+    static now(){return at;}
+  }
+  const node=flow.find(n=>n.id===id);
+  return vm.runInNewContext("(function(msg){"+node.func+"\n})(msg)",{msg,Date:Clock},{timeout:1000});
+}
+const row={playerId:"a",playerName:"Test",rank:1,overallScore:490,tournamentScore:490,
+  monthlyPoints:{bonus:0,wins:1,privateField:"hidden",results:[{start:POINTS_START,points:490,counted:true,diff:40,place:1}]}};
+const snapshot={period:"month:2027-01",month:"2027-01",communityId:"club",calculationVersion:POINTS_VERSION,
+  rows:[row],leagueTables:[],tab:"overall",updatedAtTs:POINTS_START,updatedAt:new Date(POINTS_START).toISOString()};
+const club={id:"club",visibility:"OPEN",members:[{id:"a"}]};
+const request=()=>({req:{query:{points:"default"}},_communityRatingCtx:{communityId:"club",period:"all",tab:"overall"},payload:[club]});
+test("date and scope gated, previous contract preserved, no fallback after cutover",()=>{
+  assert.equal(flow.length,base.length+1);
+  assert.throws(()=>patchPoints(flow,["club"]));
+  assert.equal(run("d76eb463cd34bdef",request(),POINTS_START-1)[0].payload.period,"all");
+  assert.equal(run("d76eb463cd34bdef",{...request(),req:{query:{}}})[0].payload.period,"all");
+  const msg=run("d76eb463cd34bdef",request())[0];
+  assert.equal(msg.payload.period,"month:2027-01");
+  const direct=request();
+  direct._communityRatingCtx.period="month";
+  direct.req.query={};
+  assert.equal(run("d76eb463cd34bdef",direct)[0].payload.period,"month:2027-01");
+  const outside=request();
+  outside.payload=[{...club,id:"not-enabled"}];
+  outside._communityRatingCtx.communityId="not-enabled";
+  assert.equal(run("d76eb463cd34bdef",outside)[0].payload.period,"all");
+  const response = (docs,ts=POINTS_START)=>run("c33fafb4f5484966",{...msg,payload:docs},ts)[0];
+  assert.equal(response([]).statusCode,503);
+  assert.equal(response([snapshot],POINTS_START+2700001).statusCode,503);
+  assert.equal(response([{...snapshot,month:"2026-12"}]).statusCode,503);
+  assert.equal(response([snapshot]).payload.rows[0].overallScore,490);
+  assert.equal(response([snapshot]).payload.period,"month");
+});
+test("exact player has minimal metrics only, absent membership rejected",()=>{
+  const msg=run(person("prepare"),{req:{params:{communityId:"club",playerId:"a"},query:{period:"month"}}})[0];
+  assert.equal(run(person("community"),{...msg,payload:[{...club,members:[]} ]})[1].statusCode,404);
+  const query=run(person("community"),{...msg,payload:[club]})[0];
+  assert.equal(query.payload.period,snapshot.period);
+  const reply=run(person("response"),{...query,payload:[snapshot]});
+  assert.equal(reply.payload.rating.overallScore,490);
+  assert.doesNotMatch(JSON.stringify(reply.payload),/hidden|playerName|phone/i);
+});
+test("public top 20 preserves visibility and does not expose breakdown or IDs",()=>{
+  const msg={req:{query:{}},_communityMonthly:{route:"monthly",communityId:"club",nowTs:POINTS_START}};
+  const blocked=run(pub+"community",{...msg,payload:[{...club,visibility:"CLOSED"}]});
+  assert.ok(blocked.some(m=>m?.statusCode===403));
+  const query=run(pub+"community",{...msg,payload:[club]})[3];
+  assert.equal(query.payload[0].period,snapshot.period);
+  const reply=run(pub+"monthly_response",{...query,payload:[{...snapshot,rows:Array(22).fill(row)}]});
+  assert.equal(reply.payload.items.length,20);
+  assert.equal(reply.payload.items[0].overallScore,490);
+  assert.doesNotMatch(JSON.stringify(reply.payload),/playerId|monthlyPoints|hidden/);
+});
