@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { friendshipInvoiceFixture } from './helpers/friendshipInvoice.mjs';
 import { reportCreateInvoiceFailure, prepareFriendshipInvoice, composeFriendshipInvoice } from '../prepare_friendship_create_invoice.mjs';
 import assert from 'node:assert/strict';
@@ -356,3 +357,64 @@ test('installed CREATE keeps the fourth output, rejects drift and stops after on
     assert.ok(warnings.some(x => x.includes('CREATE_INVOICE_UNVERIFIED')));
     assert.doesNotMatch(warnings.join(''), /PRIVATE/);
   });
+
+function releasedCreate() {
+  const f = fixture();
+  Object.assign(f.op, { state: 'RELEASED', releasedAt: f.op.updatedAt, releaseReason: 'DEAD_HOLD_PROVIDER_CANCELLED',
+    reconciliation: { decision: 'PROVIDER_BOOKING_CANCELLED', observedState: 'CONFIRMED', reconciledAt: f.op.updatedAt } });
+  Object.assign(f.exercise, { canceled: true, clientsCount: 0 });
+  Object.assign(f.booking, { exerciseId: f.op.exerciseId, isCancelled: true, cancelled: true,
+    exerciseDate: f.binding.fromTime, exerciseDateTo: f.binding.toTime, visitConfirmed: false });
+  return f;
+}
+function releasedRead(f, change = () => {}) {
+  return run(f, (stage, e) => {
+    if (stage === 'cancel_booking') e.body = structuredClone(f.booking);
+    change(stage, e);
+  });
+}
+test('cancelled CREATE requires the exact two provider reads and an unchanged majority read', () => {
+  const f = releasedCreate(), r = releasedRead(f);
+  assert.equal(r.status, 409);
+  const { paymentRef, ...identity } = f.binding;
+  assert.deepEqual(r.body, { ...identity, state: 'CANCELLED', code: 'SPLIT_CREATE_CANCELLED',
+    schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1' });
+  assert.deepEqual(r.effects.map(x => x.method || x.kind), ['GET', 'find', 'GET', 'GET', 'find', 'reply']);
+  assert.ok(r.effects[3].path.endsWith('/clients/' + id(1) + '/bookings/' + id(6)));
+  for (const [stage, mutate] of [
+    ['exercise', e => { e.body.canceled = false; }],
+    ['exercise', e => { e.body.clientsCount = 1; }],
+    ['exercise', e => { e.body.isCanceled = false; }],
+    ['exercise', e => { e.body.room.id = id(7); }],
+    ['exercise', e => { e.body.status = 'ACTIVE'; }],
+    ['cancel_booking', e => { e.status = 404; }],
+    ['cancel_booking', e => { e.body.client.clientId = id(8); }],
+    ['cancel_booking', e => { e.body.bookingId = id(8); }],
+    ['cancel_booking', e => { e.body.isCanceled = false; }],
+    ['cancel_booking', e => { e.body.bookingStatus = 'ACTIVE'; }],
+    ['cancel_booking', e => { e.body.isCancelled = false; }],
+    ['cancel_booking', e => { e.body.visitConfirmed = true; }],
+    ['cancel_booking', e => { e.body.clientSubscriptionId = id(7); }],
+    ['operation', e => { e.body[0].lk1.transactionIntent = {}; }],
+    ['operation', e => { e.body[0].actorClientId = id(8); }],
+    ['operation', e => { e.body[0].state = 'PREPARED'; }],
+    ['operation_recheck', e => { e.body[0].state = 'CONFIRMED'; }],
+    ['operation_recheck', e => { e.body[0].bookingId = id(8); }],
+  ]) {
+    const out = releasedRead(f, (k, e) => { if (k === stage) mutate(e); });
+    assert.equal(out.status, 202, stage + String(mutate));
+  }
+});
+
+test('CREATE preflight never copies HTTP framing, cookies or credentials into the response', () => {
+  const finalize = new Function('msg', readFileSync(new URL(
+    '../nodered_subscription_booking_nodes/fn_subscription_booking_finalize.js', import.meta.url), 'utf8'));
+  for (const statusCode of [202, 409]) {
+    const [, response] = finalize({ _subscriptionBooking: { caller: 'split_create_readonly_preflight',
+      step: 'lk1_ingress_operation_find', lk1IngressReplay: true }, statusCode,
+      payload: { state: 'PENDING_CONFIRMATION' },
+      headers: { 'transfer-encoding': 'chunked', 'Content-Length': '112', 'Set-Cookie': 'fixture', authorization: 'fixture' } });
+    assert.equal(response.statusCode, statusCode);
+    assert.deepEqual(Object.keys(response.headers).sort(), ['Access-Control-Allow-Origin', 'Cache-Control', 'Content-Type']);
+  }
+});

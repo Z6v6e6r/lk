@@ -120,6 +120,17 @@ export async function recoverSplitCreateResult(
     try { result = await read(Math.min(10000, Math.max(1, deadline - now()))); }
     catch { if (!current()) return stopped(); continue; }
     if (!current()) return stopped();
+    const proof = result.error?.raw;
+    if (result.status === 409 && result.error?.status === 409 && record(proof)
+      && Object.keys(proof).length === 10 && proof.schemaVersion === 1 && proof.recovery === 'SPLIT_CREATE_RESULT_V1'
+      && proof.code === 'SPLIT_CREATE_CANCELLED' && proof.state === 'CANCELLED'
+      && proof.operationId === binding.operationId && proof.clientSubscriptionId === binding.clientSubscriptionId
+      && proof.studioId === binding.studioId && proof.roomId === binding.roomId
+      && proof.fromTime === binding.fromTime && proof.toTime === binding.toTime) {
+      return { status: 409, data: null, error: { status: 409,
+        message: 'Предыдущая игра отменена. Проверьте свободное время и стоимость перед новым созданием.',
+        verifiedSplitCancellation: true, raw: { code: 'SPLIT_CREATE_CANCELLED', operationId: binding.operationId } } };
+    }
     if (result.status === 401 || result.status === 403) return result;
     if (!result.error && result.status === 200 && confirmedSplitCreateResult(result.data, binding)) {
       const data = result.data as Record<string, unknown>;
@@ -145,6 +156,26 @@ interface AttemptStorage { getItem(key: string): string | null; setItem(key: str
 // Persist only opaque attempt/ref pairs, never profile, target or token. An entry
 // survives reload until the LK card is saved; it never authorizes another CREATE.
 export class SplitCreateAttempts {
+  // Base IDs contain two base36 uint32s (at most 14 characters). A longer
+  // suffix keeps successors distinct from ordinary CREATEs across tabs.
+  private readonly retired = new Set<string>();
+  private readonly suffix = 'retry0000000000';
+  resolve(base: string): string {
+    let candidate = base;
+    // A persisted ref may only resume GET. Never trust a storage marker
+    // to authorize a fresh POST, even if an earlier tab saw a cancellation.
+    for (let id = base; id.length <= 116; id += this.suffix) {
+      if (this.has(id)) return id;
+      if (id === candidate && this.retired.has(id)) candidate = id + this.suffix;
+    }
+    return candidate;
+  }
+  retire(operationId: string, ref: string): boolean {
+    if (this.paymentRef(operationId) !== ref) return false;
+    this.retired.add(operationId);
+    this.complete(operationId);
+    return true;
+  }
   private readonly refs = new Map<string, string>();
   private readonly storage: AttemptStorage | null;
   private readonly key = 'lk_split_create_attempt_refs_v1:';
@@ -177,6 +208,10 @@ export class SplitCreateAttempts {
     this.sync(operationId);
     const existing = this.refs.get(operationId);
     if (existing) return { paymentRef: existing, recoveryOnly: true };
+    if (operationId.length > 116 || (operationId.endsWith(this.suffix)
+      && !this.retired.has(operationId.slice(0, -this.suffix.length)))) {
+      return { paymentRef: '', recoveryOnly: true };
+    }
     if (this.refs.size >= 64) throw new Error('SPLIT_CREATE_PENDING_LIMIT');
     this.refs.set(operationId, paymentRef);
     this.persist(operationId);
