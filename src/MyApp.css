@@ -14165,6 +14165,23 @@ h6,
   border-top: 1.5px dashed #ededed;
 }
 
+.community-ranking-score-with-wins {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: #5b506e;
+  font: 500 12px/1.2 "Inter Display", Inter, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.community-ranking-tie-note {
+  margin: 0 20px;
+  color: #5b506e;
+  font: 400 12px/1.35 "Inter Display", Inter, sans-serif;
+}
+
 .community-ranking-games-pill {
   display: inline-flex;
   align-items: center;
