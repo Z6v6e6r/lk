@@ -5,6 +5,13 @@ const toStr = (value) => {
 };
 
 const dialogId = toStr(msg.req?.params?.dialogId);
+// LK2 uses a dedicated authenticated CUP history and reply path.
+if (dialogId?.startsWith("lk2-")) {
+  msg.statusCode = 404;
+  msg.headers = { "Content-Type": "application/json; charset=utf-8" };
+  msg.payload = { error: "Dialog not found" };
+  return [null, msg, null];
+}
 if (!dialogId) {
   msg.statusCode = 400;
   msg.headers = { "Content-Type": "application/json; charset=utf-8" };
