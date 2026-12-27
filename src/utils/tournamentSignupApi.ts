@@ -2856,7 +2856,9 @@ export async function apiFetchTournamentVivaCheckout(
     : null;
   const preview = options.pilotDiscountPreview;
   let discountPreview: TournamentVivaCheckout["discountPreview"];
-  if (preview && !preview.signal.aborted && previewSession && previewSession === readAuthToken()
+  const eventStarted = preview?.kind === "TOURNAMENT"
+    && Date.parse(String(exercise.timeFrom || exercise.startsAt || "")) <= Date.now();
+  if (!eventStarted && preview && !preview.signal.aborted && previewSession && previewSession === readAuthToken()
     && profileResult.data.id && !oneTimeOnly && !kidsAcademyTraining
     && !isSpanishTrainingExercise(exercise) && !isTopokratyExercise(exercise)) {
     const isSameSession = () => previewSession === readAuthToken();
@@ -3854,7 +3856,9 @@ export async function apiFetchTournamentSubscriptionDiscounts(
   // transport failures and every other preview error stay fail-closed.
   const errorRaw = result.error?.raw;
   const errorBody = isRecord(errorRaw) && isRecord(errorRaw.error) ? errorRaw.error : null;
+  const legacyReason = isRecord(errorBody?.details) ? errorBody.details.reason : null;
   const legacy = errorBody?.code === "TOURNAMENT_DISCOUNT_TARGET_UNRESOLVED"
+    && (legacyReason == null || legacyReason === "target_category")
     ? { data: { quotes: [] }, error: null, status: result.status } : result;
   // Preserve the original event decision even if the secondary FPR lookup returns an empty 200.
   const emptyTournamentPreview = !result.error && result.status === 200

@@ -1,3 +1,4 @@
+import './cancellationStatusRefresh.test.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { gameCancellationBegin, gameCancellationStep } from '../lib/gameCancellationReconciliation.mjs';

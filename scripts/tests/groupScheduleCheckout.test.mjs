@@ -631,6 +631,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   let confirmed = false;
   const calls = [];
   const deps = {
+    started: false, startsAt: null, hasTournamentStarted: () => false,
     selectedId: tournamentId, selectedExerciseId: exerciseId, actionLoading: false, subscriptionUsageShadowEnabled: false,
     checkout: currentCheckout, isRestoringSession: false, checkoutRequestIdRef: requestId,
     detailRequestIdRef: { current: 0 },
