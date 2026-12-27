@@ -45,8 +45,27 @@ export function spanishTrainingExclusionSource() {
 export function freeCancellationProtocolSource() {
   return fs.readFileSync(new URL('./lk1FreeCancellation.mjs', import.meta.url), 'utf8').replace(/^export /gm, '');
 }
+// Keep the historical gateway source pinned. The current composition adds
+// the checkout ceiling inside lk1Quote so the existing pre-write recheck
+// and its recovery path also see an unverified quote.
+export function applyEventTariffCeiling(source) {
+  const anchor = '  target.basePriceMinor = proof.amountMinor;\n'
+    + '  if (proof.kind === "EVENT_ONE_TIME") target.priceProductId = proof.productId;';
+  const guard = `  if (ctx.caller === "http" && ["GROUP_TRAINING", "TOURNAMENT"].includes(target.category)
+    && proof.kind === "EVENT_ONE_TIME" && proof.amountMinor > 1_000_000) {
+    if (typeof lkDiagnostic === "function") {
+      lkDiagnostic({ code: "LK1_EVENT_TARIFF_UNVERIFIED", reason: "amount_ceiling" });
+    }
+    return { code: "LK1_EVENT_TARIFF_UNVERIFIED" };
+  }
+`;
+  if (source.split(anchor).length !== 2 || source.includes(guard)) throw Error('Event tariff ceiling anchor drift');
+  return source.replace(anchor, () => guard + anchor);
+}
+
 export function hubGatewaySource() {
-  const source = fs.readFileSync(new URL('../nodered_lk1_hub_nodes/gateway.js', import.meta.url), 'utf8');
+  const source = applyEventTariffCeiling(
+    fs.readFileSync(new URL('../nodered_lk1_hub_nodes/gateway.js', import.meta.url), 'utf8'));
   const marker = '// EVENT_PAYMENT_ROUTES';
   if (source.split(marker).length !== 2) throw new Error('Event payment source marker drift');
   if (/(?:const|let|var|function)\s+(?:LK1_PLAN_RULES_GLOBAL|LK1_PLAN_RULES_FROM|LK1_STATION_EXCLUSIONS_GLOBAL|resolveLk1Rule|normalizePlanRules|normalizeStationExclusions|lk1ReadPlanRules|lk1ReadStationExclusions)\b/

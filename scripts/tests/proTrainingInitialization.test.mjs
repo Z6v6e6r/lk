@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { hubGatewaySource, proTrainingExclusionSource } from '../lib/eventPaymentSources.mjs';
+import { applyEventTariffCeiling, hubGatewaySource, proTrainingExclusionSource } from '../lib/eventPaymentSources.mjs';
 import { initializeProTrainingBeforeSteps } from '../lib/proTrainingInitialization.mjs';
 import { compose, BOOKING_ID, TARGET, sha256 } from '../patch_live_lk1_pro_training_initialization.mjs';
 import { patchBookingBody } from '../patch_live_lk1_pro_training_discount.mjs';
@@ -38,19 +38,22 @@ function lateBookingSource() {
     extraHelpers + '\n' + helpers.replace(module, '') + '\nconst ctx = isObj(msg._subscriptionBooking)');
   booking = booking.replace('if (ctx.step === "profile") {', steps + '\nif (ctx.step === "profile") {');
   booking = booking.replace('if (ctx.step === "exercise") {', module + '\nif (ctx.step === "exercise") {');
-  booking = booking.replace('  const ownedSubscription = findOwnedSubscription(exercise, ctx.clientSubscriptionId);',
-    sections.EXERCISE + '\n  const ownedSubscription = findOwnedSubscription(exercise, ctx.clientSubscriptionId);');
+  const owned = '  const ownedSubscriptions = findOwnedSubscriptions(exercise, ctx.clientSubscriptionId);';
+  const position = booking.indexOf(owned, booking.indexOf('if (ctx.step === "exercise") {'));
+  assert.ok(position > 0 && position < booking.indexOf('if (ctx.step === "exercise_recheck") {'));
+  booking = booking.slice(0, position) + sections.EXERCISE + booking.slice(position + owned.length);
   new Function('msg', 'node', 'global', booking);
   return booking;
 }
 const late = lateBookingSource();
 const fixed = initializeProTrainingBeforeSteps(late);
 const evaluator = read('../nodered_lk1_hub_nodes/evaluator.js');
-function execute(source, msg) {
+function execute(source, msg, events = []) {
   const rules = { formatVersion: 1, rules: [RA, ACADEMY].map(productId => ({ ...rule(productId),
     planKey: productId === RA ? 'ra' : 'academy', enforceFrom: '2026-09-01' })) };
   return new Function('msg', 'node', 'global', source)(msg, {}, {
-    get: name => name === 'subscriptions_lk1_plan_rules' ? rules : undefined,
+    get: name => name === 'subscriptions_lk1_plan_rules' ? rules
+      : name === 'lkDiagnostics' ? { observe: (_msg, _step, fields) => events.push(fields) } : undefined,
   });
 }
 function context(productId = RA) {
@@ -128,27 +131,81 @@ for (const productId of [RA, ACADEMY]) {
   });
 }
 
-function tariffRecheck(source, productId, directionId) {
+function tariffRecheck(source, productId, directionId, options = {}) {
   const ctx = context(productId);
   ctx.step = 'lk1_event_tariff';
-  ctx.caller = 'split';
+  ctx.caller = options.caller ?? 'split';
   ctx.lk1.fingerprint = 'stale-fixture';
-  ctx.lk1TariffRecheck = true;
+  ctx.lk1TariffRecheck = options.recheck ?? true;
   const row = { id: ctx.clientSubscriptionId, subscriptionId: ctx.clientSubscriptionId,
     clientId: ctx.actorClientId, productId, purchaseDate: '2026-09-02', status: 'ACTIVE',
     activationDate: '2026-09-02', expirationDate: '2100-01-01', visitsLeft: 40 };
   ctx.lk1ProductIdentity = { tenantKey: ctx.tenantKey, actorClientId: ctx.actorClientId,
     subscriptionId: ctx.clientSubscriptionId, productId, name: 'Fixture', purchaseDate: row.purchaseDate,
     subscription: row };
-  ctx.lk1TariffExercise = { id: ctx.exerciseId, type: { id: 605 }, direction: { id: directionId },
+  if (ctx.caller === 'http') {
+    ctx.action = 'book';
+    ctx.lk1MoneyReadbackPhase = ctx.lk1TariffRecheck ? 'exercise_recheck' : 'exercise';
+    ctx.lk1MoneyOwnership = { exerciseId: ctx.exerciseId, actorClientId: ctx.actorClientId,
+      observedAt: Date.now(), subscription: row };
+    if (!ctx.lk1TariffRecheck) delete ctx.lk1;
+  }
+  ctx.lk1TariffExercise = { id: ctx.exerciseId, type: { id: options.typeId ?? 605 },
+    direction: { id: directionId, name: options.name },
     studio: { id: 'fixture-studio' }, room: { id: 'fixture-room' },
     timeFrom: '2099-09-22T08:00:00+03:00', timeTo: '2099-09-22T09:00:00+03:00',
     availableClientSubscriptions: [row] };
   const url = `https://api.vivacrm.ru/end-user/api/v2/fixture/products/one-times?exerciseId=${ctx.exerciseId}`;
   const msg = { _subscriptionBooking: ctx, statusCode: 200, method: 'GET', url, responseUrl: url,
-    payload: [{ id: 'fixture-one-time', cost: 550000, productType: 'SERVICE' }] };
-  return { outputs: execute(source, msg), ctx };
+    payload: [{ id: 'fixture-one-time', cost: options.cost ?? 550000, trialCost: 1, productType: 'SERVICE' }] };
+  const events = [];
+  return { outputs: execute(source, msg, events), ctx, events };
 }
+test('the event price guard requires one exact quote anchor and cannot be applied twice', () => {
+  const raw = read('../nodered_lk1_hub_nodes/gateway.js');
+  const guarded = applyEventTariffCeiling(raw);
+  assert.throws(() => applyEventTariffCeiling(''), /anchor drift/);
+  assert.throws(() => applyEventTariffCeiling(raw + raw), /anchor drift/);
+  assert.throws(() => applyEventTariffCeiling(guarded), /anchor drift/);
+});
+
+test('non-event prices and split games keep their independent validation', () => {
+  const quote = applyEventTariffCeiling(`  target.basePriceMinor = proof.amountMinor;
+  if (proof.kind === "EVENT_ONE_TIME") target.priceProductId = proof.productId;
+  return target;`);
+  const run = new Function('ctx', 'target', 'proof', quote);
+  for (const [caller, category, kind] of [
+    ['http', 'GROUP_TRAINING', undefined], ['http', 'TOURNAMENT', undefined],
+    ['split', 'GAME', undefined], ['http', 'GAME', 'EVENT_ONE_TIME'],
+  ]) {
+    const target = { category };
+    assert.equal(run({ caller }, target, { kind, amountMinor: 1_100_000 }), target);
+    assert.equal(target.basePriceMinor, 1_100_000);
+  }
+});
+
+test('one-time event base price must fit checkout before booking, independent of the discount', () => {
+  for (const [direction, typeId, name] of [[7774, 605, 'Тренировка Эксперт'], [5278, 839, 'Турнир']]) {
+    const read = (cost, recheck) => tariffRecheck(fixed, RA, direction, { caller: 'http', typeId, name, cost, recheck });
+    const exact = read(1_000_000, false);
+    assert.ok(exact.outputs[1]);
+    assert.equal(exact.ctx.step, 'lk1_operation_find');
+    assert.equal(exact.ctx.lk1.target.basePriceMinor, 1_000_000);
+    if (typeId === 605) assert.equal(exact.ctx.lk1.target.expertTraining, true);
+    for (const price of [1_000_001, 1_100_000]) for (const recheck of [false, true]) {
+      const { outputs, events } = read(price, recheck);
+      assert.deepEqual(outputs.map(Boolean), [false, false, false, false, true, false, false]);
+      assert.equal(outputs[4].payload.details.code, recheck
+        ? 'LK1_RULE_PRICE_OR_TARGET_CHANGED_BEFORE_WRITE' : 'LK1_EVENT_TARIFF_UNVERIFIED');
+      const evidence = events.filter(event => event.reason === 'amount_ceiling');
+      assert.equal(evidence.length, 1);
+      const { sourceHash, ...facts } = evidence[0];
+      assert.match(sourceHash, /^[a-f0-9]{64}$/);
+      assert.deepEqual(facts, { code: 'LK1_EVENT_TARIFF_UNVERIFIED', reason: 'amount_ceiling' });
+    }
+  }
+});
+
 for (const productId of [RA, ACADEMY]) for (const directionId of [1001, 5507]) {
   test(`early tariff recheck ${productId === RA ? 'RA' : 'Academy'} direction ${directionId}`, () => {
     assert.throws(() => tariffRecheck(late, productId, directionId), /Cannot access 'proTrainingIsRecord' before initialization/);
