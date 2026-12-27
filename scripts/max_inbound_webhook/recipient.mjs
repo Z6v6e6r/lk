@@ -42,10 +42,10 @@ function menuMessage(record, tickets, more) {
     lines.push(ticket.number + ' · ' + title + ' (' + status[ticket.status] + ')');
     buttons.push([
       { type: 'callback', text: ticket.number + ' · ' + [...title].slice(0, 30).join(''), payload: prefix + i },
-      { type: 'callback', text: '✕ Убрать', payload: prefix + 'hide' + i },
+      { type: 'callback', text: '❌️', payload: prefix + 'hide' + i },
     ]);
   }
-  if (tickets.length) lines.push('✕ убирает обращение только из вашего списка в MAX.');
+  if (tickets.length) lines.push('❌️ убирает обращение только из вашего списка в MAX.');
   if (!tickets.length && (page || more)) lines.push('На этой странице больше нет обращений.');
   if (page) buttons.push(button('Назад', prefix + 'prev'));
   if (more) buttons.push(button('Ещё обращения', prefix + 'next'));
