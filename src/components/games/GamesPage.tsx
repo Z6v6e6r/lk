@@ -11147,6 +11147,9 @@ export default function GamesPage({
         const reasonCode = isRecordObject(raw) && isRecordObject(raw.details) ? raw.details.reasonCode : null;
         setPayError(residencyCreateVerificationMessage(reasonCode)
           ?? "Игру не создали. Проверьте стоимость и нажмите «Создать игру» ещё раз.");
+      } else if (paymentResult.error && "verifiedSplitCancellation" in paymentResult.error && paymentResult.error.verifiedSplitCancellation) {
+        setGameCreationPending(false);
+        setPayError("Предыдущая игра отменена. Проверьте свободное время и стоимость перед новым созданием.");
       } else if (isRecordObject(paymentResult.error?.raw) && paymentResult.error.raw.code === "SPLIT_CREATE_RESULT_RETRY_REQUIRED") {
         setGameCreationPending(false);
         setPayError(paymentResult.error.message);

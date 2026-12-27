@@ -4159,6 +4159,7 @@ export interface PromoDiscountSummary {
 export type ApiStatus = number | null;
 
 export interface ApiError {
+  verifiedSplitCancellation?: true;
   status: ApiStatus;
   message: string;
   raw?: unknown;
@@ -9413,7 +9414,7 @@ function buildPadelSplitRequest(
   const operationId = params.paymentMode === "subscription"
     ? (scope === "join"
       ? getSubscriptionRejoinTracker().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId))
-      : buildPadelSplitIdempotencyKey(scope, params, gameId))
+      : getSplitCreateAttempts().resolve(buildPadelSplitIdempotencyKey(scope, params, gameId)))
     : String(params.paymentRef || "").trim();
   if (params.paymentMode !== "subscription") {
     return { path, options: { auth: true as const }, operationId };
@@ -9603,8 +9604,11 @@ async function requestPadelSplitJoinWithPendingPoll(
 }
 
 let browserSplitCreateAttempts: SplitCreateAttempts | null = null;
+let splitAttemptSession: string | null = null;
 function getSplitCreateAttempts(): SplitCreateAttempts {
-  if (!browserSplitCreateAttempts) {
+  const session = readAuthToken();
+  if (!browserSplitCreateAttempts || splitAttemptSession !== session) {
+    splitAttemptSession = session;
     let storage: Storage | null = null;
     try { if (typeof window !== "undefined") storage = window.localStorage; } catch { /* active-tab memory fallback */ }
     browserSplitCreateAttempts = new SplitCreateAttempts(storage);
@@ -9614,7 +9618,8 @@ function getSplitCreateAttempts(): SplitCreateAttempts {
 type SplitCreateIdentity = Pick<PadelSplitPaymentParams, "date" | "fromTime" | "toTime" | "roomId"
   | "clientId" | "clientPhone" | "clientSubscriptionId" | "spot">;
 export function hasPendingPadelSplitCreate(params: SplitCreateIdentity): boolean {
-  return getSplitCreateAttempts().has(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams));
+  const attempts = getSplitCreateAttempts();
+  return attempts.has(attempts.resolve(buildPadelSplitIdempotencyKey("create", params as PadelSplitPaymentParams)));
 }
 export function completePadelSplitCreate(operationId: string | null | undefined): void {
   if (operationId) getSplitCreateAttempts().complete(operationId);
@@ -9641,6 +9646,10 @@ async function requestPadelSplitCreateWithPendingPoll(
     message: "Проверка остановлена. Откройте бронирования в личном кабинете.", raw: { code: "SPLIT_CREATE_RESULT_CANCELLED" } } });
   if (!session || options?.signal?.aborted) return stopped();
   const splitCreateAttempts = getSplitCreateAttempts();
+  if (splitRequest.operationId.length > 116) {
+    return { data: null, status: 409, error: { status: 409, raw: { code: "SPLIT_CREATE_RESULT_RETRY_REQUIRED" },
+      message: "Лимит повторных попыток достигнут. Проверьте записи в ЛК и обратитесь к администратору." } };
+  }
   const attempt = options?.recoveryOnly
     ? { paymentRef: splitCreateAttempts.paymentRef(splitRequest.operationId), recoveryOnly: true }
     : splitCreateAttempts.begin(splitRequest.operationId, params.paymentRef || "");
@@ -9676,6 +9685,12 @@ async function requestPadelSplitCreateWithPendingPoll(
     }), options?.signal), {
     signal: options?.signal, session: readAuthToken, delaysMs: options?.delaysMs, wait: options?.wait,
   });
+  if (recovered.status === 409 && recovered.error?.verifiedSplitCancellation && isRecord(recovered.error.raw)
+    && recovered.error.raw.code === "SPLIT_CREATE_CANCELLED" && recovered.error.raw.operationId === binding.operationId) {
+    if (!splitCreateAttempts.retire(binding.operationId, attempt.paymentRef)) return pendingSplitCreateResult(binding.operationId);
+    markPadelSplitDecisionSettled(splitRequest, params);
+    return recovered;
+  }
   if (!recovered.error && recovered.status === 200 && isRecord(recovered.data)
     && typeof recovered.data.paymentRef === "string") splitCreateAttempts.adopt(splitRequest.operationId, recovered.data.paymentRef);
   return recovered;

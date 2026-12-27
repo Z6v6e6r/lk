@@ -334,3 +334,39 @@ test('missing invoice keeps the attempt for support, but a delayed checkout stil
   assert.deepEqual(await recoverSplitCreateResult(binding, async () => missing, options),
     pendingSplitCreateResult(binding.operationId));
 });
+
+test('only a bound cancellation from GET stops recovery and unlocks an explicit successor', async () => {
+  const { paymentRef, ...identity } = binding;
+  const proof = { schemaVersion: 1, recovery: 'SPLIT_CREATE_RESULT_V1', ...identity,
+    state: 'CANCELLED', code: 'SPLIT_CREATE_CANCELLED' };
+  const saved = new Map<string, string>();
+  const storage = { getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => { saved.set(key, value); } };
+  const attempts = new SplitCreateAttempts(storage);
+  const h = harness(attempts);
+  let reads = 0, settled = 0;
+  Object.assign(h.context, { request: async () => { reads++; return refusal(409, proof); },
+    markPadelSplitDecisionSettled: () => { settled++; } });
+  const result = await h.run();
+  assert.equal(result.status, 409);
+  assert.equal(reads, 1);
+  assert.equal(settled, 1);
+  assert.equal(h.calls.length, 1);
+  const next = attempts.resolve(binding.operationId);
+  assert.notEqual(next, binding.operationId);
+  assert.equal(attempts.begin(next, 'second').recoveryOnly, false);
+  assert.equal(attempts.begin(next, 'third').recoveryOnly, true);
+  assert.equal(attempts.retire(next, 'stale'), false);
+  const reload = new SplitCreateAttempts(storage);
+  assert.equal(reload.resolve(binding.operationId), next);
+  assert.deepEqual(reload.begin(next, 'fourth'), { recoveryOnly: true, paymentRef: 'second' });
+  reload.complete(next);
+  assert.equal(reload.begin(next, 'fifth').recoveryOnly, true);
+  assert.equal(reload.resolve(binding.operationId), binding.operationId);
+  for (const change of [{ state: 'ACTIVE' }, { operationId: 'other' }, { clientSubscriptionId: id(9) },
+    { fromTime: 'other' }, { roomId: id(9) }, { paymentRef }, { transactionId: id(9) }]) {
+    const untrusted = await recoverSplitCreateResult(binding, async () => refusal(409, { ...proof, ...change }),
+      { session: () => 'synthetic', wait: async () => {}, delaysMs: [0] });
+    assert.equal(untrusted.status, 202);
+  }
+});
