@@ -127,6 +127,36 @@ test("January league accepts all published tournaments, including 5280, but not 
   assert.equal(buildPointsSnapshot(source,now,now).rows.length,0);
 });
 
+test("official league uses the verified exercise month across duplicate publications", () => {
+  const id = "community_1784208972440_друзья-селигерская";
+  const december = new Date(POINTS_START - 1).toISOString();
+  const january = new Date(POINTS_START).toISOString();
+  for (const directionId of ["5278", "5280"]) {
+    const source = fixture();
+    Object.assign(source.community, { id, communityType: "LEAGUE", typeSettings: TIME_FOR_FRIENDS_LEAGUE_SETTINGS });
+    source.feedPosts.forEach(post => Object.assign(post, { communityId: id, startAt: december }));
+    const proof = { stationId: "station", exerciseId: "event", directionId, startsAt: january };
+    Object.assign(source.feedPosts[1], { timeForFriendsLeagueExercise: proof });
+    const cached = structuredClone(source);
+    assert.equal(buildPointsSnapshot(source, now, now).rows.length, 4);
+    assert.equal(buildPointsSnapshot(source, POINTS_START - 1, now).rows.length, 0);
+    assert.deepEqual(source, cached);
+    source.feedPosts.reverse();
+    proof.startsAt = december;
+    source.feedPosts.forEach(post => { post.startAt = january; });
+    assert.equal(buildPointsSnapshot(source, now, now).rows.length, 0);
+    assert.equal(buildPointsSnapshot(source, POINTS_START - 1, now).rows.length, 4);
+    proof.exerciseId = "unrelated";
+    assert.equal(buildPointsSnapshot(source, now, now).rows.length, 4);
+    proof.exerciseId = "event";
+    Object.assign(source.feedPosts[0], { archived: true });
+    assert.equal(buildPointsSnapshot(source, now, now).rows.length, 4);
+    Object.assign(source.feedPosts[0], { archived: false });
+    Object.assign(source.feedPosts[1], { timeForFriendsLeagueExercise: { ...proof, startsAt: january } });
+    assert.throws(() => buildPointsSnapshot(source, now, now), /POINTS_CONFLICTING_LEAGUE_START/);
+  }
+});
+
 test("standalone publisher defaults to dry-run and rejects ambiguous or stale writes", async () => {
   const source = fixture();
   const docs: Record<string,unknown[]> = {lk_communities:[source.community],lk_community_feed:source.feedPosts,tournaments:source.tournaments};

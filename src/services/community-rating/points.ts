@@ -1,6 +1,6 @@
-import { extractCommunityRatingFacts, extractCommunityRatingMemberSeeds, type CommunityRatingFact } from "./facts.ts";
+import { extractCommunityRatingFacts, extractCommunityRatingMemberSeeds, resolveCommunityRatingTournamentPostLinkId, type CommunityRatingFact } from "./facts.ts";
 import { assignLeagueResults } from "./league.ts";
-import { isTimeForFriendsLeague, TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, TIME_FOR_FRIENDS_LEAGUE_TITLE } from "./timeForFriendsLeague.ts";
+import { isTimeForFriendsLeague, readTimeForFriendsLeagueExercise, TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, TIME_FOR_FRIENDS_LEAGUE_TITLE } from "./timeForFriendsLeague.ts";
 import { communityMonthWindow, publicRankingRow } from "./monthlyContract.ts";
 import { parseCommunityTypeSettings } from "../community-policy.ts";
 import type { CommunityRatingSourceData } from "./recalculation.ts";
@@ -75,6 +75,27 @@ export function pointsKey(communityId: string, month: string) {
   return { communityId, period: "month:" + month, tab: "overall", calculationVersion: POINTS_VERSION };
 }
 
+// A repost can keep an old calendar date. Share only validated starts belonging
+// to this exercise in this League, without applying the legacy direction filter.
+function withLeagueStarts(posts: CommunityRatingSourceData["feedPosts"]) {
+  const starts = new Map<string, string>();
+  for (const post of posts) {
+    if (post.archived === true) continue;
+    const id = resolveCommunityRatingTournamentPostLinkId(post);
+    const verified = readTimeForFriendsLeagueExercise(post.timeForFriendsLeagueExercise, id);
+    if (!verified) continue;
+    const previous = starts.get(id);
+    if (previous && Date.parse(previous) !== Date.parse(verified.startsAt)) {
+      throw new Error("POINTS_CONFLICTING_LEAGUE_START");
+    }
+    starts.set(id, verified.startsAt);
+  }
+  return posts.map(post => {
+    const startAt = starts.get(resolveCommunityRatingTournamentPostLinkId(post));
+    return startAt ? { ...post, startAt } : post;
+  });
+}
+
 export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs: number, nowTs: number) {
   const { community } = source;
   const communityId = String(community.id ?? "").trim();
@@ -83,8 +104,9 @@ export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs:
   const updatedAt = new Date(nowTs).toISOString();
   const official = isTimeForFriendsLeague(community);
   const pointsWindow = { fromTs: window.fromTs, untilTs: window.untilTs, invalidRows: 0, nonMembers: 0 };
+  const posts = source.feedPosts.filter(p => p.kind === "TOURNAMENT" && p.communityId === communityId);
   const input = { ...source, games: [], visits: [], collectedAt: updatedAt, monthlyPoints: true, pointsWindow,
-    feedPosts: source.feedPosts.filter(p => p.kind === "TOURNAMENT" && p.communityId === communityId) };
+    feedPosts: official ? withLeagueStarts(posts) : posts };
   // The January policy includes all finalized community tournaments in the official league.
   // The legacy 5278 publication filter remains confined to v1.
   const extracted = extractCommunityRatingFacts(input);
