@@ -1,4 +1,23 @@
-import { lk1FreeBegin, lk1FreeStep } from './lk1FreeCancellation.mjs';
+import { lk1FreeBegin, lk1FreeStep, lk1FreeJobKey, lk1FreeSame, lk1FreeBinding,
+  lk1FreeNativeOperation } from './lk1FreeCancellation.mjs';
+
+// The hung-claim reconciler releases the local claim, without proving a Viva
+// cancellation or a visit return. Leave both the job and its lock for review.
+function releasedBeforeBooking(job, op) {
+  const b = job.binding;
+  if (job.mode !== 'SEAT_ONLY' || job.method !== 'NONE' || job.phase !== 'QUEUED'
+    || b.bookingId !== null || job.reservationKey !== null || !job.requestId
+    || job.tenantKey !== b.tenantKey || job._id !== lk1FreeJobKey(b, job.requestId)
+    || op?.state !== 'RELEASED' || op.releaseReason !== 'RECONCILE_HUNG_DAILY_CLAIM'
+    || op.reconciliation?.source !== 'hung_claim_reconciler'
+    || op.reconciliation.decision !== 'SAFE_TO_RELEASE' || op.reconciliation.observedState !== 'PREPARED'
+    || op.reconciliation.reconciledAt !== op.releasedAt || op.updatedAt !== op.releasedAt
+    || !Number.isFinite(Date.parse(op.releasedAt)) || !op.lk1 || !lk1FreeSame(b, lk1FreeBinding(op))) return false;
+  const dispatch = ['bookingId', 'upstreamBookingId', 'acceptedAt', 'visitJob', 'transactionId',
+    'transactionAttemptedAt', 'transactionIntent', 'checkout', 'bookingAttemptedAt', 'createAttemptedAt'];
+  return dispatch.every(key => op[key] == null && op.lk1[key] == null)
+    && lk1FreeNativeOperation({ ...op, bookingId: 'unbound-reconciled-claim' });
+}
 
 export async function runLk1FreeCancellationJob({ job, operations, provider,
   shouldStop = () => false, now = () => new Date().toISOString(), isDatabaseFailure = () => false }) {
@@ -21,6 +40,10 @@ export async function runLk1FreeCancellationJob({ job, operations, provider,
       input = { error: true };
     }
     if (shouldStop()) return { state: 'STOPPED' };
+    if (hop === 0 && effect.kind === 'find' && Array.isArray(input.payload) && input.payload.length === 1
+      && releasedBeforeBooking(job, input.payload[0])) {
+      return { state: 'PRECHECK_REQUIRED', reason: 'LK1_SEAT_RECONCILED_WITHOUT_BOOKING' };
+    }
     effect = lk1FreeStep(begun.state, input, now());
   }
   return { state: 'PENDING_CONFIRMATION', reason: 'LK1_FREE_CANCEL_HOP_LIMIT' };

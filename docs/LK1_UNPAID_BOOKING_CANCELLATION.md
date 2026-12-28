@@ -155,6 +155,25 @@ Keep the selector and flow artifacts outside Git. Set `LK_GROUP_TRAINING_SELECTO
 and `LK_GROUP_TRAINING_READBACK_FLOW` to those private input paths to run
 `node --test scripts/tests/groupTrainingRelease.test.mjs`.
 
+### Locked 147 build for the reviewed December 28 graph
+
+Run `node scripts/lk1_unpaid_cancel_service/build_bundle.mjs ABSOLUTE_NEW_PRIVATE_DIR --locked-147`
+from a clean checkout. This standalone profile keeps the installed 147 payment classifier,
+pins the reviewed graph and router together, and uses the scanner lock from main.
+The worker owns `scan-worker.lock` in the private systemd state directory through MongoDB
+disconnects and shutdown. A competing scan in that directory exits 78 before database access.
+Keep the same state directory across versions. A previous worker without flock can still
+overlap, so confirm it has exited and retain the original bundle and cursor for rollback.
+
+A seat-only job whose daily claim was reconciled before booking reports
+`LK1_SEAT_RECONCILED_WITHOUT_BOOKING` on each recovery scan. The cursor advances.
+This leaves the subscription lock and queued job pending manual review. Check the
+provider visit history before any separate decision. Never infer a refund from a claim release.
+
+The final transaction check precedes dispatch. If the original payment changes after
+that read, post-cancellation reconciliation may still require review. Check alternative
+payments by booking ID before activation. A changed graph requires a new reviewed pair.
+
 The default build and direct source runner retain the separate Orbit logic
 and its original guard pins. The 147 snapshot excludes one-visit debits
 and lacks the Orbit-specific closed-card check for zero-visit bookings.
