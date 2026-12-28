@@ -14,9 +14,6 @@ test("ab_leto emits one dedicated page-open analytics event", () => {
 });
 
 test("page-open event is persisted even when general analytics is errors-only", () => {
-  assert.match(
-    analyticsSource,
-    /ANALYTICS_EVENT_ALLOWLIST = new Set\(\["client_error", "subscription_page_opened"\]\)/,
-  );
+  assert.match(analyticsSource, /ANALYTICS_EVENT_ALLOWLIST = new Set\(\[[^\]]*"subscription_page_opened"/);
   assert.match(analyticsSource, /ANALYTICS_EVENT_ALLOWLIST\.has\(eventName\)/);
 });

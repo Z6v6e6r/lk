@@ -1,3 +1,4 @@
+import { usesLundaSchedule } from "../../src/utils/lundaSchedule.ts";
 import { bookingStation } from "../../src/components/games/bookingStations.ts";
 import { compareStudioCities } from "../../src/components/games/studioCityOrder.ts";
 import {
@@ -280,4 +281,17 @@ test("CREATE counts the general list among three rows and only folds a longer sc
   assert.match(folded, /aria-expanded="false".*Ещё 3/);
   assert.match(list(5, false), /Клуб 5/);
   assert.doesNotMatch(list(5, false), /aria-expanded/);
+});
+
+test("Терехово switches to Lunda on January 1 while keeping the date picker", () => {
+  const studio = "6a7a9edc-6869-40ad-a5a1-8a1cdfb746a1";
+  assert.equal(usesLundaSchedule(studio, "2026-12-31"), false);
+  assert.equal(usesLundaSchedule(studio, "2027-01-01"), true);
+  assert.equal(usesLundaSchedule(studio, "2028-01-02"), true);
+  assert.equal(usesLundaSchedule("other", "2027-01-01"), false);
+  const html = render(Schedule, { ...schedule, externalBooking: "Создать игру через Лунда" });
+  assert.match(html, /Создать игру через Лунда/);
+  assert.match(html, /data-date-index="0"/);
+  assert.match(html, /data-date-index="1" aria-pressed="true"/);
+  assert.doesNotMatch(html, /Продолжить|Время начала|Корт №2|18:00|Продолжительность/);
 });
