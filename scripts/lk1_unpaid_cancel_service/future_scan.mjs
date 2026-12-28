@@ -132,7 +132,7 @@ export function scanMonitor(clock = Date.now) {
   let pass, previousStart;
   return {
     begin(afterId) {
-      if (!pass) pass = { start: clock(), partial: afterId !== null, pages: 0, rows: 0,
+      if (!pass) pass = { start: clock(), resumed: afterId !== null, pages: 0, rows: 0,
         activeOverdue: 0, oldest: null, cancelled: 0, refunded: 0, unknown: 0, started: 0, paidElsewhere: 0 };
       pass.pages++;
     },
@@ -154,10 +154,11 @@ export function scanMonitor(clock = Date.now) {
       const { start, oldest, ...fields } = pass;
       const at = clock(), durationMs = at - start;
       const intervalMs = previousStart === undefined ? null : start - previousStart;
-      const summary = { state: complete && !pass.partial ? 'SCAN_COMPLETE' : 'SCAN_PARTIAL',
+      const partial = !complete || pass.resumed;
+      const summary = { state: partial ? 'SCAN_PARTIAL' : 'SCAN_COMPLETE', partial,
         ...fields, openIntents, openReviews, durationMs, intervalMs, oldestOverdueMs: oldest === null ? null : at - oldest,
         slow: Math.max(durationMs, intervalMs ?? 0) > 300_000 };
-      if (complete) { previousStart = pass.partial ? undefined : start; pass = undefined; }
+      if (complete) { previousStart = pass.resumed ? undefined : start; pass = undefined; }
       return summary;
     },
   };

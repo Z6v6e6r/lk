@@ -1197,11 +1197,15 @@ test('147 future scan separates starts, malformed events, interrupted pages and 
   let ms = 100;
   const monitor = scanMonitor(() => ms);
   monitor.begin('resumed');
-  assert.equal(monitor.report(true).state, 'SCAN_PARTIAL');
+  const resumed = monitor.report(true);
+  assert.equal(resumed.state, 'SCAN_PARTIAL');
+  assert.ok(resumed.partial && resumed.resumed);
   monitor.begin(null);
   monitor.observe(50);
   monitor.result({ state: 'CANCELLED' });
-  assert.equal(monitor.report(false).state, 'SCAN_PARTIAL');
+  const page = monitor.report(false);
+  assert.equal(page.state, 'SCAN_PARTIAL');
+  assert.ok(page.partial && !page.resumed);
   ms += 73;
   monitor.begin('after');
   monitor.result({ state: 'PRECHECK_REQUIRED' });
@@ -1215,6 +1219,7 @@ test('147 future scan separates starts, malformed events, interrupted pages and 
   assert.equal(summary.unknown, 2);
   assert.equal(summary.pages, 2);
   assert.equal(summary.state, 'SCAN_COMPLETE');
+  assert.ok(!summary.partial && !summary.resumed);
   ms += 301000;
   monitor.begin(null);
   assert.equal(monitor.report(true).slow, true);
