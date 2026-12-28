@@ -129,3 +129,53 @@ test('a concurrent modification wins without retry', async () => {
   assert.equal(await f.run(), 'conflict');
   assert.equal(f.writes, 1);
 });
+
+function movedOpening() {
+  const f = fixture();
+  const b = f.game.booking;
+  const before = { roomId, timeFromIso: b.timeFromIso, timeToIso: b.timeToIso, slotId: 'original' };
+  const timeFromIso = '2026-12-20T14:45:00+03:00', timeToIso = '2026-12-20T15:45:00+03:00';
+  const after = { roomId, timeFromIso, timeToIso, slotId: 'moved' };
+  Object.assign(b, after, { timeFrom: '14:45', timeTo: '15:45', startTs: Date.parse(timeFromIso), endTs: Date.parse(timeToIso) });
+  f.game.audit = { events: [{ payload: { scheduleCorrection: { before, after } } }] };
+  f.seat.exerciseDate = f.ex.timeFrom = timeFromIso;
+  f.seat.exerciseDateTo = f.ex.timeTo = timeToIso;
+  return f;
+}
+
+test('off-grid opening transfer retains refund, replacement and concurrency safeguards', async () => {
+  const f = movedOpening();
+  assert.equal(await f.run(false), 'REFUND');
+  assert.equal(f.writes, 0);
+  assert.equal(await f.run(), 'synced_REFUND');
+  assert.deepEqual(f.saved.booking, f.game.booking);
+  for (const change of [
+    x => x.tx.refundSum--,
+    x => { x.page.totalElements++; x.page.content.push({ id: 'new', isCancelled: false }); },
+  ]) {
+    const x = movedOpening();
+    change(x);
+    assert.equal(await x.run(), 'unverified');
+    assert.equal(x.writes, 0);
+  }
+  const race = movedOpening();
+  race.race = true;
+  assert.equal(await race.run(), 'conflict');
+  assert.equal(race.writes, 1);
+});
+
+test('reject off-grid opening games without a single matching, tariff-preserving paid move', async () => {
+  for (const change of [
+    g => { delete g.audit; }, g => g.audit.events.push(g.audit.events[0]),
+    g => g.audit.events[0].payload.scheduleCorrection.after.roomId = 'other',
+    g => g.audit.events[0].payload.scheduleCorrection.before.timeFromIso = g.booking.timeFromIso,
+    g => g.payment.amount++, g => g.booking.durationMinutes--, g => g.booking.startTs++,
+    g => g.booking.roomId = 'invalid', g => g.booking.timeFrom = '14:46',
+    g => { g.status = 'PAYMENT_PENDING'; g.payment.paid = false; },
+  ]) {
+    const x = movedOpening();
+    change(x.game);
+    assert.equal(await x.run(), 'excluded');
+    assert.equal(x.calls.length, 0);
+  }
+});
