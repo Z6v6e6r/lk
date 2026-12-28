@@ -92,7 +92,7 @@ const ANALYTICS_DISABLED = import.meta.env?.VITE_LK_READ_ONLY_PILOT === "true";
 const ANALYTICS_ERRORS_ONLY = String(
   import.meta.env.VITE_ANALYTICS_ERRORS_ONLY ?? "true",
 ).toLowerCase() !== "false";
-const ANALYTICS_EVENT_ALLOWLIST = new Set(["client_error", "subscription_page_opened"]);
+const ANALYTICS_EVENT_ALLOWLIST = new Set(["client_error", "subscription_page_opened", "game_create_lunda_click"]);
 
 const sessionId = makeSessionId();
 let userContext: AnalyticsUserContext = restoreUserContext();

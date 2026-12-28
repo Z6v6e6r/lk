@@ -25,14 +25,14 @@ const deferred = () => {
   const promise = new Promise(done => { resolve = done; });
   return { promise, resolve };
 };
-function harness() {
+function harness(showLunda = false) {
   const timetable = deferred();
   const subscriptions = deferred();
   let calls = 0;
   let lastDependencies;
   let cleanup;
   const state = {
-    step: 'time', studioId: 'synthetic-studio', dates: ['2030-01-01'], dateIndex: 0,
+    showLunda, step: 'time', studioId: 'synthetic-studio', dates: ['2030-01-01'], dateIndex: 0,
     studioMasterServiceId: 'synthetic-service', activeModePreferredSubServiceId: null,
     activeModeSubServiceIds: [], activeModePreferredRoomIds: [], resolvedGameFormat: 'doubles',
     duration: 60, profileId: 'synthetic-actor', selectedDate: '2030-01-01', splitRequiredDirectionIds: new Set(),
@@ -47,7 +47,10 @@ function harness() {
     excludeDeclaredResidencyFromVisitOptions: values => values,
     discoverResidencyGameSubscriptions: async (_snapshot, ordinary) => ordinary,
     readAuthToken: () => 'synthetic-session',
-    apiFetchMasterServiceTimeslots: () => timetable.promise,
+    apiFetchMasterServiceTimeslots: () => {
+      if (showLunda) assert.fail('Lunda must skip local timeslots');
+      return timetable.promise;
+    },
     apiFetchSubscriptions: () => { calls++; return subscriptions.promise; },
     apiFetchProfile: async () => ({ data: { phone: '' } }),
     useCallback: callback => callback,
@@ -159,4 +162,12 @@ test('selected split payment waits for the new schedule then resumes even while 
   h.state.subscriptionPrefetchReady = false; h.state.loadingTimeslots = true; h.render();
   h.state.subscriptionPrefetchReady = true; h.state.loadingTimeslots = false;
   h.state.subscriptionPrefetchReadyRef.current = true; h.render(); assert.equal(h.calls(), 2);
+});
+
+test('Lunda skips the schedule and subscription prefetch', () => {
+  const h = harness(true);
+  h.render();
+  assert.equal(h.state.loadingTimeslots, false);
+  assert.equal(h.state.timeslots.length, 0);
+  assert.equal(h.calls(), 0);
 });

@@ -3,6 +3,7 @@ import { useGameRosterLevels } from "./useGameRosterLevels";
 import { membershipLevel } from "./membershipLevel";
 import { compareStudioCities } from "./studioCityOrder";
 import { bookingStation, inactiveBookingLabel } from "./bookingStations";
+import { usesLundaSchedule } from "../../utils/lundaSchedule";
 import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED } from "../../utils/zavidovoBooking";
 import { LEVELS, QUARTERS_PER_LEVEL, changeQuarterRange, quarterRangeDisplay, scheduleRatingMetadata, wholeLevels, type QuarterRange } from "./schedule/levelRange";
 import { hasScheduleDiscount, schedulePriceLabels } from "./schedule/priceLabels";
@@ -5715,7 +5716,8 @@ export default function GamesPage({
     return unique.sort((a, b) => a.localeCompare(b, "ru"));
   }, [durationScopedSlots, courtId]);
   const studioId = studio?.id ?? null;
-  const launchPeriod = zavidovoPeriod(studioId, selectedDate && formatDateLocalIso(selectedDate));
+  const gameDay = selectedDate && formatDateLocalIso(selectedDate);
+  const launchPeriod = zavidovoPeriod(studioId, gameDay);
   const opening = launchPeriod === "opening";
   const [quotedSlot, setQuotedSlot] = useState<string | null>(null);
   const studioMasterServiceId = studio?.masterServiceId ?? null;
@@ -5860,8 +5862,19 @@ export default function GamesPage({
     });
   }, [dateIndex, step]);
 
+  const presetBookingId = normalizeBookingId(createFromBooking?.bookingId);
+  const isBookingPresetMode = Boolean(presetBookingId);
+  const showLunda = step === "time" && !CLUB_ON_SITE_BOOKING && !isBookingPresetMode
+    && usesLundaSchedule(studioId, gameDay);
+
   useEffect(() => {
     if (step !== "time" || !studioId) return;
+    if (showLunda) {
+      setTimeslots([]);
+      setLoadingTimeslots(false);
+      setTimeslotsError(null);
+      return;
+    }
     const targetDate = dates[dateIndex];
     if (!targetDate) return;
 
@@ -5909,6 +5922,7 @@ export default function GamesPage({
     };
   }, [
     step,
+    showLunda,
     studioId,
     studioMasterServiceId,
     activeModePreferredSubServiceId,
@@ -6534,7 +6548,7 @@ export default function GamesPage({
     };
   }, [promoSelectionKey, selectedSplitSubscriptionId]);
   const bookingPreset = useMemo(() => {
-    const bookingId = normalizeBookingId(createFromBooking?.bookingId);
+    const bookingId = presetBookingId;
     const date = toDateKey(createFromBooking?.date ?? null);
     const timeFrom = toTimeKey(createFromBooking?.timeFrom ?? null);
     const timeTo = toTimeKey(createFromBooking?.timeTo ?? null);
@@ -6628,8 +6642,7 @@ export default function GamesPage({
       amount,
       category,
     };
-  }, [createFromBooking]);
-  const isBookingPresetMode = bookingPreset.isMode;
+  }, [createFromBooking, presetBookingId]);
   const bookingPresetCategoryError = isBookingPresetMode
     && bookingPreset.hasRequiredBookingData
     && !bookingPreset.canCreateFromPreset
@@ -15796,6 +15809,18 @@ export default function GamesPage({
     visibility: hasCompleteTimeSelection ? (isPrivate ? "Приватная" : "Открытая") : undefined,
   };
   if (step === "time") {
+    const lundaLink = showLunda && (
+      <a
+        className={scheduleView ? "game-schedule-primary game-schedule-continue" : "game-submit active"}
+        style={{ display: "grid", placeItems: "center", textDecoration: "none", boxSizing: "border-box" }}
+        href="https://lundapadel.app/clubs/moscow/padel-center-terehovo/"
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => trackAnalyticsEvent("game_create_lunda_click", { studioId, gameDate: gameDay })}
+      >
+        Создать игру через Лунда
+      </a>
+    );
     const scheduleDialogs = (
       <>
         <Modal
@@ -15839,7 +15864,7 @@ export default function GamesPage({
       return (
         <div className="game-schedule-wizard game-schedule-wizard--settings">
           <ScheduleHeader title="Дата и время" back={() => setStep("place")} summary={scheduleSummary} />
-          <Schedule format={resolvedGameFormat} onFormat={setGameFormat}
+          <Schedule externalBooking={lundaLink} format={resolvedGameFormat} onFormat={setGameFormat}
             doubles={!loadingStudioGameModes && supportsDoublesMode}
             singles={!loadingStudioGameModes && supportsSinglesMode}
             duration={duration} onDuration={setDuration}
@@ -15903,8 +15928,48 @@ export default function GamesPage({
         </div>
       );
     }
-    return (
-      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-time-step">
+    const datePicker = (
+      <div className="game-section">
+        <div className="game-section-title">{showLunda ? "Дата игры" : "Дата и время начала игры"}</div>
+        <div className="date-row" ref={timeDateRowRef}>
+          {dates.map((d, i) => {
+            const monthLabel = d
+              .toLocaleDateString("ru-RU", { month: "short" })
+              .replace(".", "")
+              .trim()
+              .slice(0, 3)
+              .toUpperCase();
+            const weekdayLabel = d
+              .toLocaleDateString("ru-RU", { weekday: "short" })
+              .replace(".", "")
+              .toUpperCase();
+            const dayLabel = d.toLocaleDateString("ru-RU", { day: "2-digit" });
+
+            return (
+              <div key={d.toISOString()} className="date-item">
+                <div className="date-weekday">{weekdayLabel}</div>
+                <button
+                  className={`date-chip ${dateIndex === i ? "active" : ""} ${usePublicCreateWizard && i < 4 && dateIndex !== i ? "date-chip--friendship" : ""}`}
+                  data-date-index={i}
+                  onClick={() => {
+                    setDateIndex(i);
+                    setTime(null);
+                  }}
+                  type="button"
+                >
+                  <div className="booking-date-badge">
+                    <div className="booking-date-badge-month">{monthLabel}</div>
+                    <div className="booking-date-badge-day">{dayLabel}</div>
+                  </div>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+    const header = (
+      <>
         {matrixCreate && <style>{createSkin}</style>}
         <div className="page-header">
           <button
@@ -15934,7 +15999,18 @@ export default function GamesPage({
             </button>
           </div>
         )}
-
+      </>
+    );
+    if (showLunda) return (
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-time-step">
+        {header}
+        {datePicker}
+        {lundaLink}
+      </div>
+    );
+    return (
+      <div data-matrix-route={matrixCreate ? "CREATE" : undefined} className="app-container game-container game-container-time-step">
+        {header}
         {studio && (loadingStudioGameModes || supportsSinglesMode) && (
           <div className="game-section">
             <div className="game-section-title">Формат игры</div>
@@ -15975,43 +16051,8 @@ export default function GamesPage({
           </div>
         </div>
 
+        {datePicker}
         <div className="game-section">
-          <div className="game-section-title">Дата и время начала игры</div>
-          <div className="date-row" ref={timeDateRowRef}>
-            {dates.map((d, i) => {
-              const monthLabel = d
-                .toLocaleDateString("ru-RU", { month: "short" })
-                .replace(".", "")
-                .trim()
-                .slice(0, 3)
-                .toUpperCase();
-              const weekdayLabel = d
-                .toLocaleDateString("ru-RU", { weekday: "short" })
-                .replace(".", "")
-                .toUpperCase();
-              const dayLabel = d.toLocaleDateString("ru-RU", { day: "2-digit" });
-
-              return (
-                <div key={d.toISOString()} className="date-item">
-                  <div className="date-weekday">{weekdayLabel}</div>
-                  <button
-                    className={`date-chip ${dateIndex === i ? "active" : ""} ${usePublicCreateWizard && i < 4 && dateIndex !== i ? "date-chip--friendship" : ""}`}
-                    data-date-index={i}
-                    onClick={() => {
-                      setDateIndex(i);
-                      setTime(null);
-                    }}
-                    type="button"
-                  >
-                    <div className="booking-date-badge">
-                      <div className="booking-date-badge-month">{monthLabel}</div>
-                      <div className="booking-date-badge-day">{dayLabel}</div>
-                    </div>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
           {!usePublicCreateWizard && selectedCourt && (
             <div className="game-selection-filter-row">
               <span className="game-selection-filter-text">{`Показано время для ${selectedCourt.name}`}</span>
