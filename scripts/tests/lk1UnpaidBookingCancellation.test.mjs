@@ -1133,3 +1133,202 @@ test('cancelled release requires modifiedCount=1 and a stop after backup prevent
   assert.equal((await releaseAlreadyCancelledLk1Allowance({...args,shouldStop:()=>stopped,
     backup:async()=>{stopped=true;}})).state,'STOPPED');
 });
+
+// Exercise the actual bound 147 modules. Orbit and the previous locked profile
+// intentionally use different payment paths and gateway pins.
+async function futureProfile(t) {
+  const { bindFuture147, futurePins } = await import('../lk1_unpaid_cancel_service/future_147.mjs');
+  const { BUNDLE_FILES } = await import('../lk1_unpaid_cancel_service/verify_bundle.mjs');
+  const { readSource } = await import('../lk1_unpaid_cancel_service/build_bundle.mjs');
+  const { pathToFileURL } = await import('node:url');
+  const payload = new Map(BUNDLE_FILES.map(file => [file, readSource(file, true)]));
+  const files = Object.fromEntries([...payload].map(([file, bytes]) =>
+    [file, crypto.createHash('sha256').update(bytes).digest('hex')]));
+  bindFuture147(payload, files);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'future147-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'lib'));
+  for (const [file, bytes] of payload) fs.writeFileSync(path.join(dir, file), bytes);
+  const load = file => import(pathToFileURL(path.join(dir, 'lib', file)));
+  const guard = await load('lk1LiveGatewayGuard.mjs');
+  assert.equal(guard.LK1_UNPAID_FLOW_SHA256, futurePins.flow);
+  assert.equal(guard.LK1_UNPAID_GATEWAY_SHA256, futurePins.gateway);
+  assert.equal(spawnSync(process.execPath, [path.join(dir, 'run_lk1_unpaid_booking_cancellation.mjs'), '--help']).status, 0);
+  return load('lk1UnpaidScanCursor.mjs');
+}
+
+function refundFixture() {
+  const { op, transaction, booking } = fixture();
+  op.operationId = 'lk-subscription-test';
+  op._id = 'lk1-product:' + JSON.stringify([op.tenantKey, op.actorClientId, op.operationId]);
+  op.serviceDate = '2099-01-01';
+  const client = { id: op.actorClientId };
+  Object.assign(transaction, { client, status: 'REFUND', refundSum: transaction.toPay, refundedAt: instant,
+    possibleDoublePayment: false, paidByOtherSaleBookingIds: [], notRestoredBookingIds: [],
+    paymentDate: transaction.createDate, transactionRefunds: [{ id: 'receipt', refundDate: instant,
+      status: 'COMPLETED', refundSum: transaction.toPay, totalRefunded: transaction.toPay }],
+    products: [{ id: 'service', refunded: true, refundStatus: 'FULL', linkedExerciseId: op.exerciseId,
+      paymentBookingIds: [op.bookingId], pricingDetails: [{ clientBookingId: op.bookingId }] }] });
+  Object.assign(booking, { client, paymentType: 'ONE_TIME', transactionId: transaction.id, isCancelled: true,
+    cancellationDate: instant, exerciseDate: op.lk1.target.startsAt, __lk1ScopedExerciseId: op.exerciseId });
+  const provider = fakeProvider({ transaction, booking });
+  const writes = [];
+  const operations = { async updateOne(...args) {
+    writes.push(args);
+    return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+  } };
+  return { op, operations, provider, mode: 'ENFORCE_NEW', now: () => instant, cohortFrom: cohort, writes };
+}
+
+test('147 future scan separates starts, malformed events, interrupted pages and outstanding intents', async t => {
+  const { futureScanQuery, visitFuture, scanMonitor } = await futureProfile(t);
+  const params = { tenantKey: 'fixture', cohortFrom: cohort, afterId: 'cursor', phase: 'INTENT' };
+  const locked = await import('../lk1_unpaid_cancel_service/deployed_147/lk1UnpaidBookingCancellation.mjs');
+  assert.deepEqual(futureScanQuery(params), locked.buildLk1UnpaidScanQuery(params));
+  const fresh = futureScanQuery({ ...params, phase: 'UNCLAIMED' }, new Date(instant));
+  assert.equal(fresh._id.$gt, 'cursor');
+  assert.equal(fresh.$expr.$let.vars.start.$convert.to, 'date');
+  const input = refundFixture();
+  input.op.lk1.target.startsAt = '2099-01-01T15:01:00+03:00';
+  assert.equal((await visitFuture(input)).reason, 'SERVICE_STARTED');
+  input.op.lk1.target.startsAt = '2099-01-01T12:01:00';
+  assert.equal((await visitFuture(input)).reason, 'BINDING_INVALID');
+  assert.deepEqual(input.provider.calls, []);
+  let ms = 100;
+  const monitor = scanMonitor(() => ms);
+  monitor.begin('resumed');
+  assert.equal(monitor.report(true).state, 'SCAN_PARTIAL');
+  monitor.begin(null);
+  monitor.observe(50);
+  monitor.result({ state: 'CANCELLED' });
+  assert.equal(monitor.report(false).state, 'SCAN_PARTIAL');
+  ms += 73;
+  monitor.begin('after');
+  monitor.result({ state: 'PRECHECK_REQUIRED' });
+  monitor.result({ state: 'REVIEW', reason: 'PAID' });
+  const summary = monitor.report(true, 1, 2);
+  assert.equal(summary.openReviews, 2);
+  assert.equal(summary.openIntents, 1);
+  assert.equal(summary.activeOverdue, 1);
+  assert.equal(summary.oldestOverdueMs, 123);
+  assert.equal(summary.durationMs, 73);
+  assert.equal(summary.unknown, 2);
+  assert.equal(summary.pages, 2);
+  assert.equal(summary.state, 'SCAN_COMPLETE');
+  ms += 301000;
+  monitor.begin(null);
+  assert.equal(monitor.report(true).slow, true);
+  monitor.begin(null);
+  monitor.interrupted();
+  monitor.begin('after-error');
+  assert.equal(monitor.report(true).state, 'SCAN_PARTIAL');
+});
+
+test('147 full refund allows an explicit successor only after two receipts and one exact CAS', async t => {
+  const { visitFuture } = await futureProfile(t);
+  const { patchRefundedRejoin, buildRefundedGraph } = await import('../patch_live_lk1_refunded_rejoin.mjs');
+  const source = fs.readFileSync(new URL('../nodered_lk1_hub_nodes/cancelled_successor.js', import.meta.url), 'utf8');
+  const patch = patchRefundedRejoin(source);
+  assert.throws(() => patchRefundedRejoin(patch), /ANCHOR/);
+  assert.throws(() => buildRefundedGraph(Buffer.from('[]')), /DRIFT/);
+  const allows = new Function(patch.split('if (ctx.step ===')[0] + '\nreturn lk1HttpReleaseAllowsRejoin;')();
+  const input = refundFixture();
+  assert.equal((await visitFuture({ ...input, mode: 'SHADOW' })).state, 'WOULD_RELEASE_REFUNDED');
+  assert.equal(input.writes.length, 0);
+  input.provider.calls.length = 0;
+  assert.equal((await visitFuture(input)).state, 'RELEASED_REFUNDED');
+  assert.deepEqual(input.provider.calls, ['transaction', 'booking', 'transaction', 'booking']);
+  assert.equal(input.writes.length, 1);
+  const [[query, { $set }, write]] = input.writes;
+  assert.deepEqual(query.$expr.$eq, ['$$ROOT', { $literal: input.op }]);
+  assert.deepEqual(write.writeConcern, { w: 'majority', j: true });
+  const proof = $set['lk1.cancelledAllowanceRelease'];
+  const released = { ...input.op, ...$set, lk1: { ...input.op.lk1, cancelledAllowanceRelease: proof } };
+  assert.ok(allows(released));
+  assert.ok(!allows({ ...released, visitJob: {} }));
+  assert.ok(!allows({ ...released, activationState: 'PENDING' }));
+  for (const delta of [{ refundMinor: 1 }, { refundStatus: 'FAILED' }, { bookingId: 'other' },
+    { transactionState: 'UNPAID_EXPIRED' }, { transactionId: 'other' }, { verifiedAt: 'bad' }]) {
+    assert.ok(!allows({ ...released, lk1: { ...released.lk1, cancelledAllowanceRelease: { ...proof, ...delta } } }));
+  }
+  assert.ok(!allows({ ...released, releaseReason: 'CANCELLED_UNPAID_BOOKING' }));
+  assert.ok(allows({ ...released, releaseReason: 'CANCELLED_UNPAID_BOOKING', lk1: {
+    ...released.lk1, cancelledAllowanceRelease: { ...proof, transactionState: 'UNPAID_EXPIRED' } } }));
+  input.operations.updateOne = async () => ({ acknowledged: true, matchedCount: 0, modifiedCount: 0 });
+  assert.equal((await visitFuture(input)).state, 'RETRY_STORE');
+});
+
+test('147 ambiguous or changed refund, mixed visit, active booking and other payment never release', async t => {
+  const { visitFuture } = await futureProfile(t);
+  for (const mutate of [
+    x => { x.transaction.refundSum--; }, x => { x.transaction.products[0].refundStatus = 'PARTIAL'; },
+    x => { x.transaction.transactionRefunds[0].status = 'PENDING'; },
+    x => { x.transaction.transactionRefunds[0].failure = true; },
+    x => { x.transaction.transactionRefunds.push({}); },
+    x => { x.transaction.possibleDoublePayment = true; }, x => { x.transaction.paymentStatus = 'PAID'; },
+    x => { x.transaction.products[0].paymentBookingIds.push('another'); },
+    x => { x.booking.isCancelled = false; }, x => { x.booking.paymentType = 'ON_PLACE'; },
+    x => { x.booking.transactionId = 'other'; }, x => { x.booking.client.id = 'other'; },
+    x => { x.booking.bookingStatus = 'CONFIRMED'; }, x => { x.booking.clientSubscriptionId = 'sub'; },
+    (_, o) => { o.lk1.decision.subscriptionVisitCount = 1; }, (_, o) => { o.lk1.visitJob = {}; },
+    (_, o) => { o.visitJob = {}; }, (_, o) => { o.managedJoinV2 = {}; },
+    (_, o) => { o.activationState = 'PENDING'; }, (_, o) => { o.managedEntitlementOperationId = 'other'; },
+    (_, o) => { o.lk1.decision.courtMinutes = { freeMinutes: 30 }; },
+  ]) {
+    const input = refundFixture();
+    mutate(input.provider.state, input.op);
+    await visitFuture(input);
+    assert.deepEqual(input.writes, []);
+    assert.ok(!input.provider.calls.includes('cancel'));
+  }
+  const changed = refundFixture();
+  const read = changed.provider.readTransaction;
+  changed.provider.readTransaction = async () => {
+    const tx = await read();
+    if (changed.provider.calls.length > 1) tx.transactionRefunds[0].id = 'replaced';
+    return tx;
+  };
+  assert.equal((await visitFuture(changed)).reason, 'REFUND_UNVERIFIED');
+  assert.deepEqual(changed.writes, []);
+  const alt = refundFixture();
+  alt.provider.state.transaction = fixture().transaction;
+  Object.assign(alt.provider.state.booking, { transactionId: 'paid-elsewhere', isCancelled: false,
+    cancellationDate: null, amountDue: { state: 'PAID', dueKopecks: 0, paidKopecks: 275000 } });
+  assert.equal((await visitFuture(alt)).reason, 'BOOKING_PAID_OTHER_TRANSACTION');
+  assert.deepEqual(alt.writes, []);
+});
+
+test('147 future profile keeps the final payment fence and observes overdue before cancellation', async t => {
+  const { visitFuture } = await futureProfile(t);
+  for (const paidAt of [1, 2, 3, 4, Infinity]) {
+    const { op, ...seed } = fixture();
+    const provider = fakeProvider(seed), operations = fakeStore(op);
+    let reads = 0;
+    provider.readTransaction = async () => ({ ...seed.transaction, status: ++reads >= paidAt ? 'PAID' : 'UNPAID' });
+    const deadlines = [];
+    const result = await visitFuture({ op, provider, operations, cohortFrom: cohort,
+      now: () => instant, mode: 'ENFORCE_NEW' }, at => deadlines.push(at));
+    assert.deepEqual(deadlines, paidAt === 1 ? [] : [Date.parse(seed.transaction.paymentDueDate) + 60000]);
+    assert.equal(provider.calls.filter(s => s === 'cancel').length, paidAt <= 3 ? 0 : 1);
+    assert.equal(result.state, paidAt === 1 ? 'SKIPPED' : paidAt === Infinity ? 'CANCELLED' : 'REVIEW');
+  }
+});
+
+test('147 ON_PLACE rejects competing payment evidence before claim and after INTENT', async t => {
+  const { visitFuture } = await futureProfile(t);
+  for (const extra of [{ transactionId: 'other' }, { amountDue: { state: 'PAID' } },
+    { amountDue: { paidKopecks: 1 } }, { amountDue: { refundedKopecks: 1 } },
+    { amountDue: { transactionIds: ['other'] } }, { clientOneTimeId: 'sale' }]) {
+    for (const changeAt of [1, 2]) {
+      const { op, ...seed } = fixture();
+      const provider = fakeProvider(seed), operations = fakeStore(op);
+      let reads = 0;
+      provider.readBooking = async () => ({ ...seed.booking, ...(++reads >= changeAt ? extra : {}) });
+      const result = await visitFuture({ op, provider, operations, cohortFrom: cohort,
+        now: () => instant, mode: 'ENFORCE_NEW' });
+      assert.equal(result.state, changeAt === 1 ? 'SKIPPED' : 'REVIEW');
+      assert.equal(result.reason, 'BOOKING_PAYMENT_STATE_UNSAFE');
+      assert.ok(!provider.calls.includes('cancel'));
+    }
+  }
+});

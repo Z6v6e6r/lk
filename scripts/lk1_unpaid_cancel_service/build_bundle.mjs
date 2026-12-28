@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { bindFuture147 } from './future_147.mjs';
 import { bindLocked147 } from './locked_147.mjs';
 import { bindGameSeatWorker } from './game_seat_147.mjs';
 import { bindGroupTrainingWorker } from './group_training_147.mjs';
@@ -68,7 +69,9 @@ function main(folder, profile) {
     payload.set(file, bytes);
     files[file] = crypto.createHash('sha256').update(bytes).digest('hex');
   }
-  if (profile === '--locked-147') {
+  if (profile === '--future-147') {
+    bindFuture147(payload, files);
+  } else if (profile === '--locked-147') {
     bindLocked147(payload, files);
   } else if (deployed147) {
     const reference = JSON.parse(fs.readFileSync(path.join(scriptDir, 'deployed_147/reference.json'), 'utf8'));
@@ -89,8 +92,8 @@ function main(folder, profile) {
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [folder, profile, ...extra] = process.argv.slice(2);
-    if (!folder || extra.length || (profile !== undefined && !['--locked-147', '--deployed-147', '--group-training-147', '--game-seat-147'].includes(profile))) {
-      throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--locked-147|--deployed-147|--group-training-147|--game-seat-147]');
+    if (!folder || extra.length || (profile !== undefined && !['--future-147', '--locked-147', '--deployed-147', '--group-training-147', '--game-seat-147'].includes(profile))) {
+      throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--future-147|--locked-147|--deployed-147|--group-training-147|--game-seat-147]');
     }
     main(folder, profile);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
