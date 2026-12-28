@@ -311,6 +311,7 @@ type ScheduleProps = {
   disabled: boolean;
   next: () => void;
   when: string;
+  externalBooking?: ReactNode;
   children: ReactNode;
 };
 
@@ -325,34 +326,7 @@ export function Schedule({ dateRef, ...p }: ScheduleProps) {
   const count = p.courts.length;
   const plural = new Intl.PluralRules("ru-RU").select(count);
   const ready = !p.loading && !p.error;
-  return (
-    <section className="game-schedule-stack game-schedule-settings" aria-label="Параметры игры">
-      <div className="game-schedule-settings-section">
-        <h2 className="game-schedule-settings-heading">Формат игры</h2>
-        <div className="game-schedule-formats" role="group" aria-label="Формат игры">
-          {(["doubles", "singles"] as const).map((format) => (
-            <button
-              type="button"
-              key={format}
-              aria-pressed={p.format === format}
-              disabled={!p[format]}
-              onClick={() => p.onFormat(format)}
-            >
-              {format === "doubles" ? "2 на 2" : "1 на 1"}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="game-schedule-settings-section">
-        <h2 className="game-schedule-settings-heading">Продолжительность</h2>
-        <div className="game-schedule-durations" role="group" aria-label="Продолжительность">
-          {[60, 90, 120].map((d) => (
-            <button type="button" key={d} aria-pressed={p.duration === d} onClick={() => p.onDuration(d)}>
-              {d} мин
-            </button>
-          ))}
-        </div>
-      </div>
+  const datePicker = (
       <div className="game-schedule-settings-section">
         <h2 className="game-schedule-settings-heading">Дата игры</h2>
         <div className="game-schedule-days" role="group" aria-label="Дата игры" ref={dateRef}>
@@ -386,6 +360,44 @@ export function Schedule({ dateRef, ...p }: ScheduleProps) {
           ))}
         </div>
       </div>
+  );
+  if (p.externalBooking) {
+    return (
+      <section className="game-schedule-stack game-schedule-settings" aria-label="Параметры игры">
+        {datePicker}
+        {p.externalBooking}
+      </section>
+    );
+  }
+  return (
+    <section className="game-schedule-stack game-schedule-settings" aria-label="Параметры игры">
+      <div className="game-schedule-settings-section">
+        <h2 className="game-schedule-settings-heading">Формат игры</h2>
+        <div className="game-schedule-formats" role="group" aria-label="Формат игры">
+          {(["doubles", "singles"] as const).map((format) => (
+            <button
+              type="button"
+              key={format}
+              aria-pressed={p.format === format}
+              disabled={!p[format]}
+              onClick={() => p.onFormat(format)}
+            >
+              {format === "doubles" ? "2 на 2" : "1 на 1"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="game-schedule-settings-section">
+        <h2 className="game-schedule-settings-heading">Продолжительность</h2>
+        <div className="game-schedule-durations" role="group" aria-label="Продолжительность">
+          {[60, 90, 120].map((d) => (
+            <button type="button" key={d} aria-pressed={p.duration === d} onClick={() => p.onDuration(d)}>
+              {d} мин
+            </button>
+          ))}
+        </div>
+      </div>
+      {datePicker}
       <div className="game-schedule-settings-section">
         <h2 className="game-schedule-settings-heading">Время начала</h2>
         {p.loading ? (

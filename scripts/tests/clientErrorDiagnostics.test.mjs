@@ -203,3 +203,12 @@ test('legacy URL is normalized, empty configuration defers, and reserve success 
  assert.equal(q.calls[0].body.eventId, q.calls[1].body.eventId);
  assert.equal(q.queued().length, 0);
 });
+
+test("Lunda click reaches the LK counter once in errors-only mode", async () => {
+  const q = analyticsQueue({ env: { VITE_ANALYTICS_ERRORS_ONLY: "true" } });
+  q.api.trackAnalyticsEvent("game_create_lunda_click", { gameDate: "2027-01-01" });
+  await q.tick();
+  assert.equal(q.calls.length, 1);
+  assert.equal(q.calls[0].body.event, "game_create_lunda_click");
+  assert.equal(q.calls[0].body.payload.gameDate, "2027-01-01");
+});
