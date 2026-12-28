@@ -297,3 +297,53 @@ cohort, cursor and token. Never reset operation records or replay client
 bookings as part of this release. Stop on source/lease/binding drift or a new
 router exception. Exact source rollback must also restore the prior matching
 worker bundle; no settings, credentials, provider or historical-data rollback.
+
+### Future scan and refunded rejoin on 147
+
+The LK1 booking team owns this paired profile for operators and customers retrying a
+training or tournament booking. Only the explicit `--future-147` build uses it. The
+default, Orbit and `--locked-147` payloads retain their original contracts.
+
+1. With a fresh verified external preimage, run
+   `node scripts/patch_live_lk1_refunded_rejoin.mjs INPUT_FLOW NEW_PRIVATE_OUTPUT`.
+   The exact graph contract permits only `lk_subscription_booking_router_20260804:func`
+   on the existing POST /lk/subscription-bookings path. No new routes or credentials.
+   The command writes an offline full graph. Never import an isolated tab.
+2. On a clean checkout run
+   `node scripts/lk1_unpaid_cancel_service/build_bundle.mjs NEW_PRIVATE_DIR --future-147`.
+   Compare the candidate graph and router hashes with both worker pins. Verify
+   the manifest as above. Reject any different input or graph drift.
+3. Before any authorized cutover, check editor state, active graph, worker health,
+   pending writes and alternate payments. Rehearse locally and review the SHADOW
+   results for all three phases separately. Stop the old worker and verify its lock
+   is free before changing the graph. Use the reviewed deployment procedure, check
+   the exact active and disk graph and the 401 guard, then switch the worker as a pair.
+   Keep the old bundle, cursor and matching graph together.
+
+Only unclaimed money operations use the future filter before pagination. A start
+crossed while scanning produces SERVICE_STARTED. Broken bindings remain visible.
+INTENT recovery still covers started events. The page budget stays at 100. Wait
+two seconds between full pages and 30 seconds after wrapping. MongoDB outage
+backoff remains two minutes. These waits exclude processing and provider latency.
+
+The worker confirms a full COMPLETED refund twice against one cancelled ONE_TIME
+booking, the original transaction, product, owner, exercise, amount and zero-visit
+decision. A majority write conditional on the entire original document records
+CANCELLED_REFUNDED_BOOKING and its receipt. No provider command, visit adjustment,
+new payment or automatic booking follows. The existing rejoin response offers a
+new operation ID for an explicit retry. The ordinary eligibility and price checks
+still apply. SHADOW only reports WOULD_RELEASE_REFUNDED. Partial or ambiguous
+evidence requires review. Elapsed events are outside this synchronization.
+
+Inspect journal JSON for SCAN_COMPLETE. SCAN_PARTIAL never establishes a full
+count, including after a cursor resume. durationMs covers the pass and intervalMs
+measures successive starts. slow flags either over five minutes. activeOverdue
+counts verified active unpaid bookings **when seen**, before any action. Compare
+oldestOverdueMs, cancelled, refunded, paidElsewhere, unknown, openIntents and
+openReviews. A null oldest age means no confirmed instance was observed.
+Investigate missing summaries, slow passes, unknowns or pending work before
+assuming a zero backlog. A payment mismatch, unexpected command or binding drift
+requires stopping the worker, preserving the cursor and reconciling receipts.
+Never replay an uncertain command. After refund releases the old gateway does
+not understand those receipts. Reconcile affected operations and successors before
+any separately approved rollback. Restoring binaries cannot undo external actions.
