@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { gameCancellationBegin, gameCancellationStep } from './gameCancellationReconciliation.mjs';
 import { openingSlot } from './zavidovoPayment.mjs';
 import { scheduleSlot } from './scheduleCheckout.mjs';
-import { zavidovoPeriod } from '../../src/utils/zavidovoBooking.ts';
+import { zavidovoPeriod, zavidovoCourt } from '../../src/utils/zavidovoBooking.ts';
 
 const studio = '35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9';
 const tenant = 'iSkq6G';
@@ -21,6 +21,32 @@ export function zavidovoCandidates(now) {
     archived: false, status: { $in: ['PAID', 'PAYMENT_PENDING'] } };
 }
 
+// Transfers can be off-grid. Validate the original opening price only for
+// cancellation reconciliation, keeping checkout on its half-hour grid.
+function movedOpeningSlot(g) {
+  const b = g.booking;
+  if (g.status !== 'PAID' || !g.payment.paid || !Array.isArray(g.audit?.events)) return false;
+  const moves = g.audit.events.map(e => e?.payload?.scheduleCorrection).filter(Boolean);
+  if (moves.length !== 1) return false;
+  const { before, after } = moves[0];
+  if (!before || !after || !['roomId', 'timeFromIso', 'timeToIso', 'slotId'].every(k => after[k] === b[k])) return false;
+
+  const day = Date.parse(b.date + 'T00:00:00+03:00');
+  const times = [before.timeFromIso, before.timeToIso, after.timeFromIso, after.timeToIso];
+  if (!times.every(t => typeof t === 'string' && Number.isFinite(Date.parse(t)) && Date.parse(t) % 60000 === 0)) return false;
+  const [oldStart, oldEnd, start, end] = times.map(Date.parse);
+  const duration = b.durationMinutes * 60000;
+  const inHours = (from, to) => from >= day + 7 * 3600000 && to <= day + 86400000 && to - from === duration;
+  if (!inHours(oldStart, oldEnd) || !inHours(start, end) || !zavidovoCourt(b.roomId)
+    || b.startTs !== start || b.endTs !== end) return false;
+
+  // Moscow is UTC+3 throughout the opening period. Midnight is the end of day.
+  const clock = ts => new Date(ts - day).toISOString().slice(11, 16);
+  if (clock(start) !== b.timeFrom || clock(end) !== b.timeTo) return false;
+  return openingSlot({ ...g, booking: { ...b, roomId: before.roomId, timeFrom: clock(oldStart),
+    timeTo: clock(oldEnd), timeFromIso: before.timeFromIso, timeToIso: before.timeToIso } });
+}
+
 function eligible(g) {
   const b = g.booking, p = g.payment, m = g.metadata, actor = g.organizer?.id;
   const seat = b?.bookingIds?.[0], ref = m?.paymentRef;
@@ -37,7 +63,7 @@ function eligible(g) {
     || p.paid !== (g.status === 'PAID')) return false;
   const opening = zavidovoPeriod(studio, b.date) === 'opening';
   return g._id === (opening ? 'zav1:' : 'schedule1:') + tenant + ':' + seat
-    && ref.startsWith(opening ? 'zav1-' : 'court1-') && (opening ? openingSlot(g) : scheduleSlot(g));
+    && ref.startsWith(opening ? 'zav1-' : 'court1-') && (opening ? (openingSlot(g) || movedOpeningSlot(g)) : scheduleSlot(g));
 }
 
 function terminal(g, tx, claim, now) {
