@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { buildExactGraphContract } from "./runtime_contract.mjs";
+import { assertLevelOnboardingReleaseLinks, buildExactGraphContract } from "./runtime_contract.mjs";
 
 const values = new Map();
 const allowedChanges = [];
@@ -54,9 +54,12 @@ const livePath = path.resolve(values.get("--live"));
 const candidatePath = path.resolve(values.get("--candidate"));
 const outputPath = path.resolve(values.get("--output"));
 if (fs.existsSync(outputPath)) throw new Error("Refusing to overwrite contract output");
+const liveBytes = fs.readFileSync(livePath);
+const candidateBytes = fs.readFileSync(candidatePath);
+assertLevelOnboardingReleaseLinks({ liveBytes, candidateBytes });
 const contract = buildExactGraphContract({
-  liveBytes: fs.readFileSync(livePath),
-  candidateBytes: fs.readFileSync(candidatePath),
+  liveBytes,
+  candidateBytes,
   deploymentId: values.get("--deployment-id"),
   allowedChanges,
   allowedAdditionIds,
