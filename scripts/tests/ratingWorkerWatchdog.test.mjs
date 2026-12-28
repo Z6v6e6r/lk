@@ -305,3 +305,61 @@ test("cron wrappers delegate all modes to the shared watchdog", () => {
   const canonicalWorker = fs.readFileSync(path.join(repoRoot, "scripts/rating_worker.mjs"), "utf8");
   assert.match(canonicalWorker, /socketTimeoutMS: resolveRatingWorkerMongoSocketTimeoutMs\(\)/);
 });
+
+test("worker omits only a successful byte-identical --out copy", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "worker-reports-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, "scripts");
+  fs.mkdirSync(path.join(scripts, "lib"), { recursive: true });
+  for (const file of ["run_rating_worker_147.mjs", "lib/ratingWorkerChildProcess.mjs"]) {
+    fs.copyFileSync(path.join(repoRoot, "scripts", file), path.join(scripts, file));
+  }
+  fs.writeFileSync(path.join(scripts, "lib/ratingDataLock.mjs"), "export const withRatingDataLock = fn => fn();");
+  const child = `
+    import fs from "node:fs";
+    const { CASE, OUTPUT } = process.env;
+    const index = process.argv.indexOf("--out");
+    if (index >= 0 && CASE !== "missing") {
+      const file = process.argv[index + 1];
+      fs.writeFileSync(file, CASE === "different" ? OUTPUT.replace("1", "2") : OUTPUT, { mode: 0o600 });
+      fs.chmodSync(file, 0o640);
+      if (CASE === "linked") fs.linkSync(file, file + ".link");
+    }
+    process.stdout.write(OUTPUT);
+    process.stderr.write("warning");
+    process.exitCode = CASE === "failed" ? 1 : 0;
+  `;
+  for (const file of ["game_result_rating_worker.mjs", "community_monthly_worker.mjs"]) {
+    fs.writeFileSync(path.join(scripts, file), child);
+  }
+  for (const kind of ["same", "failed", "invalid", "negative", "missing", "different", "linked", "monthly"]) {
+    const dir = path.join(root, kind);
+    const output = kind === "invalid" ? "{" : JSON.stringify({ ok: kind !== "negative", count: 1 });
+    const result = spawnSync(process.execPath, [
+      path.join(scripts, "run_rating_worker_147.mjs"),
+      kind === "monthly" ? "--monthly-only" : "--game-results-only",
+    ], { encoding: "utf8", env: {
+      CASE: kind, OUTPUT: output, RATING_WORKER_RUNTIME_DIR: dir,
+      RATING_WORKER_ENV_FILE: path.join(root, "absent"), MONGODB_URI: "unused",
+      GAME_RESULT_RATING_WORKER_ENABLED: "true", COMMUNITY_MONTHLY_WORKER_ENABLED: "true",
+    } });
+    assert.equal(result.status, ["invalid", "failed", "negative"].includes(kind) ? 1 : 0, kind + result.stderr);
+    const runs = path.join(dir, "runs");
+    const day = path.join(runs, fs.readdirSync(runs)[0]);
+    const log = path.join(day, fs.readdirSync(day).find(name => name.endsWith(".stderr")));
+    assert.match(fs.readFileSync(log, "utf8"), /warning/);
+    const stdout = log.slice(0, -".stderr".length);
+    const report = stdout.slice(0, -".stdout".length);
+    if (!["linked", "missing", "monthly"].includes(kind)) {
+      assert.equal(fs.statSync(report).mode & 0o777, 0o600, kind);
+    }
+    if (kind === "same") {
+      assert.equal(fs.existsSync(stdout), false);
+      assert.equal(fs.readFileSync(report, "utf8"), output);
+      assert.deepEqual(JSON.parse(result.stdout).gameResults, JSON.parse(output));
+    } else {
+      assert.equal(fs.readFileSync(stdout, "utf8"), output, kind);
+      assert.equal(fs.statSync(stdout).mode & 0o777, 0o600);
+    }
+  }
+});

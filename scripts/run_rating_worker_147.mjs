@@ -62,22 +62,41 @@ function runNode(args, env, outPath, lockFd) {
     timeoutMs,
     lockFd,
   });
-  fs.writeFileSync(outPath, result.stdout || "", { mode: 0o600 });
-  if (result.stderr) fs.writeFileSync(`${outPath}.stderr`, result.stderr, { mode: 0o600 });
-  if (result.error?.code === "ETIMEDOUT") {
-    throw new Error(`Child timed out after ${timeoutMs}ms; stdout=${outPath}; stderr=${outPath}.stderr`);
+  const stdout = result.stdout || "";
+  const outIndex = args.indexOf("--out");
+  const reportPath = outIndex >= 0 ? args[outIndex + 1] : null;
+  let duplicate = false;
+  try {
+    if (result.stderr) fs.writeFileSync(`${outPath}.stderr`, result.stderr, { mode: 0o600 });
+    let reportSize = null;
+    if (reportPath && outPath === `${reportPath}.stdout` && fs.existsSync(reportPath)) {
+      const file = fs.lstatSync(reportPath);
+      if (file.isFile() && file.nlink === 1) {
+        fs.chmodSync(reportPath, 0o600);
+        reportSize = file.size;
+      }
+    }
+    if (result.error?.code === "ETIMEDOUT") {
+      throw new Error(`Child timed out after ${timeoutMs}ms; stdout=${outPath}; stderr=${outPath}.stderr`);
+    }
+    if (result.error) {
+      throw new Error(`Child spawn failed: ${result.error.message}; stdout=${outPath}; stderr=${outPath}.stderr`);
+    }
+    if (result.status !== 0 || result.signal) {
+      throw new Error(`Child exited ${result.status} signal=${result.signal || "none"}; stdout=${outPath}; stderr=${outPath}.stderr`);
+    }
+    const report = stdout ? JSON.parse(stdout) : null;
+    if (report?.ok === true && reportSize === Buffer.byteLength(stdout)) {
+      try {
+        duplicate = fs.readFileSync(reportPath).equals(Buffer.from(stdout));
+      } catch {
+        // Keep stdout if the saved report cannot be verified.
+      }
+    }
+    return report;
+  } finally {
+    if (!duplicate) fs.writeFileSync(outPath, stdout, { mode: 0o600 });
   }
-  if (result.error) {
-    throw new Error(`Child spawn failed: ${result.error.message}; stdout=${outPath}; stderr=${outPath}.stderr`);
-  }
-  if (result.status !== 0) {
-    throw new Error(`Child exited ${result.status} signal=${result.signal || "none"}; stdout=${outPath}; stderr=${outPath}.stderr`);
-  }
-  const reportPath = outPath.endsWith(".stdout") ? outPath.slice(0, -".stdout".length) : null;
-  [outPath, `${outPath}.stderr`, reportPath]
-    .filter((target) => target && fs.existsSync(target))
-    .forEach((target) => fs.chmodSync(target, 0o600));
-  return result.stdout ? JSON.parse(result.stdout) : null;
 }
 
 function compactVisitReport(report) {

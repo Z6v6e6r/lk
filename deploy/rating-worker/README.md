@@ -296,3 +296,11 @@ hold the personal-rating lock. Keep both paths distinct.
 See `docs/COMMUNITY_RATING_RECALCULATION.md` for the coordinated worker/helper
 rollout and guarded rollback. Updating a cron wrapper without its matching worker
 is unsafe: only the worker now acquires the data lock before canonical writes.
+
+### Saved reports on 147
+
+The runner keeps the private JSON file written via `--out`. It omits the
+corresponding `.json.stdout` only after a successful exit, `ok: true`, and a
+byte-for-byte match against a regular, single-link report. Failures, differing
+output and stdout-only jobs retain stdout. Nonempty stderr still goes to
+`.json.stdout.stderr`. This does not prune historical files or change cron.
