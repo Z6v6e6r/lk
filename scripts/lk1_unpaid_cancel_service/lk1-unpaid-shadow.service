@@ -1,0 +1,23 @@
+[Unit]
+Description=LK1 unpaid booking observations (one SHADOW page only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=lk1-shadow
+Group=lk1-shadow
+StateDirectory=padlhub-lk1-unpaid-shadow
+StateDirectoryMode=0700
+WorkingDirectory=/opt/padlhub-lk1-unpaid-shadow/current
+Environment=LK1_UNPAID_CANCEL_MODE=SHADOW
+EnvironmentFile=/etc/padlhub/lk1-unpaid-shadow.env
+LoadCredential=viva-token:/etc/padlhub/lk1-shadow.token
+ExecStart=/usr/local/bin/node scripts/lk1_unpaid_cancel_service/shadow_147.mjs
+Restart=no
+TimeoutStartSec=30min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
