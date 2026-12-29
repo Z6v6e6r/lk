@@ -36,10 +36,10 @@ const MONTHS_PREPOSITIONAL: Record<string, string> = {
   сентябрь: "сентябре", октябрь: "октябре", ноябрь: "ноябре", декабрь: "декабре",
 };
 
-function PointsWithIcon({ value, showPlus = false }: { value: number; showPlus?: boolean }) {
+function PointsWithIcon({ value }: { value: number }) {
   return (
     <span className="rating-points-value">
-      {value < 0 ? "−" : showPlus && value > 0 ? "+" : ""}
+      {value < 0 ? "−" : ""}
       <RankingPointsIcon />
       {formatNumber(Math.abs(value), 0, 3)}
     </span>
@@ -479,7 +479,7 @@ export function RatingBreakdownPage({
                       onClick={() => showTournament(step)}
                     >
                       <span>{step}</span>
-                      {milestone && <small><PointsWithIcon value={150} showPlus /></small>}
+                      {milestone && <small className="rating-points-value">+150<RankingPointsIcon /></small>}
                     </button>
                   );
                 })}
