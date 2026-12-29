@@ -1,4 +1,5 @@
 import { extractCommunityRatingFacts, extractCommunityRatingMemberSeeds, resolveCommunityRatingTournamentPostLinkId, type CommunityRatingFact } from "./facts.ts";
+import { monthlyPairPlaces } from "./pairPlaces.ts";
 import { calculateGamesScore } from "./calculations.ts";
 import { buildCommunityRatingAggregates } from "./aggregates.ts";
 import { assignLeagueResults } from "./league.ts";
@@ -143,7 +144,7 @@ export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs:
   const window = communityMonthWindow(periodTs);
   const updatedAt = new Date(nowTs).toISOString();
   const official = isTimeForFriendsLeague(community);
-  const pointsWindow = { fromTs: window.fromTs, untilTs: window.untilTs, invalidRows: 0, nonMembers: 0 };
+  const pointsWindow = { fromTs: window.fromTs, untilTs: window.untilTs, invalidRows: 0, nonMembers: 0, pairPlaces: monthlyPairPlaces };
   const posts = source.feedPosts.filter(p => p.kind === "TOURNAMENT" && p.communityId === communityId);
   const input = { ...source, games: [], visits: [], collectedAt: updatedAt, monthlyPoints: true, pointsWindow,
     feedPosts: official ? withLeagueStarts(posts) : posts };

@@ -203,7 +203,8 @@ interface RatingSetWithTeams {
   teams: RatingTeams;
 }
 
-interface TournamentStanding {
+export interface TournamentStanding {
+  totalPoints?: number;
   id: string | null;
   phone: string | null;
   name: string;
@@ -214,9 +215,17 @@ interface TournamentStanding {
   pointDiff: number;
 }
 
+interface MonthlyPointsWindow {
+  fromTs: number;
+  untilTs: number;
+  invalidRows: number;
+  nonMembers: number;
+  pairPlaces?: (tournament: Record<string, unknown>, rows: TournamentStanding[]) => Map<string, number> | null | undefined;
+}
+
 export interface ExtractCommunityRatingFactsParams {
   monthlyPoints?: boolean;
-  pointsWindow?: { fromTs: number; untilTs: number; invalidRows: number; nonMembers: number };
+  pointsWindow?: MonthlyPointsWindow;
   community: {
     id?: string | null;
     members?: unknown[] | null;
@@ -1211,7 +1220,7 @@ function resolveTournamentRows(tournament: Record<string, unknown>, strict = fal
   const standings = toArray(tournament.standings);
   if (standings.length > 0) {
     return standings
-      .map((item, index) => {
+      .map((item, index): TournamentStanding | null => {
         if (!isRecord(item)) {
           if (strict && diagnostics) diagnostics.invalidRows++;
           return null;
@@ -1242,6 +1251,7 @@ function resolveTournamentRows(tournament: Record<string, unknown>, strict = fal
           wins: pickNumber(item, ["wins", "matchesWon"]) ?? 0,
           pointsFor,
           pointsAgainst,
+          totalPoints: pickNumber(item, ["tournamentPoints", "totalPoints"]) ?? pointsFor,
           pointDiff: strict ? pointsFor - pointsAgainst : pickNumber(item, ["pointDiff", "pointsDiff", "delta", "deltaTotal"]) ?? (pointsFor - pointsAgainst),
         };
       })
@@ -1391,7 +1401,7 @@ function resolveTournamentStartTimestamp(post: Record<string, unknown>, tourname
 
 function extractTournamentFacts(input: {
   monthlyPoints?: boolean;
-  pointsWindow?: { fromTs: number; untilTs: number; invalidRows: number; nonMembers: number };
+  pointsWindow?: MonthlyPointsWindow;
   communityId: string;
   post: Record<string, unknown>;
   tournament: Record<string, unknown>;
@@ -1424,6 +1434,26 @@ function extractTournamentFacts(input: {
     }) : resolveTournamentRows(input.tournament, input.monthlyPoints, window);
   const participantsCount = state?.players.length ?? finalTable?.rows.length ?? resolveTournamentParticipantsCount(input.tournament, rows);
   if (rows.length === 0 || participantsCount <= 0) return [];
+
+  // Determine podium places on the complete tournament before community
+  // membership, exclusions and league divisions remove individual players.
+  if (input.monthlyPoints && !input.fpr && window?.pairPlaces) {
+    const places = window.pairPlaces(input.tournament, rows);
+    if (places === null) {
+      window.invalidRows++;
+      return [];
+    }
+    if (places) {
+      for (const row of rows) {
+        const place = row.id && places.get(row.id);
+        if (!place) {
+          window.invalidRows++;
+          return [];
+        }
+        row.place = place;
+      }
+    }
+  }
 
   const officialFinish = state?.finishedAt ?? finalTable?.finishedAt;
   const occurredAtTs = officialFinish ? Date.parse(officialFinish) : resolveTournamentTimestamp(input.tournament, resolvePostTimestamp(input.post));
