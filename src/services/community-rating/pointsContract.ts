@@ -10,11 +10,12 @@ export interface LeagueGameResult {
   setsLost: number;
   gamesWonCount: number;
   gamesLostCount: number;
+  points?: number;
 }
 
 // Also embedded in the Node-RED reader. Keep this projection self-contained.
 // Older snapshots or incomplete lists still have a valid monthly score.
-export function projectGameResults(value: unknown, month: unknown, played: number): LeagueGameResult[] | undefined {
+export function projectGameResults(value: unknown, month: unknown, played: number, gamesScore: number): LeagueGameResult[] | undefined {
   if (!Array.isArray(value) || !played || value.length !== played || typeof month !== "string") return;
   const results: LeagueGameResult[] = [];
   for (const item of value) {
@@ -24,6 +25,14 @@ export function projectGameResults(value: unknown, month: unknown, played: numbe
       || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date
       || ![setsWon, setsLost, gamesWonCount, gamesLostCount].every(n => Number.isSafeInteger(n) && n >= 0)) return;
     results.push({ date, setsWon, setsLost, gamesWonCount, gamesLostCount });
+  }
+  // Keep old scorelines readable. Show contributions only as a complete, reconciled set.
+  const thousandths = (n: number) => Math.round(n * 1000);
+  const validScore = (n: number) => Number.isFinite(n) && Number.isSafeInteger(thousandths(n))
+    && thousandths(n) / 1000 === n;
+  if (validScore(gamesScore) && value.every(item => validScore(item.points))
+    && value.reduce((sum, item) => sum + thousandths(item.points), 0) === thousandths(gamesScore)) {
+    results.forEach((result, i) => { result.points = value[i].points; });
   }
   return results;
 }

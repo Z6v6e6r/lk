@@ -1179,7 +1179,7 @@ function extractCommunityRanking(payload: unknown): CommunityRankingResponse | n
   const leagueGames = Array.isArray(payload.leagueGames)
     ? payload.leagueGames.map((row, i) => {
         const item = normalizeCommunityRatingItem(row, i, communityId);
-        if (item && isRecord(row)) item.gameResults = projectGameResults(row.gameResults, payload.month, item.gamesPlayed);
+        if (item && isRecord(row)) item.gameResults = projectGameResults(row.gameResults, payload.month, item.gamesPlayed, item.gamesScore);
         return item;
       })
       .filter((row): row is CommunityRatingItem => !!row?.playerId && row.gamesPlayed > 0)

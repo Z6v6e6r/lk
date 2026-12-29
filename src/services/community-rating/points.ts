@@ -1,4 +1,5 @@
 import { extractCommunityRatingFacts, extractCommunityRatingMemberSeeds, resolveCommunityRatingTournamentPostLinkId, type CommunityRatingFact } from "./facts.ts";
+import { calculateGamesScore } from "./calculations.ts";
 import { buildCommunityRatingAggregates } from "./aggregates.ts";
 import { assignLeagueResults } from "./league.ts";
 import { isTimeForFriendsLeague, readTimeForFriendsLeagueExercise, TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, TIME_FOR_FRIENDS_LEAGUE_TITLE } from "./timeForFriendsLeague.ts";
@@ -104,24 +105,33 @@ function leagueGamesForMonth(source: CommunityRatingSourceData, communityId: str
   const facts = extractCommunityRatingFacts({ ...source, feedPosts, visits: [], tournaments: [], monthlyPoints: true, collectedAt: updatedAt })
     .filter(f => f.eventType === "game" && f.playerId && f.occurredAtTs >= window.fromTs
       && f.occurredAtTs < window.untilTs && f.occurredAtTs <= nowTs);
-  const resultsByPlayer = new Map<string, LeagueGameResult[]>();
+  const byPlayer = new Map<string, Extract<CommunityRatingFact, { eventType: "game" }>[]>();
   for (const fact of [...facts].sort((a, b) => a.occurredAtTs - b.occurredAtTs)) {
     if (fact.eventType !== "game") continue;
-    const { setsWon, setsLost, gamesWonCount, gamesLostCount } = fact.metrics;
-    const results = resultsByPlayer.get(fact.playerKey) ?? [];
-    results.push({
-      date: new Date(fact.occurredAtTs + 10800000).toISOString().slice(0, 10),
-      setsWon, setsLost, gamesWonCount, gamesLostCount,
-    });
-    resultsByPlayer.set(fact.playerKey, results);
+    const playerGames = byPlayer.get(fact.playerKey) ?? [];
+    playerGames.push(fact);
+    byPlayer.set(fact.playerKey, playerGames);
   }
   return buildCommunityRatingAggregates({ communityId, facts, period: "all", nowTs, updatedAt })
     .map(row => {
       const { playerName, avatarUrl } = publicRankingRow(row);
+      const gameResults = byPlayer.get(row.playerKey)?.map((fact): LeagueGameResult => {
+        const { setsWon, setsLost, gamesWonCount, gamesLostCount } = fact.metrics;
+        // The same monthly reliability factor applies to every match, including the first.
+        const { gamesScore: points } = calculateGamesScore({
+          ...fact.metrics,
+          levelDelta: Number.isFinite(fact.ratingDelta) ? fact.ratingDelta : fact.metrics.levelDelta,
+          gamesPlayed: row.gamesPlayed,
+        });
+        return {
+          date: new Date(fact.occurredAtTs + 10800000).toISOString().slice(0, 10),
+          setsWon, setsLost, gamesWonCount, gamesLostCount, points,
+        };
+      });
       return {
         playerId: row.playerId, playerName, avatarUrl,
         gamesPlayed: row.gamesPlayed, gamesWon: row.gamesWon, gamesLost: row.gamesLost,
-        gamesScore: row.gamesScore, gameResults: resultsByPlayer.get(row.playerKey),
+        gamesScore: row.gamesScore, gameResults,
       };
     });
 }

@@ -94,7 +94,7 @@ const snapshot = msg._pointsMonth
     ...(msg._includeLeagueGames && Array.isArray(snapshot.leagueGames) ? {
       leagueGames: snapshot.leagueGames.map(({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore, gameResults }) => ({
         playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore,
-        gameResults: projectGameResults(gameResults, msg._pointsMonth, gamesPlayed)
+        gameResults: projectGameResults(gameResults, msg._pointsMonth, gamesPlayed, gamesScore)
       }))
     } : {}),`);
   const normalizer = "const normalizePeriod = (value) =>";

@@ -39,7 +39,7 @@ const row={playerId:"a",playerName:"Test",rank:1,overallScore:490,tournamentScor
   monthlyPoints:{bonus:0,wins:1,privateField:"hidden",results:[{start:POINTS_START,points:490,counted:true,diff:40,place:1}]}};
 const result = {date:"2027-01-01",setsWon:2,setsLost:1,gamesWonCount:13,gamesLostCount:10};
 const game = {playerId:"g",playerName:"G",gamesPlayed:1,gamesScore:5,privateField:"hidden",
-  gameResults:[{...result,gameId:"hidden",phone:"hidden"}]};
+  gameResults:[{...result,points:5,gameId:"hidden",phone:"hidden",ratingDelta:0.02}]};
 const snapshot={leagueGames:[game],period:"month:2027-01",month:"2027-01",communityId:"club",calculationVersion:POINTS_VERSION,
   rows:[row],leagueTables:[],tab:"overall",updatedAtTs:POINTS_START,updatedAt:new Date(POINTS_START).toISOString()};
 const club={id:"club",visibility:"OPEN",members:[{id:"a"}]};
@@ -109,7 +109,17 @@ test("month selection keeps the existing ACL and rejects wrong periods, prewarm 
   assert.equal(response({...closed,communityId:"other"}).statusCode,503);
   assert.equal(response(closed).payload.leagueGames[0].gamesScore,5);
   assert.equal(response(closed).payload.leagueGames[0].privateField,undefined);
-  assert.deepEqual(structuredClone(response(closed).payload.leagueGames[0].gameResults), [result]);
+  assert.deepEqual(structuredClone(response(closed).payload.leagueGames[0].gameResults), [{...result,points:5}]);
+  const readResults = (gameResults, gamesScore=5) => structuredClone(response({...closed,leagueGames:[
+    {...game,gamesPlayed:gameResults.length,gamesScore,gameResults},
+  ]}).payload.leagueGames[0].gameResults);
+  for (const points of [undefined, null, "5", NaN, Infinity, {phone:"hidden"}, 6, 5.0001]) {
+    assert.deepEqual(readResults([{...result,points}]),[result]);
+  }
+  assert.deepEqual(readResults([{...result,points:5},result]),[result,result]);
+  const valid = [7.7,-2.7,0].map(points=>({...result,points}));
+  assert.deepEqual(readResults(valid),valid);
+  assert.deepEqual(readResults(valid,4),[result,result,result]);
   for (const gameResults of [undefined, [], [null], [result,result], [{...result,date:"2027-02-01"}],
     [{...result,date:"2027-01-32"}], [{...result,setsLost:-1}], [{...result,setsWon:{phone:"hidden"}}]]) {
     const item = response({...closed,leagueGames:[{...game,gameResults}]}).payload.leagueGames[0];

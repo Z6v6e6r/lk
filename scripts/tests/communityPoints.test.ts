@@ -240,10 +240,10 @@ test("official game points use confirmed games in the selected month and exact I
   assert.deepEqual(rows.map(r=>r.playerId).sort(),["b","c","d"]);
   assert.equal(rows.find(r=>r.playerId==="b")?.gamesWon,1);
   assert.equal(rows.find(r=>r.playerId==="c")?.gamesLost,1);
-  const win = {date:"2027-01-02",setsWon:1,setsLost:0,gamesWonCount:6,gamesLostCount:1};
+  const win = {date:"2027-01-02",setsWon:1,setsLost:0,gamesWonCount:6,gamesLostCount:1,points:12.6};
   assert.deepEqual(rows.find(r=>r.playerId==="b")?.gameResults,[win]);
   assert.deepEqual(rows.find(r=>r.playerId==="c")?.gameResults,[
-    {date:"2027-01-02",setsWon:0,setsLost:1,gamesWonCount:1,gamesLostCount:6},
+    {date:"2027-01-02",setsWon:0,setsLost:1,gamesWonCount:1,gamesLostCount:6,points:-2.7},
   ]);
   const sameDay = buildPointsSnapshot({...data, games:[game,{...game,id:"g2"}],
     feedPosts:[...data.feedPosts,{...post,id:"second",relatedGameId:"g2"}]},now,now);
@@ -255,4 +255,33 @@ test("official game points use confirmed games in the selected month and exact I
   game.metadata.matchResult.status="DISPUTED";
   assert.deepEqual(read(),[]);
   assert.equal(buildPointsSnapshot(source, now, now).leagueGames,undefined);
+});
+
+test("league game contributions use the player's final monthly factor, including level changes", () => {
+  const id = "community_1784208972440_друзья-селигерская";
+  const source = fixture();
+  for (const [count, factor] of [[1,0.6],[2,0.6],[3,0.8],[5,0.8],[6,1],[7,1]]) {
+    const games = Array.from({length:count}, (_,i) => ({
+      id:"match-"+i, participants:members, booking:{timeToIso:new Date(now-i*60000).toISOString()},
+      metadata:{
+        teamSlots:["a","b","c","d"],
+        matchResult:{
+          status:"CONFIRMED", sets:[{left:6,right:1}],
+          ratingImpact:[{playerId:"a",delta:i===0 ? 0.023 : 0},{playerId:"c",delta:0.045}],
+        },
+      },
+    }));
+    const data = {...source,community:{...source.community,id,communityType:"LEAGUE",
+      typeSettings:TIME_FOR_FRIENDS_LEAGUE_SETTINGS},games,
+      feedPosts:games.map(g=>({id:g.id,kind:"GAME",communityId:id,relatedGameId:g.id}))};
+    const rows = buildPointsSnapshot(data,now,now).leagueGames!;
+    const winner = rows.find(row=>row.playerId==="a")!;
+    assert.equal(winner.gameResults?.at(-1)?.points, Math.round(23.3*factor*1000)/1000);
+    assert.equal(rows.find(row=>row.playerId==="c")?.gameResults?.[0].points,0);
+    for (const row of rows) {
+      assert.equal(row.gameResults?.length,count);
+      assert.equal(row.gameResults?.reduce((sum,r)=>sum+Math.round(r.points!*1000),0),Math.round(row.gamesScore*1000));
+      assert.ok(row.gameResults?.every(r=>!("levelDelta" in r) && !("ratingDelta" in r)));
+    }
+  }
 });

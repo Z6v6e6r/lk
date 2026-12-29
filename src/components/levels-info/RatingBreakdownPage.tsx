@@ -512,17 +512,18 @@ export function RatingBreakdownPage({
                       </tr>
                     </thead>
                     <tbody>
-                      {metrics.gameResults.map((game, i) => {
-                        const diff = game.setsWon - game.setsLost || game.gamesWonCount - game.gamesLostCount;
-                        return (
-                          <tr key={i}>
-                            <td>{day.format(new Date(game.date))}</td>
-                            <td>{game.setsWon}:{game.setsLost}</td>
-                            <td>{game.gamesWonCount}:{game.gamesLostCount}</td>
-                            <td>{diff > 0 ? "Победа" : diff < 0 ? "Поражение" : "Ничья"}</td>
-                          </tr>
-                        );
-                      })}
+                      {metrics.gameResults.map((game, i) => (
+                        <tr key={i}>
+                          <td>{day.format(new Date(game.date))}</td>
+                          <td>{game.setsWon}:{game.setsLost}</td>
+                          <td>{game.gamesWonCount}:{game.gamesLostCount}</td>
+                          <td>
+                            {game.points == null
+                              ? <span aria-label="Очки за эту игру недоступны">—</span>
+                              : <strong><PointsWithIcon value={game.points} /></strong>}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </>
                 ) : (
@@ -551,8 +552,12 @@ export function RatingBreakdownPage({
               </>
             )}
             {showGames && (
-              <p>За игры считаем очки сразу за месяц. Учитываем победы, выигранные сеты и геймы, разницу геймов и изменение уровня.
-                За 1–2 подтверждённые игры берём 60% очков, за 3–5 — 80%, с шестой — 100%.</p>
+              <>
+                <p>За победу в игре даём 10 очков, за выигранный сет — 3, за выигранный гейм — 0,5.
+                  Прибавляем разницу геймов и изменение уровня, умноженное на 100.</p>
+                <p>В итог каждой игры входит 60% очков при 1–2 подтверждённых играх за месяц,
+                  80% при 3–5 и 100% при 6 и более. При переходе на новый процент пересчитываем все игры месяца.</p>
+              </>
             )}
           </details>
         )}
