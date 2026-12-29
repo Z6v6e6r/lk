@@ -861,6 +861,41 @@
   font-weight: 800;
 }
 
+.rating-league-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rating-league-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 72px;
+  background: rgba(135, 102, 235, 0.04);
+  color: #1f1e20;
+  font: 700 18px/1 "RF Dewi", "Inter Display", sans-serif;
+  white-space: nowrap;
+}
+
+.rating-league-score > svg {
+  width: 16px;
+  height: 20px;
+  color: #8766eb;
+}
+
+.rating-league-score.is-current {
+  background: #8766eb;
+  color: #fafafa;
+}
+
+.rating-league-score.is-current > svg {
+  color: inherit;
+}
+
 .rating-points-layout {
   font: 400 14px/1.35 "Inter Display", Inter, sans-serif;
 }

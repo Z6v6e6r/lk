@@ -1,4 +1,5 @@
 import { LEAGUE_TABS, PARTICIPATION_STEPS, participationOrder, participationStatus } from "../cabinet/community-feed/communityRankingModel";
+import { RankingPointsIcon } from "../cabinet/community-feed/RankingPointsIcon";
 import { POINTS_VERSION } from "../../services/community-rating/pointsContract";
 import { useMemo, useRef, useState } from "react";
 import type { RatingBreakdownDefaultTab, RatingBreakdownPayload } from "../../types/levelsInfoOverlay";
@@ -319,12 +320,11 @@ export function RatingBreakdownPage({
 
   const leaguePeriod = payload.leaguePeriodLabel;
   const leagueTitle = LEAGUE_TABS.find(tab => tab.id === payload.openedFromTab)?.label;
-  const showLeagueGames = leaguePeriod && payload.openedFromTab !== "tournaments";
   const detailedPoints = payload.calculationVersion === POINTS_VERSION && metrics.monthlyPoints;
   if (leaguePeriod || detailedPoints) {
     const { wins, results, bonus } = detailedPoints || { wins: 0, results: [], bonus: 0 };
     const showResults = results.length > 0 && payload.openedFromTab !== "games";
-    const format = (n: number) => n.toLocaleString("ru-RU", { maximumFractionDigits: 3 });
+    const score = metrics.overallScore.toLocaleString("ru-RU", { maximumFractionDigits: 3 });
     const participations = participationOrder(results);
     const showParticipation = payload.calculationVersion === POINTS_VERSION && payload.openedFromTab !== "games";
     const showTournament = (step: number) => {
@@ -342,14 +342,21 @@ export function RatingBreakdownPage({
         </header>
         <section className="rating-breakdown-card">
           <h2 className="rating-breakdown-card-title">{payload.player.name} · {payload.player.rank} место</h2>
-          {leaguePeriod && <p>{leaguePeriod}</p>}
-          <strong className="rating-points-total">{format(metrics.overallScore)} очк.</strong>
-          {leaguePeriod && payload.openedFromTab === "overall" && (
-            <p>Лиги {format(metrics.tournamentScore)} + игры {format(metrics.gamesScore)} = {format(metrics.overallScore)}</p>
+          {leaguePeriod ? (
+            <div className="rating-league-summary">
+              <span>{leaguePeriod}</span>
+              <strong className={`rating-league-score${payload.player.isCurrentUser ? " is-current" : ""}`} aria-label={`Очки: ${score}`}>
+                <RankingPointsIcon />
+                {score}
+              </strong>
+            </div>
+          ) : (
+            <strong className="rating-points-total">{score} очк.</strong>
           )}
-          {showLeagueGames && <p>Игр сыграно {metrics.gamesPlayed} · Побед {metrics.gamesWon} · Поражений {metrics.gamesLost}</p>}
-          {leaguePeriod && !showResults && payload.openedFromTab !== "games" && <p>Турниров сыграно {metrics.tournamentsPlayed}</p>}
-          {showResults && <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>}
+          {leaguePeriod && payload.openedFromTab === "games" && (
+            <p>Игр сыграно {metrics.gamesPlayed} · Побед {metrics.gamesWon} · Поражений {metrics.gamesLost}</p>
+          )}
+          {!leaguePeriod && showResults && <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>}
           {showParticipation && (
             <div className="rating-participation">
               <div className="rating-participation-summary">
@@ -385,7 +392,7 @@ export function RatingBreakdownPage({
         {showResults && <>
         <section className="rating-breakdown-card">
           <table ref={resultsTable} className="rating-points-table">
-            <caption>Результаты турниров</caption>
+            <caption>{leaguePeriod ? "Результаты лиг" : "Результаты турниров"}</caption>
             <thead>
               <tr>
                 <th scope="col">Дата</th>
