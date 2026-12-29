@@ -30,6 +30,20 @@ interface RatingBreakdownPageProps {
   payload: RatingBreakdownPayload;
 }
 
+const MONTHS_PREPOSITIONAL: Record<string, string> = {
+  январь: "январе", февраль: "феврале", март: "марте", апрель: "апреле",
+  май: "мае", июнь: "июне", июль: "июле", август: "августе",
+  сентябрь: "сентябре", октябрь: "октябре", ноябрь: "ноябре", декабрь: "декабре",
+};
+
+function SignedPoints({ value }: { value: number }) {
+  return (
+    <span className="rating-signed-points">
+      {value > 0 ? "+" : value < 0 ? "−" : ""}<RankingPointsIcon />{Math.abs(value)}
+    </span>
+  );
+}
+
 function roundTo(value: number, digits = 3): number {
   if (!Number.isFinite(value)) return 0;
   const factor = 10 ** digits;
@@ -332,6 +346,8 @@ export function RatingBreakdownPage({
     const score = metrics.overallScore.toLocaleString("ru-RU", { maximumFractionDigits: 3 });
     const participations = participationOrder(results);
     const showParticipation = payload.calculationVersion === POINTS_VERSION && payload.openedFromTab !== "games";
+    const month = leaguePeriod && MONTHS_PREPOSITIONAL[leaguePeriod.split(/\s/)[0].toLowerCase()];
+    const participationTitle = month ? `Лиги в ${month}` : "Участия за месяц";
     const showTournament = (step: number) => {
       const row = resultsCard.current?.querySelector<HTMLTableRowElement>(`[data-participation="${step}"]`);
       const group = row?.closest("details");
@@ -360,7 +376,7 @@ export function RatingBreakdownPage({
               <td>{day.format(r.start)}</td>
               <td>{r.place}</td>
               <td>150</td>
-              <td>{r.diff > 0 ? "+" : r.diff < 0 ? "−" : ""}{Math.abs(r.diff)}</td>
+              <td><SignedPoints value={r.diff} /></td>
               <td>{r.points - r.diff - 150}</td>
               <td>{counted ? <strong>{r.points}</strong> : <s>{r.points}</s>}</td>
             </tr>
@@ -436,13 +452,13 @@ export function RatingBreakdownPage({
           {showParticipation && (
             <div className="rating-participation">
               <div className="rating-participation-summary">
-                <strong>{leaguePeriod ? "Участия" : `Бонус за участие +${bonus}`}</strong>
+                <strong>{leaguePeriod ? participationTitle : `Бонус за участие +${bonus}`}</strong>
                 <span>{participationStatus(results.length)}</span>
               </div>
               <div
                 className={`rating-participation-track${results.length < 4 ? " is-below-bonus" : ""}`}
                 role="group"
-                aria-label="Участия за месяц"
+                aria-label={participationTitle}
               >
                 {PARTICIPATION_STEPS.map(step => {
                   const played = step <= results.length;
@@ -457,7 +473,7 @@ export function RatingBreakdownPage({
                       onClick={() => showTournament(step)}
                     >
                       <span>{step}</span>
-                      {milestone && <small><RankingPointsIcon />+150</small>}
+                      {milestone && <small><SignedPoints value={150} /></small>}
                     </button>
                   );
                 })}

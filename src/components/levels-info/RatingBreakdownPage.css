@@ -1130,6 +1130,7 @@
   display: grid;
   justify-items: center;
   align-items: center;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 40px 16px;
   padding: 0;
   border: 0;
@@ -1204,15 +1205,20 @@
 }
 
 .rating-participation-step > small {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  white-space: nowrap;
   font-size: 12px;
   line-height: 1;
 }
 
-.rating-participation-step > small svg {
+.rating-signed-points {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.14em;
+  white-space: nowrap;
+}
+
+.rating-signed-points svg {
+  width: 0.82em;
+  height: 1em;
   color: #8766eb;
 }
 
