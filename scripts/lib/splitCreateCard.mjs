@@ -12,6 +12,8 @@ export function createCardIntent(msg, ctx, decision, id) {
     || decision.benefit?.finalPriceMinor !== 0 || !id) return null;
   const text = x => typeof x === 'string' ? x : null;
   const rating = draft.ratingRangePrecise;
+  const settings = { payMode: 'split', isPrivate: draft.isPrivate, ratingGame: draft.ratingGame,
+    minRating: text(draft.minRating), maxRating: text(draft.maxRating) };
   const selection = draft.communityAutoPublish;
   const selected = selection?.selectedCommunityIds;
   const meta = {
@@ -26,6 +28,19 @@ export function createCardIntent(msg, ctx, decision, id) {
       if (typeof rating[k] !== 'string' && !Number.isFinite(rating[k])) return null;
       meta.ratingRangePrecise[k] = rating[k];
     }
+    // Some CREATE cards encode one whole grade as its LK1 numeric preset in
+    // *Grade and repeat the plain letter in *Level and *Label. Preserve all
+    // four quarters before sealing the receipt. Never infer from a score alone.
+    if (draft.ratingGame && typeof rating.minGrade === 'number' && rating.minGrade === rating.maxGrade) {
+      const preset = new Map([[2, 'D'], [2.5, 'D+'], [3, 'C'], [3.5, 'C+'], [4.2, 'B'], [5, 'B+'], [6, 'A']]);
+      const grade = preset.get(rating.minGrade);
+      if (grade && [rating.minLevel, rating.maxLevel, rating.minLabel, rating.maxLabel].every(v => v === grade)
+        && [draft.minRating, draft.maxRating].every(v => v == null || v === grade || v === rating.minGrade)) {
+        settings.minRating = settings.maxRating = grade;
+        // Keep the whole-grade labels so a card at the size limit still fits.
+        Object.assign(meta.ratingRangePrecise, { minGrade: grade, minLevel: 1, maxGrade: grade, maxLevel: 4 });
+      }
+    }
   }
   if (selection) {
     if (!Array.isArray(selected) || selected.some(k => !text(k)) || !Array.isArray(selection.communities)) return null;
@@ -36,8 +51,7 @@ export function createCardIntent(msg, ctx, decision, id) {
         postId: null, status: 'PENDING', error: null })) };
     meta.communityAutoPublishDev = meta.communityAutoPublish;
   }
-  const intent = { id, meta, settings: { payMode: 'split', isPrivate: draft.isPrivate,
-    ratingGame: draft.ratingGame, minRating: text(draft.minRating), maxRating: text(draft.maxRating) },
+  const intent = { id, meta, settings,
     display: ctx.cardProfile,
     slotId: text(draft.slotId), studioName: text(body.studioName), roomName: text(body.roomName) };
   return JSON.stringify(intent).length <= 12000 ? intent : null;
