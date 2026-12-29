@@ -85,21 +85,15 @@ function formatSignedNumber(value: number) {
   return "0";
 }
 
-function formatUnsignedNumber(value: number) {
-  const formatter = new Intl.NumberFormat("ru-RU", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 3,
-  });
+const leaguePointsFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+const scoreFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
 
-  if (!Number.isFinite(value)) return "0";
-  return formatter.format(value);
-}
-
-function getRowScoreValue(row: CommunityRankingRowModel, activeType: CommunityRankingTypeId) {
+function getRowScoreValue(row: CommunityRankingRowModel, activeType: CommunityRankingTypeId, officialLeague: boolean) {
   if (activeType === "dynamics") return formatSignedNumber(row.ratingDeltaSum);
-  if (activeType === "games") return formatUnsignedNumber(row.gamesScore);
-  if (activeType === "tournaments") return formatUnsignedNumber(row.tournamentScore);
-  return formatUnsignedNumber(row.overallScore);
+  const score = activeType === "games" ? row.gamesScore
+    : activeType === "tournaments" ? row.tournamentScore : row.overallScore;
+  if (!Number.isFinite(score) || (officialLeague && Math.abs(score) < 0.5)) return "0";
+  return (officialLeague ? leaguePointsFormat : scoreFormat).format(score);
 }
 
 function normalizePhone(value: string | null | undefined) {
@@ -334,6 +328,7 @@ export function CommunityRankingScreen({
   function renderCard(row: CommunityRankingRowModel, index: number, sticky = false) {
     const isCurrentUser = isCurrentUserRow(row);
     const isLeader = row.rank === 1;
+    const scoreLabel = getRowScoreValue(row, activeType, officialLeague);
     const showParticipation = monthlyPoints && (activeType === "overall" || activeType === "tournaments");
     const count = row.monthlyPoints?.results.length ?? 0;
     const participationLabel = showParticipation
@@ -382,7 +377,7 @@ export function CommunityRankingScreen({
           <button
             type="button"
             className={`community-ranking-games-pill community-ranking-games-pill-button${isDynamics ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${dynamicsTone}` : ""}`}
-            aria-label={`Открыть разбор рейтинга игрока ${row.name}, место ${row.rank}, очки ${getRowScoreValue(row, activeType)}${!officialLeague && activeType === "overall" && (row.lastRatingDelta ?? 0) !== 0
+            aria-label={`Открыть разбор рейтинга игрока ${row.name}, место ${row.rank}, очки ${scoreLabel}${!officialLeague && activeType === "overall" && (row.lastRatingDelta ?? 0) !== 0
               ? `, последнее изменение рейтинга ${formatSignedNumber(row.lastRatingDelta ?? 0)}`
               : ""}${participationLabel}`}
             onClick={() => onOpenRatingBreakdown?.(row, "score")}
@@ -397,7 +392,7 @@ export function CommunityRankingScreen({
               monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
             )}
             <span className={`community-ranking-games-pill-value${isDynamics ? " community-ranking-games-pill-value--dynamics" : ""}`}>
-              {getRowScoreValue(row, activeType)}
+              {scoreLabel}
             </span>
             {lastRatingTone && lastRatingTone !== "neutral" && (
               <span
