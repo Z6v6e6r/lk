@@ -12,6 +12,7 @@ import { TIME_FOR_FRIENDS_LEAGUE_TITLE } from "../../../services/community-ratin
 import { getCommunityRatingMonthLabel } from "./useCommunityRatingMonth";
 import type { CommunityRatingPeriod, CommunityRecord } from "../../../utils/communityApi";
 import { CommunityBottomNav } from "./CommunityBottomNav";
+import gameBackIcon from "../../games/schedule/game-schedule-back.svg";
 import { CommunityHeader } from "./CommunityHeader";
 import { CommunitySecondaryNav, type CommunitySecondaryNavItemId } from "./CommunitySecondaryNav";
 import { AvatarImageOrInitials } from "./AvatarImageOrInitials";
@@ -128,20 +129,6 @@ function RankingSearchIcon() {
       />
       <path d="M8.75 8.75L6.5625 6.5625" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
     </svg>
-  );
-}
-
-const winPlural = new Intl.PluralRules("ru");
-
-function RankingScoreWithWins({ wins, children }: { wins?: number; children: ReactNode }) {
-  if (wins == null) return children;
-  const plural = winPlural.select(wins);
-  const label = plural === "one" ? "победа" : plural === "few" ? "победы" : "побед";
-  return (
-    <div className="community-ranking-score-with-wins">
-      {children}
-      <span>{wins} {label}</span>
-    </div>
   );
 }
 
@@ -358,7 +345,7 @@ export function CommunityRankingScreen({
       <div className="community-feed-screen-glow" aria-hidden="true" />
 
       <div className="community-ranking-top-stack">
-        <CommunityHeader community={community} onOpenMenu={onOpenMenu} onClose={onClose} />
+        <CommunityHeader community={community} onOpenMenu={onOpenMenu} onClose={onClose} backIconSrc={gameBackIcon} />
 
         <CommunitySecondaryNav activeItem="ranking" onSelect={onSelectSectionNav} />
 
@@ -498,38 +485,36 @@ export function CommunityRankingScreen({
                           </div>
                         </div>
 
-                        <RankingScoreWithWins wins={row.monthlyPoints?.wins}>
-                          <button
-                            type="button"
-                            className={`community-ranking-games-pill community-ranking-games-pill-button${isDynamics ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${dynamicsTone}` : ""}`}
-                            aria-label={`Открыть разбор рейтинга игрока ${row.name}${activeType === "overall" && (row.lastRatingDelta ?? 0) !== 0
-                              ? `, последнее изменение рейтинга ${formatSignedNumber(row.lastRatingDelta ?? 0)}`
-                              : ""}`}
-                            onClick={() => handleOpenRatingBreakdown(row, "score")}
-                          >
-                            {isDynamics ? (
-                              dynamicsTone === "positive" ? (
-                                <RankingDeltaArrowIcon direction="up" />
-                              ) : dynamicsTone === "negative" ? (
-                                <RankingDeltaArrowIcon direction="down" />
-                              ) : null
-                            ) : (
-                              monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
-                            )}
-                            <span className={`community-ranking-games-pill-value${isDynamics ? " community-ranking-games-pill-value--dynamics" : ""}`}>
-                              {getRowScoreValue(row, activeType)}
+                        <button
+                          type="button"
+                          className={`community-ranking-games-pill community-ranking-games-pill-button${isDynamics ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${dynamicsTone}` : ""}`}
+                          aria-label={`Открыть разбор рейтинга игрока ${row.name}${activeType === "overall" && (row.lastRatingDelta ?? 0) !== 0
+                            ? `, последнее изменение рейтинга ${formatSignedNumber(row.lastRatingDelta ?? 0)}`
+                            : ""}`}
+                          onClick={() => handleOpenRatingBreakdown(row, "score")}
+                        >
+                          {isDynamics ? (
+                            dynamicsTone === "positive" ? (
+                              <RankingDeltaArrowIcon direction="up" />
+                            ) : dynamicsTone === "negative" ? (
+                              <RankingDeltaArrowIcon direction="down" />
+                            ) : null
+                          ) : (
+                            monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
+                          )}
+                          <span className={`community-ranking-games-pill-value${isDynamics ? " community-ranking-games-pill-value--dynamics" : ""}`}>
+                            {getRowScoreValue(row, activeType)}
+                          </span>
+                          {lastRatingTone && lastRatingTone !== "neutral" && (
+                            <span
+                              className={`community-ranking-last-delta community-ranking-last-delta--${lastRatingTone}`}
+                              title={`Последнее изменение рейтинга: ${formatSignedNumber(row.lastRatingDelta ?? 0)}`}
+                              aria-hidden="true"
+                            >
+                              <RankingDeltaArrowIcon direction={lastRatingTone === "positive" ? "up" : "down"} />
                             </span>
-                            {lastRatingTone && lastRatingTone !== "neutral" && (
-                              <span
-                                className={`community-ranking-last-delta community-ranking-last-delta--${lastRatingTone}`}
-                                title={`Последнее изменение рейтинга: ${formatSignedNumber(row.lastRatingDelta ?? 0)}`}
-                                aria-hidden="true"
-                              >
-                                <RankingDeltaArrowIcon direction={lastRatingTone === "positive" ? "up" : "down"} />
-                              </span>
-                            )}
-                          </button>
-                        </RankingScoreWithWins>
+                          )}
+                        </button>
                       </div>
                       {index < filteredRows.length - 1 && !isCurrentUser && <div className="community-ranking-card-separator" />}
                     </article>
@@ -594,41 +579,39 @@ export function CommunityRankingScreen({
                   </div>
                 </div>
 
-                <RankingScoreWithWins wins={currentUserRow.monthlyPoints?.wins}>
-                  <button
-                    type="button"
-                    className={`community-ranking-games-pill community-ranking-games-pill-button${activeType === "dynamics"
-                      ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${getDynamicsTone(currentUserRow.ratingDeltaSum)}`
-                      : ""}`}
-                    aria-label={`Открыть разбор рейтинга игрока ${currentUserRow.name}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      handleOpenRatingBreakdown(currentUserRow, "score");
-                    }}
-                  >
-                    {activeType === "dynamics" ? (
-                      currentUserRow.ratingDeltaSum > 0 ? (
-                        <RankingDeltaArrowIcon direction="up" />
-                      ) : currentUserRow.ratingDeltaSum < 0 ? (
-                        <RankingDeltaArrowIcon direction="down" />
-                      ) : null
-                    ) : (
-                      monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
-                    )}
-                    <span className={`community-ranking-games-pill-value${activeType === "dynamics" ? " community-ranking-games-pill-value--dynamics" : ""}`}>
-                      {getRowScoreValue(currentUserRow, activeType)}
+                <button
+                  type="button"
+                  className={`community-ranking-games-pill community-ranking-games-pill-button${activeType === "dynamics"
+                    ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${getDynamicsTone(currentUserRow.ratingDeltaSum)}`
+                    : ""}`}
+                  aria-label={`Открыть разбор рейтинга игрока ${currentUserRow.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleOpenRatingBreakdown(currentUserRow, "score");
+                  }}
+                >
+                  {activeType === "dynamics" ? (
+                    currentUserRow.ratingDeltaSum > 0 ? (
+                      <RankingDeltaArrowIcon direction="up" />
+                    ) : currentUserRow.ratingDeltaSum < 0 ? (
+                      <RankingDeltaArrowIcon direction="down" />
+                    ) : null
+                  ) : (
+                    monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
+                  )}
+                  <span className={`community-ranking-games-pill-value${activeType === "dynamics" ? " community-ranking-games-pill-value--dynamics" : ""}`}>
+                    {getRowScoreValue(currentUserRow, activeType)}
+                  </span>
+                  {activeType === "overall" && (currentUserRow.lastRatingDelta ?? 0) !== 0 && (
+                    <span
+                      className={`community-ranking-last-delta community-ranking-last-delta--${getDynamicsTone(currentUserRow.lastRatingDelta ?? 0)}`}
+                      title={`Последнее изменение рейтинга: ${formatSignedNumber(currentUserRow.lastRatingDelta ?? 0)}`}
+                      aria-hidden="true"
+                    >
+                      <RankingDeltaArrowIcon direction={(currentUserRow.lastRatingDelta ?? 0) > 0 ? "up" : "down"} />
                     </span>
-                    {activeType === "overall" && (currentUserRow.lastRatingDelta ?? 0) !== 0 && (
-                      <span
-                        className={`community-ranking-last-delta community-ranking-last-delta--${getDynamicsTone(currentUserRow.lastRatingDelta ?? 0)}`}
-                        title={`Последнее изменение рейтинга: ${formatSignedNumber(currentUserRow.lastRatingDelta ?? 0)}`}
-                        aria-hidden="true"
-                      >
-                        <RankingDeltaArrowIcon direction={(currentUserRow.lastRatingDelta ?? 0) > 0 ? "up" : "down"} />
-                      </span>
-                    )}
-                  </button>
-                </RankingScoreWithWins>
+                  )}
+                </button>
               </div>
             </article>
           </div>

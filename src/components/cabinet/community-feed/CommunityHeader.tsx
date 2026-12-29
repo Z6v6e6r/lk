@@ -4,6 +4,7 @@ import { AvatarImageOrInitials } from "./AvatarImageOrInitials";
 
 interface CommunityHeaderProps {
   community: Pick<CommunityRecord, "name" | "logo"> & { memberCount?: number | null };
+  backIconSrc?: string;
   onOpenMenu: () => void;
   onClose: () => void;
 }
@@ -49,7 +50,7 @@ function HeaderMoreIcon() {
   );
 }
 
-export function CommunityHeader({ community, onOpenMenu, onClose }: CommunityHeaderProps) {
+export function CommunityHeader({ community, onOpenMenu, onClose, backIconSrc }: CommunityHeaderProps) {
   const memberCountParts = typeof community.memberCount === "number"
     ? getMemberCountParts(community.memberCount)
     : null;
@@ -59,11 +60,11 @@ export function CommunityHeader({ community, onOpenMenu, onClose }: CommunityHea
       <div className="community-header-bar">
         <button
           type="button"
-          className="community-header-circle-button"
+          className={`community-header-circle-button${backIconSrc ? " community-header-circle-button--image" : ""}`}
           onClick={onClose}
           aria-label="Назад"
         >
-          <HeaderBackIcon />
+          {backIconSrc ? <img src={backIconSrc} width={32} height={32} alt="" /> : <HeaderBackIcon />}
         </button>
 
         <div className="community-header-summary">

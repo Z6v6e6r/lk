@@ -14165,17 +14165,6 @@ h6,
   border-top: 1.5px dashed #ededed;
 }
 
-.community-ranking-score-with-wins {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  color: #5b506e;
-  font: 500 12px/1.2 "Inter Display", Inter, sans-serif;
-  font-variant-numeric: tabular-nums;
-}
-
 .community-ranking-tie-note {
   margin: 0 20px;
   color: #5b506e;
@@ -17787,6 +17776,11 @@ h6,
   box-shadow:
     inset 0 0 0 1px rgba(220, 212, 241, 0.9),
     0 10px 20px rgba(95, 72, 173, 0.08);
+}
+
+.community-header-circle-button--image {
+  background: none;
+  box-shadow: none;
 }
 
 .community-header-circle-icon {
