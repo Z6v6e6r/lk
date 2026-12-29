@@ -45,7 +45,14 @@ export interface RatingBreakdownMetricsPayload {
   lastActivityAt: string | null;
 }
 
+export interface LeagueHistory {
+  latestMonth: number;
+  selectedMonth?: number;
+  loadScore: (month: number) => Promise<number | null>;
+}
+
 export interface RatingBreakdownPayload {
+  leagueHistory?: LeagueHistory;
   leaguePeriodLabel?: string;
   communityId: string;
   communityName: string;

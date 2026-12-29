@@ -8,10 +8,8 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { POINTS_START } from "../../../services/community-rating/pointsContract";
-import { getCommunityRatingMonthStartTs } from "../../../services/community-rating/contract";
 import { TIME_FOR_FRIENDS_LEAGUE_TITLE } from "../../../services/community-rating/timeForFriendsLeague";
-import { LEAGUE_TABS, PARTICIPATION_STEPS, participationStatus } from "./communityRankingModel";
+import { leagueMonths, LEAGUE_TABS, PARTICIPATION_STEPS, participationStatus } from "./communityRankingModel";
 import { getCommunityRatingMonthLabel } from "./useCommunityRatingMonth";
 import type { CommunityRatingPeriod, CommunityRecord } from "../../../utils/communityApi";
 import { CommunityBottomNav } from "./CommunityBottomNav";
@@ -229,10 +227,7 @@ export function CommunityRankingScreen({
 }: CommunityRankingScreenProps) {
   const showOfficialLeague = officialLeague && activeType === "tournaments";
   const ratingPeriodOptions = getRatingPeriodOptions(monthStartTs);
-  const months: number[] = [];
-  for (let ts = latestMonthStartTs ?? 0; ts >= POINTS_START; ts = getCommunityRatingMonthStartTs(ts - 1)) {
-    months.push(ts);
-  }
+  const months = leagueMonths(latestMonthStartTs ?? 0);
   const screenRef = useRef<HTMLDivElement | null>(null);
   const [searchValue, setSearchValue] = useState("");
   const [stickyOffsets, setStickyOffsets] = useState({ top: 0, bottom: 88 });

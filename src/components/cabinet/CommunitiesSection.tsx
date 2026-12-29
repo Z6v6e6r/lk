@@ -950,6 +950,23 @@ function buildCommunityRankingDataFromBackend(
   };
 }
 
+function buildLeagueRankingData(
+  community: Pick<CommunityRecord, "members">,
+  ranking: CommunityRankingResponse,
+  tournaments: CommunityRankingResponse["items"],
+  tab: CommunityRankingTypeId,
+): CommunityRankingData {
+  const mapRows = (items: CommunityRankingResponse["items"]) =>
+    buildCommunityRankingDataFromBackend(community, { ...ranking, items, rows: items });
+  const games = ranking.leagueGames ?? ranking.items;
+  const gameData = mapRows(games.filter(row => row.playerId && row.gamesPlayed > 0));
+  const leagueData = mapRows(tournaments.filter(row => row.playerId));
+  return {
+    rows: leagueStandings(leagueData.rows, gameData.rows, tab),
+    confirmedGamesCount: gameData.confirmedGamesCount,
+  };
+}
+
 function roundRankingDelta(value: number) {
   return Math.round(value * 1000) / 1000;
 }
@@ -3397,15 +3414,7 @@ export function CommunitiesSection({
       return { rows: [], confirmedGamesCount: 0 } satisfies CommunityRankingData;
     }
     if (leaguePointsEnabled && leagueTable) {
-      const games = currentBackendRanking.leagueGames ?? currentBackendRanking.items;
-      const mapRows = (items: CommunityRankingResponse["items"]) =>
-        buildCommunityRankingDataFromBackend(selectedCommunity, { ...currentBackendRanking, items, rows: items });
-      const gameData = mapRows(games.filter(row => row.playerId && row.gamesPlayed > 0));
-      const leagueData = mapRows(leagueTable.rows.filter(row => row.playerId));
-      return {
-        rows: leagueStandings(leagueData.rows, gameData.rows, activeRankingType),
-        confirmedGamesCount: gameData.confirmedGamesCount,
-      };
+      return buildLeagueRankingData(selectedCommunity, currentBackendRanking, leagueTable.rows, activeRankingType);
     }
     if (showOfficialLeagueTable || showGenericLeagueTable) {
       return leagueTable ? buildCommunityRankingDataFromBackend(selectedCommunity, { ...currentBackendRanking, items: leagueTable.rows, rows: leagueTable.rows })
@@ -3452,6 +3461,21 @@ export function CommunitiesSection({
         updatedAt: currentBackendRanking?.updatedAt ?? null,
         calculationVersion: currentBackendRanking?.calculationVersion ?? null,
         leaguePeriodLabel: leaguePointsEnabled ? leaguePeriodLabel : undefined,
+        leagueHistory: leaguePointsEnabled && row.id ? {
+          latestMonth: currentMonthStartTs,
+          selectedMonth: pointsMonthStart,
+          loadScore: async (start) => {
+            if (start === pointsMonthStart) return row.overallScore;
+            const { data, error } = await apiFetchCommunityRanking(selectedCommunity.id, {
+              phone: profile.phone, clientId: profile.id, includePlayerLevels: false,
+              tab: "tournaments", period: "month", points: "month", pointsMonthStart: start,
+            });
+            const division = data?.leagueTables?.find(table => table.id === TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID);
+            if (error || !data || !division) throw new Error("Месяц недоступен");
+            const standings = buildLeagueRankingData(selectedCommunity, data, division.rows, activeRankingType);
+            return standings.rows.find(player => player.id === row.id)?.overallScore ?? null;
+          },
+        } : undefined,
         openedFromTab: activeRankingType,
         defaultTab,
         player: {
@@ -3501,6 +3525,10 @@ export function CommunitiesSection({
     activeRankingPeriod,
     leaguePointsEnabled,
     rankingMonthStartTs,
+    currentMonthStartTs,
+    pointsMonthStart,
+    profile.id,
+    profile.phone,
     currentBackendRanking?.calculationVersion,
     currentBackendRanking?.updatedAt,
     onOpenLevelsInfo,

@@ -863,7 +863,7 @@
 
 .rating-league-player {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
 }
@@ -901,6 +901,163 @@
 .rating-league-period::first-letter {
   text-transform: uppercase;
 }
+
+.rating-history-toggle,
+.rating-history button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: #f1edfc;
+  color: #6845cc;
+  font: inherit;
+  cursor: pointer;
+}
+
+.rating-history-toggle {
+  width: 40px;
+  height: 40px;
+}
+
+.rating-history-toggle[aria-expanded="true"] {
+  background: #7956df;
+  color: #fff;
+}
+
+.rating-history-toggle:focus-visible,
+.rating-history button:focus-visible {
+  outline: 2px solid #6942d3;
+  outline-offset: 2px;
+}
+
+.rating-history {
+  grid-column: 1 / -1;
+  container-type: inline-size;
+  padding-top: 12px;
+  border-top: 1px solid #e6e7ea;
+  font-variant-numeric: tabular-nums;
+}
+
+.rating-history-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: clamp(12px, 4.2cqi, 14px);
+}
+
+.rating-history-head > div {
+  display: flex;
+  flex: 1;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+
+.rating-history-head span {
+  color: #65647a;
+}
+
+.rating-history-head button {
+  width: 32px;
+  height: 32px;
+  font: 22px/1 Arial, sans-serif;
+}
+
+.rating-history-head button:disabled {
+  color: #a7a4b8;
+  background: #f7f7fb;
+  cursor: default;
+}
+
+.rating-history .rating-history-retry {
+  margin: 8px auto 0;
+  padding: 8px 12px;
+}
+
+.rating-history-plot {
+  position: relative;
+  display: flex;
+  margin-top: 10px;
+  background: repeating-linear-gradient(to bottom, #efedf7 0 1px, transparent 1px 32px) 0 0 / 100% 96px no-repeat;
+  font-size: clamp(11px, 4cqi, 13px);
+}
+
+.rating-history-plot > svg {
+  position: absolute;
+  inset: 0;
+}
+
+.rating-history-month {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding-top: 96px;
+  color: #565870;
+  text-align: center;
+}
+
+.rating-history-month > span {
+  display: block;
+}
+
+.rating-history-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.rating-history-month strong,
+.rating-history-month small {
+  position: absolute;
+  top: 54px;
+  left: 50%;
+  transform: translate(-50%, -100%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  font-size: inherit;
+  background: #fff;
+}
+
+.rating-history-month strong {
+  margin-top: -11px;
+  color: #17172a;
+}
+
+.rating-history-month strong svg {
+  color: #8766eb;
+  width: 0.9em;
+  height: 1em;
+}
+
+.rating-history-month strong::after {
+  content: "";
+  position: absolute;
+  top: calc(100% + 11px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 7px;
+  height: 7px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #7956df;
+}
+
+.rating-history-month[data-selected="true"] > span:first-child {
+  font-weight: 700;
+  color: #6246bc;
+}
+
+.rating-history-month[data-selected="true"] strong::after {
+  box-shadow: 0 0 0 3px #ded5fc;
+}
+
+.rating-history-change[data-sign="1"] { color: #23755b; }
+.rating-history-change[data-sign="-1"] { color: #ad4e5e; }
 
 .rating-league-summary {
   display: grid;

@@ -54,8 +54,19 @@ test("rating UI rejects stale or versionless calculation payloads", () => {
   assert.match(ratingBreakdownSource, /Рейтинг обновляется/);
 });
 
-import { leagueStandings, participationOrder, participationStatus } from "../../src/components/cabinet/community-feed/communityRankingModel.ts";
+import { leagueMonths, leagueStandings, participationOrder, participationStatus } from "../../src/components/cabinet/community-feed/communityRankingModel.ts";
 import { matchesPointsMonth, POINTS_START } from "../../src/services/community-rating/pointsContract.ts";
+
+test("chart and selector share Moscow months across the year boundary without pre-launch history", () => {
+  const jan28 = Date.parse("2028-01-01T00:00:00+03:00");
+  const dec27 = Date.parse("2027-12-01T00:00:00+03:00");
+  const months = leagueMonths(jan28);
+  assert.deepEqual(months.slice(0, 2), [jan28, dec27]);
+  assert.equal(months.length, 13);
+  assert.equal(months.at(-1), POINTS_START);
+  assert.deepEqual(leagueMonths(POINTS_START), [POINTS_START]);
+  assert.deepEqual(leagueMonths(POINTS_START - 1), []);
+});
 
 test("league totals join by ID, include single-discipline players and rank by the unweighted sum", () => {
   const row = (id:string, tournamentScore:number, gamesScore:number, wins=0) => ({

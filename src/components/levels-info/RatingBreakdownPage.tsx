@@ -1,4 +1,5 @@
 import { LEAGUE_TABS, PARTICIPATION_STEPS, participationOrder, participationStatus } from "../cabinet/community-feed/communityRankingModel";
+import { LeagueHistoryChart } from "./LeagueHistoryChart";
 import { RankingPointsIcon } from "../cabinet/community-feed/RankingPointsIcon";
 import { POINTS_VERSION } from "../../services/community-rating/pointsContract";
 import { useMemo, useRef, useState } from "react";
@@ -422,6 +423,12 @@ export function RatingBreakdownPage({
                   <h2 className="rating-breakdown-card-title">{payload.player.name}</h2>
                   <span className="rating-league-period">{leaguePeriod}</span>
                 </div>
+                {payload.leagueHistory && (
+                  <LeagueHistoryChart
+                    key={[payload.communityId, payload.player.id, payload.openedFromTab, leaguePeriod].join(":")}
+                    history={payload.leagueHistory}
+                  />
+                )}
               </div>
               <dl className="rating-league-summary">
                 <div>

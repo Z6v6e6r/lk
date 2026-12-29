@@ -1,3 +1,14 @@
+import { getCommunityRatingMonthStartTs } from "../../../services/community-rating/contract.ts";
+import { POINTS_START } from "../../../services/community-rating/pointsContract.ts";
+
+export function leagueMonths(latest: number) {
+  const months: number[] = [];
+  for (let ts = latest; ts >= POINTS_START; ts = getCommunityRatingMonthStartTs(ts - 1)) {
+    months.push(ts);
+  }
+  return months;
+}
+
 export type CommunityRankingTypeId = "overall" | "dynamics" | "games" | "tournaments";
 
 export interface CommunityRankingRowModel {
