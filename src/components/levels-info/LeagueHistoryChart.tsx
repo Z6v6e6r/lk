@@ -1,11 +1,11 @@
 import { useId, useState } from "react";
 import type { LeagueHistory } from "../../types/levelsInfoOverlay";
-import { leagueMonths } from "../cabinet/community-feed/communityRankingModel";
+import { leagueMonths, roundLeaguePoints } from "../cabinet/community-feed/communityRankingModel";
 import { getCommunityRatingMonthLabel } from "../cabinet/community-feed/useCommunityRatingMonth";
 import { RankingPointsIcon } from "../cabinet/community-feed/RankingPointsIcon";
 
 const year = new Intl.DateTimeFormat("ru-RU", { year: "numeric", timeZone: "Europe/Moscow" });
-const points = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
+const points = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const windowSize = 3;
 
 type Score = number | null | "loading" | "error";
@@ -33,7 +33,11 @@ export function LeagueHistoryChart({ history }: { history: LeagueHistory }) {
     }
   }
 
-  const values = visible.map(month => scores[month]);
+  // Use the same displayed totals for the graph, labels and month-to-month changes.
+  const values = visible.map(month => {
+    const score = scores[month];
+    return typeof score === "number" ? roundLeaguePoints(score) : score;
+  });
   const numbers = values.filter((value): value is number => typeof value === "number");
   const min = numbers.length ? Math.min(...numbers) : 0;
   const range = Math.max(min, ...numbers) - min;
@@ -84,7 +88,7 @@ export function LeagueHistoryChart({ history }: { history: LeagueHistory }) {
                 const value = values[i];
                 const prev = values[i - 1];
                 const diff = typeof value === "number" && typeof prev === "number"
-                  ? Math.round((value - prev) * 1000) / 1000 : null;
+                  ? value - prev : null;
                 return (
                   <div key={month} className="rating-history-month" data-selected={month === history.selectedMonth}>
                     <span>{getCommunityRatingMonthLabel(month)}</span>

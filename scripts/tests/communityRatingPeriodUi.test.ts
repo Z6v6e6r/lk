@@ -54,8 +54,13 @@ test("rating UI rejects stale or versionless calculation payloads", () => {
   assert.match(ratingBreakdownSource, /Рейтинг обновляется/);
 });
 
-import { leagueMonths, leagueStandings, participationOrder, participationStatus } from "../../src/components/cabinet/community-feed/communityRankingModel.ts";
+import { leagueMonths, roundLeaguePoints, leagueStandings, participationOrder, participationStatus } from "../../src/components/cabinet/community-feed/communityRankingModel.ts";
 import { matchesPointsMonth, POINTS_START } from "../../src/services/community-rating/pointsContract.ts";
+
+test("League displays use whole points with symmetric rounding and no negative zero", () => {
+  assert.deepEqual([1908.8, 1660.8, 24.8, 0.49, -0.49, 0.5, -0.5, -4.1].map(roundLeaguePoints),
+    [1909, 1661, 25, 0, 0, 1, -1, -4]);
+});
 
 test("chart and selector share Moscow months across the year boundary without pre-launch history", () => {
   const jan28 = Date.parse("2028-01-01T00:00:00+03:00");

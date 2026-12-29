@@ -1,4 +1,4 @@
-import { LEAGUE_TABS, PARTICIPATION_STEPS, participationOrder, participationStatus } from "../cabinet/community-feed/communityRankingModel";
+import { LEAGUE_TABS, PARTICIPATION_STEPS, participationOrder, participationStatus, roundLeaguePoints } from "../cabinet/community-feed/communityRankingModel";
 import { LeagueHistoryChart } from "./LeagueHistoryChart";
 import { RankingPointsIcon } from "../cabinet/community-feed/RankingPointsIcon";
 import { POINTS_VERSION } from "../../services/community-rating/pointsContract";
@@ -38,11 +38,12 @@ const MONTHS_PREPOSITIONAL: Record<string, string> = {
 };
 
 function PointsWithIcon({ value }: { value: number }) {
+  const points = roundLeaguePoints(value);
   return (
     <span className="rating-points-value">
-      {value < 0 ? "−" : ""}
+      {points < 0 ? "−" : ""}
       <RankingPointsIcon />
-      {formatNumber(Math.abs(value), 0, 3)}
+      {formatNumber(Math.abs(points), 0)}
     </span>
   );
 }
@@ -346,7 +347,8 @@ export function RatingBreakdownPage({
     const showGames = leaguePeriod && payload.calculationVersion === POINTS_VERSION
       && payload.openedFromTab !== "tournaments" && metrics.gamesPlayed > 0;
     const excluded = results.filter(r => !r.counted);
-    const score = metrics.overallScore.toLocaleString("ru-RU", { maximumFractionDigits: 3 });
+    const score = leaguePeriod ? roundLeaguePoints(metrics.overallScore).toLocaleString("ru-RU")
+      : formatNumber(metrics.overallScore, 0, 3);
     const participations = participationOrder(results);
     const showParticipation = payload.calculationVersion === POINTS_VERSION && payload.openedFromTab !== "games";
     const month = leaguePeriod && MONTHS_PREPOSITIONAL[leaguePeriod.split(/\s/)[0].toLowerCase()];

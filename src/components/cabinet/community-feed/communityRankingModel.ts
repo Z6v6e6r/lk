@@ -1,6 +1,12 @@
 import { getCommunityRatingMonthStartTs } from "../../../services/community-rating/contract.ts";
 import { POINTS_START } from "../../../services/community-rating/pointsContract.ts";
 
+// Round half points away from zero, as in Intl.NumberFormat, without displaying −0.
+export function roundLeaguePoints(value: number) {
+  if (!Number.isFinite(value) || Math.abs(value) < 0.5) return 0;
+  return Math.sign(value) * Math.round(Math.abs(value));
+}
+
 export function leagueMonths(latest: number) {
   const months: number[] = [];
   for (let ts = latest; ts >= POINTS_START; ts = getCommunityRatingMonthStartTs(ts - 1)) {

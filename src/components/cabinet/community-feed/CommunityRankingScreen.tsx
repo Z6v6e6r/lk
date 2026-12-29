@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { TIME_FOR_FRIENDS_LEAGUE_TITLE } from "../../../services/community-rating/timeForFriendsLeague";
-import { leagueMonths, LEAGUE_TABS, PARTICIPATION_STEPS, participationStatus } from "./communityRankingModel";
+import { leagueMonths, roundLeaguePoints, LEAGUE_TABS, PARTICIPATION_STEPS, participationStatus } from "./communityRankingModel";
 import { getCommunityRatingMonthLabel } from "./useCommunityRatingMonth";
 import type { CommunityRatingPeriod, CommunityRecord } from "../../../utils/communityApi";
 import { CommunityBottomNav } from "./CommunityBottomNav";
@@ -85,15 +85,14 @@ function formatSignedNumber(value: number) {
   return "0";
 }
 
-const leaguePointsFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const scoreFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
 
 function getRowScoreValue(row: CommunityRankingRowModel, activeType: CommunityRankingTypeId, officialLeague: boolean) {
   if (activeType === "dynamics") return formatSignedNumber(row.ratingDeltaSum);
   const score = activeType === "games" ? row.gamesScore
     : activeType === "tournaments" ? row.tournamentScore : row.overallScore;
-  if (!Number.isFinite(score) || (officialLeague && Math.abs(score) < 0.5)) return "0";
-  return (officialLeague ? leaguePointsFormat : scoreFormat).format(score);
+  if (!Number.isFinite(score)) return "0";
+  return scoreFormat.format(officialLeague ? roundLeaguePoints(score) : score);
 }
 
 function normalizePhone(value: string | null | undefined) {
