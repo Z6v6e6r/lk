@@ -382,7 +382,7 @@ export function CommunityRankingScreen({
                 {isCurrentUser && !monthlyPoints && <span className="community-ranking-you">Моя позиция</span>}
               </div>
               {showParticipation && (
-                <span className="community-ranking-participation" aria-hidden="true">
+                <span className={`community-ranking-participation${count < 4 ? " is-below-bonus" : ""}`} aria-hidden="true">
                   {PARTICIPATION_STEPS.map(step => (
                     <span key={step} className={step <= count ? "is-played" : undefined} />
                   ))}

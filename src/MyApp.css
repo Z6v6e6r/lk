@@ -14177,6 +14177,10 @@ h6,
   background: #a895e5;
 }
 
+.community-ranking-participation.is-below-bonus > .is-played {
+  background: var(--red);
+}
+
 .community-ranking-participation > .is-played:nth-child(4n) {
   background: #b1c419;
 }
