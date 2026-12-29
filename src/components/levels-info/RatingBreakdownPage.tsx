@@ -440,7 +440,9 @@ export function RatingBreakdownPage({
                 {showParticipation && (
                   <div>
                     <dt>Бонус</dt>
-                    <dd>{bonus > 0 ? `+${bonus}` : 0}</dd>
+                    <dd>
+                      <span className="rating-points-value">{bonus > 0 ? `+${bonus}` : 0}<RankingPointsIcon /></span>
+                    </dd>
                   </div>
                 )}
               </dl>
