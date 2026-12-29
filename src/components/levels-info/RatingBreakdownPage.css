@@ -861,21 +861,87 @@
   font-weight: 800;
 }
 
-.rating-league-summary {
-  display: flex;
+.rating-league-player {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px;
+}
+
+.rating-league-avatar {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #ede8fc;
+  color: #6246bc;
+  font: 700 14px/1 "RF Dewi", "Inter Display", sans-serif;
+}
+
+.rating-league-avatar img {
+  width: 100%;
+  height: 44px;
+  object-fit: cover;
+}
+
+.rating-points-layout .rating-league-player .rating-breakdown-card-title {
+  margin: 0;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.rating-league-period {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  color: #65647a;
+}
+
+.rating-league-period::first-letter {
+  text-transform: uppercase;
+}
+
+.rating-league-summary {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(max-content, 1fr);
+  padding: 11px 0;
+  margin: 16px 0 0;
+  border-radius: 14px;
+  background: #f7f7fb;
+  font-variant-numeric: tabular-nums;
+}
+
+.rating-league-summary > div {
+  padding: 0 6px;
+  text-align: center;
+}
+
+.rating-league-summary > div + div {
+  border-left: 1px solid #e3e3ed;
+}
+
+.rating-league-summary dt {
+  font-size: 13px;
+  color: #65647a;
+}
+
+.rating-league-summary dd {
+  display: grid;
+  place-items: center;
+  min-height: 32px;
+  margin: 4px 0 0;
+  font: 700 19px/1 "RF Dewi", "Inter Display", sans-serif;
 }
 
 .rating-league-score {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 12px;
+  padding: 6px 10px;
   border-radius: 72px;
-  background: rgba(135, 102, 235, 0.04);
+  background: #fff;
   color: #1f1e20;
   font: 700 18px/1 "RF Dewi", "Inter Display", sans-serif;
   white-space: nowrap;

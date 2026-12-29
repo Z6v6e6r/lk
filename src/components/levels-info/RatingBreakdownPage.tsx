@@ -341,17 +341,48 @@ export function RatingBreakdownPage({
           <button type="button" className="rating-breakdown-icon-button" aria-label="Закрыть" onClick={onBack}><CloseIcon /></button>
         </header>
         <section className="rating-breakdown-card">
-          <h2 className="rating-breakdown-card-title">{payload.player.name} · {payload.player.rank} место</h2>
           {leaguePeriod ? (
-            <div className="rating-league-summary">
-              <span>{leaguePeriod}</span>
-              <strong className={`rating-league-score${payload.player.isCurrentUser ? " is-current" : ""}`} aria-label={`Очки: ${score}`}>
-                <RankingPointsIcon />
-                {score}
-              </strong>
-            </div>
+            <>
+              <div className="rating-league-player">
+                <div className="rating-league-avatar" aria-hidden="true">
+                  <AvatarImageOrInitials
+                    src={payload.player.avatarUrl ?? undefined}
+                    name={payload.player.name}
+                    imageClassName="rating-breakdown-avatar-image"
+                  />
+                </div>
+                <div>
+                  <h2 className="rating-breakdown-card-title">{payload.player.name}</h2>
+                  <span className="rating-league-period">{leaguePeriod}</span>
+                </div>
+              </div>
+              <dl className="rating-league-summary">
+                <div>
+                  <dt>Место</dt>
+                  <dd>{payload.player.rank}</dd>
+                </div>
+                <div>
+                  <dt>Очки</dt>
+                  <dd>
+                    <strong className={`rating-league-score${payload.player.isCurrentUser ? " is-current" : ""}`}>
+                      <RankingPointsIcon />
+                      {score}
+                    </strong>
+                  </dd>
+                </div>
+                {showParticipation && (
+                  <div>
+                    <dt>Бонус</dt>
+                    <dd>{bonus > 0 ? `+${bonus}` : 0}</dd>
+                  </div>
+                )}
+              </dl>
+            </>
           ) : (
-            <strong className="rating-points-total">{score} очк.</strong>
+            <>
+              <h2 className="rating-breakdown-card-title">{payload.player.name} · {payload.player.rank} место</h2>
+              <strong className="rating-points-total">{score} очк.</strong>
+            </>
           )}
           {leaguePeriod && payload.openedFromTab === "games" && (
             <p>Игр сыграно {metrics.gamesPlayed} · Побед {metrics.gamesWon} · Поражений {metrics.gamesLost}</p>
@@ -360,7 +391,7 @@ export function RatingBreakdownPage({
           {showParticipation && (
             <div className="rating-participation">
               <div className="rating-participation-summary">
-                <strong>Бонус за участие +{bonus}</strong>
+                <strong>{leaguePeriod ? "Участия" : `Бонус за участие +${bonus}`}</strong>
                 <span>{participationStatus(results.length)}</span>
               </div>
               <div
