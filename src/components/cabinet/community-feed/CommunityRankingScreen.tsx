@@ -529,9 +529,6 @@ export function CommunityRankingScreen({
               </div>
             ) : (
               <div className="community-ranking-list">
-                {monthlyPoints && activeType !== "games" && filteredRows.some((row, i) => i > 0 && row.overallScore === filteredRows[i - 1].overallScore) && (
-                  <p className="community-ranking-tie-note">При равных очках решают победы в турнирах.</p>
-                )}
                 {filteredRows.map((row, index) => renderCard(row, index))}
               </div>
             )}
