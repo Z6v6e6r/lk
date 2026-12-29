@@ -1,4 +1,4 @@
-import { isPointsResult, matchesPointsMonth, POINTS_VERSION } from "../services/community-rating/pointsContract";
+import { isPointsResult, matchesPointsMonth, POINTS_VERSION, projectGameResults } from "../services/community-rating/pointsContract";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
 import { eventGameCommandBody } from '../services/eventJumpContract';
 import { readAuthToken } from "./authTokenStorage";
@@ -184,6 +184,7 @@ export interface CommunityRankingRow {
 }
 
 export interface CommunityRatingItem {
+  gameResults?: import("../services/community-rating/pointsContract").LeagueGameResult[];
   monthlyPoints?: import("../services/community-rating/points").MonthlyPoints;
   rank: number;
   communityId: string | null;
@@ -1176,7 +1177,11 @@ function extractCommunityRanking(payload: unknown): CommunityRankingResponse | n
     ?? (payloadMeta ? pickNumber(payloadMeta, ["confirmedGamesCount", "gamesCount", "matchesCount"]) : null);
 
   const leagueGames = Array.isArray(payload.leagueGames)
-    ? payload.leagueGames.map((row, i) => normalizeCommunityRatingItem(row, i, communityId))
+    ? payload.leagueGames.map((row, i) => {
+        const item = normalizeCommunityRatingItem(row, i, communityId);
+        if (item && isRecord(row)) item.gameResults = projectGameResults(row.gameResults, payload.month, item.gamesPlayed);
+        return item;
+      })
       .filter((row): row is CommunityRatingItem => !!row?.playerId && row.gamesPlayed > 0)
     : undefined;
   if (Array.isArray(payload.leagueGames) && leagueGames?.length !== payload.leagueGames.length) return null;

@@ -6,7 +6,7 @@ import { communityMonthWindow, publicRankingRow } from "./monthlyContract.ts";
 import { parseCommunityTypeSettings } from "../community-policy.ts";
 import type { CommunityRatingSourceData } from "./recalculation.ts";
 
-import { POINTS_VERSION } from "./pointsContract.ts";
+import { POINTS_VERSION, type LeagueGameResult } from "./pointsContract.ts";
 export interface TournamentResult {
   start: number;
   place: number;
@@ -104,13 +104,24 @@ function leagueGamesForMonth(source: CommunityRatingSourceData, communityId: str
   const facts = extractCommunityRatingFacts({ ...source, feedPosts, visits: [], tournaments: [], monthlyPoints: true, collectedAt: updatedAt })
     .filter(f => f.eventType === "game" && f.playerId && f.occurredAtTs >= window.fromTs
       && f.occurredAtTs < window.untilTs && f.occurredAtTs <= nowTs);
+  const resultsByPlayer = new Map<string, LeagueGameResult[]>();
+  for (const fact of [...facts].sort((a, b) => a.occurredAtTs - b.occurredAtTs)) {
+    if (fact.eventType !== "game") continue;
+    const { setsWon, setsLost, gamesWonCount, gamesLostCount } = fact.metrics;
+    const results = resultsByPlayer.get(fact.playerKey) ?? [];
+    results.push({
+      date: new Date(fact.occurredAtTs + 10800000).toISOString().slice(0, 10),
+      setsWon, setsLost, gamesWonCount, gamesLostCount,
+    });
+    resultsByPlayer.set(fact.playerKey, results);
+  }
   return buildCommunityRatingAggregates({ communityId, facts, period: "all", nowTs, updatedAt })
     .map(row => {
       const { playerName, avatarUrl } = publicRankingRow(row);
       return {
         playerId: row.playerId, playerName, avatarUrl,
         gamesPlayed: row.gamesPlayed, gamesWon: row.gamesWon, gamesLost: row.gamesLost,
-        gamesScore: row.gamesScore,
+        gamesScore: row.gamesScore, gameResults: resultsByPlayer.get(row.playerKey),
       };
     });
 }

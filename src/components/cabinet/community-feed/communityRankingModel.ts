@@ -25,6 +25,7 @@ export interface CommunityRankingRowModel {
   gamesNormalized: number;
   activityScore: number;
   visitsAttended: number;
+  gameResults?: import("../../../services/community-rating/pointsContract").LeagueGameResult[];
   monthlyPoints?: import("../../../services/community-rating/points").MonthlyPoints;
   tournamentsPlayed: number;
   tournamentMatchesWon: number;
@@ -60,7 +61,7 @@ export const LEAGUE_TABS = [
 ] as const;
 
 type LeagueRow = Pick<CommunityRankingRowModel, "id" | "rank" | "name" | "matchesPlayed" | "matchesWon" |
-  "matchesLost" | "gamesScore" | "tournamentsPlayed" | "tournamentScore" | "monthlyPoints" | "overallScore">;
+  "matchesLost" | "gameResults" | "gamesScore" | "tournamentsPlayed" | "tournamentScore" | "monthlyPoints" | "overallScore">;
 
 // Only the stable player ID connects two scores. A missing discipline contributes zero.
 export function leagueStandings<T extends LeagueRow>(league: T[], games: T[], tab: CommunityRankingTypeId): T[] {
@@ -78,7 +79,7 @@ export function leagueStandings<T extends LeagueRow>(league: T[], games: T[], ta
     const gamesScore = game?.gamesScore ?? 0;
     const total = Math.round((tournamentScore + gamesScore) * 1000) / 1000;
     rows.push({
-      ...base, gamesScore, tournamentScore, monthlyPoints: tournament?.monthlyPoints,
+      ...base, gamesScore, gameResults: game?.gameResults, tournamentScore, monthlyPoints: tournament?.monthlyPoints,
       matchesPlayed: game?.matchesPlayed ?? 0, matchesWon: game?.matchesWon ?? 0, matchesLost: game?.matchesLost ?? 0,
       tournamentsPlayed: tournament?.tournamentsPlayed ?? 0,
       overallScore: tab === "games" ? gamesScore : tab === "tournaments" ? tournamentScore : total,

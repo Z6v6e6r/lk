@@ -1013,8 +1013,68 @@
   text-align: right;
 }
 
-.rating-points-table tbody + tbody {
-  color: #67697e;
+.rating-points-back {
+  padding: 0;
+  background: transparent;
+}
+
+.rating-points-results .rating-points-games:not(:first-child) {
+  margin-top: 18px;
+}
+
+.rating-points-games :is(th, td):nth-child(3) {
+  text-align: center;
+}
+
+.rating-points-table tfoot :is(th, td) {
+  border-top: 1px solid #e6e7ea;
+  color: #342757;
+  font-weight: 600;
+}
+
+.rating-points-excluded {
+  color: #565870;
+  font-size: 13px;
+}
+
+.rating-points-layout summary {
+  padding-inline-end: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+}
+
+.rating-points-rules summary {
+  font-size: 18px;
+}
+
+.rating-points-layout summary::-webkit-details-marker {
+  display: none;
+}
+
+.rating-points-layout summary:focus-visible {
+  outline: 2px solid #6942d3;
+  outline-offset: 2px;
+}
+
+.rating-points-layout summary img {
+  flex: none;
+  transform: rotate(90deg);
+}
+
+.rating-points-layout details[open] > summary img {
+  transform: rotate(-90deg);
+}
+
+@media (max-width: 379px) {
+  .rating-points-table {
+    font-size: 12px;
+  }
 }
 
 .rating-participation-summary {

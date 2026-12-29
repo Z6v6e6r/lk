@@ -240,6 +240,14 @@ test("official game points use confirmed games in the selected month and exact I
   assert.deepEqual(rows.map(r=>r.playerId).sort(),["b","c","d"]);
   assert.equal(rows.find(r=>r.playerId==="b")?.gamesWon,1);
   assert.equal(rows.find(r=>r.playerId==="c")?.gamesLost,1);
+  const win = {date:"2027-01-02",setsWon:1,setsLost:0,gamesWonCount:6,gamesLostCount:1};
+  assert.deepEqual(rows.find(r=>r.playerId==="b")?.gameResults,[win]);
+  assert.deepEqual(rows.find(r=>r.playerId==="c")?.gameResults,[
+    {date:"2027-01-02",setsWon:0,setsLost:1,gamesWonCount:1,gamesLostCount:6},
+  ]);
+  const sameDay = buildPointsSnapshot({...data, games:[game,{...game,id:"g2"}],
+    feedPosts:[...data.feedPosts,{...post,id:"second",relatedGameId:"g2"}]},now,now);
+  assert.deepEqual(sameDay.leagueGames?.find(r=>r.playerId==="b")?.gameResults,[win,win]);
   assert.ok(rows.every(r=>r.gamesPlayed===1 && !("playerPhone" in r)));
   assert.equal(buildPointsSnapshot(data,POINTS_START-1,now).leagueGames?.length,0);
   game.metadata.teamSlots[0]="Player a";

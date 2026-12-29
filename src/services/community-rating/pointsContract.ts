@@ -4,6 +4,30 @@ import { getCommunityRatingMonthStartTs } from "./contract.ts";
 export const POINTS_VERSION = "community-rating-v2.0.0";
 export const POINTS_START = Date.parse("2027-01-01T00:00:00+03:00");
 
+export interface LeagueGameResult {
+  date: string;
+  setsWon: number;
+  setsLost: number;
+  gamesWonCount: number;
+  gamesLostCount: number;
+}
+
+// Also embedded in the Node-RED reader. Keep this projection self-contained.
+// Older snapshots or incomplete lists still have a valid monthly score.
+export function projectGameResults(value: unknown, month: unknown, played: number): LeagueGameResult[] | undefined {
+  if (!Array.isArray(value) || !played || value.length !== played || typeof month !== "string") return;
+  const results: LeagueGameResult[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") return;
+    const { date, setsWon, setsLost, gamesWonCount, gamesLostCount } = item;
+    if (typeof date !== "string" || date.length !== 10 || date.slice(0, 7) !== month
+      || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date
+      || ![setsWon, setsLost, gamesWonCount, gamesLostCount].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+    results.push({ date, setsWon, setsLost, gamesWonCount, gamesLostCount });
+  }
+  return results;
+}
+
 export function isPointsResult(value: unknown): value is MonthlyPoints {
   if (!value || typeof value !== "object") return false;
   const { results, bonus, wins } = value as MonthlyPoints;

@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { POINTS_VERSION, POINTS_START } from "../src/services/community-rating/pointsContract.ts";
+import { POINTS_VERSION, POINTS_START, projectGameResults } from "../src/services/community-rating/pointsContract.ts";
 import { pointCommunities } from "./community_points.mjs";
 
 // Patch only the primary LK routes, after existing identity and visibility checks.
@@ -85,14 +85,17 @@ if (['overall','tournaments'].includes(msg.payload.tab) &&
 }
 ` + monthAnchor);
   replace(response, "const snapshot = snapshots[0] || null;", check + `
+const projectGameResults = ${projectGameResults.toString()};
 const snapshot = msg._pointsMonth
   ? (pointsValid(snapshots[0], ctx.communityId) ? { ...snapshots[0], period: 'month', tab: ctx.tab } : null)
   : snapshots[0] || null;`);
   replace(response, "items: snapshotRows,", `items: snapshotRows,
     ...(msg._pointsMonth ? { month: msg._pointsMonth } : {}),
     ...(msg._includeLeagueGames && Array.isArray(snapshot.leagueGames) ? {
-      leagueGames: snapshot.leagueGames.map(({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore }) =>
-        ({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore }))
+      leagueGames: snapshot.leagueGames.map(({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore, gameResults }) => ({
+        playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore,
+        gameResults: projectGameResults(gameResults, msg._pointsMonth, gamesPlayed)
+      }))
     } : {}),`);
   const normalizer = "const normalizePeriod = (value) =>";
   replace(prepare, normalizer, normalizer + " value === 'month' ? 'month' :");

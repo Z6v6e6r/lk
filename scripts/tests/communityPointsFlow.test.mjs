@@ -37,7 +37,10 @@ function run(id,msg,at=POINTS_START) {
 }
 const row={playerId:"a",playerName:"Test",rank:1,overallScore:490,tournamentScore:490,
   monthlyPoints:{bonus:0,wins:1,privateField:"hidden",results:[{start:POINTS_START,points:490,counted:true,diff:40,place:1}]}};
-const snapshot={period:"month:2027-01",month:"2027-01",communityId:"club",calculationVersion:POINTS_VERSION,
+const result = {date:"2027-01-01",setsWon:2,setsLost:1,gamesWonCount:13,gamesLostCount:10};
+const game = {playerId:"g",playerName:"G",gamesPlayed:1,gamesScore:5,privateField:"hidden",
+  gameResults:[{...result,gameId:"hidden",phone:"hidden"}]};
+const snapshot={leagueGames:[game],period:"month:2027-01",month:"2027-01",communityId:"club",calculationVersion:POINTS_VERSION,
   rows:[row],leagueTables:[],tab:"overall",updatedAtTs:POINTS_START,updatedAt:new Date(POINTS_START).toISOString()};
 const club={id:"club",visibility:"OPEN",members:[{id:"a"}]};
 const request=()=>({req:{query:{points:"default"}},_communityRatingCtx:{communityId:"club",period:"all",tab:"overall"},payload:[club]});
@@ -70,7 +73,7 @@ test("exact player has minimal metrics only, absent membership rejected",()=>{
   assert.equal(query.payload.period,snapshot.period);
   const reply=run(person("response"),{...query,payload:[snapshot]});
   assert.equal(reply.payload.rating.overallScore,490);
-  assert.doesNotMatch(JSON.stringify(reply.payload),/hidden|playerName|phone/i);
+  assert.doesNotMatch(JSON.stringify(reply.payload),/hidden|playerName|phone|gameResults|leagueGames/i);
 });
 test("public top 20 preserves visibility and does not expose breakdown or IDs",()=>{
   const msg={req:{query:{}},_communityMonthly:{route:"monthly",communityId:"club",nowTs:POINTS_START}};
@@ -81,7 +84,7 @@ test("public top 20 preserves visibility and does not expose breakdown or IDs",(
   const reply=run(pub+"monthly_response",{...query,payload:[{...snapshot,rows:Array(22).fill(row)}]});
   assert.equal(reply.payload.items.length,20);
   assert.equal(reply.payload.items[0].overallScore,490);
-  assert.doesNotMatch(JSON.stringify(reply.payload),/playerId|monthlyPoints|hidden/);
+  assert.doesNotMatch(JSON.stringify(reply.payload),/playerId|monthlyPoints|hidden|gameResults|leagueGames/);
 });
 
 test("month selection keeps the existing ACL and rejects wrong periods, prewarm and unfinished archives", () => {
@@ -98,8 +101,7 @@ test("month selection keeps the existing ACL and rejects wrong periods, prewarm 
   assert.equal(select("2027-01","games")[1].statusCode,400);
   const msg = select("2027-01")[0];
   assert.equal(msg.payload.period,"month:2027-01");
-  const game = {playerId:"g",playerName:"G",gamesPlayed:1,gamesScore:5,privateField:"hidden"};
-  const doc = {...snapshot,leagueGames:[game],prewarm:false};
+  const doc = {...snapshot,prewarm:false};
   const response = data => run("c33fafb4f5484966",{...msg,payload:[data]},feb+3600000)[0];
   assert.equal(response(doc).statusCode,503);
   const closed = {...doc, updatedAtTs:feb, updatedAt:new Date(feb).toISOString()};
@@ -107,6 +109,13 @@ test("month selection keeps the existing ACL and rejects wrong periods, prewarm 
   assert.equal(response({...closed,communityId:"other"}).statusCode,503);
   assert.equal(response(closed).payload.leagueGames[0].gamesScore,5);
   assert.equal(response(closed).payload.leagueGames[0].privateField,undefined);
+  assert.deepEqual(structuredClone(response(closed).payload.leagueGames[0].gameResults), [result]);
+  for (const gameResults of [undefined, [], [null], [result,result], [{...result,date:"2027-02-01"}],
+    [{...result,date:"2027-01-32"}], [{...result,setsLost:-1}], [{...result,setsWon:{phone:"hidden"}}]]) {
+    const item = response({...closed,leagueGames:[{...game,gameResults}]}).payload.leagueGames[0];
+    assert.equal(item.gameResults,undefined);
+    assert.equal(item.gamesScore,5);
+  }
   assert.equal(response(closed).payload.month,"2027-01");
   const current = run("d76eb463cd34bdef",request())[0];
   assert.equal(run("c33fafb4f5484966",{...current,payload:[doc]})[0].payload.leagueGames,undefined);

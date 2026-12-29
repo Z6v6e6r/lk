@@ -63,11 +63,17 @@ test("league totals join by ID, include single-discipline players and rank by th
     overallScore:0, matchesPlayed:2, matchesWon:1, matchesLost:1, monthlyPoints:{wins,bonus:0,results:[]},
   });
   const leagues = [row("a",1864,0,1),row("b",1864,0,2),row("c",1880,0)];
-  const games = [row("a",0,152),row("b",0,64),row("d",0,1880)];
+  const gameResults = [
+    {date:"2027-01-01",setsWon:2,setsLost:1,gamesWonCount:14,gamesLostCount:12},
+    {date:"2027-01-02",setsWon:1,setsLost:2,gamesWonCount:11,gamesLostCount:13},
+  ];
+  const games = [{...row("a",0,152),gameResults},row("b",0,64),row("d",0,1880)];
   const totals = leagueStandings(leagues,games,"overall");
   assert.deepEqual(totals.map(r=>[r.id,r.overallScore,r.rank]),[["a",2016,1],["b",1928,2],["c",1880,3],["d",1880,3]]);
   assert.equal(leagueStandings(leagues,games,"games")[0].id,"d");
   assert.deepEqual(leagueStandings(leagues,games,"tournaments").map(r=>r.id),["c","b","a"]);
+  assert.equal(totals[0].gameResults,gameResults);
+  assert.equal(totals[1].gameResults,undefined);
   assert.equal(leagues[0].rank,0);
 });
 
