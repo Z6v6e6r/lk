@@ -54,7 +54,7 @@ test("rating UI rejects stale or versionless calculation payloads", () => {
   assert.match(ratingBreakdownSource, /Рейтинг обновляется/);
 });
 
-import { leagueStandings } from "../../src/components/cabinet/community-feed/communityRankingModel.ts";
+import { leagueStandings, participationOrder, participationStatus } from "../../src/components/cabinet/community-feed/communityRankingModel.ts";
 import { matchesPointsMonth, POINTS_START } from "../../src/services/community-rating/pointsContract.ts";
 
 test("league totals join by ID, include single-discipline players and rank by the unweighted sum", () => {
@@ -78,4 +78,24 @@ test("archived league pages need the requested Moscow month and a post-close sna
   assert.ok(!matchesPointsMonth("2027-01",new Date(feb-1).toISOString(),false,feb,POINTS_START));
   assert.ok(!matchesPointsMonth("2027-02",closed,false,feb,POINTS_START));
   assert.ok(!matchesPointsMonth("2027-02",closed,false,feb+2700001,feb));
+});
+
+test("participation track links the first eight starts including results outside the best six", () => {
+  const results = [2, 1, 7, 9, 3, 5, 6, 8, 4].map((start, i) => ({ start, counted: i < 6 }));
+  const track = participationOrder(results);
+  assert.deepEqual(track.map(r => r.start), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(track[3], results[8]);
+  assert.equal(track[3].counted, false);
+  assert.equal(track[7], results[7]);
+  assert.equal(results[0].start, 2);
+  assert.deepEqual(participationOrder([]), []);
+});
+
+test("participation progress counts towards the fourth and eighth tournaments", () => {
+  assert.equal(participationStatus(0), "Ещё 4 турнира до бонуса");
+  assert.equal(participationStatus(3), "Ещё 1 турнир до бонуса");
+  assert.equal(participationStatus(4), "Ещё 4 турнира до бонуса");
+  assert.equal(participationStatus(7), "Ещё 1 турнир до бонуса");
+  assert.equal(participationStatus(8), "Оба бонуса получены");
+  assert.equal(participationStatus(9), "Оба бонуса получены");
 });

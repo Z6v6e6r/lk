@@ -877,7 +877,7 @@
   margin: 8px 0 0;
 }
 
-.rating-points-progress-note,
+.rating-participation-summary,
 .rating-points-table th {
   font-size: 13px;
   color: #565870;
@@ -916,7 +916,110 @@
   color: #67697e;
 }
 
-.rating-breakdown-layout progress {
+.rating-participation-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 14px 0 8px;
+}
+
+.rating-participation-summary strong {
+  font-size: 14px;
+  color: #242135;
+}
+
+.rating-participation-track {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  margin: 0 -4px;
+}
+
+.rating-participation-step {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  grid-template-rows: 40px 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: #423e50;
+  min-width: 0;
+}
+
+.rating-participation-step:disabled {
+  cursor: default;
+  color: #6746cc;
+  opacity: 1;
+}
+
+.rating-participation-step:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  right: 50%;
+  top: 19px;
   width: 100%;
-  accent-color: #577407;
+  height: 2px;
+  background: #8766eb;
+}
+
+.rating-participation-step:disabled::before {
+  background: #e9e9ee;
+}
+
+.rating-participation-step > span {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #8766eb;
+  border-radius: 50%;
+  background: #8766eb;
+  color: white;
+  line-height: 1;
+}
+
+.rating-participation-step.is-bonus > span {
+  width: min(32px, 100%);
+  height: auto;
+  aspect-ratio: 1;
+  font-size: 16px;
+  background: #e2ed73;
+  border-color: #c1cd40;
+  color: #282818;
+}
+
+.rating-participation-step:disabled > span {
+  background: #fff;
+  border-color: #d7d6de;
+  color: #757282;
+}
+
+.rating-participation-step.is-bonus:disabled > span {
+  border-color: #8766eb;
+  color: #6942d3;
+}
+
+.rating-participation-step > small {
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.rating-participation-step:focus-visible > span,
+.rating-points-table tr[data-participation]:focus {
+  outline: 2px solid #6942d3;
+  outline-offset: 2px;
+}
+
+.rating-points-table tr[data-participation]:focus {
+  background: #f3efff;
+  color: #342757;
 }

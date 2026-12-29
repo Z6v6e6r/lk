@@ -11,7 +11,7 @@ import {
 import { POINTS_START } from "../../../services/community-rating/pointsContract";
 import { getCommunityRatingMonthStartTs } from "../../../services/community-rating/contract";
 import { TIME_FOR_FRIENDS_LEAGUE_TITLE } from "../../../services/community-rating/timeForFriendsLeague";
-import { LEAGUE_TABS } from "./communityRankingModel";
+import { LEAGUE_TABS, PARTICIPATION_STEPS, participationStatus } from "./communityRankingModel";
 import { getCommunityRatingMonthLabel } from "./useCommunityRatingMonth";
 import type { CommunityRatingPeriod, CommunityRecord } from "../../../utils/communityApi";
 import { CommunityBottomNav } from "./CommunityBottomNav";
@@ -346,6 +346,11 @@ export function CommunityRankingScreen({
   function renderCard(row: CommunityRankingRowModel, index: number, sticky = false) {
     const isCurrentUser = isCurrentUserRow(row);
     const isLeader = row.rank === 1;
+    const showParticipation = monthlyPoints && (activeType === "overall" || activeType === "tournaments");
+    const count = row.monthlyPoints?.results.length ?? 0;
+    const participationLabel = showParticipation
+      ? `, турниров за месяц ${count}, бонус ${row.monthlyPoints?.bonus ?? 0} очков. ${participationStatus(count)}`
+      : "";
     const dynamicsTone = activeType === "dynamics"
       ? getDynamicsTone(row.ratingDeltaSum)
       : null;
@@ -361,7 +366,7 @@ export function CommunityRankingScreen({
         aria-label={isCurrentUser && monthlyPoints ? "Моя позиция" : undefined}
         className={`community-ranking-card community-ranking-card--compact${isCurrentUser ? " is-current" : ""}${sticky ? " community-ranking-card--sticky-copy" : isCurrentUser && isStickyVisible ? " is-hidden-while-sticky" : ""}`}
       >
-        <div className="community-ranking-card-head">
+        <div className={`community-ranking-card-head${showParticipation ? " has-participation" : ""}`}>
           <div className="community-ranking-card-player">
             <div className={`community-ranking-rank-badge${isLeader ? " is-leader" : ""}`}>
               {isLeader ? <RankingLeaderIcon /> : row.rank}
@@ -376,6 +381,13 @@ export function CommunityRankingScreen({
                 <span className="community-ranking-name">{row.name}</span>
                 {isCurrentUser && !monthlyPoints && <span className="community-ranking-you">Моя позиция</span>}
               </div>
+              {showParticipation && (
+                <span className="community-ranking-participation" aria-hidden="true">
+                  {PARTICIPATION_STEPS.map(step => (
+                    <span key={step} className={step <= count ? "is-played" : undefined} />
+                  ))}
+                </span>
+              )}
             </div>
           </div>
 
@@ -384,7 +396,7 @@ export function CommunityRankingScreen({
             className={`community-ranking-games-pill community-ranking-games-pill-button${isDynamics ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${dynamicsTone}` : ""}`}
             aria-label={`Открыть разбор рейтинга игрока ${row.name}, место ${row.rank}, очки ${getRowScoreValue(row, activeType)}${!officialLeague && activeType === "overall" && (row.lastRatingDelta ?? 0) !== 0
               ? `, последнее изменение рейтинга ${formatSignedNumber(row.lastRatingDelta ?? 0)}`
-              : ""}`}
+              : ""}${participationLabel}`}
             onClick={() => onOpenRatingBreakdown?.(row, "score")}
           >
             {isDynamics ? (

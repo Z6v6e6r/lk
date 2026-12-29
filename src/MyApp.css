@@ -14145,6 +14145,37 @@ h6,
   gap: 5px;
 }
 
+.community-ranking-card-head.has-participation {
+  align-items: center;
+}
+
+.community-ranking-participation {
+  display: flex;
+  gap: 3px;
+  width: 120px;
+  max-width: 100%;
+  margin-top: 3px;
+}
+
+.community-ranking-participation > span {
+  flex: 1;
+  height: 3px;
+  border-radius: 3px;
+  background: #e9e9ee;
+}
+
+.community-ranking-participation > span:nth-child(4) {
+  margin-right: 3px;
+}
+
+.community-ranking-participation > .is-played {
+  background: #a895e5;
+}
+
+.community-ranking-participation > .is-played:nth-child(4n) {
+  background: #b1c419;
+}
+
 .community-ranking-card-subline {
   font-family: "Inter Display", Inter, sans-serif;
   font-size: 11px;

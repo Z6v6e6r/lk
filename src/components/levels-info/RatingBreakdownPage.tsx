@@ -1,6 +1,6 @@
-import { LEAGUE_TABS } from "../cabinet/community-feed/communityRankingModel";
+import { LEAGUE_TABS, PARTICIPATION_STEPS, participationOrder, participationStatus } from "../cabinet/community-feed/communityRankingModel";
 import { POINTS_VERSION } from "../../services/community-rating/pointsContract";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { RatingBreakdownDefaultTab, RatingBreakdownPayload } from "../../types/levelsInfoOverlay";
 import { AvatarImageOrInitials } from "../cabinet/community-feed/AvatarImageOrInitials";
 import { COMMUNITY_RATING_CALCULATION_VERSION } from "../../services/community-rating/contract";
@@ -284,6 +284,7 @@ export function RatingBreakdownPage({
   payload,
 }: RatingBreakdownPageProps) {
   const [activeTab, setActiveTab] = useState<RatingBreakdownDefaultTab>(payload.defaultTab);
+  const resultsTable = useRef<HTMLTableElement>(null);
   const metrics = payload.metrics;
   const gamesFactorRows = useMemo(() => buildGamesFactorRows(metrics), [metrics]);
   const overallFactorRows = useMemo(() => buildOverallFactorRows(metrics), [metrics]);
@@ -324,7 +325,13 @@ export function RatingBreakdownPage({
     const { wins, results, bonus } = detailedPoints || { wins: 0, results: [], bonus: 0 };
     const showResults = results.length > 0 && payload.openedFromTab !== "games";
     const format = (n: number) => n.toLocaleString("ru-RU", { maximumFractionDigits: 3 });
-    const goal = results.length < 4 ? 4 : 8;
+    const participations = participationOrder(results);
+    const showParticipation = payload.calculationVersion === POINTS_VERSION && payload.openedFromTab !== "games";
+    const showTournament = (step: number) => {
+      const row = resultsTable.current?.querySelector<HTMLTableRowElement>(`[data-participation="${step}"]`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    };
     const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
     return (
       <div className="rating-breakdown-layout rating-points-layout">
@@ -342,17 +349,38 @@ export function RatingBreakdownPage({
           )}
           {showLeagueGames && <p>Игр сыграно {metrics.gamesPlayed} · Побед {metrics.gamesWon} · Поражений {metrics.gamesLost}</p>}
           {leaguePeriod && !showResults && payload.openedFromTab !== "games" && <p>Турниров сыграно {metrics.tournamentsPlayed}</p>}
-          {showResults && <>
-              <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>
-              <p>Бонус за участие +{bonus}</p>
-              <progress aria-label="Участия до бонуса" value={Math.min(goal, results.length)} max={goal} />
-              <p className="rating-points-progress-note">{results.length >= 8 ? "Оба бонуса получены" :
-                "До бонуса +150 осталось сыграть " + (goal - results.length) + " из " + goal}</p>
-            </>}
+          {showResults && <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>}
+          {showParticipation && (
+            <div className="rating-participation">
+              <div className="rating-participation-summary">
+                <strong>Бонус за участие +{bonus}</strong>
+                <span>{participationStatus(results.length)}</span>
+              </div>
+              <div className="rating-participation-track" role="group" aria-label="Участия за месяц">
+                {PARTICIPATION_STEPS.map(step => {
+                  const played = step <= results.length;
+                  const milestone = step === 4 || step === 8;
+                  return (
+                    <button
+                      key={step}
+                      type="button"
+                      className={`rating-participation-step${milestone ? " is-bonus" : ""}`}
+                      disabled={!played}
+                      aria-label={`Турнир ${step} ${played ? "сыгран" : "впереди"}${milestone ? ", бонус 150 очков" : ""}${played ? ". Перейти к результату" : ""}`}
+                      onClick={() => showTournament(step)}
+                    >
+                      <span>{step}</span>
+                      {milestone && <small>{played && "✓ "}+150</small>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
         {showResults && <>
         <section className="rating-breakdown-card">
-          <table className="rating-points-table">
+          <table ref={resultsTable} className="rating-points-table">
             <caption>Результаты турниров</caption>
             <thead>
               <tr>
@@ -369,7 +397,7 @@ export function RatingBreakdownPage({
                 <tbody key={String(counted)}>
                   {!counted && <tr><th colSpan={4} scope="rowgroup">Вне лучших шести</th></tr>}
                   {entries.map((r, i) => (
-                    <tr key={i}>
+                    <tr key={i} tabIndex={-1} data-participation={participations.indexOf(r) + 1 || undefined}>
                       <td>{day.format(r.start)}</td>
                       <td>{r.place}</td>
                       <td>150 + {r.points - r.diff - 150} {r.diff < 0 ? "−" : "+"} {Math.abs(r.diff)}</td>

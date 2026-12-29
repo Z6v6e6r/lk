@@ -40,6 +40,19 @@ export interface CommunityRankingRowModel {
   lastActivityAt: string | null;
 }
 
+export const PARTICIPATION_STEPS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+
+export function participationStatus(count: number) {
+  if (count >= 8) return "Оба бонуса получены";
+  const remaining = (count < 4 ? 4 : 8) - count;
+  return `Ещё ${remaining} ${remaining === 1 ? "турнир" : "турнира"} до бонуса`;
+}
+
+// The API lists the best scores first. The bonus track follows tournament dates.
+export function participationOrder<T extends { start: number }>(results: readonly T[]) {
+  return [...results].sort((a, b) => a.start - b.start).slice(0, PARTICIPATION_STEPS.length);
+}
+
 export const LEAGUE_TABS = [
   { id: "tournaments", label: "Рейтинг Лиг" },
   { id: "games", label: "Игры" },
