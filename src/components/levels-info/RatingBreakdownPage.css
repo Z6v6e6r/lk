@@ -1022,6 +1022,34 @@
   margin-top: 18px;
 }
 
+.rating-points-results {
+  container-type: inline-size;
+}
+
+.rating-points-leagues {
+  table-layout: fixed;
+}
+
+.rating-points-leagues thead th {
+  box-sizing: border-box;
+  padding-inline: 1px;
+  line-height: 1.15;
+  font-size: clamp(10px, 3.9cqi, 13px);
+}
+
+.rating-points-leagues thead th:first-child {
+  width: 19%;
+}
+
+.rating-points-leagues thead th:nth-child(2) {
+  width: 14%;
+}
+
+.rating-points-leagues thead th:last-child {
+  width: 12%;
+}
+
+.rating-points-leagues :is(th, td):nth-child(n+3):not(:last-child),
 .rating-points-games :is(th, td):nth-child(3) {
   text-align: center;
 }
@@ -1176,9 +1204,16 @@
 }
 
 .rating-participation-step > small {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   white-space: nowrap;
   font-size: 12px;
   line-height: 1;
+}
+
+.rating-participation-step > small svg {
+  color: #8766eb;
 }
 
 .rating-participation-step:focus-visible > span,

@@ -342,14 +342,16 @@ export function RatingBreakdownPage({
     const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
     const chevron = <img src={stationChevron} width={16} height={28} alt="" />;
     const leagueTable = (entries: typeof results, counted: boolean) => (
-      <table className="rating-points-table" aria-label={counted ? undefined : "Вне лучших шести"}>
+      <table className="rating-points-table rating-points-leagues" aria-label={counted ? undefined : "Не вошли в зачёт"}>
         {counted && <caption>{leaguePeriod ? "Результаты лиг" : "Результаты турниров"}</caption>}
         <thead>
           <tr>
             <th scope="col">Дата</th>
             <th scope="col">Место</th>
-            <th scope="col">Расчёт</th>
-            <th scope="col">Очки</th>
+            <th scope="col">Очки за<br />участие</th>
+            <th scope="col">Разница<br />очков</th>
+            <th scope="col">Бонус<br />за место</th>
+            <th scope="col">Итог</th>
           </tr>
         </thead>
         <tbody>
@@ -357,7 +359,9 @@ export function RatingBreakdownPage({
             <tr key={i} tabIndex={-1} data-participation={participations.indexOf(r) + 1 || undefined}>
               <td>{day.format(r.start)}</td>
               <td>{r.place}</td>
-              <td>150 + {r.points - r.diff - 150} {r.diff < 0 ? "−" : "+"} {Math.abs(r.diff)}</td>
+              <td>150</td>
+              <td>{r.diff > 0 ? "+" : r.diff < 0 ? "−" : ""}{Math.abs(r.diff)}</td>
+              <td>{r.points - r.diff - 150}</td>
               <td>{counted ? <strong>{r.points}</strong> : <s>{r.points}</s>}</td>
             </tr>
           ))}
@@ -365,8 +369,8 @@ export function RatingBreakdownPage({
         {counted && leaguePeriod && (
           <tfoot>
             <tr>
-              <th scope="row" colSpan={3}>{bonus ? "За лиги с бонусом" : "За лиги"}</th>
-              <td>{formatNumber(metrics.tournamentScore, 0, 3)}</td>
+              <th scope="row" colSpan={4}>{bonus ? "За лиги с бонусом" : "За лиги"}</th>
+              <td colSpan={2}>{formatNumber(metrics.tournamentScore, 0, 3)}</td>
             </tr>
           </tfoot>
         )}
@@ -453,7 +457,7 @@ export function RatingBreakdownPage({
                       onClick={() => showTournament(step)}
                     >
                       <span>{step}</span>
-                      {milestone && <small>{played && "✓ "}+150</small>}
+                      {milestone && <small><RankingPointsIcon />+150</small>}
                     </button>
                   );
                 })}
@@ -466,7 +470,7 @@ export function RatingBreakdownPage({
             {showResults && leagueTable(results.filter(r => r.counted), true)}
             {showResults && excluded.length > 0 && (
               <details className="rating-points-excluded">
-                <summary>Вне лучших шести ({excluded.length}){chevron}</summary>
+                <summary>Не вошли в зачёт ({excluded.length}){chevron}</summary>
                 {leagueTable(excluded, false)}
               </details>
             )}
