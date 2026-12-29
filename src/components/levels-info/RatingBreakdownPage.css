@@ -1045,8 +1045,12 @@
   width: 14%;
 }
 
+.rating-points-leagues thead th:nth-child(5) {
+  width: 18%;
+}
+
 .rating-points-leagues thead th:last-child {
-  width: 12%;
+  width: max(16%, 40px);
 }
 
 .rating-points-leagues :is(th, td):nth-child(n+3):not(:last-child),
@@ -1209,14 +1213,15 @@
   line-height: 1;
 }
 
-.rating-signed-points {
+.rating-points-value {
   display: inline-flex;
   align-items: center;
   gap: 0.14em;
   white-space: nowrap;
+  text-decoration: inherit;
 }
 
-.rating-signed-points svg {
+.rating-points-value svg {
   width: 0.82em;
   height: 1em;
   color: #8766eb;

@@ -36,10 +36,12 @@ const MONTHS_PREPOSITIONAL: Record<string, string> = {
   сентябрь: "сентябре", октябрь: "октябре", ноябрь: "ноябре", декабрь: "декабре",
 };
 
-function SignedPoints({ value }: { value: number }) {
+function PointsWithIcon({ value, showPlus = false }: { value: number; showPlus?: boolean }) {
   return (
-    <span className="rating-signed-points">
-      {value > 0 ? "+" : value < 0 ? "−" : ""}<RankingPointsIcon />{Math.abs(value)}
+    <span className="rating-points-value">
+      {value < 0 ? "−" : showPlus && value > 0 ? "+" : ""}
+      <RankingPointsIcon />
+      {formatNumber(Math.abs(value), 0, 3)}
     </span>
   );
 }
@@ -376,17 +378,21 @@ export function RatingBreakdownPage({
               <td>{day.format(r.start)}</td>
               <td>{r.place}</td>
               <td>150</td>
-              <td><SignedPoints value={r.diff} /></td>
+              <td>{r.diff > 0 ? "+" : r.diff < 0 ? "−" : ""}{Math.abs(r.diff)}</td>
               <td>{r.points - r.diff - 150}</td>
-              <td>{counted ? <strong>{r.points}</strong> : <s>{r.points}</s>}</td>
+              <td>
+                {counted
+                  ? <strong><PointsWithIcon value={r.points} /></strong>
+                  : <s><PointsWithIcon value={r.points} /></s>}
+              </td>
             </tr>
           ))}
         </tbody>
         {counted && leaguePeriod && (
           <tfoot>
             <tr>
-              <th scope="row" colSpan={4}>{bonus ? "За лиги с бонусом" : "За лиги"}</th>
-              <td colSpan={2}>{formatNumber(metrics.tournamentScore, 0, 3)}</td>
+              <th scope="row" colSpan={4}>Очки в зачёт Лиги</th>
+              <td colSpan={2}><PointsWithIcon value={metrics.tournamentScore} /></td>
             </tr>
           </tfoot>
         )}
@@ -473,7 +479,7 @@ export function RatingBreakdownPage({
                       onClick={() => showTournament(step)}
                     >
                       <span>{step}</span>
-                      {milestone && <small><SignedPoints value={150} /></small>}
+                      {milestone && <small><PointsWithIcon value={150} showPlus /></small>}
                     </button>
                   );
                 })}
@@ -523,7 +529,7 @@ export function RatingBreakdownPage({
                 <tfoot>
                   <tr>
                     <th scope="row" colSpan={3}>За игры</th>
-                    <td>{formatNumber(metrics.gamesScore, 0, 3)}</td>
+                    <td><PointsWithIcon value={metrics.gamesScore} /></td>
                   </tr>
                 </tfoot>
               </table>
