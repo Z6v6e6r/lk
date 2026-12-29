@@ -356,7 +356,11 @@ export function RatingBreakdownPage({
                 <strong>Бонус за участие +{bonus}</strong>
                 <span>{participationStatus(results.length)}</span>
               </div>
-              <div className="rating-participation-track" role="group" aria-label="Участия за месяц">
+              <div
+                className={`rating-participation-track${results.length < 4 ? " is-below-bonus" : ""}`}
+                role="group"
+                aria-label="Участия за месяц"
+              >
                 {PARTICIPATION_STEPS.map(step => {
                   const played = step <= results.length;
                   const milestone = step === 4 || step === 8;

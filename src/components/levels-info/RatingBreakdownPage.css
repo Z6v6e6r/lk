@@ -1007,6 +1007,13 @@
   color: #6942d3;
 }
 
+.rating-participation-track.is-below-bonus .rating-participation-step:enabled::before,
+.rating-participation-track.is-below-bonus .rating-participation-step:enabled > span {
+  background: #d68c8c;
+  border-color: #d68c8c;
+  color: #351b24;
+}
+
 .rating-participation-step > small {
   white-space: nowrap;
   font-size: 12px;
