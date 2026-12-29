@@ -45,6 +45,7 @@ export interface RatingBreakdownMetricsPayload {
 }
 
 export interface RatingBreakdownPayload {
+  leaguePeriodLabel?: string;
   communityId: string;
   communityName: string;
   updatedAt: string | null;

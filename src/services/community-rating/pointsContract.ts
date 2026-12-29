@@ -21,3 +21,14 @@ export function isCurrentPointsMonth(month: unknown, updatedAt: string | null, e
     && month === new Date(start + 10800000).toISOString().slice(0, 7)
     && updated <= nowTs && (updated >= start || (empty && updated >= start - 31 * 86400000));
 }
+
+export function matchesPointsMonth(month: unknown, updatedAt: string | null, empty: boolean,
+  nowTs: number, requestedStart: number) {
+  const current = getCommunityRatingMonthStartTs(nowTs);
+  if (requestedStart === current) return isCurrentPointsMonth(month, updatedAt, empty, nowTs);
+  if (!Number.isFinite(requestedStart) || requestedStart < POINTS_START || requestedStart >= current
+    || getCommunityRatingMonthStartTs(requestedStart) !== requestedStart) return false;
+  const updated = Date.parse(updatedAt ?? "");
+  return month === new Date(requestedStart + 10800000).toISOString().slice(0, 7)
+    && updated <= nowTs && getCommunityRatingMonthStartTs(updated) > requestedStart;
+}

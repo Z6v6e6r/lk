@@ -1,3 +1,4 @@
+import { LEAGUE_TABS } from "../cabinet/community-feed/communityRankingModel";
 import { POINTS_VERSION } from "../../services/community-rating/pointsContract";
 import { useMemo, useState } from "react";
 import type { RatingBreakdownDefaultTab, RatingBreakdownPayload } from "../../types/levelsInfoOverlay";
@@ -315,26 +316,41 @@ export function RatingBreakdownPage({
   const activityScore = Number.isFinite(metrics.activityScore) ? metrics.activityScore : calculatedActivityScore;
   const activityRawScore = activityFactorRows.reduce((sum, row) => sum + row.contribution, 0);
 
-  if (payload.calculationVersion === POINTS_VERSION && metrics.monthlyPoints) {
-    const { wins, results, bonus } = metrics.monthlyPoints;
+  const leaguePeriod = payload.leaguePeriodLabel;
+  const leagueTitle = LEAGUE_TABS.find(tab => tab.id === payload.openedFromTab)?.label;
+  const showLeagueGames = leaguePeriod && payload.openedFromTab !== "tournaments";
+  const detailedPoints = payload.calculationVersion === POINTS_VERSION && metrics.monthlyPoints;
+  if (leaguePeriod || detailedPoints) {
+    const { wins, results, bonus } = detailedPoints || { wins: 0, results: [], bonus: 0 };
+    const showResults = results.length > 0 && payload.openedFromTab !== "games";
+    const format = (n: number) => n.toLocaleString("ru-RU", { maximumFractionDigits: 3 });
     const goal = results.length < 4 ? 4 : 8;
     const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
     return (
       <div className="rating-breakdown-layout rating-points-layout">
         <header className="rating-breakdown-topbar">
           <button type="button" className="rating-breakdown-icon-button" aria-label="Назад" onClick={onBack}><BackIcon /></button>
-          <h1 className="rating-breakdown-title">Очки за месяц</h1>
+          <h1 className="rating-breakdown-title">{leaguePeriod ? leagueTitle : "Очки за месяц"}</h1>
           <button type="button" className="rating-breakdown-icon-button" aria-label="Закрыть" onClick={onBack}><CloseIcon /></button>
         </header>
         <section className="rating-breakdown-card">
           <h2 className="rating-breakdown-card-title">{payload.player.name} · {payload.player.rank} место</h2>
-          <strong className="rating-points-total">{metrics.overallScore.toLocaleString("ru-RU")} очк.</strong>
-          <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>
-          <p>Бонус за участие +{bonus}</p>
-          <progress aria-label="Участия до бонуса" value={Math.min(goal, results.length)} max={goal} />
-          <p className="rating-points-progress-note">{results.length >= 8 ? "Оба бонуса получены" :
-            "До бонуса +150 осталось сыграть " + (goal - results.length) + " из " + goal}</p>
+          {leaguePeriod && <p>{leaguePeriod}</p>}
+          <strong className="rating-points-total">{format(metrics.overallScore)} очк.</strong>
+          {leaguePeriod && payload.openedFromTab === "overall" && (
+            <p>Лиги {format(metrics.tournamentScore)} + игры {format(metrics.gamesScore)} = {format(metrics.overallScore)}</p>
+          )}
+          {showLeagueGames && <p>Игр сыграно {metrics.gamesPlayed} · Побед {metrics.gamesWon} · Поражений {metrics.gamesLost}</p>}
+          {leaguePeriod && !showResults && payload.openedFromTab !== "games" && <p>Турниров сыграно {metrics.tournamentsPlayed}</p>}
+          {showResults && <>
+              <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>
+              <p>Бонус за участие +{bonus}</p>
+              <progress aria-label="Участия до бонуса" value={Math.min(goal, results.length)} max={goal} />
+              <p className="rating-points-progress-note">{results.length >= 8 ? "Оба бонуса получены" :
+                "До бонуса +150 осталось сыграть " + (goal - results.length) + " из " + goal}</p>
+            </>}
         </section>
+        {showResults && <>
         <section className="rating-breakdown-card">
           <table className="rating-points-table">
             <caption>Результаты турниров</caption>
@@ -372,6 +388,7 @@ export function RatingBreakdownPage({
           <p>Берём шесть лучших результатов месяца. За четвёртое и восьмое участие добавляем ещё по 150, даже если результат не вошёл в шестёрку.</p>
           <p>При равенстве очков выше игрок с большим числом первых мест за месяц. Если побед поровну, место общее.</p>
         </section>
+        </>}
       </div>
     );
   }

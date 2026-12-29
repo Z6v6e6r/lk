@@ -6,6 +6,7 @@ import { BSON, MongoClient } from "mongodb";
 import { assertSharedLock, monthlyReportMongoUri } from "./community_monthly_reports.mjs";
 import { collectCommunityRatingSourceData } from "../src/services/community-rating/recalculation.ts";
 import { communityMonthWindow } from "../src/services/community-rating/monthlyContract.ts";
+import { isTimeForFriendsLeague } from "../src/services/community-rating/timeForFriendsLeague.ts";
 import { buildPointsSnapshot, pointsKey } from "../src/services/community-rating/points.ts";
 
 export function pointCommunities(ids) {
@@ -19,22 +20,33 @@ export async function publishPoints({ db, ids, nowTs = Date.now(), periodTs = no
   const { month } = communityMonthWindow(periodTs);
   if (apply && month < "2027-01") throw new Error("HISTORICAL_POINTS_DRY_RUN_ONLY");
   const target = db.collection("community_rating_snapshots");
-  const names = ["lk_communities", "lk_community_feed", "tournaments", "rating_events",
+  const names = ["lk_communities", "lk_community_feed", "lk_games", "tournaments", "rating_events",
     "player_rating_state", "community_league_results"];
   const sources = Object.fromEntries(names.map(name => [name, {
-    find: filter => db.collection(name).find(name === "lk_community_feed"
-      ? { ...filter, kind: "TOURNAMENT" } : filter, { maxTimeMS: 15000 }),
+    find: filter => db.collection(name).find(filter, { maxTimeMS: 15000 }),
   }]));
-  sources.lk_games = sources.lk_training_visits = { find: () => [] };
+  sources.lk_training_visits = { find: () => [] };
   const reports = [];
   for (const communityId of pointCommunities(ids)) {
     const key = pointsKey(communityId, month);
-    const before = apply ? await target.findOne(key, { projection: { _id: 1, updatedAtTs: 1, tournamentsCount: 1 } }) : null;
-    const source = await collectCommunityRatingSourceData(sources, communityId);
+    const before = apply ? await target.findOne(key, { projection: { _id: 1, updatedAtTs: 1, tournamentsCount: 1, "leagueGames.playerId": 1 } }) : null;
+    const matches = await sources.lk_communities.find({ id: communityId, archived: { $ne: true } });
+    const [community] = Array.isArray(matches) ? matches : await matches.toArray();
+    if (!community) throw new Error("POINTS_COMMUNITY_NOT_FOUND");
+    const official = isTimeForFriendsLeague(community);
+    const source = await collectCommunityRatingSourceData({
+      ...sources,
+      lk_communities: { find: () => [community] },
+      lk_community_feed: { find: filter => sources.lk_community_feed.find({
+        ...filter, kind: official ? { $in: ["GAME", "TOURNAMENT"] } : "TOURNAMENT",
+      }) },
+      lk_games: official ? sources.lk_games : { find: () => [] },
+    }, communityId);
     if (!source) throw new Error("POINTS_COMMUNITY_NOT_FOUND");
     const doc = buildPointsSnapshot(source, periodTs, nowTs);
     if (apply && doc.diagnostics.invalidRows) throw new Error("POINTS_INVALID_STANDINGS");
-    if (before?.tournamentsCount > 0 && doc.tournamentsCount === 0) throw new Error("POINTS_EMPTY_REPLACEMENT_REVIEW");
+    if ((before?.tournamentsCount > 0 && doc.tournamentsCount === 0) ||
+        (before?.leagueGames?.length && !doc.leagueGames?.length)) throw new Error("POINTS_EMPTY_REPLACEMENT_REVIEW");
     const bytes = BSON.calculateObjectSize(doc);
     if (bytes >= 16 * 1024 * 1024 - 1024) throw new Error("POINTS_SIZE_LIMIT");
     if (apply) {

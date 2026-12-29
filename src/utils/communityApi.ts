@@ -1,4 +1,4 @@
-import { isPointsResult, isCurrentPointsMonth, POINTS_VERSION } from "../services/community-rating/pointsContract";
+import { isPointsResult, matchesPointsMonth, POINTS_VERSION } from "../services/community-rating/pointsContract";
 import { messageSendError, MESSAGE_DELIVERY_UNCONFIRMED } from "./messageDelivery";
 import { eventGameCommandBody } from '../services/eventJumpContract';
 import { readAuthToken } from "./authTokenStorage";
@@ -229,6 +229,7 @@ export interface CommunityListResponse {
 }
 
 export interface CommunityRankingResponse {
+  leagueGames?: CommunityRatingItem[];
   month?: string;
   leagueTables?: Array<{ id: string; name: string; rows: CommunityRatingItem[] }>;
   communityId: string;
@@ -1174,12 +1175,18 @@ function extractCommunityRanking(payload: unknown): CommunityRankingResponse | n
   const confirmedGamesCount = pickNumber(payload, ["confirmedGamesCount", "gamesCount", "matchesCount"])
     ?? (payloadMeta ? pickNumber(payloadMeta, ["confirmedGamesCount", "gamesCount", "matchesCount"]) : null);
 
+  const leagueGames = Array.isArray(payload.leagueGames)
+    ? payload.leagueGames.map((row, i) => normalizeCommunityRatingItem(row, i, communityId))
+      .filter((row): row is CommunityRatingItem => !!row?.playerId && row.gamesPlayed > 0)
+    : undefined;
+  if (Array.isArray(payload.leagueGames) && leagueGames?.length !== payload.leagueGames.length) return null;
   const leagueTables = extractArray(payload.leagueTables).filter(isRecord).slice(0, 24).map(table => ({
     id: pickString(table, ['id']) ?? '', name: pickString(table, ['name']) ?? '',
     rows: extractArray(table.rows).map((row, index) => normalizeCommunityRatingItem(row, index, communityId))
       .filter((row): row is CommunityRatingItem => row !== null),
   })).filter(table => table.id && table.name);
   return {
+    leagueGames,
     leagueTables,
     month: pickString(payload, ["month"]) ?? undefined,
     communityId,
@@ -2254,6 +2261,7 @@ export async function apiFetchCommunityRanking(
   params: {
     includePlayerLevels?: boolean;
     points?: "default" | "month";
+    pointsMonthStart?: number;
     phone?: string | null;
     clientId?: string | null;
     tab?: CommunityRatingTabInput | null;
@@ -2275,7 +2283,11 @@ export async function apiFetchCommunityRanking(
   if (clientId) query.set("clientId", clientId);
   query.set("tab", toCommunityRatingTransportTab(tab));
   query.set("period", period);
-  if (period === "month") query.set("monthStartTs", String(getCommunityRatingMonthStartTs(Date.now())));
+  const monthStart = params.pointsMonthStart ?? getCommunityRatingMonthStartTs(Date.now());
+  if (period === "month") query.set("monthStartTs", String(monthStart));
+  if (params.pointsMonthStart != null) {
+    query.set("pointsMonth", new Date(monthStart + 10800000).toISOString().slice(0, 7));
+  }
   query.set("calculationVersion", COMMUNITY_RATING_CALCULATION_VERSION);
   if (params.points) query.set("points", params.points);
   const requestOptions = {
@@ -2318,9 +2330,10 @@ export async function apiFetchCommunityRanking(
   const isPoints = parsed.calculationVersion === POINTS_VERSION;
   const valid = isPoints
     ? params.points && parsed.period === "month" && parsed.tab === tab
-      && isCurrentPointsMonth(parsed.month, parsed.updatedAt, !parsed.items.length, Date.now())
+      && matchesPointsMonth(parsed.month, parsed.updatedAt, !parsed.items.length && !parsed.leagueGames?.length, Date.now(), monthStart)
+      && (params.pointsMonthStart == null || !!parsed.leagueGames)
       && [...parsed.items, ...(parsed.leagueTables ?? []).flatMap(t => t.rows)].every(row => row.monthlyPoints)
-    : isCurrentCommunityRatingCalculationVersion(parsed.calculationVersion)
+    : params.pointsMonthStart == null && isCurrentCommunityRatingCalculationVersion(parsed.calculationVersion)
       && isCommunityRatingSnapshotForPeriod(period, parsed.period, parsed.updatedAt, Date.now());
   if (!valid || parsed.communityId !== normalizedCommunityId) {
     return errorResult<CommunityRankingResponse>(409, "Рейтинг обновляется. Попробуйте ещё раз через минуту.", null);

@@ -10,6 +10,7 @@ import {
   TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID,
   TIME_FOR_FRIENDS_LEAGUE_START_TS,
 } from "../../services/community-rating/timeForFriendsLeague";
+import { leagueStandings } from "./community-feed/communityRankingModel";
 import { useCommunityRatingMonth } from "./community-feed/useCommunityRatingMonth";
 import { AvatarImage } from "../UI/AvatarImage";
 import {
@@ -1677,7 +1678,8 @@ export function CommunitiesSection({
     communityId: string;
     period: CommunityRatingPeriod;
   } | null>(null);
-  const rankingMonthStartTs = useCommunityRatingMonth();
+  const currentMonthStartTs = useCommunityRatingMonth();
+  const [selectedLeagueMonth, setSelectedLeagueMonth] = useState<{ communityId: string; start: number } | null>(null);
   const [ordinaryPeriodOverride, setOrdinaryPeriodOverride] = useState<{ communityId: string; month: number; period: CommunityRatingPeriod } | null>(null);
   const [isFeedComposerOpen, setIsFeedComposerOpen] = useState(false);
   const [graphZoomOverride, setGraphZoomOverride] = useState<number | null>(null);
@@ -1941,21 +1943,26 @@ export function CommunitiesSection({
 
   const selectedCommunity = communities.find((community) => community.id === selectedCommunityId) ?? null;
   const timeForFriendsLeague = isTimeForFriendsLeague(selectedCommunity);
-  const leagueRankingEnabled = timeForFriendsLeague && rankingMonthStartTs >= TIME_FOR_FRIENDS_LEAGUE_START_TS;
+  const leagueRankingEnabled = timeForFriendsLeague && currentMonthStartTs >= TIME_FOR_FRIENDS_LEAGUE_START_TS;
+  const leaguePointsEnabled = leagueRankingEnabled && currentMonthStartTs >= POINTS_START;
+  const rankingMonthStartTs = leaguePointsEnabled && selectedLeagueMonth?.communityId === selectedCommunityId
+    && selectedLeagueMonth.start < currentMonthStartTs ? selectedLeagueMonth.start : currentMonthStartTs;
   const activeRankingType = rankingTypeOverride && rankingTypeOverride.communityId === selectedCommunityId
     && rankingTypeOverride.league === leagueRankingEnabled
     ? rankingTypeOverride.type
-    : leagueRankingEnabled ? "tournaments" : "overall";
+    : leagueRankingEnabled && !leaguePointsEnabled ? "tournaments" : "overall";
+  const rankingSourceType = leaguePointsEnabled ? "tournaments" : activeRankingType;
   const customPeriod = ordinaryPeriodOverride?.communityId === selectedCommunityId && ordinaryPeriodOverride?.month === rankingMonthStartTs
     ? ordinaryPeriodOverride.period : null;
   const ordinaryRankingPeriod = customPeriod ?? COMMUNITY_RATING_DEFAULT_PERIOD;
   const activeRankingPeriod = leagueRankingEnabled
     ? (leaguePeriodOverride?.communityId === selectedCommunityId ? leaguePeriodOverride.period : "month")
     : ordinaryRankingPeriod;
-  const pointsRequest = rankingMonthStartTs >= POINTS_START && (activeRankingType === "overall" || activeRankingType === "tournaments")
+  const pointsRequest = rankingMonthStartTs >= POINTS_START && (leaguePointsEnabled || activeRankingType === "overall" || activeRankingType === "tournaments")
     ? activeRankingPeriod === "month" ? "month" : !leagueRankingEnabled && !customPeriod ? "default" : undefined
     : undefined;
-  const showOfficialLeagueTable = leagueRankingEnabled && activeRankingType === "tournaments";
+  const showOfficialLeagueTable = leaguePointsEnabled || (leagueRankingEnabled && activeRankingType === "tournaments");
+  const pointsMonthStart = leaguePointsEnabled && activeRankingPeriod === "month" ? rankingMonthStartTs : undefined;
   const showGenericLeagueTable = selectedCommunity?.communityType === "LEAGUE" && !timeForFriendsLeague;
 
   const focusedCommunity = communities.find((community) => community.id === focusedCommunityId) ?? communities[0] ?? null;
@@ -2088,7 +2095,9 @@ export function CommunitiesSection({
       const response = await apiFetchCommunityRanking(communityId, {
         phone: profile.phone,
         clientId: profile.id,
-        tab: activeRankingType,
+        // The tournament snapshot also contains the separate game scores for the same period.
+        tab: rankingSourceType,
+        pointsMonthStart,
         period: activeRankingPeriod,
         points: pointsRequest,
       });
@@ -2111,7 +2120,7 @@ export function CommunitiesSection({
         ...current,
         [communityId]: {
           ...(current[communityId] ?? {}),
-          [buildCommunityRankingCacheKey(resolvedPeriod, activeRankingType, rankingMonthStartTs)]: response.data,
+          [buildCommunityRankingCacheKey(resolvedPeriod, rankingSourceType, rankingMonthStartTs)]: response.data,
         },
       }));
       setRankingRefreshLoadingId(null);
@@ -2125,8 +2134,9 @@ export function CommunitiesSection({
   }, [
     activeCommunityTab,
     activeRankingPeriod,
-    activeRankingType,
+    rankingSourceType,
     pointsRequest,
+    pointsMonthStart,
     rankingMonthStartTs,
     profile.id,
     profile.phone,
@@ -3364,8 +3374,10 @@ export function CommunitiesSection({
     ? (communityChatUnreadCountById[selectedCommunity.id] ?? 0)
     : 0;
   const currentChatUnreadBadgeCount = Math.min(9, currentChatUnreadCount);
-  const currentBackendRanking = selectedCommunity && !(pointsRequest === "default" && (rankingRefreshError || rankingRefreshLoadingId))
-    ? (rankingByCommunityId[selectedCommunity.id]?.[buildCommunityRankingCacheKey(activeRankingPeriod, activeRankingType, rankingMonthStartTs)] ?? null)
+  const hidePendingRanking = (pointsRequest === "default" || leaguePointsEnabled)
+    && (rankingRefreshError || rankingRefreshLoadingId);
+  const currentBackendRanking = selectedCommunity && !hidePendingRanking
+    ? (rankingByCommunityId[selectedCommunity.id]?.[buildCommunityRankingCacheKey(activeRankingPeriod, rankingSourceType, rankingMonthStartTs)] ?? null)
     : null;
   const [communitySubscriptionOpen, setCommunitySubscriptionOpen] = useState(false);
   useEffect(() => { setCommunitySubscriptionOpen(false); }, [selectedCommunityId]);
@@ -3383,12 +3395,23 @@ export function CommunitiesSection({
     if (!currentBackendRanking) {
       return { rows: [], confirmedGamesCount: 0 } satisfies CommunityRankingData;
     }
+    if (leaguePointsEnabled && leagueTable) {
+      const games = currentBackendRanking.leagueGames ?? currentBackendRanking.items;
+      const mapRows = (items: CommunityRankingResponse["items"]) =>
+        buildCommunityRankingDataFromBackend(selectedCommunity, { ...currentBackendRanking, items, rows: items });
+      const gameData = mapRows(games.filter(row => row.playerId && row.gamesPlayed > 0));
+      const leagueData = mapRows(leagueTable.rows.filter(row => row.playerId));
+      return {
+        rows: leagueStandings(leagueData.rows, gameData.rows, activeRankingType),
+        confirmedGamesCount: gameData.confirmedGamesCount,
+      };
+    }
     if (showOfficialLeagueTable || showGenericLeagueTable) {
       return leagueTable ? buildCommunityRankingDataFromBackend(selectedCommunity, { ...currentBackendRanking, items: leagueTable.rows, rows: leagueTable.rows })
         : { rows: [], confirmedGamesCount: 0 } satisfies CommunityRankingData;
     }
     return buildCommunityRankingDataFromBackend(selectedCommunity, currentBackendRanking);
-  }, [currentBackendRanking, selectedCommunity, leagueTable, showOfficialLeagueTable, showGenericLeagueTable]);
+  }, [currentBackendRanking, selectedCommunity, leagueTable, showOfficialLeagueTable, showGenericLeagueTable, leaguePointsEnabled, activeRankingType]);
   const currentRankingRows = currentRankingData.rows;
   const currentRankingGamesCount = currentRankingData.confirmedGamesCount;
   const isCurrentRankingLoading = selectedCommunity
@@ -3413,6 +3436,8 @@ export function CommunitiesSection({
       (row.id && profileId && row.id === profileId)
       || (normalizedRowPhone && profilePhone && normalizedRowPhone === profilePhone),
     );
+    const leaguePeriodLabel = activeRankingPeriod === "all" ? "Все время"
+      : new Date(rankingMonthStartTs).toLocaleString("ru-RU", { month: "long", year: "numeric", timeZone: "Europe/Moscow" });
     const defaultTab = activeRankingType === "games"
       ? "games"
       : activeRankingType === "tournaments"
@@ -3425,6 +3450,7 @@ export function CommunitiesSection({
         communityName: selectedCommunity.name,
         updatedAt: currentBackendRanking?.updatedAt ?? null,
         calculationVersion: currentBackendRanking?.calculationVersion ?? null,
+        leaguePeriodLabel: leaguePointsEnabled ? leaguePeriodLabel : undefined,
         openedFromTab: activeRankingType,
         defaultTab,
         player: {
@@ -3470,6 +3496,9 @@ export function CommunitiesSection({
     });
   }, [
     activeRankingType,
+    activeRankingPeriod,
+    leaguePointsEnabled,
+    rankingMonthStartTs,
     currentBackendRanking?.calculationVersion,
     currentBackendRanking?.updatedAt,
     onOpenLevelsInfo,
@@ -5866,6 +5895,11 @@ export function CommunitiesSection({
                 community={selectedCommunity}
                 divisions={showGenericLeagueTable ? leagueTables.map(table => ({ id: table.id, name: table.name })) : []}
                 officialLeague={leagueRankingEnabled}
+                latestMonthStartTs={leaguePointsEnabled ? currentMonthStartTs : undefined}
+                onChangeMonth={leaguePointsEnabled ? start => {
+                  setSelectedLeagueMonth(start === currentMonthStartTs ? null : { communityId: selectedCommunity.id, start });
+                  setLeaguePeriodOverride({ communityId: selectedCommunity.id, period: "month" });
+                } : undefined}
                 activeDivision={leagueTable?.id ?? null}
                 onChangeDivision={setActiveLeagueDivision}
                 rows={currentRankingRows}
@@ -5883,8 +5917,10 @@ export function CommunitiesSection({
                 currentUserPhone={profilePhone}
                 onChangeType={type => setRankingTypeOverride({ communityId: selectedCommunity.id, league: leagueRankingEnabled, type })}
                 onChangePeriod={period => {
-                  if (leagueRankingEnabled) setLeaguePeriodOverride({ communityId: selectedCommunity.id, period });
-                  else setOrdinaryPeriodOverride({ communityId: selectedCommunity.id, month: rankingMonthStartTs, period });
+                  if (leagueRankingEnabled) {
+                    setSelectedLeagueMonth(null);
+                    setLeaguePeriodOverride({ communityId: selectedCommunity.id, period });
+                  } else setOrdinaryPeriodOverride({ communityId: selectedCommunity.id, month: rankingMonthStartTs, period });
                 }}
                 onOpenRatingBreakdown={(row) => {
                   handleOpenRatingBreakdown(row);

@@ -221,3 +221,30 @@ test("prewarm is temporary and malformed standings cannot replace a published re
   assert.equal((await publishPoints(args))[0].invalidRows,2);
   await assert.rejects(publishPoints({...args,apply:true}),/INVALID_STANDINGS/);
 });
+
+test("official game points use confirmed games in the selected month and exact IDs only", () => {
+  const source = fixture();
+  const id = "community_1784208972440_друзья-селигерская";
+  const game = {
+    id: "g1", participants: members, booking: { timeToIso: new Date(now).toISOString() },
+    metadata: {
+      teamSlots: [{id:"other",name:"Player a"}, "b", "c", "d"],
+      matchResult: { status:"CONFIRMED", sets:[{ left:6, right:1 }] },
+    },
+  };
+  const post = {id:"g",kind:"GAME",communityId:id,relatedGameId:game.id};
+  const data = {...source, community:{...source.community,id,communityType:"LEAGUE",
+    typeSettings:TIME_FOR_FRIENDS_LEAGUE_SETTINGS},games:[game], feedPosts:[post,{...post,id:"copy"}]};
+  const read = () => buildPointsSnapshot(data,now,now).leagueGames!;
+  const rows = read();
+  assert.deepEqual(rows.map(r=>r.playerId).sort(),["b","c","d"]);
+  assert.equal(rows.find(r=>r.playerId==="b")?.gamesWon,1);
+  assert.equal(rows.find(r=>r.playerId==="c")?.gamesLost,1);
+  assert.ok(rows.every(r=>r.gamesPlayed===1 && !("playerPhone" in r)));
+  assert.equal(buildPointsSnapshot(data,POINTS_START-1,now).leagueGames?.length,0);
+  game.metadata.teamSlots[0]="Player a";
+  assert.ok(!read().some(r=>r.playerId==="a"));
+  game.metadata.matchResult.status="DISPUTED";
+  assert.deepEqual(read(),[]);
+  assert.equal(buildPointsSnapshot(source, now, now).leagueGames,undefined);
+});

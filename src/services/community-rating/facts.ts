@@ -878,7 +878,7 @@ function buildFallbackSlotMember(raw: string): RatingMember {
   };
 }
 
-function resolveGameSlotsMembers(game: Record<string, unknown>, rawSlots: unknown[]): RatingMember[] {
+function resolveGameSlotsMembers(game: Record<string, unknown>, rawSlots: unknown[], strictId = false): RatingMember[] {
   const participants = resolveGamePlayerPool(game);
   const participantByKey = buildMemberIndex(participants);
 
@@ -886,6 +886,7 @@ function resolveGameSlotsMembers(game: Record<string, unknown>, rawSlots: unknow
     if (typeof slot === "string") {
       const raw = slot.trim();
       if (!raw) return null;
+      if (strictId) return participantByKey.get(`id:${raw}`) ?? buildFallbackSlotMember(raw);
       return (
         participantByKey.get(`id:${raw}`)
         ?? participantByKey.get(`phone:${normalizePhone(raw) ?? ""}`)
@@ -895,7 +896,7 @@ function resolveGameSlotsMembers(game: Record<string, unknown>, rawSlots: unknow
     }
 
     const slotMember = buildRatingMember(slot, index);
-    if (!slotMember) return null;
+    if (!slotMember || strictId) return slotMember;
     for (const key of slotMember.identityKeys) {
       const participant = participantByKey.get(key);
       if (participant) return participant;
@@ -908,8 +909,16 @@ function resolveGameSlotsMembers(game: Record<string, unknown>, rawSlots: unknow
     .filter((player): player is RatingMember => player !== null);
 }
 
-function resolveGameTeamSlots(game: Record<string, unknown>, rawSlots: unknown[]): RatingTeams {
+function resolveGameTeamSlots(game: Record<string, unknown>, rawSlots: unknown[], strictId = false): RatingTeams {
   const participants = resolveGamePlayerPool(game);
+  if (strictId && rawSlots.length) {
+    // Split before resolving IDs so a vacant slot cannot move an opponent across teams.
+    const split = rawSlots.length === 2 ? 1 : 2;
+    return {
+      left: resolveGameSlotsMembers(game, rawSlots.slice(0, split), true),
+      right: resolveGameSlotsMembers(game, rawSlots.slice(split, 4), true),
+    };
+  }
   const slotPlayers = resolveGameSlotsMembers(game, rawSlots);
 
   if (slotPlayers.length === 2) {
@@ -932,9 +941,9 @@ function resolveGameTeamSlots(game: Record<string, unknown>, rawSlots: unknown[]
   };
 }
 
-function resolveGameTeams(game: Record<string, unknown>): RatingTeams {
+function resolveGameTeams(game: Record<string, unknown>, strictId = false): RatingTeams {
   const metadata = isRecord(game.metadata) ? game.metadata : null;
-  return resolveGameTeamSlots(game, toArray(metadata?.teamSlots).slice(0, 4));
+  return resolveGameTeamSlots(game, toArray(metadata?.teamSlots).slice(0, 4), strictId);
 }
 
 function normalizePairingSlots(value: unknown): { left: unknown[]; right: unknown[] } | null {
@@ -974,9 +983,13 @@ function resolvePairingRawSlots(pairing: unknown): { left: unknown[]; right: unk
   };
 }
 
-function resolveGamePairingTeams(game: Record<string, unknown>, pairing: unknown): RatingTeams | null {
+function resolveGamePairingTeams(game: Record<string, unknown>, pairing: unknown, strictId = false): RatingTeams | null {
   const raw = resolvePairingRawSlots(pairing);
   if (!raw) return null;
+  if (strictId) return {
+    left: resolveGameSlotsMembers(game, raw.left, true),
+    right: resolveGameSlotsMembers(game, raw.right, true),
+  };
   const teams = resolveGameTeamSlots(game, [...raw.left, ...raw.right]);
   const left = resolveGameSlotsMembers(game, raw.left);
   const right = resolveGameSlotsMembers(game, raw.right);
@@ -987,14 +1000,14 @@ function resolveGamePairingTeams(game: Record<string, unknown>, pairing: unknown
   return resolved.left.length > 0 || resolved.right.length > 0 ? resolved : null;
 }
 
-function resolveGameSetTeams(game: Record<string, unknown>, sets: RatingSetScore[]): RatingSetWithTeams[] {
+function resolveGameSetTeams(game: Record<string, unknown>, sets: RatingSetScore[], strictId = false): RatingSetWithTeams[] {
   const matchResult = resolveGameMatchResult(game);
   const setPairings = toArray(matchResult?.setPairings);
-  const fallbackTeams = resolveGameTeams(game);
+  const fallbackTeams = resolveGameTeams(game, strictId);
   let lastKnownTeams: RatingTeams | null = null;
 
   return sets.map((score, index) => {
-    const pairingTeams = resolveGamePairingTeams(game, setPairings[index]);
+    const pairingTeams = resolveGamePairingTeams(game, setPairings[index], strictId);
     if (pairingTeams) {
       lastKnownTeams = pairingTeams;
     }
@@ -1094,6 +1107,7 @@ function createBaseFact(input: {
 }
 
 function extractGameFacts(input: {
+  strictId?: boolean;
   communityId: string;
   post: Record<string, unknown>;
   game: Record<string, unknown>;
@@ -1122,7 +1136,9 @@ function extractGameFacts(input: {
   }>();
 
   const addSetStats = (player: RatingMember, scoreFor: number, scoreAgainst: number): void => {
-    const member = resolveMember(input.memberByKey, player);
+    const member = input.strictId
+      ? player.id && input.memberByKey.get(`id:${player.id}`)
+      : resolveMember(input.memberByKey, player);
     if (!member) return;
     const stats = statsByPlayerKey.get(member.playerKey) ?? {
       member,
@@ -1138,7 +1154,7 @@ function extractGameFacts(input: {
     statsByPlayerKey.set(member.playerKey, stats);
   };
 
-  resolveGameSetTeams(input.game, sets).forEach(({ score, teams }) => {
+  resolveGameSetTeams(input.game, sets, input.strictId).forEach(({ score, teams }) => {
     const leftMembers = dedupeMembers(teams.left);
     const rightMembers = dedupeMembers(teams.right);
     leftMembers.forEach((player) => addSetStats(player, score.left, score.right));
@@ -1153,8 +1169,9 @@ function extractGameFacts(input: {
     const gameLost = stats.setsLost > stats.setsWon
       || (stats.setsWon === stats.setsLost && stats.gamesLostCount > stats.gamesWonCount);
 
-    const ledgerImpact = resolveLedgerImpact(input.ratingLedger, "GAME_RESULT", eventId, stats.member);
-    const legacyLevelDelta = resolveMemberLevelDelta(stats.member, impactByKey);
+    const identity = input.strictId ? { ...stats.member, identityKeys: [`id:${stats.member.id}`] } : stats.member;
+    const ledgerImpact = resolveLedgerImpact(input.ratingLedger, "GAME_RESULT", eventId, identity);
+    const legacyLevelDelta = resolveMemberLevelDelta(identity, impactByKey);
     return {
       ...createBaseFact({
         communityId: input.communityId,
@@ -1592,7 +1609,7 @@ export function extractCommunityRatingFacts(params: ExtractCommunityRatingFactsP
       const gameId = pickString(post, ["relatedGameId", "gameId"]);
       const game = gameId ? gameById.get(gameId) : null;
       return game
-        ? extractGameFacts({ communityId, post, game, memberByKey, ratingLedger, collectedAt })
+        ? extractGameFacts({ communityId, post, game, memberByKey, ratingLedger, collectedAt, strictId: params.monthlyPoints })
         : [];
     }
 

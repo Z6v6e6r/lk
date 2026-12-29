@@ -35,10 +35,14 @@ export function patchPoints(input, scope) {
     || publicQuery.outputs !== 3 || !errors.scope.includes(mongo.id)) throw new Error("POINTS_GRAPH_DRIFT");
 
   const select = `
-const pointsKey = (id) => {
+const pointsKey = (id, requestedMonth) => {
   const ts = Date.now();
   if (ts < ${POINTS_START} || !${JSON.stringify(pointCommunities(scope))}.includes(id)) return null;
-  const month = new Date(ts + 10800000).toISOString().slice(0,7);
+  const current = new Date(ts + 10800000).toISOString().slice(0,7);
+  const month = requestedMonth === undefined ? current : requestedMonth;
+  if (typeof month !== 'string' || !/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month) ||
+      month < '2027-01' || month > current) return null;
+  msg._pointsArchive = month < current;
   msg._pointsMonth = month;
   return { communityId: id, period: 'month:' + month, tab: 'overall', calculationVersion: '${POINTS_VERSION}' };
 };`;
@@ -46,10 +50,13 @@ const pointsKey = (id) => {
     doc.calculationVersion === '${POINTS_VERSION}' && doc.period === 'month:' + msg._pointsMonth &&
     doc.month === msg._pointsMonth && doc.tab === 'overall' && Array.isArray(doc.rows) && Array.isArray(doc.leagueTables) &&
     Number.isFinite(doc.updatedAtTs) && doc.updatedAtTs <= Date.now() &&
-    new Date(Date.now() + 10800000).toISOString().slice(0,7) === doc.month &&
-    (doc.prewarm === true ? !doc.rows.length && !doc.leagueTables.some(t => t.rows.length) &&
+    (msg._pointsArchive
+      ? doc.prewarm === false && new Date(doc.updatedAtTs + 10800000).toISOString().slice(0,7) > doc.month
+        && doc.month < new Date(Date.now() + 10800000).toISOString().slice(0,7)
+      : new Date(Date.now() + 10800000).toISOString().slice(0,7) === doc.month &&
+    (doc.prewarm === true ? !doc.rows.length && !doc.leagueGames?.length && !doc.leagueTables.some(t => t.rows.length) &&
       Date.now() - Date.parse(doc.month + '-01T00:00:00+03:00') <= 2700000 :
-      doc.updatedAtTs >= Date.parse(doc.month + '-01T00:00:00+03:00') && Date.now() - doc.updatedAtTs <= 2700000);
+      doc.updatedAtTs >= Date.parse(doc.month + '-01T00:00:00+03:00') && Date.now() - doc.updatedAtTs <= 2700000));
 const pointsTable = (doc) => {
   const division = msg.req?.query?.division;
   if (division === undefined) return doc;
@@ -58,10 +65,22 @@ const pointsTable = (doc) => {
 };`;
   const monthAnchor = "if (msg.payload.period === 'month')";
   replace(query, monthAnchor, select + `
+if (msg.req?.query?.pointsMonth !== undefined && (msg.req.query.points !== 'month'
+    || msg.payload.period !== 'month' || !['overall','tournaments'].includes(msg.payload.tab))) {
+  const err = withJson(msg, 400, { error: 'INVALID_POINTS_MONTH' });
+  return [null, err, err];
+}
 if (['overall','tournaments'].includes(msg.payload.tab) &&
     ((msg.req?.query?.points === 'default' && msg.payload.period === 'all') ||
      ((msg.req?.query?.points === 'month' || !msg.req?.query?.calculationVersion) && msg.payload.period === 'month'))) {
-  const key = pointsKey(msg.payload.communityId);
+  const selected = msg.payload.period === 'month' && msg.req?.query?.points === 'month'
+    ? msg.req.query.pointsMonth : undefined;
+  const key = pointsKey(msg.payload.communityId, selected);
+  if (!key && selected !== undefined) {
+    const err = withJson(msg, 400, { error: 'INVALID_POINTS_MONTH' });
+    return [null, err, err];
+  }
+  msg._includeLeagueGames = selected !== undefined;
   if (key) msg.payload = key;
 }
 ` + monthAnchor);
@@ -69,7 +88,12 @@ if (['overall','tournaments'].includes(msg.payload.tab) &&
 const snapshot = msg._pointsMonth
   ? (pointsValid(snapshots[0], ctx.communityId) ? { ...snapshots[0], period: 'month', tab: ctx.tab } : null)
   : snapshots[0] || null;`);
-  replace(response, "items: snapshotRows,", "items: snapshotRows, ...(msg._pointsMonth ? { month: msg._pointsMonth } : {}),");
+  replace(response, "items: snapshotRows,", `items: snapshotRows,
+    ...(msg._pointsMonth ? { month: msg._pointsMonth } : {}),
+    ...(msg._includeLeagueGames && Array.isArray(snapshot.leagueGames) ? {
+      leagueGames: snapshot.leagueGames.map(({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore }) =>
+        ({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore }))
+    } : {}),`);
   const normalizer = "const normalizePeriod = (value) =>";
   replace(prepare, normalizer, normalizer + " value === 'month' ? 'month' :");
   replace(member, "return [msg, null];", select + `

@@ -1,4 +1,5 @@
 import { extractCommunityRatingFacts, extractCommunityRatingMemberSeeds, resolveCommunityRatingTournamentPostLinkId, type CommunityRatingFact } from "./facts.ts";
+import { buildCommunityRatingAggregates } from "./aggregates.ts";
 import { assignLeagueResults } from "./league.ts";
 import { isTimeForFriendsLeague, readTimeForFriendsLeagueExercise, TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, TIME_FOR_FRIENDS_LEAGUE_TITLE } from "./timeForFriendsLeague.ts";
 import { communityMonthWindow, publicRankingRow } from "./monthlyContract.ts";
@@ -96,6 +97,24 @@ function withLeagueStarts(posts: CommunityRatingSourceData["feedPosts"]) {
   });
 }
 
+// Keep the game slice separate from tournament rows used by the public top and CUP.
+function leagueGamesForMonth(source: CommunityRatingSourceData, communityId: string,
+  window: ReturnType<typeof communityMonthWindow>, nowTs: number, updatedAt: string) {
+  const feedPosts = source.feedPosts.filter(p => p.kind === "GAME" && p.communityId === communityId);
+  const facts = extractCommunityRatingFacts({ ...source, feedPosts, visits: [], tournaments: [], monthlyPoints: true, collectedAt: updatedAt })
+    .filter(f => f.eventType === "game" && f.playerId && f.occurredAtTs >= window.fromTs
+      && f.occurredAtTs < window.untilTs && f.occurredAtTs <= nowTs);
+  return buildCommunityRatingAggregates({ communityId, facts, period: "all", nowTs, updatedAt })
+    .map(row => {
+      const { playerName, avatarUrl } = publicRankingRow(row);
+      return {
+        playerId: row.playerId, playerName, avatarUrl,
+        gamesPlayed: row.gamesPlayed, gamesWon: row.gamesWon, gamesLost: row.gamesLost,
+        gamesScore: row.gamesScore,
+      };
+    });
+}
+
 export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs: number, nowTs: number) {
   const { community } = source;
   const communityId = String(community.id ?? "").trim();
@@ -135,6 +154,7 @@ export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs:
     ...pointsKey(communityId, window.month), month: window.month, from: window.from, until: window.until,
     diagnostics: { invalidRows: pointsWindow.invalidRows, nonMembers: pointsWindow.nonMembers },
     prewarm: nowTs < window.fromTs, updatedAt, updatedAtTs: nowTs, dataThrough: updatedAt, sourceVersion: "tournament-standings-v2",
+    ...(official ? { leagueGames: leagueGamesForMonth(source, communityId, window, nowTs, updatedAt) } : {}),
     rows, leagueTables, activeMembers: rows.length, totalMembers: extractCommunityRatingMemberSeeds(source).length,
     tournamentsCount: new Set(facts.map(f => f.eventId)).size,
   };

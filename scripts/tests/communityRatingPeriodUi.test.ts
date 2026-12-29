@@ -7,7 +7,10 @@ const communitiesSectionSource = fs.readFileSync("src/components/cabinet/Communi
 const ratingBreakdownSource = fs.readFileSync("src/components/levels-info/RatingBreakdownPage.tsx", "utf8");
 const communityApiSource = fs.readFileSync("src/utils/communityApi.ts", "utf8");
 
-test("community ranking screen exposes only all-time and current calendar month period controls", () => {
+test("ordinary period controls remain and league months use a keyboard-accessible selector", () => {
+  assert.match(rankingScreenSource, /aria-label="Месяц рейтинга"/);
+  assert.match(rankingScreenSource, /onChangeMonth\(Number\(event.target.value\)\)/);
+  assert.match(rankingScreenSource, /renderCard\(currentUserRow, 0, true\)/);
   assert.match(rankingScreenSource, /getRatingPeriodOptions/);
   assert.match(rankingScreenSource, /id: "all", label: "Все время"/);
   assert.match(rankingScreenSource, /id: "month", label: getCommunityRatingMonthLabel\(monthStartTs\)/);
@@ -17,10 +20,10 @@ test("community ranking screen exposes only all-time and current calendar month 
 
 test("community ranking frontend requests and caches by period plus rating type", () => {
   assert.match(communitiesSectionSource, /const COMMUNITY_RATING_DEFAULT_PERIOD: CommunityRatingPeriod = "all"/);
-  assert.match(communitiesSectionSource, /activeRankingPeriod/);
+  assert.match(communitiesSectionSource, /rankingSourceType = leaguePointsEnabled \? "tournaments" : activeRankingType/);
   assert.match(communitiesSectionSource, /period: activeRankingPeriod/);
   assert.match(communitiesSectionSource, /type CommunityRankingCacheKey = `\$\{CommunityRatingPeriod\}:\$\{CommunityRankingTypeId\}:\$\{number \| "all"\}`/);
-  assert.match(communitiesSectionSource, /buildCommunityRankingCacheKey\(activeRankingPeriod, activeRankingType, rankingMonthStartTs\)/);
+  assert.match(communitiesSectionSource, /buildCommunityRankingCacheKey\(activeRankingPeriod, rankingSourceType, rankingMonthStartTs\)/);
   assert.match(communitiesSectionSource, /activePeriod=\{activeRankingPeriod\}/);
   assert.match(communitiesSectionSource, /onChangePeriod=\{period =>/);
   assert.match(communitiesSectionSource, /setLeaguePeriodOverride\(\{ communityId: selectedCommunity.id, period \}\)/);
@@ -49,4 +52,30 @@ test("rating UI rejects stale or versionless calculation payloads", () => {
   assert.match(communityApiSource, /query\.set\("calculationVersion", COMMUNITY_RATING_CALCULATION_VERSION\)/);
   assert.match(ratingBreakdownSource, /payload\.calculationVersion !== COMMUNITY_RATING_CALCULATION_VERSION/);
   assert.match(ratingBreakdownSource, /Рейтинг обновляется/);
+});
+
+import { leagueStandings } from "../../src/components/cabinet/community-feed/communityRankingModel.ts";
+import { matchesPointsMonth, POINTS_START } from "../../src/services/community-rating/pointsContract.ts";
+
+test("league totals join by ID, include single-discipline players and rank by the unweighted sum", () => {
+  const row = (id:string, tournamentScore:number, gamesScore:number, wins=0) => ({
+    id, rank:0, name:"Player", tournamentScore, gamesScore, tournamentsPlayed:1,
+    overallScore:0, matchesPlayed:2, matchesWon:1, matchesLost:1, monthlyPoints:{wins,bonus:0,results:[]},
+  });
+  const leagues = [row("a",1864,0,1),row("b",1864,0,2),row("c",1880,0)];
+  const games = [row("a",0,152),row("b",0,64),row("d",0,1880)];
+  const totals = leagueStandings(leagues,games,"overall");
+  assert.deepEqual(totals.map(r=>[r.id,r.overallScore,r.rank]),[["a",2016,1],["b",1928,2],["c",1880,3],["d",1880,3]]);
+  assert.equal(leagueStandings(leagues,games,"games")[0].id,"d");
+  assert.deepEqual(leagueStandings(leagues,games,"tournaments").map(r=>r.id),["c","b","a"]);
+  assert.equal(leagues[0].rank,0);
+});
+
+test("archived league pages need the requested Moscow month and a post-close snapshot", () => {
+  const feb = Date.parse("2027-02-01T00:00:00+03:00");
+  const closed = new Date(feb).toISOString();
+  assert.ok(matchesPointsMonth("2027-01",closed,false,feb+3600000,POINTS_START));
+  assert.ok(!matchesPointsMonth("2027-01",new Date(feb-1).toISOString(),false,feb,POINTS_START));
+  assert.ok(!matchesPointsMonth("2027-02",closed,false,feb,POINTS_START));
+  assert.ok(!matchesPointsMonth("2027-02",closed,false,feb+2700001,feb));
 });

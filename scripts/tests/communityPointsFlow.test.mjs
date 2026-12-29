@@ -83,3 +83,32 @@ test("public top 20 preserves visibility and does not expose breakdown or IDs",(
   assert.equal(reply.payload.items[0].overallScore,490);
   assert.doesNotMatch(JSON.stringify(reply.payload),/playerId|monthlyPoints|hidden/);
 });
+
+test("month selection keeps the existing ACL and rejects wrong periods, prewarm and unfinished archives", () => {
+  const feb = Date.parse("2027-02-01T00:00:00+03:00");
+  const select = (month, tab="tournaments", visibility="OPEN") => run("d76eb463cd34bdef", {
+    req: {query:{points:"month",pointsMonth:month}},
+    _communityRatingCtx:{communityId:"club",period:"month",tab},
+    payload:[{...club,visibility}],
+  }, feb);
+  assert.equal(select("2027-01","tournaments","CLOSED")[1].statusCode,403);
+  for (const month of ["2026-12","2027-00","2027-03","2027-01x",["2027-01"],{$ne:null}]) {
+    assert.equal(select(month)[1].statusCode,400);
+  }
+  assert.equal(select("2027-01","games")[1].statusCode,400);
+  const msg = select("2027-01")[0];
+  assert.equal(msg.payload.period,"month:2027-01");
+  const game = {playerId:"g",playerName:"G",gamesPlayed:1,gamesScore:5,privateField:"hidden"};
+  const doc = {...snapshot,leagueGames:[game],prewarm:false};
+  const response = data => run("c33fafb4f5484966",{...msg,payload:[data]},feb+3600000)[0];
+  assert.equal(response(doc).statusCode,503);
+  const closed = {...doc, updatedAtTs:feb, updatedAt:new Date(feb).toISOString()};
+  assert.equal(response({...closed,prewarm:true}).statusCode,503);
+  assert.equal(response({...closed,communityId:"other"}).statusCode,503);
+  assert.equal(response(closed).payload.leagueGames[0].gamesScore,5);
+  assert.equal(response(closed).payload.leagueGames[0].privateField,undefined);
+  assert.equal(response(closed).payload.month,"2027-01");
+  const current = run("d76eb463cd34bdef",request())[0];
+  assert.equal(run("c33fafb4f5484966",{...current,payload:[doc]})[0].payload.leagueGames,undefined);
+  assert.equal(run("c33fafb4f5484966",{...current,payload:[{...doc,rows:[],prewarm:true}]})[0].statusCode,503);
+});

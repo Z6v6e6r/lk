@@ -13779,6 +13779,18 @@ h6,
 .community-ranking-filter-bar--type .community-ranking-filter-chip {
   width: auto;
   flex: 1 1 0;
+  padding-inline: 3px;
+  min-width: 0;
+  letter-spacing: 0;
+}
+
+.community-ranking-filter-bar--period .community-ranking-month-select {
+  appearance: auto;
+  width: auto;
+  max-width: calc(100% - 102px);
+  padding: 0 8px;
+  cursor: pointer;
+  color: #5b506e;
 }
 
 .community-ranking-toolbar {
@@ -14012,7 +14024,8 @@ h6,
   box-sizing: border-box;
 }
 
-.community-ranking-card--compact {
+.community-ranking-screen .community-ranking-card--compact {
+  position: relative;
   min-height: 68px;
 }
 
@@ -14090,24 +14103,6 @@ h6,
 
 .community-ranking-rank-badge.is-leader {
   color: #aacd11;
-}
-
-.community-ranking-avatar-button {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-
-.community-ranking-avatar-button:focus-visible {
-  outline: 2px solid rgba(135, 102, 235, 0.56);
-  outline-offset: 2px;
 }
 
 .community-ranking-leader-icon {
@@ -14188,6 +14183,18 @@ h6,
   border: none;
   cursor: pointer;
   font: inherit;
+}
+
+.community-ranking-card--compact .community-ranking-games-pill-button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
+
+.community-ranking-card--compact .community-ranking-games-pill-button:focus-visible::after {
+  outline: 2px solid #7653da;
+  outline-offset: -2px;
 }
 
 .community-ranking-games-pill-button:focus-visible {

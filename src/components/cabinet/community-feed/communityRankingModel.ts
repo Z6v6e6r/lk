@@ -39,3 +39,44 @@ export interface CommunityRankingRowModel {
   overallScore: number;
   lastActivityAt: string | null;
 }
+
+export const LEAGUE_TABS = [
+  { id: "tournaments", label: "Рейтинг Лиг" },
+  { id: "games", label: "Игры" },
+  { id: "overall", label: "Итоги Лиги" },
+] as const;
+
+type LeagueRow = Pick<CommunityRankingRowModel, "id" | "rank" | "name" | "matchesPlayed" | "matchesWon" |
+  "matchesLost" | "gamesScore" | "tournamentsPlayed" | "tournamentScore" | "monthlyPoints" | "overallScore">;
+
+// Only the stable player ID connects two scores. A missing discipline contributes zero.
+export function leagueStandings<T extends LeagueRow>(league: T[], games: T[], tab: CommunityRankingTypeId): T[] {
+  const leagueById = new Map(league.filter(r => r.id && r.tournamentsPlayed > 0).map(r => [r.id, r]));
+  const gamesById = new Map(games.filter(r => r.id && r.matchesPlayed > 0).map(r => [r.id, r]));
+  const ids = new Set([...leagueById.keys(), ...gamesById.keys()]);
+  const rows: T[] = [];
+  for (const id of ids) {
+    const tournament = leagueById.get(id);
+    const game = gamesById.get(id);
+    if ((tab === "games" && !game) || (tab === "tournaments" && !tournament)) continue;
+    const base = tournament ?? game;
+    if (!base) continue;
+    const tournamentScore = tournament?.tournamentScore ?? 0;
+    const gamesScore = game?.gamesScore ?? 0;
+    const total = Math.round((tournamentScore + gamesScore) * 1000) / 1000;
+    rows.push({
+      ...base, gamesScore, tournamentScore, monthlyPoints: tournament?.monthlyPoints,
+      matchesPlayed: game?.matchesPlayed ?? 0, matchesWon: game?.matchesWon ?? 0, matchesLost: game?.matchesLost ?? 0,
+      tournamentsPlayed: tournament?.tournamentsPlayed ?? 0,
+      overallScore: tab === "games" ? gamesScore : tab === "tournaments" ? tournamentScore : total,
+    });
+  }
+  const wins = (row: T) => tab === "games" ? 0 : row.monthlyPoints?.wins ?? 0;
+  rows.sort((a, b) => b.overallScore - a.overallScore || wins(b) - wins(a)
+    || a.name.localeCompare(b.name, "ru") || String(a.id).localeCompare(String(b.id)));
+  rows.forEach((row, i) => {
+    const prev = rows[i - 1];
+    row.rank = prev && row.overallScore === prev.overallScore && wins(row) === wins(prev) ? prev.rank : i + 1;
+  });
+  return rows;
+}
