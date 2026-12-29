@@ -13945,6 +13945,11 @@ h6,
   font-weight: 700;
 }
 
+.community-ranking-list,
+.community-ranking-sticky-button {
+  container: ranking-list / inline-size;
+}
+
 .community-ranking-list {
   display: flex;
   flex-direction: column;
@@ -14174,6 +14179,42 @@ h6,
 
 .community-ranking-participation > .is-played:nth-child(4n) {
   background: #b1c419;
+}
+
+@container ranking-list (max-width: 346px) {
+  .community-ranking-card:has(.has-participation) {
+    padding-top: 10px;
+    gap: 10px;
+  }
+
+  .community-ranking-card.is-current:has(.has-participation) {
+    padding-bottom: 10px;
+  }
+
+  .community-ranking-card-head.has-participation {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 9px 8px;
+  }
+
+  .community-ranking-card-head.has-participation :is(.community-ranking-card-player, .community-ranking-card-copy) {
+    display: contents;
+  }
+
+  .community-ranking-card-head.has-participation .community-ranking-name {
+    overflow-wrap: anywhere;
+  }
+
+  .community-ranking-participation {
+    grid-area: 2 / 1 / 3 / -1;
+    width: 100%;
+    margin-top: 0;
+    gap: 4px;
+  }
+
+  .community-ranking-participation > span {
+    height: 4px;
+  }
 }
 
 .community-ranking-card-subline {
