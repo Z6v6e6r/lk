@@ -6,6 +6,9 @@ import {
   GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID,
   GROUP_SCHEDULE_GAME_PLUS_TRAINER_TYPE_ID,
   GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS,
+  groupStationOptions,
+  groupStationName,
+  scheduleStudio,
   buildGroupScheduleSourceQueries,
   getGroupTrainingTypeId,
   isGamePlusTrainerSummary,
@@ -106,6 +109,29 @@ function createTestSummary(overrides: Partial<GroupTrainingSummary> = {}) {
 test("recognizes group training type ids from Viva exercise payloads", () => {
   assert.equal(getGroupTrainingTypeId(makeExercise()), 605);
   assert.equal(isGroupTrainingAllowed(makeExercise()), true);
+});
+
+test("public station filters stay complete and keep the selected station on empty dates", () => {
+  const expected = ["Завидово", "Люберцы", "Нагатинская", "Нагатинская Премиум", "Питер",
+    "Селигерская", "Сколково", "Терехово", "Ясенево"];
+  assert.deepEqual(groupStationOptions([]), expected);
+  const selected = scheduleStudio(GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID)?.name;
+  assert.equal(selected, "Люберцы");
+  assert.equal(scheduleStudio("  лЮберцы ")?.id, GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID);
+  const onlySkolkovo = [createTestSummary({ studioId: allowedStudioId, studioName: null })];
+  assert.equal(groupStationName(onlySkolkovo[0]), "Сколково");
+  assert.deepEqual(groupStationOptions(onlySkolkovo, null, selected), expected);
+  assert.deepEqual(onlySkolkovo.filter(item => groupStationName(item) === selected), []);
+  assert.equal(new Set(GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS).size, expected.length);
+});
+
+test("partner scopes preserve their own options and a visible choice when the day changes", () => {
+  assert.deepEqual(groupStationOptions([], { availableStudioIds: [allowedStudioId] }), ["Сколково"]);
+  const scope = { allowedTypeIds: [2349], availableStudioIds: [] };
+  const event = createTestSummary({ studioId: "partner", studioName: "Клуб" });
+  assert.deepEqual(groupStationOptions([event], scope), ["Клуб"]);
+  assert.deepEqual(groupStationOptions([], scope, "Клуб"), ["Клуб"]);
+  assert.deepEqual(groupStationOptions([], scope), []);
 });
 
 test("adds Питер into allowed studios list", () => {

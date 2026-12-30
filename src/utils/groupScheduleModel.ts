@@ -8,21 +8,32 @@ export const GROUP_SCHEDULE_PITER_STUDIO_ID =
   "1ea77cbf-bc36-49a1-96d6-f35c216a409b";
 export const GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID =
   "0ee051b1-53e2-443f-941c-9168e7b22245";
+const ZAVIDOVO_STUDIO_ID = "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9";
 // Viva omits these stations from the unfiltered daily schedule.
 const SUPPLEMENTAL_STUDIO_IDS = [
   GROUP_SCHEDULE_PITER_STUDIO_ID,
-  "35a83a42-cf68-4c1c-ba1a-7fb5f1c744e9", // Завидово
+  ZAVIDOVO_STUDIO_ID,
   GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID,
 ] as const;
-export const GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS = [
-  "6b2d7e60-caff-4b22-89f6-6f19d7d311ab",
-  "42c6d4df-833d-480a-bdc8-986716569884",
-  "588b6151-f4f5-47d9-9449-80edf8cbc748",
-  "0d5504f6-ea6f-44bb-a9e4-947faf0273ab",
-  "6a7a9edc-6869-40ad-a5a1-8a1cdfb746a1",
-  "3656cbaa-6426-490f-a44f-915404cbdd2b",
-  ...SUPPLEMENTAL_STUDIO_IDS,
+// The public filters and the existing Viva allowlist share one station catalogue.
+export const GROUP_SCHEDULE_STUDIOS = [
+  { id: "6b2d7e60-caff-4b22-89f6-6f19d7d311ab", name: "Нагатинская" },
+  { id: "42c6d4df-833d-480a-bdc8-986716569884", name: "Нагатинская Премиум" },
+  { id: "588b6151-f4f5-47d9-9449-80edf8cbc748", name: "Ясенево" },
+  { id: "0d5504f6-ea6f-44bb-a9e4-947faf0273ab", name: "Сколково" },
+  { id: "6a7a9edc-6869-40ad-a5a1-8a1cdfb746a1", name: "Терехово" },
+  { id: "3656cbaa-6426-490f-a44f-915404cbdd2b", name: "Селигерская" },
+  { id: GROUP_SCHEDULE_PITER_STUDIO_ID, name: "Питер" },
+  { id: ZAVIDOVO_STUDIO_ID, name: "Завидово" },
+  { id: GROUP_SCHEDULE_LYUBERTSY_STUDIO_ID, name: "Люберцы" },
 ] as const;
+export const GROUP_SCHEDULE_AVAILABLE_STUDIO_IDS: readonly string[] =
+  GROUP_SCHEDULE_STUDIOS.map((studio) => studio.id);
+
+export function scheduleStudio(idOrName?: string | null) {
+  const key = idOrName?.trim().toLowerCase();
+  return GROUP_SCHEDULE_STUDIOS.find(({ id, name }) => id === key || name.toLowerCase() === key);
+}
 
 export const GROUP_SCHEDULE_KIDS_ACADEMY_DIRECTION_IDS: number[] = [2468, 2975, 3163];
 
@@ -331,6 +342,25 @@ export type GroupTrainingScope = {
   /** Станции расписания; пустой список — без фильтра по станции. */
   availableStudioIds?: readonly string[];
 };
+
+export function groupStationName(item: GroupTrainingSummary) {
+  return scheduleStudio(item.studioId || item.studioName)?.name || item.studioName || "Станция уточняется";
+}
+
+export function groupStationOptions(
+  items: GroupTrainingSummary[],
+  scope?: GroupTrainingScope | null,
+  selected?: string | null,
+) {
+  // Partner widgets with an explicit scope must not inherit the public catalogue.
+  const catalogue = scope
+    ? GROUP_SCHEDULE_STUDIOS.filter(({ id }) => scope.availableStudioIds?.includes(id))
+    : GROUP_SCHEDULE_STUDIOS;
+  const names = new Set<string>(catalogue.map(({ name }) => name));
+  items.forEach((item) => names.add(groupStationName(item)));
+  if (selected) names.add(selected);
+  return [...names].sort((a, b) => a.localeCompare(b, "ru-RU"));
+}
 
 export function isGroupTrainingAllowed(
   value: unknown,

@@ -24,6 +24,8 @@ import {
   isGamePlusTrainerSummary,
   type GroupTrainingSummary,
 } from "../../utils/groupScheduleApi";
+import { GROUP_SCHEDULE_STUDIOS, scheduleStudio } from "../../utils/groupScheduleModel";
+import { loadUpcomingTrainings, TRAINER_DAYS_PER_PAGE } from "./gamePlusTrainerSchedule";
 import { isSpanishTrainingExercise } from "../../utils/spanishTrainingExclusion";
 import { isExpertTraining, isProTraining } from "../../utils/proTrainingExclusion";
 import {
@@ -714,6 +716,8 @@ function buildStationFilterValue(
 ): string | null {
   const normalizedStudioId = String(studioId || "").trim();
   if (normalizedStudioId) return `id:${normalizedStudioId}`;
+  const known = scheduleStudio(studioName);
+  if (known) return `id:${known.id}`;
   const normalizedStudioName = normalizeComparable(studioName);
   return normalizedStudioName ? `name:${normalizedStudioName}` : null;
 }
@@ -1213,6 +1217,10 @@ export default function FindGamePage({
   const [games, setGames] = useState<PadelGameRecord[]>([]);
   const [gamePlusTrainerTrainings, setGamePlusTrainerTrainings] = useState<GroupTrainingSummary[]>([]);
   const [gamePlusTrainerLoading, setGamePlusTrainerLoading] = useState(false);
+  const [trainerError, setTrainerError] = useState(false);
+  const [trainerRetry, setTrainerRetry] = useState(0);
+  const [trainerDayLimit, setTrainerDayLimit] = useState(TRAINER_DAYS_PER_PAGE);
+  const completedDays = useRef(new Map<string, GroupTrainingSummary[]>());
   const [offset, setOffset] = useState(0);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(true);
@@ -1230,7 +1238,11 @@ export default function FindGamePage({
   ));
   const [stationFilterValues, setStationFilterValues] = useState<string[]>(() => {
     const presetValue = buildStationFilterValue(presetStudioId, presetStudioName);
-    return presetValue ? [presetValue] : readAtlasMultiValues(FIND_GAME_QUERY_KEYS.station);
+    if (presetValue) return [presetValue];
+    return Array.from(new Set(readAtlasMultiValues(FIND_GAME_QUERY_KEYS.station).map((value) => {
+      const known = value.startsWith("name:") && scheduleStudio(value.slice(5));
+      return known ? `id:${known.id}` : value;
+    })));
   });
   const [levelFilterValues, setLevelFilterValues] = useState<string[]>(
     () => readAtlasMultiValues(FIND_GAME_QUERY_KEYS.level),
@@ -1284,6 +1296,9 @@ export default function FindGamePage({
 
   const stationOptions = useMemo(() => {
     const byValue = new Map<string, string>();
+    if (!isStationLockedByPreset && !CLUB_ON_SITE_BOOKING) {
+      GROUP_SCHEDULE_STUDIOS.forEach(({ id, name }) => byValue.set(`id:${id}`, name));
+    }
     games.forEach((game) => {
       const value = buildStationFilterValue(game.booking?.studioId, game.booking?.studioName);
       const label = String(game.booking?.studioName || "").trim() || "Станция";
@@ -1299,7 +1314,7 @@ export default function FindGamePage({
       });
     }
     const presetValue = buildStationFilterValue(presetStudioId, presetStudioName);
-    const presetLabel = String(presetStudioName || "").trim();
+    const presetLabel = String(presetStudioName || "").trim() || scheduleStudio(presetStudioId)?.name;
     if (presetValue && presetLabel && !byValue.has(presetValue)) {
       byValue.set(presetValue, presetLabel);
     }
@@ -1604,40 +1619,44 @@ export default function FindGamePage({
     void loadPage(0, "replace");
   }, [loadPage]);
 
+  const showTrainers = shouldIncludeGamePlusTrainer && (!kindFilters.length || kindFilters.includes("game-plus-trainer"));
+  const moreTrainerDays = showTrainers && !selectedDateKey && trainerDayLimit < dates.length;
   useEffect(() => {
-    let alive = true;
+    const completed = completedDays.current;
+    if (selectedDateKey || !showTrainers) completed.clear();
+    if (!completed.size) setGamePlusTrainerTrainings([]);
+    setTrainerError(false);
+    setGamePlusTrainerLoading(showTrainers);
+    if (!showTrainers) return;
 
-    if (!shouldIncludeGamePlusTrainer || !selectedDateKey) {
-      setGamePlusTrainerTrainings([]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const visible = (items: GroupTrainingSummary[]) => items
+      .filter(isGamePlusTrainerSummary)
+      .filter((training) => matchesTrainingStationFilter(training, presetStudioId, presetStudioName))
+      .filter(isJoinableGamePlusTrainerTraining);
+    const request = selectedDateKey
+      ? apiFetchGroupTrainingsByDate(selectedDateKey)
+      : loadUpcomingTrainings(
+          dates.slice(0, trainerDayLimit).map(formatDateLocalIso),
+          completed,
+          (date) => apiFetchGroupTrainingsByDate(date, {}, signal),
+          signal,
+          (items) => setGamePlusTrainerTrainings(visible(items)),
+        );
+    request.then((response) => {
+      if (signal.aborted || !response) return;
+      const trainings = visible(response.data ?? []);
+      setTrainerError(!response.data || Boolean(response.partial));
+      setGamePlusTrainerTrainings(trainings);
       setGamePlusTrainerLoading(false);
-      return () => {
-        alive = false;
-      };
-    }
-
-    setGamePlusTrainerLoading(true);
-    setGamePlusTrainerTrainings([]);
-
-    apiFetchGroupTrainingsByDate(selectedDateKey)
-      .then((response) => {
-        if (!alive) return;
-        const trainings = (response.data ?? [])
-          .filter(isGamePlusTrainerSummary)
-          .filter((training) => matchesTrainingStationFilter(training, presetStudioId, presetStudioName))
-          .filter(isJoinableGamePlusTrainerTraining);
-        setGamePlusTrainerTrainings(trainings);
-        setGamePlusTrainerLoading(false);
-      })
-      .catch(() => {
-        if (!alive) return;
-        setGamePlusTrainerTrainings([]);
-        setGamePlusTrainerLoading(false);
-      });
-
-    return () => {
-      alive = false;
-    };
-  }, [presetStudioId, presetStudioName, selectedDateKey, shouldIncludeGamePlusTrainer]);
+    }).catch(() => {
+      if (signal.aborted) return;
+      setTrainerError(true);
+      setGamePlusTrainerLoading(false);
+    });
+    return () => controller.abort();
+  }, [dates, presetStudioId, presetStudioName, selectedDateKey, showTrainers, trainerDayLimit, trainerRetry]);
 
   const filteredGames = useMemo(() => {
     if (kindFilters.length > 0 && !kindFilters.includes("game")) return [];
@@ -1780,7 +1799,10 @@ export default function FindGamePage({
               type="button"
               className={`find-game-category${category === option.value ? " active" : ""}`}
               aria-pressed={category === option.value}
-              onClick={() => setCategory(option.value)}
+              onClick={() => {
+                if (option.value === "upcoming" && category !== "upcoming") setTrainerDayLimit(TRAINER_DAYS_PER_PAGE);
+                setCategory(option.value);
+              }}
             >
               {option.label}
             </button>
@@ -1927,7 +1949,15 @@ export default function FindGamePage({
 
       {loading && <div className="community-loading-note find-game-loading">Загружаем игры...</div>}
       {!loading && shouldIncludeGamePlusTrainer && gamePlusTrainerLoading && (
-        <div className="community-loading-note find-game-loading">Подгружаем Игра+Тренер...</div>
+        <div className="community-loading-note find-game-loading" role="status">Загружаем занятия «Игра + тренер»…</div>
+      )}
+      {!loading && trainerError && (
+        <div className="find-game-empty" role="status">
+          <div>Не все занятия «Игра + тренер» загрузились.</div>
+          <button type="button" className="find-game-load-more" onClick={() => setTrainerRetry((value) => value + 1)}>
+            Повторить загрузку занятий
+          </button>
+        </div>
       )}
 
       {!loading && error && (
@@ -1939,11 +1969,13 @@ export default function FindGamePage({
         </div>
       )}
 
-      {!loading && !gamePlusTrainerLoading && !error && filteredItems.length === 0 && (
+      {!loading && !gamePlusTrainerLoading && !error && !trainerError && filteredItems.length === 0 && (
         <div className="find-game-empty">
           <div className="find-game-empty-title">
             {searchQuery.trim()
               ? "По запросу ничего не найдено"
+              : moreTrainerDays ? "В загруженных датах игр нет"
+              : selectedDateKey && hasStationFilter ? "На эту дату нет доступных игр по выбранным фильтрам"
               : (hasActiveFilters || sourceHasItems ? "Нет игр по выбранным фильтрам" : "Игр пока нет")}
           </div>
           <div className="find-game-empty-text">
@@ -1990,6 +2022,15 @@ export default function FindGamePage({
               />
             )
           ))}
+        </div>
+      )}
+
+      {moreTrainerDays && !loading && !gamePlusTrainerLoading && !error && (
+        <div className="community-loading-note find-game-loading">
+          <button type="button" className="find-game-load-more"
+            onClick={() => setTrainerDayLimit((limit) => limit + TRAINER_DAYS_PER_PAGE)}>
+            «Игра + тренер» с {dates[trainerDayLimit].toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}
+          </button>
         </div>
       )}
 
