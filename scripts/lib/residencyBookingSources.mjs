@@ -68,7 +68,8 @@ if (residencyInput?.lk1ProductBinding?.policyProductId===RESIDENCY_PRODUCT_ID) {
   try {
     const proof=validateResidencyBookingContext(residencyInput.residencyContext,residencyInput.lk1ProductBinding.clientSubscriptionId,Date.now(),residencyInput.target,residencyInput.action);
     if (Object.keys(residencyInput.lk1Policy).some(k=>residencyInput.lk1Policy[k]!==proof.rule[k])
-      || residencyInput.usage?.freeFirstEvent?.covered===true) throw Error();
+      || residencyInput.usage?.freeFirstEvent?.covered===true
+      || (residencyInput.target?.category==='GROUP_TRAINING' && isResidencyTrialTrainingExercise(residencyInput.target))) throw Error();
   } catch {
     msg._managedSubscriptionPolicyDecision={eligible:false,blockers:[{code:'RESIDENCY_BOOKING_CONTEXT_INVALID'}]};
     return [null,msg];

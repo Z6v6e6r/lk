@@ -3,6 +3,25 @@ export const RESIDENCY_PRODUCT_ID = '4037a3a3-e551-4f9a-a9db-1410e46b8635';
 export const RESIDENCY_BOOKING_COMPATIBILITY = Object.freeze({adapterId:'LK1_RESIDENCY_BOOKING',contractVersion:1,
   capabilityDigest:'sha256:1311a8250083728a2912793d8b6f32ca2d8145920b48c3fbf64280cd0e5da42e'});
 
+// Owner decision 2026-12-19: the 50% Residency group-training discount no longer covers
+// «Первая пробная тренировка» (Viva direction 3108, type 605). The server-resolved direction
+// decides; the exact provider title is only a fallback for a renamed direction. The event stays
+// available at the ordinary tariff or through another applicable benefit.
+export const RESIDENCY_TRIAL_TRAINING_DIRECTION_IDS = Object.freeze([3108]);
+export function isResidencyTrialTrainingExercise(exercise) {
+  if (!exercise || typeof exercise !== 'object' || Array.isArray(exercise)) return false;
+  const raw = exercise.direction ?? exercise.exerciseDirection;
+  const direction = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  const value = direction ? (direction.id ?? direction.directionId) : raw;
+  const numeric = Number(value ?? exercise.directionId ?? exercise.exerciseDirectionId);
+  if (Number.isInteger(numeric) && RESIDENCY_TRIAL_TRAINING_DIRECTION_IDS.includes(numeric)) return true;
+  const external = exercise.externalEventTypeId ?? exercise.eventTypeId;
+  const match = typeof external === 'string' ? /^viva:direction:(\d+):type:\d+$/.exec(external) : null;
+  if (match && RESIDENCY_TRIAL_TRAINING_DIRECTION_IDS.includes(Number(match[1]))) return true;
+  const title = direction?.name ?? direction?.title ?? exercise.directionName;
+  return typeof title === 'string' && title.trim().toLowerCase() === 'первая пробная тренировка';
+}
+
 // Only these five residency settings can use process/flow environment. Explicit globals fail closed.
 export function residencySetting(key, globalRead, envRead) {
   const keys={subscriptions_residency_booking_enabled:'SUBSCRIPTIONS_RESIDENCY_BOOKING_ENABLED',
