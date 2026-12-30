@@ -45,7 +45,7 @@ import { isKidsAcademyTraining } from "../../utils/kidsTrainingSubscriptions";
 import { isSpanishTrainingExercise } from "../../utils/spanishTrainingExclusion";
 import { isExpertTraining, isProTraining, isProTrainingSubscriptionProduct } from "../../utils/proTrainingExclusion";
 import { isTopokratyClubPack, isTopokratyExercise } from "../../utils/topokratyExclusion";
-import { getGroupScheduleOwnedSubscriptions, getProEnergyPackName } from "../../utils/groupScheduleOwnedPacks";
+import { getExpertEnergyPacks, getGroupScheduleOwnedSubscriptions, getProEnergyPackName } from "../../utils/groupScheduleOwnedPacks";
 import { hasGroupTrainingSubscription, hasGroupTrainingSubscriptionEvidence } from "../../utils/groupScheduleSubscriptionOffer";
 import { beginGroupVisit, endGroupVisit, forgetGroupVisit, pendingGroupVisit, rememberGroupVisit, type GroupVisit } from "../../utils/groupVisitConfirmation";
 import { resolveSubscriptionUsageDisplay } from "../../utils/subscriptionValidity";
@@ -475,7 +475,6 @@ export default function GroupSchedulePage({
   const groupSchedulePromoSectionId = useId();
   const spanishTrainingSelected = isSpanishTrainingExercise(selectedDetail);
   const kidsAcademyTrainingSelected = isKidsAcademyTraining(selectedDetail) || isKidsAcademyTraining(checkout?.exercise);
-  // Expert retains the discount-only contour: a server-confirmed 50% monetary discount.
   const expertTrainingSelected = useMemo(
     () => Boolean(selectedDetail && isExpertTraining(selectedDetail)),
     [selectedDetail],
@@ -1023,15 +1022,16 @@ export default function GroupSchedulePage({
     });
     return () => { cancelled = true; };
   }, [isAuthenticated, isRestoringSession, selectedId, subscriptionUsageShadowEnabled, trialEligibilityKey, trialEligibilityRetry]);
-  // Expert offers one-time monetary quotes only: subscriptions grant a 50% discount.
+  // Expert sells only the one-time tariff. Owned Energy visits are separate from RA/Academy discounts.
   const purchasableProducts = !checkout
     ? []
     : spanishTrainingSelected || expertTrainingSelected || topokratyExcluded ? checkout.oneTimes : [...checkout.oneTimes, ...checkout.subscriptions];
   // Owned subscriptions stay bookable on their own terms when the price check proves no
   // managed discount for them (a plan sold before the LK1 rule is quoted at zero percent).
-  const ownedSubscriptions = checkout && !spanishTrainingSelected
-    ? expertTrainingSelected || topokratyExcluded ? []
-      : getGroupScheduleOwnedSubscriptions(checkout.clientSubscriptions, discountPending ? null : currentDiscountQuotes)
+  const ownedSubscriptions = checkout && !spanishTrainingSelected && !topokratyExcluded
+    ? (expertTrainingSelected
+      ? getExpertEnergyPacks(checkout)
+      : getGroupScheduleOwnedSubscriptions(checkout.clientSubscriptions, discountPending ? null : currentDiscountQuotes))
         .filter(item => !MATRIX_GROUP || patriotsTournamentSelected || (
           !unavailableIds.has(item.id) && !currentDiscountQuotes.some(row =>
             row.subscriptionId === item.id && isPartialSubscriptionEventDiscountQuote(row))

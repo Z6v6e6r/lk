@@ -1,20 +1,25 @@
 import { isSpanishTrainingExercise } from "../lib/spanishTrainingExclusion.mjs";
 // PRO trainings use the ordinary managed subscription benefit only for the RA-family
 // products named by the owner (РА, РАбуста, РА пробная неделя) plus the existing Energy
-// visit packs. Expert trainings are discount-only: managed RA/Academy rules may grant
-// exactly 50%, never a visit write-off/free-first-event. The cases drive the reviewed
+// visit packs. Expert accepts Energy visits separately from managed RA/Academy
+// discounts of exactly 50%, without a free first event. The cases drive the reviewed
 // hook text itself, so a guard that drifts out of the composed body fails here instead
 // of in production.
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import test from "node:test";
 import { hubGatewaySource, proTrainingExclusionSource } from "../lib/eventPaymentSources.mjs";
 import { isExpertTrainingDiscountRule, isExpertTrainingExercise, isProTrainingEnergyPack,
   isProTrainingExercise, isProTrainingSubscriptionProduct } from "../lib/proTrainingExclusion.mjs";
 import { isTopokratyClubPack, isTopokratyExercise } from "../lib/topokratyExclusion.mjs";
+import { composeExpertEnergy, expertEnergyFragments } from "../patch_nodered_expert_energy.mjs";
 
 const read = relative => fs.readFileSync(new URL(relative, import.meta.url), "utf8");
 const hooks = read("../nodered_lk1_hub_nodes/gateway_hooks.js");
+const { helper, recheck } = expertEnergyFragments(hooks);
+const expertEnergyVisitAllowed = new Function("isProTrainingEnergyPack",
+  helper + "return expertEnergyVisitAllowed;")(isProTrainingEnergyPack);
 const previewRouter = read("../nodered_subscription_price_preview_nodes/router.js");
 const previewPatch = read("../patch_nodered_subscription_price_preview.mjs");
 const RA = "b91e14d1-fe6e-4d0b-be39-3e45ad86b759";
@@ -126,12 +131,14 @@ test("the Expert discount rule accepts managed RA/Academy families, including RA
 function runExerciseHook(options = {}) {
   const calls = { findOwnedSubscriptions: 0, finishError: [] };
   const stubs = new Proxy({
-    ctx: { caller: "http", tenantKey: "iSkq6G", clientSubscriptionId: "sub-1", managedAction: "BOOK_GROUP_TRAINING" },
+    ctx: { caller: "http", action: "book", tenantKey: "iSkq6G", actorClientId: "actor", clientSubscriptionId: "sub-1",
+      managedAction: "BOOK_GROUP_TRAINING", ...options.ctx },
     msg: {},
     isProTrainingExercise,
     isExpertTrainingExercise,
     isProTrainingSubscriptionProduct,
     isExpertTrainingDiscountRule,
+    expertEnergyVisitAllowed,
     isSpanishTrainingExercise,
     kidsTrainingExcludesSubscription: () => false,
     isProTrainingEnergyPack,
@@ -165,7 +172,7 @@ function runExerciseHook(options = {}) {
   return { result: factory(stubs)(stubs.ctx, options.exercise ?? exercise(), stubs.msg), calls };
 }
 
-test("Expert is discount-only: a managed 50% RA/Academy rule reaches the tariff path", () => {
+test("Expert uses the tariff path for a managed 50% RA/Academy rule only", () => {
   for (const productId of [RA, RA_PROMO, RA_BOOST, ACADEMY, ACADEMY_PROMO]) {
     const rule = { matched: true, rule: { productId, groupTrainingDiscountPercent: 50 } };
     const owned = [{ id: "sub-1", productId, name: "arbitrary name" }];
@@ -181,10 +188,103 @@ test("Expert is discount-only: a managed 50% RA/Academy rule reaches the tariff 
         .calls.finishError[0]?.body.code, "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE");
     }
   }
-  const energy = runExerciseHook({ exercise: expertExercise(), rule: { matched: false },
-    selectedOwned: [{ id: "sub-1", name: "Энергия 5 🎾" }] });
-  assert.equal(energy.calls.finishError[0]?.body.code, "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE",
-    "Energy visit packs are not a discount-only Expert path");
+});
+
+test("Expert accepts a single available Energy visit without a money quote or plan benefit", () => {
+  const five = { id: "sub-1", productId: "dfa72adf-233b-4285-8d69-e5eab4234fbe", name: "Энергия 5", visitsLeft: 1 };
+  const large = { id: "sub-1", productId: "9fb759fd-f70c-4395-84e7-57716df97e14", name: "Энергия 25", visitsLeft: 7 };
+  for (const direction of [{ id: 7759 }, { id: 7760 }, { name: "Тренировка Эксперт уровень C/C+" }]) {
+    const exercise = expertExercise({ direction });
+    for (const pack of [five, large]) {
+      const { result, calls } = runExerciseHook({ exercise, selectedOwned: [pack], planRules: {} });
+      assert.deepEqual(calls.finishError, []);
+      assert.equal(result, undefined, "must fall through to the existing visit booking");
+    }
+    for (const delta of [
+      { selectedOwned: [], quoteOwned: [large] }, { selectedOwned: [large, large] },
+      { selectedOwned: [{ ...large, visitsLeft: 0 }] }, { selectedOwned: [{ ...large, productId: RA }] },
+      { selectedOwned: [{ ...large, clientId: "other" }] }, { selectedOwned: [{ ...large, isFrozen: true }] },
+      { selectedOwned: [{ ...large, status: "EXPIRED" }] }, { selectedOwned: [{ ...large, state: "FROZEN" }] },
+      { selectedOwned: [{ id: "sub-1", name: "Энергия 250" }] },
+      { rule: { matched: true, code: "RULE_INVALID" } }, { ctx: { caller: "split" } },
+      { ctx: { lk1MoneyOwnership: {} } }, { ctx: { expectedGroupDiscount: {} } },
+    ]) {
+      const { calls } = runExerciseHook({ exercise, selectedOwned: [large], ...delta });
+      assert.equal(calls.finishError[0]?.body.code, "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE");
+    }
+  }
+});
+
+test("Expert rechecks the exact eligible instance before the visit write", () => {
+  const ctx = { caller: "http", action: "book", actorClientId: "actor", clientSubscriptionId: "pack" };
+  const active = { subscriptionId: "pack", name: "Энергия 25", clientId: "actor", visitsLeft: 1, status: "ACTIVE" };
+  const check = new Function("ctx", "msg", "isHttpOk", "unwrapRecord", "isExpertTrainingExercise",
+    "resolveCategory", "findOwnedSubscriptions", "expertEnergyVisitAllowed", "prepareFailedUpdate", recheck);
+  const run = (rows, exercise = expertExercise()) => check(ctx, { statusCode: 200, payload: exercise },
+    status => status === 200, value => value, isExpertTrainingExercise, () => "group_training",
+    (_, id) => rows.filter(row => row.subscriptionId === id), expertEnergyVisitAllowed,
+    (_, status, message, code) => ({ status, code }));
+  assert.equal(run([active]), undefined);
+  assert.equal(run([], exercise()), undefined, "PRO has its own rules");
+  for (const rows of [[], [active, active], [{ ...active, subscriptionId: "other" }],
+    [{ ...active, visitsLeft: 0 }], [{ ...active, clientId: "other" }], [{ ...active, status: "FROZEN" }],
+    [{ ...active, productId: RA }]]) {
+    assert.deepEqual(run(rows), { status: 409, code: "SUBSCRIPTION_ELIGIBILITY_CHANGED_BEFORE_WRITE" });
+  }
+  assert.throws(() => composeExpertEnergy(Buffer.from("[]")), /preimage drift/);
+  assert.throws(() => expertEnergyFragments(hooks.replace("!expertEnergyVisitAllowed(ctx, packs)", "false")), /hook drift/);
+});
+
+const snapshot = process.env.LK_EXPERT_ENERGY_FLOW;
+test("the pinned Expert router emits only a subscription booking for the chosen pack", { skip: !snapshot }, () => {
+  const live = fs.readFileSync(snapshot);
+  const { candidateBytes } = composeExpertEnergy(live);
+  assert.throws(() => composeExpertEnergy(candidateBytes), /preimage drift/);
+  const before = JSON.parse(live), after = JSON.parse(candidateBytes);
+  const index = before.findIndex(row => row.id === "lk_subscription_booking_router_20260804");
+  const router = after[index].func;
+  after[index].func = before[index].func;
+  assert.deepEqual(after, before);
+  // Only the function is evaluated. Intercept the request at the router output.
+  const run = (body, productId, change) => {
+    const execute = new Function("msg", "node", "env", "global", "splitCreateTimingCrypto", body);
+    const pack = { clientId: "actor", subscriptionId: "chosen-pack", productId, visitsLeft: 2,
+      purchaseDate: "2026-12-01", status: "ACTIVE" };
+    const training = expertExercise({ type: { id: 605 }, direction: { id: 7760 },
+      timeFrom: "2099-01-11T09:00:00+03:00", timeTo: "2099-01-11T10:00:00+03:00",
+      availableClientSubscriptions: [pack] });
+    const ctx = { step: "exercise", action: "book", caller: "http", tenantKey: "fixture",
+      actorClientId: pack.clientId, clientSubscriptionId: pack.subscriptionId, exerciseId: training.id,
+      operationId: "fixture-operation", authHeader: "Bearer synthetic",
+      lk1ProductIdentity: { actorClientId: pack.clientId, subscriptionId: pack.subscriptionId, tenantKey: "fixture",
+        productId, name: "Fixture", purchaseDate: pack.purchaseDate, subscription: { ...pack } } };
+    const msg = { _subscriptionBooking: ctx, payload: training, statusCode: 200 };
+    const globals = { vivacrm_access_token: "fixture", vivacrm_token_expires_at: Date.now() + 60000,
+      subscriptions_managed_enforcement_product_ids: [], subscriptions_lk1_plan_rules: { formatVersion: 1, rules: [] } };
+    const step = () => execute(msg, { warn() {}, error() {} }, { get() {} }, { get: key => globals[key] }, crypto);
+    step();
+    if (body === before[index].func) return msg.payload.details.code;
+    assert.equal(ctx.step, "active_bookings");
+    assert.equal(msg.method, "GET");
+    assert.equal(ctx.lk1, undefined);
+    ctx.step = "exercise_recheck";
+    Object.assign(pack, change);
+    Object.assign(msg, { payload: training, statusCode: 200 });
+    step();
+    if (change) return ctx.finalFailure.rawCode;
+    assert.equal(ctx.step, "booking_create");
+    assert.equal(msg.method, "POST");
+    assert.equal(msg.payload.paymentType, "SUBSCRIPTION");
+    assert.equal(msg.payload.clientSubscriptionId, pack.subscriptionId);
+    assert.equal(msg.payload.clientId, pack.clientId);
+  };
+  for (const id of ["dfa72adf-233b-4285-8d69-e5eab4234fbe", "9fb759fd-f70c-4395-84e7-57716df97e14"]) {
+    assert.equal(run(before[index].func, id), "EXPERT_TRAINING_SUBSCRIPTION_UNAVAILABLE");
+    run(router, id);
+    for (const change of [{ visitsLeft: 0 }, { isFrozen: true }, { clientId: "another" }]) {
+      assert.equal(run(router, id, change), "SUBSCRIPTION_ELIGIBILITY_CHANGED_BEFORE_WRITE");
+    }
+  }
 });
 
 test("PRO allows only the named RA-family subscriptions and the existing Energy packs", () => {

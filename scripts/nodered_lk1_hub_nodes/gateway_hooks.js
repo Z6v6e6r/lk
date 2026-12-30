@@ -1,4 +1,15 @@
 // HUB_HELPERS
+const expertEnergyVisitAllowed = (ctx, packs) => {
+  if (ctx.caller !== "http" || ctx.action !== "book" || !ctx.actorClientId || ctx.lk1MoneyOwnership
+    || ctx.expectedGroupDiscount !== undefined || ctx.expectedTournamentDiscount !== undefined
+    || packs.length !== 1 || !isProTrainingEnergyPack(packs[0])) return false;
+  const pack = packs[0];
+  return [pack.clientId, pack.client?.id, pack.clientSubscription?.clientId]
+    .every(id => id == null || id === ctx.actorClientId)
+    && pack.isFrozen !== true && !pack.frozenUntil && !pack.holdUntil
+    && [pack.status, pack.state, pack.subscriptionStatus].every(status => status == null || status === "ACTIVE" || status === "NEW");
+};
+
 const MANAGED_ENFORCEMENT_PURCHASE_FROM = "2026-09-01";
 
 const MANAGED_ENFORCEMENT_PURCHASE_TIME_ZONE = "Europe/Moscow";
@@ -386,6 +397,8 @@ if (resolveCategory(exercise) === "group_training" && isProTrainingExercise(exer
   });
 }
 if (resolveCategory(exercise) === "group_training" && isExpertTrainingExercise(exercise)
+  && !(expertEnergyVisitAllowed(ctx, selectedOwned) && !productRule.code
+    && (productRule.matched === false || productRule.legacy === true))
   && !(productRule.matched && !productRule.legacy && !productRule.code
     && isExpertTrainingDiscountRule(productRule.rule))) {
   return finishError(ctx, 409, "На тренировки Эксперт подписка действует только со скидкой 50% по РА или Академии, разово или по Энергии 5/25", {
@@ -456,6 +469,16 @@ if (productRule.matched && !productRule.legacy) {
   }
 
 // HUB_RECHECK
+if (!ctx.lk1 && ctx.caller === "http" && ctx.action === "book" && isHttpOk(msg.statusCode)) {
+  const fresh = unwrapRecord(msg.payload);
+  if (isExpertTrainingExercise(fresh) && resolveCategory(fresh) === "group_training") {
+    const packs = findOwnedSubscriptions(fresh, ctx.clientSubscriptionId);
+    if (!expertEnergyVisitAllowed(ctx, packs)) {
+      return prepareFailedUpdate(ctx, 409, "Пакет Энергия больше недоступен для этой тренировки.",
+        "SUBSCRIPTION_ELIGIBILITY_CHANGED_BEFORE_WRITE");
+    }
+  }
+}
 if (ctx.lk1) {
     if (!isHttpOk(msg.statusCode)) return lk1Stop(ctx, "LK1_PREWRITE_READ_UNAVAILABLE");
     const exercise = unwrapRecord(msg.payload);
