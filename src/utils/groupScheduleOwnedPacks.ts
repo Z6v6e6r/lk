@@ -1,4 +1,4 @@
-import type { TournamentVivaProduct } from "./tournamentSignupApi";
+import type { TournamentVivaCheckout, TournamentVivaProduct } from "./tournamentSignupApi";
 import type { SubscriptionEventDiscountQuote } from "./groupSubscriptionDiscount.ts";
 import { pickSubscriptionVisitsLeft } from "./subscriptionValidity.ts";
 
@@ -54,6 +54,22 @@ export function getGroupScheduleOwnedPacks(products: TournamentVivaProduct[]): T
       || !isEnergyVisitPackProduct(product)) return false;
     const visitsLeft = pickSubscriptionVisitsLeft(product.raw);
     return visitsLeft == null || visitsLeft > 0;
+  });
+}
+
+/** Match the Expert booking guard even if Viva lists a frozen or mismatched instance. */
+export function getExpertEnergyPacks(checkout: TournamentVivaCheckout) {
+  const actor = checkout.profile?.id;
+  if (!actor) return [];
+  const counts = new Map<string, number>();
+  for (const { id } of checkout.clientSubscriptions) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return getGroupScheduleOwnedPacks(checkout.clientSubscriptions).filter(product => {
+    if (counts.get(product.id) !== 1) return false;
+    const pack = asRecord(product.raw);
+    return [pack.clientId, asRecord(pack.client).id, asRecord(pack.clientSubscription).clientId]
+      .every(id => id == null || id === actor)
+      && pack.isFrozen !== true && !pack.frozenUntil && !pack.holdUntil
+      && [pack.status, pack.state, pack.subscriptionStatus].every(status => status == null || status === "ACTIVE" || status === "NEW");
   });
 }
 

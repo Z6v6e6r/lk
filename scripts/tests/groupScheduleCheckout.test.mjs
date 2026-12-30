@@ -5,7 +5,10 @@ import { isKidsTrainingProduct, isPiterKidsAcademyTraining, needsKidsTrainingIde
 import { oneTimeTournamentDirection } from "../../src/utils/tournamentSubscriptionDiscount.ts";
 import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
-import { hasGroupTrainingStarted, isGroupScheduleTournament } from "../../src/utils/groupScheduleSubscriptionDiscount.ts";
+import { buildGroupScheduleSubscriptionDiscountProduct, hasGroupTrainingStarted, isGroupScheduleTournament,
+  matchGroupScheduleSubscriptionDiscount } from "../../src/utils/groupScheduleSubscriptionDiscount.ts";
+import { isPartialSubscriptionEventDiscountQuote } from "../../src/utils/groupSubscriptionDiscount.ts";
+import { isExpertTraining } from "../../src/utils/proTrainingExclusion.ts";
 import { prefetchEventDiscount } from "../../src/lk-pilot/prefetchEventDiscount.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -23,7 +26,7 @@ import { isTrialGroupTraining, trialGroupCheckoutOperationId } from "../../src/u
 import {
   beginGroupVisit, endGroupVisit, forgetGroupVisit, matchGroupVisit, pendingGroupVisit, rememberGroupVisit,
 } from "../../src/utils/groupVisitConfirmation.ts";
-import { getGroupScheduleOwnedSubscriptions } from "../../src/utils/groupScheduleOwnedPacks.ts";
+import { getExpertEnergyPacks, getGroupScheduleOwnedSubscriptions } from "../../src/utils/groupScheduleOwnedPacks.ts";
 import { hasGroupTrainingSubscriptionEvidence } from "../../src/utils/groupScheduleSubscriptionOffer.ts";
 import { resolveSubscriptionUsageDisplay } from "../../src/utils/subscriptionValidity.ts";
 import { getTournamentBookingLevelDenial, preserveTournamentLevelDenial } from "../../src/utils/tournamentSignupAvailability.ts";
@@ -943,6 +946,57 @@ test("unrelated primitive arrays do not become exercise ids or override explicit
   assert.equal((await checkoutSubscriptions([ownedRa({ typeId: 9999 })], {
     availableClientOneTimes: [{ typeId: 9999 }],
   })).length, 0);
+});
+
+test("Expert C/C+ keeps the selected Energy visit separate from the 50% RA price", async () => {
+  const expert = { ...training, id: "fixture-new-exercise", typeId: 605, directionId: 7760,
+    title: "Тренировка Эксперт уровень C/C+" };
+  const energy = (size, productId) => ({ subscriptionId: "pack-" + size, status: "ACTIVE",
+    product: { id: productId, name: "Энергия " + size }, visitsLeft: 2, visitsTotal: size });
+  const five = energy(5, "dfa72adf-233b-4285-8d69-e5eab4234fbe");
+  const large = energy(25, "9fb759fd-f70c-4395-84e7-57716df97e14");
+  const rows = await checkoutSubscriptions([large, five, ownedRa(), { ...five, subscriptionId: "empty", visitsLeft: 0 },
+    { ...large, subscriptionId: "frozen", isFrozen: true }, { ...five, subscriptionId: "other-owner", clientId: "other" },
+    energy(50, "other")], { type: { id: 605 }, direction: { id: 7760, name: expert.title } });
+  const price = { ...product(), cost: 800000 };
+  const current = checkout({ oneTimes: [price], subscriptions: [product("subscription")], clientSubscriptions: rows });
+  const quote = { kind: "GROUP_TRAINING_SUBSCRIPTION_DISCOUNT_V1", subscriptionId: "fixture-owned-ra",
+    subscriptionName: "РА", status: "AVAILABLE", productId: price.id, discountPercent: 50,
+    basePriceMinor: 800000, amountMinor: 400000 };
+  const options = (name, overrides = {}) => evaluate(find(page, node => ts.isVariableDeclaration(node)
+    && node.name.getText(page) === name).initializer.getText(page), {
+    checkout: current, expertTrainingSelected: isExpertTraining(expert), proTrainingSelected: false,
+    topokratyExcluded: false, spanishTrainingSelected: false, discountPending: false,
+    currentDiscountQuotes: [quote], MATRIX_GROUP: true, patriotsTournamentSelected: false,
+    unavailableIds: new Set(), isPartialSubscriptionEventDiscountQuote, getExpertEnergyPacks,
+    getGroupScheduleOwnedSubscriptions, ...overrides,
+  });
+  const ownedSubscriptions = options("ownedSubscriptions");
+  assert.deepEqual(ownedSubscriptions.map(row => row.id), ["pack-25", "pack-5"]);
+  assert.deepEqual(options("ownedSubscriptions", { discountPending: true }), ownedSubscriptions);
+  assert.deepEqual(options("ownedSubscriptions", { checkout: checkout({ clientSubscriptions: [rows[0], rows[0]] }) }), []);
+  assert.deepEqual(options("ownedSubscriptions", { checkout: { ...current, profile: null } }), []);
+  assert.deepEqual(options("ownedSubscriptions", { unavailableIds: new Set(["pack-25"]) }), [ownedSubscriptions[1]]);
+  assert.deepEqual(options("ownedSubscriptions", { checkout: checkout({ clientSubscriptions: rows.filter(row =>
+    row.id === quote.subscriptionId) }) }), []);
+  assert.deepEqual(options("ownedSubscriptions", { topokratyExcluded: true }), []);
+  const calls = [];
+  const tree = paymentOptions({ checkout: current, selectedTraining: expert, ownedSubscriptions,
+    purchasableProducts: options("purchasableProducts"), resolveSubscriptionUsageDisplay, hasDiscount: true,
+    currentDiscountQuotes: [quote], matchGroupScheduleSubscriptionDiscount, isPartialSubscriptionEventDiscountQuote,
+    buildGroupScheduleSubscriptionDiscountProduct, completeRegistration: (...args) => calls.push(args) });
+  const buttons = elements(tree, "button");
+  for (const pack of ownedSubscriptions) {
+    const button = buttons.find(item => renderToStaticMarkup(item).includes(pack.name));
+    assert.equal(button.props.disabled, false);
+    button.props.onClick();
+    assert.equal(calls.at(-1)[2], rows.find(row => row.id === pack.id));
+    assert.equal(calls.at(-1)[2].groupDiscountQuote, undefined);
+  }
+  const ra = buttons.find(item => renderToStaticMarkup(item).includes("Ваша скидка 50%"));
+  assert.match(renderToStaticMarkup(ra), /4000 ₽.*8000 ₽/);
+  ra.props.onClick();
+  assert.equal(calls.at(-1)[2].groupDiscountQuote, quote);
 });
 
 test("retained RA renders an owned booking button and passes the same instance to registration", async () => {

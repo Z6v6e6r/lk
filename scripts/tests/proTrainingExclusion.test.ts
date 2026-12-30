@@ -98,18 +98,17 @@ test("a record without a resolvable direction is not PRO", () => {
   assert.equal(isProTraining({ directionId: "5507" }), true, "a numeric string id stays usable");
 });
 
-test("the group schedule keeps Expert discount-only while PRO uses the ordinary subscription contour", () => {
+test("the group schedule offers only Energy visits alongside Expert one-time quotes", () => {
   assert.match(groupSchedulePageSource, /import \{ isExpertTraining, isProTraining, isProTrainingSubscriptionProduct \} from "\.\.\/\.\.\/utils\/proTrainingExclusion";/);
   assert.match(groupSchedulePageSource, /const expertTrainingSelected = useMemo\(\s*\(\) => Boolean\(selectedDetail && isExpertTraining\(selectedDetail\)\),/);
   assert.match(groupSchedulePageSource, /if \(spanishTrainingSelected \|\| kidsAcademyTrainingSelected \|\| topokratyExcluded\) \{/);
   assert.match(groupSchedulePageSource, /const fetchDiscounts = patriotsTournamentSelected\s*\? apiFetchTournamentSubscriptionDiscounts : apiFetchGroupSubscriptionDiscounts/);
   assert.match(groupSchedulePageSource, /: spanishTrainingSelected \|\| expertTrainingSelected \|\| topokratyExcluded \? checkout\.oneTimes : \[\.\.\.checkout\.oneTimes, \.\.\.checkout\.subscriptions\];/);
-  assert.match(groupSchedulePageSource, /const ownedSubscriptions = checkout && !spanishTrainingSelected\s*\? expertTrainingSelected \|\| topokratyExcluded \? \[\]/);
+  assert.match(groupSchedulePageSource, /expertTrainingSelected\s*\? getExpertEnergyPacks\(checkout\)/);
   assert.match(groupSchedulePageSource, /getGroupScheduleOwnedSubscriptions\(checkout\.clientSubscriptions, discountPending \? null : currentDiscountQuotes\)/);
   assert.match(groupSchedulePageSource, /const shouldShowSubscriptionPurchaseLink = Boolean\(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !expertTrainingSelected && !topokratyExcluded/);
   assert.match(groupSchedulePageSource, /const proTrainingSelected = useMemo\(\s*\(\) => Boolean\(selectedDetail && isProTraining\(selectedDetail\)\),/);
   assert.match(groupSchedulePageSource, /\.filter\(item => !proTrainingSelected \|\| isProTrainingSubscriptionProduct\(item\)\s*\|\| getProEnergyPackName\(item\) !== null\)/);
-  assert.doesNotMatch(groupSchedulePageSource, /getGroupScheduleOwnedPacks\(checkout\.clientSubscriptions\)/);
   assert.match(groupSchedulePageSource, /const shouldShowGroupSchedulePromoSection = Boolean\(checkout && checkout\.oneTimes\.some\(isGroupSchedulePromoProduct\)\);/);
 });
 

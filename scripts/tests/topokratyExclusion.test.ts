@@ -106,7 +106,7 @@ test("the widget offers no subscription for an excluded Topokraty event", () => 
   assert.match(groupSchedulePageSource, /if \(spanishTrainingSelected \|\| kidsAcademyTrainingSelected \|\| topokratyExcluded\) \{/);
   assert.match(groupSchedulePageSource,
     /: spanishTrainingSelected \|\| expertTrainingSelected \|\| topokratyExcluded \? checkout\.oneTimes : \[\.\.\.checkout\.oneTimes, \.\.\.checkout\.subscriptions\];/);
-  assert.match(groupSchedulePageSource, /expertTrainingSelected \|\| topokratyExcluded \? \[\]/);
+  assert.match(groupSchedulePageSource, /const ownedSubscriptions = checkout && !spanishTrainingSelected && !topokratyExcluded/);
   assert.match(groupSchedulePageSource, /const shouldShowSubscriptionPurchaseLink = Boolean\(checkout && !spanishTrainingSelected && !kidsAcademyTrainingSelected && !expertTrainingSelected && !topokratyExcluded/);
 });
 

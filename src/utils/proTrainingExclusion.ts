@@ -2,9 +2,8 @@
  *
  * PRO trainings use the normal managed subscription benefit for the RA-family
  * products configured in Viva (РА, РАбуста, РА пробная неделя). Expert trainings
- * keep a discount-only contour: a server-confirmed 50% RA/Academy discount, no
- * visit write-off and no free-first-event. The server mirrors both direction
- * detectors below.
+ * allow a server-confirmed 50% RA/Academy discount without a free first event.
+ * Both formats also accept eligible Energy 5/25 visits.
  */
 export const PRO_TRAINING_DIRECTION_IDS = [5502, 5503, 5504, 5505, 5506, 5507] as const;
 export const EXPERT_TRAINING_DIRECTION_IDS = [7759, 7760] as const;
