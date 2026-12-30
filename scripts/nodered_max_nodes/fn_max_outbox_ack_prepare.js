@@ -42,5 +42,9 @@ msg.headers = Object.assign(
   { "Content-Type": "application/json", Accept: "application/json" },
   integrationToken ? { "x-integration-token": integrationToken } : {},
 );
-msg.payload = {};
+const mid = msg.payload?.message?.body?.mid;
+const legacyLeaseId = command.meta?.legacyMaxLeaseId;
+msg.payload = command.supportMessageId && typeof mid === 'string' && /^(?!\.+$)[a-zA-Z0-9._:-]{1,256}$/.test(mid)
+  && typeof legacyLeaseId === 'string' && /^[a-f0-9-]{36}$/.test(legacyLeaseId)
+  ? { providerMessageId: mid, legacyLeaseId } : {};
 return msg;
