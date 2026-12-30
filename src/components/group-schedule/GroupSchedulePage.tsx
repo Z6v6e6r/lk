@@ -36,7 +36,7 @@ import {
 } from "../../utils/groupScheduleApi";
 import { buildGroupScheduleReturnUrl, normalizeGroupScheduleDate } from "../../utils/groupScheduleEntry";
 import { findTournamentSkinPriceLabel } from "../../utils/tournamentCustomPricing";
-import { isGamePlusTrainerSummary } from "../../utils/groupScheduleModel";
+import { groupStationName, groupStationOptions, isGamePlusTrainerSummary, scheduleStudio } from "../../utils/groupScheduleModel";
 import { isTrialGroupTraining } from "../../utils/trialGroupTraining";
 import { resolveTrialGroupEligibilityCheck, type TrialGroupEligibilityDecision } from "../../utils/trialGroupEligibilityCheck";
 import { TRIAL_GROUP_CHECKOUT_ENABLED } from "../../consts/api_config";
@@ -419,12 +419,14 @@ export default function GroupSchedulePage({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const scheduleRequest = useRef(0);
   const [listError, setListError] = useState<string | null>(null);
+  const [partialSchedule, setPartialSchedule] = useState(false);
   const [selectedTypeFilters, setSelectedTypeFilters] = useState<string[]>([]);
   const [typeFilterOptions, setTypeFilterOptions] = useState<string[]>([]);
   const [isTypeFilterOpen, setTypeFilterOpen] = useState(false);
   const [linkDirectionIds, setLinkDirectionIds] = useState<number[]>(() => normalizeDirectionIds(initialDirectionIds));
   const [linkDirectionLabel, setLinkDirectionLabel] = useState<string | null>(initialDirectionLabel || null);
-  const [stationFilter, setStationFilter] = useState(initialStudioId || ALL_FILTER_VALUE);
+  const [stationFilter, setStationFilter] = useState(() =>
+    scheduleStudio(initialStudioId)?.name || initialStudioId?.trim() || ALL_FILTER_VALUE);
   const [selectedId, setSelectedId] = useState<string | null>(initialExerciseId || null);
   const { checkLevel, levelOnboardingDialog } = useLevelOnboardingGate(selectedId);
   const [selectedDetail, setSelectedDetail] = useState<GroupTrainingSummary | null>(null);
@@ -514,8 +516,9 @@ export default function GroupSchedulePage({
     setLoadingList(true);
     setListError(null);
     const result = await apiFetchGroupTrainingsByDate(selectedDate, trainingScope);
-    // Opening the calendar may supersede an unfinished schedule read.
-    if (MATRIX_GROUP && requestId !== scheduleRequest.current) return;
+    // Both changing dates and opening the calendar supersede unfinished reads.
+    if (requestId !== scheduleRequest.current) return;
+    setPartialSchedule(Boolean(result.partial));
     if (result.error || !result.data) {
       setItems([]);
       setListError(getErrorMessage(result.error, "Не удалось загрузить расписание."));
@@ -524,7 +527,7 @@ export default function GroupSchedulePage({
     }
     setItems(result.data);
     setLoadingList(false);
-  }, [selectedDate, trainingScope, MATRIX_GROUP]);
+  }, [selectedDate, trainingScope]);
 
   useEffect(() => {
     void loadList();
@@ -873,8 +876,8 @@ export default function GroupSchedulePage({
   }, [isAuthenticated, isRestoringSession, phone, selectedId, subscriptionUsageShadowEnabled]);
 
   const stationFilterOptions = useMemo(
-    () => uniqueSorted(items.map((item) => item.studioName || "Станция уточняется")),
-    [items],
+    () => groupStationOptions(items, scope, stationFilter === ALL_FILTER_VALUE ? null : stationFilter),
+    [items, scope, stationFilter],
   );
   const linkDirectionIdSet = useMemo(() => new Set(linkDirectionIds), [linkDirectionIds]);
   const isLinkDirectionFilterActive = linkDirectionIdSet.size > 0;
@@ -925,7 +928,7 @@ export default function GroupSchedulePage({
         return (
           (selectedTypeFilterSet.size === 0 || selectedTypeFilterSet.has(typeLabel))
           && (!isLinkDirectionFilterActive || (item.directionId != null && linkDirectionIdSet.has(item.directionId)))
-          && (stationFilter === ALL_FILTER_VALUE || (item.studioName || "Станция уточняется") === stationFilter)
+          && (stationFilter === ALL_FILTER_VALUE || groupStationName(item) === stationFilter || item.studioId === stationFilter)
         );
       });
     },
@@ -1396,8 +1399,8 @@ export default function GroupSchedulePage({
 
   if (MATRIX_GROUP && !scope && !subscriptionUsageShadowEnabled && !actionLoading && !actionMessage
     && !cancelDialogOpen && !pendingVisit) {
-    if (!selectedId && !scheduleOpen && !items.length) {
-      return <MatrixScheduleState state={loadingList ? "loading" : listError ? "error" : "empty"}
+    if (!selectedId && !scheduleOpen && !items.length && (loadingList || listError)) {
+      return <MatrixScheduleState state={loadingList ? "loading" : "error"}
         onSchedule={() => void loadList(true)} onRetry={() => void loadList()} />;
     }
     if (selectedId && !selectedTraining && !registrationLoading && !registration) {
@@ -1718,15 +1721,18 @@ export default function GroupSchedulePage({
 
           {loadingList && <div className="tournament-signup-muted">Загрузка...</div>}
           {!loadingList && listError && <div className="tournament-signup-error">{listError}</div>}
-          {!loadingList && !listError && items.length === 0 && (
+          {!loadingList && !listError && partialSchedule && (
+            <div className="tournament-signup-muted" role="status">Часть расписания не загрузилась. Обновите расписание.</div>
+          )}
+          {!loadingList && !listError && !partialSchedule && items.length === 0 && (
             <div className="tournament-signup-muted">На выбранную дату тренировок нет</div>
           )}
-          {!loadingList && !listError && items.length > 0 && filteredItems.length === 0 && (
+          {!loadingList && !listError && !partialSchedule && items.length > 0 && filteredItems.length === 0 && (
             <div className="tournament-signup-muted">По выбранным фильтрам тренировок нет</div>
           )}
 
           <div ref={listRef} className="tournament-signup-list group-schedule-list">
-            {filteredItems.map((training) => (
+            {!loadingList && filteredItems.map((training) => (
               <CommunityTournamentCard
                 key={training.id}
                 card={toTrainingCard(training, prices?.get(training.id))}

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { loadUpcomingTrainings } from "../../src/components/games/gamePlusTrainerSchedule.ts";
+import { normalizeGroupTraining, type GroupTrainingSummary } from "../../src/utils/groupScheduleModel.ts";
 import {
   createGameAtlasRequestCoordinator,
   isDisplayableGameAtlasRecord,
@@ -13,6 +15,66 @@ import {
   serializeAtlasMultiValues,
   toggleAtlasMultiValue,
 } from "../../src/components/games/gameAtlasAcceptanceModel.ts";
+
+function exercise(id: string, day: string, typeId = 847) {
+  const item = normalizeGroupTraining({
+    id, typeId, timeFrom: day + "T12:00:00+03:00", timeTo: day + "T13:00:00+03:00",
+  });
+  assert.ok(item);
+  return item;
+}
+
+test("upcoming shows trainer days progressively, skips regular classes and reuses completed days", async () => {
+  const cache = new Map<string, GroupTrainingSummary[]>();
+  const days = ["2026-12-30", "2026-12-31", "2027-01-01"];
+  const calls: string[] = [];
+  const snapshots: string[][] = [];
+  const run = (range: string[]) => loadUpcomingTrainings(range, cache, async day => {
+    calls.push(day);
+    if (day === days[1]) return { data: [] };
+    return { data: [exercise(day, day), exercise("group", day, 605), exercise("shared", days[0])] };
+  }, new AbortController().signal, items => snapshots.push(items.map(item => item.id)));
+  await run(days.slice(0, 2));
+  const result = await run(days);
+  assert.deepEqual(calls, days);
+  assert.deepEqual(snapshots[0], [days[0], "shared"]);
+  assert.deepEqual(result?.data.map(item => item.id), [days[0], "shared", days[2]]);
+  assert.equal(result?.partial, false);
+});
+
+test("a failed day or station does not hide other dates and only incomplete days retry", async () => {
+  const days = ["2026-12-30", "2026-12-31", "2027-01-01"];
+  const cache = new Map<string, GroupTrainingSummary[]>();
+  const signal = new AbortController().signal;
+  const first = await loadUpcomingTrainings(days, cache, async day => {
+    if (day === days[0]) throw new Error("offline");
+    return { data: [exercise(day, day)], partial: day === days[1] };
+  }, signal, () => {});
+  assert.equal(first?.partial, true);
+  assert.deepEqual(first?.data.map(item => item.id), days.slice(1));
+  const retries: string[] = [];
+  const second = await loadUpcomingTrainings(days, cache, async day => {
+    retries.push(day);
+    return { data: [exercise(day, day)] };
+  }, signal, () => {});
+  assert.deepEqual(retries, days.slice(0, 2));
+  assert.equal(second?.partial, false);
+  assert.deepEqual(second?.data.map(item => item.id), days);
+});
+
+test("leaving upcoming stops the next read and ignores a late day", async () => {
+  const controller = new AbortController();
+  const cache = new Map<string, GroupTrainingSummary[]>();
+  const calls: string[] = [];
+  const result = await loadUpcomingTrainings(["2026-12-30", "2026-12-31"], cache, async day => {
+    calls.push(day);
+    controller.abort();
+    return { data: [exercise(day, day)] };
+  }, controller.signal, () => assert.fail("stale render"));
+  assert.equal(result, undefined);
+  assert.equal(cache.size, 0);
+  assert.deepEqual(calls, ["2026-12-30"]);
+});
 
 test("rapid Atlas replacements accept only the latest response", () => {
   const coordinator = createGameAtlasRequestCoordinator();
