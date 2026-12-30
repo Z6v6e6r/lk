@@ -64,21 +64,16 @@ export function apiCheckTrialGroupEligibility(exerciseId: string): Promise<ApiRe
   });
 }
 
-function requestGroupTrainingsByDateRaw(
-  query: string,
-): Promise<ApiResult<unknown>> {
-  return request<unknown>(
-    `${API_BASE}/end-user/api/v1/${TENANT_KEY}/exercises${query}`,
-    groupScheduleRequestOptions,
-  );
-}
-
 export async function apiFetchGroupTrainingsByDate(
   date: string,
   scope: GroupTrainingScope = {},
-): Promise<ApiResult<GroupTrainingSummary[]>> {
+  signal?: AbortSignal,
+): Promise<ApiResult<GroupTrainingSummary[]> & { partial?: boolean }> {
   const [baseResult, ...supplements] = await Promise.all(
-    buildGroupScheduleSourceQueries(date).map(requestGroupTrainingsByDateRaw),
+    buildGroupScheduleSourceQueries(date).map((query) => request<unknown>(
+      `${API_BASE}/end-user/api/v1/${TENANT_KEY}/exercises${query}`,
+      { ...groupScheduleRequestOptions, signal },
+    )),
   );
 
   if (baseResult.error) {
@@ -97,6 +92,7 @@ export async function apiFetchGroupTrainingsByDate(
 
   return {
     data: mergeGroupTrainingLists(baseTrainings, extraTrainings),
+    partial: supplements.some((result) => Boolean(result.error)),
     error: null,
     status: baseResult.status,
   };
