@@ -123,6 +123,29 @@ test('CUP checks caller identity before level operations and fails closed on una
   assert.equal(replies[2].statusCode, 503);
 });
 
+test('CUP community level guard forwards only env-derived identity config to the child', async () => {
+  const { EventEmitter } = await import('node:events');
+  const inputs = [];
+  const nodeChildProcess = { spawn() {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
+    child.kill = () => {};
+    child.stdin.end = payload => inputs.push(JSON.parse(payload));
+    return child;
+  } };
+  const env = { get: name => ({ CUP_API_BASE_URL: 'http://127.0.0.1:3000/api', CUP_LK_IDENTITY_TOKEN: 'server-only-token' })[name] ?? null };
+  const msg = { req: { headers: { authorization: 'Bearer fixture' } }, payload: { member: { id: 'client-a' } } };
+  await run('player_level/snapshot', msg, { node: { send() {}, done() {} }, nodeChildProcess, env,
+    setTimeout: () => 0, clearTimeout: () => {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].operation, 'read');
+  assert.deepEqual(inputs[0].clientIds, ['client-a']);
+  assert.equal(inputs[0].authorization, 'Bearer fixture');
+  assert.equal(inputs[0].cupIdentityApiBase, 'http://127.0.0.1:3000/api');
+  assert.equal(inputs[0].cupIdentityIntegrationToken, 'server-only-token');
+});
+
 test('support requires authentication and hides private attachments from other readers', async () => {
   const file = name => 'support/fn_lk_support_' + name;
   const item = { mediaRef: 'media:test', mediaScope: 'private', url: 'media:test' };

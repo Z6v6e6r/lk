@@ -31,7 +31,7 @@
   },
   {
     "file": "player_level/snapshot.js",
-    "sha256": "4b5e763c6bb0a2047139ea4fd00e3ab715ba6929caa8de6f10d79f8ac286d4ad",
+    "sha256": "bc3c0770c40771bd301ab06d6eb46666e969830437950ba62bbc24ae40117930",
     "commit": "576ec8237295c8f37d75c9ab8df4979cd34548d1",
     "original": "scripts/nodered_player_level_nodes/snapshot.js"
   },
