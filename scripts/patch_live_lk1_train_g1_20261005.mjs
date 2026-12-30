@@ -39,6 +39,7 @@
 // Preparation only: nothing is deployed, imported, restarted or written to a global here, and the
 // generation fails closed unless the preimage is exactly the reviewed 2026-10-05 snapshot.
 
+import { expertEnergyFragments } from "./patch_nodered_expert_energy.mjs";
 import { restoreSourceBeforeChildTournamentGuard } from "./prepare_child_tournament_one_time_release.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -241,6 +242,13 @@ const POST_G1_PRO_EXPERT_REVERSALS = Object.freeze({
 export function restoreSourceBeforeProExpertRules(source, relative) {
   const reversals = POST_G1_PRO_EXPERT_REVERSALS[relative];
   if (!reversals) return source;
+  if (relative === "nodered_lk1_hub_nodes/gateway_hooks.js" && source.includes("const expertEnergyVisitAllowed =")) {
+    // Remove only the pinned Energy additions before checking the original G1 hash.
+    for (const fragment of Object.values(expertEnergyFragments(source))) {
+      if (source.split(fragment).length !== 2) throw new Error("Expert Energy fragment drift");
+      source = source.replace(fragment, "");
+    }
+  }
   for (const [after, before] of reversals) {
     if (source.split(after).length === 2) source = source.replace(after, before);
   }
