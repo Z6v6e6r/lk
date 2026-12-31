@@ -1,5 +1,8 @@
+import { LEAGUE_TABS, PARTICIPATION_STEPS, participationOrder, participationStatus, roundLeaguePoints } from "../cabinet/community-feed/communityRankingModel";
+import { LeagueHistoryChart } from "./LeagueHistoryChart";
+import { RankingPointsIcon } from "../cabinet/community-feed/RankingPointsIcon";
 import { POINTS_VERSION } from "../../services/community-rating/pointsContract";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { RatingBreakdownDefaultTab, RatingBreakdownPayload } from "../../types/levelsInfoOverlay";
 import { AvatarImageOrInitials } from "../cabinet/community-feed/AvatarImageOrInitials";
 import { COMMUNITY_RATING_CALCULATION_VERSION } from "../../services/community-rating/contract";
@@ -19,11 +22,30 @@ import {
   getGamesReliabilityHint,
   getTournamentReliabilityHint,
 } from "./ratingBreakdownUtils";
+import backIcon from "../games/schedule/game-schedule-back.svg";
+import stationChevron from "../games/schedule/game-schedule-station-chevron.svg";
 import "./RatingBreakdownPage.css";
 
 interface RatingBreakdownPageProps {
   onBack: () => void;
   payload: RatingBreakdownPayload;
+}
+
+const MONTHS_PREPOSITIONAL: Record<string, string> = {
+  январь: "январе", февраль: "феврале", март: "марте", апрель: "апреле",
+  май: "мае", июнь: "июне", июль: "июле", август: "августе",
+  сентябрь: "сентябре", октябрь: "октябре", ноябрь: "ноябре", декабрь: "декабре",
+};
+
+function PointsWithIcon({ value }: { value: number }) {
+  const points = roundLeaguePoints(value);
+  return (
+    <span className="rating-points-value">
+      {points < 0 ? "−" : ""}
+      <RankingPointsIcon />
+      {formatNumber(Math.abs(points), 0)}
+    </span>
+  );
 }
 
 function roundTo(value: number, digits = 3): number {
@@ -283,6 +305,7 @@ export function RatingBreakdownPage({
   payload,
 }: RatingBreakdownPageProps) {
   const [activeTab, setActiveTab] = useState<RatingBreakdownDefaultTab>(payload.defaultTab);
+  const resultsCard = useRef<HTMLElement>(null);
   const metrics = payload.metrics;
   const gamesFactorRows = useMemo(() => buildGamesFactorRows(metrics), [metrics]);
   const overallFactorRows = useMemo(() => buildOverallFactorRows(metrics), [metrics]);
@@ -315,63 +338,239 @@ export function RatingBreakdownPage({
   const activityScore = Number.isFinite(metrics.activityScore) ? metrics.activityScore : calculatedActivityScore;
   const activityRawScore = activityFactorRows.reduce((sum, row) => sum + row.contribution, 0);
 
-  if (payload.calculationVersion === POINTS_VERSION && metrics.monthlyPoints) {
-    const { wins, results, bonus } = metrics.monthlyPoints;
-    const goal = results.length < 4 ? 4 : 8;
+  const leaguePeriod = payload.leaguePeriodLabel;
+  const leagueTitle = LEAGUE_TABS.find(tab => tab.id === payload.openedFromTab)?.label;
+  const detailedPoints = payload.calculationVersion === POINTS_VERSION && metrics.monthlyPoints;
+  if (leaguePeriod || detailedPoints) {
+    const { wins, results, bonus } = detailedPoints || { wins: 0, results: [], bonus: 0 };
+    const showResults = results.length > 0 && payload.openedFromTab !== "games";
+    const showGames = leaguePeriod && payload.calculationVersion === POINTS_VERSION
+      && payload.openedFromTab !== "tournaments" && metrics.gamesPlayed > 0;
+    const excluded = results.filter(r => !r.counted);
+    const score = leaguePeriod ? roundLeaguePoints(metrics.overallScore).toLocaleString("ru-RU")
+      : formatNumber(metrics.overallScore, 0, 3);
+    const participations = participationOrder(results);
+    const showParticipation = payload.calculationVersion === POINTS_VERSION && payload.openedFromTab !== "games";
+    const month = leaguePeriod && MONTHS_PREPOSITIONAL[leaguePeriod.split(/\s/)[0].toLowerCase()];
+    const participationTitle = month ? `Лиги в ${month}` : "Участия за месяц";
+    const showTournament = (step: number) => {
+      const row = resultsCard.current?.querySelector<HTMLTableRowElement>(`[data-participation="${step}"]`);
+      const group = row?.closest("details");
+      if (group) group.open = true;
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    };
     const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
+    const chevron = <img src={stationChevron} width={16} height={28} alt="" />;
+    const leagueTable = (entries: typeof results, counted: boolean) => (
+      <table className="rating-points-table rating-points-leagues" aria-label={counted ? undefined : "Не вошли в зачёт"}>
+        {counted && <caption>{leaguePeriod ? "Результаты лиг" : "Результаты турниров"}</caption>}
+        <thead>
+          <tr>
+            <th scope="col">Дата</th>
+            <th scope="col">Место</th>
+            <th scope="col">Очки за<br />участие</th>
+            <th scope="col">Разница<br />очков</th>
+            <th scope="col">Бонус<br />за место</th>
+            <th scope="col">Итог</th>
+          </tr>
+        </thead>
+        <tbody>
+          {entries.map((r, i) => (
+            <tr key={i} tabIndex={-1} data-participation={participations.indexOf(r) + 1 || undefined}>
+              <td>{day.format(r.start)}</td>
+              <td>{r.place}</td>
+              <td>150</td>
+              <td>{r.diff > 0 ? "+" : r.diff < 0 ? "−" : ""}{Math.abs(r.diff)}</td>
+              <td>{r.points - r.diff - 150}</td>
+              <td>
+                {counted
+                  ? <strong><PointsWithIcon value={r.points} /></strong>
+                  : <s><PointsWithIcon value={r.points} /></s>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+        {counted && leaguePeriod && (
+          <tfoot>
+            <tr>
+              <th scope="row" colSpan={4}>Очки в зачёт Лиги</th>
+              <td colSpan={2}><PointsWithIcon value={metrics.tournamentScore} /></td>
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    );
     return (
       <div className="rating-breakdown-layout rating-points-layout">
         <header className="rating-breakdown-topbar">
-          <button type="button" className="rating-breakdown-icon-button" aria-label="Назад" onClick={onBack}><BackIcon /></button>
-          <h1 className="rating-breakdown-title">Очки за месяц</h1>
+          <button type="button" className="rating-breakdown-icon-button rating-points-back" aria-label="Назад" onClick={onBack}>
+            <img src={backIcon} width={32} height={32} alt="" />
+          </button>
+          <h1 className="rating-breakdown-title">{leaguePeriod ? leagueTitle : "Очки за месяц"}</h1>
           <button type="button" className="rating-breakdown-icon-button" aria-label="Закрыть" onClick={onBack}><CloseIcon /></button>
         </header>
         <section className="rating-breakdown-card">
-          <h2 className="rating-breakdown-card-title">{payload.player.name} · {payload.player.rank} место</h2>
-          <strong className="rating-points-total">{metrics.overallScore.toLocaleString("ru-RU")} очк.</strong>
-          <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>
-          <p>Бонус за участие +{bonus}</p>
-          <progress aria-label="Участия до бонуса" value={Math.min(goal, results.length)} max={goal} />
-          <p className="rating-points-progress-note">{results.length >= 8 ? "Оба бонуса получены" :
-            "До бонуса +150 осталось сыграть " + (goal - results.length) + " из " + goal}</p>
+          {leaguePeriod ? (
+            <>
+              <div className="rating-league-player">
+                <div className="rating-league-avatar" aria-hidden="true">
+                  <AvatarImageOrInitials
+                    src={payload.player.avatarUrl ?? undefined}
+                    name={payload.player.name}
+                    imageClassName="rating-breakdown-avatar-image"
+                  />
+                </div>
+                <div>
+                  <h2 className="rating-breakdown-card-title">{payload.player.name}</h2>
+                  <span className="rating-league-period">{leaguePeriod}</span>
+                </div>
+                {payload.leagueHistory && (
+                  <LeagueHistoryChart
+                    key={[payload.communityId, payload.player.id, payload.openedFromTab, leaguePeriod].join(":")}
+                    history={payload.leagueHistory}
+                  />
+                )}
+              </div>
+              <dl className="rating-league-summary">
+                <div>
+                  <dt>Место</dt>
+                  <dd>{payload.player.rank}</dd>
+                </div>
+                <div>
+                  <dt>Очки</dt>
+                  <dd>
+                    <strong className={`rating-league-score${payload.player.isCurrentUser ? " is-current" : ""}`}>
+                      <RankingPointsIcon />
+                      {score}
+                    </strong>
+                  </dd>
+                </div>
+                {showParticipation && (
+                  <div>
+                    <dt>Бонус</dt>
+                    <dd>
+                      <span className="rating-points-value">{bonus > 0 ? `+${bonus}` : 0}<RankingPointsIcon /></span>
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            </>
+          ) : (
+            <>
+              <h2 className="rating-breakdown-card-title">{payload.player.name} · {payload.player.rank} место</h2>
+              <strong className="rating-points-total">{score} очк.</strong>
+            </>
+          )}
+          {leaguePeriod && payload.openedFromTab === "games" && (
+            <p>Игр сыграно {metrics.gamesPlayed} · Побед {metrics.gamesWon} · Поражений {metrics.gamesLost}</p>
+          )}
+          {!leaguePeriod && showResults && <p>В зачёте {Math.min(6, results.length)} из {results.length} · Первых мест {wins}</p>}
+          {showParticipation && (
+            <div className="rating-participation">
+              <div className="rating-participation-summary">
+                <strong>{leaguePeriod ? participationTitle : `Бонус за участие +${bonus}`}</strong>
+                <span>{participationStatus(results.length)}</span>
+              </div>
+              <div
+                className={`rating-participation-track${results.length < 4 ? " is-below-bonus" : ""}`}
+                role="group"
+                aria-label={participationTitle}
+              >
+                {PARTICIPATION_STEPS.map(step => {
+                  const played = step <= results.length;
+                  const milestone = step === 4 || step === 8;
+                  return (
+                    <button
+                      key={step}
+                      type="button"
+                      className={`rating-participation-step${milestone ? " is-bonus" : ""}`}
+                      disabled={!played}
+                      aria-label={`Турнир ${step} ${played ? "сыгран" : "впереди"}${milestone ? ", бонус 150 очков" : ""}${played ? ". Перейти к результату" : ""}`}
+                      onClick={() => showTournament(step)}
+                    >
+                      <span>{step}</span>
+                      {milestone && <small className="rating-points-value">+150<RankingPointsIcon /></small>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
-        <section className="rating-breakdown-card">
-          <table className="rating-points-table">
-            <caption>Результаты турниров</caption>
-            <thead>
-              <tr>
-                <th scope="col">Дата</th>
-                <th scope="col">Место</th>
-                <th scope="col">Расчёт</th>
-                <th scope="col">Очки</th>
-              </tr>
-            </thead>
-            {[true, false].map(counted => {
-              const entries = results.filter(r => r.counted === counted);
-              if (!entries.length) return null;
-              return (
-                <tbody key={String(counted)}>
-                  {!counted && <tr><th colSpan={4} scope="rowgroup">Вне лучших шести</th></tr>}
-                  {entries.map((r, i) => (
-                    <tr key={i}>
-                      <td>{day.format(r.start)}</td>
-                      <td>{r.place}</td>
-                      <td>150 + {r.points - r.diff - 150} {r.diff < 0 ? "−" : "+"} {Math.abs(r.diff)}</td>
-                      <td>{counted ? <strong>{r.points}</strong> : <s>{r.points}</s>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              );
-            })}
-          </table>
-        </section>
-        <section className="rating-breakdown-card">
-          <h2 className="rating-breakdown-card-title">Как считаются очки</h2>
-          <p>За турнир начисляем 150 очков и прибавляем разницу выигранных и проигранных очков.
-            За первое место добавляем 300, за второе 200, за третье 100.</p>
-          <p>Берём шесть лучших результатов месяца. За четвёртое и восьмое участие добавляем ещё по 150, даже если результат не вошёл в шестёрку.</p>
-          <p>При равенстве очков выше игрок с большим числом первых мест за месяц. Если побед поровну, место общее.</p>
-        </section>
+        {(showResults || showGames) && (
+          <section className="rating-breakdown-card rating-points-results" ref={resultsCard}>
+            {showResults && leagueTable(results.filter(r => r.counted), true)}
+            {showResults && excluded.length > 0 && (
+              <details className="rating-points-excluded">
+                <summary>Не вошли в зачёт ({excluded.length}){chevron}</summary>
+                {leagueTable(excluded, false)}
+              </details>
+            )}
+            {showGames && (
+              <table className="rating-points-table rating-points-games">
+                <caption>Результаты игр</caption>
+                {metrics.gameResults?.length ? (
+                  <>
+                    <thead>
+                      <tr>
+                        <th scope="col">Дата</th>
+                        <th scope="col">Сеты</th>
+                        <th scope="col">Геймы</th>
+                        <th scope="col">Итог</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {metrics.gameResults.map((game, i) => (
+                        <tr key={i}>
+                          <td>{day.format(new Date(game.date))}</td>
+                          <td>{game.setsWon}:{game.setsLost}</td>
+                          <td>{game.gamesWonCount}:{game.gamesLostCount}</td>
+                          <td>
+                            {game.points == null
+                              ? <span aria-label="Очки за эту игру недоступны">—</span>
+                              : <strong><PointsWithIcon value={game.points} /></strong>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </>
+                ) : (
+                  <tbody><tr><td colSpan={4}>Подробности игр за этот месяц недоступны</td></tr></tbody>
+                )}
+                <tfoot>
+                  <tr>
+                    <th scope="row" colSpan={3}>За игры</th>
+                    <td><PointsWithIcon value={metrics.gamesScore} /></td>
+                  </tr>
+                </tfoot>
+              </table>
+            )}
+          </section>
+        )}
+        {(showResults || showGames) && (
+          <details className="rating-breakdown-card rating-points-rules">
+            <summary>Как считаются очки{chevron}</summary>
+            {showResults && showGames && <p>В «Итогах Лиги» складываем очки за лиги и игры.</p>}
+            {showResults && (
+              <>
+                <p>За турнир начисляем 150 очков и прибавляем разницу выигранных и проигранных очков.
+                  За первое место добавляем 300, за второе 200, за третье 100.
+                  В турнирах с постоянными парами оба партнёра получают полный бонус за место пары.</p>
+                <p>Берём шесть лучших результатов месяца. За четвёртое и восьмое участие добавляем ещё по 150, даже если результат не вошёл в шестёрку.</p>
+                <p>При равенстве очков выше игрок с большим числом первых мест за месяц. Если побед поровну, место общее.</p>
+              </>
+            )}
+            {showGames && (
+              <>
+                <p>За победу в игре даём 10 очков, за выигранный сет — 3, за выигранный гейм — 0,5.
+                  Прибавляем разницу геймов и изменение уровня, умноженное на 100.</p>
+                <p>В итог каждой игры входит 60% очков при 1–2 подтверждённых играх за месяц,
+                  80% при 3–5 и 100% при 6 и более. При переходе на новый процент пересчитываем все игры месяца.</p>
+              </>
+            )}
+          </details>
+        )}
       </div>
     );
   }

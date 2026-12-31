@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { extractCommunityRatingFacts } from "../../src/services/community-rating/facts.ts";
 import { buildPointsSnapshot, scoreMonth } from "../../src/services/community-rating/points.ts";
 import { POINTS_START, isCurrentPointsMonth } from "../../src/services/community-rating/pointsContract.ts";
 import { pointCommunities, publishPoints } from "../community_points.mjs";
@@ -220,4 +221,165 @@ test("prewarm is temporary and malformed standings cannot replace a published re
   const args={db,ids:["club"],nowTs:now};
   assert.equal((await publishPoints(args))[0].invalidRows,2);
   await assert.rejects(publishPoints({...args,apply:true}),/INVALID_STANDINGS/);
+});
+
+test("official game points use confirmed games in the selected month and exact IDs only", () => {
+  const source = fixture();
+  const id = "community_1784208972440_друзья-селигерская";
+  const game = {
+    id: "g1", participants: members, booking: { timeToIso: new Date(now).toISOString() },
+    metadata: {
+      teamSlots: [{id:"other",name:"Player a"}, "b", "c", "d"],
+      matchResult: { status:"CONFIRMED", sets:[{ left:6, right:1 }] },
+    },
+  };
+  const post = {id:"g",kind:"GAME",communityId:id,relatedGameId:game.id};
+  const data = {...source, community:{...source.community,id,communityType:"LEAGUE",
+    typeSettings:TIME_FOR_FRIENDS_LEAGUE_SETTINGS},games:[game], feedPosts:[post,{...post,id:"copy"}]};
+  const read = () => buildPointsSnapshot(data,now,now).leagueGames!;
+  const rows = read();
+  assert.deepEqual(rows.map(r=>r.playerId).sort(),["b","c","d"]);
+  assert.equal(rows.find(r=>r.playerId==="b")?.gamesWon,1);
+  assert.equal(rows.find(r=>r.playerId==="c")?.gamesLost,1);
+  const win = {date:"2027-01-02",setsWon:1,setsLost:0,gamesWonCount:6,gamesLostCount:1,points:12.6};
+  assert.deepEqual(rows.find(r=>r.playerId==="b")?.gameResults,[win]);
+  assert.deepEqual(rows.find(r=>r.playerId==="c")?.gameResults,[
+    {date:"2027-01-02",setsWon:0,setsLost:1,gamesWonCount:1,gamesLostCount:6,points:-2.7},
+  ]);
+  const sameDay = buildPointsSnapshot({...data, games:[game,{...game,id:"g2"}],
+    feedPosts:[...data.feedPosts,{...post,id:"second",relatedGameId:"g2"}]},now,now);
+  assert.deepEqual(sameDay.leagueGames?.find(r=>r.playerId==="b")?.gameResults,[win,win]);
+  assert.ok(rows.every(r=>r.gamesPlayed===1 && !("playerPhone" in r)));
+  assert.equal(buildPointsSnapshot(data,POINTS_START-1,now).leagueGames?.length,0);
+  game.metadata.teamSlots[0]="Player a";
+  assert.ok(!read().some(r=>r.playerId==="a"));
+  game.metadata.matchResult.status="DISPUTED";
+  assert.deepEqual(read(),[]);
+  assert.equal(buildPointsSnapshot(source, now, now).leagueGames,undefined);
+});
+
+test("league game contributions use the player's final monthly factor, including level changes", () => {
+  const id = "community_1784208972440_друзья-селигерская";
+  const source = fixture();
+  for (const [count, factor] of [[1,0.6],[2,0.6],[3,0.8],[5,0.8],[6,1],[7,1]]) {
+    const games = Array.from({length:count}, (_,i) => ({
+      id:"match-"+i, participants:members, booking:{timeToIso:new Date(now-i*60000).toISOString()},
+      metadata:{
+        teamSlots:["a","b","c","d"],
+        matchResult:{
+          status:"CONFIRMED", sets:[{left:6,right:1}],
+          ratingImpact:[{playerId:"a",delta:i===0 ? 0.023 : 0},{playerId:"c",delta:0.045}],
+        },
+      },
+    }));
+    const data = {...source,community:{...source.community,id,communityType:"LEAGUE",
+      typeSettings:TIME_FOR_FRIENDS_LEAGUE_SETTINGS},games,
+      feedPosts:games.map(g=>({id:g.id,kind:"GAME",communityId:id,relatedGameId:g.id}))};
+    const rows = buildPointsSnapshot(data,now,now).leagueGames!;
+    const winner = rows.find(row=>row.playerId==="a")!;
+    assert.equal(winner.gameResults?.at(-1)?.points, Math.round(23.3*factor*1000)/1000);
+    assert.equal(rows.find(row=>row.playerId==="c")?.gameResults?.[0].points,0);
+    for (const row of rows) {
+      assert.equal(row.gameResults?.length,count);
+      assert.equal(row.gameResults?.reduce((sum,r)=>sum+Math.round(r.points!*1000),0),Math.round(row.gamesScore*1000));
+      assert.ok(row.gameResults?.every(r=>!("levelDelta" in r) && !("ratingDelta" in r)));
+    }
+  }
+});
+
+function pairedFixture(tournamentType = "paired_americano") {
+  const source = fixture();
+  const pairAssignments = [["a","h"],["b","g"],["c","f"],["d","e"]];
+  const players = pairAssignments.flat().sort().map(id => ({id, name:"Player "+id}));
+  const standings = players.map((player,i) => {
+    const diff = [40,15,-15,-40][pairAssignments.findIndex(p => p.includes(player.id))];
+    return { ...player, rank:i+1, matchesPlayed:3, wins:1, pointsFor:100+diff, pointsAgainst:100 };
+  });
+  const tournament = { ...source.tournaments[0], tournamentType, params:{pairAssignments}, standings };
+  return {...source, community:{...source.community, members:players}, tournaments:[tournament]};
+}
+
+test("fixed partners both get the full podium bonus and win regardless of individual row order", () => {
+  for (const type of ["paired_americano", "paired_mexicano", "americano", "mexicano"]) {
+    const source = pairedFixture(type);
+    const tournament = source.tournaments[0];
+    if (type === "americano") Object.assign(tournament.params,{tournamentSubtype:"paired"});
+    if (type === "mexicano") Object.assign(tournament.params,{mexicanoMode:"paired"});
+    const original = structuredClone(source);
+    const {rows,diagnostics} = buildPointsSnapshot(source, now, now);
+    assert.equal(diagnostics.invalidRows,0);
+    assert.equal(rows.length,8);
+    tournament.params.pairAssignments.forEach((pair,index) => {
+      for (const id of pair) {
+        const r = rows.find(row=>row.playerId===id)!;
+        assert.deepEqual([r.bestPlace,r.overallScore,r.monthlyPoints.wins,r.rank],
+          [index+1,[490,365,235,110][index],index===0?1:0,1+2*index]);
+      }
+    });
+    assert.deepEqual(source,original);
+  }
+});
+
+test("v1 retains individual ranks and v2 uses pair seed for a complete tie without matches", () => {
+  const source = pairedFixture();
+  const tournament = source.tournaments[0];
+  for (const row of tournament.standings) row.pointsFor = 100;
+  source.feedPosts.forEach(post => {post.relatedTournamentId = tournament.tournamentId;});
+  const legacy = extractCommunityRatingFacts(source).find(r=>r.playerId==="h" && r.eventType==="tournament");
+  assert.ok(legacy?.eventType==="tournament");
+  assert.equal(legacy.metrics.place,8);
+  assert.equal(buildPointsSnapshot(source,now,now).rows.find(r=>r.playerId==="h")?.bestPlace,1);
+  tournament.tournamentType = "americano_classic";
+  assert.equal(buildPointsSnapshot(source,now,now).rows.find(r=>r.playerId==="h")?.bestPlace,8);
+});
+
+test("pair place is determined before member filtering, using the tournament sort mode", () => {
+  const source = pairedFixture();
+  const tournament = source.tournaments[0];
+  Object.assign(tournament.params,{standingsSortMode:"total_points"});
+  for(const row of tournament.standings) {
+    if (["d","e"].includes(row.id)) Object.assign(row,{totalPoints:200});
+  }
+  source.community.members = source.community.members.filter(p => p.id==="h");
+  const {rows} = buildPointsSnapshot(source,now,now);
+  assert.deepEqual(rows.map(r=>[r.playerId,r.bestPlace,r.overallScore]),[["h",2,390]]);
+});
+
+test("pair ties use head-to-head from completed cycles only, then pair seed", () => {
+  const source = pairedFixture();
+  const tournament = source.tournaments[0];
+  for (const row of tournament.standings) row.pointsFor = 100;
+  const round = (score1:number,score2:number) => ({matches:[{pair1:["a","h"],pair2:["b","g"],score1,score2}]});
+  Object.assign(tournament.params,{pairedAmericanoCycles:{
+    version:1,number:2,revision:1,roundsPerCycle:1,completedCycles:1,phase:"finished",
+  }});
+  Object.assign(tournament,{rounds:[round(9,11),round(20,0)]});
+  const {rows} = buildPointsSnapshot(source,now,now);
+  assert.deepEqual(rows.map(r=>[r.playerId,r.bestPlace]).sort(), [
+    ["a",2],["b",1],["c",3],["d",4],["e",4],["f",3],["g",1],["h",2],
+  ]);
+});
+
+test("ambiguous pairs and inconsistent rounds block publication without individual fallback", async () => {
+  for (const change of [
+    {params:{}}, {params:{pairAssignments:[["a","a"]]}},
+    {params:{pairAssignments:[["a","h"],["b","g"],["c","f"],["a","e"]]}},
+    {params:{pairAssignments:[["a","h"],["b","g"],["c","f"],["d","other"]]}},
+    {params:{pairedAmericanoCycles:{version:0}}},
+    {rounds:[{matches:[{pair1:["a","b"],pair2:["g","h"],score1:10,score2:10}]}]},
+  ]) {
+    const source = pairedFixture();
+    const tournament = source.tournaments[0];
+    if (change.params?.pairedAmericanoCycles) Object.assign(tournament.params, change.params);
+    else Object.assign(tournament,change);
+    const doc = buildPointsSnapshot(source,now,now);
+    assert.deepEqual(doc.rows,[]);
+    assert.ok(doc.diagnostics.invalidRows>0);
+    const docs: Record<string,unknown[]> = {
+      lk_communities:[source.community], lk_community_feed:source.feedPosts, tournaments:source.tournaments,
+    };
+    const db = {collection:(name:string)=>({find:()=>docs[name]??[],findOne:async()=>null,
+      insertOne:async()=>assert.fail("unexpected write")})};
+    await assert.rejects(publishPoints({db,ids:["club"],nowTs:now,apply:true}), /POINTS_INVALID_STANDINGS/);
+  }
 });

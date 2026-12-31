@@ -95,7 +95,8 @@ test("rating-worker release packages the Viva User-Agent helper used by attendan
     [importResult.stderr, importResult.stdout].filter(Boolean).join("\n"),
   );
   const workerImport = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval",
-    `await import(${JSON.stringify(pathToFileURL(path.join(releaseDir, "scripts/rating_worker.mjs")).href)});`],
+    `await import(${JSON.stringify(pathToFileURL(path.join(releaseDir, "scripts/rating_worker.mjs")).href)});
+     await import("./src/services/community-rating/points.ts");`],
   { cwd: releaseDir, encoding: "utf8" });
   assert.equal(workerImport.status, 0, [workerImport.stderr, workerImport.stdout].filter(Boolean).join("\n"));
 });

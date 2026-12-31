@@ -37,7 +37,10 @@ function run(id,msg,at=POINTS_START) {
 }
 const row={playerId:"a",playerName:"Test",rank:1,overallScore:490,tournamentScore:490,
   monthlyPoints:{bonus:0,wins:1,privateField:"hidden",results:[{start:POINTS_START,points:490,counted:true,diff:40,place:1}]}};
-const snapshot={period:"month:2027-01",month:"2027-01",communityId:"club",calculationVersion:POINTS_VERSION,
+const result = {date:"2027-01-01",setsWon:2,setsLost:1,gamesWonCount:13,gamesLostCount:10};
+const game = {playerId:"g",playerName:"G",gamesPlayed:1,gamesScore:5,privateField:"hidden",
+  gameResults:[{...result,points:5,gameId:"hidden",phone:"hidden",ratingDelta:0.02}]};
+const snapshot={leagueGames:[game],period:"month:2027-01",month:"2027-01",communityId:"club",calculationVersion:POINTS_VERSION,
   rows:[row],leagueTables:[],tab:"overall",updatedAtTs:POINTS_START,updatedAt:new Date(POINTS_START).toISOString()};
 const club={id:"club",visibility:"OPEN",members:[{id:"a"}]};
 const request=()=>({req:{query:{points:"default"}},_communityRatingCtx:{communityId:"club",period:"all",tab:"overall"},payload:[club]});
@@ -70,7 +73,7 @@ test("exact player has minimal metrics only, absent membership rejected",()=>{
   assert.equal(query.payload.period,snapshot.period);
   const reply=run(person("response"),{...query,payload:[snapshot]});
   assert.equal(reply.payload.rating.overallScore,490);
-  assert.doesNotMatch(JSON.stringify(reply.payload),/hidden|playerName|phone/i);
+  assert.doesNotMatch(JSON.stringify(reply.payload),/hidden|playerName|phone|gameResults|leagueGames/i);
 });
 test("public top 20 preserves visibility and does not expose breakdown or IDs",()=>{
   const msg={req:{query:{}},_communityMonthly:{route:"monthly",communityId:"club",nowTs:POINTS_START}};
@@ -81,5 +84,85 @@ test("public top 20 preserves visibility and does not expose breakdown or IDs",(
   const reply=run(pub+"monthly_response",{...query,payload:[{...snapshot,rows:Array(22).fill(row)}]});
   assert.equal(reply.payload.items.length,20);
   assert.equal(reply.payload.items[0].overallScore,490);
-  assert.doesNotMatch(JSON.stringify(reply.payload),/playerId|monthlyPoints|hidden/);
+  assert.doesNotMatch(JSON.stringify(reply.payload),/playerId|monthlyPoints|hidden|gameResults|leagueGames/);
+});
+
+test("month selection keeps the existing ACL and rejects wrong periods, prewarm and unfinished archives", () => {
+  const feb = Date.parse("2027-02-01T00:00:00+03:00");
+  const select = (month, tab="tournaments", visibility="OPEN") => run("d76eb463cd34bdef", {
+    req: {query:{points:"month",pointsMonth:month}}, _verifiedCommunityActor: {id:"a"},
+    _communityRatingCtx:{communityId:"club",period:"month",tab},
+    payload:[{...club,visibility}],
+  }, feb);
+  assert.equal(select("2027-01","tournaments","CLOSED")[1].statusCode,403);
+  for (const month of ["2026-12","2027-00","2027-03","2027-01x",["2027-01"],{$ne:null}]) {
+    assert.equal(select(month)[1].statusCode,400);
+  }
+  assert.equal(select("2027-01","games")[1].statusCode,400);
+  const msg = select("2027-01")[0];
+  assert.equal(msg.payload.period,"month:2027-01");
+  const doc = {...snapshot,prewarm:false};
+  const response = data => run("c33fafb4f5484966",{...msg,payload:[data]},feb+3600000)[0];
+  assert.equal(response(doc).statusCode,503);
+  const closed = {...doc, updatedAtTs:feb, updatedAt:new Date(feb).toISOString()};
+  assert.equal(response({...closed,prewarm:true}).statusCode,503);
+  assert.equal(response({...closed,communityId:"other"}).statusCode,503);
+  assert.equal(response(closed).payload.leagueGames[0].gamesScore,5);
+  assert.equal(response(closed).payload.leagueGames[0].privateField,undefined);
+  assert.deepEqual(structuredClone(response(closed).payload.leagueGames[0].gameResults), [{...result,points:5}]);
+  const readResults = (gameResults, gamesScore=5) => structuredClone(response({...closed,leagueGames:[
+    {...game,gamesPlayed:gameResults.length,gamesScore,gameResults},
+  ]}).payload.leagueGames[0].gameResults);
+  for (const points of [undefined, null, "5", NaN, Infinity, {phone:"hidden"}, 6, 5.0001]) {
+    assert.deepEqual(readResults([{...result,points}]),[result]);
+  }
+  assert.deepEqual(readResults([{...result,points:5},result]),[result,result]);
+  const valid = [7.7,-2.7,0].map(points=>({...result,points}));
+  assert.deepEqual(readResults(valid),valid);
+  assert.deepEqual(readResults(valid,4),[result,result,result]);
+  for (const gameResults of [undefined, [], [null], [result,result], [{...result,date:"2027-02-01"}],
+    [{...result,date:"2027-01-32"}], [{...result,setsLost:-1}], [{...result,setsWon:{phone:"hidden"}}]]) {
+    const item = response({...closed,leagueGames:[{...game,gameResults}]}).payload.leagueGames[0];
+    assert.equal(item.gameResults,undefined);
+    assert.equal(item.gamesScore,5);
+  }
+  assert.equal(response(closed).payload.month,"2027-01");
+  const current = run("d76eb463cd34bdef",request())[0];
+  assert.equal(run("c33fafb4f5484966",{...current,payload:[doc]})[0].payload.leagueGames,undefined);
+  assert.equal(run("c33fafb4f5484966",{...current,payload:[{...doc,rows:[],prewarm:true}]})[0].statusCode,503);
+});
+
+test("monthly private reads require a verified member even on untyped clubs", () => {
+  const hidden = {...club,visibility:"CLOSED"};
+  const rank = actor => run("d76eb463cd34bdef", {
+    ...request(), payload:[hidden], _verifiedCommunityActor:actor,
+    _communityRatingCtx:{...request()._communityRatingCtx,clientId:"a"},
+  });
+  const player = actor => run(person("community"), {
+    payload:[hidden], _verifiedCommunityActor:actor,
+    _communityPlayerRating:{communityId:"club",period:"month",tab:"tournaments",playerId:"a"},
+  });
+  for (const actor of [undefined, {id:"other"}, {phone:"a"}, {id:" "}]) {
+    assert.equal(rank(actor)[1].statusCode,403);
+    assert.equal(player(actor)[1].statusCode,403);
+  }
+  const actor = {id:"a"};
+  const list = rank(actor)[0], one = player(actor)[0];
+  assert.equal(list.payload.period,snapshot.period);
+  assert.equal(one.payload.period,snapshot.period);
+  assert.equal(run("c33fafb4f5484966",{...list,payload:[snapshot]})[0].headers["Cache-Control"],"private, no-store");
+  assert.equal(run(person("response"),{...one,payload:[snapshot]}).headers["Cache-Control"],"private, no-store");
+});
+
+test("public month retains the games total but hides individual matches from nonmembers", () => {
+  for (const actor of [undefined,{id:"other"},{id:"a"}]) {
+    const query = run("d76eb463cd34bdef", {
+      req:{query:{points:"month",pointsMonth:"2027-01",clientId:"a"}},
+      _communityRatingCtx:{communityId:"club",period:"month",tab:"tournaments",clientId:"a"},
+      _verifiedCommunityActor:actor, payload:[club],
+    })[0];
+    const value = run("c33fafb4f5484966",{...query,payload:[snapshot]})[0].payload.leagueGames[0];
+    assert.equal(value.gamesScore,5);
+    assert.equal(Array.isArray(value.gameResults),actor?.id==="a");
+  }
 });

@@ -27,6 +27,7 @@ export interface RatingBreakdownMetricsPayload {
   gamesReliabilityFactor: number;
   gamesScore: number;
   gamesNormalized: number;
+  gameResults?: import("../services/community-rating/pointsContract").LeagueGameResult[];
   monthlyPoints?: import("../services/community-rating/points").MonthlyPoints;
   tournamentsPlayed: number;
   tournamentMatchesWon: number;
@@ -44,7 +45,15 @@ export interface RatingBreakdownMetricsPayload {
   lastActivityAt: string | null;
 }
 
+export interface LeagueHistory {
+  latestMonth: number;
+  selectedMonth?: number;
+  loadScore: (month: number) => Promise<number | null>;
+}
+
 export interface RatingBreakdownPayload {
+  leagueHistory?: LeagueHistory;
+  leaguePeriodLabel?: string;
   communityId: string;
   communityName: string;
   updatedAt: string | null;
