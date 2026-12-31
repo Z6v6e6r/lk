@@ -15,6 +15,7 @@ const periodEnd = source.indexOf('  const detailsSplitOrdinaryPricing =', period
 assert.ok(periodStart > 0 && periodEnd > periodStart && periodEnd < start);
 const fixtureSource = `
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {gameSubscriptions,restrictPrivateJoin} from './src/components/games/privateGameAccess';
 import {zavidovoPeriod} from './src/utils/zavidovoBooking';
 import {useSubscriptionPricePreview} from './src/components/games/useSubscriptionPricePreview';
 import {createJoinSubscriptionPriceTarget} from './src/components/games/subscriptionPricePreview';
@@ -251,4 +252,14 @@ test('failed background refresh blocks a fresh cabinet debit and keeps explicit 
  const option=panel.slice(0,panel.indexOf('|| subscriptionUsageShadow.busy}'));
  assert.match(option,/void loadSplitSubscriptions\(\);.*Проверить снова/);
  assert.match(option,/disabled=\{!canProceedToPayment\s+\|\| loadingPay\s+\|\| splitSubscriptionsLoading\s+\|\| \(!gameCreationPending && splitPaymentAvailabilityLabelIsError\)/);
+});
+
+test('private join never shows ordinary passes for a newly marked game, legacy remains eligible', async()=>{
+ const h=harness();h.props.activeGameRecord.settings={isPrivate:true};h.render();await h.resolve();
+ assert.equal(h.result.options.length,2);
+ h.props.activeGameRecord={...h.props.activeGameRecord,gameAccessV1:'standard'};h.render();
+ assert.equal(h.result.options.length,0);
+ h.props.activeGameRecord={...h.props.activeGameRecord,settings:{isPrivate:false}};h.render();
+ assert.equal(h.result.options.length,2);
+ h.unmount();
 });

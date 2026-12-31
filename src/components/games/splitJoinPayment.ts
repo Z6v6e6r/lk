@@ -7,6 +7,7 @@ function joinTerms(game: PadelGameRecord) {
   const raw = metadata?.splitPayment;
   const split = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
   return JSON.stringify([
+    game.gameAccessV1, settings?.isPrivate === true,
     settings?.payMode, settings?.minRating, settings?.maxRating, game.invite?.maxPlayers,
     booking?.date, booking?.timeFrom, booking?.timeTo, booking?.durationMinutes, booking?.studioId,
     booking?.roomId, booking?.vivaExerciseId, booking?.exerciseId, split?.exerciseId, split?.vivaExerciseId,

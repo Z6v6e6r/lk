@@ -1,3 +1,4 @@
+import { gameSubscriptions, privateGameNotice, restrictPrivateJoin } from "./privateGameAccess";
 import { listenForResidency } from "../../residency/activationRefresh";
 import { membershipLevel } from "./membershipLevel";
 import { zavidovoPeriod, ZAVIDOVO_NOTICE, ZAVIDOVO_UNCONFIRMED, ZAVIDOVO_CLOSED } from "../../utils/zavidovoBooking";
@@ -819,7 +820,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
   const [comment, setComment] = useState("");
   const [splitSubscriptionsLoading, setSplitSubscriptionsLoading] = useState(false);
   const [splitSubscriptionsError, setSplitSubscriptionsError] = useState<string | null>(null);
-  const [splitSubscriptionOptions, setSplitSubscriptionOptions] = useState<SplitJoinSubscriptionOption[]>([]);
+  const [allSplitOptions, setSplitSubscriptionOptions] = useState<SplitJoinSubscriptionOption[]>([]);
+  const privateJoin = restrictPrivateJoin(game);
+  const splitSubscriptionOptions = useMemo(() => gameSubscriptions(allSplitOptions, privateJoin),
+    [allSplitOptions, privateJoin]);
   const [splitPaymentPromoConfig, setSplitPaymentPromoConfig] =
     useState<PadelSplitPaymentPromoConfig | null>(null);
   const period = zavidovoPeriod(game?.booking?.studioId, game?.booking?.date);
@@ -1163,9 +1167,10 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       }
       const confirmed = await discovered;
       if (!isCurrent()) return;
-      const shown = new Set(existing.map(option => option.subscriptionId));
-      const added = confirmed.filter(item => item.residencyGameCandidate && !shown.has(item.subscriptionId));
-      setSplitSubscriptionOptions([...existing, ...added.map(item => ({
+      const residents = confirmed.filter(item => item.residencyGameCandidate);
+      const residentIds = new Set(residents.map(item => item.subscriptionId));
+      const visits = existing.filter(item => !residentIds.has(item.subscriptionId));
+      setSplitSubscriptionOptions([...visits, ...residents.map(item => ({
         subscriptionId: item.subscriptionId,
         name: item.name || "Резидентство ПадлхАБ",
         balanceLabel: "Скидка без списания посещения",
@@ -1591,6 +1596,13 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           setSubmitting(null);
           return;
         }
+        const resolvedPaymentMode = explicitSplitPaymentMode ?? preferredSplitPaymentMode ?? "one_time";
+        if (resolvedPaymentMode === "subscription" && restrictPrivateJoin(actualGame)
+          && !splitSubscriptionOptions.some(option => option.subscriptionId === explicitClientSubscriptionId && option.residencyGameCandidate)) {
+          setSubmitting(null);
+          setDecisionError(privateGameNotice);
+          return;
+        }
         const currentPeriod = zavidovoPeriod(actualGame.booking?.studioId, actualGame.booking?.date);
         if (currentPeriod !== period || currentPeriod === "closed" || (opening
           && (explicitSplitPaymentMode !== "one_time" || !resolvedSplitOrdinaryShareAmount))) {
@@ -1709,7 +1721,6 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             break;
           }
         }
-        const resolvedPaymentMode = explicitSplitPaymentMode ?? preferredSplitPaymentMode ?? "one_time";
 
         if (
           !bookingDate
@@ -2124,6 +2135,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
       comment,
       game,
       preferredSplitPaymentMode,
+      splitSubscriptionOptions,
       checkLevel,
       levelProfileRef,
       previewSubscriptionUsageShadow,
@@ -2363,7 +2375,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
               {currentPayment.status === "PAYMENT_PENDING" && currentPayment.paymentUrl ? "Оплатить" : "Открыть игру"}
             </button>
           ) : (
-            <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={game.booking?.durationMinutes ?? 0}
+            <JoinPaymentMatrix privateGame={privateJoin} offerCheck={joinOfferCheck} duration={game.booking?.durationMinutes ?? 0}
               key={JSON.stringify([game.id, profile?.id])}
               options={splitSubscriptionOptions} preview={joinPricePreview}
               count={splitShareCount} share={splitShareAmount}
@@ -2375,6 +2387,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
           )
         ) : splitPaymentGame && !alreadyJoined ? (
           <div className="game-join-split-pay-actions">
+            {privateJoin && <p role="status">{privateGameNotice}</p>}
             {splitSubscriptionsLoading && (
               <div className="game-empty">Проверяем доступные абонементы...</div>
             )}
@@ -2395,7 +2408,7 @@ export default function GameJoinPage({ gameId, cabinetUrl = DEFAULT_CABINET_URL 
             )}
             {!splitSubscriptionsLoading
               && !splitSubscriptionsError
-              && splitSubscriptionOptions.length === 0 && (
+              && !privateJoin && splitSubscriptionOptions.length === 0 && (
               <div className="game-empty">
                 Подходящий абонемент не найден<br />
                 <button type="button" className="game-summary-edit-button" disabled={!canPrimaryAction}
