@@ -91,7 +91,7 @@ An unknown count is `null`, never zero. Tariff refusal response details carry
 these same fields before the existing shape observations, so the client's
 400-character error summary retains them in `client_error.context.response`.
 `LK1_EVENT_TARIFF_AMBIGUOUS` distinguishes `empty_tariff_list`, `multiple_tariffs`
-and `invalid_tariff_record`; the HTTP status and accept/reject rules are unchanged.
+and `invalid_tariff_record`. Refusal status codes are unchanged.
 The source nodes touched for this diagnostic change are
 `lk_subscription_price_preview_20260908_router` and `_final` on
 `POST /lk/subscriptions/game-price-preview`. No flow import/export is generated;
@@ -99,6 +99,19 @@ activation requires a fresh verified live preimage and a separately authorized
 focused candidate. Owner: LK1 backend; audience: incident investigation. Stop on
 unexpected data in diagnostics; restore the reviewed function preimage to stop
 logging the new fields. Logs exclude request bodies, tokens and raw tariff rows.
+
+For LK1 group training and tournament subscription checkout, the preview and
+HTTP booking routers accept a complete pair of distinct valid one-time
+`SERVICE` products for the same exercise. They select the lower regular `cost`
+in kopecks regardless of order. Trial prices never determine this choice.
+Ties, duplicate IDs, invalid or partial pairs, and larger lists still fail closed.
+Single-tariff validation, subscription eligibility, usage limits and split games
+are unchanged. The subscription panel uses the same selector. Booking rechecks
+the chosen product ID and amount before dispatch and refuses a changed quote.
+The LK1 backend owner can build the focused two-router candidate with
+`composeEventTariffPair` in `scripts/patch_nodered_event_tariff_pair.mjs`.
+Stop on preimage drift. A separately authorized rollback restores both reviewed
+router preimages and the matching widget release.
 
 Interfaces without a subscription selector rank confirmed eligible quotes by
 amount (free first, then cheapest), with instance ID as a stable tie-breaker.

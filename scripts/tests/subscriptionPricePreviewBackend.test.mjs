@@ -4,6 +4,8 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
 import ts from 'typescript';
+import { applyEventTariffPair } from '../lib/eventTariffPairSource.mjs';
+import { composeEventTariffPair } from '../patch_nodered_event_tariff_pair.mjs';
 import { createDiagnostics } from '../diagnostics/runtime.mjs';
 import { previewEmptyTariffFacts } from '../diagnostics/preview-empty-tariffs.mjs';
 import { sanitizeEvent } from '../../src/utils/errorDiagnosticsCore.mjs';
@@ -725,12 +727,49 @@ function tariffDiagnostic(payload, overrides = {}, options = {}) {
   const msg = { _msgid: 'fixture-correlation', _subscriptionPricePreview: ctx, payload, statusCode: 200,
     req: { path: '/lk/subscriptions/game-price-preview', method: 'POST' },
     method: 'GET', url, responseUrl: url, ...overrides };
-  const outputs = new Function('msg', 'canonical', 'global', source('router'))(msg, canonical, global);
+  const outputs = new Function('msg', 'canonical', 'global', applyEventTariffPair(source('router'), 'preview'))(msg, canonical, global);
   assert.equal(outputs[4], msg);
   const warnings = [];
   new Function('msg', 'node', 'global', source('final'))(msg, { warn: text => warnings.push(JSON.parse(text)) }, global);
   return { msg, ctx, warnings, diagnosticEvents };
 }
+
+test('two event services select the lower paid amount, independent of order and trial prices', () => {
+  const ordinary = { id: 'ordinary', productType: 'SERVICE', cost: 440000, trialCost: 1 };
+  const promo = { id: 'promo', productType: 'SERVICE', cost: 380000, trialCost: 50000 };
+  for (const eventCategory of ['GROUP_TRAINING', 'TOURNAMENT']) {
+    for (const payload of [[ordinary, promo], [promo, ordinary], { content: [promo, ordinary], totalElements: 2, last: true }]) {
+      const { ctx } = tariffDiagnostic(payload, {}, { ctx: { eventCategory } });
+      assert.equal(ctx.statusCode, 200);
+      assert.equal(ctx.tariffCount, 2);
+      assert.equal(ctx.basePriceMinor, promo.cost);
+      assert.equal(ctx.priceProductId, promo.id);
+    }
+  }
+  for (const delta of [{ id: promo.id }, { cost: promo.cost }, { cost: 0 }, { cost: -1 }, { cost: 440000.5 },
+    { price: 370000 }, { amount: null }, { trialCost: -1 }, { productId: 'other' }, { exerciseId: 'other' },
+    { exercise: { id: 'other' } }, { currency: 'USD' }, { productType: 'SUBSCRIPTION' }, { cost: 1000001 },
+    { clientId: 'other' }, { discountPrice: 1 }, { clientOneTimeId: 'owned' }]) {
+    const { ctx } = tariffDiagnostic([promo, { ...ordinary, ...delta }]);
+    assert.equal(ctx.error, 'LK1_EVENT_TARIFF_AMBIGUOUS', JSON.stringify(delta));
+    assert.equal(ctx.priceProductId, undefined);
+  }
+  const both = [ordinary, promo];
+  for (const payload of [[promo, null], [...both, { ...promo, id: 'third' }], { content: both, number: 1, last: true },
+    { content: both, hasMore: true }, { content: both, total: 3 }, { content: both, last: 'false' },
+    { content: both, items: [ordinary] }, { content: both, totalElements: 3 }, { content: both, hasNext: true }]) {
+    assert.equal(tariffDiagnostic(payload).ctx.statusCode, 503);
+  }
+  assert.equal(tariffDiagnostic(both, { statusCode: 206 }).ctx.statusCode, 503);
+  assert.equal(tariffDiagnostic(both, { responseUrl: 'https://other.invalid' }).ctx.error, 'LK1_EVENT_TARIFF_UNVERIFIED');
+});
+
+test('tariff composition rejects repeated insertion, missing anchors and a foreign graph', () => {
+  const once = applyEventTariffPair(bookingsRouterSource, 'preview');
+  assert.throws(() => applyEventTariffPair(once, 'preview'), /anchor drift/);
+  assert.throws(() => applyEventTariffPair('', 'booking'), /anchor drift/);
+  assert.throws(() => composeEventTariffPair(Buffer.from('[]')), /preimage drift/);
+});
 
 test('ambiguous tariff diagnostics preserve response and emit allowlisted fields without entity IDs', () => {
   for (const [payload, count, reason] of [[[], 0, 'empty_tariff_list'], [[{}, {}], 2, 'multiple_tariffs'],
