@@ -15,6 +15,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import vm from 'node:vm';
 import { extractSubscriptionPricePreviewSource } from '../lib/subscriptionPricePreviewSources.mjs';
+import { applyEventTariffPair } from '../lib/eventTariffPairSource.mjs';
 import { buildHubPolicyTransition } from '../lib/lk1HubPolicyTransition.mjs';
 import { PREVIEW_CANONICAL_SOURCE_SHA256, assertCanonicalExports, canonicalReferences, previewSources } from '../patch_nodered_subscription_price_preview.mjs';
 
@@ -26,7 +27,7 @@ const resolverPath = new URL('../lib/lk1PlanRules.mjs', import.meta.url);
 const requiresResolver = { skip: fs.existsSync(resolverPath) ? false
   : 'Line A module scripts/lib/lk1PlanRules.mjs is not in this worktree' };
 const library = fs.existsSync(resolverPath) ? fs.readFileSync(resolverPath, 'utf8') : '';
-const router = read('../nodered_subscription_price_preview_nodes/router.js');
+const router = applyEventTariffPair(read('../nodered_subscription_price_preview_nodes/router.js'), 'preview');
 // Line B owns scripts/nodered_lk1_hub_nodes/evaluator.js and lands the
 // cap-as-discount decision. Until it reaches this branch the parity half of the
 // suite is graded against that sibling worktree revision (or LK1_EVALUATOR_MODULE).
@@ -198,8 +199,11 @@ const hoistedBody = [hoistedBase, availabilitySource, topokratySource, hubTransi
 const hoistedPreview = previewSources(syntheticFlow({ body: hoistedBody, initialize: hubTransition().initialize }), {
   pins: syntheticPins(hoistedBody), installedUsageSha256: sha(hoistedUsage),
 });
-const composedUsage = body => new Function('global', `${body.slice(0, body.length - router.length)}
+const composedUsage = body => {
+  assert.ok(body.endsWith(router), 'Expected the entire composed tariff router before extracting usage');
+  return new Function('global', `${body.slice(0, -router.length)}
 return canonicalUsage;`)({ get: () => null });
+};
 const generatedUsage = composedUsage(hoistedPreview.router);
 const usageMessage = ({ productId = 'fixture-covered', category = 'group_training', directionId = 5278,
   bookings = [], activeBookings = [], operations = [] } = {}) => ({ payload: operations,
