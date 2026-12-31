@@ -93,3 +93,27 @@ export function routeCardAccess(msg, prepare, deny = gameDenied) {
   }
   return out;
 }
+
+// Keep the HTTP response and autojoin together until the *same* write returns.
+// A duplicate-key refusal, unacknowledged upsert or missing context is not success.
+export function acknowledgeCard(msg, prepare, deny = gameDenied) {
+  const request = msg.req;
+  if (msg._gameAccessSave) {
+    const held = request?._lkGameSave;
+    if (request) delete request._lkGameSave;
+    const ack = msg.payload;
+    if (!held || msg.error || ack?.acknowledged !== true ||
+      !((ack.matchedCount === 1 && ack.upsertedCount === 0)
+      || (ack.matchedCount === 0 && ack.upsertedCount === 1))) {
+      return [null, deny(msg, 503)];
+    }
+    return held;
+  }
+  const out = prepare();
+  const write = out?.[0];
+  if (!write) return out;
+  if (!request || request._lkGameSave) return [null, deny(msg, 503)];
+  Object.defineProperty(request, '_lkGameSave', { value: [null, ...out.slice(1)], configurable: true });
+  write._gameAccessSave = true;
+  return [write];
+}

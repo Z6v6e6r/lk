@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { composePrivateGames, ids } from '../compose_private_game_access.mjs';
+import { composePrivateGames, ids, validatePrivateGameGraph } from '../compose_private_game_access.mjs';
 import { assertGameAccessIndexes, gameAccessIndexes } from '../lib/privateGameIndexes.mjs';
-import { acceptsGamePatch, privateAdmission, routeCardAccess } from '../lib/privateGameAccess.mjs';
+import { acknowledgeCard, acceptsGamePatch, privateAdmission, routeCardAccess } from '../lib/privateGameAccess.mjs';
 import { gameSubscriptions, restrictPrivateJoin } from '../../src/components/games/privateGameAccess.ts';
 import { RESIDENCY_PRODUCT_ID } from '../lib/residencyBookingContext.mjs';
 import { journey, productId } from './helpers/splitCreateJourney.mjs';
@@ -38,10 +38,10 @@ test('composer rejects source drift', () => assert.throws(() => composePrivateGa
 const bytes = process.env.LK_PRIVATE_GAME_SOURCE && fs.readFileSync(process.env.LK_PRIVATE_GAME_SOURCE);
 const graph = bytes && composePrivateGames(bytes);
 const exact = (name, fn) => test(name, { skip: !graph }, fn);
-exact('only the pinned guards and read-only lookups change', () => {
+exact('only the pinned guards, legacy acknowledgement and read branches change', () => {
   const before = JSON.parse(bytes);
   const changed = before.filter((n,i) => JSON.stringify(n) !== JSON.stringify(graph[i]));
-  assert.deepEqual(changed.map(n => n.id).sort(), Object.values(ids).sort());
+  assert.deepEqual(changed.map(n => n.id).sort(), [...Object.values(ids),'5eaf4c087c0cc668'].sort());
   for (const node of graph.slice(before.length)) {
     assert.ok(node.type === 'catch' || node.type === 'mongodb4' && node.operation === 'find');
   }
@@ -188,4 +188,84 @@ test('both lookup indexes must be present and usable before release',async () =>
     await assert.rejects(assertGameAccessIndexes(db(invalid)),/not ready/);
   }
   await assert.rejects(assertGameAccessIndexes(db({},'COLLSCAN')),/lookup plan/);
+});
+
+test('legacy upsert cannot acknowledge a refused or lost write or run autojoin early', () => {
+  for (const result of [{matchedCount:1,upsertedCount:0},{matchedCount:0,upsertedCount:1},
+    {matchedCount:0,upsertedCount:0},{acknowledged:false,matchedCount:1,upsertedCount:0},null]) {
+    const req = {}, reply = {}, autojoin = {};
+    const [write,...early] = acknowledgeCard({req},()=>[{req},reply,null,autojoin]);
+    assert.deepEqual(early,[]);
+    const returned = acknowledgeCard({...write,payload:{acknowledged:true,...result}},assert.fail);
+    assert.equal(req._lkGameSave,undefined);
+    if (result?.acknowledged!==false && (result?.matchedCount || result?.upsertedCount)) {
+      assert.equal(returned[1],reply);
+      assert.equal(returned[3],autojoin);
+    } else {
+      assert.equal(returned[1].statusCode,503);
+      assert.equal(returned[3],undefined);
+    }
+  }
+});
+
+exact('JOIN closes between first eligibility and provider recheck, no booking dispatched',()=>{
+  const {run,row,req,event}=journey(graph,{cardPrivate:false});
+  for (const caller of ['http','split']) {
+    const ctx = {step:'exercise_recheck',action:'book',caller,managedAction:'JOIN_GAME',
+      clientSubscriptionId:row.clientSubscriptionId,exerciseId:event.id,actorClientId:row.actorClientId,
+      tenantKey:row.tenantKey,operationKey:'synthetic-join',operationId:row.operationId,
+      lk1ProductIdentity:{ productId,subscriptionId:row.clientSubscriptionId,
+        name:'fixture',actorClientId:row.actorClientId,tenantKey:row.tenantKey }};
+    const input={_subscriptionBooking:ctx,req,statusCode:200,payload:event};
+    if (caller==='split') { delete ctx.action;input._splitCtx={action:'join'}; }
+    const [branch,m]=run(ids.booking,input);
+    assert.equal(branch,10);
+    for(const result of [[{}],null]) {
+      const [index,write]=run(ids.booking,{...structuredClone(m),payload:result});
+      assert.equal(index,3);
+      assert.equal(write.payload[1].$set.state,'FAILED');
+      assert.equal(write.payload[1].$set.failure.statusCode,result?409:503);
+      assert.equal(write._subscriptionBooking.step,'operation_fail');
+    }
+  }
+});
+
+exact('complete graph rejects broken cross-tab links, unsafe lookups and unrelated changes',()=>{
+  const before=JSON.parse(bytes);
+  const links=graph.findIndex(n=>n.links?.length && n.z!==graph.find(t=>t.id===n.links[0])?.z);
+  assert.ok(links>=0);
+  for(const [index,patch] of [[links,{links:['missing']}],
+    [graph.findIndex(n=>n.id==='lk_game_access_operation'),{operation:'deleteOne'}],
+    [graph.findIndex(n=>n.type==='http in'),{method:'changed'}],
+    [graph.findIndex(n=>n.id==='5eaf4c087c0cc668'),{wires:[[]]}]]) {
+    const candidate=graph.slice();
+    candidate[index]={...graph[index],...patch};
+    assert.throws(()=>validatePrivateGameGraph(before,candidate),/unresolved target|Unexpected game access/);
+  }
+});
+
+exact('LK1 refusal precedes the daily visit claim and never abandons an already owned visit',()=>{
+  const {run,row,req,event}=journey(graph,{cardPrivate:false});
+  const ctx={step:'lk1_policy_decision',caller:'split',managedAction:'JOIN_GAME',
+    clientSubscriptionId:row.clientSubscriptionId,exerciseId:event.id,actorClientId:row.actorClientId,
+    operationKey:'synthetic-join',operationId:row.operationId,tenantKey:row.tenantKey,
+    lk1:structuredClone(row.lk1),lk1ProductIdentity:{productId,subscriptionId:row.clientSubscriptionId,
+      name:'fixture',actorClientId:row.actorClientId,tenantKey:row.tenantKey}};
+  const input={_subscriptionBooking:ctx,_splitCtx:{action:'join'},req,statusCode:200,
+    _managedSubscriptionPolicyDecision:row.lk1.decision,payload:event};
+  const [branch,m]=run(ids.booking,structuredClone(input));
+  assert.equal(branch,10);
+  for(const payload of [[{}],null]) {
+    const [index,reply]=run(ids.booking,{...structuredClone(m),payload});
+    assert.equal(index,4);
+    assert.equal(reply.statusCode,payload?409:503);
+    assert.equal(reply._subscriptionBooking?.lk1DailyVisitOwned,undefined);
+  }
+  const [next,save]=run(ids.booking,{...structuredClone(m),payload:[]});
+  assert.equal(next,2);
+  assert.equal(save.payload[0].state,'PREPARED');
+  Object.assign(ctx,{step:'exercise_recheck',productRecheckReady:true,lk1DailyVisitOwned:true});
+  const [after,result]=run(ids.booking,input);
+  assert.notEqual(after,10);
+  assert.notEqual(result?._subscriptionBooking?.step,'operation_fail');
 });
