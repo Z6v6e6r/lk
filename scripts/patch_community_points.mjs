@@ -46,6 +46,15 @@ const pointsKey = (id, requestedMonth) => {
   msg._pointsMonth = month;
   return { communityId: id, period: 'month:' + month, tab: 'overall', calculationVersion: '${POINTS_VERSION}' };
 };`;
+  // The legacy FRIENDS identity can be supplied by the caller. V2 detail
+  // requires the verified profile from the existing community auth subflow.
+  const access = `
+const pointsActor = msg._verifiedCommunityActor?.id;
+const pointsMember = !msg._communityPolicyAuthFailure && typeof pointsActor === 'string'
+  && !!pointsActor.trim() && Array.isArray(community.members) && community.members.some(m =>
+    ['id','clientId','userId','uuid','playerId'].some(k =>
+      typeof m?.[k] === 'string' && m[k].trim() === pointsActor.trim()));
+const pointsPublic = String(community.visibility || '').trim().toUpperCase() === 'OPEN';`;
   const check = `const pointsValid = (doc, id) => doc && doc.communityId === id &&
     doc.calculationVersion === '${POINTS_VERSION}' && doc.period === 'month:' + msg._pointsMonth &&
     doc.month === msg._pointsMonth && doc.tab === 'overall' && Array.isArray(doc.rows) && Array.isArray(doc.leagueTables) &&
@@ -80,8 +89,16 @@ if (['overall','tournaments'].includes(msg.payload.tab) &&
     const err = withJson(msg, 400, { error: 'INVALID_POINTS_MONTH' });
     return [null, err, err];
   }
-  msg._includeLeagueGames = selected !== undefined;
-  if (key) msg.payload = key;
+  if (key) {
+    ${access}
+    if (!pointsPublic && !pointsMember) {
+      const err = withJson(msg, 403, { error: 'COMMUNITY_ACCESS_DENIED' });
+      return [null, err, err];
+    }
+    msg._includeLeagueGames = selected !== undefined;
+    msg._includeGameDetails = pointsMember;
+    msg.payload = key;
+  }
 }
 ` + monthAnchor);
   replace(response, "const snapshot = snapshots[0] || null;", check + `
@@ -89,12 +106,14 @@ const projectGameResults = ${projectGameResults.toString()};
 const snapshot = msg._pointsMonth
   ? (pointsValid(snapshots[0], ctx.communityId) ? { ...snapshots[0], period: 'month', tab: ctx.tab } : null)
   : snapshots[0] || null;`);
+  replace(response, "msg.headers = jsonHeaders;",
+    "msg.headers = msg._pointsMonth ? { ...jsonHeaders, 'Cache-Control': 'private, no-store' } : jsonHeaders;");
   replace(response, "items: snapshotRows,", `items: snapshotRows,
     ...(msg._pointsMonth ? { month: msg._pointsMonth } : {}),
     ...(msg._includeLeagueGames && Array.isArray(snapshot.leagueGames) ? {
       leagueGames: snapshot.leagueGames.map(({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore, gameResults }) => ({
         playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore,
-        gameResults: projectGameResults(gameResults, msg._pointsMonth, gamesPlayed, gamesScore)
+        gameResults: msg._includeGameDetails ? projectGameResults(gameResults, msg._pointsMonth, gamesPlayed, gamesScore) : undefined
       }))
     } : {}),`);
   const normalizer = "const normalizePeriod = (value) =>";
@@ -103,9 +122,16 @@ const snapshot = msg._pointsMonth
 if (ctx.period === 'month') {
   const ts = Date.now(), m = new Date(ts + 10800000);
   msg.payload.updatedAtTs = { $gte: Date.UTC(m.getUTCFullYear(), m.getUTCMonth(), 1) - 10800000, $lte: ts };
-  if (['overall','tournaments'].includes(ctx.tab)) msg.payload = pointsKey(msg.payload.communityId) || msg.payload;
+  const key = ['overall','tournaments'].includes(ctx.tab) && pointsKey(msg.payload.communityId);
+  if (key) {
+    ${access}
+    if (!pointsPublic && !pointsMember) return [null, jsonError(403, 'COMMUNITY_ACCESS_DENIED')];
+    msg.payload = key;
+  }
 }
 return [msg, null];`);
+  replace(player, "headers: { 'content-type': 'application/json; charset=utf-8' },",
+    "headers: { 'content-type': 'application/json; charset=utf-8', ...(msg._pointsMonth ? { 'Cache-Control': 'private, no-store' } : {}) },");
   replace(player, "const snapshot = toRows(msg.payload)[0];", check + `
 const found = msg._pointsMonth && toRows(msg.payload)[0] ? pointsTable(toRows(msg.payload)[0]) : toRows(msg.payload)[0];
 const snapshot = msg._pointsMonth
