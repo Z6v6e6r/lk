@@ -85,6 +85,18 @@ test('group payment uses the exact event service and rule percentage without a v
   }
 });
 
+test('two available services bill only the cheaper one bound to the subscription quote', () => {
+  const ordinary = { id: 'ordinary', productType: 'SERVICE', cost: 440000 };
+  const promo = service(380000);
+  for (const rows of [[ordinary, promo], [promo, ordinary]]) {
+    const ctx = context(50, promo.cost);
+    assert.equal(call(ctx, rows).result.step, 'lk1_group_payment_profile');
+    assert.deepEqual(ctx.lk1EventPayment.transactionPayload.products, [{ id: promo.id, type: 'SERVICE',
+      count: 1, bookingIds: [ctx.confirmedBookingId], customAmount: null, discount: 190000 }]);
+  }
+  assert.equal(call(context(50, promo.cost), [ordinary]).result.kind, 'stop');
+});
+
 test('event payment fails closed for missing/duplicate tariff, cost/type/identity drift, and incomplete response', () => {
   const invalid = [[], [service(), service()], [{ ...service(), id: 'other' }],
     [{ ...service(), cost: 1000000 }], [{ ...service(), cost: '550000' }],

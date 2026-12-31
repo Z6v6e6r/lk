@@ -52,7 +52,8 @@ function execute(source, msg, events = []) {
   const rules = { formatVersion: 1, rules: [RA, ACADEMY].map(productId => ({ ...rule(productId),
     planKey: productId === RA ? 'ra' : 'academy', enforceFrom: '2026-09-01' })) };
   return new Function('msg', 'node', 'global', source)(msg, {}, {
-    get: name => name === 'subscriptions_lk1_plan_rules' ? rules
+    get: name => name === 'vivacrm_access_token' ? 'test-only'
+      : name === 'subscriptions_lk1_plan_rules' ? rules
       : name === 'lkDiagnostics' ? { observe: (_msg, _step, fields) => events.push(fields) } : undefined,
   });
 }
@@ -133,9 +134,10 @@ for (const productId of [RA, ACADEMY]) {
 
 function tariffRecheck(source, productId, directionId, options = {}) {
   const ctx = context(productId);
+  if (options.typeId === 839) Object.assign(ctx, { managedAction: 'BOOK_TOURNAMENT', category: 'tournament' });
   ctx.step = 'lk1_event_tariff';
   ctx.caller = options.caller ?? 'split';
-  ctx.lk1.fingerprint = 'stale-fixture';
+  ctx.lk1.fingerprint = options.fingerprint ?? 'stale-fixture';
   ctx.lk1TariffRecheck = options.recheck ?? true;
   const row = { id: ctx.clientSubscriptionId, subscriptionId: ctx.clientSubscriptionId,
     clientId: ctx.actorClientId, productId, purchaseDate: '2026-09-02', status: 'ACTIVE',
@@ -157,10 +159,43 @@ function tariffRecheck(source, productId, directionId, options = {}) {
     availableClientSubscriptions: [row] };
   const url = `https://api.vivacrm.ru/end-user/api/v2/fixture/products/one-times?exerciseId=${ctx.exerciseId}`;
   const msg = { _subscriptionBooking: ctx, statusCode: 200, method: 'GET', url, responseUrl: url,
-    payload: [{ id: 'fixture-one-time', cost: options.cost ?? 550000, trialCost: 1, productType: 'SERVICE' }] };
+    payload: options.tariffs ?? [{ id: 'fixture-one-time', cost: options.cost ?? 550000, trialCost: 1, productType: 'SERVICE' }] };
   const events = [];
   return { outputs: execute(source, msg, events), ctx, events };
 }
+test('subscription booking binds the cheaper service and refuses a changed winner before dispatch', () => {
+  const standard = { id: 'standard', productType: 'SERVICE', cost: 440000, trialCost: 1 };
+  const promo = { id: 'promo', productType: 'SERVICE', cost: 380000, trialCost: 50000 };
+  for (const [typeId, direction] of [[605, 3685], [847, 2680], [839, 2617]]) {
+    const read = (tariffs, fingerprint) => tariffRecheck(fixed, RA, direction, {
+      typeId, caller: 'http', tariffs, recheck: Boolean(fingerprint), fingerprint,
+    });
+    const first = read([standard, promo]);
+    assert.equal(first.ctx.step, 'lk1_operation_find');
+    assert.equal(first.ctx.lk1.target.basePriceMinor, promo.cost);
+    assert.equal(first.ctx.lk1.target.priceProductId, promo.id);
+    assert.equal(read([promo, standard]).ctx.lk1.fingerprint, first.ctx.lk1.fingerprint);
+    const confirmed = read([promo, standard], first.ctx.lk1.fingerprint);
+    assert.equal(confirmed.outputs[0]?.method, 'POST');
+    assert.equal(confirmed.outputs[0]?.payload.paymentType, 'SUBSCRIPTION');
+    assert.equal(confirmed.outputs[0]?.payload.clientSubscriptionId, first.ctx.clientSubscriptionId);
+    for (const changed of [{ cost: 360000 }, { id: 'other' }]) {
+      const refusal = read([standard, { ...promo, ...changed }], first.ctx.lk1.fingerprint);
+      assert.equal(refusal.outputs[0], null);
+      assert.equal(refusal.outputs[4].payload.details.code, 'LK1_RULE_PRICE_OR_TARGET_CHANGED_BEFORE_WRITE');
+    }
+    for (const tariffs of [[standard, standard], [promo, { ...standard, price: 1 }], [promo, null],
+      [promo, { ...standard, exerciseId: 'other' }], [promo, { ...standard, cost: promo.cost }], [standard, promo, promo]]) {
+      const refusal = read(tariffs);
+      assert.equal(refusal.outputs[0], null);
+      assert.equal(refusal.outputs[4].payload.details.code, 'LK1_EVENT_TARIFF_AMBIGUOUS');
+      assert.equal(refusal.ctx.lk1TariffProof, undefined);
+    }
+  }
+  const split = tariffRecheck(fixed, RA, 3685, { tariffs: [standard, promo] });
+  assert.equal(split.outputs[4].payload.details.code, 'LK1_EVENT_TARIFF_AMBIGUOUS');
+});
+
 test('the event price guard requires one exact quote anchor and cannot be applied twice', () => {
   const raw = read('../nodered_lk1_hub_nodes/gateway.js');
   const guarded = applyEventTariffCeiling(raw);

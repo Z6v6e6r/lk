@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { applyEventTariffPair } from './lib/eventTariffPairSource.mjs';
 import { patchPaidBenefitUsage } from './patch_nodered_subscription_paid_join.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -386,7 +387,7 @@ export function previewSources(flow, options = {}) {
     const lk1Stop = (_context, code) => { msg.previewError = code; return msg; };
     ${usage}
   };`;
-  const router = `${canonical}\n${pricing}\n${joinPricing}\n${usageFunction}\n${read('router')}`;
+  const router = `${canonical}\n${pricing}\n${joinPricing}\n${usageFunction}\n${applyEventTariffPair(read('router'), 'preview')}`;
   // Compose-time proof that the generated node is executable and that the router
   // can really reach the resolver the way it calls it. The same proof covers every
   // other `canonical.*` helper the router reaches, not only the injected ones.

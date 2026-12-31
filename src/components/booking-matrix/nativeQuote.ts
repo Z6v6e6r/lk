@@ -1,4 +1,5 @@
 import type { ServiceKind } from './paymentMatrix';
+import { cheaperEventTariffIndex } from '../../utils/eventTariffPair.mjs';
 import { pickSubscriptionVisitsLeft } from '../../utils/subscriptionValidity.ts';
 import type { TournamentRegistrationState, TournamentVivaCheckout, TournamentVivaProduct } from '../../utils/tournamentSignupApi.ts';
 import type { MatrixQuote } from './MatrixPaymentOptions';
@@ -42,7 +43,7 @@ export function eventTariffs(checkout: TournamentVivaCheckout, eventKey: string,
   if (rejectEventCheckout(checkout)) return [];
   if (!eventKey || checkout.exercise.id !== eventKey || checkout.verifiedExerciseId !== eventKey
     || !checkout.privateCatalogVerified || !checkout.profile?.id || checkout.customPricing || checkout.tariffErrors?.length
-    || oneTimes.length !== 1 || !visible.includes(oneTimes[0])
+    || ![1, 2].includes(oneTimes.length) || !oneTimes.every(item => visible.includes(item))
     || purchasedProducts.length !== clientSubscriptions.length
     || !purchasedProducts.every(product => clientSubscriptions.includes(product))) return [];
 
@@ -58,12 +59,16 @@ export function eventTariffs(checkout: TournamentVivaCheckout, eventKey: string,
       || !positiveMinor(product.cost) || raw.cost !== product.cost || raw.discountPrice != null
       || (raw.discountPercent != null && raw.discountPercent !== 0)) return [];
     ids.add(product.id);
-    if (product === oneTimes[0]) {
+    if (oneTimes.includes(product)) {
       if (product.source !== 'one-time' || product.type !== 'SERVICE' || raw.productType !== 'SERVICE') return [];
     } else if (product.source !== 'subscription' || product.type !== 'SUBSCRIPTION'
       || raw.type !== 'GROUP' || (raw.productType != null && raw.productType !== 'SUBSCRIPTION')) return [];
   }
-  return oneTimes;
+  if (oneTimes.length === 1) return oneTimes;
+  // Keep the existing payment choices for players without a subscription.
+  if (!clientSubscriptions.length) return [];
+  const index = cheaperEventTariffIndex(oneTimes.map(item => item.raw), eventKey);
+  return index < 0 ? [] : [oneTimes[index]];
 }
 
 // Only adapt unambiguous ordinary tariffs and a single eligible Energy 5.
