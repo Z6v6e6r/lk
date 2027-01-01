@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 
 import backIconUrl from './assets/icons/back.svg';
@@ -44,8 +44,49 @@ function initialBillingOptions(view: SubscriptionStorefrontView): Record<string,
   );
 }
 
+const scopes = ['Вся сеть', 'Предложения отдельных станций'] as const;
+
+function SubscriptionScopes({ children, stationOffer }: { children: ReactNode; stationOffer?: ReactNode }) {
+  const id = useId();
+  const [selected, setSelected] = useState(0);
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  if (!stationOffer) return children;
+
+  return <>
+    <div className="subscription-scope-tabs" role="tablist" aria-label="Где действует подписка">
+      {scopes.map((label, index) => (
+        <button key={label} type="button" role="tab" id={`${id}-tab-${index}`}
+          ref={button => { tabs.current[index] = button; }}
+          aria-controls={`${id}-panel-${index}`} aria-selected={selected === index}
+          tabIndex={selected === index ? 0 : -1}
+          onClick={() => setSelected(index)}
+          onKeyDown={event => {
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? scopes.length - 1
+              : event.key === 'ArrowRight' ? (index + 1) % scopes.length
+              : event.key === 'ArrowLeft' ? (index + scopes.length - 1) % scopes.length : null;
+            if (next === null) return;
+            event.preventDefault();
+            setSelected(next);
+            tabs.current[next]?.focus();
+          }}>
+          {label}
+        </button>
+      ))}
+    </div>
+    {/* Keep the network rail mounted to preserve its scroll position and billing selections. */}
+    {[children, stationOffer].map((content, index) => (
+      <div key={scopes[index]} className="subscription-scope-panel" role="tabpanel"
+        id={`${id}-panel-${index}`} aria-labelledby={`${id}-tab-${index}`}
+        hidden={selected !== index} tabIndex={0}>
+        {content}
+      </div>
+    ))}
+  </>;
+}
+
 export function SubscriptionStorefront(props: {
   readonly view: SubscriptionStorefrontView;
+  readonly stationOffer?: ReactNode;
   readonly onBack?: () => void;
   readonly onMore?: () => void;
   readonly onChoose: (selection: SubscriptionPlanSelection, gesture?: Event) => void;
@@ -124,18 +165,20 @@ export function SubscriptionStorefront(props: {
             <p>{props.view.description}</p>
           </header>
 
-          <div className="subscription-storefront__sections">
-            {props.view.sections.map((section) => (
-              <SubscriptionOfferSection
-                key={section.id}
-                section={section}
-                selectedBillingOptions={selectedBillingOptions}
-                onBillingOptionChange={selectBillingOption}
-                onChoose={props.onChoose}
-                renderCheckoutAddon={props.renderCheckoutAddon}
-              />
-            ))}
-          </div>
+          <SubscriptionScopes stationOffer={props.stationOffer}>
+            <div className="subscription-storefront__sections">
+              {props.view.sections.map((section) => (
+                <SubscriptionOfferSection
+                  key={section.id}
+                  section={section}
+                  selectedBillingOptions={selectedBillingOptions}
+                  onBillingOptionChange={selectBillingOption}
+                  onChoose={props.onChoose}
+                  renderCheckoutAddon={props.renderCheckoutAddon}
+                />
+              ))}
+            </div>
+          </SubscriptionScopes>
         </div>
       </div>
     </main>
