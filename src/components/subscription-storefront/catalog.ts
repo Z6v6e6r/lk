@@ -184,11 +184,7 @@ export const FRIENDSHIP_TWO_HOURS_PRODUCT_ID = '6b98e7e3-5bd3-4e94-9dc3-7723ea52
 export const FRIENDSHIP_TWO_HOURS_PRICE_MINOR = 1980000;
 export const FRIENDSHIP_TWO_HOURS_VALIDITY_DAYS = 30;
 /**
- * The plan promises two free hours of open game a day and the 50 % formats on
- * top, so the Viva product has to carry both scopes: the open game
- * (direction `4588`, type `1613`) and «Время на друзей» (direction `5278`,
- * type `839`, the format the club sells under that direction). A card price
- * without that scope is not the product this variant sells.
+ * Legacy checkout pages still require both game and league coverage.
  */
 export const FRIENDSHIP_TWO_HOURS_DIRECTION_IDS = [4588, 5278] as const;
 export const FRIENDSHIP_TWO_HOURS_TYPE_IDS = [1613, 839] as const;
@@ -213,18 +209,21 @@ function productScopeCovers(limited: unknown, listed: unknown, required: readonl
   return Boolean(ids) && required.every((id) => (ids as number[]).includes(id));
 }
 
-/**
- * Provider price of the exact two-hour plan product, or null when the record is
- * not that product. Availability and the checkout both read it, so a product
- * without «Время на друзей» inside its scope can never be sold as this variant.
- */
-export function parseFriendshipTwoHoursProduct(payload: unknown): number | null {
+/** Keep the legacy coverage check outside the public sub_hab catalogue. */
+export function parseFriendshipTwoHoursProduct(payload: unknown, catalogue?: 'sub_hab'): number | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const product = payload as Record<string, unknown>;
   if (product.id !== FRIENDSHIP_TWO_HOURS_PRODUCT_ID
     || product.cost !== FRIENDSHIP_TWO_HOURS_PRICE_MINOR
-    || product.validityDays !== FRIENDSHIP_TWO_HOURS_VALIDITY_DAYS
-    || !productScopeCovers(product.hasDirectionLimitation, product.availableDirections, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS)
+    || product.validityDays !== FRIENDSHIP_TWO_HOURS_VALIDITY_DAYS) return null;
+  if (catalogue === 'sub_hab') {
+    if (product.onlyInternalSale === true || ('showToUser' in product && product.showToUser !== true)
+      || ('currency' in product && product.currency !== 'RUB')
+      || ('productType' in product && product.productType !== 'SUBSCRIPTION')
+      || (product.discountPrice ?? product.cost) !== product.cost) return null;
+    return product.cost;
+  }
+  if (!productScopeCovers(product.hasDirectionLimitation, product.availableDirections, FRIENDSHIP_TWO_HOURS_DIRECTION_IDS)
     || !productScopeCovers(product.hasTypeLimitation, product.availableTypes, FRIENDSHIP_TWO_HOURS_TYPE_IDS)) return null;
   return product.cost;
 }
@@ -239,7 +238,7 @@ export function requiresAnnualTermsConsent(billingOptionId: string, termsAccepte
 
 export function friendshipBillingOptions(
   statuses: readonly StorefrontStatus[], stale = false,
-  /** Provider price of the two-hour product, already verified against its scope. */
+  /** Verified sale price of the two-hour product. */
   twoHourProductPriceMinor?: number | null,
 ): SubscriptionPlanView['billingOptions'] {
   const monthly = statuses.find(status => status.counterKey === 'friendship');

@@ -56,7 +56,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   const showSubHabOffers = !previewView && !isAtlantyVariant && typeof window !== 'undefined'
     && isSubHabCatalogue(window.location.pathname, search);
   const [statuses, setStatuses] = useState<readonly StorefrontStatus[] | null>(null);
-  /** Provider price of the two-hour product, verified together with its direction scope. */
+  /** Verified sale price of the two-hour product. */
   const [twoHourProductPriceMinor, setTwoHourProductPriceMinor] = useState<number | null>(null);
   const [subHabPrices, setSubHabPrices] = useState<SubHabPrices>({
     residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null,
@@ -100,7 +100,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
           raBoostCheckout: readSubHabCheckoutPrice(raBoostProduct, 'ra-boost'),
         });
         setTwoHourProductPriceMinor(twoHourProduct && !twoHourProduct.error
-          ? parseFriendshipTwoHoursProduct(twoHourProduct.data) : null);
+          ? parseFriendshipTwoHoursProduct(twoHourProduct.data, showSubHabOffers ? 'sub_hab' : undefined) : null);
         if (!inventory || inventory.aggregateResult.error || !inventory.aggregateResult.data) throw new Error('Status unavailable');
         setStatuses([
           ...inventory.statuses.filter(status => !inventory.failedExplicitCounterKeys.includes(status.counterKey ?? '')),
