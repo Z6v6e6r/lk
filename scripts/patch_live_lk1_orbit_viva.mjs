@@ -273,7 +273,7 @@ ${orbitBenefitSource()}
 }
 
 const reviewed = [
-  ['lk_subscription_booking_router_20260804', 'ab6330e9266b66bb7129cedc0f6a63ddfb60d757c3ad2b94db17490fc73b6f6d', patchOrbitVivaRouter],
+  ['lk_subscription_booking_router_20260804', 'bf2914f2107190f8799062a8defcf15e5a7b3b99fc95536c1790c299de692a1e', patchOrbitVivaRouter],
   ['6cffa6278ef875e4', '607d7f8a759cf16f2d47ab101ef20e5decd96400c8c23ba144c74acb8d57137d', patchOrbitVivaRouter],
   ['lk_subscription_price_preview_20260908_router', '5542505992858c27981a79f6cd2956f626de3d42a507467dccc072b64a23a5b8', body => patchOrbitVivaRouter(body, true)],
   ['lk_subscription_managed_policy_20260820', 'c107e606f1dde647e82e53473e87ed7cd5fc6a85a2228ce5ba0396454f5a04d7', patchOrbitVivaEvaluator],

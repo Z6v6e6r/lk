@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readSource } from '../lk1_unpaid_cancel_service/build_bundle.mjs';
+import { bindVisitCancellation147, readSource } from '../lk1_unpaid_cancel_service/build_bundle.mjs';
 import { BUNDLE_FILES } from '../lk1_unpaid_cancel_service/verify_bundle.mjs';
 import { bindOrbitViva147, orbitVivaPins } from '../lk1_unpaid_cancel_service/orbit_viva_147.mjs';
 import { classifyLk1Transaction, classifyLk1Booking, eligibleLk1UnpaidOperation,
@@ -274,7 +274,11 @@ test('opt-in 147 profile preserves ordinary scan and restores only a verified mi
   const payload = new Map(BUNDLE_FILES.map(file => [file, readSource(file, true)]));
   const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
   const hashes = Object.fromEntries([...payload].map(([file, bytes]) => [file, digest(bytes)]));
+  assert.throws(() => bindOrbitViva147(payload, hashes), /ORBIT_VISIT_CANCEL_PROFILE_DRIFT/);
+  const protocol = readSource('lib/lk1FreeCancellation.mjs', false);
+  bindVisitCancellation147(payload, hashes, protocol);
   bindOrbitViva147(payload, hashes);
+  assert.deepEqual(payload.get('lib/lk1FreeCancellation.mjs'), protocol);
   fs.mkdirSync(path.join(folder, 'lib'));
   for (const [file, bytes] of payload) {
     assert.equal(digest(bytes), hashes[file]);

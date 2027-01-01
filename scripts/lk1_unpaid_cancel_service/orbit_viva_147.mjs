@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { bindFuture147, futurePins } from './future_147.mjs';
+const visitCancellationPins = {
+  flow: 'f0bbe1300074662008d52e0f46a88001da61bf8bc8115d735856839d2d97571d',
+  gateway: 'bf2914f2107190f8799062a8defcf15e5a7b3b99fc95536c1790c299de692a1e',
+};
 
 export const orbitVivaPins = {
-  flow: 'f3050e646327bcf00c079df5a5aeebe5e692552498c85c7d5ee8f873c2ec8d19',
-  gateway: '155f4219c57169f76be94b3cb6f02f13f0036872515c2f01e8d1f65e90ab2d1b',
+  flow: 'c0a79e653b6a5fda157b26c37ff1a8d1ef8fa0206689b71041cb9ab0528884f4',
+  gateway: '871da7e374f458943a0cde72acb42b2f295a4cf25710e850fd38fb709365e881',
 };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const logic = 'lib/lk1UnpaidBookingCancellation.mjs';
@@ -14,7 +17,11 @@ const product = '0812fb95-970a-43ad-8475-eb3c1f48f5dd';
 // zero-visit bookings and FREE job handling. A mixed booking must never fall
 // through to the ordinary refundMethod NONE path.
 export function bindOrbitViva147(payload, files) {
-  bindFuture147(payload, files);
+  // Only extend the reviewed visit-cancellation profile. Do not downgrade its refund logic.
+  if (digest(payload.get('lib/lk1FreeCancellation.mjs')) !== '21eea2c24e2342b41fa5c21fe73277e1b37f45bf26e445d694d52a5399eb9bbf'
+    || digest(payload.get('lib/lk1LiveGatewayGuard.mjs')) !== '7c0f59b7a33a955f2ee03a3cf2b26e2f121409647c7dea9bd6447d099dad844f') {
+    throw Error('ORBIT_VISIT_CANCEL_PROFILE_DRIFT');
+  }
   const orbit = readFileSync(new URL('../lib/lk1UnpaidBookingCancellation.mjs', import.meta.url), 'utf8');
   if (digest(orbit) !== '79cac7d6306bc7550f1a3a0c33efd44b5cdb74ac1e18b6373be3ffce3a3913bb'
     || digest(payload.get(logic)) !== '5daa1477693186760b10fd82c4864abf9b3bad61b78f946b737745df1e0d7ca9') {
@@ -30,7 +37,7 @@ export function bindOrbitViva147(payload, files) {
     payload.set(file, bytes);
     files[file] = digest(bytes);
   }
-  edit('lib/lk1LiveGatewayGuard.mjs', [[futurePins.flow, orbitVivaPins.flow], [futurePins.gateway, orbitVivaPins.gateway]]);
+  edit('lib/lk1LiveGatewayGuard.mjs', [[visitCancellationPins.flow, orbitVivaPins.flow], [visitCancellationPins.gateway, orbitVivaPins.gateway]]);
   // Keep the installed file set and isolate the two audited implementations.
   const imports = orbit.match(/^import .*;$/gm).join('\n');
   const body = orbit.replace(/^import .*;$/gm, '').replace(/^export /gm, '');
