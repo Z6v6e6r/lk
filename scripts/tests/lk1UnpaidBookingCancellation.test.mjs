@@ -346,6 +346,60 @@ test('Orbit reserves the visit while the provider return is missing or changed a
   }
 });
 
+test('Orbit waits on an ambiguous FAILED sibling both before intent and immediately before SERVICE', async () => {
+  for (const ambiguousAt of [1, 2]) {
+    const { op, store, provider } = orbitVisitFixture();
+    const read = store.findOne;
+    let reads = 0;
+    store.findOne = async query => {
+      if (!query.operationId?.$type) return read(query);
+      assert.equal(query.clientSubscriptionId, op.clientSubscriptionId);
+      assert.deepEqual(query._id, { $ne: op._id });
+      const guard = query.$or.find(row => row.state === 'FAILED');
+      assert.deepEqual(guard.upstreamAttemptedAt, { $exists: true });
+      const [field, { $range: [from, to] }] = guard.$expr.$not[0].$in;
+      assert.equal(field, '$failure.statusCode');
+      const blocks = code => !Number.isInteger(code) || code < from || code >= to;
+      assert.deepEqual([undefined, null, 200, 399, 400, 409, 499, 500, 503, '409', [409]].map(blocks),
+        [true, true, true, true, false, false, false, true, true, true, true]);
+      if (++reads !== ambiguousAt) return null;
+      return { _id: 'uncertain', state: 'FAILED', upstreamAttemptedAt: cohort, failure: { statusCode: 503 } };
+    };
+    const result = await run(op, store, provider);
+    assert.equal(reads, ambiguousAt);
+    assert.notEqual(result.state, 'CANCELLED');
+    assert.equal(provider.calls.includes('SERVICE'), false);
+    assert.equal(store.row.lk1.unpaidCancellation?.dispatchAt, undefined);
+  }
+});
+
+// Run the actual selector in the CI job's disposable Mongo, without a collection or writes.
+const isolatedMongo = process.env.LK_STOREFRONT_CLOSURE_TEST_MONGO_URI;
+test('Orbit mixed refund distinguishes uncertain provider outcomes in Mongo', {
+  skip: isolatedMongo !== 'mongodb://127.0.0.1:27017',
+}, async () => {
+  const { MongoClient } = await import('mongodb');
+  const client = new MongoClient(isolatedMongo, { serverSelectionTimeoutMS: 5000 });
+  const { op, store, provider } = orbitVisitFixture();
+  const read = store.findOne;
+  const rows = [undefined, null, 200, 399, 400, 409, 499, 500, 503, '409', [409]].map((code, index) => ({
+    _id: 'failed-' + index, tenantKey: op.tenantKey, clientSubscriptionId: op.clientSubscriptionId,
+    operationId: 'attempt-' + index, state: 'FAILED', upstreamAttemptedAt: cohort,
+    ...(code === undefined ? {} : { failure: { statusCode: code } }),
+  }));
+  let matched;
+  store.findOne = async query => {
+    if (!query.operationId?.$type) return read(query);
+    matched = await client.db('orbit_test').aggregate([{ $documents: rows }, { $match: query }]).toArray();
+    return matched[0];
+  };
+  try {
+    assert.equal((await run(op, store, provider)).reason, 'ORBIT_VISIT_OTHER_OPERATION_PENDING');
+    assert.deepEqual(matched.map(row => row._id).sort(), [0, 1, 2, 3, 7, 8, 9, 10].map(i => 'failed-' + i).sort());
+    assert.equal(provider.calls.includes('SERVICE'), false);
+  } finally { await client.close(); }
+});
+
 test('Orbit first waits for another pending write, then sends one SERVICE despite concurrent retries', async () => {
   const f = orbitVisitFixture();
   f.changed.otherInFlight = true;

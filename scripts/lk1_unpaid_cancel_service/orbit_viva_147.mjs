@@ -23,7 +23,7 @@ export function bindOrbitViva147(payload, files) {
     throw Error('ORBIT_VISIT_CANCEL_PROFILE_DRIFT');
   }
   const orbit = readFileSync(new URL('../lib/lk1UnpaidBookingCancellation.mjs', import.meta.url), 'utf8');
-  if (digest(orbit) !== '79cac7d6306bc7550f1a3a0c33efd44b5cdb74ac1e18b6373be3ffce3a3913bb'
+  if (digest(orbit) !== '5708dfd1d1b162c62dee8b95d20e0deee4783d065344fb4156b28ada0fc7b215'
     || digest(payload.get(logic)) !== '5daa1477693186760b10fd82c4864abf9b3bad61b78f946b737745df1e0d7ca9') {
     throw Error('ORBIT_VISIT_WORKER_DRIFT');
   }

@@ -353,6 +353,10 @@ function pendingOrbitVisitOperation(operations, op) {
   return operations.findOne({ tenantKey: op.tenantKey, clientSubscriptionId: op.clientSubscriptionId,
     _id: { $ne: op._id }, operationId: { $type: 'string' },
     $or: [{ state: { $nin: ['CONFIRMED', 'RELEASED', 'FAILED'] } },
+      // A timeout or 5xx can hide a completed debit. Only an explicit numeric
+      // 4xx rejection resolves a FAILED sibling after a dispatch attempt.
+      { state: 'FAILED', upstreamAttemptedAt: { $exists: true },
+        $expr: { $not: [{ $in: ['$failure.statusCode', { $range: [400, 500] }] }] } },
       { 'lk1.visitJob': { $exists: true },
         'lk1.visitJob.phase': { $nin: ['DEBIT_CONFIRMED', 'RETURN_CONFIRMED', 'DEBIT_REJECTED', 'CANCELLED_BEFORE_DEBIT'] } }],
   });
