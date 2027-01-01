@@ -399,6 +399,34 @@ function trainingPayment() {
   return { input, calls, service };
 }
 
+test('GROUP uses the same cheaper service for a visit, a discounted booking and a one-time payment', async () => {
+  for (const reverse of [false, true]) {
+    const { input, calls, service } = trainingPayment();
+    const make = (id: string, cost: number, trialCost: number) => ({ ...service, id, cost,
+      raw: { id, cost, trialCost, productType: 'SERVICE' } });
+    const regular = make('regular', 440000, 1);
+    const promo = make('promo', 380000, 50000);
+    input.products = input.checkout.oneTimes = reverse ? [promo, regular] : [regular, promo];
+    assert.equal(groupPayment(input), null, 'a stale quote cannot bind to the new tariff');
+    for (const [discountPercent, amountMinor] of [[100, 0], [50, 190000]]) {
+      const quote = { ...input.discounts[0], productId: promo.id, basePriceMinor: promo.cost, discountPercent, amountMinor };
+      input.discounts = [quote];
+      const panel = groupPayment(input)!;
+      const selected = defaultPaymentOption(panel.quote.options)!;
+      assert.equal(selected.kind, 'subscription');
+      assert.equal(selected.amount, amountMinor / 100);
+      await panel.actions[paymentOptionKey(selected)]();
+      assert.equal(calls.at(-1)![0].groupDiscountQuote, quote);
+      await panel.actions['full:book']();
+      assert.equal(calls.at(-1)![0], promo);
+    }
+    assert.equal(groupPayment({ ...input, products: [promo] }), null);
+    assert.deepEqual(eventTariffs({ ...input.checkout, purchasedProducts: [], clientSubscriptions: [] },
+      input.eventKey, input.products), []);
+    assert.equal(groupPayment({ ...input, checkout: { ...input.checkout, privateCatalogVerified: false } }), null);
+  }
+});
+
 test('GROUP binds the displayed Friendship discount, full price, promo and pass to distinct native actions', async () => {
   const { input, calls, service } = trainingPayment();
   input.checkout.clientSubscriptions.push(pass);

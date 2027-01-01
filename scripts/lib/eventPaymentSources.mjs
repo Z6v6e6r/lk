@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { applyEventTariffPair } from './eventTariffPairSource.mjs';
 import { patchGameExpiredCheckoutRejoin } from './gameExpiredCheckoutRejoinSource.mjs';
 export function eventPaymentRoutesSource() {
   return fs.readFileSync(new URL('../nodered_lk1_hub_nodes/event_payments.js', import.meta.url), 'utf8');
@@ -64,8 +65,8 @@ export function applyEventTariffCeiling(source) {
 }
 
 export function hubGatewaySource() {
-  const source = applyEventTariffCeiling(
-    fs.readFileSync(new URL('../nodered_lk1_hub_nodes/gateway.js', import.meta.url), 'utf8'));
+  const gateway = fs.readFileSync(new URL('../nodered_lk1_hub_nodes/gateway.js', import.meta.url), 'utf8');
+  const source = applyEventTariffPair(applyEventTariffCeiling(gateway), 'booking');
   const marker = '// EVENT_PAYMENT_ROUTES';
   if (source.split(marker).length !== 2) throw new Error('Event payment source marker drift');
   if (/(?:const|let|var|function)\s+(?:LK1_PLAN_RULES_GLOBAL|LK1_PLAN_RULES_FROM|LK1_STATION_EXCLUSIONS_GLOBAL|resolveLk1Rule|normalizePlanRules|normalizeStationExclusions|lk1ReadPlanRules|lk1ReadStationExclusions)\b/

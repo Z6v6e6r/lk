@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { POINTS_VERSION, POINTS_START } from "../src/services/community-rating/pointsContract.ts";
+import { POINTS_VERSION, POINTS_START, projectGameResults } from "../src/services/community-rating/pointsContract.ts";
 import { pointCommunities } from "./community_points.mjs";
 
 // Patch only the primary LK routes, after existing identity and visibility checks.
@@ -35,21 +35,37 @@ export function patchPoints(input, scope) {
     || publicQuery.outputs !== 3 || !errors.scope.includes(mongo.id)) throw new Error("POINTS_GRAPH_DRIFT");
 
   const select = `
-const pointsKey = (id) => {
+const pointsKey = (id, requestedMonth) => {
   const ts = Date.now();
   if (ts < ${POINTS_START} || !${JSON.stringify(pointCommunities(scope))}.includes(id)) return null;
-  const month = new Date(ts + 10800000).toISOString().slice(0,7);
+  const current = new Date(ts + 10800000).toISOString().slice(0,7);
+  const month = requestedMonth === undefined ? current : requestedMonth;
+  if (typeof month !== 'string' || !/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month) ||
+      month < '2027-01' || month > current) return null;
+  msg._pointsArchive = month < current;
   msg._pointsMonth = month;
   return { communityId: id, period: 'month:' + month, tab: 'overall', calculationVersion: '${POINTS_VERSION}' };
 };`;
+  // The legacy FRIENDS identity can be supplied by the caller. V2 detail
+  // requires the verified profile from the existing community auth subflow.
+  const access = `
+const pointsActor = msg._verifiedCommunityActor?.id;
+const pointsMember = !msg._communityPolicyAuthFailure && typeof pointsActor === 'string'
+  && !!pointsActor.trim() && Array.isArray(community.members) && community.members.some(m =>
+    ['id','clientId','userId','uuid','playerId'].some(k =>
+      typeof m?.[k] === 'string' && m[k].trim() === pointsActor.trim()));
+const pointsPublic = String(community.visibility || '').trim().toUpperCase() === 'OPEN';`;
   const check = `const pointsValid = (doc, id) => doc && doc.communityId === id &&
     doc.calculationVersion === '${POINTS_VERSION}' && doc.period === 'month:' + msg._pointsMonth &&
     doc.month === msg._pointsMonth && doc.tab === 'overall' && Array.isArray(doc.rows) && Array.isArray(doc.leagueTables) &&
     Number.isFinite(doc.updatedAtTs) && doc.updatedAtTs <= Date.now() &&
-    new Date(Date.now() + 10800000).toISOString().slice(0,7) === doc.month &&
-    (doc.prewarm === true ? !doc.rows.length && !doc.leagueTables.some(t => t.rows.length) &&
+    (msg._pointsArchive
+      ? doc.prewarm === false && new Date(doc.updatedAtTs + 10800000).toISOString().slice(0,7) > doc.month
+        && doc.month < new Date(Date.now() + 10800000).toISOString().slice(0,7)
+      : new Date(Date.now() + 10800000).toISOString().slice(0,7) === doc.month &&
+    (doc.prewarm === true ? !doc.rows.length && !doc.leagueGames?.length && !doc.leagueTables.some(t => t.rows.length) &&
       Date.now() - Date.parse(doc.month + '-01T00:00:00+03:00') <= 2700000 :
-      doc.updatedAtTs >= Date.parse(doc.month + '-01T00:00:00+03:00') && Date.now() - doc.updatedAtTs <= 2700000);
+      doc.updatedAtTs >= Date.parse(doc.month + '-01T00:00:00+03:00') && Date.now() - doc.updatedAtTs <= 2700000));
 const pointsTable = (doc) => {
   const division = msg.req?.query?.division;
   if (division === undefined) return doc;
@@ -58,27 +74,64 @@ const pointsTable = (doc) => {
 };`;
   const monthAnchor = "if (msg.payload.period === 'month')";
   replace(query, monthAnchor, select + `
+if (msg.req?.query?.pointsMonth !== undefined && (msg.req.query.points !== 'month'
+    || msg.payload.period !== 'month' || !['overall','tournaments'].includes(msg.payload.tab))) {
+  const err = withJson(msg, 400, { error: 'INVALID_POINTS_MONTH' });
+  return [null, err, err];
+}
 if (['overall','tournaments'].includes(msg.payload.tab) &&
     ((msg.req?.query?.points === 'default' && msg.payload.period === 'all') ||
      ((msg.req?.query?.points === 'month' || !msg.req?.query?.calculationVersion) && msg.payload.period === 'month'))) {
-  const key = pointsKey(msg.payload.communityId);
-  if (key) msg.payload = key;
+  const selected = msg.payload.period === 'month' && msg.req?.query?.points === 'month'
+    ? msg.req.query.pointsMonth : undefined;
+  const key = pointsKey(msg.payload.communityId, selected);
+  if (!key && selected !== undefined) {
+    const err = withJson(msg, 400, { error: 'INVALID_POINTS_MONTH' });
+    return [null, err, err];
+  }
+  if (key) {
+    ${access}
+    if (!pointsPublic && !pointsMember) {
+      const err = withJson(msg, 403, { error: 'COMMUNITY_ACCESS_DENIED' });
+      return [null, err, err];
+    }
+    msg._includeLeagueGames = selected !== undefined;
+    msg._includeGameDetails = pointsMember;
+    msg.payload = key;
+  }
 }
 ` + monthAnchor);
   replace(response, "const snapshot = snapshots[0] || null;", check + `
+const projectGameResults = ${projectGameResults.toString()};
 const snapshot = msg._pointsMonth
   ? (pointsValid(snapshots[0], ctx.communityId) ? { ...snapshots[0], period: 'month', tab: ctx.tab } : null)
   : snapshots[0] || null;`);
-  replace(response, "items: snapshotRows,", "items: snapshotRows, ...(msg._pointsMonth ? { month: msg._pointsMonth } : {}),");
+  replace(response, "msg.headers = jsonHeaders;",
+    "msg.headers = msg._pointsMonth ? { ...jsonHeaders, 'Cache-Control': 'private, no-store' } : jsonHeaders;");
+  replace(response, "items: snapshotRows,", `items: snapshotRows,
+    ...(msg._pointsMonth ? { month: msg._pointsMonth } : {}),
+    ...(msg._includeLeagueGames && Array.isArray(snapshot.leagueGames) ? {
+      leagueGames: snapshot.leagueGames.map(({ playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore, gameResults }) => ({
+        playerId, playerName, avatarUrl, gamesPlayed, gamesWon, gamesLost, gamesScore,
+        gameResults: msg._includeGameDetails ? projectGameResults(gameResults, msg._pointsMonth, gamesPlayed, gamesScore) : undefined
+      }))
+    } : {}),`);
   const normalizer = "const normalizePeriod = (value) =>";
   replace(prepare, normalizer, normalizer + " value === 'month' ? 'month' :");
   replace(member, "return [msg, null];", select + `
 if (ctx.period === 'month') {
   const ts = Date.now(), m = new Date(ts + 10800000);
   msg.payload.updatedAtTs = { $gte: Date.UTC(m.getUTCFullYear(), m.getUTCMonth(), 1) - 10800000, $lte: ts };
-  if (['overall','tournaments'].includes(ctx.tab)) msg.payload = pointsKey(msg.payload.communityId) || msg.payload;
+  const key = ['overall','tournaments'].includes(ctx.tab) && pointsKey(msg.payload.communityId);
+  if (key) {
+    ${access}
+    if (!pointsPublic && !pointsMember) return [null, jsonError(403, 'COMMUNITY_ACCESS_DENIED')];
+    msg.payload = key;
+  }
 }
 return [msg, null];`);
+  replace(player, "headers: { 'content-type': 'application/json; charset=utf-8' },",
+    "headers: { 'content-type': 'application/json; charset=utf-8', ...(msg._pointsMonth ? { 'Cache-Control': 'private, no-store' } : {}) },");
   replace(player, "const snapshot = toRows(msg.payload)[0];", check + `
 const found = msg._pointsMonth && toRows(msg.payload)[0] ? pointsTable(toRows(msg.payload)[0]) : toRows(msg.payload)[0];
 const snapshot = msg._pointsMonth

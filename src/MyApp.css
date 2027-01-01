@@ -13779,6 +13779,18 @@ h6,
 .community-ranking-filter-bar--type .community-ranking-filter-chip {
   width: auto;
   flex: 1 1 0;
+  padding-inline: 3px;
+  min-width: 0;
+  letter-spacing: 0;
+}
+
+.community-ranking-filter-bar--period .community-ranking-month-select {
+  appearance: auto;
+  width: auto;
+  max-width: calc(100% - 102px);
+  padding: 0 8px;
+  cursor: pointer;
+  color: #5b506e;
 }
 
 .community-ranking-toolbar {
@@ -13933,6 +13945,11 @@ h6,
   font-weight: 700;
 }
 
+.community-ranking-list,
+.community-ranking-sticky-button {
+  container: ranking-list / inline-size;
+}
+
 .community-ranking-list {
   display: flex;
   flex-direction: column;
@@ -14012,7 +14029,8 @@ h6,
   box-sizing: border-box;
 }
 
-.community-ranking-card--compact {
+.community-ranking-screen .community-ranking-card--compact {
+  position: relative;
   min-height: 68px;
 }
 
@@ -14092,24 +14110,6 @@ h6,
   color: #aacd11;
 }
 
-.community-ranking-avatar-button {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-
-.community-ranking-avatar-button:focus-visible {
-  outline: 2px solid rgba(135, 102, 235, 0.56);
-  outline-offset: 2px;
-}
-
 .community-ranking-leader-icon {
   width: 24px;
   height: 19px;
@@ -14150,6 +14150,110 @@ h6,
   gap: 5px;
 }
 
+.community-ranking-card-head.has-participation {
+  align-items: center;
+}
+
+.community-ranking-participation {
+  display: flex;
+  gap: 3px;
+  width: 120px;
+  max-width: 100%;
+  margin-top: 3px;
+}
+
+.community-ranking-participation > span {
+  flex: 1;
+  height: 3px;
+  border-radius: 3px;
+  background: #e9e9ee;
+}
+
+.community-ranking-participation > span:nth-child(4) {
+  margin-right: 3px;
+}
+
+.community-ranking-participation > .is-played {
+  background: #a895e5;
+}
+
+.community-ranking-participation.is-below-bonus > .is-played {
+  background: #d68c8c;
+}
+
+.community-ranking-participation > .is-played:nth-child(4n) {
+  background: #b1c419;
+}
+
+@container ranking-list (width < 346px) {
+  .community-ranking-card:has(.has-participation) {
+    padding-top: 10px;
+    gap: 10px;
+  }
+
+  .community-ranking-card.is-current:has(.has-participation) {
+    padding-bottom: 10px;
+  }
+
+  .community-ranking-card-head.has-participation {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 9px 8px;
+  }
+
+  .community-ranking-card-head.has-participation :is(.community-ranking-card-player, .community-ranking-card-copy) {
+    display: contents;
+  }
+
+  .community-ranking-card-head.has-participation .community-ranking-name {
+    overflow-wrap: anywhere;
+  }
+
+  .community-ranking-participation {
+    grid-area: 2 / 1 / 3 / -1;
+    width: 100%;
+    margin-top: 0;
+    gap: 4px;
+  }
+
+  .community-ranking-participation > span {
+    height: 4px;
+  }
+}
+
+@media (min-width: 380px) and (max-width: 420px) {
+  .community-ranking-card-head.has-participation {
+    --player-gap: 10px;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 6px var(--player-gap);
+  }
+
+  .community-ranking-card-head.has-participation :is(.community-ranking-card-player, .community-ranking-card-copy) {
+    display: contents;
+  }
+
+  .community-ranking-card-head.has-participation :is(.community-ranking-rank-badge, .community-ranking-avatar) {
+    grid-row: 1 / 3;
+  }
+
+  .community-ranking-card-head.has-participation .community-ranking-name {
+    overflow-wrap: anywhere;
+  }
+
+  .community-ranking-participation {
+    grid-area: 2 / 3 / 3 / -1;
+    width: auto;
+    max-width: none;
+    margin: 0 0 0 calc(-1 * var(--player-gap));
+    gap: 4px;
+  }
+
+  .community-ranking-participation > span {
+    height: 4px;
+  }
+}
+
 .community-ranking-card-subline {
   font-family: "Inter Display", Inter, sans-serif;
   font-size: 11px;
@@ -14163,23 +14267,6 @@ h6,
   width: 100%;
   height: 0;
   border-top: 1.5px dashed #ededed;
-}
-
-.community-ranking-score-with-wins {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  color: #5b506e;
-  font: 500 12px/1.2 "Inter Display", Inter, sans-serif;
-  font-variant-numeric: tabular-nums;
-}
-
-.community-ranking-tie-note {
-  margin: 0 20px;
-  color: #5b506e;
-  font: 400 12px/1.35 "Inter Display", Inter, sans-serif;
 }
 
 .community-ranking-games-pill {
@@ -14199,6 +14286,18 @@ h6,
   border: none;
   cursor: pointer;
   font: inherit;
+}
+
+.community-ranking-card--compact .community-ranking-games-pill-button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
+
+.community-ranking-card--compact .community-ranking-games-pill-button:focus-visible::after {
+  outline: 2px solid #7653da;
+  outline-offset: -2px;
 }
 
 .community-ranking-games-pill-button:focus-visible {
@@ -17787,6 +17886,11 @@ h6,
   box-shadow:
     inset 0 0 0 1px rgba(220, 212, 241, 0.9),
     0 10px 20px rgba(95, 72, 173, 0.08);
+}
+
+.community-header-circle-button--image {
+  background: none;
+  box-shadow: none;
 }
 
 .community-header-circle-icon {

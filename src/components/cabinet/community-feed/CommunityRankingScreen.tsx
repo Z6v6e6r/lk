@@ -9,9 +9,12 @@ import {
   type ReactNode,
 } from "react";
 import { TIME_FOR_FRIENDS_LEAGUE_TITLE } from "../../../services/community-rating/timeForFriendsLeague";
+import { leagueMonths, roundLeaguePoints, LEAGUE_TABS, PARTICIPATION_STEPS, participationStatus } from "./communityRankingModel";
 import { getCommunityRatingMonthLabel } from "./useCommunityRatingMonth";
 import type { CommunityRatingPeriod, CommunityRecord } from "../../../utils/communityApi";
 import { CommunityBottomNav } from "./CommunityBottomNav";
+import gameBackIcon from "../../games/schedule/game-schedule-back.svg";
+import { RankingPointsIcon } from "./RankingPointsIcon";
 import { CommunityHeader } from "./CommunityHeader";
 import { CommunitySecondaryNav, type CommunitySecondaryNavItemId } from "./CommunitySecondaryNav";
 import { AvatarImageOrInitials } from "./AvatarImageOrInitials";
@@ -30,6 +33,8 @@ interface CommunityRankingScreenProps {
   activeType: CommunityRankingTypeId;
   activePeriod: CommunityRatingPeriod;
   monthStartTs: number;
+  latestMonthStartTs?: number;
+  onChangeMonth?: (start: number) => void;
   gamesCount: number;
   chatBadgeCount: number;
   isLoading: boolean;
@@ -80,21 +85,14 @@ function formatSignedNumber(value: number) {
   return "0";
 }
 
-function formatUnsignedNumber(value: number) {
-  const formatter = new Intl.NumberFormat("ru-RU", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  });
+const scoreFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
 
-  if (!Number.isFinite(value)) return "0";
-  return formatter.format(value);
-}
-
-function getRowScoreValue(row: CommunityRankingRowModel, activeType: CommunityRankingTypeId) {
+function getRowScoreValue(row: CommunityRankingRowModel, activeType: CommunityRankingTypeId, officialLeague: boolean) {
   if (activeType === "dynamics") return formatSignedNumber(row.ratingDeltaSum);
-  if (activeType === "games") return formatUnsignedNumber(row.gamesScore);
-  if (activeType === "tournaments") return formatUnsignedNumber(row.tournamentScore);
-  return formatUnsignedNumber(row.overallScore);
+  const score = activeType === "games" ? row.gamesScore
+    : activeType === "tournaments" ? row.tournamentScore : row.overallScore;
+  if (!Number.isFinite(score)) return "0";
+  return scoreFormat.format(officialLeague ? roundLeaguePoints(score) : score);
 }
 
 function normalizePhone(value: string | null | undefined) {
@@ -127,28 +125,6 @@ function RankingSearchIcon() {
         strokeWidth="1"
       />
       <path d="M8.75 8.75L6.5625 6.5625" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-const winPlural = new Intl.PluralRules("ru");
-
-function RankingScoreWithWins({ wins, children }: { wins?: number; children: ReactNode }) {
-  if (wins == null) return children;
-  const plural = winPlural.select(wins);
-  const label = plural === "one" ? "победа" : plural === "few" ? "победы" : "побед";
-  return (
-    <div className="community-ranking-score-with-wins">
-      {children}
-      <span>{wins} {label}</span>
-    </div>
-  );
-}
-
-function RankingPointsIcon() {
-  return (
-    <svg width="8" height="10" viewBox="0 0 8 10" fill="none" aria-hidden="true">
-      <path d="M4 1C6.20893 1.00011 8 2.79105 8 5C7.99989 7.20886 6.20886 8.99989 4 9C1.79105 9 0.000113256 7.20893 0 5C0 2.79098 1.79098 1 4 1ZM2.00977 4.26074H2.89355C2.92639 4.26081 2.95822 4.2749 2.98145 4.2998L3.63281 4.99902L2.98145 5.69824C2.95822 5.72315 2.92639 5.73724 2.89355 5.7373H2.00977L1.25391 6.52637H3.15527C3.25401 6.52637 3.34913 6.48406 3.41895 6.40918L4.00684 5.77734L4.5957 6.40918C4.6654 6.48383 4.7599 6.52624 4.8584 6.52637H6.75L6.01465 5.7373H5.12109C5.08818 5.7373 5.05648 5.7232 5.0332 5.69824L4.38086 4.99902L5.0332 4.2998C5.05647 4.27491 5.08822 4.26074 5.12109 4.26074H6.01465L6.75 3.47266H4.8584C4.75982 3.47278 4.66542 3.51507 4.5957 3.58984L4.00684 4.2207L3.41895 3.58984C3.34913 3.51496 3.25401 3.47266 3.15527 3.47266H1.25391L2.00977 4.26074Z" fill="currentColor" />
     </svg>
   );
 }
@@ -220,6 +196,8 @@ export function CommunityRankingScreen({
   activeType,
   activePeriod,
   monthStartTs,
+  latestMonthStartTs,
+  onChangeMonth,
   gamesCount,
   divisions = [],
   officialLeague = false,
@@ -242,6 +220,7 @@ export function CommunityRankingScreen({
 }: CommunityRankingScreenProps) {
   const showOfficialLeague = officialLeague && activeType === "tournaments";
   const ratingPeriodOptions = getRatingPeriodOptions(monthStartTs);
+  const months = leagueMonths(latestMonthStartTs ?? 0);
   const screenRef = useRef<HTMLDivElement | null>(null);
   const [searchValue, setSearchValue] = useState("");
   const [stickyOffsets, setStickyOffsets] = useState({ top: 0, bottom: 88 });
@@ -254,13 +233,6 @@ export function CommunityRankingScreen({
       || (normalizedRowPhone && currentUserPhone && normalizedRowPhone === currentUserPhone),
     );
   }, [currentUserId, currentUserPhone]);
-
-  const handleOpenRatingBreakdown = useCallback((
-    row: CommunityRankingRowModel,
-    source: "avatar" | "score",
-  ) => {
-    onOpenRatingBreakdown?.(row, source);
-  }, [onOpenRatingBreakdown]);
 
   const filteredRows = useMemo(() => {
     if (!normalizedSearchValue) {
@@ -279,7 +251,6 @@ export function CommunityRankingScreen({
     currentUserRowRef,
     stickyPosition,
     isStickyVisible,
-    scrollToCurrentUser,
   } = useStickyCurrentUserRow({
     containerRef: screenRef,
     topOffset: stickyOffsets.top,
@@ -353,12 +324,97 @@ export function CommunityRankingScreen({
     return "neutral";
   };
 
+  function renderCard(row: CommunityRankingRowModel, index: number, sticky = false) {
+    const isCurrentUser = isCurrentUserRow(row);
+    const isLeader = row.rank === 1;
+    const scoreLabel = getRowScoreValue(row, activeType, officialLeague);
+    const showParticipation = monthlyPoints && (activeType === "overall" || activeType === "tournaments");
+    const count = row.monthlyPoints?.results.length ?? 0;
+    const participationLabel = showParticipation
+      ? `, турниров за месяц ${count}, бонус ${row.monthlyPoints?.bonus ?? 0} очков. ${participationStatus(count)}`
+      : "";
+    const dynamicsTone = activeType === "dynamics"
+      ? getDynamicsTone(row.ratingDeltaSum)
+      : null;
+    const isDynamics = activeType === "dynamics";
+    const lastRatingTone = !officialLeague && activeType === "overall"
+      ? getDynamicsTone(row.lastRatingDelta ?? 0)
+      : null;
+
+    return (
+      <article
+        key={`${row.id ?? row.phone ?? row.name}-${row.rank}`}
+        ref={isCurrentUser && !sticky ? currentUserRowRef : undefined}
+        aria-label={isCurrentUser && monthlyPoints ? "Моя позиция" : undefined}
+        className={`community-ranking-card community-ranking-card--compact${isCurrentUser ? " is-current" : ""}${sticky ? " community-ranking-card--sticky-copy" : isCurrentUser && isStickyVisible ? " is-hidden-while-sticky" : ""}`}
+      >
+        <div className={`community-ranking-card-head${showParticipation ? " has-participation" : ""}`}>
+          <div className="community-ranking-card-player">
+            <div className={`community-ranking-rank-badge${isLeader ? " is-leader" : ""}`}>
+              {isLeader ? <RankingLeaderIcon /> : row.rank}
+            </div>
+
+            <div className="community-ranking-avatar community-ranking-avatar--screen">
+              <AvatarImageOrInitials src={row.avatar ?? undefined} name={row.name} imageClassName="community-ranking-avatar-image" />
+            </div>
+
+            <div className="community-ranking-card-copy">
+              <div className="community-ranking-name-row">
+                <span className="community-ranking-name">{row.name}</span>
+                {isCurrentUser && !monthlyPoints && <span className="community-ranking-you">Моя позиция</span>}
+              </div>
+              {showParticipation && (
+                <span className={`community-ranking-participation${count < 4 ? " is-below-bonus" : ""}`} aria-hidden="true">
+                  {PARTICIPATION_STEPS.map(step => (
+                    <span key={step} className={step <= count ? "is-played" : undefined} />
+                  ))}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className={`community-ranking-games-pill community-ranking-games-pill-button${isDynamics ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${dynamicsTone}` : ""}`}
+            aria-label={`Открыть разбор рейтинга игрока ${row.name}, место ${row.rank}, очки ${scoreLabel}${!officialLeague && activeType === "overall" && (row.lastRatingDelta ?? 0) !== 0
+              ? `, последнее изменение рейтинга ${formatSignedNumber(row.lastRatingDelta ?? 0)}`
+              : ""}${participationLabel}`}
+            onClick={() => onOpenRatingBreakdown?.(row, "score")}
+          >
+            {isDynamics ? (
+              dynamicsTone === "positive" ? (
+                <RankingDeltaArrowIcon direction="up" />
+              ) : dynamicsTone === "negative" ? (
+                <RankingDeltaArrowIcon direction="down" />
+              ) : null
+            ) : (
+              monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
+            )}
+            <span className={`community-ranking-games-pill-value${isDynamics ? " community-ranking-games-pill-value--dynamics" : ""}`}>
+              {scoreLabel}
+            </span>
+            {lastRatingTone && lastRatingTone !== "neutral" && (
+              <span
+                className={`community-ranking-last-delta community-ranking-last-delta--${lastRatingTone}`}
+                title={`Последнее изменение рейтинга: ${formatSignedNumber(row.lastRatingDelta ?? 0)}`}
+                aria-hidden="true"
+              >
+                <RankingDeltaArrowIcon direction={lastRatingTone === "positive" ? "up" : "down"} />
+              </span>
+            )}
+          </button>
+        </div>
+        {index < filteredRows.length - 1 && !isCurrentUser && <div className="community-ranking-card-separator" />}
+      </article>
+    );
+  }
+
   return (
     <div ref={screenRef} className="community-feed-screen community-ranking-screen">
       <div className="community-feed-screen-glow" aria-hidden="true" />
 
       <div className="community-ranking-top-stack">
-        <CommunityHeader community={community} onOpenMenu={onOpenMenu} onClose={onClose} />
+        <CommunityHeader community={community} onOpenMenu={onOpenMenu} onClose={onClose} backIconSrc={gameBackIcon} />
 
         <CommunitySecondaryNav activeItem="ranking" onSelect={onSelectSectionNav} />
 
@@ -372,7 +428,22 @@ export function CommunityRankingScreen({
             </label>
           )}
           <div className="community-ranking-filter-bar community-ranking-filter-bar--period" aria-label="Период рейтинга">
-            {ratingPeriodOptions.map((option) => (
+            {ratingPeriodOptions.map((option) => option.id === "month" && onChangeMonth && months.length ? (
+              <select
+                key={option.id}
+                aria-label="Месяц рейтинга"
+                className={`community-ranking-filter-chip community-ranking-month-select${activePeriod === "month" ? " is-active" : ""}`}
+                value={activePeriod === "month" ? monthStartTs : ""}
+                onChange={event => onChangeMonth(Number(event.target.value))}
+              >
+                <option value="" disabled hidden>Месяц</option>
+                {months.map(ts => (
+                  <option key={ts} value={ts}>
+                    {getCommunityRatingMonthLabel(ts)} {new Date(ts + 10800000).getUTCFullYear()}
+                  </option>
+                ))}
+              </select>
+            ) : (
               <button
                 key={option.id}
                 type="button"
@@ -387,7 +458,7 @@ export function CommunityRankingScreen({
           </div>
 
           <div className="community-ranking-filter-bar community-ranking-filter-bar--type" aria-label="Фильтр типа рейтинга">
-            {RATING_TYPE_OPTIONS.map((option) => (
+            {(officialLeague && onChangeMonth ? LEAGUE_TABS : RATING_TYPE_OPTIONS).map((option) => (
               <button
                 key={option.id}
                 type="button"
@@ -395,7 +466,7 @@ export function CommunityRankingScreen({
                 aria-pressed={activeType === option.id}
                 onClick={() => onChangeType(option.id)}
               >
-                {officialLeague && option.id === "tournaments" ? TIME_FOR_FRIENDS_LEAGUE_TITLE : option.label}
+                {officialLeague && !onChangeMonth && option.id === "tournaments" ? TIME_FOR_FRIENDS_LEAGUE_TITLE : option.label}
               </button>
             ))}
           </div>
@@ -440,7 +511,7 @@ export function CommunityRankingScreen({
               <div className="community-loading-note">
                 {monthlyPoints ? "Загружаем очки за месяц…" : showOfficialLeague ? "Загружаем итоги турниров Лиги…" : "Считаем рейтинг игроков по матчам сообщества..."}
               </div>
-            ) : rows.length === 0 ? (
+            ) : error && rows.length === 0 ? null : rows.length === 0 ? (
               <div className="community-empty-note">
                 {monthlyPoints ? "В этом месяце пока нет зачётных результатов." : showOfficialLeague
                   ? "За выбранный период пока нет подтверждённых результатов турниров «Время на друзей»."
@@ -452,89 +523,7 @@ export function CommunityRankingScreen({
               </div>
             ) : (
               <div className="community-ranking-list">
-                {monthlyPoints && filteredRows.some((row, i) => i > 0 && row.overallScore === filteredRows[i - 1].overallScore) && (
-                  <p className="community-ranking-tie-note">При равных очках решают победы в турнирах.</p>
-                )}
-                {filteredRows.map((row, index) => {
-                  const isCurrentUser = isCurrentUserRow(row);
-                  const isLeader = row.rank === 1;
-                  const dynamicsTone = activeType === "dynamics"
-                    ? getDynamicsTone(row.ratingDeltaSum)
-                    : null;
-                  const isDynamics = activeType === "dynamics";
-                  const lastRatingTone = activeType === "overall"
-                    ? getDynamicsTone(row.lastRatingDelta ?? 0)
-                    : null;
-
-                  return (
-                    <article
-                      key={`${row.id ?? row.phone ?? row.name}-${row.rank}`}
-                      ref={isCurrentUser ? currentUserRowRef : undefined}
-                      className={`community-ranking-card community-ranking-card--compact${isCurrentUser ? " is-current" : ""}${isCurrentUser && isStickyVisible ? " is-hidden-while-sticky" : ""}`}
-                    >
-                      <div className="community-ranking-card-head">
-                        <div className="community-ranking-card-player">
-                          <div className={`community-ranking-rank-badge${isLeader ? " is-leader" : ""}`}>
-                            {isLeader ? <RankingLeaderIcon /> : row.rank}
-                          </div>
-
-                          <button
-                            type="button"
-                            className="community-ranking-avatar-button"
-                            aria-label={`Открыть разбор рейтинга игрока ${row.name}`}
-                            onClick={() => handleOpenRatingBreakdown(row, "avatar")}
-                          >
-                            <div className="community-ranking-avatar community-ranking-avatar--screen">
-                              <AvatarImageOrInitials src={row.avatar ?? undefined} name={row.name} imageClassName="community-ranking-avatar-image" />
-                            </div>
-                          </button>
-
-                          <div className="community-ranking-card-copy">
-                            <div className="community-ranking-name-row">
-                              <span className="community-ranking-name">{row.name}</span>
-                              {isCurrentUser && <span className="community-ranking-you">Моя позиция</span>}
-                            {row.monthlyPoints && <span className="community-ranking-you">В зачёте {Math.min(6, row.tournamentsPlayed)} из {row.tournamentsPlayed}</span>}
-                            </div>
-                          </div>
-                        </div>
-
-                        <RankingScoreWithWins wins={row.monthlyPoints?.wins}>
-                          <button
-                            type="button"
-                            className={`community-ranking-games-pill community-ranking-games-pill-button${isDynamics ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${dynamicsTone}` : ""}`}
-                            aria-label={`Открыть разбор рейтинга игрока ${row.name}${activeType === "overall" && (row.lastRatingDelta ?? 0) !== 0
-                              ? `, последнее изменение рейтинга ${formatSignedNumber(row.lastRatingDelta ?? 0)}`
-                              : ""}`}
-                            onClick={() => handleOpenRatingBreakdown(row, "score")}
-                          >
-                            {isDynamics ? (
-                              dynamicsTone === "positive" ? (
-                                <RankingDeltaArrowIcon direction="up" />
-                              ) : dynamicsTone === "negative" ? (
-                                <RankingDeltaArrowIcon direction="down" />
-                              ) : null
-                            ) : (
-                              monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
-                            )}
-                            <span className={`community-ranking-games-pill-value${isDynamics ? " community-ranking-games-pill-value--dynamics" : ""}`}>
-                              {getRowScoreValue(row, activeType)}
-                            </span>
-                            {lastRatingTone && lastRatingTone !== "neutral" && (
-                              <span
-                                className={`community-ranking-last-delta community-ranking-last-delta--${lastRatingTone}`}
-                                title={`Последнее изменение рейтинга: ${formatSignedNumber(row.lastRatingDelta ?? 0)}`}
-                                aria-hidden="true"
-                              >
-                                <RankingDeltaArrowIcon direction={lastRatingTone === "positive" ? "up" : "down"} />
-                              </span>
-                            )}
-                          </button>
-                        </RankingScoreWithWins>
-                      </div>
-                      {index < filteredRows.length - 1 && !isCurrentUser && <div className="community-ranking-card-separator" />}
-                    </article>
-                  );
-                })}
+                {filteredRows.map((row, index) => renderCard(row, index))}
               </div>
             )}
           </section>
@@ -546,91 +535,8 @@ export function CommunityRankingScreen({
           className={`community-ranking-sticky-shell community-ranking-sticky-shell--${stickyPosition}`}
           style={stickyStyle}
         >
-          <div
-            className="community-ranking-sticky-button"
-            onClick={scrollToCurrentUser}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                scrollToCurrentUser();
-              }
-            }}
-            role="button"
-            tabIndex={0}
-            aria-label="Прокрутить к моей позиции в рейтинге"
-          >
-            <article className="community-ranking-card community-ranking-card--compact is-current community-ranking-card--sticky-copy">
-              <div className="community-ranking-card-head">
-                <div className="community-ranking-card-player">
-                  <div className={`community-ranking-rank-badge${currentUserRow.rank === 1 ? " is-leader" : ""}`}>
-                    {currentUserRow.rank === 1 ? <RankingLeaderIcon /> : currentUserRow.rank}
-                  </div>
-
-                  <button
-                    type="button"
-                    className="community-ranking-avatar-button"
-                    aria-label={`Открыть разбор рейтинга игрока ${currentUserRow.name}${activeType === "overall" && (currentUserRow.lastRatingDelta ?? 0) !== 0
-                      ? `, последнее изменение рейтинга ${formatSignedNumber(currentUserRow.lastRatingDelta ?? 0)}`
-                      : ""}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      handleOpenRatingBreakdown(currentUserRow, "avatar");
-                    }}
-                  >
-                    <div className="community-ranking-avatar community-ranking-avatar--screen">
-                      <AvatarImageOrInitials
-                        src={currentUserRow.avatar ?? undefined}
-                        name={currentUserRow.name}
-                        imageClassName="community-ranking-avatar-image"
-                      />
-                    </div>
-                  </button>
-
-                  <div className="community-ranking-card-copy">
-                    <div className="community-ranking-name-row">
-                      <span className="community-ranking-name">{currentUserRow.name}</span>
-                      <span className="community-ranking-you">Моя позиция</span>
-                    </div>
-                  </div>
-                </div>
-
-                <RankingScoreWithWins wins={currentUserRow.monthlyPoints?.wins}>
-                  <button
-                    type="button"
-                    className={`community-ranking-games-pill community-ranking-games-pill-button${activeType === "dynamics"
-                      ? ` community-ranking-games-pill--dynamics community-ranking-games-pill--dynamics-${getDynamicsTone(currentUserRow.ratingDeltaSum)}`
-                      : ""}`}
-                    aria-label={`Открыть разбор рейтинга игрока ${currentUserRow.name}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      handleOpenRatingBreakdown(currentUserRow, "score");
-                    }}
-                  >
-                    {activeType === "dynamics" ? (
-                      currentUserRow.ratingDeltaSum > 0 ? (
-                        <RankingDeltaArrowIcon direction="up" />
-                      ) : currentUserRow.ratingDeltaSum < 0 ? (
-                        <RankingDeltaArrowIcon direction="down" />
-                      ) : null
-                    ) : (
-                      monthlyPoints ? <RankingPointsIcon /> : activeType === "overall" ? <RankingOverallIcon /> : <RankingGamesIcon />
-                    )}
-                    <span className={`community-ranking-games-pill-value${activeType === "dynamics" ? " community-ranking-games-pill-value--dynamics" : ""}`}>
-                      {getRowScoreValue(currentUserRow, activeType)}
-                    </span>
-                    {activeType === "overall" && (currentUserRow.lastRatingDelta ?? 0) !== 0 && (
-                      <span
-                        className={`community-ranking-last-delta community-ranking-last-delta--${getDynamicsTone(currentUserRow.lastRatingDelta ?? 0)}`}
-                        title={`Последнее изменение рейтинга: ${formatSignedNumber(currentUserRow.lastRatingDelta ?? 0)}`}
-                        aria-hidden="true"
-                      >
-                        <RankingDeltaArrowIcon direction={(currentUserRow.lastRatingDelta ?? 0) > 0 ? "up" : "down"} />
-                      </span>
-                    )}
-                  </button>
-                </RankingScoreWithWins>
-              </div>
-            </article>
+          <div className="community-ranking-sticky-button">
+            {renderCard(currentUserRow, 0, true)}
           </div>
         </div>
       )}

@@ -1660,9 +1660,13 @@ export function serializeAmericanoRounds(rounds: AmericanoLabRound[]): Americano
   }));
 }
 
+export type AmericanoStandingsRound = Pick<AmericanoLabRound, "id" | "byes"> & {
+  matches: Pick<AmericanoLabMatch, "pair1" | "pair2" | "score1" | "score2">[];
+};
+
 export function buildAmericanoStandings(
   participants: AmericanoLabParticipant[],
-  rounds: AmericanoLabRound[],
+  rounds: AmericanoStandingsRound[],
   serverTotals?: Record<string, AmericanoServerTotal> | null,
   options?: {
     byePolicyMode?: "round_average_points" | "zero_points";
