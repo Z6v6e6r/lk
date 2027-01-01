@@ -49,7 +49,7 @@ export function addCommunityRosterWrites(input) {
 
 const STATION_BARRIER = `
 // STATION_LIFETIME_ROSTER_V1
-if (preimage.communityType === 'STATION' && (preimage.stationMembershipLifetime !== undefined || (typeof env !== 'undefined' && env.get('LK_STATION_MEMBERSHIP_LIFETIME_ENABLED') === 'true'))) {
+if (preimage.stationMembershipLifetime?.chatType || preimage.communityType === 'STATION' && (preimage.stationMembershipLifetime !== undefined || (typeof env !== 'undefined' && env.get('LK_STATION_MEMBERSHIP_LIFETIME_ENABLED') === 'true'))) {
   const owner = (() => { ${stationLifetimeRuntimeSource()}\nreturn {smFence,smRosterTransition,smIdentity}; })();
   const ctx = msg._communityMemberManage;
   // Legacy target resolution also accepts normalized phone. Bind the epoch to the
@@ -61,15 +61,22 @@ if (preimage.communityType === 'STATION' && (preimage.stationMembershipLifetime 
     if (removed.length !== 1 || !owner.smIdentity(removed[0])) throw new Error('STATION_REMOVED_TARGET_AMBIGUOUS');
     targetId = owner.smIdentity(removed[0]);
   }
+  if (ctx && ['UNBAN', 'APPROVE'].includes(ctx.action)) {
+    const field = ctx.action === 'UNBAN' ? 'bannedMembers' : 'pendingMembers';
+    const remaining = new Set((write.payload.$set[field] ?? []).map(owner.smIdentity));
+    const removed = (preimage[field] ?? []).filter(row => !remaining.has(owner.smIdentity(row)));
+    if (removed.length !== 1 || !owner.smIdentity(removed[0])) throw new Error('STATION_RESTORED_TARGET_AMBIGUOUS');
+    targetId = owner.smIdentity(removed[0]);
+  }
   const next = owner.smRosterTransition(preimage, write.payload.$set.members, ctx?.action,
     targetId, msg._verifiedCommunityActor?.id);
   Object.assign(write.query, owner.smFence(preimage));
   if (next !== undefined) write.payload.$set.stationMembershipLifetime = next;
 }
 `;
-const EVENT_BARRIER = String.raw`
+export const EVENT_BARRIER = String.raw`
 const preimage = msg._communityPolicyPreimage;
-if (!Array.isArray(outcome) || (!outcome[0] && !(preimage?.communityType === 'EVENT' && msg._eventEntry && outcome[4]?.statusCode === 200)) || !['STATION','CORPORATE','LEAGUE','EVENT'].includes(preimage?.communityType)) return outcome;
+if (!preimage || !Array.isArray(outcome) || (!outcome[0] && !(preimage.communityType === 'EVENT' && msg._eventEntry && outcome[4]?.statusCode === 200))) return outcome;
 // EVENT_REGISTRATION_COMMIT_V2
 if (preimage.communityType === 'EVENT') {
   outcome[5] = null;
@@ -85,6 +92,7 @@ if (preimage.communityType === 'EVENT') {
 }
 const write = outcome[0];
 if (!write.payload?.$set || !write.query || !write.query.id || write.query.id !== preimage.id) throw new Error('COMMUNITY_ROSTER_PREIMAGE_REQUIRED');
+if (preimage.stationMembershipLifetime === undefined) write.query.stationMembershipLifetime = { $exists: false };
 if (preimage.communityType === 'EVENT') {
   if (preimage.eventRosterRevision !== undefined && (!Number.isSafeInteger(preimage.eventRosterRevision) || preimage.eventRosterRevision < 0 || preimage.eventRosterRevision >= Number.MAX_SAFE_INTEGER)) throw new Error('EVENT_ROSTER_REVISION_INVALID');
   // Every EVENT roster writer (LK + CUP) increments this numeric fence.
@@ -92,8 +100,8 @@ if (preimage.communityType === 'EVENT') {
   write.query.eventRosterRevision = Object.prototype.hasOwnProperty.call(preimage,'eventRosterRevision') ? preimage.eventRosterRevision : {$exists:false};
   write.payload.$set.eventRosterRevision = (preimage.eventRosterRevision || 0) + 1;
 } else for (const field of ['members','pendingMembers','bannedMembers']) write.query[field] = Object.prototype.hasOwnProperty.call(preimage, field) ? preimage[field] : { $exists: false };
-write.query.communityType = preimage.communityType;
-write.query.typeSettingsRevision = preimage.typeSettingsRevision;
+write.query.communityType = preimage.communityType === undefined ? {$exists:false} : preimage.communityType;
+write.query.typeSettingsRevision = preimage.typeSettingsRevision === undefined ? {$exists:false} : preimage.typeSettingsRevision;
 const allowed = ['members','pendingMembers','bannedMembers','memberCount','membersCount','pendingCount','updatedAt'];
 if (preimage.communityType === 'EVENT') allowed.push('eventEntries', 'eventEntriesRevision', 'eventRosterRevision');
 if (Object.keys(write.payload.$set).some(key => !allowed.includes(key))) throw new Error('COMMUNITY_ROSTER_WRITE_SCOPE_DRIFT');

@@ -69,6 +69,7 @@ msg.payload=[msg.payload,{limit:2,maxTimeMS:HISTORY_MAX_TIME_MS}];
 return [msg,null,null];
 `;
   query.func=runtime+'\n'+errorSource+'\nconst originalCommunityRows=msg.payload;\nconst originalResult=(function(){\n'+originalQuery+'\n}).call(this);\n'+String.raw`
+if (!msg._stationHistoryRequest && Array.isArray(originalCommunityRows) && originalCommunityRows.some(c=>c?.stationMembershipLifetime?.chatType) && (originalCommunityRows.length!==1 || !historyActorAllowed(originalCommunityRows[0],msg._verifiedCommunityActor))) return [null,historyError(403,'HISTORY_ACCESS_DENIED'),null,null];
 if (!msg._stationHistoryRequest) {if(originalResult?.[0]&&msg.payload&&typeof msg.payload==='object')msg.payload.recordType={$ne:'READ_COMMAND'};return originalResult;}
 if (!originalResult?.[0]) return [null,historyError([401,403,404,503].includes(msg.statusCode)?msg.statusCode:403,'HISTORY_ACCESS_DENIED'),null,null];
 if (!Array.isArray(originalCommunityRows) || originalCommunityRows.length !== 1 || originalCommunityRows[0].id !== msg._stationHistoryRequest.communityId || !historyActorAllowed(originalCommunityRows[0],msg._verifiedCommunityActor)) return [null,historyError(403,'HISTORY_ACCESS_DENIED'),null,null];
@@ -110,7 +111,12 @@ try {
   if(context.snapshot&&!streamSnapshotUnchanged(context.snapshot,msg.payload[0],msg._verifiedCommunityActor))return [null,null,historyError(503,'HISTORY_UNAVAILABLE')];
   const authorized=`+finalAcl+String.raw`;
   if(!authorized?.[0])return [null,null,historyError(403,'HISTORY_ACCESS_DENIED')];
-  const page=context.page;delete msg._stationHistory;delete msg._stationHistoryRequest;delete msg.error;
+  const page=context.page;
+  for(const row of page.messages){
+    delete row.authorPhone;
+    if(/^phone:|^\+?\d{10,15}$/i.test(row.authorId||''))delete row.authorId;
+  }
+  delete msg._stationHistory;delete msg._stationHistoryRequest;delete msg.error;
   msg.statusCode=200;msg.headers={'Content-Type':'application/json','Cache-Control':'no-store'};msg.payload=page;return [null,null,msg];
 } catch {return [null,null,historyError(503,'HISTORY_UNAVAILABLE')];}
 `;
@@ -133,7 +139,7 @@ delete msg._stationSummaries;
 const body=msg.payload,actor=msg._verifiedCommunityActor;
 if(!actor?.id||msg._communityPolicyAuthFailure)return [null,summaryError(msg._communityPolicyAuthFailure==='INVALID'?401:msg._communityPolicyAuthFailure==='UNAVAILABLE'?503:403,'HISTORY_ACCESS_DENIED')];
 if(msg.req?.headers?.['x-padlhub-community-stream-contract']!=='station-stream.v1'||Object.keys(msg.req?.query||{}).length||!smKeys(body,['communityIds'])||!Array.isArray(body.communityIds)||body.communityIds.length<1||body.communityIds.length>50||body.communityIds.some(id=>!smId(id)||/[\r\n]/.test(id))||new Set(body.communityIds).size!==body.communityIds.length)return [null,summaryError(400,'HISTORY_REQUEST_INVALID')];
-msg._stationSummaries={communityIds:body.communityIds.slice(),stage:'initial'};
+msg._stationSummaries={communityIds:body.communityIds.slice(),stage:'initial',preview:msg.req?.headers?.['x-padlhub-community-preview']==='v1'};
 msg.payload=[{id:{$in:body.communityIds}},{limit:51,maxTimeMS:3000}];return [msg,null];
 `;
   const summaryRouter=runtime+'\n'+summaryError+'\nconst authorizeCommunity=(community)=>{const check={req:{method:"GET"},payload:[community],_verifiedCommunityActor:msg._verifiedCommunityActor,_communityChat:{communityId:community.id,clientId:msg._verifiedCommunityActor.id,phone:null}};return Boolean((function(msg){\n'+originalQuery+'\n})(check)?.[0]);};\n'+String.raw`
@@ -147,14 +153,16 @@ try{
   const items=rows.map(c=>streamSummaryClassification(c,msg._verifiedCommunityActor,true));
   if(context.stage==='final'){
    if(!smEqual(proof,context.proof))return [null,null,summaryError(503,'HISTORY_UNAVAILABLE')];
-   const output=items.map(item=>item.availability==='AVAILABLE'?{...item,unreadCount:context.counts[item.communityId]}:item);
+   const output=items.map(item=>item.availability==='AVAILABLE'?{...item,unreadCount:context.counts[item.communityId],...(context.previews && Object.hasOwn(context.previews,item.communityId)?{lastMessage:context.previews[item.communityId]}:{})}:item);
    delete msg._stationSummaries;msg.statusCode=200;msg.headers={'Content-Type':'application/json','Cache-Control':'no-store'};msg.payload={contractVersion:1,contract:'station-stream-summaries',items:output};return [null,null,msg];
   }
   context.proof=proof;context.snapshots=rows.filter(c=>items.find(i=>i.communityId===c.id).availability==='AVAILABLE').map(c=>streamHistorySnapshot(c,msg._verifiedCommunityActor));
-  context.stage='count';msg.payload=streamUnreadArguments(context.snapshots,msg._verifiedCommunityActor.id);return [null,msg,null];
+  context.stage='count';msg.payload=(context.preview?streamOverviewArguments:streamUnreadArguments)(context.snapshots,msg._verifiedCommunityActor.id);return [null,msg,null];
  }
  if(context.stage!=='count')throw Error('HISTORY_UNAVAILABLE');
- context.counts=Object.fromEntries(streamUnreadCounts(context.snapshots,msg.payload));context.stage='final';
+ if(context.preview)Object.assign(context,streamOverviewRows(context.snapshots,msg.payload));
+ else context.counts=Object.fromEntries(streamUnreadCounts(context.snapshots,msg.payload));
+ context.stage='final';
  msg.payload=[{id:{$in:context.communityIds}},{limit:51,maxTimeMS:3000}];return [msg,null,null];
 }catch(error){return [null,null,summaryError(error?.message==='HISTORY_ACCESS_DENIED'?403:503,error?.message==='HISTORY_ACCESS_DENIED'?'HISTORY_ACCESS_DENIED':'HISTORY_UNAVAILABLE')];}
 `;

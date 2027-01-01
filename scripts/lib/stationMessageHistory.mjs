@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { smPlayer, smIdentity } from './stationMembershipLifetime.mjs';
+import { smChatOwner, smPlayer, smIdentity } from './stationMembershipLifetime.mjs';
 
 // Read-only STATION history. No candidate, outbox, event or receipt writes.
 export const HISTORY_LEGACY_LIMIT = 2000;
@@ -11,7 +11,7 @@ const shTime = value => Number.isSafeInteger(value) && value > 0 && value <= 8_6
 
 export function historyActorAllowed(community, actor) {
   try {
-    return typeof actor?.id === 'string' && community?.communityType === 'STATION' && community.archived !== true &&
+    return typeof actor?.id === 'string' && smChatOwner(community) && community.archived !== true &&
       smPlayer(community, actor.id).state === 'ACTIVE' && Array.isArray(community.members) &&
       community.members.some(member => smIdentity(member) === actor.id && (!member.status || member.status === 'ACTIVE')) &&
       !(Array.isArray(community.bannedMembers) && community.bannedMembers.some(member => !smIdentity(member) || smIdentity(member) === actor.id));

@@ -193,7 +193,7 @@ if (msg._verifiedCommunityActor?.id) {
     if (responseIndex < 0) throw new Error('COMMUNITY_AUTH_RESPONSE_WIRE_NOT_PROVEN: ' + node.id);
     const outputs = Number(node.outputs) || node.wires.length;
     const guard = `\n// COMMUNITY_TYPED_ACCESS_GUARD
-msg._typedCommunity = ['STATION','CORPORATE','LEAGUE','EVENT'].includes(${target}?.communityType);
+msg._typedCommunity = ['STATION','CORPORATE','LEAGUE','EVENT'].includes(${target}?.communityType) || Boolean(${target}?.stationMembershipLifetime?.chatType);
 const policyAuthFailure = msg._communityPolicyAuthFailure;
 delete msg._communityPolicyAuthFailure;
 if (msg._typedCommunity && (policyAuthFailure || (!msg._verifiedCommunityActor && (String(msg.req?.method || 'GET').toUpperCase() !== 'GET' || String(${target}?.visibility || '').toUpperCase() === 'CLOSED')))) {
@@ -211,7 +211,7 @@ if (msg._typedCommunity && msg._verifiedCommunityActor) {
     if (key !== '_communityMemberManage' && Object.prototype.hasOwnProperty.call(context, 'member')) context.member = buildMember(msg._verifiedCommunityActor, 'MEMBER');
   }
 }
-if (msg._typedCommunity && String(msg.req?.method || 'GET').toUpperCase() !== 'GET') msg._communityPolicyPreimage = ${target};
+if (String(msg.req?.method || 'GET').toUpperCase() !== 'GET') msg._communityPolicyPreimage = ${target};
 `;
     // Join computes a local member before the old guard anchor; defer that computation
     // until the prepared context has been bound to the verified typed caller.
