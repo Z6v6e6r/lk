@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { ORBIT_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
+import { orbitEventInstanceIds } from '../../src/utils/groupSubscriptionDiscount.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { registrationReadFailed, registeredEvent, eventTariffs, rejectEventCheckout, fullEvent, fullEventPrice, guestEventPrice, ordinaryTariff, ordinaryQuote, tournamentOffers } from '../../src/components/booking-matrix/nativeQuote.ts';
@@ -34,6 +36,21 @@ const tournamentInput = {
   products: [tariff], owned: [], discounts: [tournamentQuote], ownerKey: 'player', eventKey: 'tour',
   startsAt: tournamentQuote.startsAt, durationMinutes: 120, compare: true, register: async () => {},
 };
+
+test('Orbit never reappears as an unpriced visit, including when Viva withdraws permission', () => {
+  const orbit = { ...tournamentQuote, subscriptionId: 'orbit-1', subscriptionName: 'Орбита',
+    appliedSubscriptionProductId: ORBIT_PRODUCT_ID, freeMinutes: 60, paidMinutes: 60, amountMinor: 30638 };
+  const denied = { ...orbit, subscriptionId: 'orbit-2', status: 'UNAVAILABLE' as const, amountMinor: null };
+  const ids = orbitEventInstanceIds([orbit, denied, tournamentQuote]);
+  assert.deepEqual([...ids], ['orbit-1', 'orbit-2']);
+  assert.deepEqual([...orbitEventInstanceIds([], [pass,
+    { id: 'orbit-3', raw: { product: { id: ORBIT_PRODUCT_ID } } }])], ['orbit-3']);
+  const panel = tournamentPayment({ ...tournamentInput, discounts: [orbit], compare: false });
+  assert.ok(panel);
+  const choice = panel.quote.options.find(item => item.kind === 'subscription');
+  assert.equal(choice?.amount, 306.38);
+  assert.equal(choice?.paidMinutes, 60);
+});
 
 test('tournament method picker retains exact quotes and separates a zero-price storefront link from booking', async () => {
   const submitted: TournamentVivaProduct[] = [];

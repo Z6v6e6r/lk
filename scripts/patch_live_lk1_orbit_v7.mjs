@@ -54,11 +54,26 @@ ${dayFallback}`);
         ));
       if (!orbitEventAllowed) {`);
   }
+  next = patchOrbitVisitRecovery(next);
+  const guard = `  if (managedExternalEventTypeId(exercise) !== "${gameType}" || exercise.maxClientsCount !== 4) {`;
+  next = replaceOnce(next, guard, `  const eventType = managedExternalEventTypeId(exercise);
+  const orbitCategory = resolveCategory(exercise);
+  const orbitEventAllowed = orbitCategory === "open_game"
+    ? eventType === "${gameType}" && exercise.maxClientsCount === 4
+    : lk1OrbitV7Enabled() && lk1OrbitV7Allows(orbitCategory, eventType);
+  if (!orbitEventAllowed) {`);
+  return replaceOnce(next,
+    '«Орбита» действует на открытые игры на четверых на станциях абонемента.',
+    'Эта запись не входит в условия «Орбиты» для выбранной станции.');
+}
+
+export function patchOrbitVisitRecovery(source) {
   const sourceProof = fs.readFileSync(new URL('./lib/lk1UnpaidBookingCancellation.mjs', import.meta.url), 'utf8');
   const sections = sourceProof.split(/^\/\/ (?:BEGIN|END) Orbit visit-return contract.*$/m);
   assert.equal(sections.length, 3, 'Orbit visit-return contract drift');
-  next = sections[1].replace(/^export /gm, '') + next;
-  const releaseCheck = '  if (!released && !lk1SeatReleasedOperation(owner) && !lk1ReconciledVerified(ctx, owner)) {';
+  let next = sections[1].replace(/^export /gm, '') + source;
+  const releaseCheck = '  if (!released && ' + (source.includes('!lk1PreDispatchReleaseId(owner) && !lk1SeatReleasedOperation(owner)')
+    ? '!lk1PreDispatchReleaseId(owner) && ' : '') + '!lk1SeatReleasedOperation(owner) && !lk1ReconciledVerified(ctx, owner)) {';
   next = replaceOnce(next, releaseCheck,
     releaseCheck.replace('!released', '!released && !lk1OrbitVisitReturnVerified(owner)'));
   const rejoin = 'lk1FreeReturnedOperation(operation) || lk1SeatReleasedOperation(operation) || lk1LegacyVerified(ctx, operation)';
@@ -74,16 +89,7 @@ ${dayFallback}`);
     $or: [{ kind: 'LK1_FREE_CANCEL_JOB_V1', phase: { $in: lk1FreePending } },
       { 'lk1.rule.productId': LK1_ORBIT_V7_PRODUCT_ID, phase: 'ORBIT_VISIT_RETURN_ACTIVE' }],
   });`);
-  const guard = `  if (managedExternalEventTypeId(exercise) !== "${gameType}" || exercise.maxClientsCount !== 4) {`;
-  next = replaceOnce(next, guard, `  const eventType = managedExternalEventTypeId(exercise);
-  const orbitCategory = resolveCategory(exercise);
-  const orbitEventAllowed = orbitCategory === "open_game"
-    ? eventType === "${gameType}" && exercise.maxClientsCount === 4
-    : lk1OrbitV7Enabled() && lk1OrbitV7Allows(orbitCategory, eventType);
-  if (!orbitEventAllowed) {`);
-  return replaceOnce(next,
-    '«Орбита» действует на открытые игры на четверых на станциях абонемента.',
-    'Эта запись не входит в условия «Орбиты» для выбранной станции.');
+  return next;
 }
 
 export function patchOrbitV7Evaluator(source) {
@@ -102,7 +108,12 @@ export function patchOrbitV7Evaluator(source) {
       block("EVENT_NOT_INCLUDED", "Формат записи не входит в условия Орбиты");
       return { selectedRule: null, surchargeMinor: 0, category };
     }
-    const used = usage?.usedOrReservedFreeMinutesToday;
+${orbitBenefitSource()}
+  } else if (category === "GAME") {`);
+}
+
+export function orbitBenefitSource() {
+  return `    const used = usage?.usedOrReservedFreeMinutesToday;
     const day = moscowLocalDate(target?.startsAt);
     if (!Number.isSafeInteger(used) || used < 0 || !day || usage?.dailyBucketLocalDate !== day) {
       block("USAGE_SNAPSHOT_BUCKET_MISMATCH", "Бесплатные минуты на дату записи не подтверждены");
@@ -122,8 +133,7 @@ export function patchOrbitV7Evaluator(source) {
     if (paidOverageMinutes === 0) selectedRule = { ruleId, kind: "FREE_ENTITLEMENT" };
     else if (freeMinutes === 0) selectedRule = { ruleId, kind: "PERCENT_DISCOUNT", percentage };
     else selectedRule = { ruleId, kind: "PARTIAL_PRICE_PERCENT_DISCOUNT",
-      partialPrice: { numerator: paidOverageMinutes, denominator: duration }, percentage };
-  } else if (category === "GAME") {`);
+      partialPrice: { numerator: paidOverageMinutes, denominator: duration }, percentage };`;
 }
 
 const reviewed = {

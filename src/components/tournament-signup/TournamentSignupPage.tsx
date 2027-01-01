@@ -67,6 +67,7 @@ import {
   matchTournamentSubscriptionDiscount,
   type TournamentSubscriptionDiscountQuote,
 } from "../../utils/tournamentSubscriptionDiscount";
+import { isPartialSubscriptionEventDiscountQuote, orbitEventInstanceIds } from "../../utils/groupSubscriptionDiscount";
 import { findTournamentSkinPriceLabel } from "../../utils/tournamentCustomPricing";
 import {
   buildTournamentPromoOnlyOfferFromProducts,
@@ -1109,10 +1110,13 @@ export default function TournamentSignupPage({
   const oneTimeOnly = oneTimeTournamentDirection(checkout?.exercise, checkoutTournament);
   const discountPending = Boolean(!oneTimeOnly && isAuthenticated && checkout?.profile && !checkout.customPricing
     && (discountLoading || discountResolvedFor !== discountContextKey));
-  const currentDiscountQuotes = useMemo(
+  const currentQuotes = useMemo(
     () => !oneTimeOnly && discountResolvedFor === discountContextKey ? discountQuotes : [],
     [oneTimeOnly, discountResolvedFor, discountContextKey, discountQuotes],
   );
+  const currentDiscountQuotes = useMemo(() => currentQuotes.filter(row => row.status === "AVAILABLE"), [currentQuotes]);
+  const orbitIds = orbitEventInstanceIds(currentQuotes, checkout?.clientSubscriptions);
+  const visitOptions = checkout?.clientSubscriptions.filter(product => !orbitIds.has(product.id)) ?? [];
 
   useEffect(() => {
     checkoutRequestIdRef.current += 1;
@@ -1168,7 +1172,8 @@ export default function TournamentSignupPage({
         return;
       }
       const quotes = result.data?.quotes;
-      if (result.error || !Array.isArray(quotes) || new Set(quotes.map(q => q?.subscriptionId)).size !== quotes.length) {
+      if (result.error || !Array.isArray(quotes) || quotes.some(q => !q || !["AVAILABLE", "LIMIT_USED", "UNAVAILABLE"].includes(q.status))
+        || new Set(quotes.map(q => q.subscriptionId)).size !== quotes.length) {
         setDiscountError(result.error?.status === 202 ? result.error.message : "Не удалось проверить скидку по подписке. Обновите варианты записи.");
       } else {
         const available = quotes.filter(q => q?.status === "AVAILABLE");
@@ -1177,7 +1182,7 @@ export default function TournamentSignupPage({
           || !checkout.oneTimes.some(product => matchTournamentSubscriptionDiscount([q], product)))) {
           setDiscountError("Не удалось подтвердить стоимость по подписке. Обновите варианты записи.");
         } else {
-          setDiscountQuotes(available);
+          setDiscountQuotes(quotes);
           // A filtered event catalog alone cannot establish that the player has no plan.
           const compareEmpty = MATRIX_TOURNAMENT && "emptyTournamentPreview" in result && result.emptyTournamentPreview && !quotes.length
             && !checkout.clientSubscriptions.length && !checkout.purchasedProducts.length;
@@ -2267,7 +2272,7 @@ export default function TournamentSignupPage({
       durationMinutes: (Date.parse(selectedTournament.endsAt || "") - Date.parse(selectedTournament.startsAt || "")) / 60000,
       eventDetails: { date: selectedTournament.date, time: detailTimeLabel, station: detailStationLabel,
         location: [detailStationLabel, selectedTournament.address].filter(Boolean).join(" · ") },
-      products: eventTariffs(checkout, selectedExerciseId, purchasableSubscriptionProducts), owned: checkout.clientSubscriptions, disabled: actionLoading,
+      products: eventTariffs(checkout, selectedExerciseId, purchasableSubscriptionProducts), owned: visitOptions, disabled: actionLoading,
       discounts: currentDiscountQuotes, startsAt: String(checkout.exercise.timeFrom || checkout.exercise.startsAt || ''),
       catalogue: currentDiscountQuotes.length > 0 && tournamentPasses.length > 0 ? (
         <details className="tournament-signup-payment-group">
@@ -2709,9 +2714,9 @@ export default function TournamentSignupPage({
                                 {actionLoading ? "Подтверждаем запись…" : "Записаться без оплаты"}
                               </button>
                             )}
-                            {checkout.clientSubscriptions.length > 0 && (
+                            {visitOptions.length > 0 && (
                               <div className="tournament-signup-payment-group">
-                                {checkout.clientSubscriptions.map((product) => {
+                                {visitOptions.map((product) => {
                                   const productKey = `${product.source}:${product.id}`;
                                   const isConfirming = confirmingSubscriptionProductKey === productKey;
                                   const residentDayQuote = product.residentDayQuote;
@@ -2807,7 +2812,8 @@ export default function TournamentSignupPage({
                                       >
                                         {reduced ? <>
                                           <span className="event-discount-copy">
-                                            <span>Ваша скидка {discount.discountPercent}%</span>
+                                            <span>{isPartialSubscriptionEventDiscountQuote(discount)
+                                              ? `Доплата за ${discount.paidMinutes} мин` : `Ваша скидка ${discount.discountPercent}%`}</span>
                                             <small>{discount.subscriptionName}</small>
                                           </span>
                                           <span className="event-discount-prices">
