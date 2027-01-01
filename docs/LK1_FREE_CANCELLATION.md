@@ -91,3 +91,36 @@ closures and return proof mismatches. Stop rollout on graph or worker drift,
 a second dispatch, a changed unrelated consumption or missing return proof.
 Keep pending intents on read-only reconciliation. Never replay a declined
 request or use an older worker to resolve an in-flight gap proof.
+
+## Cancellation with older operations on the same subscription
+
+The LK1 booking owner handles an explicit `cancel-free` on
+`POST /lk/subscription-bookings` for one zero-money visit. Only the requested
+booking can be cancelled. Previous declines stay terminal.
+
+* A local service-token failure before dispatch may include an exact
+  schema-1 tournament admission. Require PRE_DISPATCH and the same request,
+  actor, event and subscription. No other provider failure gains this exception.
+* A different day's PENDING_CONFIRMATION may already represent a consumed
+  visit. Require one aged acceptance with an unambiguous upstream booking ID.
+  The supported shapes are an admitted tournament past its confirmation
+  window and a historical attended legacy game without a transaction intent,
+  checkout or visit job. Leave the other operation and its guard unchanged.
+* Under the existing subscription lock, read the complete active subscription
+  twice. Require matching visit bindings, active flags, dates and balance.
+  Recheck the local ledger before the existing CANCEL_INTENT compare-and-set.
+  A competing write, missing evidence or conflicting identity stops dispatch.
+  After dispatch, including worker recovery, require one additional visit,
+  the target gone and unchanged other visits including time and attendance.
+  If uncertain, reconcile by reading only. Never infer a refund from a seat release.
+
+For the 11-output router use the verified private workspace with
+`scripts/prepare_lk1_exhausted_prepared_cancel.mjs`. Its candidate and contract
+change only `func` of `lk_subscription_booking_router_20260804`. Build the paired
+worker from a clean checkout with `build_bundle.mjs <new-private-output> --visit-cancel-147`
+under `scripts/lk1_unpaid_cancel_service/`. Compare the compact disk and router
+hashes against the worker pins. The frozen deployed_147 protocol preserves
+prior bundle profiles. Stop the old worker before switching the graph under
+the reviewed release lock. Start the paired worker only after proving the new
+graph on disk and in the active runtime. On drift hold dispatch, preserve
+pending return evidence and use the compatible read-only recovery path.
