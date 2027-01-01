@@ -5,6 +5,9 @@ export const SM_VERSION = 1;
 export const SM_FLAG = 'LK_STATION_MEMBERSHIP_LIFETIME_ENABLED';
 export const smObject = x => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
 export const smId = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(x);
+// Legacy community slugs may include Russian letters. Keep player and station IDs ASCII.
+// Use the exact slug for lookup, fencing and request hashes, without case folding.
+export const smChatCommunityId = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9А-Яа-яЁё._:-]{0,199}$/.test(x);
 export const smUuid = x => typeof x === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(x);
 export const smDigest = x => typeof x === 'string' && /^sha256:[a-f0-9]{64}$/.test(x);
 export const smKeys = (x, keys) => smObject(x) && Object.keys(x).sort().join(',') === [...keys].sort().join(',');
@@ -47,23 +50,42 @@ export function smNewReadPosition(community) {
   const stream = smStream(community);
   return stream ? { streamId: stream.streamId, baselineSequence: stream.publishedSequence, readThroughSequence: stream.publishedSequence } : undefined;
 }
+// A legacy community can share a chat only after an explicit whole-document
+// adoption. A type edit must never turn a station into a group, or vice versa.
+export function smChatType(c) {
+  const type = c.communityType === undefined ? 'FRIENDS' : c.communityType;
+  return ['FRIENDS', 'CORPORATE', 'LEAGUE', 'EVENT'].includes(type) ? type : null;
+}
+export function smChatOwner(c) {
+  const binding = c?.stationMembershipLifetime?.chatType;
+  if (c?.communityType === 'STATION') return binding === undefined;
+  return Boolean(c && binding && binding === smChatType(c) && smStream(c));
+}
+export function smChatFence(c) {
+  return Object.fromEntries(['communityType', 'typeSettingsRevision'].map(key =>
+    [key, c[key] === undefined ? { $exists: false } : c[key]]));
+}
 export function smLifetime(community) {
   const value = community.stationMembershipLifetime;
   const stream = smStream(community);
   if (value === undefined && !stream) return { version: 1, revision: 0, players: [] };
-  if (!smKeys(value, stream ? ['version', 'revision', 'players', 'streamId'] : ['version', 'revision', 'players']) || value.version !== (stream ? 2 : 1) || (stream && value.streamId !== stream.streamId) ||
+  const keys = stream ? ['version', 'revision', 'players', 'streamId'] : ['version', 'revision', 'players'];
+  if (value?.chatType !== undefined) keys.push('chatType');
+  if ((stream || value?.chatType !== undefined) && !smChatOwner(community)) throw Error('STATION_LIFETIME_TYPE_INVALID');
+  if (!smKeys(value, keys) || value.version !== (stream ? 2 : 1) || (stream && value.streamId !== stream.streamId) ||
     !Number.isSafeInteger(value.revision) || value.revision < 0 || value.revision >= Number.MAX_SAFE_INTEGER ||
     !Array.isArray(value.players)) throw Error('STATION_LIFETIME_INVALID');
-  const seen = new Set();
+  const seen = new Set(), activeIds = new Set();
   for (const row of value.players) {
     if (!smObject(row) || !smId(row.playerId) || seen.has(row.playerId) ||
       !Number.isSafeInteger(row.epoch) || row.epoch < 0 || row.epoch >= Number.MAX_SAFE_INTEGER ||
       !['ACTIVE', 'LEFT', 'REMOVED', 'BANNED'].includes(row.state) ||
       (row.canonicalUserId !== undefined && !smUuid(row.canonicalUserId))) throw Error('STATION_LIFETIME_INVALID');
     if (stream && row.state === 'ACTIVE') smReadPosition(community, row);
+    if (row.state === 'ACTIVE') activeIds.add(row.playerId);
     seen.add(row.playerId);
   }
-  if (stream && smRows(community.members).some(m => !smIdentity(m) || !value.players.some(p => p.playerId === smIdentity(m) && p.state === 'ACTIVE'))) throw Error('STATION_STREAM_MEMBER_INVALID');
+  if (stream && smRows(community.members).some(m => !smIdentity(m) || !activeIds.has(smIdentity(m)))) throw Error('STATION_STREAM_MEMBER_INVALID');
   return value;
 }
 export function smPlayer(community, playerId) {
@@ -73,7 +95,8 @@ export function smFence(community) {
   const lifetime = smLifetime(community);
   return community.stationMembershipLifetime === undefined
     ? { stationMembershipLifetime: { $exists: false } }
-    : { 'stationMembershipLifetime.version': lifetime.version, 'stationMembershipLifetime.revision': lifetime.revision, ...(lifetime.version === 2 ? { communityMessageOutbox: community.communityMessageOutbox } : {}) };
+    : { 'stationMembershipLifetime.version': lifetime.version, 'stationMembershipLifetime.revision': lifetime.revision, ...(lifetime.version === 2 ? { communityMessageOutbox: community.communityMessageOutbox,
+      ...(lifetime.chatType ? { 'stationMembershipLifetime.chatType': lifetime.chatType, ...smChatFence(community) } : {}) } : {}) };
 }
 export function smTransition(community, playerId, state) {
   if (!smId(playerId) || !['ACTIVE', 'LEFT', 'REMOVED', 'BANNED'].includes(state)) throw Error('STATION_TRANSITION_INVALID');

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { smPlayer, smIdentity } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatOwner, smPlayer, smIdentity } from './stationMembershipLifetime.mjs';
 
 // Read-only STATION history. No candidate, outbox, event or receipt writes.
 export const HISTORY_LEGACY_LIMIT = 2000;
@@ -11,7 +11,7 @@ const shTime = value => Number.isSafeInteger(value) && value > 0 && value <= 8_6
 
 export function historyActorAllowed(community, actor) {
   try {
-    return typeof actor?.id === 'string' && community?.communityType === 'STATION' && community.archived !== true &&
+    return typeof actor?.id === 'string' && smChatOwner(community) && community.archived !== true &&
       smPlayer(community, actor.id).state === 'ACTIVE' && Array.isArray(community.members) &&
       community.members.some(member => smIdentity(member) === actor.id && (!member.status || member.status === 'ACTIVE')) &&
       !(Array.isArray(community.bannedMembers) && community.bannedMembers.some(member => !smIdentity(member) || smIdentity(member) === actor.id));
@@ -19,7 +19,7 @@ export function historyActorAllowed(community, actor) {
 }
 
 export function historyRequest(communityId, query) {
-  if (typeof communityId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(communityId)) shFail('HISTORY_REQUEST_INVALID');
+  if (!smChatCommunityId(communityId)) shFail('HISTORY_REQUEST_INVALID');
   if (!shObject(query) || query.historyVersion !== '2' || Object.keys(query).some(key => !['historyVersion', 'limit', 'beforeTs', 'beforeId', 'clientId', 'phone', 'phoneNumber', 'mobile'].includes(key))) shFail('HISTORY_REQUEST_INVALID');
   // Existing identity query values are compatibility inputs only; the composed guard binds the actor.
   for (const key of ['clientId','phone','phoneNumber','mobile']) if (query[key] !== undefined && (typeof query[key] !== 'string' || query[key].length > (key === 'clientId' ? 200 : 64))) shFail('HISTORY_REQUEST_INVALID');

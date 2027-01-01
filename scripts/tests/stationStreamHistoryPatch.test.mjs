@@ -26,12 +26,19 @@ test('graph fails closed on epoch/read/frontier/identity drift, holes and forged
  assert.equal(history({query:{historyVersion:'3',streamId,membershipEpoch:'1',afterSequence:'0'}}).statusCode,503);
  assert.equal(history({counts:[{_id:'foreign',unreadCount:0}]}).statusCode,503);
 });
-function summaries({rows,body={communityIds:['community']},actor={id:'actor'},counts=[],mutate}={}){
- const flow=historyGraph(),msg={req:{method:'POST',query:{},headers:{'x-padlhub-community-stream-contract':'station-stream.v1'}},payload:body,_verifiedCommunityActor:actor};
+function summaries({preview=false,rows,body={communityIds:['community']},actor={id:'actor'},counts=[],mutate}={}){
+ const flow=historyGraph(),msg={req:{method:'POST',query:{},headers:{'x-padlhub-community-stream-contract':'station-stream.v1',...(preview?{'x-padlhub-community-preview':'v1'}:{})}},payload:body,_verifiedCommunityActor:actor};
  let out=historyEvaluate(flow,historyNodeIds.summariesBegin,msg);if(out[1])return out[1];
  const c=rows??[fixture().c];msg.payload=c;out=historyEvaluate(flow,historyNodeIds.summariesRouter,msg);if(out[2])return out[2];assert.ok(out[1]);assert.equal(msg.payload[1].maxTimeMS,3000);
  msg.payload=counts;out=historyEvaluate(flow,historyNodeIds.summariesRouter,msg);if(out[2])return out[2];assert.ok(out[0]);if(mutate)mutate(c);msg.payload=c;out=historyEvaluate(flow,historyNodeIds.summariesRouter,msg);return out[2];
 }
+test('summary ingress preserves a legacy Russian community key and rejects path fragments',()=>{
+ const flow=historyGraph(), id='group-Ёлка-1';
+ const request=(communityId)=>({req:{method:'POST',query:{},headers:{'x-padlhub-community-stream-contract':'station-stream.v1'}},payload:{communityIds:[communityId]},_verifiedCommunityActor:{id:'actor'}});
+ const ok=historyEvaluate(flow,historyNodeIds.summariesBegin,request(id));
+ assert.deepEqual(ok[0].payload[0].id.$in,[id]);
+ assert.equal(historyEvaluate(flow,historyNodeIds.summariesBegin,request(id+'/other'))[1].statusCode,400);
+});
 test('readonly batch distinguishes authorized unadopted/nonstation, never conflates missing or malformed with zero',()=>{
  assert.equal(summaries({counts:[{_id:'community',unreadCount:3}]}).payload.items[0].unreadCount,3);
  assert.deepEqual(summaries({rows:[historyCommunity()]}).payload.items,[{communityId:'community',availability:'UNADOPTED'}]);
@@ -54,4 +61,42 @@ test('ARCHIVE is separate unsequenced history with current epoch state and no ST
  msg.payload=[historyMessage(2)];out=historyEvaluate(flow,historyNodeIds.router,msg);assert.ok(out[0]);assert.deepEqual(msg.payload[0].streamId,{$exists:false});
  msg.payload=[];out=historyEvaluate(flow,historyNodeIds.router,msg);assert.ok(out[3]);msg.payload=[{_id:'community',unreadCount:3}];out=historyEvaluate(flow,historyNodeIds.router,msg);assert.ok(out[1]);msg.payload=[c];out=historyEvaluate(flow,historyNodeIds.router,msg);
  assert.equal(out[2].statusCode,200);const body=out[2].payload;assert.equal(body.mode,'ARCHIVE');assert.equal(body.messages[0].sequence,null);assert.equal(body.publishedThroughSequence,4);for(const key of ['afterSequence','throughSequence','nextAfterSequence'])assert.equal(key in body,false);
+});
+
+test('community preview is opt-in, bounded and rechecks membership before delivery',()=>{
+ const {c}=fixture();
+ delete c.communityType;
+ c.stationMembershipLifetime.chatType='FRIENDS';
+ const counts=[{_id:'community',unreadCount:2,ts:1234,body:'a'.repeat(150)}];
+ const response=summaries({preview:true,rows:[c],counts});
+ assert.equal(response.statusCode,200);
+ assert.deepEqual(response.payload.items[0].lastMessage,{body:'a'.repeat(120),sentAt:new Date(1234).toISOString()});
+ assert.equal(summaries({rows:[c]}).payload.items[0].lastMessage,undefined);
+ const denied=summaries({preview:true,rows:[c],counts,mutate:rows=>{rows[0].members=[];}});
+ assert.notEqual(denied.statusCode,200);
+ assert.equal(JSON.stringify(denied.payload).includes('aaaa'),false);
+});
+test('unversioned OPEN history also requires membership once bound',()=>{
+ const flow=historyGraph(),{c}=fixture();
+ c.communityType='LEAGUE';c.stationMembershipLifetime.chatType='LEAGUE';c.visibility='OPEN';
+ for(const viewer of [undefined,{id:'stranger'},{id:'actor'}]){
+   const msg={req:{method:'GET',params:{communityId:'community'},query:{},headers:{}},_verifiedCommunityActor:viewer};
+   historyEvaluate(flow,'prepare',msg);msg.payload=[c];
+   const out=historyEvaluate(flow,'query',msg);
+   if(viewer?.id==='actor')assert.ok(out[0]);
+   else assert.equal(out[1].statusCode,403);
+ }
+});
+test('archive HTTP payload omits legacy phone identities',()=>{
+ const flow=historyGraph(),{c}=fixture(),msg={req:{method:'GET',params:{communityId:'community'},query:{historyVersion:'3',mode:'ARCHIVE',limit:'2',streamId,membershipEpoch:'0'},headers:{}},_verifiedCommunityActor:{id:'actor'}};
+ c.communityType='EVENT';c.stationMembershipLifetime.chatType='EVENT';
+ historyEvaluate(flow,'prepare',msg);msg.payload=[c];historyEvaluate(flow,'query',msg);
+ msg.payload=[];historyEvaluate(flow,historyNodeIds.router,msg);
+ msg.payload=[{_id:'old',communityId:c.id,text:'Old',createdTs:1234,authorPhone:'synthetic',authorId:'phone:synthetic'}];
+ historyEvaluate(flow,historyNodeIds.router,msg);
+ msg.payload=[];historyEvaluate(flow,historyNodeIds.router,msg);
+ msg.payload=[c];const result=historyEvaluate(flow,historyNodeIds.router,msg)[2];
+ assert.equal(result.statusCode,200);
+ assert.equal(result.payload.messages[0].text,'Old');
+ for(const field of ['authorPhone','authorId'])assert.equal(field in result.payload.messages[0],false);
 });

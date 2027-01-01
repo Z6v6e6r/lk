@@ -1,10 +1,10 @@
-import { smId, smUuid, smSequence, smPlayer, smReadPosition, smEqual, smLifetime, smStream, smHash, smKeys } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatOwner, smId, smUuid, smSequence, smPlayer, smReadPosition, smEqual, smLifetime, smStream, smHash, smKeys } from './stationMembershipLifetime.mjs';
 import { stationStreamEnvelope } from './stationMessageStream.mjs';
 import { historyActorAllowed, historyMongoIdentity, historyRequest, historyFindArguments, historyPage } from './stationMessageHistory.mjs';
 const ssFail=code=>{throw Error(code);};
 const ssInteger=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,15})$/.test(value)&&smSequence(Number(value))?Number(value):ssFail('HISTORY_CURSOR_INVALID');
 export function streamHistoryRequest(communityId,query){
-  if(!smId(communityId)||/[\r\n]/.test(communityId)||!query||typeof query!=='object'||Array.isArray(query)||query.historyVersion!=='3'||Object.keys(query).some(k=>!['historyVersion','mode','limit','streamId','membershipEpoch','afterSequence','throughSequence','beforeTs','beforeId'].includes(k)))ssFail('HISTORY_REQUEST_INVALID');
+  if(!smChatCommunityId(communityId)||/[\r\n]/.test(communityId)||!query||typeof query!=='object'||Array.isArray(query)||query.historyVersion!=='3'||Object.keys(query).some(k=>!['historyVersion','mode','limit','streamId','membershipEpoch','afterSequence','throughSequence','beforeTs','beforeId'].includes(k)))ssFail('HISTORY_REQUEST_INVALID');
   const mode=query.mode??'STREAM';if(!['STREAM','ARCHIVE'].includes(mode))ssFail('HISTORY_REQUEST_INVALID');
   const limit=query.limit===undefined?50:ssInteger(query.limit);if(limit<1||limit>50)ssFail('HISTORY_REQUEST_INVALID');
   const bound=query.streamId!==undefined||query.membershipEpoch!==undefined;
@@ -70,7 +70,7 @@ export function streamHistoryPage(request,snapshot,canonical,legacy,unreadCount)
 export function streamSnapshotUnchanged(snapshot,community,actor){return smEqual(snapshot,streamHistorySnapshot(community,actor));}
 export function streamSummaryClassification(community,actor,authorized){
   if(!authorized||!community||community.archived===true)ssFail('HISTORY_ACCESS_DENIED');
-  if(community.communityType!=='STATION'){
+  if(!smChatOwner(community)){
     if(community.stationMembershipLifetime!==undefined||community.communityMessageOutbox!==undefined)ssFail('HISTORY_UNAVAILABLE');
     return {communityId:community.id,availability:'NOT_STATION'};
   }
@@ -84,4 +84,38 @@ export function streamSummaryClassification(community,actor,authorized){
   }
   const state=streamHistorySnapshot(community,actor);delete state.identity;
   return {availability:'AVAILABLE',...state};
+}
+
+// One bounded aggregate per directory page. Never count archive rows or unpublished messages.
+export function streamOverviewArguments(snapshots,actorId){
+  if (!snapshots.length) return streamUnreadArguments(snapshots,actorId);
+  const conditions=snapshots.map(s=>({communityId:s.communityId,streamId:s.streamId,sequence:{$gt:0,$lte:s.publishedThroughSequence}}));
+  const readThrough={$switch:{branches:snapshots.map(s=>({case:{$eq:['$communityId',{$literal:s.communityId}]},then:s.readThroughSequence})),default:0}};
+  const ids=snapshots.map(s=>s.communityId);
+  const rawTime={$ifNull:['$createdTs','$timestamp',{$toLong:{$convert:{input:{$ifNull:['$publishedAt','$createdAt']},to:'date',onError:null,onNull:null}}}]};
+  const text={$ifNull:['$text','$body','$message','']};
+  return [[
+    {$match:{$or:[
+      {stationMessageOwner:1,recordType:'MESSAGE',state:'COMMITTED',archived:false,$or:conditions},
+      {communityId:{$in:ids},streamId:{$exists:false},stationMessageOwner:{$exists:false},archived:{$ne:true},recordType:{$ne:'READ_COMMAND'}},
+      {communityId:{$in:ids},streamId:{$exists:false},stationMessageOwner:1,state:'COMMITTED',archived:false,recordType:{$ne:'READ_COMMAND'}}
+    ]}},
+    {$project:{communityId:1,order:{$cond:[{$eq:[{$type:'$streamId'},'string']},'$sequence',0]},
+      ts:{$convert:{input:rawTime,to:'long',onError:null,onNull:null}},
+      body:{$cond:[{$eq:[{$type:text},'string']},{$substrCP:[text,0,120]},'']},
+      unread:{$cond:[{$and:[{$eq:[{$type:'$streamId'},'string']},{$gt:['$sequence',readThrough]},{$ne:['$authorId',{$literal:actorId}]}]},1,0]}}},
+    {$sort:{communityId:1,order:-1,ts:-1,_id:-1}},
+    {$group:{_id:'$communityId',unreadCount:{$sum:'$unread'},body:{$first:'$body'},ts:{$first:'$ts'}}}
+  ],{maxTimeMS:3000,allowDiskUse:false}];
+}
+
+export function streamOverviewRows(snapshots,rows){
+  const counts=streamUnreadCounts(snapshots,rows.map(({_id,unreadCount})=>({_id,unreadCount})));
+  const previews=[];
+  for(const row of rows){
+    if(!Number.isSafeInteger(row.ts)||row.ts<1||row.ts>253402300799999||typeof row.body!=='string') continue;
+    const body=row.body.trim().slice(0,120).replace(/[\uD800-\uDBFF]$/,'');
+    if(body) previews.push([row._id,{body,sentAt:new Date(row.ts).toISOString()}]);
+  }
+  return {counts:Object.fromEntries(counts),previews:Object.fromEntries(previews)};
 }

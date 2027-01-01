@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { uuid, requestKey, committedProof } from './stationMessageProof.mjs';
-import { smHash, smEqual, smId, smUuid, smMongoIdentity, smLifetime, smPlayer, smFence, smIdentity, smStream, smSequence } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatOwner, smChatFence, smHash, smEqual, smId, smUuid, smMongoIdentity, smLifetime, smPlayer, smFence, smIdentity, smStream, smSequence } from './stationMembershipLifetime.mjs';
 
 import { recoverStationReadIntent, runStationRead } from './stationMessageRead.mjs';
 import { stationStreamEnvelope, stationStreamAppend, stationStreamPublished } from './stationMessageStream.mjs';
@@ -18,7 +18,7 @@ const sameCandidate = (ctx,d) => d && (d.recordType===undefined||d.recordType===
 const outbox = c => {if(smStream(c))return stationStreamEnvelope(c).intents;if(c.communityMessageOutbox===undefined)return [];if(!Array.isArray(c.communityMessageOutbox)||c.communityMessageOutbox.length>MESSAGE_OUTBOX_LIMIT)throw Error('MESSAGE_OUTBOX_INVALID');return c.communityMessageOutbox;};
 const active = (c,actor) => {
   const p=smPlayer(c,actor);
-  return c.archived!==true && c.communityType==='STATION' && p.state==='ACTIVE' && Array.isArray(c.members) && c.members.some(m=>smIdentity(m)===actor && (!m.status||m.status==='ACTIVE')) &&
+  return c.archived!==true && smChatOwner(c) && p.state==='ACTIVE' && Array.isArray(c.members) && c.members.some(m=>smIdentity(m)===actor && (!m.status||m.status==='ACTIVE')) &&
     !(Array.isArray(c.bannedMembers)&&c.bannedMembers.some(m=>!smIdentity(m)||smIdentity(m)===actor));
 };
 const identityMatches = (c,d) => c && c.id===d.communityId && smEqual(smMongoIdentity(c),d.communityIdentity);
@@ -32,7 +32,7 @@ const result = ctx => {
   return {ctx,response:{status:200,body:{ok:true,requestId:ctx.requestId,message:{id:d.id,communityId:d.communityId,text:d.text,createdAt:d.createdAt,createdTs:d.createdTs,authorId:d.authorId,authorName:d.authorName,authorAvatar:d.authorAvatar}}}};
 };
 export function beginStationMessage({communityId,actor,requestId,text,requiredContract=false,nowIso=new Date().toISOString()}) {
-  if(!smId(communityId)||!smId(actor?.id))throw Error('MESSAGE_ACTOR_REQUIRED');
+  if(!smChatCommunityId(communityId)||!smId(actor?.id))throw Error('MESSAGE_ACTOR_REQUIRED');
   if(typeof text!=='string'||!text.trim()||text.trim().length>8000)throw Error('MESSAGE_TEXT_INVALID');
   if(requiredContract&&text.length>8000)throw Error('MESSAGE_TEXT_INVALID');
   if(requiredContract&&!smUuid(requestId))throw Error('MESSAGE_REQUEST_ID_REQUIRED');
@@ -43,7 +43,7 @@ export function beginStationMessage({communityId,actor,requestId,text,requiredCo
   return readCandidate(ctx);
 }
 export function beginStationMessageStatus({communityId,actor,requestId}) {
-  if(!smId(communityId)||!smId(actor?.id)||!smUuid(requestId))throw Error('MESSAGE_STATUS_REQUEST_INVALID');
+  if(!smChatCommunityId(communityId)||!smId(actor?.id)||!smUuid(requestId))throw Error('MESSAGE_STATUS_REQUEST_INVALID');
   const ctx={key:requestKey(actor.id,requestId),requiredContract:true,statusOnly:true,requestId,communityId,actorId:actor.id};
   return readCandidate(ctx,'status_candidate');
 }
@@ -142,7 +142,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
         if(!ctx.canReply)return errorResult(ctx,403,'COMMUNITY_MESSAGE_ACCESS_DENIED');
         const p=smPlayer(c,ctx.actorId);
         const stream=smStream(c);
-        const candidate={...(stream?{recordType:'MESSAGE',streamId:stream.streamId}:{}),_id:ctx.key,stationMessageOwner:1,state:'RESERVED',archived:true,requestId:ctx.requestId,requestHash:ctx.requestHash,communityId:ctx.communityId,communityIdentity:smMongoIdentity(c),actorId:ctx.actorId,epoch:p.epoch,policyRevision:c.typeSettingsRevision,publicId:uuid(ctx.key),reservedAt:ctx.nowIso};
+        const candidate={...(stream?{recordType:'MESSAGE',streamId:stream.streamId}:{}),_id:ctx.key,stationMessageOwner:1,state:'RESERVED',archived:true,requestId:ctx.requestId,requestHash:ctx.requestHash,communityId:ctx.communityId,communityIdentity:smMongoIdentity(c),actorId:ctx.actorId,epoch:p.epoch,policyRevision:c.typeSettingsRevision??null,publicId:uuid(ctx.key),reservedAt:ctx.nowIso};
         return op(ctx,'candidate_write',messages,'updateOne',{_id:ctx.key},{$setOnInsert:candidate},{upsert:true,maxTimeMS:3000});
       }
       if(!identityMatches(c,ctx.candidate))return errorResult(ctx,409,'MESSAGE_COMMUNITY_CHANGED');
@@ -152,7 +152,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
       const intents=outbox(c),intent=intents.find(i=>i.id===ctx.key);
       if(intent){ctx.intent=intent;return project(ctx);}
       if(ctx.step==='accept_readback')return readCandidate(ctx,'accept_candidate_readback');
-      if(!ctx.canReply || smPlayer(c,ctx.actorId).epoch!==ctx.candidate.epoch || c.typeSettingsRevision!==ctx.candidate.policyRevision)return errorResult(ctx,403,'COMMUNITY_MESSAGE_ACCESS_CHANGED');
+      if(!ctx.canReply || smPlayer(c,ctx.actorId).epoch!==ctx.candidate.epoch || (c.typeSettingsRevision??null)!==(ctx.candidate.policyRevision??null))return errorResult(ctx,403,'COMMUNITY_MESSAGE_ACCESS_CHANGED');
       if(intents.length>=MESSAGE_OUTBOX_LIMIT)return errorResult(ctx,503,'MESSAGE_OUTBOX_FULL');
       if(++ctx.retries>3)return errorResult(ctx,409,'MESSAGE_ACCEPTANCE_CONFLICT');
       const member=c.members.find(m=>smIdentity(m)===ctx.actorId),createdAt=ctx.candidate.reservedAt;
@@ -161,7 +161,7 @@ export function advanceStationMessage(ctx,payload,error=false) {
       const message={...(stream?{recordType:'MESSAGE',streamId:stream.streamId,sequence}:{}),id:ctx.candidate.publicId,communityId:ctx.communityId,text:ctx.text,createdAt,createdTs:Date.parse(createdAt),authorId:ctx.actorId,authorName:String(member.name||'Игрок').slice(0,120),authorAvatar:typeof member.avatar==='string'&&member.avatar.length<=2048?member.avatar:null,archived:false};
       const event={...(stream?{streamId:stream.streamId,sequence}:{}),_id:'station-message-event:'+message.id,id:uuid('event:'+message.id),communityId:ctx.communityId,type:'CHAT_MESSAGE_CREATED',createdAt,createdTs:message.createdTs,actor:{id:ctx.actorId,name:message.authorName},payload:{messageId:message.id,textPreview:ctx.text.slice(0,120)}};
       ctx.intent={...(stream?{kind:'MESSAGE',streamId:stream.streamId,epoch:ctx.candidate.epoch,sequence,published:false}:{}),id:ctx.key,requestId:ctx.requestId,requestHash:ctx.requestHash,actorId:ctx.actorId,communityId:ctx.communityId,communityIdentity:ctx.communityIdentity,message,event};
-      const filter={_id:c._id,id:c.id,communityType:'STATION',archived:{$ne:true},typeSettingsRevision:ctx.candidate.policyRevision,...smFence(c)};
+      const filter={_id:c._id,id:c.id,...smChatFence(c),archived:{$ne:true},...smFence(c)};
       for(const field of ['members','bannedMembers','communityMessageOutbox'])filter[field]=Object.hasOwn(c,field)?c[field]:{$exists:false};
       const set={communityMessageOutbox:stream?stationStreamAppend(c,ctx.intent):[...intents,ctx.intent]};
       if(c.stationMembershipLifetime===undefined)set.stationMembershipLifetime=smLifetime(c);

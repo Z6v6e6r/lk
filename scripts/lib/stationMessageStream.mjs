@@ -1,8 +1,28 @@
-import { smStream, smLifetime, smMongoIdentity, smUuid, smId, smEqual, smHash, smIdentity, smSequence, smKeys } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatType, smStream, smLifetime, smMongoIdentity, smUuid, smId, smEqual, smHash, smIdentity, smSequence, smKeys } from './stationMembershipLifetime.mjs';
 
 // Concrete STATION stream storage. No automatic adoption, collection or index creation.
 export function stationStreamAdoptionPlan(community, streamId) {
-  if ((!smUuid(streamId) || streamId.length !== 36) || !smMongoIdentity(community) || community.communityType !== 'STATION' || community.archived === true ||
+  if (community.communityType !== 'STATION') throw Error('STREAM_ADOPTION_REQUIRES_DRAIN');
+  return buildChatStreamPlan(community, streamId);
+}
+
+// Pure plan, never called on a read, send or join. This is deliberately separate
+// from station adoption so an old selector cannot enroll other community types.
+export function communityChatAdoptionPlan(community, streamId) {
+  const chatType = smChatType(community);
+  if (!chatType || !smChatCommunityId(community.id) || community.stationMembershipLifetime !== undefined ||
+      community.communityMessageOutbox !== undefined ||
+      (community.typeSettingsRevision !== undefined && !smSequence(community.typeSettingsRevision)) ||
+      (community.bannedMembers !== undefined && !Array.isArray(community.bannedMembers))) {
+    throw Error('COMMUNITY_CHAT_ADOPTION_INVALID');
+  }
+  const banned = new Set((community.bannedMembers ?? []).map(smIdentity));
+  if (banned.has(null) || !Array.isArray(community.members) ||
+      community.members.some(m => banned.has(smIdentity(m)))) throw Error('COMMUNITY_CHAT_ROSTER_INVALID');
+  return buildChatStreamPlan(community, streamId, chatType);
+}
+function buildChatStreamPlan(community, streamId, chatType) {
+  if ((!smUuid(streamId) || streamId.length !== 36) || !smMongoIdentity(community) || community.archived === true ||
     (community.communityMessageOutbox !== undefined && (!Array.isArray(community.communityMessageOutbox) || community.communityMessageOutbox.length))) throw Error('STREAM_ADOPTION_REQUIRES_DRAIN');
   const previous = smLifetime(community);
   if (previous.version !== 1 || !smSequence(previous.revision + 1) || !Array.isArray(community.members)) throw Error('STREAM_ADOPTION_INVALID');
@@ -23,7 +43,7 @@ export function stationStreamAdoptionPlan(community, streamId) {
     filter: { _id: community._id, $expr: { $eq: ['$$ROOT', { $literal: community }] } },
     update: { $set: {
       communityMessageOutbox: { version: 2, streamId, revision: 0, acceptedSequence: 0, publishedSequence: 0, intents: [] },
-      stationMembershipLifetime: { version: 2, streamId, revision: previous.revision + 1, players },
+      stationMembershipLifetime: { ...(chatType ? { chatType } : {}), version: 2, streamId, revision: previous.revision + 1, players },
     } },
     options: { upsert: false, maxTimeMS: 3000 },
   };
@@ -36,7 +56,7 @@ export function stationStreamEnvelope(community) {
   const keys = new Set(), sequences = new Set();
   for (const intent of stream.intents) {
     if (!intent || typeof intent.id !== 'string' || keys.has(intent.id) || !['MESSAGE', 'READ_COMMAND'].includes(intent.kind) ||
-      !smUuid(intent.requestId) || !smId(intent.actorId) || !smId(intent.communityId) || intent.communityId !== community.id ||
+      !smUuid(intent.requestId) || !smId(intent.actorId) || !smChatCommunityId(intent.communityId) || intent.communityId !== community.id ||
       !smEqual(intent.communityIdentity, smMongoIdentity(community)) || intent.streamId !== stream.streamId || !smSequence(intent.epoch)) throw Error('STATION_STREAM_INTENT_INVALID');
     keys.add(intent.id);
     if (intent.kind === 'MESSAGE') {
