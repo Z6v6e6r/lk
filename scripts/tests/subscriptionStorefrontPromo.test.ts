@@ -300,6 +300,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
     checkoutSessionToken: () => null, ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
     holdMonthlyFriendship: storefrontCatalog.holdMonthlyFriendship,
+    parseFriendshipTwoHoursProduct: storefrontCatalog.parseFriendshipTwoHoursProduct,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, isResidencyPurchaseRoute, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
@@ -1545,6 +1546,9 @@ test('public card quotes ignore Viva booking configuration without changing cabi
   await assert.rejects(f.adapter.loadCabinetRaBoostQuote());
   f.setLiveProduct('friendship-two-hours', { onlyInternalSale: false });
   f.setTwoHourStatus({ canPurchase: false });
+  await assert.rejects(f.adapter.loadZeroOfferQuote('friendship-two-hours'));
+  f.setLiveProduct('friendship-two-hours', { cost: 1 });
+  f.setTwoHourStatus({ canPurchase: true, priceMinor: 1 });
   await assert.rejects(f.adapter.loadZeroOfferQuote('friendship-two-hours'));
   assert.equal(f.writes.length, 0);
 });
