@@ -7,7 +7,7 @@ import { RESIDENCY_PRODUCT_ID } from "../../src/residency/residencyPurchase.ts";
 import { buildTournamentPricingPreviewFromCheckout, confirmsNoOwnedResidency, isResidentDayMembershipOffer, isResidentDayTournament } from "../../src/utils/tournamentPricingPreview.ts";
 import { buildGroupScheduleSubscriptionDiscountProduct, hasGroupTrainingStarted, isGroupScheduleTournament,
   matchGroupScheduleSubscriptionDiscount } from "../../src/utils/groupScheduleSubscriptionDiscount.ts";
-import { isPartialSubscriptionEventDiscountQuote } from "../../src/utils/groupSubscriptionDiscount.ts";
+import { isPartialSubscriptionEventDiscountQuote, orbitEventInstanceIds } from "../../src/utils/groupSubscriptionDiscount.ts";
 import { isExpertTraining } from "../../src/utils/proTrainingExclusion.ts";
 import { prefetchEventDiscount } from "../../src/lk-pilot/prefetchEventDiscount.ts";
 import assert from "node:assert/strict";
@@ -968,6 +968,7 @@ test("Expert C/C+ keeps the selected Energy visit separate from the 50% RA price
     checkout: current, expertTrainingSelected: isExpertTraining(expert), proTrainingSelected: false,
     topokratyExcluded: false, spanishTrainingSelected: false, discountPending: false,
     currentDiscountQuotes: [quote], MATRIX_GROUP: true, patriotsTournamentSelected: false,
+    orbitIds: orbitEventInstanceIds([quote], (overrides.checkout ?? current).clientSubscriptions),
     unavailableIds: new Set(), isPartialSubscriptionEventDiscountQuote, getExpertEnergyPacks,
     getGroupScheduleOwnedSubscriptions, ...overrides,
   });
