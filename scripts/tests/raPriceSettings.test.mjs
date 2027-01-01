@@ -3,23 +3,41 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { prepareRaPriceSettings } from '../prepare_ra_price_settings.mjs';
+import { prepareRaPriceProfile } from '../prepare_ra_price_settings.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const source = Buffer.from('module.exports = {\n    /* Example\n     *    functionGlobalContext: {\n     */\n    functionGlobalContext: {\n        other: 42,\n    },\n};\n');
 const priceKey = 'summer_subscription_ra_product_cost_minor';
-const { candidate, sha256 } = prepareRaPriceSettings(source, digest(source));
+const wrapper = Buffer.from("check(base, '" + digest(source) + "');");
+const selector = Buffer.from("const stationPhotoSettingsSha256 = '" + digest(wrapper) + "';");
+const profile = { settings: source, wrapper, selector };
+const pins = { settings: digest(source), wrapper: digest(wrapper), selector: digest(selector) };
+const prepared = prepareRaPriceProfile(profile, pins);
+const { candidate, sha256 } = prepared.settings;
+
+test('both launcher digest checks migrate exactly, partial or stale profiles are rejected', () => {
+  for (const [file, dependency] of [['selector', 'wrapper'], ['wrapper', 'settings']]) {
+    const result = prepared[file];
+    assert.equal(result.sha256, digest(result.candidate));
+    assert.equal(result.candidate.toString().replace(prepared[dependency].sha256, pins[dependency]),
+      profile[file].toString());
+    const drift = { ...profile, [file]: result.candidate };
+    assert.throws(() => prepareRaPriceProfile(drift, pins), /PROFILE_DRIFT/);
+    assert.throws(() => prepareRaPriceProfile(drift, { ...pins, [file]: result.sha256 }), /PROFILE_CONFLICT/);
+  }
+});
 
 test('only the monthly RA context key changes, with an exact inverse', () => {
   assert.equal(sha256, digest(candidate));
   assert.equal(candidate.toString().replace('        ' + priceKey + ': 2680000,\n', ''), source.toString());
-  assert.throws(() => prepareRaPriceSettings(source, sha256), /DRIFT/);
+  const prepare = (settings, pin) => prepareRaPriceProfile({ ...profile, settings }, { ...pins, settings: pin });
+  assert.throws(() => prepare(source, sha256), /DRIFT/);
   const spread = Buffer.from(source.toString().replace('other: 42', '...other'));
   for (const invalid of [candidate, spread, Buffer.from('module.exports = {}'), Buffer.concat([source, source])]) {
-    assert.throws(() => prepareRaPriceSettings(invalid, digest(invalid)), /CONFLICT/);
+    assert.throws(() => prepare(invalid, digest(invalid)), /CONFLICT/);
   }
   const broken = Buffer.concat([source, Buffer.from('(')]);
-  assert.throws(() => prepareRaPriceSettings(broken, digest(broken)), /INVALID/);
+  assert.throws(() => prepare(broken, digest(broken)), /INVALID/);
 });
 
 test('catalogue, individual status, refresh and new RA purchase agree, leaving Academy unchanged', () => {
