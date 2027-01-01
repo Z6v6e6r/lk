@@ -426,12 +426,22 @@ test('friendship variants retain independent prices, inventory and availability'
   }
 });
 
-test('the two-hour plan needs «Время на друзей» inside the Viva product scope', () => {
+test('sub_hab two-hour card uses sale data independently of Viva booking coverage', () => {
+  const product = friendshipTwoHoursProduct({
+    availableDirections: [], availableTypes: [], hasDirectionLimitation: undefined, hasTypeLimitation: undefined,
+  });
+  assert.equal(parseFriendshipTwoHoursProduct(product, 'sub_hab'), 1980000);
+  for (const change of [{ id: 'foreign' }, { cost: 1 }, { discountPrice: 1 }, { onlyInternalSale: true },
+    { showToUser: false }, { currency: 'USD' }, { validityDays: 60 }]) {
+    assert.equal(parseFriendshipTwoHoursProduct({ ...product, ...change }, 'sub_hab'), null);
+  }
+});
+
+test('legacy two-hour checkout still checks the Viva product scope', () => {
   // The scope the plan promises in the club: open game plus «Время на друзей».
   assert.deepEqual([...FRIENDSHIP_TWO_HOURS_DIRECTION_IDS].sort((left, right) => left - right), [4588, 5278]);
   assert.deepEqual([...FRIENDSHIP_TWO_HOURS_TYPE_IDS].sort((left, right) => left - right), [839, 1613]);
   assert.equal(parseFriendshipTwoHoursProduct(friendshipTwoHoursProduct()), 1980000);
-  // The live product still carries only the open game, so the format is not sellable yet.
   for (const [reason, product] of [
     ['direction 5278 missing', friendshipTwoHoursProduct({ availableDirections: [{ id: 4588 }] })],
     ['type 839 missing', friendshipTwoHoursProduct({ availableTypes: [{ id: 1613 }] })],
@@ -479,7 +489,7 @@ test('two-hour Friendship is purchasable only with the verified Viva product and
 test('storefront checks the two-hour Viva product separately from summer counters', () => {
   const source = readFileSync(new URL('../../src/components/subscription-storefront/SubscriptionPage.tsx', import.meta.url), 'utf8');
   assert.match(source, /apiGetSubscriptionProduct\(FRIENDSHIP_TWO_HOURS_PRODUCT_ID/);
-  assert.match(source, /parseFriendshipTwoHoursProduct\(twoHourProduct\.data\)/);
+  assert.match(source, /parseFriendshipTwoHoursProduct\(twoHourProduct\.data, showSubHabOffers \? 'sub_hab' : undefined\)/);
   assert.match(source, /friendshipBillingOptions\(statuses \?\? \[\], error, twoHourProductPriceMinor\)/);
 });
 

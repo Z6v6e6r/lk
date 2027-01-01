@@ -14,7 +14,7 @@ import type { StorefrontBillingOptionId } from './payment';
 import { resolveStorefrontBillingTarget, resolveStorefrontPromoTarget, StorefrontPaymentError } from './payment';
 import { createStorefrontPromoPayment, hasPromoPaymentAttempt } from './promoPayment';
 import { resolveStorefrontPromo } from './promo';
-import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, holdMonthlyFriendship, isSubHabCatalogue, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
+import { ATLANTY_ANNUAL_PRICE_MINOR, ATLANTY_MONTHLY_PRICE_MINOR, holdMonthlyFriendship, isSubHabCatalogue, parseFriendshipTwoHoursProduct, PATRIOTS_MONTHLY_PRICE_MINOR, PATRIOTS_PLAN_ID, PATRIOTS_PRODUCT_ID, RA_BOOST_PRICE_MINOR, RA_BOOST_SALE_ENABLED, SUB_HAB_RECOVERY_ENABLED, SUB_HAB_CLOSURE_ENABLED, SUB_HAB_CANCEL_ENABLED, ORBIT_SALE_ENABLED, TOPOCRATY_MONTHLY_PRICE_MINOR, TOPOCRATY_PLAN_ID, VSK_PRODUCT_ID } from './catalog';
 
 import { isOrbitStorefront, ORBIT_OFFER_KEY, parseOrbitProductQuote } from './orbitOffer';
 
@@ -83,21 +83,32 @@ export interface ZeroOfferQuote { priceMinor: number; activationDays?: number }
 /** Public subscription resources omit admin-only productType/showToUser fields.
  * This proves exact product terms, not catalogue visibility or resident benefits.
  */
-export function parseZeroLiveProductQuote(payload: unknown, key: string, catalogue?: 'sub_hab'): ZeroOfferQuote {
+export function parseZeroLiveProductQuote(payload: unknown, key: string, catalogue?: 'sub_hab' | 'cabinet'): ZeroOfferQuote {
   if (key === ORBIT_OFFER_KEY) return parseOrbitProductQuote(payload);
   if (!Object.prototype.hasOwnProperty.call(liveProductIds, key)
     || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Product unavailable');
   const product = payload as Record<string, unknown>;
+  const publicCard = catalogue === 'sub_hab'
+    && (key === 'ra-boost' || key === 'residency' || key === 'friendship-two-hours');
   const terms = key === 'ra-boost' ? { validityDays: 7, visits: 7 } : { validityDays: 30, visits: 30 };
   if (product.id !== liveProductIds[key] || !Number.isSafeInteger(product.cost) || Number(product.cost) <= 0
     || product.validityDays !== terms.validityDays || product.visits !== terms.visits
     || !Number.isSafeInteger(product.activationDays) || Number(product.activationDays) < 0
-    || product.type !== 'GROUP' || product.variant !== 'BY_VISITS' || product.appliesTo !== 'BOOKING'
+    || (!publicCard && (product.type !== 'GROUP' || product.variant !== 'BY_VISITS' || product.appliesTo !== 'BOOKING'))
     || ('showToUser' in product && product.showToUser !== true) || product.onlyInternalSale === true
     || ('productType' in product && product.productType !== 'SUBSCRIPTION')) throw new Error('Product terms mismatch');
   const priceMinor = product.discountPrice ?? product.cost;
   if (!Number.isSafeInteger(priceMinor) || Number(priceMinor) <= 0 || Number(priceMinor) > Number(product.cost)) {
     throw new Error('Invalid product price');
+  }
+  // The storefront confirms the sale, not the set of sessions a subscription can book.
+  if (publicCard) {
+    if (('currency' in product && product.currency !== 'RUB')
+      || (key === 'ra-boost' && (product.cost !== RA_BOOST_PRICE_MINOR || priceMinor !== RA_BOOST_PRICE_MINOR
+        || product.activationDays !== 1))
+      || (key === 'friendship-two-hours' && parseFriendshipTwoHoursProduct(product, 'sub_hab') !== priceMinor)
+      || (key === 'residency' && product.activationDays !== 0)) throw new Error('Product terms mismatch');
+    return { priceMinor: Number(priceMinor), activationDays: Number(product.activationDays) };
   }
   function scope(limited: unknown, value: unknown, required: readonly number[]) {
     if (limited === false) return true;
@@ -118,8 +129,8 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
     if (!scope(product.hasDirectionLimitation, product.availableDirections, [4588, 5278])
       || !scope(product.hasTypeLimitation, product.availableTypes, [1613, 839])) throw new Error('Product coverage mismatch');
   } else if (key === 'ra-boost') {
-    // Viva owns the RA Boost direction/type lists; their additions must not gate a storefront release.
-    if (catalogue !== 'sub_hab' || product.cost !== RA_BOOST_PRICE_MINOR || priceMinor !== RA_BOOST_PRICE_MINOR
+    // The cabinet keeps its own sale contract.
+    if (catalogue !== 'cabinet' || product.cost !== RA_BOOST_PRICE_MINOR || priceMinor !== RA_BOOST_PRICE_MINOR
       || product.activationDays !== 1 || product.validityMonths !== null || product.freezingDays !== 0
       || product.hasStudioLimitation !== false || product.hasDirectionLimitation !== true || product.hasTypeLimitation !== true
       || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false) {
@@ -128,14 +139,8 @@ export function parseZeroLiveProductQuote(payload: unknown, key: string, catalog
   } else {
     const types = Array.isArray(product.availableTypes) ? product.availableTypes.map(row => row?.id) : [];
     const legacyScope = product.hasDirectionLimitation === false && types.length === 1 && types[0] === 2572;
-    const tournamentScope = catalogue === 'sub_hab' && product.hasDirectionLimitation === true
-      && Array.isArray(product.availableDirections) && product.availableDirections.length === 1
-      && product.availableDirections[0]?.id === 7291
-      && types.length === 2 && types.includes(839) && types.includes(2572)
-      && product.validityMonths === null && product.freezingDays === 0
-      && product.hasDayLimitation === false && product.hasTimeRangeLimitation === false && product.hasDayTimeLimitation === false;
     if (product.activationDays !== 0 || product.hasStudioLimitation !== false
-      || product.hasTypeLimitation !== true || (!legacyScope && !tournamentScope)) {
+      || product.hasTypeLimitation !== true || !legacyScope) {
       throw new Error('Residency product coverage mismatch');
     }
   }
@@ -254,7 +259,7 @@ async function readZeroOfferQuote(key: string, signal?: AbortSignal, cabinetRaBo
   );
   try {
     if (product.error) throw new Error('Product unavailable');
-    const catalogue = cabinetRaBoost || isSubHabDirectCheckout(key) ? 'sub_hab' : undefined;
+    const catalogue = cabinetRaBoost ? 'cabinet' : isSubHabRecoveryOffer(key) ? 'sub_hab' : undefined;
     const quote = parseZeroLiveProductQuote(product.data, key, catalogue);
     if (key === 'friendship-two-hours') {
       const status = await request<unknown>('/lk/tournaments/summer-subscription/status?counterKey=friendship_two_hours',

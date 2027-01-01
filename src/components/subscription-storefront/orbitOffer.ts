@@ -3,7 +3,6 @@ import { ORBIT_PRODUCT_ID } from '../../consts/subscriptionProductIds.ts';
 export const ORBIT_OFFER_KEY = 'orbit';
 export const ORBIT_PATH = '/orbit';
 const ORBIT_CHECKOUT_RETURN_PARAM = 'phCheckoutReturn';
-export const ORBIT_V7_TERMS = import.meta.env?.VITE_ORBIT_V7_TERMS === 'true';
 export const ORBIT_PRICE_MINOR = 1_480_000;
 export const ORBIT_STUDIOS = [
   { id: '0ee051b1-53e2-443f-941c-9168e7b22245', name: 'Люберцы' },
@@ -15,26 +14,16 @@ export const ORBIT_STUDIOS = [
 
 export const isOrbitStorefront = (pathname: string) => pathname === ORBIT_PATH || pathname === '/orbit/';
 
-function exactScope(rows: unknown, expected: readonly (string | number)[]): boolean {
-  if (!Array.isArray(rows) || rows.length !== expected.length) return false;
-  const ids = rows.map(row => row?.id);
-  return expected.every(id => ids.includes(id));
-}
-
+// Booking eligibility belongs to Viva and CUP. Only confirm the advertised sale here.
 export function parseOrbitProductQuote(value: unknown): { priceMinor: number; activationDays: number } {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Orbit unavailable');
   const product = value as Record<string, unknown>;
   if (product.id !== ORBIT_PRODUCT_ID || product.cost !== ORBIT_PRICE_MINOR
     || (product.discountPrice ?? product.cost) !== ORBIT_PRICE_MINOR
-    || product.validityDays !== 30 || product.validityMonths !== null || product.visits !== 30
-    || product.activationDays !== 1 || product.freezingDays !== 0
-    || product.type !== 'GROUP' || product.variant !== 'BY_VISITS' || product.appliesTo !== 'BOOKING'
+    || ('currency' in product && product.currency !== 'RUB')
+    || product.validityDays !== 30 || product.visits !== 30 || product.activationDays !== 1
     || product.onlyInternalSale === true || ('showToUser' in product && product.showToUser !== true)
-    || ('productType' in product && product.productType !== 'SUBSCRIPTION')
-    || product.hasStudioLimitation !== true || !exactScope(product.availableStudios, ORBIT_STUDIOS.map(studio => studio.id))
-    || product.hasDirectionLimitation !== true || !exactScope(product.availableDirections, [4588])
-    || product.hasTypeLimitation !== true || !exactScope(product.availableTypes, [605, 839, 847, 1013, 1613, 2349])
-    || product.hasDayLimitation !== false || product.hasTimeRangeLimitation !== false || product.hasDayTimeLimitation !== false) {
+    || ('productType' in product && product.productType !== 'SUBSCRIPTION')) {
     throw new Error('Orbit product terms mismatch');
   }
   return { priceMinor: ORBIT_PRICE_MINOR, activationDays: 1 };
