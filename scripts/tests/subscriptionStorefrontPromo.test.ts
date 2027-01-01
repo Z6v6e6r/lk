@@ -300,6 +300,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
   const adapter = loadModule<typeof import('../../src/components/subscription-storefront/zeroCheckoutPayment')>('components/subscription-storefront/zeroCheckoutPayment.ts', {
     checkoutSessionToken: () => null, ...orbitOffer, ORBIT_PRODUCT_ID, SUB_HAB_RECOVERY_ENABLED: false, SUB_HAB_CLOSURE_ENABLED: false, SUB_HAB_CANCEL_ENABLED: false, ORBIT_SALE_ENABLED: false, IS_DEV_RELEASE_CHANNEL: false,
     holdMonthlyFriendship: storefrontCatalog.holdMonthlyFriendship,
+    parseFriendshipTwoHoursProduct: storefrontCatalog.parseFriendshipTwoHoursProduct,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, isResidencyPurchaseRoute, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
@@ -813,7 +814,7 @@ test('cabinet Residency quarantines ambiguous invoices without redirect, resume 
   }
 });
 
-test('storefront accepts the exact Residency plus resident-tournament coverage only on sub_hab', async () => {
+test('sub_hab Residency ignores booking coverage and preserves the exact invoice', async () => {
   const f = zeroFixture();
   const scope = {
     hasDirectionLimitation: true,
@@ -833,9 +834,8 @@ test('storefront accepts the exact Residency plus resident-tournament coverage o
   assert.equal(quote.priceMinor, 79_000);
   assert.equal(quote.activationDays, 0);
   for (const invalid of [
-    { onlyInternalSale: true }, { hasDayLimitation: true }, { freezingDays: 1 }, { validityMonths: 1 },
-    { availableDirections: [{ id: 5278 }] }, { availableDirections: [{ id: 7291 }, { id: 5278 }] },
-    { availableTypes: [{ id: 839 }, { id: 839 }] },
+    { onlyInternalSale: true }, { showToUser: false }, { activationDays: 1 }, { visits: 29 },
+    { id: 'foreign' }, { discountPrice: -1 }, { currency: 'USD' },
   ]) assert.throws(() => f.adapter.parseZeroLiveProductQuote(liveProductFixture('residency', { ...scope, ...invalid }), 'residency', 'sub_hab'));
   assert.equal(f.writes.length, 0);
   f.setResult({ data: { transactionId: 'fixture-residency', toPay: 79_000, paymentUrl: 'https://bank.example/zero' } });
@@ -1526,6 +1526,33 @@ test('РАбуста sends exactly the standalone weekly product once at 8 800 �
   assert.equal(new URL(f.writes[0][2].successUrl).searchParams.get('phCheckoutReturn'), 'ra-boost');
 });
 
+test('public card quotes ignore Viva booking configuration without changing cabinet checks', async () => {
+  const coverage = {
+    hasStudioLimitation: true, availableStudios: [], hasTypeLimitation: false, availableTypes: undefined,
+    hasDirectionLimitation: false, availableDirections: [{ id: 9999 }], hasDayLimitation: true,
+    hasTimeRangeLimitation: true, hasDayTimeLimitation: true, freezingDays: 3,
+  };
+  const f = zeroFixture();
+  f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
+  for (const key of ['ra-boost', 'residency', 'friendship-two-hours'] as const) {
+    const before = await f.adapter.loadZeroOfferQuote(key);
+    f.setLiveProduct(key, coverage);
+    const after = await f.adapter.loadZeroOfferQuote(key);
+    assert.deepEqual(after, before);
+    f.setLiveProduct(key, { onlyInternalSale: true });
+    await assert.rejects(f.adapter.loadZeroOfferQuote(key));
+  }
+  f.setLiveProduct('ra-boost', { onlyInternalSale: false });
+  await assert.rejects(f.adapter.loadCabinetRaBoostQuote());
+  f.setLiveProduct('friendship-two-hours', { onlyInternalSale: false });
+  f.setTwoHourStatus({ canPurchase: false });
+  await assert.rejects(f.adapter.loadZeroOfferQuote('friendship-two-hours'));
+  f.setLiveProduct('friendship-two-hours', { cost: 1 });
+  f.setTwoHourStatus({ canPurchase: true, priceMinor: 1 });
+  await assert.rejects(f.adapter.loadZeroOfferQuote('friendship-two-hours'));
+  assert.equal(f.writes.length, 0);
+});
+
 test('РАбуста accepts Viva direction and type scope changes without a hardcoded whitelist', async () => {
   const f = zeroFixture();
   f.globals.window.location.href = 'https://padlhub.ru/sub_hab';
@@ -1709,7 +1736,7 @@ test('РАбуста refuses variant and partner pages or drifted terms before c
   }
   for (const changes of [{ id: 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759' }, { activationDays: 0 }, { validityDays: 30 },
     { visits: 6 }, { visits: 8 }, { visits: 30 }, { cost: 879999 }, { discountPrice: 870000 }, { onlyInternalSale: true }, { showToUser: false },
-    { hasDirectionLimitation: false }, { hasTypeLimitation: false }]) {
+    { currency: 'USD' }, { productType: 'ONE_TIME' }]) {
     const f = zeroFixture();
     f.globals.window.location.href = 'https://padlhub.ru/sub_hab/';
     await f.adapter.loadZeroOfferQuote('ra-boost');
@@ -1869,8 +1896,14 @@ test('Orbit checkout resolves a fixed product and creates at most one exact invo
   f.globals.window.location.href = 'https://padlhub.ru/orbit?buy=1';
   assert.equal(f.adapter.canOpenZeroOffer('orbit'), true);
   assert.equal(f.adapter.resolveZeroOffer(ORBIT_PRODUCT_ID), null);
+  f.setLiveProduct('orbit', {
+    availableDirections: [2680, 2744, 3685, 3686, 3687, 3935, 4588, 5278, 5280].map(id => ({ id })),
+  });
   const quote = await f.adapter.loadZeroOfferQuote('orbit');
   assert.equal(quote.priceMinor, 1480000);
+  // A later booking configuration change must not block a confirmed sale.
+  f.setLiveProduct('orbit', { availableDirections: [], availableStudios: [], availableTypes: undefined,
+    hasStudioLimitation: false, hasTypeLimitation: false, hasDayLimitation: true, hasTimeRangeLimitation: true });
   assert.equal(quote.activationDays, 1);
   assert.equal(f.writes.length, 0);
   f.setResult({ data: { transactionId: 'orbit-fixture', toPay: 1480000, paymentUrl: 'https://bank.example/orbit' } });
@@ -1898,11 +1931,8 @@ test('Orbit fails closed on sale flag, quote drift, foreign paths and incomplete
   }
   enabled.globals.window.location.href = href;
   for (const drift of [
-    { cost: 1490000 }, { cost: 1600000 }, { activationDays: 2 }, { visits: 29 }, { hasStudioLimitation: false },
-    { availableStudios: orbitOffer.ORBIT_STUDIOS.slice(1) }, { availableDirections: [{ id: 4588 }, { id: 5278 }] },
-    { availableStudios: vivaOrbitStudioIds.map(id => ({
-      id: id === '588b6151-f4f5-47d9-9449-80edf8cbc748' ? '588b6151-f4f5-47d8-9449-80edf8cbc748' : id,
-    })) },
+    { cost: 1490000 }, { discountPrice: 1 }, { activationDays: 2 }, { visits: 29 }, { validityDays: 31 },
+    { id: 'foreign' }, { currency: 'USD' }, { productType: 'ONE_TIME' }, { onlyInternalSale: true }, { showToUser: false },
   ]) assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...orbitProductFixture(), ...drift }));
   for (const data of [
     { toPay: 1480000, paymentUrl: 'https://bank.example/orbit' },
@@ -1981,17 +2011,10 @@ test('Orbit recovers active invoices and archives only confirmed expiry without 
   assert.equal(fixture.writes.length, 1);
 });
 
-test('Orbit requires the current price and exact direction scope for each offer version', () => {
-  const current = orbitProductFixture();
-  const revised = { ...current, cost: 1480000,
-    availableDirections: [2617, 2680, 2744, 3070, 3284, 3685, 3686, 3687, 3935, 4588, 5278, 5280, 5549, 5550, 5551].map(id => ({ id })),
-  };
-  assert.deepEqual(orbitOffer.parseOrbitProductQuote(revised, true), { priceMinor: 1480000, activationDays: 1 });
-  assert.deepEqual(orbitOffer.parseOrbitProductQuote(current, false), { priceMinor: 1480000, activationDays: 1 });
-  assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...revised, cost: 1490000 }, true));
-  assert.throws(() => orbitOffer.parseOrbitProductQuote(current, true));
-  assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...revised, availableDirections: [...revised.availableDirections, { id: 6181 }] }, true));
-  assert.throws(() => orbitOffer.parseOrbitProductQuote(revised, false));
+test('Orbit can be sold without booking metadata, but never with a changed amount', () => {
+  const offer = { id: ORBIT_PRODUCT_ID, cost: 1480000, validityDays: 30, visits: 30, activationDays: 1 };
+  assert.deepEqual(orbitOffer.parseOrbitProductQuote(offer), { priceMinor: 1480000, activationDays: 1 });
+  assert.throws(() => orbitOffer.parseOrbitProductQuote({ ...offer, cost: 1490000 }));
 });
 
 test('sub_hab RA selector keeps monthly RA and weekly RA Boost on distinct offer keys', () => {
