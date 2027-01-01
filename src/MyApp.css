@@ -326,6 +326,33 @@
   margin-bottom: 12px;
 }
 
+.tournament-signup-login-title {
+  font-weight: 700;
+  scroll-margin-block-start: 28px;
+}
+
+.tournament-signup-login-info,
+.tournament-signup-next {
+  display: grid;
+  gap: 5px;
+  padding: 12px 14px;
+  background: #f5f1ff;
+  color: #312459;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+}
+
+.tournament-signup-next a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 700;
+  color: #4a2cae;
+  text-decoration: underline;
+}
+
 .tournament-signup-auth-head strong {
   display: flex;
   flex-direction: column;

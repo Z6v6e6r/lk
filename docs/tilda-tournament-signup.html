@@ -84,7 +84,18 @@
       var root = document.getElementById("root");
       if (root) {
         root.innerHTML =
-          "<div style='padding:16px;font-family:Arial,sans-serif;color:#333'>Не удалось загрузить запись на турниры. Попробуйте позже.</div>";
+          "<div role='alert' style='padding:16px;font:16px/1.5 Arial,sans-serif;color:#333'>" +
+          "Не удалось загрузить запись на турниры." +
+          "<button type='button' style='display:block;margin-top:12px;min-height:48px;padding:12px 20px;" +
+          "border:0;border-radius:8px;background:#5636c5;color:white;font:inherit'>Повторить загрузку</button></div>";
+        var button = root.querySelector("button");
+        button.onclick = function () {
+          if (button.disabled) return;
+          button.disabled = true;
+          button.textContent = "Загружаем…";
+          // Start with a clean loader and the same tournament URL, even after a timeout.
+          window.location.reload();
+        };
       }
     }
 
@@ -191,6 +202,7 @@
       script.async = true;
       script.crossOrigin = "anonymous";
       script.onload = function () {
+        if (settled) return;
         settled = true;
         clearTimeout(timeoutId);
         mountWidget();

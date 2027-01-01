@@ -15,6 +15,9 @@ import { isSubscriptionBookingReleased } from "../../utils/subscriptionRejoin";
 import { canPayTournamentPending, tournamentPaymentSessionIdentity, clearTournamentPendingPayments as clearStoredPendingPayment, mergeTournamentPendingPayment, storeTournamentPendingPayment } from "../../utils/tournamentPendingPayment";
 import { AvatarImage } from "../UI/AvatarImage";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSignupFocus } from "./useSignupFocus";
+import { confirmedLeagueEntry } from "./leagueStages";
+import { NextLeagueStage } from "./NextLeagueStage";
 import { AuthForm } from "../auth/AuthForm";
 import { BookingCancellationDialog } from "../cabinet/BookingCancellationDialog";
 import { CommunityTournamentCard } from "../cabinet/community-feed/CommunityTournamentCard";
@@ -327,12 +330,12 @@ function findTournamentByDeepLink(
   }) ?? null;
 }
 
-function getDateLabel(date: string | null) {
+function getDateLabel(date: string | null, compact = false) {
   if (!date) return "Дата уточняется";
   const parsed = new Date(`${date}T00:00:00`);
   if (Number.isNaN(parsed.getTime())) return "Дата уточняется";
   return parsed.toLocaleDateString("ru-RU", {
-    weekday: "long",
+    weekday: compact ? undefined : "long",
     day: "numeric",
     month: "long",
   });
@@ -1022,6 +1025,9 @@ export default function TournamentSignupPage({
   const [registrationSessionIdentity, setRegistrationSessionIdentity] = useState<string | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [deepLinkLookupPending, setDeepLinkLookupPending] = useState(false);
+  const [detailFailed, setDetailFailed] = useState(false);
+  const confirmation = useRef<HTMLDivElement>(null);
+  const [confirmedStage, setConfirmedStage] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
@@ -1385,6 +1391,8 @@ export default function TournamentSignupPage({
       && sessionIdentity === tournamentPaymentSessionIdentity(readAuthToken());
 
     setLoadingDetail(true);
+    setDetailFailed(false);
+    setConfirmedStage(false);
     setError(null);
     setRegistrationResolvedFor(null);
     const detailResult = await apiFetchTournamentSignupDetail(tournamentId);
@@ -1413,10 +1421,13 @@ export default function TournamentSignupPage({
       const pendingCopay = ownerRegistration?.status === "PAYMENT_PENDING";
       const ownsCopay = pendingCopay || Boolean(ownerRegistration?.status === "REGISTERED" && ownerRegistration.bookingId);
       let ownerRosterChanged = false;
+      let stageReadBlocked = false;
       if (pendingCopay || (checkOnly && ownsCopay)
         || (!ownsCopay && !checkOnly && vivaRegistration?.status === "REGISTERED")) {
         const reconciliation = await apiReconcileTournamentOwner(exerciseId);
         if (!isCurrentDetail()) return;
+        stageReadBlocked = Boolean(reconciliation.error || reconciliation.data?.state === "CANCELLED"
+          || reconciliation.data?.state === "PENDING" || reconciliation.data?.state === "UNKNOWN");
         ownerRosterChanged = reconciliation.data?.state === "COMPLETED" || reconciliation.data?.state === "CANCELLED";
         if (pendingCopay && ownerRosterChanged) {
           ownerRegistration = (await apiFetchTournamentMyRegistration(tournamentId)).data ?? ownerRegistration;
@@ -1456,8 +1467,9 @@ export default function TournamentSignupPage({
         ),
       );
       if (!isCurrentDetail()) return;
-      if (detailResult.error) {
-        setError(detailResult.error.message || "Не удалось открыть турнир");
+      if (detailResult.error || !detailResult.data) {
+        setDetailFailed(true);
+        setError(detailResult.error?.message || "Не удалось открыть турнир");
         setDetail(null);
       } else {
         setDetail(detailResult.data ?? null);
@@ -1475,6 +1487,8 @@ export default function TournamentSignupPage({
       const verifiedBooking = resolvedRegistration?.bookingId && [registrationResult, vivaRegistrationResult].some(read =>
         read?.status === 200 && !read.error && read.data && read.data.bookingId === resolvedRegistration.bookingId
         && (read.data.status === "REGISTERED" || read.data.status === "PAYMENT_PENDING"));
+      setConfirmedStage(Boolean(sessionIdentity) && !stageReadBlocked
+        && confirmedLeagueEntry(resolvedRegistration, registrationResult, vivaRegistrationResult));
       if (checkoutRequestIdRef.current === checkoutRequestId && sessionIdentity && verifiedBooking
         && (resolvedRegistration?.status === "REGISTERED" || resolvedRegistration?.status === "PAYMENT_PENDING")) {
         if (MATRIX_TOURNAMENT && vivaRegistrationResult?.status === 200 && !vivaRegistrationResult.error
@@ -2132,6 +2146,9 @@ export default function TournamentSignupPage({
   const levelDenialReason = isAuthenticated && hasCurrentRegistration ? registration?.levelDenialReason : null;
   const canRegister = !started && !subscriptionConfirmationNotice && (!isAuthenticated || hasCurrentRegistration)
     && canOfferTournamentRegistration(detail?.status, registration);
+  const focus = useSignupFocus(selectedId, selectedExerciseId, authRequired, isAuthenticated,
+    hasCurrentRegistration && !isRestoringSession && !loadingDetail && !actionLoading && !discountPending
+      && !pendingPaymentProduct && (!canRegister || Boolean(checkout) || registrationFailed), setPurchasableListOpen);
   const detailDateParts = getDateParts(selectedTournament?.date ?? null);
   const detailStartTime = formatClock(selectedTournament?.startsAt ?? null);
   const detailEndTime = formatClock(selectedTournament?.endsAt ?? null);
@@ -2279,7 +2296,7 @@ export default function TournamentSignupPage({
           <summary className="tournament-signup-payment-purchase-toggle">Показать абонементы</summary>
           <div className="tournament-signup-payment-purchase-list">
             {tournamentPasses.map(product => (
-              <button key={product.id} className="tournament-signup-payment-option" type="button" disabled={actionLoading}
+              <button key={product.id} data-signup-product={`${product.source}:${product.id}`} className="tournament-signup-payment-option" type="button" disabled={actionLoading}
                 onClick={() => void completeVivaRegistration(checkout, product)}>
                 <span>{product.name}</span>
                 <strong>{formatTournamentPaymentProductPrice(product)}{formatTournamentPaymentProductVisits(product)}</strong>
@@ -2433,11 +2450,14 @@ export default function TournamentSignupPage({
           {authRequired && (
             <div className="tournament-signup-auth">
               <div className="tournament-signup-auth-head">
-                <strong>Вход для записи</strong>
+                <div ref={focus.title} className="tournament-signup-login-title" role="heading" aria-level={2} tabIndex={-1}>
+                  Вход для записи
+                </div>
                 <button
                   className="tournament-signup-ghost"
                   type="button"
                   onClick={() => {
+                    focus.dismiss();
                     setAuthRequired(false);
                     setPendingPaymentProduct(null);
                   }}
@@ -2445,6 +2465,15 @@ export default function TournamentSignupPage({
                   Закрыть
                 </button>
               </div>
+              {selectedTournament && (
+                <div className="tournament-signup-login-info">
+                  <strong>{selectedTournament.title}</strong>
+                  <span>{detailStationLabel} · {getDateLabel(selectedTournament.date, true)} · {detailStartTime && detailEndTime ? `${detailStartTime}–${detailEndTime}` : detailTimeLabel}</span>
+                  <span>{pendingPaymentProduct
+                    ? `${pendingPaymentProduct.source === "one-time" ? "Разовое участие" : pendingPaymentProduct.name} · ${formatTournamentPaymentProductPrice(pendingPaymentProduct)}`
+                    : residentDay ? "Условия записи после входа" : "По подписке · условия после входа"}</span>
+                </div>
+              )}
               <AuthForm
                 onLogin={() => {
                   setAuthRequired(false);
@@ -2453,7 +2482,13 @@ export default function TournamentSignupPage({
             </div>
           )}
           {loadingDetail && <div className="tournament-signup-muted">Загрузка турнира...</div>}
-          {!loadingDetail && error && <div className="tournament-signup-error">{error}</div>}
+          {!loadingDetail && error && <div className="tournament-signup-error" role="alert">{error}</div>}
+          {!loadingDetail && detailFailed && (
+            <button type="button" className="tournament-signup-payment-purchase-toggle"
+              disabled={actionLoading || isRestoringSession} onClick={() => void loadDetail(selectedId)}>
+              Повторить загрузку турнира
+            </button>
+          )}
           {!loadingDetail && levelDenialReason && (
             <div className="tournament-signup-error" role="status">{levelDenialReason}</div>
           )}
@@ -2476,7 +2511,13 @@ export default function TournamentSignupPage({
             && registrationResolvedFor === `${selectedId}:${selectedExerciseId}`
             && registrationSessionIdentity === tournamentPaymentSessionIdentity(readAuthToken())
             && registration?.status === "REGISTERED" && registration.bookingId && (
-              <div className="tournament-signup-notice" role="status" aria-live="polite">Запись подтверждена.</div>
+              <>
+                <div ref={confirmation} className="tournament-signup-notice" role="status" aria-live="polite">Запись подтверждена.</div>
+                {confirmedStage && !cancelDialogBookingId && !isRestoringSession && !subscriptionUsageShadowEnabled && !actionLoading
+                  && detail?.id === selectedId && detail.status !== "CANCELLED" && detail.exerciseId === selectedExerciseId && (
+                  <NextLeagueStage key={selectedId} confirmation={confirmation} raw={detail.raw} event={selectedId} exercise={detail.exerciseId} />
+                )}
+              </>
             )}
           {!loadingDetail && selectedTournament && (
             <>
@@ -2651,7 +2692,7 @@ export default function TournamentSignupPage({
                     </div>
                   </div>
 
-                  <div className="tournament-signup-register-stack">
+                  <div className="tournament-signup-register-stack" tabIndex={-1} ref={focus.stack}>
                     {registration?.status === "PAYMENT_PENDING" && (
                       <div className="tournament-signup-notice" role="status" aria-live="polite">
                         <strong>Ожидает оплаты</strong>
@@ -2807,7 +2848,12 @@ export default function TournamentSignupPage({
                                         key={`${product.source}-${product.id}`}
                                         className={reduced ? "tournament-signup-payment-option event-discount-card" : "tournament-signup-payment-option"}
                                         type="button"
-                                        onClick={() => void completeVivaRegistration(checkout, bookingProduct)}
+                                        data-signup-product={`${product.source}:${product.id}`}
+                                        onClick={event => {
+                                          if (!isAuthenticated) focus.remember(event.currentTarget,
+                                            product.source === "one-time" ? "one-time" : "catalogue", `${product.source}:${product.id}`);
+                                          void completeVivaRegistration(checkout, bookingProduct);
+                                        }}
                                         disabled={actionLoading || (product.source === "one-time" && (discountPending || Boolean(discountError)))}
                                       >
                                         {reduced ? <>
@@ -2864,7 +2910,8 @@ export default function TournamentSignupPage({
                                 <button
                                   type="button"
                                   className="tournament-signup-payment-purchase-toggle"
-                                  onClick={() => {
+                                  onClick={event => {
+                                    focus.remember(event.currentTarget, "subscription");
                                     setPendingPaymentProduct(null);
                                     setAuthRequired(true);
                                     setError(null);
