@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { composePrivateGames, ids, validatePrivateGameGraph } from '../compose_private_game_access.mjs';
 import { assertGameAccessIndexes, gameAccessIndexes } from '../lib/privateGameIndexes.mjs';
 import { acknowledgeCard, acceptsGamePatch, privateAdmission, routeCardAccess } from '../lib/privateGameAccess.mjs';
@@ -154,6 +155,58 @@ exact('legacy confirmation binds new card visibility before receipt claim and pr
     assert.deepEqual(bound.gameAccessV1,hidden?'standard':{$in:['standard','openOnly']});
     assert.equal(bound.gameAccessExercise,card.gameAccessExercise);
     assert.equal(bound['settings.isPrivate'],hidden);
+  }
+});
+
+exact('full-court confirmation binds the recovered exercise only to the same marked booking', () => {
+  const {card,run} = journey(graph,{cardPrivate:false});
+  const body = structuredClone(card);
+  delete body.metadata.splitPayment;
+  body.settings.payMode = 'self';
+  body.paymentRef = body.payment.paymentRef;
+  body.action = 'confirm';
+  const receipt = new Function('msg','global','env','crypto','fs',graph.find(n=>n.id===ids.receipt).func);
+  const simulated = {
+    constants:fs.constants, openSync:()=>1, closeSync:()=>{}, readFileSync:()=>'run\n',
+    fstatSync:()=>({isFile:()=>true,nlink:1,uid:0,mode:0o600,size:4}),
+  };
+  const next = msg=>receipt(msg,new Map(),{get:k=>k.endsWith('_FILE')?'/fixture':'0'},crypto,simulated);
+  const draft = structuredClone(body);
+  draft._id = 'draft';
+  draft.gameAccessV1 = 'standard';
+  delete draft.gameAccessExercise;
+  for (const part of [draft.booking,draft.metadata]) {
+    delete part.exerciseId;
+    delete part.vivaExerciseId;
+  }
+  for (const scenario of ['marked','legacy','wrong seat','wrong owner','conflicting exercise']) {
+    const stored = structuredClone(draft);
+    if (scenario==='legacy') delete stored.gameAccessV1;
+    if (scenario==='wrong seat') stored.booking.bookingIds=['other'];
+    if (scenario==='wrong owner') stored.organizer.id='other';
+    const [,plan] = run(ids.create,{payload:structuredClone(body),req:{body,path:'/lk/games/payment/confirm',query:{}}});
+    if (scenario==='conflicting exercise') plan.payload.$set.metadata.exerciseId='other';
+    const read = next(plan)[2];
+    assert.equal(read.payload[1].projection.gameAccessV1,1);
+    const out = next({...read,payload:[stored]});
+    if (!['marked','legacy'].includes(scenario)) {
+      assert.equal(out[5].statusCode,409);
+      assert.ok(!out[0]);
+      continue;
+    }
+    const claim = out[0];
+    const write = next({...claim,payload:{acknowledged:true,upsertedCount:1,upsertedId:claim.payload[0]._id}})[1];
+    const [target,update] = write.payload;
+    if (scenario==='legacy') {
+      assert.ok(!Object.hasOwn(update.$set,'gameAccessExercise'));
+      assert.ok(!Object.hasOwn(target,'gameAccessV1'));
+      continue;
+    }
+    assert.equal(target.gameAccessV1,'standard');
+    assert.deepEqual(target.gameAccessExercise,{$exists:false});
+    assert.deepEqual(target['booking.bookingIds'],draft.booking.bookingIds);
+    assert.equal(update.$set.gameAccessExercise,card.gameAccessExercise);
+    assert.ok(acceptsGamePatch({...stored,...update.$set},{metadata:{exerciseId:card.gameAccessExercise}}));
   }
 });
 

@@ -9,6 +9,7 @@ export const baseline = '90e56a223e9d6b75a00d90e672910c5db55228b620a919ebddfe4e2
 export const ids = {
   booking: 'lk_subscription_booking_router_20260804', split: '8f7bd5b482fe9763',
   join: 'e92e68bf3f08a70c', create: 'e656cff36a8cd210', patch: 'organizer_handoff_20260913_patch_check',
+  receipt: 'ecp60_confirm_receipt_game_gate',
 };
 const sha = data => createHash('sha256').update(data).digest('hex');
 function replace(node, anchor, text) {
@@ -69,8 +70,33 @@ export function validatePrivateGameGraph(before, graph) {
 export function composePrivateGames(bytes) {
   if (sha(bytes) !== baseline) throw Error('Private games source drift');
   const graph = JSON.parse(bytes);
-  const { booking, split, join, create, patch } = Object.fromEntries(
+  const { booking, split, join, create, patch, receipt } = Object.fromEntries(
     Object.entries(ids).map(([k, id]) => [k, graph.find(n => n.id === id)]));
+  // Only the stored card can authorize a late exercise binding. Keep the
+  // original lookup/receipt identity and commit the binding in the same CAS.
+  const projection = '"payment.paymentRef": 1, "metadata.paymentRef": 1';
+  replace(receipt, projection, projection + ', gameAccessV1: 1, gameAccessExercise: 1, "settings.isPrivate": 1, "settings.payMode": 1, "booking.bookingIds": 1, "organizer.id": 1');
+  const claim = 'return claim(row._id);';
+  replace(receipt, claim, `if (row.gameAccessV1 && !msg._scheduleReceipt) {
+    const filter = context.business[0], record = context.business[1].$set;
+    filter.gameAccessV1 = row.gameAccessV1;
+    filter.gameAccessExercise = previous(row, 'gameAccessExercise');
+    filter['settings.isPrivate'] = previous(row.settings, 'isPrivate');
+    if (row.gameAccessV1 === 'standard' && !Object.hasOwn(row, 'gameAccessExercise')) {
+      const ids = (${exerciseIds})(record);
+      const seats = row.booking?.bookingIds, incoming = record.booking?.bookingIds;
+      if (row.settings?.payMode !== 'self' || record.settings?.payMode !== 'self'
+        || !row.organizer?.id || row.organizer.id !== record.organizer?.id
+        || !Array.isArray(seats) || !seats.length || !Array.isArray(incoming)
+        || seats.length !== incoming.length || !seats.every(id => typeof id === 'string' && id && incoming.includes(id))
+        || ids.length !== 1 || !ids[0]) return reply(409, 'LK_CONFIRM_TARGET_UNVERIFIED');
+      filter['booking.bookingIds'] = seats;
+      filter['organizer.id'] = row.organizer.id;
+      filter['settings.payMode'] = 'self';
+      record.gameAccessExercise = ids[0];
+    }
+  }
+  ` + claim);
   const protect = 'if (game.membershipMutation) return fail();';
   replace(patch, protect, protect + `
 if (!(${acceptsGamePatch})(game, body, ${exerciseIds}))
