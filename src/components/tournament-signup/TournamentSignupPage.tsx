@@ -2849,11 +2849,11 @@ export default function TournamentSignupPage({
                                         className={reduced ? "tournament-signup-payment-option event-discount-card" : "tournament-signup-payment-option"}
                                         type="button"
                                         data-signup-product={`${product.source}:${product.id}`}
-                                        onClick={event => {
+                                        onClickCapture={event => {
                                           if (!isAuthenticated) focus.remember(event.currentTarget,
                                             product.source === "one-time" ? "one-time" : "catalogue", `${product.source}:${product.id}`);
-                                          void completeVivaRegistration(checkout, bookingProduct);
                                         }}
+                                        onClick={() => void completeVivaRegistration(checkout, bookingProduct)}
                                         disabled={actionLoading || (product.source === "one-time" && (discountPending || Boolean(discountError)))}
                                       >
                                         {reduced ? <>
