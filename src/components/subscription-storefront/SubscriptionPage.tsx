@@ -10,6 +10,7 @@ import { CABINET_URL } from '../../consts/api_config';
 import { RA_BOOST_PRODUCT_ID } from '../../consts/subscriptionProductIds';
 import { RESIDENCY_PRODUCT_ID } from '../../residency/residencyPurchase';
 import { SubscriptionStorefront } from './SubscriptionStorefront';
+import { OrbitStationOffer } from './OrbitCard';
 import { summerPlanPresentation, friendshipVariantBenefits, atlantyPlanPresentation } from './presentation';
 import {
   billingFromStatus, canContinue, energy5BillingOptions, eventStorefrontPlans, storefrontPlanKeysForSearch,
@@ -309,6 +310,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       {notice && <p className="subscription-status-message" role="status">{notice}</p>}
       {failure && <p className="subscription-status-message subscription-status-message--error" role="alert">{failure}</p>}
       <SubscriptionStorefront view={view} onBack={onBack} onChoose={handleChoose}
+        stationOffer={showSubHabOffers && !eventPlans ? <OrbitStationOffer /> : null}
         renderCheckoutAddon={previewView ? undefined : (selection, disabled) => {
           const billingOptionId = selection.billingOptionId as StorefrontBillingOptionId;
           const offerKey = fastOfferKey(selection.planId, billingOptionId);

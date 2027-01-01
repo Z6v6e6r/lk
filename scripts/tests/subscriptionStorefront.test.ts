@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {
@@ -22,6 +24,39 @@ test('additional offers belong to the standard sub_hab catalogue', () => {
   assert.equal(isSubHabCatalogue('/sub_hab/', '?channel=dev'), true);
   assert.equal(isSubHabCatalogue('/sub_hab', '?plans=ra,academy'), false);
   assert.equal(isSubHabCatalogue('/subsription', ''), false);
+});
+
+test('network is the default tab and the separate Orbit offer only links to its storefront', async () => {
+  const { build } = await import('esbuild');
+  const require = createRequire(import.meta.url);
+  const { createElement } = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const { outputFiles } = await build({
+    stdin: {
+      contents: "export { SubscriptionStorefront } from './SubscriptionStorefront'; export { OrbitStationOffer } from './OrbitCard';",
+      resolveDir: fileURLToPath(new URL('../../src/components/subscription-storefront/', import.meta.url)),
+    },
+    bundle: true, write: false, format: 'cjs', platform: 'node', jsx: 'automatic', external: ['react'],
+    loader: { '.css': 'empty', '.svg': 'dataurl' }, define: { 'import.meta.env': '{}' },
+  });
+  const module = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(outputFiles[0].text, { require, module });
+  const { SubscriptionStorefront, OrbitStationOffer } = module.exports;
+  const view = { id: 'catalogue', layout: 'sub-hab', sections: [{ id: 'network', title: 'Подписки на всю сеть', plans: [] }] };
+  const render = (stationOffer?: unknown) => renderToStaticMarkup(createElement(SubscriptionStorefront, { view, stationOffer }));
+  assert.doesNotMatch(render(), /role="tablist"|href="\/orbit"/);
+  const html = render(createElement(OrbitStationOffer));
+  assert.match(html, /role="tab"[^>]+aria-selected="true"[^>]*>Вся сеть</);
+  assert.match(html, /role="tab"[^>]+aria-selected="false"[^>]*>Предложения отдельных станций</);
+  const panels = html.split('role="tabpanel"');
+  assert.equal(panels.length, 3);
+  assert.match(panels[1], /Подписки на всю сеть/);
+  assert.doesNotMatch(panels[1], /Орбита/);
+  assert.match(panels[2], /^[^>]*hidden=""[^>]*>/);
+  assert.match(panels[2], /Орбита/);
+  assert.match(panels[2], /href="\/orbit"/);
+  assert.doesNotMatch(panels[2], /data-ph-buy|buy=1|<button/);
+  for (const name of ['Люберцы', 'Питер', 'Котельники', 'Ясенево', 'Щербинка']) assert.ok(panels[2].includes(name));
 });
 
 test('event catalogues separate weekly and monthly RA and limit League to two-hour Friendship', () => {
