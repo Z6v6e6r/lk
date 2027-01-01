@@ -5,7 +5,7 @@ import path from 'node:path';
 import { verifyWorkspace } from './verify_nodered_source_origin.mjs';
 import { acknowledgeCard, acceptsGamePatch, exerciseIds, gameDenied, privateAdmission, routeCardAccess } from './lib/privateGameAccess.mjs';
 
-export const baseline = '8c6c8dce3789b2f8a2d788fe2b0ac111dbb04a2067faefa506358c75476dea7e';
+export const baseline = '90e56a223e9d6b75a00d90e672910c5db55228b620a919ebddfe4e28e58b72a7';
 export const ids = {
   booking: 'lk_subscription_booking_router_20260804', split: '8f7bd5b482fe9763',
   join: 'e92e68bf3f08a70c', create: 'e656cff36a8cd210', patch: 'organizer_handoff_20260913_patch_check',

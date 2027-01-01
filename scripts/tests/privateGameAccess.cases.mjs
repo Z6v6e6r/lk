@@ -138,6 +138,25 @@ exact('legacy upsert, direct exercise lookup and product admission use authorita
   }
 });
 
+exact('legacy confirmation binds new card visibility before receipt claim and preserves old payments', () => {
+  const { card, run } = journey(graph, {cardPrivate:false});
+  for (const hidden of [true,false]) {
+    const body = structuredClone(card);
+    body.action = 'confirm';
+    body.paymentRef = card.payment.paymentRef;
+    body.settings.isPrivate = hidden;
+    const [branch, write] = run(ids.create, {payload:body, req:{body,path:'/lk/games/payment/confirm',query:{}}});
+    assert.equal(branch,4);
+    assert.equal(write.query.$or[0]['metadata.paymentRef'], body.paymentRef);
+    const [legacy,unbound,bound] = write.query.$and[0].$or;
+    assert.deepEqual(legacy, {gameAccessV1:{$exists:false}});
+    assert.deepEqual(unbound, {gameAccessV1:'standard', gameAccessExercise:{$exists:false}, 'settings.isPrivate':hidden});
+    assert.deepEqual(bound.gameAccessV1,hidden?'standard':{$in:['standard','openOnly']});
+    assert.equal(bound.gameAccessExercise,card.gameAccessExercise);
+    assert.equal(bound['settings.isPrivate'],hidden);
+  }
+});
+
 exact('generic subscription booking checks the exercise, missing Mongo evidence stops before booking', () => {
   const {run,row,req,event}=journey(graph,{cardPrivate:false});
   const ctx = {step:'exercise',action:'book',caller:'http',managedAction:'JOIN_GAME',

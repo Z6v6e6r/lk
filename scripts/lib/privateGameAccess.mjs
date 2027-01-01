@@ -48,6 +48,29 @@ export function routeCardAccess(msg, prepare, deny = gameDenied) {
   const pending = msg.req?._lkGameAccess;
   if (msg._gameAccessRead && !pending) return stop(503);
   const out = msg._gameAccessRead ? pending : prepare();
+  // The legacy receipt gate reads this filter before claiming the payment.
+  // Its write then compares the same document's id, status and updatedAt.
+  const confirm = out?.[4];
+  if (confirm?._confirmReceiptPlan?.family === 'game') {
+    const record = confirm.payload?.$set;
+    if (!confirm.query || !record) return stop(503);
+    const exercises = exerciseIds(record);
+    const hidden = record.settings?.isPrivate;
+    const allowed = [
+      { gameAccessV1: { $exists: false } },
+      // A full-court draft can receive its exercise only at payment sync.
+      { gameAccessV1: 'standard', gameAccessExercise: { $exists: false }, 'settings.isPrivate': hidden ?? null },
+    ];
+    if (exercises.length === 1 && exercises[0]) {
+      allowed.push({
+        gameAccessV1: hidden === false ? { $in: ['standard', 'openOnly'] } : 'standard',
+        gameAccessExercise: exercises[0],
+        'settings.isPrivate': hidden ?? null,
+      });
+    }
+    confirm.query.$and = [...(confirm.query.$and ?? []), { $or: allowed }];
+    return out;
+  }
   const write = out?.[0];
   const draft = out?.[6]?._gamePaymentConfirmCtx?.pending ?? out?.[6]?.payload;
   const row = write?.payload?.$set ?? draft?.[1]?.$setOnInsert;
