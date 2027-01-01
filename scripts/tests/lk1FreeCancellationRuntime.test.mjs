@@ -1,4 +1,8 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
+import * as urlModule from 'node:url';
+import { bindVisitCancellation147, readSource } from '../lk1_unpaid_cancel_service/build_bundle.mjs';
+import { BUNDLE_FILES } from '../lk1_unpaid_cancel_service/verify_bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { composeFreeCancellation, applyFreeCancellationOwnedSource } from '../patch_live_lk1_free_cancellation.mjs';
@@ -35,6 +39,32 @@ test('exhausted-attempt composer rejects a different embedded protocol', () => {
 });
 
 const exhaustedPreparedSource = process.env.LK1_EXHAUSTED_PREPARED_LIVE_SOURCE;
+test('paired worker rejects protocol drift and uses the same module as the reviewed gateway', () => {
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const logic = 'lib/lk1FreeCancellation.mjs';
+  const pair = protocol => {
+    const payload = new Map(BUNDLE_FILES.map(file => [file, readSource(file, true)]));
+    const files = Object.fromEntries([...payload].map(([file, bytes]) => [file, digest(bytes)]));
+    bindVisitCancellation147(payload, files, protocol);
+    for (const [file, bytes] of payload) assert.equal(digest(bytes), files[file]);
+    return payload;
+  };
+  assert.throws(() => pair(readSource(logic, true)), /VISIT_CANCEL_147_SOURCE_DRIFT/);
+  const protocol = readSource(logic, false);
+  const payload = pair(protocol);
+  assert.deepEqual(payload.get(logic), protocol);
+  if (!exhaustedPreparedSource) return;
+  const live = fs.readFileSync(exhaustedPreparedSource);
+  const { candidateBytes, gatewaySha256 } = composeExhaustedPreparedCancel(live);
+  const router = JSON.parse(candidateBytes).find(n => n.id === 'lk_subscription_booking_router_20260804');
+  assert.ok(router.func.includes(protocol.toString().replace(/^export /gm, '').trim()));
+  if (router.outputs === 11) {
+    const guard = payload.get('lib/lk1LiveGatewayGuard.mjs').toString();
+    assert.ok(guard.includes(digest(candidateBytes)));
+    assert.ok(guard.includes(gatewaySha256));
+  }
+});
+
 test('exact active-router candidate closes exhausted PREPARED before the mocked SERVICE intent', {
   skip: !exhaustedPreparedSource && 'private live source is not stored in Git',
 }, async () => {
@@ -44,7 +74,7 @@ test('exact active-router candidate closes exhausted PREPARED before the mocked 
   const changed = JSON.parse(liveBytes);
   changed.find(n => n.id === candidate.id).func += '\n// unreviewed change outside embedded protocol';
   assert.throws(() => composeExhaustedPreparedCancel(Buffer.from(JSON.stringify(changed))), /router preaccept preimage drift/);
-  const handle = new Function('msg', 'node', 'global', 'env', 'flow', candidate.func);
+  const handle = new Function('msg', 'node', 'global', 'env', 'flow', 'splitCreateTimingCrypto', 'tournamentOwnerUrl', candidate.func);
   const f = fixture();
   const old = exhaustedPrepared(f.op);
   old.createdAt = '2026-11-12T06:07:00.000Z';
@@ -56,7 +86,7 @@ test('exact active-router candidate closes exhausted PREPARED before the mocked 
     tenantKey: f.op.tenantKey, actorClientId: f.op.actorClientId, releaseBookingId: f.op.bookingId,
     operationId: 'fixture-cancel-request' }, payload: { id: f.op.actorClientId } };
   for (let hop = 0; hop < 60; hop++) {
-    const out = handle(msg, node, globals, host, host), port = out.findIndex(Boolean);
+    const out = handle(msg, node, globals, host, host, crypto, urlModule), port = out.findIndex(Boolean);
     msg = out[port];
     if (port === 4) {
       assert.equal(msg.statusCode, 200);

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { bindFuture147 } from './future_147.mjs';
+import { bindFuture147, futurePins } from './future_147.mjs';
 import { bindLocked147 } from './locked_147.mjs';
 import { bindGameSeatWorker } from './game_seat_147.mjs';
 import { bindGroupTrainingWorker } from './group_training_147.mjs';
@@ -31,8 +31,8 @@ const sources = new Map([
 
 // The installed profile is a closed set. Never bind the Orbit implementation to 147 implicitly.
 export function readSource(file, deployed147) {
-  if (deployed147 && file === 'lib/lk1UnpaidBookingCancellation.mjs') {
-    return fs.readFileSync(path.join(scriptDir, 'deployed_147/lk1UnpaidBookingCancellation.mjs'));
+  if (deployed147 && ['lib/lk1UnpaidBookingCancellation.mjs', 'lib/lk1FreeCancellation.mjs'].includes(file)) {
+    return fs.readFileSync(path.join(scriptDir, 'deployed_147', path.basename(file)));
   }
   const bytes = fs.readFileSync(path.join(root, sources.get(file)));
   if (!deployed147 || file !== 'lib/lk1LiveGatewayGuard.mjs') return bytes;
@@ -41,6 +41,27 @@ export function readSource(file, deployed147) {
       '250d63a1337b7c155c277cad6580f8c57527473c4fb47ad1201ea35cbb79f494')
     .replace('4c004bd49a37ef75f4751e9d82d7d2554c8ca0aba4916b284c5d6161a4bbae13',
       '5aac02758bff01087d634e0126604e17670d143f0dfe7f0cd6fb549542fc434c'));
+}
+
+// Reproduce the installed worker first. Pair only the reviewed cancellation
+// protocol and its exact compact graph with the new profile.
+export function bindVisitCancellation147(payload, files, protocol) {
+  bindFuture147(payload, files);
+  const guard = 'lib/lk1LiveGatewayGuard.mjs', logic = 'lib/lk1FreeCancellation.mjs';
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const before = payload.get(guard).toString()
+    .replace(futurePins.flow, 'd71dca30fb63b04531ce9d5904bbd10946fb91cb0c34c4270f477151431a64a0')
+    .replace(futurePins.gateway, 'ab6330e9266b66bb7129cedc0f6a63ddfb60d757c3ad2b94db17490fc73b6f6d');
+  if (digest(before) !== '7448e37395d9175ffc70c253442b03916dd04134bf06afb35d0e15b04836c1b5'
+    || digest(protocol) !== '21eea2c24e2342b41fa5c21fe73277e1b37f45bf26e445d694d52a5399eb9bbf') {
+    throw Error('VISIT_CANCEL_147_SOURCE_DRIFT');
+  }
+  const after = Buffer.from(before
+    .replace('d71dca30fb63b04531ce9d5904bbd10946fb91cb0c34c4270f477151431a64a0', 'f0bbe1300074662008d52e0f46a88001da61bf8bc8115d735856839d2d97571d')
+    .replace('ab6330e9266b66bb7129cedc0f6a63ddfb60d757c3ad2b94db17490fc73b6f6d', 'bf2914f2107190f8799062a8defcf15e5a7b3b99fc95536c1790c299de692a1e'));
+  if (digest(after) !== '7c0f59b7a33a955f2ee03a3cf2b26e2f121409647c7dea9bd6447d099dad844f') throw Error('VISIT_CANCEL_147_GUARD_DRIFT');
+  payload.set(guard, after); files[guard] = digest(after);
+  payload.set(logic, protocol); files[logic] = digest(protocol);
 }
 
 function main(folder, profile) {
@@ -69,7 +90,9 @@ function main(folder, profile) {
     payload.set(file, bytes);
     files[file] = crypto.createHash('sha256').update(bytes).digest('hex');
   }
-  if (profile === '--future-147') {
+  if (profile === '--visit-cancel-147') {
+    bindVisitCancellation147(payload, files, readSource('lib/lk1FreeCancellation.mjs', false));
+  } else if (profile === '--future-147') {
     bindFuture147(payload, files);
   } else if (profile === '--locked-147') {
     bindLocked147(payload, files);
@@ -92,8 +115,8 @@ function main(folder, profile) {
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [folder, profile, ...extra] = process.argv.slice(2);
-    if (!folder || extra.length || (profile !== undefined && !['--future-147', '--locked-147', '--deployed-147', '--group-training-147', '--game-seat-147'].includes(profile))) {
-      throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--future-147|--locked-147|--deployed-147|--group-training-147|--game-seat-147]');
+    if (!folder || extra.length || (profile !== undefined && !['--visit-cancel-147', '--future-147', '--locked-147', '--deployed-147', '--group-training-147', '--game-seat-147'].includes(profile))) {
+      throw new Error('Usage: build_bundle.mjs ABSOLUTE_NEW_OUTPUT_DIR [--visit-cancel-147|--future-147|--locked-147|--deployed-147|--group-training-147|--game-seat-147]');
     }
     main(folder, profile);
   } catch (error) { console.error(error.message); process.exitCode = 1; }

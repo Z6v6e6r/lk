@@ -366,6 +366,128 @@ test('only the exact legacy local token rejection is inert, other 503s remain un
   }
 });
 
+function admission(o) {
+  return { schemaVersion: 1, state: 'ADMITTED', operationId: 'owner-' + o.operationId,
+    actorClientId: o.actorClientId, exerciseId: o.exerciseId, requestOperationId: o.operationId,
+    clientSubscriptionId: o.clientSubscriptionId };
+}
+
+function consumedPending(f, game = false, suffix = 'other') {
+  const { old } = priorDay(f);
+  f.db.rows.delete(old._id);
+  for (const key of ['reclaimCount', 'reclaimedAt', 'previousFailure', 'previousFailureAt']) delete old[key];
+  const visit = f.sub.bookings[1];
+  old.exerciseId = old.lk1.target.eventId = suffix + '-exercise';
+  old.operationId = 'subscription-' + suffix;
+  old._id = 'lk1-product:' + JSON.stringify([old.tenantKey, old.actorClientId, old.operationId]);
+  f.sub.bookings[0].exerciseDate = f.op.lk1.target.startsAt;
+  const sibling = { ...visit, id: suffix + '-booking', exerciseId: old.exerciseId,
+    exerciseDate: old.lk1.target.startsAt, visitConfirmed: game, cancelledBy: { id: 'staff' } };
+  if (suffix === 'other') f.sub.bookings[1] = sibling;
+  else { f.sub.bookings.push(sibling); f.sub.visitsLeft--; }
+  Object.assign(old, { state: 'PENDING_CONFIRMATION', acceptedAt: old.updatedAt, correlationId: null,
+    upstreamBookingId: sibling.id });
+  if (game) {
+    old.category = 'open_game'; old.lk1.target.category = 'GAME';
+    delete old.lk1.dailyVisitPolicyVersion;
+    old.lk1.decision.benefit.finalPriceMinor = 100;
+    Object.assign(old.lk1, { createAttemptedAt: old.createdAt, bookingAttemptedAt: old.createdAt, createPayload: {} });
+  } else {
+    Object.assign(old, { upstreamAttemptedAt: old.createdAt, pendingUntil: '2099-11-01T11:15:00.000Z',
+      tournamentAdmission: admission(old), tournamentProviderPhase: 'DISPATCHING' });
+  }
+  f.db.rows.set(old._id, old);
+  return old;
+}
+
+test('only an exact local token failure with an admitted pre-dispatch tournament is inert', async () => {
+  for (const mutate of [null, o => { o.tournamentProviderPhase = 'DISPATCHING'; },
+    o => { o.tournamentAdmission.actorClientId = 'foreign'; }, o => { o.tournamentAdmission.schemaVersion++; },
+    o => { o.tournamentAdmission.requestOperationId = 'other'; }, o => { o.acceptedAt = instant; },
+    o => { o.tournamentAdmission.state = 'ABORTED'; }, o => { o.tournamentAdmission.extra = true; },
+    o => { o.tournamentAdmission.operationId = ''; }, o => { o.failure.rawCode = 'UPSTREAM_UNAVAILABLE'; }]) {
+    const f = withGap(), o = tokenFailure(f);
+    Object.assign(o, { tournamentAdmission: admission(o), tournamentProviderPhase: 'PRE_DISPATCH' });
+    mutate?.(o);
+    const before = structuredClone(o);
+    assert.equal((await drive(f)).status, mutate ? 409 : 200);
+    assert.equal(puts(f), mutate ? 0 : 1);
+    assert.deepEqual(o, before);
+  }
+});
+
+test('one target return preserves an accepted tournament or two attended legacy game visits and their operations', async () => {
+  for (const game of [false, true]) {
+    const f = withGap(game ? 0 : 1);
+    const siblings = [consumedPending(f, game)];
+    if (game) siblings.push(consumedPending(f, true, 'second'));
+    const before = structuredClone(siblings);
+    const result = await drive(f);
+    assert.equal(result.payload.state, 'RELEASED');
+    assert.equal(puts(f), 1);
+    assert.equal(f.provider.calls.filter(c => c.path.includes('/subscriptions?')).length, 3);
+    assert.ok(lk1FreeReturnedOperation(f.db.rows.get(f.op._id)));
+    assert.equal(f.sub.visitsLeft, 28);
+    assert.deepEqual(f.sub.bookings.map(b => b.id), siblings.map(o => o.upstreamBookingId));
+    assert.deepEqual(siblings.map(o => f.db.rows.get(o._id)), before);
+    assert.ok(!f.db.writes.some(w => siblings.some(o => o._id === w.query._id)));
+  }
+});
+
+test('a stale clock or provider booking ID alone never clears a competing visit', async () => {
+  for (const mutate of [
+    o => { o.pendingUntil = instant; }, o => { o.tournamentProviderPhase = 'PRE_DISPATCH'; },
+    o => { o.tournamentAdmission.clientSubscriptionId = 'another'; }, o => { o.actorClientId = 'other'; },
+    o => { o.lk1.transactionIntent = {}; }, o => { o.lk1.visitJob = { phase: 'DEBIT_PENDING' }; },
+    o => { o.lk1.decision.benefit.finalPriceMinor = 1; }, o => { o.extra = 'unknown'; },
+    o => { o.acceptedAt = o.updatedAt = instant; },
+    o => { o.correlationId = 'other'; }, o => { o.lk1.rule.productId = 'other'; },
+    (o, f) => { f.db.rows.set('dup', { ...o, _id: 'dup', state: 'CONFIRMED' }); },
+    (o, f) => { f.db.rows.set('new', { ...o, _id: 'new', state: 'PREPARED' }); },
+    (o, f) => { f.onSnapshot = (_, i) => { if (i === 2) o.lk1.transactionId = 'money'; }; },
+    (o, f) => { f.onSnapshot = (_, i) => { if (i === 2) f.db.rows.get(f.op._id).state = 'RELEASED'; }; },
+  ]) {
+    const f = withGap(0), o = consumedPending(f);
+    mutate(o, f);
+    assert.equal((await drive(f)).status, 409, String(mutate)); assert.equal(puts(f), 0);
+  }
+});
+
+test('a sibling claiming the target booking fails the earlier ownership lookup', async () => {
+  const f = withGap(0); consumedPending(f).upstreamBookingId = 'booking';
+  const r = await drive(f);
+  assert.equal(r.status, 503); assert.equal(r.payload.details.code, 'LK1_FREE_CANCEL_OPERATION_AMBIGUOUS');
+  assert.equal(puts(f), 0);
+});
+
+test('both reads must prove the same active consumption, event, attendance and owner', async () => {
+  for (const mutate of [
+    b => { b.visitConfirmed = false; }, b => { b.client.id = 'foreign'; },
+    b => { b.subscriptionId = 'foreign'; }, b => { b.exerciseDate = instant; },
+    b => { b.isCancelled = true; }, b => { b.cancelledAt = instant; }, b => { b.refundFailedBookingCancelled = true; },
+    b => { b.isCanceled = true; }, b => { b.exerciseId = 'different'; }, b => { b.id = 'different'; },
+    (b, p) => { p.totalPages++; }, (b, p) => { p.content.unshift(null); p.totalElements++; },
+    (b, p) => { p.content[0].bookings.pop(); p.content[0].visitsLeft++; },
+  ]) {
+    const f = withGap(0); consumedPending(f, true);
+    f.onSnapshot = (p, i) => { if (i === 2) mutate(p.content[0].bookings[1], p); };
+    assert.equal((await drive(f)).status, 409, String(mutate)); assert.equal(puts(f), 0);
+  }
+});
+
+test('after dispatch a changed sibling holds verification, worker only rereads and never retries SERVICE', async () => {
+  const f = withGap(0); consumedPending(f, true);
+  f.provider.putMode = 'LOST_ACK';
+  f.provider.afterPut = () => { f.sub.bookings[0].visitConfirmed = false; };
+  assert.equal((await drive(f)).status, 202);
+  const retry = () => runLk1FreeCancellationJob({ job: structuredClone(jobOf(f)), operations: f.db,
+    provider: f.provider, now: () => instant });
+  assert.equal((await retry()).state, 'PENDING_CONFIRMATION');
+  f.sub.bookings[0].visitConfirmed = true;
+  assert.equal((await retry()).state, 'RELEASED');
+  assert.equal(puts(f), 1);
+});
+
 test('missing history never expands the strict non-native reader or authorizes inconsistent evidence', async () => {
   for (const change of [
     p => { p.first = false; }, p => { p.totalPages = 2; }, p => { p.totalElements++; },

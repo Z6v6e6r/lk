@@ -90,13 +90,72 @@ function pastTournament(o, s, at) {
 // The legacy gateway set upstreamAttemptedAt on preaccept. Its local token
 // failure was persisted before POST. A provider 503 instead stays pending.
 function failedBeforeDispatch(o, s, at) {
+  const admitted = freeTournamentAdmission(o, 'PRE_DISPATCH');
   return o.state === 'FAILED' && ['group_training', 'tournament'].includes(o.category)
     && o.attempts === 1 && localVisitSibling(o, s, at)
     && freeInstant(o.upstreamAttemptedAt) && o.createdAt <= o.upstreamAttemptedAt
     && o.upstreamAttemptedAt <= o.failedAt && o.failedAt === o.updatedAt
-    && Object.keys(o).every(k => localVisitFields.includes(k) || ['failure', 'failedAt', 'upstreamAttemptedAt'].includes(k))
+    && Object.keys(o).every(k => localVisitFields.includes(k) || ['failure', 'failedAt', 'upstreamAttemptedAt'].includes(k)
+      || (admitted && ['tournamentAdmission', 'tournamentProviderPhase'].includes(k)))
     && lk1FreeSame(o.failure, { statusCode: 503, rawCode: 'VIVA_SERVICE_TOKEN_UNAVAILABLE',
       message: 'Сервисный токен Viva временно недоступен' });
+}
+
+function freeTournamentAdmission(o, phase) {
+  const a = o.tournamentAdmission;
+  return o.category === 'tournament' && o.tournamentProviderPhase === phase && !!lk1FreeText(a?.operationId)
+    && lk1FreeSame(a, { schemaVersion: 1, state: 'ADMITTED', operationId: a.operationId,
+      actorClientId: o.actorClientId, exerciseId: o.exerciseId, requestOperationId: o.operationId,
+      clientSubscriptionId: o.clientSubscriptionId });
+}
+
+// An accepted booking can remain PENDING after Viva has consumed the visit.
+// Only nominate exact, aged rows here. Two complete subscription reads must
+// independently prove their consumption. Never release or resume a sibling.
+function freePendingVisit(o, s, at) {
+  const l = o.lk1, id = o.upstreamBookingId;
+  if (s.seatOnly || s.job?.phase !== 'QUEUED' || s.job.method !== 'SERVICE'
+    || o.state !== 'PENDING_CONFIRMATION' || o.attempts !== 1 || o.correlationId !== null
+    || !lk1FreeText(id) || id === s.bookingId || o.operationId === s.binding.operationId
+    || o.tenantKey !== s.tenantKey || o.actorClientId !== s.actorClientId
+    || o.clientSubscriptionId !== s.binding.clientSubscriptionId || o.serviceDate === s.binding.serviceDate
+    || o.exerciseId === s.binding.exerciseId || l?.rule?.productId !== s.op.lk1.rule.productId
+    || !freeInstant(o.createdAt) || !freeInstant(o.acceptedAt) || o.acceptedAt !== o.updatedAt
+    || !(Date.parse(at) - Date.parse(o.acceptedAt) >= 30 * 60_000)) return false;
+  const game = o.category === 'open_game';
+  const allowed = ['acceptedAt', 'correlationId', 'upstreamBookingId'];
+  if (game) {
+    // Historical game creates only. The visit must already have been attended.
+    // No transaction, checkout or other money state is eligible for recovery.
+    if (!(o.serviceDate < lk1FreeServiceDate(at)) || !lk1FreeObject(l.createPayload)
+      || o._id !== `lk1-product:${JSON.stringify([o.tenantKey, o.actorClientId, o.operationId])}`
+      || !lk1FreeText(o.operationId) || !lk1FreeText(o.exerciseId) || !lk1FreeText(l.fingerprint)
+      || l.target?.category !== 'GAME' || l.target.eventId !== o.exerciseId
+      || o.serviceDate !== lk1FreeServiceDate(l.target.startsAt)
+      || l.decision?.eligible !== true || l.decision.subscriptionVisitCount !== 1
+      || !freeInstant(l.createAttemptedAt) || !freeInstant(l.bookingAttemptedAt)
+      || !(o.createdAt <= l.createAttemptedAt && l.createAttemptedAt <= l.bookingAttemptedAt
+        && l.bookingAttemptedAt <= o.acceptedAt) || !Number.isSafeInteger(l.decision?.benefit?.finalPriceMinor)
+      || l.decision.benefit.finalPriceMinor <= 0) return false;
+  } else {
+    if (!freeTournamentAdmission(o, 'DISPATCHING') || l.dailyVisitPolicyVersion !== 1
+      || !lk1FreeNativeOperation({ ...o, bookingId: id }) || !freeInstant(o.upstreamAttemptedAt) || !freeInstant(o.pendingUntil)
+      || !(o.createdAt <= o.upstreamAttemptedAt && o.upstreamAttemptedAt <= o.acceptedAt
+        && o.acceptedAt < o.pendingUntil && Date.parse(o.pendingUntil) < Date.parse(at))) return false;
+    allowed.push('upstreamAttemptedAt', 'pendingUntil', 'tournamentAdmission', 'tournamentProviderPhase');
+  }
+  return Object.keys(o).every(k => localVisitFields.includes(k) || allowed.includes(k))
+    && Object.keys(l).every(k => exhaustedPreparedLk1Fields.has(k)
+      || (game && ['createPayload', 'createAttemptedAt', 'bookingAttemptedAt'].includes(k)));
+}
+
+function freeVisitEvidence(rows, s, at) {
+  const visits = rows.filter(o => freePendingVisit(o, s, at));
+  if (!visits.length || visits.some(o => rows.filter(r => r.bookingId === o.upstreamBookingId
+    || r.upstreamBookingId === o.upstreamBookingId).length !== 1)) return null;
+  return visits.map(o => ({ key: o._id, updatedAt: o.updatedAt, bookingId: o.upstreamBookingId,
+    exerciseId: o.exerciseId, startsAt: o.lk1.target.startsAt, attended: o.category === 'open_game' }))
+    .sort((a, b) => a.key.localeCompare(b.key));
 }
 
 export const lk1FreeSame = (a, b) => lk1FreeObject(a) && lk1FreeObject(b)
@@ -126,11 +185,12 @@ export function lk1FreeSubscription(payload, b, productId) {
 }
 // A historical debit without a visible booking is never returned here. Only
 // explicit native SERVICE can compare two complete, identically bound reads.
-function freeVisitSnapshot(payload, b, productId, allowGap) {
+function freeVisitSnapshot(payload, b, productId, allowGap, strict = false) {
   const rows = Array.isArray(payload) ? payload : payload?.content;
   if (!Array.isArray(rows) || rows.length >= 200 || (!Array.isArray(payload)
     && (payload.last !== true || (payload.totalElements !== undefined && payload.totalElements !== rows.length)))) return null;
   const matches = rows.filter(r => r?.subscriptionId === b.clientSubscriptionId);
+  if (strict && (!rows.every(lk1FreeObject) || !Array.isArray(payload?.content))) return null;
   if (matches.length !== 1) return null;
   const row = matches[0], total = row.visitsTotal, left = row.visitsLeft;
   if (row.product?.id !== productId || !Number.isSafeInteger(total) || !Number.isSafeInteger(left)
@@ -138,7 +198,8 @@ function freeVisitSnapshot(payload, b, productId, allowGap) {
     || row.bookings.length > 1000) return null;
   const gap = total - left - row.bookings.length;
   const agrees = (values, expected) => values.every(value => value == null || value === expected);
-  if (gap !== 0 && (!allowGap || gap < 0 || payload.first !== true || payload.number !== 0
+  if (gap !== 0 && (!allowGap || gap < 0)) return null;
+  if ((gap || strict) && (payload.first !== true || payload.number !== 0
     || payload.totalPages !== 1 || payload.totalElements !== rows.length || payload.last !== true
     || row.variant !== 'BY_VISITS' || row.status !== 'ACTIVE'
     || !agrees([row.id, row.clientSubscriptionId], b.clientSubscriptionId)
@@ -146,20 +207,34 @@ function freeVisitSnapshot(payload, b, productId, allowGap) {
   const consumptions = [];
   for (const item of row.bookings) {
     const id = lk1FreeText(item?.id || item?.bookingId);
-    if (gap && (!id || item.id !== id || !lk1FreeText(item.exerciseId)
+    if ((gap || strict) && (!id || item.id !== id || !lk1FreeText(item.exerciseId)
       || item.client?.id !== b.actorClientId || item.clientSubscriptionId !== b.clientSubscriptionId
       || item.paymentType !== 'SUBSCRIPTION' || item.isCancelled !== false
       || lk1FreeBooking(item, { ...b, bookingId: id,
         exerciseId: id === b.bookingId ? b.exerciseId : item.exerciseId })?.cancelled !== false)) return null;
+    // Viva populates cancelledBy even on active rows. Rely on explicit flags and dates.
+    if (strict && (item.cancelledAt || item.cancellationDate || item.canceledAt
+      || item.refundFailedBookingCancelled || !Number.isFinite(Date.parse(item.exerciseDate))
+      || !agrees([item.isCanceled, item.archived, item.isArchived, item.deleted, item.isDeleted], false)
+      || !agrees([item.subscriptionId, item.clientSubId, item.subscription?.id, item.subscription?.uuid,
+        item.subscription?.subscriptionId, item.subscription?.clientSubscriptionId, item.clientSubscription?.uuid,
+        item.clientSubscription?.subscriptionId, item.clientSubscription?.clientSubscriptionId], b.clientSubscriptionId)
+      || !agrees([item.client?.clientId, item.client?.uuid, item.playerId, item.userId], b.actorClientId)
+      || !agrees([item.uuid], id)
+      || !agrees([item.exercise?.exerciseId], item.exerciseId))) return null;
     if (!id || (item.id && item.bookingId && item.id !== item.bookingId)
       || (item.clientSubscriptionId && item.clientSubscriptionId !== b.clientSubscriptionId)
       || (item.client?.id && item.client.id !== b.actorClientId)
       || (item.paymentType && item.paymentType !== 'SUBSCRIPTION')) return null;
-    consumptions.push([id, lk1FreeText(item.exerciseId || item.exercise?.id) || '']);
+    const binding = [id, lk1FreeText(item.exerciseId || item.exercise?.id) || ''];
+    // Keep attendance and event time comparable across both reads and worker recovery.
+    if (strict) binding.push(Date.parse(item.exerciseDate), item.visitConfirmed ?? null);
+    consumptions.push(binding);
   }
   if (new Set(consumptions.map(x => x[0])).size !== consumptions.length) return null;
   consumptions.sort((a, z) => a[0].localeCompare(z[0]));
-  return { total, left, ...(gap ? { gap } : {}), targetPresent: consumptions.some(x => x[0] === b.bookingId),
+  return { total, left, ...(gap ? { gap } : {}), ...(strict ? { strict: true } : {}),
+    targetPresent: consumptions.some(x => x[0] === b.bookingId),
     other: JSON.stringify(consumptions.filter(x => x[0] !== b.bookingId)) };
 }
 export function lk1FreeReturnedOperation(op) {
@@ -173,6 +248,7 @@ export function lk1FreeReturnedOperation(op) {
     && p.before?.targetPresent === true && p.after?.targetPresent === false
     && Number.isSafeInteger(p.before.left) && p.after.left === p.before.left + 1
     && p.before.total === p.after.total && p.before.other === p.after.other && p.before.gap === p.after.gap
+    && p.before.strict === p.after.strict
     && op.releaseBookingId === op.bookingId && op.releasedBookingIds?.includes(op.bookingId);
 }
 // Calendar occupancy is separate from a SERVICE/refund receipt. A new quote
@@ -266,6 +342,11 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
     change, options: { ...options, writeConcern: { w: 'majority', j: true } } }; };
   const ack = v => v?.acknowledged === true && v.matchedCount === 1 && v.modifiedCount === 1;
   const jobQuery = () => ({ _id: s.job._id, phase: s.job.phase, updatedAt: s.job.updatedAt, binding: s.job.binding });
+  const intent = () => {
+    s.intentAt = at;
+    return update('intent_ack', jobQuery(), { $set: { phase: 'CANCEL_INTENT', updatedAt: at,
+      dispatchAt: at, baseline: s.baseline, optionsVerifiedAt: at } });
+  };
   const jobRead = () => {
     if (s.seatOnly && lk1SeatReleasedOperation(s.op)) {
       s.requestId = s.op.lk1.seatRelease.requestId;
@@ -430,14 +511,22 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
   }
   if (s.stage === 'pending_operations') {
     if (!Array.isArray(v) || v.length > 1000 || !v.every(lk1FreeObject)) return pending('LK1_FREE_CANCEL_LEDGER_INCOMPLETE');
+    const visits = freeVisitEvidence(v, s, at);
     const reservation = o => s.seatOnly && s.seatGuardOwned && o.state === 'PREPARED'
       && o.actorClientId === s.actorClientId && o.serviceDate === s.binding.serviceDate
       && !o.upstreamAttemptedAt && !o.bookingId && !o.upstreamBookingId
       && ['createAttemptedAt', 'bookingAttemptedAt', 'transactionAttemptedAt', 'visitJob'].every(k => !o.lk1?.[k]);
     const unsafe = v.filter(o => o._id !== s.op._id && !reservation(o) && !failedBeforeDispatch(o, s, at)
+      && !visits?.some(x => x.key === o._id)
       && (!['CONFIRMED', 'RELEASED', 'FAILED'].includes(o.state)
       || o.lk1?.visitJob && !['DEBIT_CONFIRMED', 'RETURN_CONFIRMED', 'DEBIT_REJECTED', 'CANCELLED_BEFORE_DEBIT'].includes(o.lk1.visitJob.phase)
       || o.state === 'FAILED' && o.upstreamAttemptedAt && !(o.failure?.statusCode >= 400 && o.failure.statusCode < 500)));
+    if (s.recheckVisits) {
+      if (unsafe.length || !visits || JSON.stringify(visits) !== JSON.stringify(s.visits)
+        || !v.some(o => o._id === s.op._id && o.state === 'CONFIRMED' && o.updatedAt === s.op.updatedAt
+          && lk1FreeNativeOperation(o) && lk1FreeSame(lk1FreeBinding(o), s.binding))) return decline('LK1_FREE_CANCEL_VISIT_IN_FLIGHT');
+      return intent();
+    }
     if (unsafe.length) {
       if (s.seatOnly || s.job.phase !== 'QUEUED' || (s.preparedClosures || 0) >= 8
         || unsafe.some(o => !lk1FreeExhaustedPrepared(o, s.binding, at) && !pastTournament(o, s, at))) return decline('LK1_FREE_CANCEL_VISIT_IN_FLIGHT');
@@ -447,6 +536,7 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
         _id: `lk1-daily-visit:${JSON.stringify([o.tenantKey, o.clientSubscriptionId.toLowerCase(), o.serviceDate])}`,
       });
     }
+    s.visits = visits;
     if (s.seatOnly && s.op.lk1?.transactionId) return get('seat_transaction', `/api/v1/transactions/${encodeURIComponent(s.op.lk1.transactionId)}`);
     if (s.seatOnly) return seatBooking();
     return get('options', `/api/v1/clients/${encodeURIComponent(s.actorClientId)}/bookings/${encodeURIComponent(s.bookingId)}/cancel`);
@@ -565,17 +655,31 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
   if (s.stage === 'baseline' || s.stage === 'baseline_recheck') {
     const allowGap = !s.seatOnly && s.job.method === 'SERVICE' && s.job.phase === 'QUEUED'
       && ['tournament', 'group_training'].includes(s.op.category);
-    const snap = freeVisitSnapshot(v, s.binding, s.op.lk1.rule.productId, allowGap);
+    const snap = freeVisitSnapshot(v, s.binding, s.op.lk1.rule.productId, allowGap, !!s.visits);
     if (!snap?.targetPresent || (s.stage === 'baseline_recheck' && !lk1FreeSame(s.baseline, snap))) {
       return decline('LK1_FREE_CANCEL_BASELINE_UNAVAILABLE');
     }
-    if (snap.gap && s.stage === 'baseline') {
+    if (s.visits) {
+      const { bookings } = v.content.find(row => row.subscriptionId === s.binding.clientSubscriptionId);
+      if (Date.parse(bookings.find(item => item.id === s.bookingId)?.exerciseDate) !== Date.parse(s.op.lk1.target.startsAt)) {
+        return decline('LK1_FREE_CANCEL_BASELINE_UNAVAILABLE');
+      }
+      for (const visit of s.visits) {
+        const row = bookings.find(item => item.id === visit.bookingId);
+        if (!row || row.exerciseId !== visit.exerciseId || Date.parse(row.exerciseDate) !== Date.parse(visit.startsAt)
+          || (visit.attended && row.visitConfirmed !== true)
+          || bookings.filter(item => item.exerciseId === visit.exerciseId).length !== 1) {
+          return decline('LK1_FREE_CANCEL_VISIT_IN_FLIGHT');
+        }
+      }
+    }
+    if ((snap.gap || s.visits) && s.stage === 'baseline') {
       s.baseline = snap;
       return subscriptions('baseline_recheck');
     }
-    s.baseline = snap; s.intentAt = at;
-    return update('intent_ack', jobQuery(), { $set: { phase: 'CANCEL_INTENT', updatedAt: at,
-      dispatchAt: at, baseline: snap, optionsVerifiedAt: at } });
+    s.baseline = snap;
+    if (s.visits) { s.recheckVisits = true; return pendingOperations(); }
+    return intent();
   }
   if (s.stage === 'intent_ack') {
     if (!ack(v)) return pending('LK1_FREE_CANCEL_INTENT_ACK_UNKNOWN');
@@ -592,7 +696,7 @@ export function lk1FreeStep(s, input, at = new Date().toISOString()) {
   }
   if (s.stage === 'returned_subscription') {
     const before = s.job.baseline;
-    const after = freeVisitSnapshot(v, s.binding, s.op.lk1.rule.productId, !!before?.gap);
+    const after = freeVisitSnapshot(v, s.binding, s.op.lk1.rule.productId, !!before?.gap, before?.strict === true);
     if (!before || !after || after.gap !== before.gap || !before.targetPresent || after.targetPresent || after.total !== before.total
       || after.left !== before.left + 1 || after.other !== before.other) return pending('LK1_FREE_CANCEL_RETURN_UNVERIFIED');
     const proof = { schemaVersion: 1, method: 'SERVICE', count: 1, jobKey: s.job._id, requestId: s.job.requestId,
