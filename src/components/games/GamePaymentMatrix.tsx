@@ -15,16 +15,17 @@ type Right = {
 export type GameOffer = "residency" | "subscription";
 export type OfferCheck = { isCurrent: () => boolean };
 
-export function gameOffers(check: OfferCheck | null, share: number | null, duration: number, hasRights: boolean) {
+export function gameOffers(check: OfferCheck | null, share: number | null, duration: number, hasRights: boolean, privateGame = false) {
   const minor = Math.round((share ?? 0) * 100);
   if (!check?.isCurrent() || hasRights || minor <= 0 || !Number.isSafeInteger(minor * 30)
     || ![60, 90, 120].includes(duration)) return [];
-  return [
+  const available = [
     { kind: "residency", title: "С Резидентством", amount: (minor - Math.floor(minor * 30 / 100)) / 100,
       detail: "Скидка 30%, если игра входит в Резидентство" },
     { kind: "subscription", title: "По подписке", amount: 0,
       detail: "Если игра входит в тариф и хватает дневного лимита" },
   ] as const;
+  return available.filter(row => !privateGame || row.kind === "residency");
 }
 
 export function GameOfferAction({ selected, offers, check, disabled }: {

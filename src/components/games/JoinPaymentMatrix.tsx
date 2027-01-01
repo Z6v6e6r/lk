@@ -1,9 +1,11 @@
+import { privateGameNotice } from "./privateGameAccess";
 import { useEffect, useState, type ComponentProps } from "react";
 import { soleResidencyForGame } from "./residencyGameDiscovery";
 import { hasScheduleDiscount, schedulePriceLabels } from "./schedule/priceLabels";
 import { GameOfferAction, gameOffers, MatrixPaymentOptions, type GameOffer, type OfferCheck } from "./GamePaymentMatrix";
 
 type Props = Pick<ComponentProps<typeof MatrixPaymentOptions>, "options" | "preview" | "share" | "count" | "disabled"> & {
+  privateGame?: boolean;
   offerCheck: OfferCheck | null;
   duration: number;
   loading: boolean;
@@ -14,11 +16,11 @@ type Props = Pick<ComponentProps<typeof MatrixPaymentOptions>, "options" | "prev
   onJoin: (mode: "subscription" | "one_time", id?: string) => void;
 };
 
-export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, full, disabled, onRefresh, onJoin, ...prices }: Props) {
+export function JoinPaymentMatrix({ privateGame, offerCheck, duration, loading, error, busy, full, disabled, onRefresh, onJoin, ...prices }: Props) {
   // A disappearing or stale right must never turn a subscription click into a card payment.
   const [manual, setSelected] = useState<string | null>(null);
   const [chosenOffer, setOffer] = useState<GameOffer | null>(null);
-  const offers = gameOffers(offerCheck, prices.share, duration, Boolean(loading || error || full || prices.options.length));
+  const offers = gameOffers(offerCheck, prices.share, duration, Boolean(loading || error || full || prices.options.length), privateGame);
   const offer = offers.some(row => row.kind === chosenOffer) ? chosenOffer : null;
   const options = loading || error || full ? [] : prices.options;
   const bySubscriptionId = schedulePriceLabels(prices.preview.bySubscriptionId, duration);
@@ -43,6 +45,7 @@ export function JoinPaymentMatrix({ offerCheck, duration, loading, error, busy, 
     {full ? <p className="matrix-notice" role="status">Все места заняты. Запись на это событие недоступна.</p>
       : loading ? <p role="status">Проверяем доступные абонементы...</p>
       : error ? <p role="alert" className="game-pay-error">{error}</p>
+      : privateGame ? <p role="status">{privateGameNotice}</p>
       : !offers.length && !prices.options.length && <p role="status">Подходящий абонемент не найден</p>}
     <MatrixPaymentOptions {...prices} duration={duration} options={options} preview={{ bySubscriptionId }}
       ordinaryDisabled={!hasShare} hideFullPrice={hideFullPrice}

@@ -1,3 +1,4 @@
+import { gameSubscriptions, privateGameNotice, restrictPrivateJoin } from "./privateGameAccess";
 import { listenForResidency } from "../../residency/activationRefresh";
 import { useGameRosterLevels } from "./useGameRosterLevels";
 import { membershipLevel } from "./membershipLevel";
@@ -7107,11 +7108,14 @@ export default function GamesPage({
     () => buildComparableIdSet([SPLIT_OPEN_GAME_DIRECTION_ID]),
     [],
   );
-  const splitHasEligibleSubscriptions = !opening && splitSubscriptions.length > 0;
+  const restrictCreate = isPrivate && !gameCreationPending;
+  const eligibleCreateSubscriptions = useMemo(() => gameSubscriptions(splitSubscriptions, restrictCreate),
+    [splitSubscriptions, restrictCreate]);
+  const splitHasEligibleSubscriptions = !opening && eligibleCreateSubscriptions.length > 0;
   const splitSubscriptionPaymentOptions = useMemo(
     () => {
       if (opening) return [];
-      return splitSubscriptions.map((subscription) => {
+      return eligibleCreateSubscriptions.map((subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
         const name = resolveSplitSubscriptionDisplayName(subscription, splitSubscriptionNamesById);
@@ -7126,7 +7130,7 @@ export default function GamesPage({
       })
         .filter(item => item !== null);
     },
-    [opening, splitSubscriptions, splitSubscriptionNamesById],
+    [opening, eligibleCreateSubscriptions, splitSubscriptionNamesById],
   );
   const splitHasSubscriptionPaymentOptions = splitSubscriptionPaymentOptions.length > 0;
   const normalizedGameTitle = gameTitleDraft.trim();
@@ -7350,7 +7354,7 @@ export default function GamesPage({
   const [createOffer, setCreateOffer] = useState<GameOffer | null>(null);
   const matrixCheckout = matrixCreate && !subscriptionUsageShadowEnabled;
   const offers = gameOffers(opening ? null : createOfferCheck, splitShareAmount, duration,
-    Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length));
+    Boolean(!splitPaymentSelected || gameCreationPending || splitSubscriptionsLoading || splitSubscriptionsError || splitSubscriptions.length), restrictCreate);
   const selectedOffer = !opening && matrixCheckout && splitPaymentSelected && !gameCreationPending
     && offers.some(row => row.kind === createOffer) ? createOffer : null;
   const matchingResidency = splitPaymentSelected && !splitSubscriptionsLoading && !splitSubscriptionsError
@@ -8604,8 +8608,9 @@ export default function GamesPage({
     && !updatingGameRoster
     && !updatingGameMeta
     && !joiningSplitPayment;
+  const restrictDetails = restrictPrivateJoin(activeGameRecord);
   const detailsSplitSubscriptionOptions = useMemo(() => (
-    openingJoin ? [] : detailsSplitSubscriptions
+    openingJoin ? [] : gameSubscriptions(detailsSplitSubscriptions, restrictDetails)
       .map((subscription) => {
         const subscriptionId = String(subscription.subscriptionId || "").trim();
         if (!subscriptionId) return null;
@@ -8618,7 +8623,7 @@ export default function GamesPage({
         return { subscriptionId, name, balanceLabel, residencyGameCandidate: Boolean(subscription.residencyGameCandidate) };
       })
       .filter(item => item !== null)
-  ), [openingJoin, detailsSplitSubscriptions, detailsSplitSubscriptionNamesById]);
+  ), [openingJoin, detailsSplitSubscriptions, detailsSplitSubscriptionNamesById, restrictDetails]);
   // Roster/status refreshes replace the record object without changing subscription
   // eligibility. Keep the load context stable until actual game conditions change.
   const detailsSplitSubscriptionLoadContext = useMemo(() => ({
@@ -11057,6 +11062,12 @@ export default function GamesPage({
       setLoadingPay(false);
       return;
     }
+    if (resolvedClientSubscriptionId && isPrivate && !gameCreationPending && !("recovering" in profile)
+      && !splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate)) {
+      setPayError(privateGameNotice);
+      setLoadingPay(false);
+      return;
+    }
     if (resolvedClientSubscriptionId
       && splitSubscriptions.some(item => item.subscriptionId === resolvedClientSubscriptionId && item.residencyGameCandidate)
       && publicSplitPricePreview.bySubscriptionId[resolvedClientSubscriptionId]?.state !== "available"
@@ -11088,6 +11099,7 @@ export default function GamesPage({
       && (participants.length === 0 || (participants.length === 1 && participants[0].source === "ORGANIZER"
         && participants[0].id === clientId));
     const paymentResult = await apiCreatePadelSplitGamePayment({
+      createPrivate: isPrivate,
       ...(saveOnServer ? { createCard: {
         version: 1 as const, slotId: selectedSlotId, isPrivate, ratingGame: effectiveRatingGame,
         minRating: effectiveRatingGame ? (RATING_LABELS[minRating] ?? null) : null,
@@ -14941,6 +14953,11 @@ export default function GamesPage({
         setGameRosterError(joinError || JOIN_CHANGED);
         return;
       }
+      if (preferredPaymentMode === "subscription" && current.gameAccessV1 && current.settings?.isPrivate
+        && !detailsSplitSubscriptionOptions.some(option => option.subscriptionId === preferredClientSubscriptionId && option.residencyGameCandidate)) {
+        setGameRosterError(privateGameNotice);
+        return;
+      }
       let canonicalReservationId = LEGACY_ROSTER_BRIDGE_ENABLED
         ? resolveCanonicalReservationIdForPlayer(
             current,
@@ -15469,6 +15486,7 @@ export default function GamesPage({
     }
   }, [
     openingJoin,
+    detailsSplitSubscriptionOptions,
     detailsJoinPricePreview.bySubscriptionId,
     detailsJoinPricePreview.gameConflict,
     canStartDetailsJoin,
@@ -18115,7 +18133,7 @@ export default function GamesPage({
                   </div>
                 ) : matrixJoin ? (
                   <div ref={pricePanel}>
-                    <JoinPaymentMatrix offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
+                    <JoinPaymentMatrix privateGame={restrictDetails} offerCheck={joinOfferCheck} duration={detailsDurationMinutes ?? 0}
                       key={JSON.stringify([gameRecordId, profileId])}
                       options={detailsSplitSubscriptionOptions} preview={detailsJoinPricePreview}
                       count={detailsSplitShareCount} share={detailsSplitShareAmount}
@@ -18127,6 +18145,7 @@ export default function GamesPage({
                   </div>
                 ) : (
                   <div ref={pricePanel} className="game-join-split-pay-actions">
+                    {restrictDetails && <p role="status">{privateGameNotice}</p>}
                     {detailsSplitSubscriptionsLoading && (
                       <div className="game-empty">Проверяем доступные абонементы...</div>
                     )}
@@ -18147,7 +18166,7 @@ export default function GamesPage({
                     )}
                     {!detailsSplitSubscriptionsLoading
                       && !detailsSplitSubscriptionsError
-                      && detailsSplitSubscriptionOptions.length === 0 && (
+                      && !restrictDetails && detailsSplitSubscriptionOptions.length === 0 && (
                       <div className="game-empty">
                         Подходящий абонемент не найден<br />
                         <button type="button" className="game-summary-edit-button" disabled={joiningSplitPayment}
@@ -18645,6 +18664,9 @@ export default function GamesPage({
           </div>
         )}
 
+        {!clubBookingOnly && restrictCreate && splitPaymentSelected && (
+          <p role="status">{privateGameNotice} Чтобы использовать подписку, выберите открытую игру.</p>
+        )}
         {!clubBookingOnly && (scheduleView ? (
           <section className="game-schedule-card game-schedule-stack">
             <h2 className="game-schedule-settings-heading">Доступность игры</h2>

@@ -149,7 +149,7 @@ test("public game create flow uses dedicated summary and split checkout selectio
   assert.match(gamesPageSource, /!usePublicCreateWizard && \(\s*<div className="game-section">\s*<div className="team-card game-selected-params-card">/);
   assert.match(gamesPageSource, /className="game-time-chip-reset"/);
   assert.match(gamesPageSource, /className="game-court-option-reset"/);
-  assert.match(gamesPageSource, /const splitHasEligibleSubscriptions = !opening && splitSubscriptions\.length > 0;/);
+  assert.match(gamesPageSource, /const splitHasEligibleSubscriptions = !opening && eligibleCreateSubscriptions\.length > 0;/);
   assert.doesNotMatch(gamesPageSource, /duration < 120/);
   assert.doesNotMatch(gamesPageSource, /splitSubscriptionsAllowedForDuration/);
   assert.doesNotMatch(

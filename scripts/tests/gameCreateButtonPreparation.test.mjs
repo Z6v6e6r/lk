@@ -1,3 +1,4 @@
+import './privateGameAccess.cases.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -55,7 +56,7 @@ function harness(stage) {
     gamePreparationRef: { current: null }, splitSubscriptionSubmitInFlightRef: { current: false },
     gameCreationRef: { current: null }, gameCreationPending: false,
     setGameCreationPending: value => { context.gameCreationPending = value; },
-    splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {} },
+    privateGameNotice: "В приватной игре подписка недоступна", splitSubscriptions: [], publicSplitPricePreview: { bySubscriptionId: {} },
     hasPendingPadelSplitCreate: () => false,
     readAuthToken: () => 'synthetic-session',
     profileSessionCurrent: () => context.readAuthToken() === 'synthetic-session',
@@ -483,13 +484,14 @@ test('schedule: each fully covered hour revalidates its slot and creates one sub
   for (const [id, time, end] of [['first', '21:30', '22:30'], ['second', '22:30', '23:30']]) {
     const h = harness('slot');
     Object.assign(h.context, {
-      scheduleView: true, isPrivate: true, time, addMinutesToTime: () => end,
+      scheduleView: true, isPrivate: false, time, addMinutesToTime: () => end,
       hasSchedulePaymentSupport: assert.fail, hasZavidovoPaymentSupport: assert.fail,
       publicSplitPricePreview: { bySubscriptionId: { [id]: { ...covered, confirmedSubscriptionId: id } } },
       apiCreatePadelSplitGamePayment: async params => {
         h.state.writes++;
         assert.equal(params.clientSubscriptionId, id);
         assert.equal(params.paymentMode, 'subscription');
+        assert.equal(params.createPrivate, false);
         assert.equal(params.fromTime, time);
         assert.equal(params.toTime, end);
         return { data: { operationId: id, exerciseId: 'exercise', bookingId: 'booking', toPay: 0 } };
@@ -584,5 +586,19 @@ test('checkout freezes the displayed level range and rejects a cached identity o
     await pending;
     assert.equal(h.state.writes, 0);
     assert.ok(h.state.error);
+  }
+});
+
+test('private schedule rejects an ordinary subscription before booking but keeps residency', async () => {
+  for (const resident of [false, true]) {
+    const h = harness('slot');
+    Object.assign(h.context, { scheduleView: true, isPrivate: true,
+      splitSubscriptions: [{ subscriptionId: 'subscription', residencyGameCandidate: resident }],
+      publicSplitPricePreview: { bySubscriptionId: { subscription: covered } },
+    });
+    h.read.resolve({ data: [] });
+    await h.submit();
+    assert.equal(h.state.writes, Number(resident));
+    if (!resident) assert.match(h.state.error, /приватной/);
   }
 });

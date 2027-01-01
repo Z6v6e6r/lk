@@ -3235,6 +3235,7 @@ export interface PadelGameRecordPayload {
 }
 
 export interface PadelGameRecord {
+  gameAccessV1?: "standard" | "openOnly";
   [rosterViewer]?: RosterViewer;
   id: string;
   tenantKey?: string | null;
@@ -3965,6 +3966,7 @@ export interface ReferralSubscriptionConfirmResult {
 }
 
 export interface PadelSplitPaymentParams {
+  createPrivate?: boolean;
   createCard?: {
     version: 1;
     isPrivate: boolean;
@@ -6723,6 +6725,8 @@ function normalizePadelGameRecord(payload: unknown): PadelGameRecord | null {
 
     return {
       id: directId,
+      ...((payload.gameAccessV1 === "standard" || payload.gameAccessV1 === "openOnly")
+        ? { gameAccessV1: payload.gameAccessV1 } : {}),
       tenantKey: pickString(payload, ["tenantKey"]) ?? (dataPayload ? pickString(dataPayload, ["tenantKey"]) : null),
       revision: Number.isSafeInteger(revision) && Number(revision) > 0 ? Number(revision) : null,
       inviteUrl: inviteUrl ?? null,
@@ -9353,6 +9357,8 @@ function buildPadelSplitPaymentPayload(params: PadelSplitPaymentParams): Record<
     vivaDirectionId: params.vivaDirectionId ?? null,
     vivaExerciseTypeId: params.vivaExerciseTypeId ?? null,
     paymentDeadlineMinutes: params.paymentDeadlineMinutes ?? null,
+    ...(typeof params.createPrivate === "boolean" && params.paymentMode === "subscription"
+      ? { createPrivate: params.createPrivate } : {}),
     ...(params.createCard && params.paymentMode === "subscription" ? { createCard: params.createCard } : {}),
     expectedPricingPolicy: params.expectedPricingPolicy ?? null,
   };

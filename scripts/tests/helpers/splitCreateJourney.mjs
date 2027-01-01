@@ -45,6 +45,8 @@ export function journey(graph, options = {}) {
   const req = { method: 'POST', originalUrl: '/lk/games/split/create', query: { operationId },
     headers: { authorization: 'Bearer fixture' }, body: { paymentRef, studioName: 'Test', roomName: 'Court',
       createCard: options.legacy ? undefined : { version: 1, isPrivate: true, ratingGame: false, name: 'Forged', gameTitle: 'Game' } } };
+  if (options.visibility !== undefined) req.body.createPrivate = options.visibility;
+  if (req.body.createCard && options.cardPrivate !== undefined) req.body.createCard.isPrivate = options.cardPrivate;
   let input = { _msgid: 'request', _splitCtx: split, req, statusCode: 200, payload: {access_token:'fixture'} };
   let id = ids.split, row, daily, card;
   const finish = (msg) => ({ status: msg.statusCode, body: msg.payload, effects, trace, row, card, req, run, event, booking });
