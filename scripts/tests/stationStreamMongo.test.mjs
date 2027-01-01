@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import {stationStreamAdoptionPlan} from '../lib/stationMessageStream.mjs';
+import {communityChatAdoptionPlan,stationStreamAdoptionPlan} from '../lib/stationMessageStream.mjs';
 import {beginStationMessage,runStationMessage,recoverStationMessageOutbox,beginStationMessageStatus} from '../lib/stationMessageOwner.mjs';
 import {beginStationRead,runStationRead} from '../lib/stationMessageRead.mjs';
 import {smFence,smTransition} from '../lib/stationMembershipLifetime.mjs';
-import {streamHistoryRequest,streamHistorySnapshot,streamHistoryBind,streamHistoryFindArguments,streamHistoryPage,streamUnreadArguments,streamUnreadCounts,streamSnapshotUnchanged} from '../lib/stationStreamHistory.mjs';
+import {streamOverviewArguments,streamOverviewRows,streamHistoryRequest,streamHistorySnapshot,streamHistoryBind,streamHistoryFindArguments,streamHistoryPage,streamUnreadArguments,streamUnreadCounts,streamSnapshotUnchanged} from '../lib/stationStreamHistory.mjs';
 const ci=process.env.GITHUB_ACTIONS==='true',uri=process.env.COMMUNITY_MONTHLY_TEST_MONGO_URI;
 if(ci&&uri!=='mongodb://127.0.0.1:27017')throw Error('STATION_STREAM_REQUIRES_EXISTING_CI_FIXTURE');
 if(!ci&&uri)throw Error('STATION_STREAM_REFUSES_LOCAL_OR_SHARED_TARGET');
@@ -62,4 +62,43 @@ test('physical worker cleanup and newer cursor cannot poison original READ accep
  const current=await db[2].collection('lk_communities').findOne({id:communityId});assert.equal(current.stationMembershipLifetime.players.find(p=>p.playerId===actor.id).readPosition.readThroughSequence,2);assert.deepEqual(current.communityMessageOutbox.intents,[]);
  assert.equal((await runStationRead(db[1],beginStationRead({communityId,actor,requestId:original.body.requestId,statusOnly:true}))).response.body.readThroughSequence,1);
  assert.equal(await db[0].collection('lk_community_chat_messages').countDocuments({requestId:original.body.requestId}),1);assert.equal(await db[0].collection('lk_community_events').countDocuments(),2);
+});
+
+test('one Mongo group without a type shares archived history, publication and read state across clients', options, async t => {
+  const [first, second] = await fixture(t);
+  const group = 'shared-group', other = {id:'other'};
+  const communities = first.collection('lk_communities');
+  const messages = first.collection('lk_community_chat_messages');
+  await communities.insertOne({id:group, members:[actor,other]});
+  await messages.insertOne({communityId:group, text:'Before activation', createdTs:1234});
+  const get = () => communities.findOne({id:group});
+  const plan = communityChatAdoptionPlan(await get(), crypto.randomUUID());
+  const adopt = () => communities.updateOne(plan.filter, plan.update, plan.options);
+  assert.equal((await adopt()).matchedCount, 1);
+  assert.equal((await adopt()).matchedCount, 0);
+  const overview = async viewer => {
+    const snapshots = [streamHistorySnapshot(await get(), viewer)];
+    const rows = await messages.aggregate(...streamOverviewArguments(snapshots,viewer.id)).toArray();
+    const result = streamOverviewRows(snapshots,rows);
+    return [result.counts[group],result.previews[group]?.body];
+  };
+  assert.deepEqual(await overview(other), [0,'Before activation']);
+  const original = {communityId:group,actor,requestId:crypto.randomUUID(),text:'From LK1'};
+  assert.equal((await runStationMessage(first,beginStationMessage(original))).response.status,200);
+  assert.deepEqual(await overview(other), [1,'From LK1']);
+  const reply = {communityId:group,actor:other,requestId:crypto.randomUUID(),text:'From LK2',requiredContract:true};
+  for (const db of [second,first]) {
+    const result = await runStationMessage(db,beginStationMessage(reply));
+    assert.equal(result.response.body.outcome,'CONFIRMED');
+  }
+  assert.equal(await messages.countDocuments({communityId:group,recordType:'MESSAGE'}),2);
+  assert.deepEqual(await overview(actor),[1,'From LK2']);
+  const state = streamHistorySnapshot(await get(),actor);
+  const read = beginStationRead({communityId:group,actor,body:{
+    requestId:crypto.randomUUID(),streamId:state.streamId,membershipEpoch:state.membershipEpoch,throughSequence:2,
+  }});
+  assert.equal((await runStationRead(first,read)).response.body.outcome,'CONFIRMED');
+  assert.deepEqual(await overview(actor),[0,'From LK2']);
+  assert.deepEqual(await overview(other),[1,'From LK2']);
+  assert.equal(await messages.countDocuments({communityId:group,text:'Before activation'}),1);
 });
