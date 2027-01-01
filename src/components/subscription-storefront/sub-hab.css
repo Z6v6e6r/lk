@@ -1,3 +1,93 @@
+.subscription-storefront__content:has(.subscription-scope-tabs) {
+  gap: clamp(16px, 2.4cqw, 32px);
+}
+
+.subscription-scope-tabs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  width: min(100%, 560px);
+  margin-inline: auto;
+  padding: 5px;
+  gap: 4px;
+  border: 1px solid #ededed;
+  border-radius: 32px;
+  background: #fff;
+  box-shadow: 0 4px 16px #1f1e200a;
+}
+
+.subscription-scope-tabs button {
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 26px;
+  background: transparent;
+  color: #56545b;
+  cursor: pointer;
+  font: 600 15px/1.3 'Subscription RF Dewi', 'Subscription Inter', sans-serif;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.subscription-scope-tabs button[aria-selected='true'] {
+  background: #1c1b1f;
+  color: #fff;
+  font-weight: 700;
+}
+
+@media (hover: hover) {
+  .subscription-scope-tabs button[aria-selected='false']:hover { background: #f3f1f8; }
+}
+
+.subscription-scope-tabs button:focus-visible,
+.subscription-scope-panel:focus-visible {
+  outline: 3px solid var(--subscription-accent);
+  outline-offset: 3px;
+}
+
+.subscription-scope-panel[hidden] { display: none; }
+.subscription-scope-panel:not([hidden]) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+@container subscription-storefront (max-width: 540px) {
+  .subscription-scope-tabs { padding: 4px; border-radius: 24px; }
+  .subscription-scope-tabs button { padding: 7px 5px; font-size: 13px; font-weight: 700; border-radius: 20px; }
+}
+
+@container subscription-storefront (max-width: 360px) {
+  .subscription-storefront__content:has(.subscription-scope-tabs) .subscription-storefront__hero h1 {
+    font-size: min(22px, 6.35cqw);
+  }
+}
+
+.subscription-scope-panel .ph-orbit {
+  width: min(100%, 488px);
+  margin-inline: auto;
+  --subscription-accent: #7147cf;
+}
+
+.subscription-scope-panel .ph-orbit__card { padding-top: 5px; }
+.subscription-scope-panel .ph-orbit .subscription-card__price-row { min-block-size: 0; }
+.subscription-scope-panel .ph-orbit__coverage { padding-top: 0; border-top: 0; }
+.subscription-scope-panel .ph-orbit a.subscription-card__cta {
+  display: grid;
+  place-items: center;
+  padding-inline: 10px;
+  color: #fff;
+  text-align: center;
+  text-decoration: none;
+}
+
+@container orbit-card (max-width: 400px) {
+  .subscription-scope-panel .ph-orbit .ph-orbit__stations {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .subscription-storefront[data-layout='sub-hab'] .subscription-plan-rail {
   align-items: stretch;
   height: auto;
