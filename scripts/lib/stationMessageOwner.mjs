@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { uuid, requestKey, committedProof } from './stationMessageProof.mjs';
-import { smChatOwner, smChatFence, smHash, smEqual, smId, smUuid, smMongoIdentity, smLifetime, smPlayer, smFence, smIdentity, smStream, smSequence } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatOwner, smChatFence, smHash, smEqual, smId, smUuid, smMongoIdentity, smLifetime, smPlayer, smFence, smIdentity, smStream, smSequence } from './stationMembershipLifetime.mjs';
 
 import { recoverStationReadIntent, runStationRead } from './stationMessageRead.mjs';
 import { stationStreamEnvelope, stationStreamAppend, stationStreamPublished } from './stationMessageStream.mjs';
@@ -32,7 +32,7 @@ const result = ctx => {
   return {ctx,response:{status:200,body:{ok:true,requestId:ctx.requestId,message:{id:d.id,communityId:d.communityId,text:d.text,createdAt:d.createdAt,createdTs:d.createdTs,authorId:d.authorId,authorName:d.authorName,authorAvatar:d.authorAvatar}}}};
 };
 export function beginStationMessage({communityId,actor,requestId,text,requiredContract=false,nowIso=new Date().toISOString()}) {
-  if(!smId(communityId)||!smId(actor?.id))throw Error('MESSAGE_ACTOR_REQUIRED');
+  if(!smChatCommunityId(communityId)||!smId(actor?.id))throw Error('MESSAGE_ACTOR_REQUIRED');
   if(typeof text!=='string'||!text.trim()||text.trim().length>8000)throw Error('MESSAGE_TEXT_INVALID');
   if(requiredContract&&text.length>8000)throw Error('MESSAGE_TEXT_INVALID');
   if(requiredContract&&!smUuid(requestId))throw Error('MESSAGE_REQUEST_ID_REQUIRED');
@@ -43,7 +43,7 @@ export function beginStationMessage({communityId,actor,requestId,text,requiredCo
   return readCandidate(ctx);
 }
 export function beginStationMessageStatus({communityId,actor,requestId}) {
-  if(!smId(communityId)||!smId(actor?.id)||!smUuid(requestId))throw Error('MESSAGE_STATUS_REQUEST_INVALID');
+  if(!smChatCommunityId(communityId)||!smId(actor?.id)||!smUuid(requestId))throw Error('MESSAGE_STATUS_REQUEST_INVALID');
   const ctx={key:requestKey(actor.id,requestId),requiredContract:true,statusOnly:true,requestId,communityId,actorId:actor.id};
   return readCandidate(ctx,'status_candidate');
 }

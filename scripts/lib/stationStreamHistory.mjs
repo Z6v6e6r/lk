@@ -1,10 +1,10 @@
-import { smChatOwner, smId, smUuid, smSequence, smPlayer, smReadPosition, smEqual, smLifetime, smStream, smHash, smKeys } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatOwner, smId, smUuid, smSequence, smPlayer, smReadPosition, smEqual, smLifetime, smStream, smHash, smKeys } from './stationMembershipLifetime.mjs';
 import { stationStreamEnvelope } from './stationMessageStream.mjs';
 import { historyActorAllowed, historyMongoIdentity, historyRequest, historyFindArguments, historyPage } from './stationMessageHistory.mjs';
 const ssFail=code=>{throw Error(code);};
 const ssInteger=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,15})$/.test(value)&&smSequence(Number(value))?Number(value):ssFail('HISTORY_CURSOR_INVALID');
 export function streamHistoryRequest(communityId,query){
-  if(!smId(communityId)||/[\r\n]/.test(communityId)||!query||typeof query!=='object'||Array.isArray(query)||query.historyVersion!=='3'||Object.keys(query).some(k=>!['historyVersion','mode','limit','streamId','membershipEpoch','afterSequence','throughSequence','beforeTs','beforeId'].includes(k)))ssFail('HISTORY_REQUEST_INVALID');
+  if(!smChatCommunityId(communityId)||/[\r\n]/.test(communityId)||!query||typeof query!=='object'||Array.isArray(query)||query.historyVersion!=='3'||Object.keys(query).some(k=>!['historyVersion','mode','limit','streamId','membershipEpoch','afterSequence','throughSequence','beforeTs','beforeId'].includes(k)))ssFail('HISTORY_REQUEST_INVALID');
   const mode=query.mode??'STREAM';if(!['STREAM','ARCHIVE'].includes(mode))ssFail('HISTORY_REQUEST_INVALID');
   const limit=query.limit===undefined?50:ssInteger(query.limit);if(limit<1||limit>50)ssFail('HISTORY_REQUEST_INVALID');
   const bound=query.streamId!==undefined||query.membershipEpoch!==undefined;

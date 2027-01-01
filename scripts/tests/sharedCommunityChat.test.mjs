@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {messageDb, uid} from './helpers/stationMessageHarness.mjs';
 import {communityChatAdoptionPlan} from '../lib/stationMessageStream.mjs';
 import {beginStationMessage, beginStationMessageStatus, runStationMessage} from '../lib/stationMessageOwner.mjs';
-import {smTransition} from '../lib/stationMembershipLifetime.mjs';
+import {smId, smChatCommunityId, smTransition} from '../lib/stationMembershipLifetime.mjs';
 import {beginStationRead, runStationRead} from '../lib/stationMessageRead.mjs';
-import {historyActorAllowed,historyPage} from '../lib/stationMessageHistory.mjs';
-import {streamHistorySnapshot,streamSummaryClassification} from '../lib/stationStreamHistory.mjs';
+import {historyActorAllowed,historyPage,historyRequest} from '../lib/stationMessageHistory.mjs';
+import {streamHistoryRequest,streamHistorySnapshot,streamSummaryClassification} from '../lib/stationStreamHistory.mjs';
 
 const actor = {id:'player-a'}, other = {id:'player-b'};
 function example(type) {
@@ -18,7 +18,9 @@ function example(type) {
 }
 for(const type of [undefined, 'FRIENDS','CORPORATE','LEAGUE','EVENT']) {
   test('shared LK1/LK2 chat, archive, read and removal: '+(type??'legacy'), async()=>{
-    const {db,c}=example(type), communityId=c.id;
+    const {db,c}=example(type);
+    if (!type) c.id='group-игра-Ёж-42';
+    const communityId=c.id;
     assert.equal(streamSummaryClassification(c,actor,true).availability,'NOT_STATION');
     const before=structuredClone(c),plan=communityChatAdoptionPlan(c,uid(77));
     assert.deepEqual(c,before);
@@ -52,6 +54,27 @@ for(const type of [undefined, 'FRIENDS','CORPORATE','LEAGUE','EVENT']) {
     assert.equal(historyActorAllowed(c,other),false);
   });
 }
+test('legacy Russian slugs are exact chat keys, never player identifiers or paths',()=>{
+  const id='group-игра-Ёж-42';
+  assert.equal(smId(id),false);
+  assert.equal(smChatCommunityId('a'+'я'.repeat(199)),true);
+  assert.equal(historyRequest(id,{historyVersion:'2'}).communityId,id);
+  assert.equal(streamHistoryRequest(id,{historyVersion:'3'}).communityId,id);
+  assert.equal(streamHistoryRequest(id,{historyVersion:'3',mode:'ARCHIVE',streamId:uid(77),membershipEpoch:'0'}).communityId,id);
+  assert.equal(beginStationRead({communityId:id,actor,requestId:uid(1),statusOnly:true}).ctx.communityId,id);
+  assert.throws(()=>beginStationMessage({communityId:id,actor:{id},text:'x'}));
+  assert.throws(()=>communityChatAdoptionPlan({...example().c,id,members:[{id}]},uid(77)));
+  for (const communityId of [null,12,'',{},'я','a'+'я'.repeat(200),'.','..','g/я','g%2Fя','g?я','g#я','g\\я','g я','gя\n','g\u0000','g\u202eя','gе\u0308']) {
+    assert.equal(smChatCommunityId(communityId),false);
+    assert.throws(()=>communityChatAdoptionPlan({...example().c,id:communityId},uid(77)));
+    assert.throws(()=>historyRequest(communityId,{historyVersion:'2'}));
+    assert.throws(()=>streamHistoryRequest(communityId,{historyVersion:'3'}));
+    assert.throws(()=>beginStationMessage({communityId,actor,text:'x'}));
+    assert.throws(()=>beginStationMessageStatus({communityId,actor,requestId:uid(1)}));
+    assert.throws(()=>beginStationRead({communityId,actor,requestId:uid(1),statusOnly:true}));
+  }
+});
+
 test('legacy history gets stable UUIDs and duplicate times do not collapse rows',()=>{
   const page=()=>historyPage({before:null,limit:10,communityId:'group'},[],['first','second'].map(id=>({
     _id:id,id,communityId:'group',createdTs:1712000000000,text:'Same',authorName:'Synthetic',authorId:'player-a'

@@ -138,7 +138,7 @@ const summaryError=(status,code)=>{delete msg._stationSummaries;delete msg.error
 delete msg._stationSummaries;
 const body=msg.payload,actor=msg._verifiedCommunityActor;
 if(!actor?.id||msg._communityPolicyAuthFailure)return [null,summaryError(msg._communityPolicyAuthFailure==='INVALID'?401:msg._communityPolicyAuthFailure==='UNAVAILABLE'?503:403,'HISTORY_ACCESS_DENIED')];
-if(msg.req?.headers?.['x-padlhub-community-stream-contract']!=='station-stream.v1'||Object.keys(msg.req?.query||{}).length||!smKeys(body,['communityIds'])||!Array.isArray(body.communityIds)||body.communityIds.length<1||body.communityIds.length>50||body.communityIds.some(id=>!smId(id)||/[\r\n]/.test(id))||new Set(body.communityIds).size!==body.communityIds.length)return [null,summaryError(400,'HISTORY_REQUEST_INVALID')];
+if(msg.req?.headers?.['x-padlhub-community-stream-contract']!=='station-stream.v1'||Object.keys(msg.req?.query||{}).length||!smKeys(body,['communityIds'])||!Array.isArray(body.communityIds)||body.communityIds.length<1||body.communityIds.length>50||body.communityIds.some(id=>!smChatCommunityId(id)||/[\r\n]/.test(id))||new Set(body.communityIds).size!==body.communityIds.length)return [null,summaryError(400,'HISTORY_REQUEST_INVALID')];
 msg._stationSummaries={communityIds:body.communityIds.slice(),stage:'initial',preview:msg.req?.headers?.['x-padlhub-community-preview']==='v1'};
 msg.payload=[{id:{$in:body.communityIds}},{limit:51,maxTimeMS:3000}];return [msg,null];
 `;

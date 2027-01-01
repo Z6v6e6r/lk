@@ -1,4 +1,4 @@
-import { smChatFence, smChatOwner, smId, smUuid, smHash, smEqual, smKeys, smMongoIdentity, smPlayer, smLifetime, smFence, smReadPosition, smSequence } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatFence, smChatOwner, smId, smUuid, smHash, smEqual, smKeys, smMongoIdentity, smPlayer, smLifetime, smFence, smReadPosition, smSequence } from './stationMembershipLifetime.mjs';
 import { stationReadBody, stationStreamEnvelope, stationStreamAppend, stationStreamReceiptDigest } from './stationMessageStream.mjs';
 import { historyActorAllowed } from './stationMessageHistory.mjs';
 
@@ -16,7 +16,7 @@ function srProof(ctx,row){
   return smKeys(r,['contractVersion','contract','requestId','outcome','streamId','membershipEpoch','throughSequence','readThroughSequence'])&&r.contractVersion===1&&r.contract==='station-read'&&r.outcome==='CONFIRMED'&&r.requestId===row.requestId&&r.streamId===row.body.streamId&&r.membershipEpoch===row.body.membershipEpoch&&r.throughSequence===row.body.throughSequence&&smSequence(r.readThroughSequence)&&r.readThroughSequence>=r.throughSequence&&row.receiptSha256===stationStreamReceiptDigest(r);
 }
 export function beginStationRead({communityId,actor,body,requestId,statusOnly=false}){
-  if(!smId(communityId)||/[\r\n]/.test(communityId)||!smId(actor?.id)||/[\r\n]/.test(actor.id)||!(statusOnly?(smUuid(requestId)&&requestId.length===36):stationReadBody(body)))throw Error('READ_REQUEST_INVALID');
+  if(!smChatCommunityId(communityId)||/[\r\n]/.test(communityId)||!smId(actor?.id)||/[\r\n]/.test(actor.id)||!(statusOnly?(smUuid(requestId)&&requestId.length===36):stationReadBody(body)))throw Error('READ_REQUEST_INVALID');
   const id=statusOnly?requestId:body.requestId;
   const ctx={readCommand:true,communityId,actorId:actor.id,requestId:id,key:srKey(actor.id,id),statusOnly,retries:0,...(!statusOnly?{body:structuredClone(body)}:{})};
   if(!statusOnly)ctx.requestHash=smHash('station-read-request:v1',srBinding(ctx,body));

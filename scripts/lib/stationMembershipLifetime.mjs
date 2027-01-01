@@ -5,6 +5,9 @@ export const SM_VERSION = 1;
 export const SM_FLAG = 'LK_STATION_MEMBERSHIP_LIFETIME_ENABLED';
 export const smObject = x => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
 export const smId = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(x);
+// Legacy community slugs may include Russian letters. Keep player and station IDs ASCII.
+// Use the exact slug for lookup, fencing and request hashes, without case folding.
+export const smChatCommunityId = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9А-Яа-яЁё._:-]{0,199}$/.test(x);
 export const smUuid = x => typeof x === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(x);
 export const smDigest = x => typeof x === 'string' && /^sha256:[a-f0-9]{64}$/.test(x);
 export const smKeys = (x, keys) => smObject(x) && Object.keys(x).sort().join(',') === [...keys].sort().join(',');

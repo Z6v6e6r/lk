@@ -32,6 +32,13 @@ function summaries({preview=false,rows,body={communityIds:['community']},actor={
  const c=rows??[fixture().c];msg.payload=c;out=historyEvaluate(flow,historyNodeIds.summariesRouter,msg);if(out[2])return out[2];assert.ok(out[1]);assert.equal(msg.payload[1].maxTimeMS,3000);
  msg.payload=counts;out=historyEvaluate(flow,historyNodeIds.summariesRouter,msg);if(out[2])return out[2];assert.ok(out[0]);if(mutate)mutate(c);msg.payload=c;out=historyEvaluate(flow,historyNodeIds.summariesRouter,msg);return out[2];
 }
+test('summary ingress preserves a legacy Russian community key and rejects path fragments',()=>{
+ const flow=historyGraph(), id='group-Ёлка-1';
+ const request=(communityId)=>({req:{method:'POST',query:{},headers:{'x-padlhub-community-stream-contract':'station-stream.v1'}},payload:{communityIds:[communityId]},_verifiedCommunityActor:{id:'actor'}});
+ const ok=historyEvaluate(flow,historyNodeIds.summariesBegin,request(id));
+ assert.deepEqual(ok[0].payload[0].id.$in,[id]);
+ assert.equal(historyEvaluate(flow,historyNodeIds.summariesBegin,request(id+'/other'))[1].statusCode,400);
+});
 test('readonly batch distinguishes authorized unadopted/nonstation, never conflates missing or malformed with zero',()=>{
  assert.equal(summaries({counts:[{_id:'community',unreadCount:3}]}).payload.items[0].unreadCount,3);
  assert.deepEqual(summaries({rows:[historyCommunity()]}).payload.items,[{communityId:'community',availability:'UNADOPTED'}]);

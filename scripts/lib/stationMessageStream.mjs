@@ -1,4 +1,4 @@
-import { smChatType, smStream, smLifetime, smMongoIdentity, smUuid, smId, smEqual, smHash, smIdentity, smSequence, smKeys } from './stationMembershipLifetime.mjs';
+import { smChatCommunityId, smChatType, smStream, smLifetime, smMongoIdentity, smUuid, smId, smEqual, smHash, smIdentity, smSequence, smKeys } from './stationMembershipLifetime.mjs';
 
 // Concrete STATION stream storage. No automatic adoption, collection or index creation.
 export function stationStreamAdoptionPlan(community, streamId) {
@@ -10,7 +10,7 @@ export function stationStreamAdoptionPlan(community, streamId) {
 // from station adoption so an old selector cannot enroll other community types.
 export function communityChatAdoptionPlan(community, streamId) {
   const chatType = smChatType(community);
-  if (!chatType || !smId(community.id) || community.stationMembershipLifetime !== undefined ||
+  if (!chatType || !smChatCommunityId(community.id) || community.stationMembershipLifetime !== undefined ||
       community.communityMessageOutbox !== undefined ||
       (community.typeSettingsRevision !== undefined && !smSequence(community.typeSettingsRevision)) ||
       (community.bannedMembers !== undefined && !Array.isArray(community.bannedMembers))) {
@@ -56,7 +56,7 @@ export function stationStreamEnvelope(community) {
   const keys = new Set(), sequences = new Set();
   for (const intent of stream.intents) {
     if (!intent || typeof intent.id !== 'string' || keys.has(intent.id) || !['MESSAGE', 'READ_COMMAND'].includes(intent.kind) ||
-      !smUuid(intent.requestId) || !smId(intent.actorId) || !smId(intent.communityId) || intent.communityId !== community.id ||
+      !smUuid(intent.requestId) || !smId(intent.actorId) || !smChatCommunityId(intent.communityId) || intent.communityId !== community.id ||
       !smEqual(intent.communityIdentity, smMongoIdentity(community)) || intent.streamId !== stream.streamId || !smSequence(intent.epoch)) throw Error('STATION_STREAM_INTENT_INVALID');
     keys.add(intent.id);
     if (intent.kind === 'MESSAGE') {

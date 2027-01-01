@@ -37,7 +37,10 @@ function replacePinned(source,name,next) {
   if(start<0 || start!==source.lastIndexOf(prefix) || sha(source.slice(start,start+size))!==hash) throw Error('CHAT_PATCH_DRIFT_'+name);
   return source.slice(0,start)+next.trim()+source.slice(start+size);
 }
+const streamIdEdit = ['!smId(intent.communityId)', '!smChatCommunityId(intent.communityId)'];
 const senderEdits = [
+  ["if(!smId(communityId)||!smId(actor?.id))", "if(!smChatCommunityId(communityId)||!smId(actor?.id))"],
+  ["if(!smId(communityId)||!smId(actor?.id)||!smUuid(requestId))", "if(!smChatCommunityId(communityId)||!smId(actor?.id)||!smUuid(requestId))"],
   [
     "c.archived!==true && c.communityType==='STATION' && p.state==='ACTIVE'",
     "c.archived!==true && smChatOwner(c) && p.state==='ACTIVE'"
@@ -56,12 +59,14 @@ const senderEdits = [
   ]
 ];
 const summaryEdits = [
+  ["if(!smId(communityId)||/", "if(!smChatCommunityId(communityId)||/"],
   [
     "  if(community.communityType!=='STATION'){",
     "  if(!smChatOwner(community)){"
   ]
 ];
 const routerEdits = [
+  ["body.communityIds.some(id=>!smId(id)", "body.communityIds.some(id=>!smChatCommunityId(id)"],
   [
     "if (!msg._stationHistoryRequest) {if(originalResult?.[0]&&msg.payload&&typeof msg.payload==='object')msg.payload.recordType={$ne:'READ_COMMAND'};return originalResult;}",
     "if (!msg._stationHistoryRequest && Array.isArray(originalCommunityRows) && originalCommunityRows.some(c=>c?.stationMembershipLifetime?.chatType) && (originalCommunityRows.length!==1 || !historyActorAllowed(originalCommunityRows[0],msg._verifiedCommunityActor))) return [null,historyError(403,'HISTORY_ACCESS_DENIED'),null,null];\nif (!msg._stationHistoryRequest) {if(originalResult?.[0]&&msg.payload&&typeof msg.payload==='object')msg.payload.recordType={$ne:'READ_COMMAND'};return originalResult;}"
@@ -115,6 +120,7 @@ export function patchSharedCommunityChat(bytes,expectedFlowSha256) {
     }else if(code.includes('function smLifetime(')){
       code=replacePinned(code,'stationMembershipLifetime',stationLifetimeRuntimeSource());
       code=replacePinned(code,'stationMessageHistory',runtime('stationMessageHistory'));
+      code=change(code,[streamIdEdit]);
       if(code.includes('function beginStationMessage(')){
         code=replacePinned(code,'stationMessageRead',runtime('stationMessageRead'));
         code=change(code,senderEdits);

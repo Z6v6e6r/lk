@@ -66,7 +66,7 @@ test('physical worker cleanup and newer cursor cannot poison original READ accep
 
 test('one Mongo group without a type shares archived history, publication and read state across clients', options, async t => {
   const [first, second] = await fixture(t);
-  const group = 'shared-group', other = {id:'other'};
+  const group = 'shared-группа-ёж', other = {id:'other'};
   const communities = first.collection('lk_communities');
   const messages = first.collection('lk_community_chat_messages');
   await communities.insertOne({id:group, members:[actor,other]});
