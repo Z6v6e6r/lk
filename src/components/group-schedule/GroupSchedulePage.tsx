@@ -84,7 +84,7 @@ import {
 import type {
   BookingCancellationAction,
 } from "../../utils/bookingCancellation";
-import { isPartialSubscriptionEventDiscountQuote } from "../../utils/groupSubscriptionDiscount";
+import { isPartialSubscriptionEventDiscountQuote, orbitEventInstanceIds } from "../../utils/groupSubscriptionDiscount";
 import {
   buildGroupScheduleSubscriptionDiscountProduct,
   hasGroupTrainingStarted,
@@ -944,6 +944,7 @@ export default function GroupSchedulePage({
     && (discountLoading || discountResolvedFor !== discountContextKey));
   const currentQuotes = !spanishTrainingSelected && !kidsAcademyTrainingSelected && discountResolvedFor === discountContextKey ? discountQuotes : [];
   const currentDiscountQuotes = currentQuotes.filter(row => row.status === "AVAILABLE");
+  const orbitIds = orbitEventInstanceIds(currentQuotes, checkout?.clientSubscriptions);
   useEffect(() => {
     if (!subscriptionOffer?.unresolved?.length || subscriptionOffer.eventId !== selectedId
       || subscriptionOffer.owner !== phone || discountPending || discountError || !checkout
@@ -1032,6 +1033,7 @@ export default function GroupSchedulePage({
     ? (expertTrainingSelected
       ? getExpertEnergyPacks(checkout)
       : getGroupScheduleOwnedSubscriptions(checkout.clientSubscriptions, discountPending ? null : currentDiscountQuotes))
+        .filter(item => !orbitIds.has(item.id))
         .filter(item => !MATRIX_GROUP || patriotsTournamentSelected || (
           !unavailableIds.has(item.id) && !currentDiscountQuotes.some(row =>
             row.subscriptionId === item.id && isPartialSubscriptionEventDiscountQuote(row))

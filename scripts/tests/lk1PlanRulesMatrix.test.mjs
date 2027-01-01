@@ -310,7 +310,9 @@ const buildGatewayHarness = ({ gatewaySource = HEAD_GATEWAY, embeddedSource = CO
   const readers = [
     `const lk1ReadBoundPolicy = () => global.get(${JSON.stringify(LK1_HUB_POLICY_GLOBAL)});`,
   ].join('\n');
-  const body = `${embeddedSource}\n${parts.join('\n')}\n${readers}`;
+  const exclusions = ['proTrainingExclusion', 'topokratyExclusion', 'spanishTrainingExclusion']
+    .map(name => sourceText(`scripts/lib/${name}.mjs`).replace(/^export /gm, ''));
+  const body = [embeddedSource, ...exclusions, ...parts, readers].join('\n');
   const store = new Map([
     [LK1_HUB_POLICY_GLOBAL, structuredClone(HUB_POLICY)],
     [LK1_PLAN_RULES_GLOBAL, structuredClone(PLAN_RULES_DOCUMENT)],
@@ -1070,8 +1072,9 @@ test('harness composition mirrors scripts/lib/eventPaymentSources.mjs', { skip: 
       + 'the harness still embeds the committed resolver module');
     return;
   }
-  assert.ok(composed.startsWith(COMMITTED_PLAN_RULES),
-    'hubGatewaySource() must prepend the committed resolver module');
+  const protocol = sourceText('scripts/lib/lk1FreeCancellation.mjs').replace(/^export /gm, '');
+  assert.ok(composed.startsWith(protocol + COMMITTED_PLAN_RULES),
+    'hubGatewaySource() must embed the committed resolver immediately after the cancellation protocol');
   // The production body embeds the same module and the same static gateway
   // declarations; only the `// EVENT_PAYMENT_ROUTES` marker is substituted by
   // the reviewed route body, so the declarations the harness executes are

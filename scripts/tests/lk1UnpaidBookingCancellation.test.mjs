@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readSource } from '../lk1_unpaid_cancel_service/build_bundle.mjs';
+import { BUNDLE_FILES } from '../lk1_unpaid_cancel_service/verify_bundle.mjs';
+import { bindOrbitViva147, orbitVivaPins } from '../lk1_unpaid_cancel_service/orbit_viva_147.mjs';
 import { classifyLk1Transaction, classifyLk1Booking, eligibleLk1UnpaidOperation,
   reconcileLk1UnpaidBooking, releaseAlreadyCancelledLk1Allowance, createLk1VivaCancellationProvider,
   buildLk1UnpaidScanQuery, lk1OrbitVisitReturnVerified } from '../lib/lk1UnpaidBookingCancellation.mjs';
@@ -221,9 +224,29 @@ test('Orbit releases operation and next visit only after the expired surcharge a
   }
 });
 
+test('a different payment or family carrier must prevent SERVICE even after the initial read', async () => {
+  for (const fields of [{ amountDue: { state: 'PAID' } }, { amountDue: { paidKopecks: 1 } },
+    { amountDue: { transactionIds: ['other'] } }, { transactionId: 'other' }, { paymentStatus: 'PAID' },
+    { transactionStatus: 'PENDING' }, { pendingPayments: [{}] }, { isFamilyBooking: true }]) {
+    for (const after of [0, 1]) {
+      const { op, provider, store } = orbitVisitFixture();
+      const original = provider.readBooking;
+      let reads = 0;
+      provider.readBooking = async row => ({ ...await original(row), ...(reads++ >= after ? fields : {}) });
+      await run(op, store, provider);
+      assert.ok(reads > after);
+      assert.equal(provider.calls.includes('SERVICE'), false);
+      assert.equal(provider.calls.includes('cancel'), false);
+      assert.equal(lk1OrbitVisitReturnVerified(store.row), false);
+    }
+  }
+});
+
 test('Orbit refuses paid, still-active or unbound checkout and respects another visit return', async () => {
   for (const change of [
     f => { f.provider.state.transaction.status = 'PAID'; },
+    f => { f.provider.state.transaction.paidByOtherSaleBookingIds = [f.op.bookingId]; },
+    f => { f.provider.state.transaction.paidByOtherSaleBookingIds = 'unknown'; },
     f => { f.provider.state.transaction.cardPaymentInfo.status = 'NEW'; },
     f => { f.provider.state.transaction.cardPaymentStatus = { status: 'NEW' }; },
     f => { f.provider.state.transaction.cardPayments = [{ status: 'NEW' }]; },
@@ -242,6 +265,46 @@ test('Orbit refuses paid, still-active or unbound checkout and respects another 
     assert.notEqual((await run(f.op, f.store, f.provider)).state, 'CANCELLED');
     assert.equal(f.provider.calls.includes('SERVICE'), false);
     assert.equal(lk1OrbitVisitReturnVerified(f.store.row), false);
+  }
+});
+
+test('opt-in 147 profile preserves ordinary scan and restores only a verified mixed Orbit debit', async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-worker-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const payload = new Map(BUNDLE_FILES.map(file => [file, readSource(file, true)]));
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const hashes = Object.fromEntries([...payload].map(([file, bytes]) => [file, digest(bytes)]));
+  bindOrbitViva147(payload, hashes);
+  fs.mkdirSync(path.join(folder, 'lib'));
+  for (const [file, bytes] of payload) {
+    assert.equal(digest(bytes), hashes[file]);
+    fs.writeFileSync(path.join(folder, file), bytes);
+  }
+  const load = file => import(pathToFileURL(path.join(folder, 'lib', file + '.mjs')).href);
+  const { orbitVisitWorker, classifyLk1Booking: classify } = await load('lk1UnpaidBookingCancellation');
+  const { futureScanQuery } = await load('lk1UnpaidScanCursor');
+  const guard = await load('lk1LiveGatewayGuard');
+  assert.equal(guard.LK1_UNPAID_FLOW_SHA256, orbitVivaPins.flow);
+  assert.equal(guard.LK1_UNPAID_GATEWAY_SHA256, orbitVivaPins.gateway);
+  const query = futureScanQuery({ tenantKey: 'fixture', cohortFrom: cohort, phase: 'UNCLAIMED' });
+  assert.ok(query.$expr);
+  assert.deepEqual(query.$and[0].$or[0], { 'lk1.decision.subscriptionVisitCount': 0 });
+  assert.equal(query.$and[0].$or[1]['lk1.target.orbitVisitOffered'], true);
+  const ordinary = fixture();
+  assert.equal(classify(ordinary.op, { ...ordinary.booking, isFamilyBooking: true }).reason, 'BOOKING_PAYMENT_STATE_UNSAFE');
+  for (const loseProviderAck of [false, true]) {
+    const { op, provider, store, changed } = orbitVisitFixture();
+    changed.loseProviderAck = loseProviderAck;
+    const runProfile = (mode = 'ENFORCE_NEW') => orbitVisitWorker.reconcile({ op, provider,
+      operations: store, cohortFrom: cohort, mode, now: () => instant });
+    assert.equal((await runProfile()).state, 'SKIPPED');
+    op.lk1.target.orbitVisitOffered = true;
+    store.row.lk1.target.orbitVisitOffered = true;
+    assert.equal((await runProfile('SHADOW')).state, 'ELIGIBLE');
+    assert.equal(store.calls.length, 0);
+    assert.equal((await runProfile()).state, 'CANCELLED');
+    assert.ok(lk1OrbitVisitReturnVerified(store.row));
+    assert.deepEqual(provider.calls.filter(call => ['SERVICE', 'cancel'].includes(call)), ['SERVICE']);
   }
 });
 

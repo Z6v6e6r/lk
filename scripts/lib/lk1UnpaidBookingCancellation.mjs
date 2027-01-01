@@ -302,6 +302,8 @@ function expiredOrbitSurcharge(op, transaction, at) {
     || transaction.products?.length !== 1 || product?.id !== op.lk1.transactionIntent.productId
     || JSON.stringify(product.paymentBookingIds) !== JSON.stringify([op.bookingId])
     || card?.status !== 'REJECTED' || !['EXPIRED', 'CANCELLED'].includes(card.declineOutcome)
+    || (transaction.paidByOtherSaleBookingIds != null && (!Array.isArray(transaction.paidByOtherSaleBookingIds)
+      || transaction.paidByOtherSaleBookingIds.length > 0))
     || competingPayment || transaction.possibleDoublePayment === true || transaction.deposit
     || transaction.receiptPending === true || transaction.paid === true
     || (transaction.transactionRefunds != null
@@ -381,6 +383,18 @@ async function reconcileOrbitVisitReturn({ op, operations, provider, mode, now, 
     const row = await provider.readBooking(op);
     if (row?.paid === true || row?.isPaid === true || row?.paidAt || row?.paymentDate
       || row?.refundedAt || row?.refundDate || row?.paidAmountMinor || row?.refundedAmountMinor) return null;
+    // An expired card does not exclude payment through a different carrier.
+    // Recheck the booking itself at every stage, including lost-ACK recovery.
+    const due = row?.amountDue;
+    if (!record(row) || row.clientOneTimeId || row.isFamilyBooking
+      || (row.transactionId != null && row.transactionId !== op.lk1.transactionId)
+      || [row.transactionStatus, row.paymentStatus].some(value => value != null && value !== 'UNPAID')
+      || [row.pendingPayments, row.payments, row.refunds].some(value => value != null
+        && (!Array.isArray(value) || value.length > 0))
+      || (due != null && (!record(due) || (due.state != null && due.state !== 'UNPAID')
+        || [due.paidKopecks, due.refundedKopecks].some(value => value != null && value !== 0)
+        || (due.transactionIds != null && (!Array.isArray(due.transactionIds)
+          || due.transactionIds.some(id => id !== op.lk1.transactionId)))))) return null;
     return lk1FreeBooking(row, binding);
   };
   const checkVisits = async () => lk1FreeSubscription(await provider.readSubscriptions(op), binding, op.lk1.rule.productId);

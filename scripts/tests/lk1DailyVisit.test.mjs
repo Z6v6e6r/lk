@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { ORBIT_PRODUCT_ID } from '../../src/consts/subscriptionProductIds.ts';
 import { patchOrbitV7Evaluator } from '../patch_live_lk1_orbit_v7.mjs';
+// Keep the Viva-based event contract in the existing daily-visit CI suite.
+import './lk1OrbitViva.test.mjs';
 import { patchDailyVisitUsage, patchDailyVisitEvaluator, patchDailyVisitGateway,
   composeDailyVisitArtifacts } from '../patch_live_lk1_daily_visit.mjs';
 import { composeDailyVisitPreDispatchRelease, patchDailyVisitPreDispatchFinalizer,

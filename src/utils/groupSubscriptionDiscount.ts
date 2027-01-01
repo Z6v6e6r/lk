@@ -1,3 +1,5 @@
+import { ORBIT_PRODUCT_ID } from "../consts/subscriptionProductIds.ts";
+
 /**
  * Every event quote kind the price preview may emit. Each kind owns its own amount formula; the
  * kind is the honest discriminator between a percentage of the event tariff and the club co-pay,
@@ -17,6 +19,7 @@ export interface SubscriptionEventDiscountQuote {
   subscriptionName: string;
   productId: string;
   status: "AVAILABLE" | "LIMIT_USED" | "UNAVAILABLE";
+  appliedSubscriptionProductId?: string;
   discountPercent: number;
   basePriceMinor: number;
   amountMinor: number | null;
@@ -151,6 +154,26 @@ export function isSubscriptionEventDiscountQuote(
     && Number.isFinite(q.evaluatedAt) && Number.isFinite(q.expiresAt)
     && q.evaluatedAt <= now + 5000 && q.expiresAt > now
     && q.expiresAt > q.evaluatedAt && q.expiresAt - q.evaluatedAt <= 60_000;
+}
+
+// A denied Orbit quote must not turn back into an unpriced visit button.
+// An available one is already actionable through its verified event tariff.
+export function orbitEventInstanceIds(
+  quotes: readonly SubscriptionEventDiscountQuote[],
+  owned: readonly { id: string; raw: unknown }[] = [],
+) {
+  const ids = new Set(quotes.filter(row => row.appliedSubscriptionProductId === ORBIT_PRODUCT_ID)
+    .map(row => row.subscriptionId));
+  const object = (value: unknown) => value && typeof value === "object" ? value as Record<string, unknown> : {};
+  for (const product of owned) {
+    const raw = object(product.raw);
+    const catalog = object(raw.product);
+    const subscription = object(raw.subscription);
+    if ([raw.productId, raw.subscriptionProductId, raw.templateId, catalog.id, catalog.uuid, catalog.productId,
+      subscription.productId, subscription.subscriptionProductId].some(value =>
+      typeof value === "string" && value.trim().toLowerCase() === ORBIT_PRODUCT_ID)) ids.add(product.id);
+  }
+  return ids;
 }
 
 export function isGroupSubscriptionDiscountQuote(
