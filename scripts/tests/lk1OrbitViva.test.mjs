@@ -5,6 +5,7 @@ import * as url from 'node:url';
 import * as timing from 'node:perf_hooks';
 import test from 'node:test';
 import { orbitVivaScope, orbitVisitOffered } from '../lib/lk1OrbitViva.mjs';
+import { orbitCupRequest, orbitCupResponse, orbitCupStamp } from '../lib/lk1OrbitCup.mjs';
 import { patchDailyVisitEvaluator } from '../patch_live_lk1_daily_visit.mjs';
 import { orbitVivaPins } from '../lk1_unpaid_cancel_service/orbit_viva_147.mjs';
 import { ORBIT_PRODUCT_ID, ORBIT_STUDIOS } from '../patch_live_lk1_orbit.mjs';
@@ -83,6 +84,12 @@ test('same-day and active limits span all formats, proportional co-pay rounds in
     assert.equal(decision.eligible, true);
     assert.equal(decision.benefit.finalPriceMinor, t === 1613 ? 93334 : 66667);
     assert.equal(decision.subscriptionVisitCount, 1);
+    for (const activeServices of [7, 8, 9]) {
+      const row = evaluate(policy, { ...input, usage: { ...input.usage, activeServices } });
+      assert.equal(row.subscriptionVisitCount, activeServices < 8 ? 1 : 0);
+      assert.equal(row.benefit.finalPriceMinor, activeServices < 8 ? (t === 1613 ? 93334 : 66667)
+        : (t === 1613 ? 280000 : 200000));
+    }
     input.target.durationMinutes = 60;
     assert.equal(evaluate(policy, input).benefit.finalPriceMinor, 0);
     for (const override of [{ usedOrReservedVisitsToday: 1 }, { usedOrReservedFreeMinutesToday: 60 },
@@ -109,14 +116,49 @@ test('no visit without confirmation, no benefit from a broken target, identity o
   assert.deepEqual(evaluate(policy, other), evaluate(patchDailyVisitEvaluator(common), other));
 });
 
+const cupUrl = 'https://padlhub.su/api/internal/subscriptions/orbit-booking-policy';
+function publication() {
+  return { schemaVersion: 1, adapterId: 'LK1_ORBIT_BOOKING', contractVersion: 1, publicationId: 'fixture:publication',
+    policyVersion: 1, policyDigest: 'sha256:' + 'b'.repeat(64), evaluatedAt: Date.now(),
+    rule: { productId: ORBIT_PRODUCT_ID, dailyVisits: 1, includedMinutes: 60, maxActiveBookings: 8,
+      gameOverageDiscountPercent: 30, groupTrainingDiscountPercent: 50, tournamentDiscountPercent: 50,
+      eligibility: 'viva:eligible', timeZone: 'Europe/Moscow', limitExceeded: 'KEEP_CATEGORY_DISCOUNT' } };
+}
+
+test('Orbit requires current CUP evidence and accepts no redirect, different product or silent RA fallback', () => {
+  const read = key => ({ subscriptions_runtime_environment: 'PROD', subscriptions_runtime_api_base_url: 'https://padlhub.su/api',
+    subscriptions_runtime_context_integration_token: 'x'.repeat(40) })[key];
+  assert.equal(orbitCupRequest(() => null), null);
+  assert.equal(orbitCupRequest(k => k.endsWith('base_url') ? 'https://example.invalid' : read(k)), null);
+  const request = orbitCupRequest(read);
+  assert.equal(request.url, cupUrl);
+  const valid = publication();
+  const now = valid.evaluatedAt;
+  const response = { method: 'GET', statusCode: 200, url: cupUrl, responseUrl: cupUrl,
+    maxRedirects: 0, followRedirects: false, payload: valid };
+  const receive = change => orbitCupResponse({ ...response, ...change }, request, ORBIT_PRODUCT_ID, now, now - 100);
+  assert.equal(receive({}), valid);
+  for (const change of [{ statusCode: 503 }, { statusCode: 401 }, { error: {} }, { method: 'POST' },
+    { responseUrl: cupUrl + '/' }, { followRedirects: true }, { payload: undefined },
+    { payload: { ...valid, policyVersion: 2 } }, { payload: { ...valid, evaluatedAt: now - 60000 } },
+    { payload: { ...valid, evaluatedAt: now + 3000 } }, { payload: { ...valid, policyDigest: 'bad' } }]) {
+    assert.equal(receive(change), null);
+  }
+  for (const change of [{ productId: sku }, { limitExceeded: 'BLOCK' }, { dailyVisits: 2 },
+    { eligibility: 'unknown' }, { maxActiveBookings: 9 }, { includedMinutes: 0 }, { tournamentDiscountPercent: 100 }]) {
+    assert.equal(receive({ payload: { ...valid, rule: { ...valid.rule, ...change } } }), null);
+  }
+});
+
 const reviewed = process.env.LK1_ORBIT_VIVA_REVIEWED_SOURCE;
 
 // Start at the server-owned metadata and exercise boundaries. Never execute
 // initialize, wire any outputs, or supply real HTTP / database integrations.
 function exerciseChecks(sources) {
-  const host = { get: name => name === 'subscriptions_lk1_plan_rules' ? {
-    formatVersion: 1, rules: [{ ...terms, productId: sku, planKey: 'ra', enforceFrom: '2026-09-01' }],
-  } : undefined };
+  const integration = crypto.randomBytes(32).toString('hex');
+  const host = { get: name => ({
+    subscriptions_runtime_environment: 'PROD', subscriptions_runtime_api_base_url: 'https://padlhub.su/api',
+    subscriptions_runtime_context_integration_token: integration })[name] };
   const exec = body => {
     const run = new Function('msg', 'global', 'node', 'env', 'flow', 'context', 'preview350Crypto',
       'splitCreateTimingCrypto', 'preview350Performance', 'tournamentOwnerUrl', body);
@@ -126,7 +168,7 @@ function exerciseChecks(sources) {
   const writers = sources.slice(0, 2).map(body => {
     const anchor = 'const ctx = isObj(msg._subscriptionBooking) ? msg._subscriptionBooking : null;';
     assert.equal(body.split(anchor).length, 2);
-    return exec(body.replace(anchor, anchor + '\nreturn { lk1Quote, lk1EventPaymentQuoteBinding };'));
+    return exec(body.replace(anchor, anchor + '\nreturn { lk1Quote, lk1EventPaymentQuoteBinding, lk1Fingerprint };'));
   });
   const actor = 'fixture-actor', tenantKey = 'fixture', roomId = 'room', priceProductId = 'tariff';
   const startsAt = '2099-09-21T07:00:00+03:00';
@@ -140,6 +182,20 @@ function exerciseChecks(sources) {
       actorClientId: actor, subscriptionId: id, productId: ORBIT_PRODUCT_ID }];
     const msg = { payload: metadata, _subscriptionPricePreview: ctx };
     preview(msg);
+    assert.equal(ctx.step, 'orbit_cup_policy');
+    assert.equal(msg.url, cupUrl);
+    assert.equal(msg.headers.Authorization, undefined);
+    assert.equal(msg.headers['X-Subscriptions-Integration-Token'], integration);
+    assert.ok(!JSON.stringify(ctx).includes(integration));
+    const timeout = structuredClone(msg);
+    preview(Object.assign(timeout, { error: { message: 'Timeout' }, payload: null }));
+    assert.equal(timeout._subscriptionPricePreview.instanceErrors[id], 'LK1_ORBIT_POLICY_UNAVAILABLE');
+    assert.equal(timeout._subscriptionPricePreview.step, 'catalog');
+    assert.ok(!JSON.stringify(timeout).includes(integration));
+    const failed = structuredClone(msg);
+    preview(Object.assign(failed, { statusCode: 503, responseUrl: cupUrl, payload: {} }));
+    assert.equal(failed._subscriptionPricePreview.instanceErrors[id], 'LK1_ORBIT_POLICY_UNAVAILABLE');
+    preview(Object.assign(msg, { statusCode: 200, responseUrl: cupUrl, payload: publication() }));
     assert.equal(ctx.step, 'catalog', ctx.error);
     assert.deepEqual(ctx.instanceErrors, {});
     Object.assign(ctx, { step: 'next', catalog: { [ORBIT_PRODUCT_ID]: 'Orbit' }, operations: [], quotes: [],
@@ -162,12 +218,112 @@ function exerciseChecks(sources) {
         lk1MoneyOwnership: { subscription: owned, actorClientId: actor, exerciseId: ex.id, observedAt: Date.now() },
         lk1TariffProof: { kind: 'EVENT_ONE_TIME', productId: priceProductId, source: 'VIVA_EXISTING_TARIFF',
           stationId: station, roomId, durationMinutes: 90, startsAt, amountMinor: 400000, observedAt: Date.now() } };
+      const rawGateway = exec(sources[index]);
+      if (d === 3685) {
+        const sample = { _subscriptionBooking: { ...structuredClone(booking), step: 'exercise', action: 'book' },
+          statusCode: 200, method: 'GET', payload: ex };
+        rawGateway(sample);
+        assert.equal(sample._subscriptionBooking.step, 'orbit_cup_policy');
+        assert.equal(sample.url, cupUrl);
+        const offline = structuredClone(sample);
+        rawGateway(Object.assign(offline, { error: { message: 'timeout' }, payload: null }));
+        assert.ok(!JSON.stringify(offline).includes(integration));
+        assert.notEqual(offline.method, 'POST');
+        rawGateway(Object.assign(sample, { responseUrl: cupUrl, statusCode: 200, payload: publication() }));
+        assert.equal(sample._subscriptionBooking.step, 'lk1_money_owned_subscriptions');
+        assert.equal(sample.method, 'GET');
+        assert.ok(!JSON.stringify(sample).includes(integration));
+      }
       const api = writer({ _subscriptionBooking: booking });
+      assert.equal(api.lk1Quote(booking, ex, [owned]).code, 'LK1_ORBIT_POLICY_UNAVAILABLE');
+      booking.orbitCupPolicy = publication();
       const quote = api.lk1Quote(booking, ex, [owned]);
       assert.equal(quote.code, undefined);
+      assert.equal(quote.target.orbitPublication, orbitCupStamp(booking.orbitCupPolicy));
+      booking.orbitCupPolicy.policyDigest = 'sha256:' + 'c'.repeat(64);
+      assert.notEqual(api.lk1Quote(booking, ex, [owned]).fingerprint, quote.fingerprint);
+      booking.orbitCupPolicy = publication();
       assert.equal(quote.target.externalEventTypeId, input.target.externalEventTypeId);
       quote.decision = evaluate(sources[3 + index], { ...input, target: quote.target });
       assert.equal(api.lk1EventPaymentQuoteBinding(booking, quote)?.chargeMinor, ctx.quotes[0].amountMinor);
+      if (d === 3685) {
+        const operationId = 'fixture-orbit-id';
+        const operationKey = 'lk1-product:' + JSON.stringify([tenantKey, actor, operationId]);
+        const pending = { _subscriptionBooking: { ...structuredClone(booking), step: 'lk1_policy_decision',
+          action: 'book', operationId, operationKey, lk1: structuredClone(quote),
+          expectedGroupDiscount: { basePriceMinor: 400000, amountMinor: 66667, productId: priceProductId,
+            startsAt, durationMinutes: 90, discountPercent: 50 } },
+          _managedSubscriptionPolicyDecision: structuredClone(quote.decision), requestTimeout: 10000 };
+        delete pending._subscriptionBooking.lk1.decision;
+        rawGateway(pending);
+        assert.equal(pending._subscriptionBooking.step, 'orbit_cup_policy');
+        assert.equal(pending.requestTimeout, 4500);
+        for (const [statusCode, payload] of [[503, {}], [200, { ...publication(), publicationId: 'other:version' }]]) {
+          const stale = structuredClone(pending);
+          rawGateway(Object.assign(stale, { statusCode, responseUrl: cupUrl, payload }));
+          assert.equal(stale.statusCode, 503);
+          assert.notEqual(stale._subscriptionBooking?.step, 'operation_insert');
+          assert.ok(!JSON.stringify(stale).includes(integration));
+        }
+        rawGateway(Object.assign(pending, { statusCode: 200, responseUrl: cupUrl, payload: publication() }));
+        assert.equal(pending._subscriptionBooking?.step, 'operation_insert', pending.payload?.code);
+        assert.equal(pending.requestTimeout, 10000);
+        const recheck = { _subscriptionBooking: { ...structuredClone(pending._subscriptionBooking),
+          step: 'exercise_recheck' }, statusCode: 200, payload: ex };
+        delete recheck._subscriptionBooking.orbitCupPolicy;
+        const refreshOwned = message => {
+          rawGateway(message);
+          for (const step of ['product_owned_recheck', 'lk1_money_owned_subscriptions', 'product_owned_recheck']) {
+            assert.equal(message._subscriptionBooking?.step, step);
+            assert.notEqual(message.url, cupUrl);
+            rawGateway(Object.assign(message, { statusCode: 200, payload: { content: [owned], totalElements: 1 } }));
+          }
+        };
+        const changed = structuredClone(recheck);
+        changed.payload.availableClientSubscriptions = [];
+        refreshOwned(changed);
+        assert.notEqual(changed._subscriptionBooking?.step, 'lk1_event_tariff');
+        assert.notEqual(changed.method, 'POST');
+        refreshOwned(recheck);
+        assert.equal(recheck._subscriptionBooking?.step, 'lk1_event_tariff');
+        assert.equal(recheck.method, 'GET');
+        assert.notEqual(recheck.url, cupUrl);
+        const phone = '7' + '0'.repeat(10), bookingId = 'fixture-confirmed';
+        const confirmed = { _subscriptionBooking: { ...structuredClone(pending._subscriptionBooking),
+          step: 'lk1_group_payment_profile', confirmedBookingId: bookingId, actorPhone: phone,
+          lk1EventPayment: { category: 'GROUP_TRAINING', productId: priceProductId, transactionPayload: {
+            studioId: station, paymentMethod: 'SMS', clientPhone: phone, products: [{ type: 'SERVICE', count: 1,
+              id: priceProductId, customAmount: null, bookingIds: [bookingId], discount: 333333 }] } } },
+          statusCode: 200, payload: { id: actor, phone } };
+        delete confirmed._subscriptionBooking.orbitCupPolicy;
+        const mismatch = structuredClone(confirmed);
+        mismatch._subscriptionBooking.lk1.fingerprint += 'changed';
+        rawGateway(mismatch);
+        assert.notEqual(mismatch._subscriptionBooking?.step, 'lk1_payment_attempt_saved');
+        rawGateway(confirmed);
+        assert.equal(confirmed._subscriptionBooking?.step, 'lk1_payment_attempt_saved', confirmed.payload?.code);
+        assert.equal(confirmed._subscriptionBooking.lk1.transactionIntent.chargeMinor, 66667);
+        const create = { ...structuredClone(booking), step: 'exercise', action: 'book', caller: 'split',
+          managedAction: 'CREATE_GAME', operationId, category: 'open_game', lk1CreatePayload: { roomId, startsAt } };
+        delete create.orbitCupPolicy;
+        const saved = { ...structuredClone(quote), createAttemptedAt: new Date().toISOString(),
+          createPayload: create.lk1CreatePayload, target: { ...quote.target, category: 'GAME',
+            eventId: 'preflight:' + operationId, externalEventTypeId: key(4588, 1613) } };
+        saved.fingerprint = api.lk1Fingerprint(create, saved);
+        create.lk1CreateBinding = { operationKey, fingerprint: saved.fingerprint };
+        const continuation = { _subscriptionBooking: create, _splitCtx: { lk1CreateBinding: create.lk1CreateBinding },
+          statusCode: 200, method: 'GET', payload: { ...ex, ...exercise(4588, 1613) } };
+        rawGateway(continuation);
+        assert.equal(create.step, 'orbit_cup_restore');
+        const record = { _id: operationKey, tenantKey, actorClientId: actor, operationId,
+          clientSubscriptionId: id, state: 'PENDING_CONFIRMATION', lk1: saved };
+        const foreign = structuredClone(continuation);
+        rawGateway(Object.assign(foreign, { payload: [{ ...record, actorClientId: 'other' }] }));
+        assert.equal(foreign._subscriptionBooking?.orbitCreateQuote, undefined);
+        rawGateway(Object.assign(continuation, { payload: [record] }));
+        assert.equal(create.orbitCreateQuote?.fingerprint, saved.fingerprint);
+        assert.notEqual(create.step, 'orbit_cup_policy');
+      }
       const lost = api.lk1Quote(booking, { ...ex, availableClientSubscriptions: [] }, [owned]);
       assert.notEqual(lost.fingerprint, quote.fingerprint);
       const exhausted = { ...owned, visitsLeft: 0 };

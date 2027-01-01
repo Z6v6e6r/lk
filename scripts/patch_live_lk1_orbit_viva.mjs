@@ -8,6 +8,7 @@ import { buildExactGraphContract, validateReviewedFlowContract } from './nodered
 import { ORBIT_PRODUCT_ID } from './patch_live_lk1_orbit.mjs';
 import { orbitBenefitSource, patchOrbitVisitRecovery } from './patch_live_lk1_orbit_v7.mjs';
 import { orbitVivaScope, orbitVisitOffered } from './lib/lk1OrbitViva.mjs';
+import { orbitCupRequest, orbitCupRule, orbitCupStamp, orbitCupResponse, orbitCupPause, orbitCupResume, orbitCupBound } from './lib/lk1OrbitCup.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const game = 'viva:direction:4588:type:1613';
@@ -101,6 +102,136 @@ ${expected}`);
   return next;
 }
 
+function patchOrbitCup(source, preview) {
+  const fetch = `const orbitRequest = () => orbitCupRequest(key => residencySetting(key, k => global.get(k),
+  k => typeof env === 'undefined' ? undefined : env.get(k)));`;
+  const functions = [orbitCupRequest, orbitCupRule, orbitCupStamp, orbitCupResponse, orbitCupPause, orbitCupResume, orbitCupBound];
+  let next = functions.join('\n') + '\n' + source;
+  const ctxPath = preview ? 'msg._subscriptionPricePreview' : 'msg._subscriptionBooking';
+  const base = `  // Inherit the current RA values, keeping Orbit's UUID and usage separate.
+  const orbitBase = orbit ? configured.rules.get(LK1_ORBIT_RA_PRODUCT_ID) : null;
+  if (orbit && !orbitBase) return { matched: true, code: "LK1_PRODUCT_RULE_OFF", ...evidence };
+  const rule = orbitBase ? { ...orbitBase, productId, planKey: "orbit" } : configured.rules.get(productId);`;
+  next = replaceOnce(next, base, `  const orbitCtx = ${ctxPath};
+  const fixed = orbit && orbitCupBound(orbitCtx?.orbitCreateQuote || orbitCtx?.lk1, productId);
+  const rule = orbit ? fixed || orbitCupRule(orbitCtx?.orbitCupPolicy, productId, Date.now()) : configured.rules.get(productId);
+  if (orbit && !rule) return { matched: true, code: "LK1_ORBIT_POLICY_UNAVAILABLE", ...evidence };`);
+  next = replaceOnce(next, 'const LK1_ORBIT_RA_PRODUCT_ID = "b91e14d1-fe6e-4d0b-be39-3e45ad86b759";', '');
+  // The Orbit rule is independent even if a different plan was retired.
+  next = replaceOnce(next, '  const configured = lk1PlanRuleSet(planRules !== undefined ? planRules',
+    '  const configured = orbit ? { ok: true } : lk1PlanRuleSet(planRules !== undefined ? planRules');
+  if (preview) {
+    const marker = "if (msg.error) return stop('PRICE_PREVIEW_READ_FAILED');";
+    next = replaceOnce(next, marker, `${fetch}
+if (ctx.step === 'orbit_cup_policy') {
+  if (ctx.orbitCupPending?.phase !== 'metadata') return stop('LK1_ORBIT_POLICY_UNAVAILABLE');
+  const policy = orbitCupResponse(msg, orbitRequest(), LK1_ORBIT_V7_PRODUCT_ID, Date.now(), ctx.orbitCupPending.started);
+  orbitCupResume(ctx, msg, policy);
+  ctx.orbitCupChecked = true;
+}
+if (ctx.step === 'metadata' && !ctx.orbitCupChecked && !msg.error && Array.isArray(msg.payload)
+  && msg.payload.some(row => row?.productId?.toLowerCase?.() === LK1_ORBIT_V7_PRODUCT_ID
+    && ctx.requestedIds.includes(row.subscriptionId))) {
+  const request = orbitRequest();
+  delete ctx.orbitCupPolicy;
+  if (request) {
+    orbitCupPause(ctx, msg);
+    ctx.step = 'orbit_cup_policy';
+    delete msg.responseUrl; delete msg.statusCode;
+    Object.assign(msg, request, { payload: undefined, followRedirects: false, maxRedirects: 0, requestTimeout: 4500 });
+    return out(0);
+  }
+  ctx.orbitCupChecked = true;
+}
+${marker}`);
+    const guard = "    if (configured.code === 'LK1_ORBIT_STATION_UNAVAILABLE') {";
+    return replaceOnce(next, guard, `    if (configured.code === 'LK1_ORBIT_POLICY_UNAVAILABLE') {
+      ctx.instanceErrors[id] = configured.code;
+      continue;
+    }
+${guard}`);
+  }
+  const route = 'if (ctx.step === "lk1_policy_decision") {';
+  next = replaceOnce(next, route, `${fetch}
+const orbitPolicyFailure = () => finishError(ctx, 503, 'Не удалось проверить условия «Орбиты». Обновите варианты записи.',
+      { code: 'LK1_ORBIT_POLICY_UNAVAILABLE' });
+const orbitRead = () => {
+  const request = orbitRequest();
+  if (!request || ctx.orbitCupPending) return orbitPolicyFailure();
+  orbitCupPause(ctx, msg);
+  const output = prepareManagedHttp(ctx, 'orbit_cup_policy', 'GET', request.url, undefined, request.headers);
+  msg.requestTimeout = 4500;
+  return output;
+};
+let orbitResumed = false;
+if (ctx.step === 'orbit_cup_restore') {
+  const op = !msg.error && Array.isArray(msg.payload) && msg.payload.length === 1 && msg.payload[0];
+  const pending = ctx.orbitCupPending;
+  const key = 'lk1-product:' + JSON.stringify([ctx.tenantKey, ctx.actorClientId, ctx.operationId]);
+  if (!op || pending?.phase !== 'exercise' || ctx.caller !== 'split' || ctx.managedAction !== 'CREATE_GAME'
+    || op._id !== key || ctx.lk1CreateBinding?.operationKey !== key || op.operationId !== ctx.operationId
+    || op.tenantKey !== ctx.tenantKey || op.actorClientId !== ctx.actorClientId
+    || op.clientSubscriptionId !== ctx.clientSubscriptionId || op.state !== 'PENDING_CONFIRMATION'
+    || !op.lk1?.createAttemptedAt || op.lk1.bookingAttemptedAt || !orbitCupBound(op.lk1, LK1_ORBIT_V7_PRODUCT_ID)
+    || op.lk1.fingerprint !== ctx.lk1CreateBinding.fingerprint || op.lk1.fingerprint !== lk1Fingerprint(ctx, op.lk1)
+    || msg._splitCtx?.lk1CreateBinding?.fingerprint !== op.lk1.fingerprint
+    || JSON.stringify(op.lk1.createPayload) !== JSON.stringify(ctx.lk1CreatePayload)) {
+    return lk1Stop(ctx, 'LK1_CREATE_CONTINUATION_UNBOUND');
+  }
+  ctx.orbitCreateQuote = op.lk1;
+  orbitCupResume(ctx, msg, null);
+  orbitResumed = true;
+}
+if (ctx.step === 'orbit_cup_policy') {
+  const pending = ctx.orbitCupPending;
+  const proof = orbitCupResponse(msg, orbitRequest(), LK1_ORBIT_V7_PRODUCT_ID, Date.now(), pending?.started);
+  delete msg.headers;
+  if (!proof || !pending || !['exercise','lk1_policy_decision'].includes(pending.phase)
+    || (pending.phase === 'lk1_policy_decision' && (ctx.lk1?.target?.orbitPublication !== orbitCupStamp(proof)
+      || ctx.lk1.fingerprint !== lk1Fingerprint(ctx,ctx.lk1)))) {
+    return orbitPolicyFailure();
+  }
+  orbitCupResume(ctx, msg, proof);
+  orbitResumed = true;
+}
+// The final remote check precedes the durable operation, the daily claim and any
+// Viva write. Rechecks after that point bind the saved rule and refresh Viva only.
+if (!orbitResumed && !msg._gameAccessExercise && ctx.step === 'lk1_policy_decision'
+  && ctx.lk1?.rule?.productId === LK1_ORBIT_V7_PRODUCT_ID && !ctx.lk1DailyVisitRetry
+  && msg._managedSubscriptionPolicyDecision?.eligible === true) return orbitRead();
+${route}`);
+  next = replaceOnce(next, '    && (ruleConfigured || residencyIdentity(ctx)) && ctx.lk1MoneyReadbackPhase !== "exercise"',
+    `    && (ruleConfigured || residencyIdentity(ctx) || (identityBound(ctx)
+      && ctx.lk1ProductIdentity.productId.toLowerCase() === LK1_ORBIT_V7_PRODUCT_ID
+      && orbitCupRule(ctx.orbitCupPolicy, LK1_ORBIT_V7_PRODUCT_ID, Date.now()))) && ctx.lk1MoneyReadbackPhase !== "exercise"`);
+  // After Viva confirmed the booking, settlement uses only the checked, fingerprint-bound
+  // quote. An outage at this point must not strand a debit without its payment link.
+  const profile = '  const configured = lk1Config([{ productId: ctx.lk1.rule.productId, purchaseDate: ctx.lk1.purchaseDate,';
+  next = replaceOnce(next, profile, `  const settleOrbit = ctx.lk1.rule.productId === LK1_ORBIT_V7_PRODUCT_ID;
+  if (settleOrbit && (!ctx.confirmedBookingId || ctx.lk1.fingerprint !== lk1Fingerprint(ctx,ctx.lk1)
+    || (!ctx.lk1.target.orbitPublication && ctx.lk1.target.category !== 'GAME'))) {
+    return lk1Stop(ctx, "LK1_ORBIT_QUOTE_MISMATCH");
+  }
+  const configured = settleOrbit ? { rule: ctx.lk1.rule }
+    : lk1Config([{ productId: ctx.lk1.rule.productId, purchaseDate: ctx.lk1.purchaseDate,`);
+  const exercise = '\nif (ctx.step === "exercise") {';
+  next = replaceOnce(next, exercise, exercise + `
+  if (!orbitResumed && !msg._gameAccessExercise && identityBound(ctx)
+    && ctx.lk1ProductIdentity.productId.toLowerCase() === LK1_ORBIT_V7_PRODUCT_ID
+    && !msg.error && isHttpOk(msg.statusCode) && ctx.lk1MoneyReadbackPhase !== 'exercise') {
+    if (ctx.lk1CreateBinding && ctx.managedAction === 'CREATE_GAME' && ctx.caller === 'split') {
+      orbitCupPause(ctx, msg);
+      return lk1Find(ctx, 'orbit_cup_restore', { _id: 'lk1-product:' + JSON.stringify([ctx.tenantKey, ctx.actorClientId, ctx.operationId]) });
+    }
+    return orbitRead();
+  }`);
+  const target = '    directionId: exerciseDirectionId(exercise),';
+  return replaceOnce(next, target, target + `
+    ...(configured.rule.productId === LK1_ORBIT_V7_PRODUCT_ID
+      ? { orbitPublication: ctx.orbitCreateQuote?.target?.orbitPublication
+        || (ctx.lk1?.decision?.eligible && ctx.lk1.target.orbitPublication) || orbitCupStamp(ctx.orbitCupPolicy) } : {}),`);
+}
+
 export function patchOrbitVivaRouter(source, preview = false) {
   assert.equal(source.split(`const LK1_ORBIT_PRODUCT_ID = "${ORBIT_PRODUCT_ID}";`).length, 2);
   const dayFallback = '    if (category !== "open_game") continue;';
@@ -111,7 +242,7 @@ export function patchOrbitVivaRouter(source, preview = false) {
     }
 ${dayFallback}`);
   return `const LK1_ORBIT_V7_PRODUCT_ID = "${ORBIT_PRODUCT_ID}";\n${orbitVisitOffered}\n${orbitVivaScope}\n`
-    + (preview ? previewScope(next) : writerScope(next));
+    + patchOrbitCup(preview ? previewScope(next) : writerScope(next), preview);
 }
 
 export function patchOrbitVivaEvaluator(source) {

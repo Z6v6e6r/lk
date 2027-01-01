@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { bindFuture147, futurePins } from './future_147.mjs';
 
 export const orbitVivaPins = {
-  flow: '24a8e6d4cef6f00d73ca818caf1a9d4b0916618aab78a681f001be973af9cd71',
-  gateway: 'eb1c9f7a449cfd2c48823a8d451adcb0deff857dc0a5879ba21e6cb5657f5e82',
+  flow: 'f3050e646327bcf00c079df5a5aeebe5e692552498c85c7d5ee8f873c2ec8d19',
+  gateway: '155f4219c57169f76be94b3cb6f02f13f0036872515c2f01e8d1f65e90ab2d1b',
 };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const logic = 'lib/lk1UnpaidBookingCancellation.mjs';
