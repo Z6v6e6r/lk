@@ -4,8 +4,10 @@ import { authSessionIdentity, sessionIdentityBinding } from '../../utils/authSes
 import { resolveConfiguredAuthMode } from '../../utils/authMode';
 import { readAuthToken } from '../../utils/authTokenStorage';
 import { readVivaAccessToken, readVivaRefreshToken } from '../../utils/vivaAuthStorage';
+import type { ZeroOfferQuote } from './zeroCheckoutPayment';
 
 export type FastCheckoutSession = {
+  cardQuote?: ZeroOfferQuote;
   id: string;
   initialIdentity: string | null;
   sessionBinding?: string;

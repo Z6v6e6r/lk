@@ -146,8 +146,14 @@ function weekly(state: string) {
 
 test('lost RA Boost response uses only the journal ID and a fresh CUP decision under both locks', async () => {
   const f = weekly('active');
-  assert.equal((await f.run()).status, 'active');
-  assert.equal((await f.run(true)).status, 'redirect');
+  const card = await f.run(), resume = await f.run(true);
+  assert.equal(card.status, 'active');
+  assert.equal(resume.status, 'redirect');
+  for (const result of [card, resume]) {
+    assert.ok('transactionId' in result);
+    assert.equal(result.transactionId, id);
+    assert.equal(result.amountMinor, 880000);
+  }
   assert.deepEqual(f.lookups, [{action:'lookup'}, {action:'lookup'}]);
   assert.deepEqual(f.calls, [false,true].map(resume => ({
     version: 1, offer: 'ra-boost', transactionId: id, amountMinor: 880000, resume,
@@ -155,7 +161,9 @@ test('lost RA Boost response uses only the journal ID and a fresh CUP decision u
   assert.equal(f.store.get(weeklyKey), JSON.stringify(withoutId));
   for (const [state, expected] of [['paid','paid'],['closed','restart'],['paid-review','pending'],['review','pending']]) {
     const g = weekly(state);
-    assert.equal((await g.run()).status, expected);
+    const result = await g.run();
+    assert.equal(result.status, expected);
+    if (expected === 'pending') assert.ok('reviewOnly' in result && result.reviewOnly);
     assert.equal(g.store.size, expected === 'pending' ? 2 : 0);
     assert.equal(g.calls.length, 1);
   }
