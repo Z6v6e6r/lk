@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { extractCommunityRatingFacts, extractCommunityRatingMemberSeeds, resolveCommunityRatingTournamentPostLinkId, type CommunityRatingFact } from "./facts.ts";
 import { monthlyPairPlaces } from "./pairPlaces.ts";
 import { calculateGamesScore } from "./calculations.ts";
@@ -22,10 +23,17 @@ export interface MonthlyPoints {
   results: Array<TournamentResult & { points: number; counted: boolean }>;
 }
 
+const participation = 150;
+const placeBonus = (place: number) => [0, 300, 200, 100][place] ?? 0;
+
 export function scoreMonth(entries: TournamentResult[]): MonthlyPoints {
+  return scoreEntries(entries);
+}
+
+function scoreEntries<T extends TournamentResult>(entries: T[]) {
   const results = entries.map(entry => ({
     ...entry,
-    points: 150 + entry.diff + ([0, 300, 200, 100][entry.place] ?? 0),
+    points: participation + entry.diff + placeBonus(entry.place),
     counted: false,
   })).sort((a, b) => b.points - a.points || a.start - b.start || a.place - b.place || b.diff - a.diff);
   for (const result of results.slice(0, 6)) result.counted = true;
@@ -37,7 +45,25 @@ export function scoreMonth(entries: TournamentResult[]): MonthlyPoints {
 }
 
 type TournamentFact = Extract<CommunityRatingFact, { eventType: "tournament" }>;
-export function rankMonth(facts: TournamentFact[]) {
+// Match LK2 legacy-games-adapter's public tournament UUID. Never expose a raw provider key.
+function publicTournamentId(eventId: string) {
+  const bytes = createHash("sha256").update("phub-public-tournament-v1:" + eventId).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = bytes.toString("hex");
+  return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join("-");
+}
+
+interface PlayerTournamentPoints extends Pick<TournamentResult, "start" | "diff" | "place"> {
+  playerId: string;
+  tournamentId: string;
+  participation: number;
+  placeBonus: number;
+  total: number;
+  counted: boolean;
+}
+
+export function rankMonth(facts: TournamentFact[], personal?: PlayerTournamentPoints[]) {
   const players = new Map<string, Map<string, TournamentFact>>();
   for (const fact of facts) {
     const events = players.get(fact.playerKey) ?? new Map<string, TournamentFact>();
@@ -47,10 +73,23 @@ export function rankMonth(facts: TournamentFact[]) {
   const rows = [...players.values()].map(events => {
     const ordered = [...events.values()].sort((a, b) => a.eventId.localeCompare(b.eventId));
     const first = ordered[0];
-    const monthlyPoints = scoreMonth(ordered.map(({ eventStartedAtTs, metrics }) => ({
+    const scored = scoreEntries(ordered.map(({ eventId, eventStartedAtTs, metrics }) => ({
+      eventId,
       start: eventStartedAtTs!, place: metrics.place, diff: metrics.tournamentPointsDiff,
       pointsFor: metrics.tournamentPointsScored, matchesWon: metrics.tournamentMatchesWon,
     })));
+    // Keep identifiers out of the public leaderboard, including all division rows.
+    const monthlyPoints: MonthlyPoints = {
+      ...scored,
+      results: scored.results.map(({ eventId, ...result }) => {
+        if (personal && first.playerId) {
+          const { start, place, diff, points, counted } = result;
+          personal.push({ playerId: first.playerId, tournamentId: publicTournamentId(eventId),
+            start, place, diff, participation, placeBonus: placeBonus(place), total: points, counted });
+        }
+        return result;
+      }),
+    };
     const overallScore = monthlyPoints.results.reduce((sum, result) =>
       sum + (result.counted ? result.points : 0), monthlyPoints.bonus);
     return {
@@ -154,7 +193,8 @@ export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs:
   const facts = extracted.filter((f): f is TournamentFact =>
     f.eventType === "tournament" && f.eventStartedAtTs != null && f.eventStartedAtTs >= window.fromTs
     && f.eventStartedAtTs < window.untilTs && f.eventStartedAtTs <= nowTs && f.occurredAtTs <= nowTs);
-  let rows = rankMonth(facts);
+  const playerTournamentPoints: PlayerTournamentPoints[] = [];
+  let rows = rankMonth(facts, playerTournamentPoints);
   const leagueTables = [];
   if (official) {
     leagueTables.push({ id: TIME_FOR_FRIENDS_LEAGUE_DIVISION_ID, name: TIME_FOR_FRIENDS_LEAGUE_TITLE, rows });
@@ -166,9 +206,11 @@ export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs:
     for (const fact of assigned.facts) {
       if (fact.leagueDivision && !byId.has(fact.leagueDivision.id)) byId.set(fact.leagueDivision.id, fact.leagueDivision);
     }
+    // Division tables replace the overall ranking, including the top-six cutoff.
+    if (byId.size) playerTournamentPoints.length = 0;
     for (const division of byId.values()) {
       const subset = assigned.facts.filter((f): f is TournamentFact => f.eventType === "tournament" && f.leagueDivision?.id === division.id);
-      leagueTables.push({ id: division.id, name: division.name, rows: rankMonth(subset) });
+      leagueTables.push({ id: division.id, name: division.name, rows: rankMonth(subset, playerTournamentPoints) });
     }
   }
   if (leagueTables.length) rows = leagueTables[0].rows;
@@ -177,7 +219,7 @@ export function buildPointsSnapshot(source: CommunityRatingSourceData, periodTs:
     diagnostics: { invalidRows: pointsWindow.invalidRows, nonMembers: pointsWindow.nonMembers },
     prewarm: nowTs < window.fromTs, updatedAt, updatedAtTs: nowTs, dataThrough: updatedAt, sourceVersion: "tournament-standings-v2",
     ...(official ? { leagueGames: leagueGamesForMonth(source, communityId, window, nowTs, updatedAt) } : {}),
-    rows, leagueTables, activeMembers: rows.length, totalMembers: extractCommunityRatingMemberSeeds(source).length,
+    rows, leagueTables, playerTournamentPoints, activeMembers: rows.length, totalMembers: extractCommunityRatingMemberSeeds(source).length,
     tournamentsCount: new Set(facts.map(f => f.eventId)).size,
   };
 }

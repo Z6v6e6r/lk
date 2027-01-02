@@ -36,6 +36,12 @@ test("month by start, unique physical events, wins before shared rank and stable
   const source = fixture();
   const doc = buildPointsSnapshot(source, now, now);
   assert.equal(doc.period,"month:2027-01");
+  assert.doesNotMatch(JSON.stringify([doc.rows, doc.leagueTables]), /tournamentId|eventId|physical/);
+  assert.deepEqual(doc.playerTournamentPoints[0], {
+    playerId: "a", tournamentId: "853cca61-4df4-4d99-9d22-3906a886ec41",
+    start: POINTS_START, place: 1, diff: 0, participation: 150, placeBonus: 300, total: 450, counted: true,
+  });
+  assert.equal(doc.playerTournamentPoints.length, 4);
   assert.deepEqual(doc.rows.map(r => [r.playerId,r.rank,r.overallScore]),[["a",1,450],["b",2,450],["c",3,250],["d",4,150]]);
   assert.deepEqual(doc,buildPointsSnapshot(source,now,now));
   source.tournaments[0].standings[1].rank = 1;

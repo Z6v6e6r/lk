@@ -175,6 +175,76 @@ const doc = msg._pointsMonth ? (pointsValid(raw, ctx.communityId)
   ? { ...raw, schemaVersion: CommunityMonthly.COMMUNITY_MONTHLY_SCHEMA, items: raw.rows.slice(0,20) } : null) : raw;`);
   replace(publicResponse, "doc.calculationVersion !== CommunityMonthly.COMMUNITY_RATING_CALCULATION_VERSION",
     "doc.calculationVersion !== (msg._pointsMonth ? '" + POINTS_VERSION + "' : CommunityMonthly.COMMUNITY_RATING_CALCULATION_VERSION)");
+  return patchViewerPoints(flow);
+}
+
+// Embedded in the existing authenticated rating response. No user-supplied player selector.
+export function viewerPointsResponse(msg, ctx, snapshot) {
+  const query = msg.req.query;
+  const playerId = msg._verifiedCommunityActor?.id;
+  const fail = (status, error) => ({ status, body: { error } });
+  if (query.viewerPoints !== "1" || query.points !== "month" || !msg._pointsMonth ||
+      query.pointsMonth !== msg._pointsMonth || ctx.period !== "month" || ctx.tab !== "tournaments" ||
+      query.division !== undefined || query.playerId !== undefined) return fail(400, "INVALID_VIEWER_POINTS");
+  const members = ctx.community?.members;
+  const matches = Array.isArray(members) ? members.filter(m =>
+    ["id", "clientId", "userId", "uuid", "playerId"].some(k => m?.[k] === playerId)) : [];
+  const member = matches[0];
+  if (!msg._includeGameDetails || msg._communityPolicyAuthFailure || typeof playerId !== "string" ||
+      !playerId.trim() || ctx.clientId !== playerId || matches.length !== 1 || member.id !== playerId ||
+      member.status !== "ACTIVE" || member.deleted || member.archived || member.blocked || member.active === false)
+    return fail(403, "COMMUNITY_ACCESS_DENIED");
+  if (!snapshot || snapshot.prewarm !== false || !Array.isArray(snapshot.playerTournamentPoints))
+    return fail(503, "RATING_SNAPSHOT_NOT_READY");
+  const results = [];
+  const seen = new Set();
+  for (const row of snapshot.playerTournamentPoints) {
+    if (row?.playerId !== playerId) continue;
+    const { tournamentId, start, place, diff, participation, placeBonus, total, counted } = row;
+    if (typeof tournamentId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(tournamentId) ||
+        seen.has(tournamentId) || ![start, place, diff, total].every(Number.isSafeInteger) ||
+        start > snapshot.updatedAtTs || start < Date.parse(snapshot.month + "-01T00:00:00+03:00") ||
+        new Date(start + 10800000).toISOString().slice(0, 7) !== snapshot.month ||
+        place < 1 || participation !== 150 || placeBonus !== ([0, 300, 200, 100][place] ?? 0) ||
+        total !== participation + diff + placeBonus || typeof counted !== "boolean")
+      return fail(503, "RATING_SNAPSHOT_NOT_READY");
+    seen.add(tournamentId);
+    results.push({ tournamentId, start, place, diff, participation, placeBonus, total, counted });
+  }
+  return { status: 200, body: {
+    communityId: ctx.communityId, playerId, month: snapshot.month, calculationVersion: snapshot.calculationVersion,
+    updatedAt: new Date(snapshot.updatedAtTs).toISOString(), results,
+  } };
+}
+
+// Upgrade an already installed v2 reader without rebuilding its community scope or graph.
+export function patchViewerPoints(input) {
+  const flow = structuredClone(input);
+  const get = (id, type = "function") => {
+    const matches = flow.filter(n => n.id === id);
+    if (matches.length !== 1 || matches[0].z !== "f7982bef49db88f7" || matches[0].type !== type)
+      throw new Error("VIEWER_POINTS_GRAPH_DRIFT");
+    return matches[0];
+  };
+  const lookup = get("community_monthly_20261005_points_find", "mongodb4");
+  const query = get("d76eb463cd34bdef").func;
+  const response = get("c33fafb4f5484966");
+  const anchor = "if (snapshot && (Array.isArray(snapshot.rows) || Array.isArray(snapshot.items))) {";
+  if (lookup.collection !== "community_rating_snapshots" || lookup.operation !== "find" ||
+      !query.includes("msg._verifiedCommunityActor") || !query.includes("msg._includeGameDetails = pointsMember") ||
+      !query.includes("msg._pointsMonth = month") || !response.func.includes("pointsValid(snapshots[0], ctx.communityId)") ||
+      !response.func.includes(POINTS_VERSION) || response.func.includes("viewerPoints") || response.func.split(anchor).length !== 2)
+    throw new Error("VIEWER_POINTS_SOURCE_DRIFT");
+  response.func = response.func.replace(anchor, () => `
+if (msg.req?.query?.viewerPoints !== undefined) {
+  const viewerPointsResponse = ${viewerPointsResponse.toString()};
+  const reply = viewerPointsResponse(msg, ctx, snapshot);
+  msg.statusCode = reply.status;
+  msg.headers = { ...jsonHeaders, 'Cache-Control': 'private, no-store' };
+  msg.payload = reply.body;
+  return [msg, null, msg];
+}
+${anchor}`);
   return flow;
 }
 
@@ -183,6 +253,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   execFileSync(process.execPath, ["scripts/verify_nodered_source_origin.mjs", "--workspace", workspace]);
   const raw = fs.readFileSync(path.join(workspace, "input/source.flow.json"));
   if (createHash("sha256").update(raw).digest("hex") !== sha) throw new Error("POINTS_BASE_MISMATCH");
-  const result = patchPoints(JSON.parse(raw), JSON.parse(process.env.COMMUNITY_POINTS_IDS || "[]"));
+  const input = JSON.parse(raw);
+  const result = process.argv[4] === "--viewer-only"
+    ? patchViewerPoints(input)
+    : patchPoints(input, JSON.parse(process.env.COMMUNITY_POINTS_IDS || "[]"));
   fs.writeFileSync(path.join(workspace, "points.candidate.json"), JSON.stringify(result), { mode: 0o600, flag: "wx" });
 }
