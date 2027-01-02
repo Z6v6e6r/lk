@@ -3,7 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { buildSync } from "esbuild";
-import { patchPoints } from "../patch_community_points.mjs";
+import { patchPoints, patchViewerPoints } from "../patch_community_points.mjs";
 import { POINTS_START, POINTS_VERSION } from "../../src/services/community-rating/pointsContract.ts";
 
 const z = "f7982bef49db88f7";
@@ -165,4 +165,39 @@ test("public month retains the games total but hides individual matches from non
     assert.equal(value.gamesScore,5);
     assert.equal(Array.isArray(value.gameResults),actor?.id==="a");
   }
+});
+
+test("v2 personal tournament export requires one verified active member, even in an open club", () => {
+  const members = [{ id: "a", status: "ACTIVE" }];
+  const award = { tournamentId: "853cca61-4df4-4d99-9d22-3906a886ec41", start: POINTS_START,
+    place: 1, diff: 40, participation: 150, placeBonus: 300, total: 490, counted: false };
+  const doc = { ...snapshot, prewarm: false, playerTournamentPoints: [
+    { ...award, playerId: "a", provider: "hidden" }, { ...award, playerId: "hidden" },
+  ] };
+  const respond = ({actor = "a", list = members, clientId = "a", data = doc, query = {}, failure = false} = {}) => {
+    const [msg, err] = run("d76eb463cd34bdef", {
+      req: { query: { points: "month", pointsMonth: "2027-01", viewerPoints: "1", ...query } },
+      _verifiedCommunityActor: { id: actor }, _communityPolicyAuthFailure: failure,
+      _communityRatingCtx: { communityId: "club", period: "month", tab: "tournaments", clientId },
+      payload: [{...club, members: list}],
+    });
+    return err || run("c33fafb4f5484966", { ...msg, payload: [data] })[0];
+  };
+  const reply = respond();
+  assert.equal(reply.statusCode, 200);
+  assert.equal(reply.headers["Cache-Control"], "private, no-store");
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.payload)), { communityId: "club", playerId: "a",
+    month: snapshot.month, calculationVersion: POINTS_VERSION, updatedAt: snapshot.updatedAt, results: [award] });
+  for (const options of [{actor: ""}, {actor: "other"}, {clientId: "other"}, {failure: true}, {list: []},
+    {list: [...members, ...members]}, {list: [{id:"a", status:"LEFT"}]}, {list: [{...members[0], archived:true}]}])
+    assert.equal(respond(options).statusCode, 403);
+  for (const data of [snapshot, {...doc, prewarm:true}, {...doc, playerTournamentPoints: Array(2).fill(doc.playerTournamentPoints[0])},
+    {...doc, playerTournamentPoints:[{...award, playerId:"a", total:640}]}])
+    assert.equal(respond({data}).statusCode, 503);
+  assert.equal(respond({query:{playerId:"other"}}).statusCode, 400);
+  const normal = respond({query:{viewerPoints:undefined}});
+  assert.equal(normal.payload.rows.length, 1);
+  assert.doesNotMatch(JSON.stringify(normal.payload), /tournamentId|playerTournamentPoints|853cca61/);
+  assert.throws(() => patchViewerPoints(flow), /DRIFT/);
+  assert.throws(() => patchViewerPoints([...flow, flow[0]]), /DRIFT/);
 });
