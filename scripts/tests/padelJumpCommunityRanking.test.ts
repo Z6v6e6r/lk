@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRegistry, fail } from '../../games/padel-jump/live/registry.mjs';
+import { createIdentityVerifier, PROFILE } from '../../games/padel-jump/live/identity.mjs';
 import { createLiveServer } from '../../games/padel-jump/live/server.mjs';
 import { LIVE_ENGINE_VERSION, LIVE_RULE } from '../../src/components/padel-jump/live-contract.ts';
 
@@ -103,4 +104,62 @@ test('ranking CORS stays read-only; wrong scope, membership, origin and upstream
     }
     assert.equal((await fetch(base + 'stream', { headers })).status, 403);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('team ranking verifies Viva with the service identity and checks the exact roster before returning rows', async t => {
+  const team = 'community_fixture_команда';
+  const player = 'fixture-player';
+  const requests: { url: string; auth: string | null; agent: string | null; redirect?: string }[] = [];
+  const authenticate = createIdentityVerifier({ communityId: team, fetcher: async (url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    const auth = headers.get('authorization'), agent = headers.get('user-agent');
+    requests.push({ url, auth, agent, redirect: init.redirect });
+    if (url === PROFILE) {
+      if (agent !== 'PadlHub-LK/1.0' || auth === 'Bearer expired') return new Response(null, { status: 401 });
+      if (auth === 'Bearer denied-profile') return new Response(null, { status: 403 });
+      return Response.json({ id: player, name: 'Проверенный игрок' });
+    }
+    if (auth === 'Bearer expired-roster') return new Response(null, { status: 401 });
+    if (auth === 'Bearer forbidden') return new Response(null, { status: 403 });
+    return Response.json({ community: {
+      id: auth === 'Bearer wrong-group' ? 'other' : team,
+      membersLoaded: auth !== 'Bearer incomplete',
+      members: [{ id: auth === 'Bearer foreign' ? 'another-player' : player, status: 'ACTIVE' }],
+      bannedMembers: auth === 'Bearer banned' ? [{ id: player }] : [],
+      pendingMembers: auth === 'Bearer pending' ? [{ id: player }] : [],
+    } });
+  } });
+  const server = createLiveServer({ communityId: team, authenticate });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address === 'object');
+  const endpoint = 'http://127.0.0.1:' + address.port + '/jump-live-api/community-ranking?communityId=' + encodeURIComponent(team);
+  const read = (token: string) => fetch(endpoint, { headers: {
+    Origin: 'https://padlhub.ru', Accept: 'application/vnd.padlhub.jump-community-ranking.v2+json',
+    ...(token ? { Authorization: 'Bearer ' + token } : {}),
+  } });
+  const ok = await read('member');
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).schema, 'jump-community-ranking-v2');
+  assert.deepEqual(requests, [
+    { url: PROFILE, agent: 'PadlHub-LK/1.0', auth: 'Bearer member', redirect: 'error' },
+    { url: 'https://padlhub.su/lk/communities/' + encodeURIComponent(team) + '?clientId=' + player,
+      agent: null, auth: 'Bearer member', redirect: 'error' },
+  ]);
+  for (const [token, expected, reads] of [
+    ['', 401, 0], ['expired', 401, 1], ['denied-profile', 401, 1], ['expired-roster', 401, 2],
+    ['forbidden', 403, 2], ['foreign', 403, 2],
+    ['pending', 403, 2], ['banned', 403, 2], ['wrong-group', 503, 2], ['incomplete', 503, 2],
+  ] as const) {
+    requests.length = 0;
+    const response = await read(token);
+    assert.equal(response.status, expected, token);
+    assert.equal(requests.length, reads);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const body = await response.json();
+    assert.deepEqual(Object.keys(body), ['error']);
+    assert.equal(body.error, expected === 401 ? 'PROFILE_AUTH_REQUIRED'
+      : expected === 403 ? 'COMMUNITY_MEMBER_REQUIRED' : 'MEMBERSHIP_NOT_VERIFIED');
+    assert.ok(!JSON.stringify(body).includes(player));
+  }
 });
