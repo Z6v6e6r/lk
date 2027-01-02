@@ -50,7 +50,7 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeClic
   const cabinetReturn = cabinetResidency && returnKeys.length === 1 && returnKeys[0] === offerKey;
   const verifyExistingPayment = cabinetReturn || resuming || statusOnly || (leto || cabinetResidency) && blocked;
   const checkingDirectPayment = verifyExistingPayment && (cabinetResidency || usesStrictDirectCheckout(offerKey));
-  const reopenSavedPayment = (offerKey === ORBIT_OFFER_KEY || subHabRecovery && !reviewOnly) && statusOnly || leto && blocked;
+  const reopenSavedPayment = (offerKey === ORBIT_OFFER_KEY || subHabRecovery) && statusOnly || leto && blocked;
   const [terms, setTerms] = useState(false);
   const [revision, setRevision] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -147,12 +147,12 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeClic
       }
       const phone = await withZeroDeadline(resolveCheckoutPhone(session, Boolean(offer.promo || offer.liveProductId || offer.target?.directProductId)), 12_000);
       if (!alive.current || !authReady.current) return;
+      if (guard && !guard()) { setMessage('Счёт изменился. Откройте его заново.'); return; }
       const canProceed = () => operationActive && alive.current && authReady.current && checkoutSessionToken() === session
         && (!(offer.promo || offer.liveProductId || offer.target?.directProductId) || checkoutTransportMatches(session))
         && (!verifyExistingPayment || !!session && !document.hidden)
         && (!automatic || !!fast && readFastIntent(fast.id)?.phase === 'claimed' && !document.hidden);
       if (verifyExistingPayment && subHabRecovery && !cancel) {
-        if (guard && !guard()) { setMessage('Счёт изменился. Откройте его заново.'); return; }
         const result=await withZeroDeadline(recoverInvoice(offerKey,phone,canProceed,reopen && !automatic), RA_BOOST_CREATE_DEADLINE_MS);
         if (!canProceed()) return;
         if (result.status === 'active') setReviewOnly(false);
@@ -288,7 +288,11 @@ export function ZeroCheckoutDialog({ offerKey, onClose, onBusy, fast, resumeClic
     {patriotsPendingBenefits && <p>Подписка содержит 30 посещений на 30 дней. Бесплатный час и скидки при записи пока не действуют; дата запуска не определена. Лига «Время на друзей» не списывает посещения из подписки.</p>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     {(message || blocked && !fastActive) && <p role="status">{message || ZERO_PENDING_MESSAGE}</p>}
-    {auth.isRestoringSession ? <p role="status">Проверяем вход…</p> : !authenticated ? (!fastActive || resuming || quote ? <AuthForm onLogin={() => {}} /> : <p role="status">Проверяем предложение…</p>) : <>
+    {auth.isRestoringSession ? <p role="status">Проверяем вход…</p> : !authenticated ? (!fastActive || resuming || quote ? <AuthForm onLogin={() => {}} /> : <p role="status">Проверяем предложение…</p>) :
+      reviewOnly ? <button className="auth-btn" type="button" disabled={processing}
+        onClick={event => { if (event.nativeEvent.isTrusted) void submit(true); }}>
+        {processing ? 'Проверяем статус…' : 'Проверить статус оплаты'}
+      </button> : <>
       {!blocked && offer.billingOptionId === 'annual' && <label className="ph-zero-consent">
         <input type="checkbox" checked={terms} disabled={processing} onChange={event => setTerms(event.target.checked)} />
         <span>Я ознакомился(ась) и согласен(на) с условиями годовой подписки</span>
