@@ -11126,7 +11126,8 @@ export async function apiBuySubscroption(
     {
       method: "POST",
       auth: true,
-      retries: options.promoCode?.trim() ? 0 : options.retries ?? 1,
+      retries: 0, // A lost response can already have created a payable invoice.
+      redirect: "error",
       body: JSON.stringify({
         clientPhone: phone,
         ...(options.promoCode?.trim() ? { promoCode: options.promoCode.trim() } : {}),

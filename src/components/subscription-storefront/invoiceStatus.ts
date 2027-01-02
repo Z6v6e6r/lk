@@ -7,7 +7,7 @@ export const uuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 export const retry = {
   status: 'pending' as const,
-  message: 'Не удалось подтвердить оплату. Проверьте статус ещё раз.',
+  message: 'Не удалось сверить предыдущий счёт. Не платите повторно. Проверьте подписки в личном кабинете или обратитесь в поддержку.',
 };
 const cleared = { status: 'restart' as const, message: 'Срок счёта истёк. Списания не было.' };
 export const idle = { status: 'idle' as const, message: '' };

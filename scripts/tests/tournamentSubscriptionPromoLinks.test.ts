@@ -15,9 +15,11 @@ const loaderSource = fs.readFileSync(
   "utf8",
 );
 
-test("public promo links default to automatic purchase and can disable it on bank return", () => {
+test("direct promo links require a fresh click even if a link requests automatic purchase", () => {
   assert.match(entrypointSource, /searchParams\.get\("offer"\)/);
   assert.match(entrypointSource, /autoPurchaseRaw[\s\S]*Boolean\(offerKey\)/);
+  const guard = pageSource.indexOf('if (targetPlan.purchaseMode === "catalog_subscription" && !targetPlan.counterKey) return;');
+  assert.ok(guard > 0 && guard < pageSource.indexOf("autoPurchaseStartedRef.current = true"));
   assert.match(pageSource, /setPendingPurchaseRequest\(\{ displayId: targetPlan\.id \}\)/);
   assert.match(pageSource, /loadingProfile \|\| !profileLoaded/);
   assert.match(pageSource, /searchParams\.set\("autoPurchase", "0"\)/);

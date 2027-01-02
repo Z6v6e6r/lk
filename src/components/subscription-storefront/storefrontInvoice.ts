@@ -96,3 +96,47 @@ export async function storefrontInvoice(
     clearTimeout(timer);
   }
 }
+
+// An explicit recovery check never submits a purchase or accepts a bank URL.
+// Legacy clients and servers can coexist: an unsupported action leaves all guards in place.
+export async function checkSavedInvoice(
+  attempt: Attempt & { transactionId?: string }, productId: string, token: string, current: () => boolean
+): Promise<'closed' | 'paid' | 'active' | 'no-open-invoice' | { transactionId: string; amountMinor: number } | number | null> {
+  const { key: offer, paymentRef, amountMinor, transactionId } = attempt;
+  if (IS_DEV_RELEASE_CHANNEL || !current() || !paymentRef.startsWith('zero-') || !invoiceUuid(paymentRef.slice(5)) ||
+      (transactionId !== undefined && !invoiceUuid(transactionId)) ||
+      (amountMinor !== undefined && (!Number.isSafeInteger(amountMinor) || amountMinor <= 0))) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 22000);
+  try {
+    const response = await fetch('https://padlhub.su/api/subscriptions/checkout-invoice', {
+      method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'Idempotency-Key': paymentRef },
+      body: JSON.stringify({ version: 1, action: 'reconcile', offer, paymentRef, amountMinor, transactionId,
+        ...(offer === 'catalog' ? { productId } : {}) }),
+    });
+    if (response.status !== 200 || !current()) return null;
+    const r = await response.json();
+    if (!current() || r?.version !== 1 || r.offer !== offer || r.paymentRef !== paymentRef ||
+        r.productId !== productId) return null;
+    const fresh = typeof r.checkedAt === 'string' && r.checkedAt.endsWith('Z') &&
+      Math.abs(Date.now() - Date.parse(r.checkedAt)) < 120000;
+    if (r.state === 'bound' && transactionId === undefined && usesInvoiceJournal(offer) && fresh &&
+        invoiceUuid(r.transactionId) && Object.keys(r).length === 8 &&
+        Number.isSafeInteger(r.amountMinor) && r.amountMinor > 0 &&
+        (amountMinor === undefined || r.amountMinor === amountMinor)) {
+      return { transactionId: r.transactionId, amountMinor: r.amountMinor };
+    }
+    if (r.amountMinor !== amountMinor || r.transactionId !== transactionId ||
+        Object.keys(r).length !== 6 + Number(amountMinor !== undefined) + Number(transactionId !== undefined)) return null;
+    if (!transactionId && r.state === 'recheck' && Number.isSafeInteger(r.retryAfterSeconds) &&
+        r.retryAfterSeconds > 0 && r.retryAfterSeconds <= 1500) return r.retryAfterSeconds;
+    if (!fresh) return null;
+    if (transactionId) return ['paid', 'closed', 'active'].includes(r.state) ? r.state : null;
+    return r.state === 'no-open-invoice' ? r.state : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}

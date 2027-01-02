@@ -183,7 +183,7 @@ test('only explicit payment evidence can settle; settled markers also block acci
   }
 });
 
-test('shared API preserves legacy retry behavior and honors the promo no-retry option', async () => {
+test('shared API never retries a subscription create, including the default cabinet path', async () => {
   const source = readFileSync(new URL('../../src/utils/apiClient.ts', import.meta.url), 'utf8');
   const start = source.indexOf('export async function apiBuySubscroption(');
   const end = source.indexOf('const TOURNAMENT_SUBSCRIPTION_PLAN_TYPES', start);
@@ -194,7 +194,7 @@ test('shared API preserves legacy retry behavior and honors the promo no-retry o
   vm.runInNewContext(ts.transpileModule(source.slice(start, end), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, context);
   await context.exports.apiBuySubscroption('product', fixturePhone);
   await context.exports.apiBuySubscroption('product', fixturePhone, { retries: 0 });
-  assert.equal(calls[0][1].retries, 1);
+  assert.equal(calls[0][1].retries, 0);
   assert.equal(calls[1][1].retries, 0);
   assert.equal(calls[1][1].auth, true);
   assert.equal(JSON.parse(calls[1][1].body).products[0].id, 'product');
@@ -303,6 +303,7 @@ function zeroFixture(overrides: Record<string, unknown> = {}) {
     parseFriendshipTwoHoursProduct: storefrontCatalog.parseFriendshipTwoHoursProduct,
     hasVerifiedCheckoutReset, parseZeroAttempt, parseZeroOperationLink, isSubHabCatalogue, isResidencyPurchaseRoute, RA_BOOST_PRODUCT_ID, RA_BOOST_PRICE_MINOR: 880000, RA_BOOST_SALE_ENABLED: true,
     isDirectRecoveryProduct: (id: string) => ['6b98e7e3-5bd3-4e94-9dc3-7723ea52513e', 'b91e14d1-fe6e-4d0b-be39-3e45ad86b759'].includes(id), readClosedDirectCheckout: async () => false, readOrbitCheckoutState: async () => null,
+    accountAttemptKeys: async (_id: string, phone: string) => ['fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64)],
     subscriptionPromoAttemptKey: async (id: string, phone: string) => 'fixture:' + (phone === fixturePhone ? 'a' : 'b').repeat(64),
     ...regularPayment, ...promo, ...f.adapter,
     withSubscriptionPromoLock: async (_id: string, _phone: string, create: () => Promise<unknown>) => create(),
@@ -2289,4 +2290,50 @@ test('cabinet registers the verified invoice for recovery without waiting for th
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0].slice(0, 4))), [
     { offer: 'residency', transactionId: id, amountMinor: 79000 }, RESIDENCY_PRODUCT_ID, 'session', false,
   ]);
+});
+
+test('a pending purchase from another tab cancels the fast claim and shows a manual check for each offer', () => {
+  const values: unknown[] = [];
+  let cursor = 0;
+  let cancelled = 0;
+  const effects: Array<() => void> = [];
+  const buttons: string[] = [];
+  const jsx = (type: unknown, props: { children?: string }) => {
+    if (type === 'button') buttons.push(String(props.children));
+    return null;
+  };
+  const globals = { document: { hidden: false, addEventListener() {} },
+    window: { location: { search: '', href: 'https://padlhub.ru/sub_hab' }, addEventListener() {} },
+    require: () => ({ jsx, jsxs: jsx }) };
+  const dialog = loadModule<typeof import('../../src/components/subscription-storefront/ZeroCheckoutDialog')>(
+    'components/subscription-storefront/ZeroCheckoutDialog.tsx', {
+      useState: (initial: unknown) => {
+        const i = cursor++;
+        if (i >= values.length) values.push(typeof initial === 'function' ? initial() : initial);
+        return [values[i], (next: unknown) => { values[i] = next; }];
+      },
+      useRef: (current: unknown) => ({ current }), useEffect: (effect: () => void) => effects.push(effect),
+      useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn(),
+      useAuth: () => ({ isAuthenticated: true }), useCheckoutAuthEvent: () => ({}), resolveZeroOffer: () => ({}),
+      hasZeroAttempt: () => true, isCheckoutReturn: () => false, isCabinetResidency: () => false,
+      isSubHabRecoveryOffer: (k: string) => k === 'ra-boost', usesStrictDirectCheckout: () => false,
+      cancelFastIntent: () => { cancelled++; }, canCancelSavedSubHabCheckout: () => false,
+      resolvePromoCabinetUrl: () => '/', CABINET_URL: '/', TRK_LETO_OFFER: { key: 'leto' }, ORBIT_OFFER_KEY: 'orbit',
+      ZERO_CHECKOUT_RETURN: 'phCheckoutReturn', ZERO_PENDING_MESSAGE: 'pending', PATRIOTS_PLAN_ID: 'patriots',
+      SUB_HAB_RECOVERY_ENABLED: true,
+    }, globals);
+  for (const offerKey of ['ra-boost', 'orbit', 'academy', 'ra-promo', 'friendship-year']) {
+    values.length = 0; effects.length = 0; buttons.length = 0; cancelled = 0;
+    const render = () => {
+      cursor = 0;
+      dialog.ZeroCheckoutDialog({ offerKey, fast: { id: 'synthetic', initialIdentity: null },
+        onBusy() {}, onClose() {} });
+    };
+    render();
+    effects.forEach(run => run());
+    assert.equal(cancelled, 1, offerKey);
+    render();
+    assert.ok(buttons.some(b => b.startsWith('Проверить')), offerKey);
+    assert.ok(!buttons.some(b => b.startsWith('Оплатить')), offerKey);
+  }
 });
