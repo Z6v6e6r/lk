@@ -5,7 +5,7 @@ import { checkoutSessionToken, checkoutTransportMatches } from './zeroCheckoutSe
 import { isDirectRecoveryProduct, isSubHabDirectRecoveryProduct, readClosedDirectCheckout, readOrbitCheckoutState, readSubHabCheckoutState, readStorefrontCheckoutClosure } from './directCheckoutRecovery';
 import { parseZeroOperationLink } from './zeroCheckoutResume';
 import { hasVerifiedCheckoutReset, parseZeroAttempt, type ZeroPaymentAttempt as Attempt } from './zeroCheckoutCustody';
-import { withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscriptionPromoAttemptKey } from './promoCodeAttempt';
+import { accountAttemptKeys, withSubscriptionPromoLock, recordOrdinarySubscriptionAttempt, subscriptionPromoAttemptKey } from './promoCodeAttempt';
 import { previewSubscriptionPromoCode, readSubscriptionPromoTransactionPaid, type SubscriptionPromoQuote } from '../../utils/subscriptionPromoCode';
 import { apiBuySubscroption, apiConfirmTournamentSubscriptionPurchase, apiCreateTournamentSubscriptionPurchase, request, getServ2Origin, type TournamentSubscriptionConfirmResult } from '../../utils/apiClient';
 import { appendCurrentAuthModeToNavigableUrl } from '../../utils/authMode';
@@ -408,10 +408,14 @@ function readAttempt(key: string): Attempt | null {
 }
 
 export function clearSubHabCheckoutReturn(key: string): void {
-  if (!isSubHabRecoveryOffer(key) && key !== TRK_LETO_OFFER.key) return;
+  if (!resolveZeroOffer(key)) return;
   const url = new URL(window.location.href);
   const values = url.searchParams.getAll(ZERO_CHECKOUT_RETURN);
-  if (values.length !== 1 || values[0] !== key) return;
+  const promo = url.searchParams.getAll('promoPaymentReturn');
+  const clearPromo = resolveZeroOffer(key)?.promo && promo.length === 1 && promo[0] === '1';
+  if (values.length && (values.length !== 1 || values[0] !== key)) return;
+  if (!values.length && !clearPromo) return;
+  if (clearPromo) url.searchParams.delete('promoPaymentReturn');
   url.searchParams.delete(ZERO_CHECKOUT_RETURN);
   window.history.replaceState(window.history.state, '', url.href);
 }
@@ -459,13 +463,14 @@ export async function createCabinetRaBoostPayment(phone: string, quote: ZeroOffe
     throw new StorefrontPaymentError('Откройте личный кабинет на padlhub.ru, чтобы оформить РАбусту.');
   }
   const returnUrl = appendCurrentAuthModeToNavigableUrl(new URL('/sub_hab?phCheckoutReturn=ra-boost', page.origin)).href;
-  if (hasZeroAttempt('ra-boost')) {
-    const key = ATTEMPT_PREFIX + 'ra-boost';
-    const raw = window.localStorage.getItem(key);
-    const attempt = parseZeroAttempt(raw, 'ra-boost');
-    const ownerBinding = (await subscriptionPromoAttemptKey(RA_BOOST_PRODUCT_ID, phone)).split(':').pop();
-    if (!attempt?.ownerBinding || attempt.ownerBinding !== ownerBinding || !canProceed()
-      || window.localStorage.getItem(key) !== raw) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
+  const aliases = await accountAttemptKeys(RA_BOOST_PRODUCT_ID, phone);
+  const key = ATTEMPT_PREFIX + 'ra-boost';
+  const recorded = aliases.some(alias => window.localStorage.getItem(alias) !== null ||
+    window.localStorage.getItem(key + ':' + alias.split(':').pop()) !== null);
+  if (hasZeroAttempt('ra-boost') || recorded) {
+    const attempt = parseZeroAttempt(window.localStorage.getItem(key), 'ra-boost');
+    if (!canProceed() || !recorded && (!attempt?.ownerBinding ||
+        !aliases.some(alias => alias.endsWith(':' + attempt.ownerBinding)))) throw new StorefrontPaymentError(ZERO_PENDING_MESSAGE);
     return { status: 'redirect' as const, paymentUrl: returnUrl };
   }
   return createZeroPaymentAttempt('ra-boost', phone, promoQuote?.toPayMinor ?? quote.priceMinor, canProceed, quote, promoQuote, mailReturn(page, new URL(returnUrl)));
@@ -494,7 +499,7 @@ async function createZeroPaymentAttempt(key: string, phone: string, expectedPric
   if (!offer || !phone.trim() || !Number.isSafeInteger(expectedPrice) || (promoQuote ? expectedPrice < 0 : expectedPrice <= 0)) throw new StorefrontPaymentError('Проверьте предложение и профиль.');
   if (!navigator.locks || !window.crypto?.randomUUID) throw new StorefrontPaymentError('Для оформления откройте страницу в актуальном Safari или Chrome по HTTPS.');
   const cabinetRaBoost = cabinetRaBoostReturnUrl !== undefined;
-  const recordAmount = cabinetRaBoost || isSubHabRecoveryOffer(key);
+  const recordAmount = cabinetRaBoost || isSubHabRecoveryOffer(key) || Boolean(offer.promo || offer.liveProductId || offer.target?.directProductId);
   const sharedProductId = offer.liveProductId || offer.promo?.productId || resolveStorefrontPromoTarget(offer.planId, offer.billingOptionId)?.directProductId;
   if (promoQuote && ((!cabinetRaBoost && (!isSubHabRecoveryOffer(key) || !canOpenZeroOffer(key)))
     || promoQuote.productId !== sharedProductId || promoQuote.toPayMinor !== expectedPrice
@@ -929,8 +934,8 @@ export async function resumeZeroPayment(key: string, phone: string, canProceed: 
       const result = resetProbe || await apiConfirmTournamentSubscriptionPurchase(attempt.paymentRef, {
         counterKey: offer.target.counterKey, planType: offer.billingOptionId === 'annual' ? null : 'friendship',
       });
-      if (usesClosure && current() && !result.error && result.data?.transactionId === transactionId
-        && hasVerifiedCheckoutReset(result.data, paymentRef, 'friendship')) {
+      if ((usesClosure || key === 'friendship-year') && current() && !result.error && result.data?.transactionId === transactionId
+        && hasVerifiedCheckoutReset(result.data, paymentRef, offer.target.counterKey)) {
         return releaseClosedDirectAttempt(async (_id, unchanged) => unchanged());
       }
       if (!current() || result.error || !result.data || result.data.failed

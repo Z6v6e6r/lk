@@ -23,6 +23,9 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
   const locks = new Set<string>();
   const calls: Record<string, unknown>[] = [];
   const lookups: unknown[] = [];
+  const checks: unknown[] = [];
+  let proofReply: unknown;
+  let secondary = false;
   let lookupResult: unknown = { action: 'lookup', productId: 'synthetic', transactionId: id };
   let afterLookup = () => {};
   let monthly: Record<string,unknown> = {};
@@ -66,8 +69,8 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
     apiConfirmTournamentSubscriptionPurchase: async (ref:string) => {
       assert.equal(ref,'zero-'+id);confirmations++;afterLookup();return {data:receipt};
     },
-    resolveZeroOffer: () => ({ target, liveProductId: 'synthetic' }),
-    isSubHabRecoveryOffer: () => true,
+    resolveZeroOffer: () => ({ target, liveProductId: 'synthetic', promo: offer.endsWith('-promo') ? { productId: 'synthetic' } : null }),
+    isSubHabRecoveryOffer: () => !secondary,
     resolveStorefrontPromoTarget: () => (['ra-boost', 'residency'].includes(offer) ? null : target),
     accountAttemptKeys: async () => [mine],
     checkoutSessionToken: () => session,
@@ -88,6 +91,11 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
       if (url === 'https://padlhub.su/api/subscriptions/checkout-invoice') {
         assert.equal((opts.headers as Record<string,string>)['Idempotency-Key'],body.paymentRef);
         assert.equal(opts.redirect,'error');assert.equal(opts.credentials,'omit');
+        if (body.action === 'reconcile') {
+          checks.push(body);
+          afterLookup();
+          return { status: 200, json: async () => proofReply };
+        }
         assert.equal(body.action,'lookup');lookups.push(body);afterLookup();
         return { status:200,json:async()=>lookupResult };
       }
@@ -122,7 +130,9 @@ function fixture(state = 'closed', offer = 'ra', counterKey = 'ra') {
     lookup: (result: unknown) => { lookupResult = result; },
     onLookup: (run: () => void) => { afterLookup = run; },
     locks,
-    run: (resume = false) => api.recoverInvoice(offer, 'fixture', () => true, resume),
+    checks,
+    setProof: (reply: unknown, separate = false) => { proofReply = reply; secondary = separate; },
+    run: (resume = false, explicit = false) => api.recoverInvoice(offer, 'fixture', () => true, resume, explicit),
     switch: () => {
       session = 'different';
     },
@@ -488,5 +498,127 @@ test('monthly promo archive releases only its unchanged account and offer pair, 
     if (mode === 'exact') assert.equal(f.store.size, 0);
     if (['known', 'otherAccount', 'extra', 'legacy', 'active'].includes(mode)) assert.equal(f.confirmations(), 0);
     assert.equal(f.lookups.length, 0);
+  }
+});
+
+test('all six plans reconcile an old matching account/offer transaction without a second order', async () => {
+  for (const offer of ['ra', 'residency', 'energy5', 'friendship-two-hours', 'ra-boost', 'friendship']) {
+    for (const state of ['paid', 'closed', 'review', 'active', 'unavailable', 'mismatch', 'replacement']) {
+      const f = fixture(state, offer);
+      const k = 'padlhub_zero_checkout_attempt_v1:' + offer;
+      f.store.set(k, JSON.stringify({ ...withoutId, key: offer, amountMinor: offer === 'ra-boost' ? 880000 : 2380000, transactionId: id }));
+      f.store.set(mine, JSON.stringify({ kind: 'ordinary', transactionId: state === 'mismatch' ? id.slice(0,-1)+'4' : id }));
+      if (state === 'replacement') f.onread(() => f.store.set(k, 'other'));
+      if (offer === 'friendship') f.monthly(true);
+      const r = await f.run(true, true);
+      assert.equal(r.status, state === 'paid' ? 'paid' : state === 'closed' ? 'restart'
+        : state === 'active' ? 'redirect' : 'pending', offer + ' ' + state);
+      assert.equal(f.store.size, ['paid','closed'].includes(state) ? 0 : 2);
+      assert.equal(f.lookups.length + f.checks.length, 0);
+      assert.equal(f.calls.length, state === 'mismatch' ? 0 : 1);
+      if (state === 'replacement') assert.equal(f.store.get(k), 'other');
+    }
+  }
+});
+
+test('lost direct attempt: only an explicit, fresh, exact receipt can release an unchanged owner marker', async () => {
+  for (const offer of ['ra-boost', 'ra', 'energy5', 'friendship-two-hours', 'residency']) {
+    for (const mode of ['clear','wait','unknown','link','wrong-amount','session','tab','stale','wrong-ref','wrong-product','locked','foreign','malformed']) {
+      const f = fixture('active', offer);
+      const k = 'padlhub_zero_checkout_attempt_v1:' + offer;
+      f.store.set(k, JSON.stringify({ ...withoutId, key: offer, ...(mode === 'foreign' ? { ownerBinding: another } : {}) }));
+      if (mode === 'locked') f.locks.add(mine);
+      if (mode === 'malformed') f.store.set(mine, '{');
+      const b = { version: 1, offer, paymentRef: withoutId.paymentRef, amountMinor: withoutId.amountMinor };
+      const receipt = { ...b, productId: 'synthetic', state: 'no-open-invoice', checkedAt: new Date().toISOString() };
+      f.setProof(mode === 'unknown' ? null : mode === 'wait' ? { ...b, productId: 'synthetic', state: 'recheck', retryAfterSeconds: 180 }
+        : mode === 'link' ? { ...receipt, paymentUrl: 'https://fixture.invalid' }
+        : mode === 'wrong-amount' ? { ...receipt, amountMinor: 1 }
+        : mode === 'wrong-ref' ? { ...receipt, paymentRef: 'other' }
+        : mode === 'wrong-product' ? { ...receipt, productId: 'other' }
+        : mode === 'stale' ? { ...receipt, checkedAt: new Date(0).toISOString() } : receipt);
+      f.lookup(null);
+      await f.run();
+      assert.equal(f.checks.length, 0);
+      if (mode === 'session') f.onLookup(f.switch);
+      if (mode === 'tab') f.onLookup(() => f.store.set(k, 'newer'));
+      const r = await f.run(false, true);
+      assert.equal(r.status, mode === 'clear' ? 'restart' : mode === 'foreign' ? 'idle' : 'pending', offer + ' ' + mode);
+      assert.equal(f.store.size === 0, mode === 'clear', mode);
+      if (mode === 'tab') assert.equal(f.store.get(k), 'newer');
+      if (mode === 'wait') assert.match('message' in r ? r.message : '', /3 мин/);
+      if (mode === 'clear') assert.deepEqual(f.checks, [{ ...b, action: 'reconcile' }]);
+      assert.equal(f.calls.length, 0);
+    }
+  }
+});
+
+test('club and promotional checkout release only their own exact closed order and protect other markers', async () => {
+  for (const offer of ['academy', 'atlanty', 'vsk', 'topocraty', 'patriots', 'ra-promo', 'friendship-promo', 'academy-promo']) {
+    for (const state of ['closed', 'paid', 'active', 'wrong-id', 'unavailable', 'conflict', 'foreign']) {
+      const f = fixture('active', offer);
+      const k = 'padlhub_zero_checkout_attempt_v1:' + offer;
+      const promo = offer.endsWith('-promo') ? 'padlhub_storefront_promo_attempt_v1:' + offer : null;
+      if (promo) f.store.set(promo, 'pending');
+      f.store.set(k, JSON.stringify({ ...withoutId, key: offer, transactionId: id,
+        ...(state === 'foreign' ? { ownerBinding: another } : {}) }));
+      f.store.set(mine, JSON.stringify({ kind: 'ordinary', paymentRef: state === 'conflict' ? 'unrelated' : withoutId.paymentRef }));
+      const b = { version: 1, offer, paymentRef: withoutId.paymentRef, amountMinor: withoutId.amountMinor, transactionId: id };
+      f.setProof({ ...b, state: state === 'wrong-id' ? 'closed' : state, transactionId: state === 'wrong-id' ? id.slice(0,-1)+'1' : id,
+        productId: 'synthetic', checkedAt: new Date().toISOString() }, true);
+      const result = await f.run(false, true);
+      assert.equal(result.status, state === 'closed' ? 'restart' : state === 'paid' ? 'paid' : 'pending');
+      assert.equal(f.store.has(k), !['closed','paid'].includes(state));
+      assert.equal(f.store.has(mine), !['closed','paid'].includes(state));
+      if (promo) assert.equal(f.store.get(promo), state === 'paid' ? 'settled' : state === 'closed' ? undefined : 'pending');
+      if (state === 'active') assert.match('message' in result ? result.message : '', /ещё действует/);
+      assert.equal(f.calls.length + f.lookups.length, 0);
+      assert.equal(f.checks.length, ['conflict', 'foreign'].includes(state) ? 0 : 1);
+    }
+  }
+});
+
+test('an isolated account reference requires a journal binding and a second independent receipt', async () => {
+  for (const state of ['paid', 'closed', 'review', 'active', 'bad-amount', 'stale', 'missing', 'changed']) {
+    const f = fixture(state === 'bad-amount' || state === 'changed' ? 'closed' : state);
+    f.store.set(mine, JSON.stringify({ kind: 'ordinary', paymentRef: withoutId.paymentRef }));
+    f.setProof({ version: 1, offer: 'ra', productId: 'synthetic', paymentRef: withoutId.paymentRef,
+      state: 'bound', transactionId: state === 'missing' ? undefined : id,
+      amountMinor: state === 'bad-amount' ? 1 : 2380000,
+      checkedAt: state === 'stale' ? new Date(0).toISOString() : new Date().toISOString() });
+    if (state === 'changed') f.onread(() => f.store.set(mine, 'newer'));
+    await f.run();
+    assert.equal(f.checks.length, 0);
+    const result = await f.run(false, true);
+    assert.equal(result.status, state === 'closed' ? 'restart' : ['active', 'paid'].includes(state) ? state : 'pending', state);
+    assert.equal(f.store.has(mine), !['closed', 'paid'].includes(state));
+    assert.equal(f.calls.length, ['stale','missing'].includes(state) ? 0 : 1);
+    if (state === 'changed') assert.equal(f.store.get(mine), 'newer');
+  }
+});
+
+test('a direct cabinet purchase cannot release a managed monthly hold and vice versa', async () => {
+  const f = fixture('closed', 'friendship', 'friendship');
+  const raw = JSON.stringify({ kind: 'catalog', paymentRef: withoutId.paymentRef, transactionId: id });
+  f.store.set(mine, raw);
+  f.monthly(true);
+  assert.equal((await f.run(true, true)).status, 'pending');
+  assert.equal(f.store.get(mine), raw);
+  assert.equal(f.calls.length + f.checks.length + f.confirmations(), 0);
+});
+
+test('stale promotional paid flags still require a matching paid receipt before settling', async () => {
+  for (const state of ['paid', 'closed']) {
+    const offer = 'academy-promo';
+    const f = fixture('active', offer);
+    const k = 'padlhub_zero_checkout_attempt_v1:' + offer;
+    const promo = 'padlhub_storefront_promo_attempt_v1:' + offer;
+    f.store.set(k, JSON.stringify({ ...withoutId, key: offer, state: 'paid', transactionId: id }));
+    f.store.set(promo, 'pending');
+    f.setProof({ version: 1, offer, paymentRef: withoutId.paymentRef, transactionId: id,
+      state, amountMinor: withoutId.amountMinor, productId: 'synthetic', checkedAt: new Date().toISOString() }, true);
+    assert.equal((await f.run(false, true)).status, state === 'paid' ? 'paid' : 'pending');
+    assert.equal(f.store.get(promo), state === 'paid' ? 'settled' : 'pending');
+    assert.equal(f.store.has(k), state !== 'paid');
   }
 });

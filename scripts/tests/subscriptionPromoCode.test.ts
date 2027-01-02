@@ -165,7 +165,7 @@ test('ordinary purchase validation holds the same lock and excludes concurrent p
   assert.equal(ordinaryCreates, 1); assert.equal(fixture.calls.length, 0);
 });
 
-test('real subscription create serializes the exact promo code and disables retries while legacy stays compatible', async () => {
+test('real subscription create serializes the exact promo code and disables retries for both promo and regular purchases', async () => {
   const source = readFileSync('src/utils/apiClient.ts', 'utf8');
   const start = source.indexOf('export async function apiBuySubscroption(');
   const end = source.indexOf('\nconst TOURNAMENT_SUBSCRIPTION_PLAN_TYPES', start);
@@ -178,7 +178,7 @@ test('real subscription create serializes the exact promo code and disables retr
   assert.equal(JSON.parse(calls[0].options.body).promoCode, price.promoCode);
   assert.deepEqual(JSON.parse(calls[0].options.body).products, [{ id: price.productId, type: 'SUBSCRIPTION', count: 1 }]);
   await exports.apiBuySubscroption(price.productId, phone);
-  assert.equal(calls[1].options.retries, 1);
+  assert.equal(calls[1].options.retries, 0);
   assert.equal('promoCode' in JSON.parse(calls[1].options.body), false);
 });
 
@@ -344,4 +344,60 @@ test('ordinary counter evidence permits renewal only after exact PAID confirmati
   options.paidStatus=true;
   await f.attempt.withSubscriptionPromoLock(product,phone,async()=>{creates++;});
   assert.equal(creates,1);assert.equal(JSON.parse(String(f.storage[key])).state,'paid');
+});
+
+test('legacy catalog keeps an ambiguous POST across manual retries and tabs, never creates on release', async () => {
+  for (const mode of ['timeout', 'paid', 'closed', 'active', 'conflict', 'account', 'legacy', 'promo', 'lost-id', 'bound', 'other-sku']) {
+    const stored = new Map<string,string>();
+    const held = new Set<string>();
+    const sku = webcrypto.randomUUID();
+    const id = webcrypto.randomUUID();
+    let sends = 0, checks = 0, token = 'session';
+    const localStorage = { getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string,v: string) => stored.set(k, v), removeItem: (k: string) => stored.delete(k) };
+    const navigator = { locks: { request: async (k: string, _args: unknown, run: (lock: unknown) => unknown) => {
+      if (held.has(k)) return run(null);
+      held.add(k);
+      try { return await run({}); } finally { held.delete(k); }
+    } } };
+    const api = load('src/components/subscription-storefront/catalogPayment.ts', {
+      TRK_LETO_OFFER: { productId: 'other' }, checkoutSessionToken: () => token, checkoutTransportMatches: () => true,
+      uuid: (value: string) => typeof value === 'string' && value.length === 36, retry: { message: 'check' },
+      resolveCheckoutPhone: async () => 'actor', accountAttemptKeys: async () => ['actorKey','alias'],
+      legacyZeroOffersForProduct: () => mode === 'other-sku' ? [] : ['academy'],
+      hasZeroAttempt: () => mode === 'legacy' || mode === 'promo', hasSubscriptionPromoAttempt: async () => false,
+      usesInvoiceJournal: () => false,
+      apiBuySubscroption: async (_sku: string, _phone: string, options: { retries: number }) => {
+        sends++;
+        assert.equal(held.size, 2);
+        assert.equal(options.retries, 0);
+        assert.ok(stored.has('actorKey'));
+        if (mode === 'timeout' || mode === 'bound') throw new Error('timeout');
+        if (mode === 'lost-id') return { data: { paymentUrl: 'https://fixture.invalid' } };
+        return { data: { id, paymentUrl: 'https://fixture.invalid' } };
+      },
+      checkSavedInvoice: async (input: { key: string, transactionId?: string }) => {
+        checks++;
+        assert.equal(input.key, mode === 'other-sku' ? 'catalog' : 'academy');
+        if (mode === 'bound') return { transactionId: id, amountMinor: 100 };
+        if (mode === 'timeout' || mode === 'lost-id') { assert.equal(input.transactionId, undefined); return null; }
+        assert.equal(input.transactionId, id);
+        if (mode === 'account') token = 'different';
+        if (mode === 'conflict') stored.set('alias', 'newer');
+        return mode === 'active' ? 'active' : mode === 'paid' ? 'paid' : 'closed';
+      },
+      read: async () => ({ status: 'pending' }),
+    }, { navigator, window: { localStorage } });
+    const buy = () => api.buyCatalogOnce(sku, 'actor');
+    const first = await Promise.allSettled([buy(), buy()]);
+    if (mode === 'legacy' || mode === 'promo') { assert.equal(sends, 0); continue; }
+    assert.equal(sends, 1, mode);
+    assert.ok(first.some(result => result.status === 'rejected'));
+    assert.doesNotMatch(stored.get('actorKey')!, /fixture.invalid|session|actor/);
+    await assert.rejects(buy());
+    assert.equal(checks, 1);
+    assert.equal(sends, 1);
+    assert.equal(stored.has('actorKey'), !['closed', 'paid', 'other-sku'].includes(mode), mode);
+    if (mode === 'conflict') assert.equal(stored.get('alias'), 'newer');
+  }
 });

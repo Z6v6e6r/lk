@@ -1,7 +1,7 @@
+import { buyCatalogOnce } from "../subscription-storefront/catalogPayment";
 import { useCallback, useEffect, useState, useRef } from "react";
 import { Modal } from "../UI/Modal";
 import {
-  apiBuySubscroption,
   apiGetSubscriptionsForSale,
 } from "../../utils/apiClient";
 import type { apiSubscription } from "../../utils/apiClient";
@@ -85,7 +85,7 @@ export function BuySupscription({
         }
         throw new Error(result.message);
       }
-      const response = await apiBuySubscroption(targetSub.id, phone, subscriptionId ? { retries: 0 } : {});
+      const response = await buyCatalogOnce(targetSub.id, phone);
       if (response.data?.paymentUrl) {
         const url = new URL(response.data.paymentUrl);
         if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Некорректная ссылка на оплату');

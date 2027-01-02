@@ -1,8 +1,8 @@
+import { buyCatalogOnce } from "../subscription-storefront/catalogPayment";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthForm } from "../auth/AuthForm";
 import { useAuth } from "../../context/AuthContext";
 import {
-  apiBuySubscroption,
   apiConfirmTournamentSubscriptionPurchase,
   apiCreateTournamentSubscriptionPurchase,
   apiFetchProfile,
@@ -1322,11 +1322,18 @@ export default function TournamentSubscriptionPage({
         return;
       }
 
-      const result = await apiBuySubscroption(directSubscriptionProductId, profile.phone, {
-        baseRedirectUrl: returnUrl,
-        successUrl: returnUrl,
-        failUrl: returnUrl,
-      });
+      const back = new URL(window.location.pathname, window.location.origin);
+      back.searchParams.set("autoPurchase", "0");
+      if (pageConfig?.offerKey && resolveTournamentSubscriptionPromoOffer(pageConfig.offerKey)) {
+        back.searchParams.set("offer", pageConfig.offerKey);
+      }
+      const result = await buyCatalogOnce(directSubscriptionProductId, profile.phone, appendCurrentAuthModeToNavigableUrl(back).href)
+        .catch((failure: unknown) => {
+          setBuyErrorByDisplayId(prev => ({ ...prev, [plan.id]: failure instanceof Error ? failure.message : "Проверьте статус оплаты." }));
+          setBuyingDisplayId(null);
+          return null;
+        });
+      if (!result) return;
 
       if (result.error || !result.data) {
         setBuyErrorByDisplayId((prev) => ({
@@ -1452,6 +1459,8 @@ export default function TournamentSubscriptionPage({
     if (!pageConfig?.autoPurchase || autoPurchaseStartedRef.current || pageViewConfig.pageError) return;
     const targetPlan = pageViewConfig.plans[0] ?? null;
     if (!targetPlan?.directSubscriptionProductId) return;
+    // Reopening a direct promo link (including after a bank return) is never consent.
+    if (targetPlan.purchaseMode === "catalog_subscription" && !targetPlan.counterKey) return;
 
     autoPurchaseStartedRef.current = true;
     setPendingPurchaseRequest({ displayId: targetPlan.id });

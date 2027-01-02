@@ -38,6 +38,7 @@ export async function hasSubscriptionPromoAttempt(productId: string, phone: stri
     const raw = window.localStorage.getItem(key);
     let record: Record<string, unknown> | null = null;
     if (raw !== null) { try { record = JSON.parse(raw); } catch { return true; } }
+    if (record?.kind === 'catalog') return true;
     const represented: { key: string; raw: string }[] = [];
     let locallyPaid = false;
     for (const offer of legacyZeroOffersForProduct(productId)) {
