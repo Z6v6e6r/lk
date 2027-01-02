@@ -12,6 +12,7 @@ import {
   STATUS_PRICE_TARGETS,
 } from "../patch_live_subscription_status_price.mjs";
 import { newestReviewedSourceSha256 } from "../lib/subscriptionSourceGenerationPins.mjs";
+import "./raPriceSettings.test.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const FN_DIR = path.join(ROOT, "scripts", "nodered_games_nodes");
