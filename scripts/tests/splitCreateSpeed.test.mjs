@@ -5,6 +5,7 @@ import { composeCreateSpeed, ids } from '../compose_split_create_speed.mjs';
 import { startCreateReads, receiveCreateReads, consumeActive, reuseCreateList } from '../lib/splitCreateReads.mjs';
 import { cardStorage, createCardIntent } from '../lib/splitCreateCard.mjs';
 import { journey } from './helpers/splitCreateJourney.mjs';
+import { gameQuarterAdmission, getEventAllowedLevelLabel } from '../../src/utils/levelAdmission.ts';
 
 const pair = () => startCreateReads({ _msgid:'unique', method:'GET', url:'/subscriptions',
   req:{method:'POST',originalUrl:'/lk/games/split/create'},
@@ -68,6 +69,56 @@ test('card projection requires verified actor, server-admitted free CREATE and o
   for(const drift of [{actorClientId:'b'},{managedAction:'JOIN_GAME'},{lk1BeforeCreate:false},{caller:'http'}]) assert.equal(intent(drift),null);
   msg.req.body.paymentRef='other';
   assert.equal(intent(),null);
+});
+test('a numeric whole-grade card is joinable only within its declared grade', () => {
+  // The graph builder embeds the function without its module scope.
+  const create = new Function('return (' + createCardIntent + ')')();
+  const ctx = { caller: 'split', managedAction: 'CREATE_GAME', lk1BeforeCreate: true, actorClientId: 'player',
+    actorPhone: 'fixture', tenantKey: 'tenant', cardProfile: {}, operationId: 'op', clientSubscriptionId: 'pass' };
+  const split = { action: 'create', operationId: 'op', clientId: 'player', clientSubscriptionId: 'pass',
+    paymentRef: 'ref', shareCount: 4, maxClientsCount: 4 };
+  const precise = { touched: true, minGrade: 2.5, maxGrade: 2.5, minLevel: 'D+', maxLevel: 'D+',
+    minLabel: 'D+', maxLabel: 'D+' };
+  const card = (range, fields = {}) => {
+    const createCard = { version: 1, isPrivate: false, ratingGame: true, minRating: null, maxRating: null,
+      ratingRangePrecise: range, ...fields };
+    const msg = { _splitCtx: split, req: { body: { paymentRef: 'ref', createCard } } };
+    const before = structuredClone(msg);
+    const intent = create(msg, ctx, { eligible: true, benefit: { finalPriceMinor: 0 } }, 'server-id');
+    assert.deepEqual(msg, before);
+    return { settings: intent.settings, metadata: intent.meta, size: JSON.stringify(intent).length };
+  };
+  const game = card(precise);
+  assert.equal(getEventAllowedLevelLabel(game), 'D+1–D+4');
+  assert.deepEqual(game.settings, { ratingGame: true, payMode: 'split', isPrivate: false, minRating: 'D+', maxRating: 'D+' });
+  assert.deepEqual([1.99999, 2, 2.5, 2.99999, 3].map(n => gameQuarterAdmission(game, n)),
+    ['outside', 'allow', 'allow', 'allow', 'outside']);
+  assert.deepEqual(card(precise, { minRating: 2.5, maxRating: 2.5 }), game);
+  // Presets identify grades, not admission cutoffs. The D preset itself is already in D+.
+  for (const [grade, preset, from, until] of [
+    ['D', 2, 1, 2], ['D+', 2.5, 2, 3], ['C', 3, 3, 3.5], ['C+', 3.5, 3.5, 4],
+    ['B', 4.2, 4, 4.7], ['B+', 5, 4.7, 5.5], ['A', 6, 5.5, 7],
+  ]) {
+    const whole = card({ touched: true, minGrade: preset, maxGrade: preset, minLevel: grade, maxLevel: grade,
+      minLabel: grade, maxLabel: grade });
+    assert.equal(gameQuarterAdmission(whole, from), 'allow', grade);
+    assert.equal(gameQuarterAdmission(whole, until - 0.00001), 'allow', grade);
+    assert.equal(gameQuarterAdmission(whole, until), grade === 'A' ? 'allow' : 'outside', grade);
+    if (from > 1) assert.equal(gameQuarterAdmission(whole, from - 0.00001), 'outside', grade);
+  }
+  const plus = { touched: true, minGrade: 5, maxGrade: 5, minLevel: 'B+', maxLevel: 'B+',
+    minLabel: 'B+', maxLabel: 'B+' };
+  // A conflicting label of equal length leaves the old serialized shape intact.
+  const oldSize = card({ ...plus, maxLabel: 'C+' }, { participantComment: 'x' }).size;
+  assert.equal(card(plus, { participantComment: 'x'.repeat(12001 - oldSize) }).size, 12000);
+  const narrower = { touched: true, minGrade: 'D+', maxGrade: 'D+', minLevel: 2, maxLevel: 3,
+    minLabel: 'D+ 2', maxLabel: 'D+ 3' };
+  assert.equal(gameQuarterAdmission(card(narrower, { minRating: 'D+', maxRating: 'D+' }), 2.1), 'outside');
+  for (const change of [{ maxGrade: 3 }, { minLevel: 2 }, { maxLabel: 'D+ 3' }, { minGrade: 2.7, maxGrade: 2.7 }]) {
+    assert.equal(gameQuarterAdmission(card({ ...precise, ...change }), 2.5), 'invalid');
+  }
+  assert.equal(gameQuarterAdmission(card(precise, { maxRating: 'C' }), 2.5), 'invalid');
+  assert.equal(gameQuarterAdmission(card(precise, { ratingGame: false }), 2.5), 'invalid');
 });
 test('card upsert is insert-only, majority confirmed, no repeated autojoin or success after failed acknowledgement',()=>{
   const record={id:'g',metadata:{splitPayment:{}},booking:{},settings:{},organizer:{}};
