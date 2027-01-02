@@ -140,3 +140,23 @@ SUBSCRIPTION_STOREFRONT_WIDGET_CREATE в ЦУПе до публикации. П�
 нужно отдельно нажать «Стать резидентом». Сама проверка не создаёт счёт.
 Не очищать хранилище при неполном ответе. При откате вернуть предыдущую пару
 скрипта и манифеста до отката ЦУПа. Проверить, что старые записи сохранились.
+
+## Returning to a network subscription on /sub_hab
+
+A verified active card shows the saved invoice amount. A trusted click can open the same
+invoice once within 15 seconds. The account, browser records, live transaction, amount,
+expiry and bank URL must still match. The secondary status action, page load and bank
+return never redirect on their own. An ambiguous response preserves the attempt.
+A confirmed paid or expired unpaid result releases only the corresponding records
+through the existing proof checks. A new purchase requires another click.
+
+Cards become usable independently. Missing transaction IDs back off for two minutes
+after an inconclusive automatic lookup. Manual checks remain available. Only a bank
+return with a known invoice uses the follow-up polling sequence on this page.
+For Residency, RA Boost and two-hour Friendship, the catalogue quote can initialize
+the same-page checkout. Creation still reads and compares current terms under lock.
+
+Release with the existing storefront flags. To roll back, restore the previous
+storefront bundle and its manifest together. No storage migration or provider
+cancellation is required. Check the ratios of invoice lookups to creates and of
+status reads to resumes without collecting payment links or customer details.

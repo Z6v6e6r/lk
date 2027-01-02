@@ -14,14 +14,15 @@ export const idle = { status: 'idle' as const, message: '' };
 const paid = { status: 'paid' as const, message: 'Оплата подтверждена. Подписка в личном кабинете.' };
 const active = { status: 'active' as const, message: 'Можно продолжить оплату по прежнему счёту.' };
 export type Input = { offer: string; paymentRef?: string; transactionId?: string; amountMinor?: number };
+export type InvoiceIdentity = { transactionId: string; amountMinor: number };
 export type Result =
   | typeof retry
   | typeof cleared
   | typeof idle
   | typeof paid
-  | typeof active
-  | { status: 'pending'; message: string }
-  | { status: 'redirect'; paymentUrl: string };
+  | (typeof active & InvoiceIdentity)
+  | { status: 'pending'; message: string; reviewOnly?: true }
+  | ({ status: 'redirect'; paymentUrl: string } & InvoiceIdentity);
 export async function read(
   input: Input,
   productId: string,
@@ -82,24 +83,25 @@ export async function read(
       !(Math.abs(Date.now() - Date.parse(r.checkedAt)) < 120000)
     )
       return retry;
-    if (r.state === 'active' && Date.parse(r.expiresAt) > Date.now()) {
-      if (!resume) return active;
+    if (r.state === 'active' && r.amountMinor > 0 && Date.parse(r.expiresAt) > Date.now()) {
+      const identity = { transactionId: r.transactionId, amountMinor: r.amountMinor };
+      if (!resume) return { ...active, ...identity };
       if (
         typeof r.paymentUrl === 'string' &&
         /^https:\/\/pay\.vivacrm\.ru\/[A-Za-z0-9_/?=&.%~-]{1,4032}$/.test(r.paymentUrl)
       )
-        return { status: 'redirect', paymentUrl: r.paymentUrl };
+        return { status: 'redirect', paymentUrl: r.paymentUrl, ...identity };
     }
     if (r.paymentUrl !== undefined) return retry;
     if (r.state === 'paid') return paid;
     if (r.state === 'paid-review')
       return {
-        status: 'pending',
+        status: 'pending', reviewOnly: true,
         message: 'Оплата получена. Проверяем выдачу подписки. Повторно платить не нужно.',
       };
     if (r.state === 'review')
       return {
-        status: 'pending',
+        status: 'pending', reviewOnly: true,
         message: 'Срок счёта истёк. Проверяем статус платежа. Повторно платить не нужно.',
       };
     if (r.state !== 'closed' || r.amountMinor <= 0) return retry;

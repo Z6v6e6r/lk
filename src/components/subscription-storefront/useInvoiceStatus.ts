@@ -7,11 +7,12 @@ import {
   resolveCheckoutPhone,
 } from './zeroCheckoutSession';
 import { anyStoredCheckout, recoverInvoice, retry } from './checkoutRecovery';
-import { clearSubHabCheckoutReturn, hasZeroAttempt } from './zeroCheckoutPayment';
+import { clearSubHabCheckoutReturn, hasCheckableSubHabAttempt, hasZeroAttempt } from './zeroCheckoutPayment';
 import { isCheckoutOpen } from './zeroCheckoutMount';
 
 const offers = ['residency', 'friendship', 'friendship-two-hours', 'ra', 'ra-boost', 'energy5'];
-type Status = { status: string; message: string };
+type Status = Exclude<Awaited<ReturnType<typeof recoverInvoice>>, { status: 'redirect' }>
+  | { status: 'checking'; message: string };
 type States = Record<string, Status>;
 
 export function useInvoiceStatus(enabled: boolean) {
@@ -25,6 +26,14 @@ export function useInvoiceStatus(enabled: boolean) {
     set({});
     setOwner(identity);
     if (!ready) return;
+    // A missing invoice number may require operator reconciliation. Keep the card
+    // actionable while backing off automatic lookups. A click always reads fresh data.
+    const unavailableUntil = new Map<string, { until: number; raw: string }>();
+    const missingAttempt = (key: string) => {
+      if (hasCheckableSubHabAttempt(key) || !hasZeroAttempt(key)) return null;
+      try { return localStorage.getItem('padlhub_zero_checkout_attempt_v1:' + key); }
+      catch { return null; }
+    };
     let stopped = false,
       busy = false,
       last = 0,
@@ -46,24 +55,39 @@ export function useInvoiceStatus(enabled: boolean) {
       try {
         const phone = await resolveCheckoutPhone(token, true);
         if (!current()) return;
-        const next: States = {};
         const keys = offers.filter(hasZeroAttempt);
         const order = [...keys, ...offers.filter((k) => !keys.includes(k))];
+        const start = offset;
         offset = (offset + 1) % order.length;
-        if (keys.length) set(Object.fromEntries(keys.map((k) => [k, { status: 'checking', message: '' }])));
         // Serialise updates to the shared legacy array. A failed check cannot erase a sibling.
-        for (const key of [...order.slice(offset), ...order.slice(0, offset)]) {
+        for (const key of [...order.slice(start), ...order.slice(0, start)]) {
           if (!current()) break;
+          const deferred = unavailableUntil.get(key);
+          if (deferred && deferred.until > Date.now() && missingAttempt(key) === deferred.raw) {
+            set(old => ({ ...old, [key]: retry }));
+            continue;
+          }
+          if (keys.includes(key)) set(old => old[key]?.status === 'active'
+            ? old : { ...old, [key]: { status: 'checking', message: '' } });
           const result = await recoverInvoice(key, phone, current).catch(() => retry);
           if (!current()) break;
+          const raw = result === retry ? missingAttempt(key) : null;
+          if (raw) unavailableUntil.set(key, { until: Date.now() + 120_000, raw });
+          else unavailableUntil.delete(key);
           if (result.status === 'paid' || result.status === 'restart') {
             clearSubHabCheckoutReturn(key);
             window.dispatchEvent(new CustomEvent('padlhub:checkout-notice', { detail: result.message }));
           }
-          if (result.status === 'paid' && !hasZeroAttempt(key)) next[key] = result;
-          else if (result.status === 'pending' || result.status === 'active') next[key] = result;
+          const value = result.status === 'pending' || result.status === 'active'
+            || (result.status === 'paid' && !hasZeroAttempt(key)) ? result : null;
+          set(old => {
+            if (!value && !old[key]) return old;
+            const updated = { ...old };
+            if (value) updated[key] = value;
+            else delete updated[key];
+            return updated;
+          });
         }
-        if (current()) set(next);
       } catch {
         /* Keep the original marker available for a manual retry. */
       } finally {
@@ -85,8 +109,10 @@ export function useInvoiceStatus(enabled: boolean) {
         event.key.startsWith('padlhub_zero_checkout_attempt_v1:') ||
         event.key.startsWith('padlhub_subscription_code_attempt_v1:') ||
         event.key === 'padlhub_tournament_subscription_pending_refs'
-      )
+      ) {
+        unavailableUntil.clear();
         refresh();
+      }
     };
     window.addEventListener('storage', storage);
     window.addEventListener('padlhub:checkout-closed', refresh);
