@@ -1,5 +1,5 @@
 import { useInvoiceStatus } from './useInvoiceStatus';
-import { hasZeroAttempt, parseZeroLiveProductQuote, resolveZeroOffer } from './zeroCheckoutPayment';
+import { hasZeroAttempt, parseZeroLiveProductQuote, resolveZeroOffer, type ZeroOfferQuote } from './zeroCheckoutPayment';
 import { openCheckoutStatus, startCheckout } from './zeroCheckoutMount';
 import { fastOfferKey } from './zeroCheckoutOffers';
 import { usePendingCheckoutReconciliation } from './usePendingCheckoutReconciliation';
@@ -36,8 +36,8 @@ import markUrl from './assets/brand/подписка.svg';
 const PAYMENT_CONFIRM_ATTEMPTS = 3;
 const PAYMENT_CONFIRM_RETRY_MS = 4000;
 
-function readSubHabCheckoutPrice(product: unknown, offer: 'residency' | 'ra-boost'): number | null {
-  try { return parseZeroLiveProductQuote(product, offer, 'sub_hab').priceMinor; }
+function readSubHabCheckoutQuote(product: unknown, offer: 'residency' | 'ra-boost' | 'friendship-two-hours'): ZeroOfferQuote | null {
+  try { return parseZeroLiveProductQuote(product, offer, 'sub_hab'); }
   catch { return null; }
 }
 
@@ -58,7 +58,7 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
   const [statuses, setStatuses] = useState<readonly StorefrontStatus[] | null>(null);
   /** Verified sale price of the two-hour product. */
   const [twoHourProductPriceMinor, setTwoHourProductPriceMinor] = useState<number | null>(null);
-  const [subHabPrices, setSubHabPrices] = useState<SubHabPrices>({
+  const [subHabPrices, setSubHabPrices] = useState<SubHabPrices & { quotes?: Record<string, ZeroOfferQuote | null> }>({
     residency: null, residencyCheckout: null, raBoost: null, raBoostCheckout: null,
   });
   const [error, setError] = useState(false);
@@ -93,11 +93,18 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
         if (cancelled) return;
         const residencyProduct = !residencyResult?.error ? residencyResult?.data : null;
         const raBoostProduct = !raBoostResult?.error ? raBoostResult?.data : null;
+        const quotes = {
+          residency: readSubHabCheckoutQuote(residencyProduct, 'residency'),
+          'ra-boost': readSubHabCheckoutQuote(raBoostProduct, 'ra-boost'),
+          'friendship-two-hours': showSubHabOffers && !twoHourProduct?.error
+            ? readSubHabCheckoutQuote(twoHourProduct?.data, 'friendship-two-hours') : null,
+        };
         setSubHabPrices({
+          quotes,
           residency: readSubHabProductPrice(residencyProduct, RESIDENCY_PRODUCT_ID, 30),
-          residencyCheckout: readSubHabCheckoutPrice(residencyProduct, 'residency'),
+          residencyCheckout: quotes.residency?.priceMinor ?? null,
           raBoost: readSubHabProductPrice(raBoostProduct, RA_BOOST_PRODUCT_ID, 7),
-          raBoostCheckout: readSubHabCheckoutPrice(raBoostProduct, 'ra-boost'),
+          raBoostCheckout: quotes['ra-boost']?.priceMinor ?? null,
         });
         setTwoHourProductPriceMinor(twoHourProduct && !twoHourProduct.error
           ? parseFriendshipTwoHoursProduct(twoHourProduct.data, showSubHabOffers ? 'sub_hab' : undefined) : null);
@@ -183,13 +190,18 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
     try {
       if (!key || !option || option.ctaDisabled || !option.canResume && option.priceMinor === null) throw new StorefrontPaymentError('Этот вариант подписки пока недоступен для оплаты');
       if (showSubHabOffers && option.canResume) {
-        if (gesture.isTrusted && invoices[key]?.status==='paid') {
+        if (!gesture.isTrusted) return;
+        const invoice = invoices[key];
+        if (invoice?.status === 'paid') {
           window.location.assign(CABINET_URL || '/lk_new');
-        } else if (gesture.isTrusted && !openCheckoutStatus(key)) setNotice('Обновите статус подписки в личном кабинете.');
-
+        } else {
+          const resume = invoice?.status === 'active' ? { gesture, invoice } : undefined;
+          const reviewOnly = invoice && 'reviewOnly' in invoice && invoice.reviewOnly;
+          if (!openCheckoutStatus(key, resume, reviewOnly)) setNotice('Обновите статус подписки в личном кабинете.');
+        }
         return;
       }
-      startCheckout(key, option.priceMinor ?? 0, gesture, option.canResume);
+      startCheckout(key, option.priceMinor ?? 0, gesture, option.canResume, showSubHabOffers ? subHabPrices.quotes?.[key] : null);
     } catch (failure) { setFailure(failure instanceof Error ? failure.message : 'Не удалось открыть оформление.'); }
   }
 
@@ -253,13 +265,14 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
       const checking = Boolean(key && checkingPayments.includes(key));
       if (!canResume || !key) return { ...option, canResume: false, ctaDisabled: plan.ctaDisabled || option.ctaDisabled };
       if (showSubHabOffers) {
-        const invoice=invoices[key];
-        const checkingNow=invoice?.status==='checking';
-        const ctaLabel=checkingNow ? 'Проверяем оплату…'
-          : invoice?.status==='paid' ? 'Перейти в личный кабинет'
-          : invoice?.status==='active' ? 'Продолжить оплату' : 'Проверить оплату ещё раз';
-        return { ...option, canResume, ctaDisabled:checkingNow, ctaLabel,
-          statusMessage:invoice?.message || (checkingNow ? undefined : 'Проверим предыдущий счёт перед новой покупкой.') };
+        const invoice = invoices[key];
+        const checkingNow = invoice?.status === 'checking';
+        const ctaLabel = checkingNow ? 'Проверяем оплату…'
+          : invoice?.status === 'paid' ? 'Перейти в личный кабинет'
+          : invoice?.status === 'active' ? 'Продолжить оплату' : 'Проверить оплату ещё раз';
+        return { ...option, canResume, ctaDisabled: checkingNow, ctaLabel,
+          priceMinor: invoice?.status === 'active' ? invoice.amountMinor : option.priceMinor,
+          statusMessage: invoice?.status === 'active' ? undefined : invoice?.message || undefined };
       }
       return { ...option, canResume, ctaDisabled: checking, statusMessage: undefined,
         ctaLabel: checking ? 'Проверяем оплату…' : showSubHabOffers ? 'Проверить оплату' : 'Продолжить оплату' };
@@ -312,16 +325,22 @@ export function SubscriptionPage({ onBack, cabinetUrl, previewView, variant }: {
           const offer = showSubHabOffers && offerKey ? resolveZeroOffer(offerKey) : null;
           const target = resolveStorefrontPromoTarget(selection.planId, billingOptionId);
           const productId = offer?.liveProductId ?? target?.directProductId;
-          if (!productId) return null;
           const plan = plans.find(item => item.id === selection.planId);
           const option = plan?.billingOptions.find(item => item.id === billingOptionId);
           const previewOnly = offer?.key === 'ra' && option?.canResume === true;
-          return <button type="button" className="subscription-card__promo-trigger" aria-haspopup="dialog"
+          const statusButton = offer && option?.canResume && invoices[offer.key]?.status === 'active'
+            ? <button type="button" className="subscription-card__promo-trigger" aria-haspopup="dialog"
+                disabled={disabled} onClick={() => {
+                  try { openCheckoutStatus(offer.key); }
+                  catch { setFailure('Не удалось открыть сохранённый счёт. Обновите страницу.'); }
+                }}>Проверить статус счёта</button> : null;
+          if (!productId || (statusButton && !previewOnly)) return statusButton;
+          return <>{statusButton}<button type="button" className="subscription-card__promo-trigger" aria-haspopup="dialog"
             disabled={!previewOnly && (disabled || option?.canResume)}
             onClick={() => setPromoSelection({ previewOnly, planId: selection.planId, billingOptionId, productId,
               subHabOffer: offer?.key, title: `${offer?.label ?? plan?.label ?? ''} · ${option?.label ?? ''}` })}>
             У меня есть промокод
-          </button>;
+          </button></>;
         }} />
     </>}
   </>;

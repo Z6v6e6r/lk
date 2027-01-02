@@ -1,4 +1,7 @@
 import { TRK_LETO_OFFER } from './catalog';
+import type { ZeroOfferQuote } from './zeroCheckoutPayment';
+import type { InvoiceIdentity } from './invoiceStatus';
+import { captureInvoiceResume } from './invoiceResume';
 import { isCheckoutReturn } from './zeroCheckoutOffers';
 import { createRoot, type Root } from 'react-dom/client';
 import { Component, type ReactNode } from 'react';
@@ -39,7 +42,8 @@ export function closeCheckout(): boolean {
 }
 
 /** Opens a single checkout, never creates a payment, and never selects from arbitrary product IDs. */
-function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manual' | 'resume' | 'status-only' = 'manual'): boolean {
+function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manual' | 'resume' | 'status-only' = 'manual',
+  resumeClick?: ReturnType<typeof captureInvoiceResume>, reviewOnly = false): boolean {
   if (!canOpenZeroOffer(offerKey) && !(mode === 'status-only' && isSubHabRecoveryOffer(offerKey))) throw new Error('Неизвестное предложение PadlHub');
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   if (typeof HTMLDialogElement === 'undefined' || !HTMLDialogElement.prototype.showModal) throw new Error('Для оформления нужен актуальный Safari или Chrome');
@@ -50,7 +54,7 @@ function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manu
   host.className = 'ph-zero-checkout-host';
   document.body.appendChild(host);
   checkoutRoot = createRoot(host);
-  checkoutRoot.render(<CheckoutBoundary><CheckoutAuthProvider intentId={fast?.id} initialIdentity={fast?.initialIdentity} matchInitialRefresh={fast?.matchInitialRefresh}><ZeroCheckoutDialog resumeExisting={mode === 'resume'} statusOnly={mode === 'status-only'} fast={fast} offerKey={offerKey} onClose={closeCheckout} onBusy={setBusy} /></CheckoutAuthProvider></CheckoutBoundary>);
+  checkoutRoot.render(<CheckoutBoundary><CheckoutAuthProvider intentId={fast?.id} initialIdentity={fast?.initialIdentity} matchInitialRefresh={fast?.matchInitialRefresh}><ZeroCheckoutDialog initialReviewOnly={reviewOnly} resumeClick={resumeClick} resumeExisting={mode === 'resume'} statusOnly={mode === 'status-only'} fast={fast} offerKey={offerKey} onClose={closeCheckout} onBusy={setBusy} /></CheckoutAuthProvider></CheckoutBoundary>);
   return true;
 }
 
@@ -58,9 +62,10 @@ function mountCheckout(offerKey: string, fast?: FastCheckoutSession, mode: 'manu
 export function openCheckout(offerKey: string): boolean { return mountCheckout(offerKey); }
 
 /** An existing account-bound invoice can be checked without authorizing a new one. */
-export function openCheckoutStatus(offerKey: string): boolean {
+export function openCheckoutStatus(offerKey: string, resume?: { gesture: Event; invoice: InvoiceIdentity }, reviewOnly = false): boolean {
   return (isSubHabRecoveryOffer(offerKey) || usesStrictDirectCheckout(offerKey) && hasRecordedZeroAttempt(offerKey))
-    && mountCheckout(offerKey, undefined, 'status-only');
+    && mountCheckout(offerKey, undefined, 'status-only', !reviewOnly && resume && isSubHabRecoveryOffer(offerKey)
+      ? captureInvoiceResume(offerKey, resume.gesture, resume.invoice) : undefined, reviewOnly);
 }
 
 /** A visitor can only reopen an existing Orbit invoice through this action. */
@@ -71,7 +76,7 @@ export function openOrbitPaymentResume(event: Event): boolean {
 }
 
 /** A live trusted card gesture is the explicit purchase confirmation. */
-export function startCheckout(offerKey: string, expectedPrice: number, event: Event, resumeOnly = false): boolean {
+export function startCheckout(offerKey: string, expectedPrice: number, event: Event, resumeOnly = false, displayed?: ZeroOfferQuote | null): boolean {
   if (checkoutRoot) { host?.querySelector<HTMLDialogElement>('dialog')?.focus(); return false; }
   const offer = resolveZeroOffer(offerKey);
   if (!canOpenZeroOffer(offerKey) || !offer || !(offer.target || offer.promo || offer.liveProductId)) throw new Error('Предложение недоступно.');
@@ -79,7 +84,9 @@ export function startCheckout(offerKey: string, expectedPrice: number, event: Ev
   if (resumeOnly && !resume) throw new Error('Статус оплаты обновился. Проверьте личный кабинет перед новой покупкой.');
   if (resume && (usesStrictDirectCheckout(offerKey) || isSubHabRecoveryOffer(offerKey)) && isCheckoutReturn()) return mountCheckout(offerKey, undefined, 'status-only');
   const intent = createFastIntent(offerKey, expectedPrice, event, resume);
-  try { return mountCheckout(offerKey, { id: intent.id, initialIdentity: checkoutSessionIdentity(), resume: intent.resume }); }
+  const cardQuote = !resume && displayed?.priceMinor === expectedPrice && isSubHabRecoveryOffer(offerKey)
+    ? displayed : undefined;
+  try { return mountCheckout(offerKey, { id: intent.id, initialIdentity: checkoutSessionIdentity(), resume: intent.resume, cardQuote }); }
   catch (error) { cancelFastIntent(intent.id); throw error; }
 }
 
