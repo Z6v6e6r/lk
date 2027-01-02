@@ -1,12 +1,18 @@
 import { createHash } from 'node:crypto';
+import { PADLHUB_VIVA_USER_AGENT } from '../../../scripts/lib/vivaUserAgent.mjs';
 import { fail } from './registry.mjs';
 
 export const PROFILE = 'https://api.vivacrm.ru/end-user/api/v1/iSkq6G/profile';
 export const COMMUNITY_BASE = 'https://padlhub.su';
 
 export async function identityJson(fetcher, url, token, options = {}) {
-  const { timeoutMs = 3000, ...request } = options;
-  const response = await fetcher(url, { ...request, headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', ...(request.body ? { 'Content-Type': 'application/json' } : {}) }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+  const { timeoutMs = 3000, rosterRead = false, ...request } = options;
+  const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' };
+  if (url === PROFILE) headers['User-Agent'] = PADLHUB_VIVA_USER_AGENT;
+  if (request.body) headers['Content-Type'] = 'application/json';
+  const response = await fetcher(url, { ...request, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+  // An authenticated player denied by the roster should not be asked to sign in again.
+  if (rosterRead && response.status === 403) fail(403, 'COMMUNITY_MEMBER_REQUIRED');
   if (response.status === 401 || response.status === 403) fail(401, 'PROFILE_AUTH_REQUIRED');
   if (!response.ok) fail(503, 'IDENTITY_UNAVAILABLE');
   const length = Number(response.headers.get('content-length')); if (Number.isFinite(length) && length > 2097152) { await response.body?.cancel(); fail(503, 'IDENTITY_RESPONSE_INVALID'); }
@@ -36,7 +42,7 @@ export function createIdentityVerifier({ communityId, fetcher = fetch, now = () 
       if (!id || id.length > 120 || /[\p{C}]/u.test(id)) fail(403, 'PROFILE_INVALID');
       const url = new URL(COMMUNITY_BASE + '/lk/communities/' + encodeURIComponent(communityId)); url.searchParams.set('clientId', id);
       let data;
-      try { data = await identityJson(fetcher, url.href, token); } catch (error) { error.identityStage = 'community'; throw error; }
+      try { data = await identityJson(fetcher, url.href, token, { rosterRead: true }); } catch (error) { error.identityStage = 'community'; throw error; }
       const community = data?.community ?? data?.data?.community ?? data?.data ?? data;
       if (!community || String(community.id) !== communityId || community.archived === true || community.membersLoaded === false || !Array.isArray(community.members)) fail(503, 'MEMBERSHIP_NOT_VERIFIED');
       if (community.bannedMembers !== undefined && !Array.isArray(community.bannedMembers) || community.pendingMembers !== undefined && !Array.isArray(community.pendingMembers)) fail(503, 'MEMBERSHIP_NOT_VERIFIED');

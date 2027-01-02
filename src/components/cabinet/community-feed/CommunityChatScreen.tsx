@@ -602,7 +602,7 @@ function ChatComposer({
   }, [draft]);
 
   const handleInputKeyDown: KeyboardEventHandler<HTMLTextAreaElement> = (event) => {
-    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     event.currentTarget.form?.requestSubmit();
   };
@@ -662,6 +662,13 @@ function ChatComposer({
               type="submit"
               className="community-chat-figma-send-button"
               aria-label="Отправить сообщение"
+              onPointerDown={(event) => {
+                // Blurring the input restores the bottom nav and moves the button before pointerup.
+                // Keep native click/submit semantics, including dragging away to cancel.
+                if (event.isPrimary && event.button === 0 && textareaRef.current === event.currentTarget.ownerDocument.activeElement) {
+                  event.preventDefault();
+                }
+              }}
               disabled={!canSend || isSending}
             >
               <SendIcon />
