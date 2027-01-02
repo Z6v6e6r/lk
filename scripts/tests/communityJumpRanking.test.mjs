@@ -69,12 +69,26 @@ test('actual result renders stars and precise time, self marker is server-owned 
   assert.match(unplayed, /ещё нет завершённого заезда/);
 });
 
-test('ranking screen uses the requested title and rule without the redundant run note', () => {
-  const html = renderToStaticMarkup(React.createElement(module.exports.CommunityJumpRankingScreen, {
+function renderRankingScreen() {
+  return renderToStaticMarkup(React.createElement(module.exports.CommunityJumpRankingScreen, {
     community: { id: communityId, name: 'Тестовое сообщество', memberCount: 0 },
     profileKey: 'synthetic-profile', chatBadgeCount: 0,
     onOpenMenu() {}, onClose() {}, onSelectSectionNav() {}, onSelectBottomNav() {},
   }));
+}
+
+test('bottom navigation names the profile button separately from the community ranking tab', () => {
+  const html = renderRankingScreen();
+  const nav = html.match(/<nav\b[^>]*aria-label="Навигация сообщества"[^>]*>(.*?)<\/nav>/s)?.[1];
+  assert.ok(nav);
+  assert.match(nav, /aria-label="Профиль"/);
+  assert.match(nav, /<span class="community-visually-hidden">Профиль<\/span>/);
+  assert.doesNotMatch(nav, /Рейтинг/);
+  assert.match(html, /<button[^>]*role="tab"[^>]*>Рейтинг<\/button>/);
+});
+
+test('ranking screen uses the requested title and rule without the redundant run note', () => {
+  const html = renderRankingScreen();
   assert.match(html, /<h3>ПадлхАБ Jump<\/h3>/);
   assert.match(html, /aria-label="Рейтинг ПадлхАБ Jump"/);
   assert.ok(html.includes('Больше звёзд — выше место.'));

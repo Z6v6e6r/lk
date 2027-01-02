@@ -19,7 +19,7 @@ const NAV_ITEMS: Array<{ id: CommunityBottomNavItemId; label: string }> = [
   { id: "feed", label: "Лента" },
   { id: "table", label: "Таблица" },
   { id: "chat", label: "Чат" },
-  { id: "ranking", label: "Рейтинг" },
+  { id: "ranking", label: "Профиль" },
 ];
 
 export function CommunityBottomNav({
