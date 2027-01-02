@@ -1,3 +1,4 @@
+import { confirmedLeagueEntry } from "../../src/components/tournament-signup/leagueStages.ts";
 import { uncertainBooking } from "../../src/components/booking-matrix/bookingAttempt.ts";
 import { GROUP_SCHEDULE_PITER_STUDIO_ID } from "../../src/utils/groupScheduleModel.ts";
 import { isExactResidentDayTournament } from "../../src/utils/tournamentResidentDay.ts";
@@ -659,6 +660,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   const noOp = () => {};
   let notice;
   let confirmed = false;
+  let confirmedStage = false;
   const calls = [];
   const deps = {
     started: false, startsAt: null, hasTournamentStarted: () => false,
@@ -672,6 +674,8 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
     getTournamentBookingLevelDenial, isSubscriptionBookingReleased: () => false, itemsRef: { current: [] },
     apiReconcileResidentDayPayment: async () => null, discountPending: false, discountError: null,
     isTournamentCapacityError: () => false, items: [],
+    confirmedLeagueEntry, setDetailFailed: failed => assert.equal(failed, false),
+    setConfirmedStage: value => { confirmedStage = value; },
     setLoadingDetail: noOp, setRegistrationResolvedFor: noOp, setRegistrationSessionIdentity: noOp,
     setDetail: noOp, setRegistration: noOp, publicRosterDetailAbortRef: { current: null },
     apiFetchTournamentSignupDetail: async () => {
@@ -680,7 +684,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
     },
     apiFetchTournamentMyRegistration: async () => {
       calls.push("GET CUP registration");
-      return { data: { status: "NONE" } };
+      return { status: 200, data: { status: "NONE" } };
     },
     apiFetchTournamentVivaMyRegistration: async () => {
       calls.push("GET Viva registration");
@@ -702,6 +706,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
 
   await loadDetail(tournamentId, { checkOnly: true });
   assert.ok(notice);
+  assert.equal(confirmedStage, false);
   confirmed = true;
   await loadDetail(tournamentId, { checkOnly: true });
   assert.equal(notice, null);
@@ -709,8 +714,14 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
 
   const confirmation = find(source, node => ts.isJsxElement(node) && node.children.some(child =>
     ts.isJsxText(child) && child.getText(source).trim() === "Запись подтверждена."));
+  const gate = ts.findAncestor(confirmation, node => ts.isBinaryExpression(node)
+    && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken);
+  assert.ok(gate);
   const renderConfirmation = (registration, registrationSessionIdentity = token()) =>
-    renderToStaticMarkup(evaluate(`(${confirmation.parent.parent.getText(source)})`, {
+    renderToStaticMarkup(evaluate(`(${gate.getText(source)})`, {
+      confirmation: { current: null }, confirmedStage, cancelDialogBookingId: null,
+      isRestoringSession: false, subscriptionUsageShadowEnabled: false, actionLoading: false,
+      detail: { id: tournamentId, exerciseId, status: "AVAILABLE" }, NextLeagueStage: () => "next-stage",
       loadingDetail: false, subscriptionConfirmationNotice: notice, isAuthenticated: true,
       selectedId: tournamentId, selectedExerciseId: exerciseId, registrationResolvedFor: `${tournamentId}:${exerciseId}`,
       registrationSessionIdentity, tournamentPaymentSessionIdentity: value => value, readAuthToken: token, registration,
@@ -718,6 +729,10 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
   assert.equal(renderConfirmation({ status: "REGISTERED", bookingId: null }), "");
   assert.equal(renderConfirmation({ status: "REGISTERED", bookingId: "fixture-booking" }, "previous-session"), "");
   assert.match(renderConfirmation({ status: "REGISTERED", bookingId: "fixture-booking" }), /Запись подтверждена\./u);
+
+  assert.equal(confirmedStage, true);
+  assert.match(renderConfirmation({ status: "REGISTERED", bookingId: "fixture-booking" }), /next-stage/);
+  assert.equal(renderConfirmation({ status: "PAYMENT_PENDING", bookingId: "fixture-booking" }), "");
 
   // An ordinary checkout can also lose its response. The status button
   // must re-read the registration, not reload tariffs or post another order.
@@ -744,6 +759,7 @@ test("LK1 tournament booking checks an ambiguous 202 with reads and clears the n
     apiFetchTournamentVivaMyRegistration: async () => ({ status: 503, error: {}, data: null }),
     markBooking: (...args) => markers.push(args) }, source);
   await failedRead(tournamentId, { checkOnly: true });
+  assert.equal(confirmedStage, false);
   assert.equal(notice, "pending-check");
   assert.ok(markers.every(([, , blocked]) => blocked));
   confirmed = true;
