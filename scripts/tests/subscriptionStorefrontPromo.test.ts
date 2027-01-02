@@ -2292,14 +2292,17 @@ test('cabinet registers the verified invoice for recovery without waiting for th
   ]);
 });
 
-test('a pending purchase from another tab cancels the fast claim and shows a manual check for each offer', () => {
+test('a pending purchase from another tab cancels the fast claim and shows a manual check for each offer', async () => {
   const values: unknown[] = [];
   let cursor = 0;
   let cancelled = 0;
   const effects: Array<() => void> = [];
-  const buttons: string[] = [];
-  const jsx = (type: unknown, props: { children?: string }) => {
-    if (type === 'button') buttons.push(String(props.children));
+  type Click = (event: { nativeEvent: { isTrusted: boolean } }) => void;
+  const buttons = new Map<string, Click>();
+  const calls: string[] = [];
+  const pending = { status: 'pending', message: 'pending' };
+  const jsx = (type: unknown, props: { children?: string; onClick: Click }) => {
+    if (type === 'button') buttons.set(String(props.children), props.onClick);
     return null;
   };
   const globals = { document: { hidden: false, addEventListener() {} },
@@ -2320,10 +2323,21 @@ test('a pending purchase from another tab cancels the fast claim and shows a man
       cancelFastIntent: () => { cancelled++; }, canCancelSavedSubHabCheckout: () => false,
       resolvePromoCabinetUrl: () => '/', CABINET_URL: '/', TRK_LETO_OFFER: { key: 'leto' }, ORBIT_OFFER_KEY: 'orbit',
       ZERO_CHECKOUT_RETURN: 'phCheckoutReturn', ZERO_PENDING_MESSAGE: 'pending', PATRIOTS_PLAN_ID: 'patriots',
-      SUB_HAB_RECOVERY_ENABLED: true,
+      SUB_HAB_RECOVERY_ENABLED: true, RA_BOOST_CREATE_DEADLINE_MS: 42000,
+      checkoutSessionToken: () => 'synthetic', resolveCheckoutPhone: async () => fixturePhone,
+      withZeroDeadline: (value: unknown) => value,
+      recoverInvoice: async (_key: string, _phone: string, _active: unknown, reopen: boolean) => {
+        calls.push(reopen ? 'reopen' : 'check');
+        return pending;
+      },
+      resumeZeroPayment: async (_key: string, _phone: string, _active: unknown, mode: string) => {
+        calls.push(mode);
+        return pending;
+      },
+      createZeroPayment: async () => { calls.push('create'); return pending; },
     }, globals);
   for (const offerKey of ['ra-boost', 'orbit', 'academy', 'ra-promo', 'friendship-year']) {
-    values.length = 0; effects.length = 0; buttons.length = 0; cancelled = 0;
+    values.length = 0; effects.length = 0; buttons.clear(); calls.length = 0; cancelled = 0;
     const render = () => {
       cursor = 0;
       dialog.ZeroCheckoutDialog({ offerKey, fast: { id: 'synthetic', initialIdentity: null },
@@ -2332,8 +2346,26 @@ test('a pending purchase from another tab cancels the fast claim and shows a man
     render();
     effects.forEach(run => run());
     assert.equal(cancelled, 1, offerKey);
+    buttons.clear();
     render();
-    assert.ok(buttons.some(b => b.startsWith('Проверить')), offerKey);
-    assert.ok(!buttons.some(b => b.startsWith('Оплатить')), offerKey);
+    assert.deepEqual(calls, [], offerKey);
+    assert.ok(![...buttons.keys()].some(b => /^(Оплатить|Перейти к оплате)/.test(b)), offerKey);
+    const canResume = offerKey === 'ra-boost' || offerKey === 'orbit';
+    const action = buttons.get(canResume ? 'Продолжить оплату' : 'Проверить статус оплаты');
+    assert.ok(action, offerKey);
+    const click = { nativeEvent: { isTrusted: true } };
+    action(click);
+    action(click);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    // A pending direct invoice gets one additional status lookup, never a new purchase.
+    const expected = offerKey === 'ra-boost' ? ['reopen'] : [canResume ? 'resume' : 'status-only', 'check'];
+    assert.deepEqual(calls, expected, offerKey);
+    if (offerKey === 'ra-boost') {
+      const check = buttons.get('Сверить предыдущую покупку');
+      assert.ok(check);
+      check(click);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.deepEqual(calls, ['reopen', 'check']);
+    }
   }
 });
